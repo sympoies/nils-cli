@@ -5,6 +5,8 @@
 
 - Require a successful authenticated provider read for the exact publication
   and project typed per-session outcomes in board and glance.
+- Share the conditional-retirement idle guard with recovery. Resume verified
+  idle sessions and wait for the next idle point on busy sessions.
 
 ### Why / context
 
@@ -16,6 +18,8 @@
 - A synthetic publication replaced the runtime before the fix. The focused
   fake-provider test now keeps the quarantined runtime intact and reports a
   redacted, typed refusal.
+- Focused recovery and idle-retirement tests passed, including the same-account
+  idle and busy siblings and the unrelated account.
 
 ### Links
 

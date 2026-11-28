@@ -1,4 +1,7 @@
-use super::{Confidence, SourceKind, TurnPhase, active, unknown};
+use super::{
+    ActivityFence, Confidence, SourceKind, TurnPhase, acquire_activity, active, check_composer,
+    unknown,
+};
 use crate::activity::{bound_claude_state, pending, shadow::claude_agents};
 use crate::{
     CliContext, CliError, PANE_OBSERVATION_COMMAND_TIMEOUT, SessionRecord, exact_tmux_target,
@@ -30,6 +33,41 @@ pub(crate) fn check_idle_and_composer(
     check_composer()?;
     require_native_idle(record, deadline)?;
     check_composer()
+}
+
+/// Held under the caller's session record lock through verified teardown.
+pub(crate) struct Guard {
+    _activity: ActivityFence,
+}
+
+impl Guard {
+    pub(crate) fn check_before_teardown(
+        &self,
+        tmux: &Path,
+        record: &SessionRecord,
+    ) -> Result<(), CliError> {
+        // Repeat the attached-client check as late as possible. The remaining
+        // check-to-teardown interval is the same residual as idle retirement.
+        require_detached(tmux, record)
+    }
+}
+
+/// The caller already established the exact running managed Claude runtime.
+/// Neither probing nor refusing this admission changes the pane.
+pub(crate) fn acquire(
+    context: &CliContext,
+    record: &SessionRecord,
+    tmux: &Path,
+) -> Result<Guard, CliError> {
+    let activity = acquire_activity(context, record)?;
+    let deadline = Instant::now() + crate::send::guarded_hold_budget(record, false);
+    check_idle_and_composer(context, record, None, || {
+        check_composer(context, record, tmux, deadline)
+    })?;
+    require_detached(tmux, record)?;
+    Ok(Guard {
+        _activity: activity,
+    })
 }
 
 fn require_waiting(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
@@ -73,7 +111,7 @@ pub(crate) fn require_native_idle(
 }
 
 /// A human can only type into the pane through an attached tmux client.
-pub(super) fn require_detached(tmux: &Path, record: &SessionRecord) -> Result<(), CliError> {
+fn require_detached(tmux: &Path, record: &SessionRecord) -> Result<(), CliError> {
     let mut command = Command::new(tmux);
     command
         .args(["list-clients", "-F", "#{client_name}", "-t"])
