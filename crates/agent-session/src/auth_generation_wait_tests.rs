@@ -105,6 +105,29 @@ fn credential_wait_runtime_without_launch_generation_adopts_the_published_genera
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &current).is_ok());
     tick(&context, &current, &tmux, 101);
     assert_eq!(log(tmp.path()).matches("new-session").count(), 2);
+    // The replacement records its own checkpoint. A second failure on the
+    // same published generation waits for a newer one instead of adopting it
+    // again.
+    assert!(crate::claude_account::generation::baseline(&current).is_some());
+    crate::auth_incident::observe(
+        &context,
+        &current,
+        "synthetic-auth-failure",
+        crate::auth_incident::AuthSource::ClaudeStopFailure,
+        crate::activity::Confidence::Authoritative,
+        &jiff::Timestamp::now().to_string(),
+    )
+    .unwrap();
+    tick(&context, &current, &tmux, 110);
+    tick(&context, &current, &tmux, 140);
+    let store: Value = serde_json::from_slice(
+        &fs::read(crate::session_dir(&context, ID).join("auth-incidents.json")).unwrap(),
+    )
+    .unwrap();
+    let second = &store["incidents"][1]["same_account_recovery"];
+    assert_eq!(second["state"], "blocked", "{second}");
+    assert_eq!(second["last_reason"], "publication_deadline");
+    assert_eq!(log(tmp.path()).matches("new-session").count(), 2);
 }
 
 #[test]
