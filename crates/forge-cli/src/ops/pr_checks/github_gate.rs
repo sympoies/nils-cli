@@ -219,7 +219,8 @@ fn is_free_plan_rules_limitation(error: &ForgeError) -> bool {
 /// someone edits repository settings, so a waiting poll reads them from the
 /// last complete read of the same (repository, base branch). A verdict is
 /// never computed from this memo: callers take it from a complete read
-/// ([`snapshot_remembering`]), which refreshes the memo.
+/// ([`snapshot_remembering`]), which refreshes the memo, and a polling read
+/// refreshes it itself whenever a required check is still missing.
 #[derive(Default)]
 pub(crate) struct RequirementsMemo(std::cell::RefCell<Option<(String, String, Vec<Requirement>)>>);
 
@@ -271,6 +272,30 @@ pub(crate) fn snapshot_polling<R: BackendRunner>(
     collect(runner, ctx, args, Some(memo), true)
 }
 
+type Row = (CheckItem, Option<i64>, bool);
+
+/// Mark the rows the configured set requires and return a pending row for each
+/// requirement that no row satisfies.
+fn apply_requirements(rows: &mut [Row], required: &[Requirement]) -> Vec<CheckItem> {
+    let mut missing_checks = Vec::new();
+    for requirement in required {
+        let mut found = false;
+        for (check, app, is_status) in rows.iter_mut() {
+            if check.name == requirement.name {
+                let matches_app = requirement.app.is_none_or(|id| *app == Some(id));
+                // A same-name commit status must pass too, but cannot replace
+                // the check run from the configured App.
+                check.required |= matches_app || *is_status;
+                found |= matches_app;
+            }
+        }
+        if !found {
+            missing_checks.push(pending(&requirement.name));
+        }
+    }
+    missing_checks
+}
+
 fn collect<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
@@ -312,8 +337,9 @@ fn collect<R: BackendRunner>(
     for row in status_rows {
         rows.push((parse_github_rest_status(row, false)?, None, true));
     }
-    let remembered = memo.filter(|_| polling).and_then(|memo| memo.recall(&head));
-    let required = match remembered {
+    let recalled = memo.filter(|_| polling).and_then(|memo| memo.recall(&head));
+    let from_memo = recalled.is_some();
+    let required = match recalled {
         Some(required) => required,
         None => {
             let required = requirements(runner, ctx, &head)?;
@@ -323,21 +349,20 @@ fn collect<R: BackendRunner>(
             required
         }
     };
-    let mut missing_checks = Vec::new();
-    for requirement in required {
-        let mut found = false;
-        for (check, app, is_status) in &mut rows {
-            if check.name == requirement.name {
-                let matches_app = requirement.app.is_none_or(|id| *app == Some(id));
-                // A same-name commit status must pass too, but cannot replace
-                // the check run from the configured App.
-                check.required |= matches_app || *is_status;
-                found |= matches_app;
-            }
+    let pristine = from_memo.then(|| rows.clone());
+    let mut missing_checks = apply_requirements(&mut rows, &required);
+    if let Some(pristine) = pristine
+        && !missing_checks.is_empty()
+    {
+        // A check that is still missing may have been dropped from the required
+        // set since the memo was filled. Refresh it now, so the wait cannot be
+        // held pending by a requirement that no longer exists.
+        let fresh = requirements(runner, ctx, &head)?;
+        if let Some(memo) = memo {
+            memo.remember(&head, &fresh);
         }
-        if !found {
-            missing_checks.push(pending(&requirement.name));
-        }
+        rows = pristine;
+        missing_checks = apply_requirements(&mut rows, &fresh);
     }
     let suites: HashSet<i64> = runs_rows
         .iter()

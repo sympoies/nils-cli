@@ -3,7 +3,8 @@
 //! A wait on slow CI re-reads the same state for most of its life. The delay
 //! starts at the configured interval and grows by half per unchanged poll up to
 //! [`IDLE_CAP`]; any change in the aggregate state or in a check's state starts
-//! it over, so a finishing check is still noticed within one interval.
+//! it over. A check that finishes during an idle stretch is noticed at the end
+//! of the current pause, which is at most [`IDLE_CAP`].
 use std::time::Duration;
 
 use crate::ops::pr_checks::PrChecksPayload;

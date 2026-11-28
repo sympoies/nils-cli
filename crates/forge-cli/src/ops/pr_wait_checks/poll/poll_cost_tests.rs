@@ -45,7 +45,9 @@ struct CountingGithub {
     calls: RefCell<Vec<String>>,
     runs: Vec<Vec<(&'static str, bool)>>,
     heads: Vec<&'static str>,
-    required: &'static [&'static str],
+    /// Required contexts served by the n-th requirements read (last repeats).
+    required: Vec<&'static [&'static str]>,
+    requirement_reads: Cell<usize>,
     run_reads: Cell<usize>,
     head_reads: Cell<usize>,
 }
@@ -56,7 +58,8 @@ impl CountingGithub {
             calls: RefCell::new(Vec::new()),
             runs,
             heads: vec!["head1"],
-            required: &["build"],
+            required: vec![&["build"]],
+            requirement_reads: Cell::new(0),
             run_reads: Cell::new(0),
             head_reads: Cell::new(0),
         }
@@ -91,8 +94,9 @@ impl BackendRunner for CountingGithub {
                 r#"{{"headRefOid":"{head}","baseRefName":"main","url":"https://github.com/acme/widgets/pull/1"}}"#
             )
         } else if argv[1] == "graphql" {
-            let rows: Vec<_> = self
-                .required
+            let names = nth(&self.required, self.requirement_reads.get());
+            self.requirement_reads.set(self.requirement_reads.get() + 1);
+            let rows: Vec<_> = names
                 .iter()
                 .map(|name| format!(r#"{{"context":"{name}","app":null}}"#))
                 .collect();
@@ -138,6 +142,10 @@ impl BackendRunner for CountingGithub {
 }
 
 fn wait(runner: &CountingGithub) -> (WaitOutcome, RecordingClock) {
+    wait_for(runner, Duration::from_secs(3600))
+}
+
+fn wait_for(runner: &CountingGithub, timeout: Duration) -> (WaitOutcome, RecordingClock) {
     let clock = RecordingClock::new();
     let global = GlobalFlags {
         format: None,
@@ -156,7 +164,7 @@ fn wait(runner: &CountingGithub) -> (WaitOutcome, RecordingClock) {
     };
     let args = PrWaitChecksArgs {
         id: "1".into(),
-        timeout: Duration::from_secs(3600),
+        timeout,
         interval: Duration::from_secs(10),
         required_only: true,
         allow_no_checks: false,
@@ -221,8 +229,46 @@ fn quiet_polls_back_off_and_any_change_starts_the_schedule_over() {
         vec![("build", true)],
         vec![("build", true), ("lint", true)],
     ]);
-    runner.required = &["build", "lint"];
+    runner.required = vec![&["build", "lint"]];
     let (outcome, clock) = wait(&runner);
     assert!(matches!(outcome, WaitOutcome::Success(_)));
     assert_eq!(clock.sleeps_secs(), vec![10.0, 15.0, 22.5, 10.0, 15.0]);
+}
+
+#[test]
+fn a_required_check_dropped_mid_wait_does_not_hold_the_wait_pending() {
+    // lint is required when the first poll reads the set, then removed.
+    let mut runner = CountingGithub::new(vec![vec![("build", true)]]);
+    runner.required = vec![&["build", "lint"], &["build"]];
+    let (outcome, clock) = wait(&runner);
+    assert!(matches!(outcome, WaitOutcome::Success(_)));
+    // One pause: the second poll refreshed the set and found nothing missing.
+    assert_eq!(clock.sleeps.borrow().len(), 1);
+}
+
+#[test]
+fn a_still_missing_required_check_reads_the_required_set_once_per_poll() {
+    let mut runner = CountingGithub::new(vec![vec![("build", true)]]);
+    // lint stays required and never registers; the wait runs out its budget.
+    runner.required = vec![&["build", "lint"]];
+    let (outcome, _) = wait_for(&runner, Duration::from_secs(30));
+    assert!(matches!(outcome, WaitOutcome::TimedOut(_)));
+    // Each undecided poll costs the rows plus one required-set refresh.
+    assert_eq!(
+        runner.count("ForgeCheckRequirements"),
+        runner.count("check-runs?")
+    );
+}
+
+#[test]
+fn a_last_poll_happens_one_interval_before_the_deadline() {
+    let runner = CountingGithub::new(vec![vec![("build", false)]]);
+    let (outcome, clock) = wait_for(&runner, Duration::from_secs(600));
+    assert!(matches!(outcome, WaitOutcome::TimedOut(_)));
+    let sleeps = clock.sleeps.borrow();
+    // The budget is spent exactly, and the final pause is one interval long,
+    // so the last poll started 10 s before the deadline rather than at the
+    // end of a long idle pause.
+    assert_eq!(sleeps.iter().sum::<Duration>(), Duration::from_secs(600));
+    assert_eq!(*sleeps.last().unwrap(), Duration::from_secs(10));
 }

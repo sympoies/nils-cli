@@ -42,24 +42,14 @@ fi
 }
 
 pub fn assert_no_all_check_call_after_required(calls: &str) {
-    let lines: Vec<_> = calls.lines().collect();
+    let required_index = calls
+        .lines()
+        .position(|line| line.contains("--required"))
+        .expect("required-only classification call");
     assert!(
-        lines.iter().any(|line| line.contains("--required")),
-        "required-only classification call"
-    );
-    // Each exact-head read asks for the all-check and the required rows as a
-    // pair, and the wait confirms its verdict with one more such read. Only
-    // required-only classification may follow those reads.
-    let mut index = 0;
-    while index + 1 < lines.len()
-        && !lines[index].contains("--required")
-        && lines[index + 1].contains("--required")
-    {
-        index += 2;
-    }
-    assert!(
-        lines[index..]
-            .iter()
+        calls
+            .lines()
+            .skip(required_index + 1)
             .all(|line| line.contains("--required")),
         "terminal retained snapshots must not trigger a later all-check request"
     );

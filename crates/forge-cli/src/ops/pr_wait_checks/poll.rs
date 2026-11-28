@@ -187,7 +187,15 @@ pub(super) fn poll_until_terminal_or_timeout<R: BackendRunner, C: Clock>(
         }
         previous_fingerprint = Some(fingerprint);
         let remaining = deadline.saturating_duration_since(clock.now());
-        clock.sleep(idle_backoff::delay(args.interval, unchanged_polls).min(remaining));
+        let pause = idle_backoff::delay(args.interval, unchanged_polls);
+        // Keep a last poll one interval before the deadline, so a long idle
+        // pause cannot skip the final reads of the budget.
+        let pause = if pause >= remaining && remaining > args.interval {
+            remaining - args.interval
+        } else {
+            pause.min(remaining)
+        };
+        clock.sleep(pause);
         if clock.now() >= deadline {
             return Ok(expired(last, start, clock.now(), ever_saw_a_check));
         }

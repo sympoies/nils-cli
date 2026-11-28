@@ -150,8 +150,9 @@ Authors and stewards wait for a PR's checks with a single
 repeated read counts against the same provider rate limit.
 
 - `pr wait-checks` reads the head's checks cheaply between verdicts and
-  confirms every verdict (success, failure, or a head change) with one
-  complete read, so a decision never rests on a cached required-check set.
+  confirms every success or failure with one complete read. A required check
+  that is still missing makes the poll re-read the required set, so a changed
+  configuration is picked up while the wait is pending.
 - `--interval` is the first pause. While the checks stay unchanged the pause
   grows by half per poll up to two minutes; any change in the checks resets it.
 - Set `--timeout` to the longest wait you can accept and rerun the same command
