@@ -89,7 +89,11 @@ In scope (v1):
 - PR/MR lifecycle: `create`, `view`, `list`, `edit`, `comment`, `review`,
   native `reviews` read, `ready`, `merge`, `close`.
 - PR/MR checks: `pr checks` (one-shot snapshot) and `pr wait-checks`
-  (blocking poll until terminal).
+  (blocking poll until terminal). A `backend_rate_limited` read inside the
+  poll is transient: the wait sleeps (honouring `Retry-After` /
+  `X-RateLimit-Reset` when the backend output carries one, otherwise doubling
+  the poll interval up to five minutes), never past the timeout budget, then
+  re-reads.
 - Issue lifecycle: `issue create`, `view`, `edit`, `comment`, `close`,
   `reopen`.
 - Program tracker maintenance: `issue tracker lint`, `graph`, and `tick`
