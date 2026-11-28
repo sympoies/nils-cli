@@ -19,14 +19,16 @@ fn input_file(dir: &Path, create: bool) -> std::io::Result<fs::File> {
 /// before claiming input, so a wake cannot pass between the check and the fence.
 pub(crate) fn input_fenced(dir: &Path) -> bool {
     match input_file(dir, false) {
-        Ok(file) => !lock_input(&file),
+        Ok(file) => !lock_input(&file, libc::LOCK_SH),
         Err(err) => err.kind() != std::io::ErrorKind::NotFound,
     }
 }
 
-fn lock_input(file: &fs::File) -> bool {
+/// Probes take a shared lock so concurrent probes coexist; only the clear's
+/// exclusive hold reports the input as fenced.
+fn lock_input(file: &fs::File, operation: libc::c_int) -> bool {
     // SAFETY: flock borrows the valid descriptor owned by file.
-    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+    unsafe { libc::flock(file.as_raw_fd(), operation | libc::LOCK_NB) == 0 }
 }
 
 pub(crate) fn ensure_input_available(
@@ -136,7 +138,7 @@ impl Attempt {
                 record,
             )
         })?;
-        if !lock_input(&file) {
+        if !lock_input(&file, libc::LOCK_EX) {
             return Err(error(
                 "conversation-operation-busy",
                 "another clear owns conversation input",
@@ -245,19 +247,6 @@ impl Attempt {
             &serde_json::to_vec(&self.receipt).expect("clear receipt serializes"),
         )
     }
-}
-
-/// Enhanced Claude admission runs with the record, activity, and ingress
-/// locks held. Until the shared native idle guard lands (#4183), this draft
-/// retains the existing projected-idle admission and only checks the composer
-/// here. The shared guard will bracket this capture with native observations.
-pub(super) fn check_claude_admission(
-    context: &CliContext,
-    record: &SessionRecord,
-    tmux: &Path,
-    deadline: Instant,
-) -> Result<(), CliError> {
-    check_composer(context, record, tmux, deadline)
 }
 
 fn read_prompt(path: &Path, record: &SessionRecord) -> Result<String, CliError> {
