@@ -142,6 +142,21 @@ For rollback, restore the prior workflow under the Linux ruleset, prove its
 macOS/coverage jobs report again, then restore the previous required contexts.
 Do not require removed checks before their producers are restored.
 
+## Waiting for CI
+
+Authors and stewards wait for a PR's checks with a single
+`forge-cli pr wait-checks <PR>` call, not with a loop around `pr checks` or
+`gh pr checks`. One shared account serves every waiting session, so each
+repeated read counts against the same provider rate limit.
+
+- `pr wait-checks` reads the head's checks cheaply between verdicts and
+  confirms every verdict (success, failure, or a head change) with one
+  complete read, so a decision never rests on a cached required-check set.
+- `--interval` is the first pause. While the checks stay unchanged the pause
+  grows by half per poll up to two minutes; any change in the checks resets it.
+- Set `--timeout` to the longest wait you can accept and rerun the same command
+  on `checks_timeout`; use `pr checks` only for a one-off look.
+
 ## Release flow
 
 Before version preparation, write and review `docs/releases/vX.Y.Z.md` in an

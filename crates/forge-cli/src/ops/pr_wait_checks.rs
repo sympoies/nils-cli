@@ -840,6 +840,9 @@ mod tests {
                 // poll 2: the checks have registered and passed
                 ONE_REQUIRED_PASS.into(),
                 ONE_REQUIRED_PASS.into(),
+                // the verdict is confirmed by a complete re-read
+                ONE_REQUIRED_PASS.into(),
+                ONE_REQUIRED_PASS.into(),
             ]),
         };
         let clock = StepClock::new();
