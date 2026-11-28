@@ -45,6 +45,8 @@ struct CountingGithub {
     calls: RefCell<Vec<String>>,
     runs: Vec<Vec<(&'static str, bool)>>,
     heads: Vec<&'static str>,
+    /// Base branch served by the n-th `pr view` (the last entry repeats).
+    bases: Vec<&'static str>,
     /// Required contexts served by the n-th requirements read (last repeats).
     required: Vec<&'static [&'static str]>,
     requirement_reads: Cell<usize>,
@@ -58,6 +60,7 @@ impl CountingGithub {
             calls: RefCell::new(Vec::new()),
             runs,
             heads: vec!["head1"],
+            bases: vec!["main"],
             required: vec![&["build"]],
             requirement_reads: Cell::new(0),
             run_reads: Cell::new(0),
@@ -89,9 +92,10 @@ impl BackendRunner for CountingGithub {
         self.calls.borrow_mut().push(line.clone());
         let stdout = if argv[0] == "pr" && argv[1] == "view" {
             let head = nth(&self.heads, self.head_reads.get());
+            let base = nth(&self.bases, self.head_reads.get());
             self.head_reads.set(self.head_reads.get() + 1);
             format!(
-                r#"{{"headRefOid":"{head}","baseRefName":"main","url":"https://github.com/acme/widgets/pull/1"}}"#
+                r#"{{"headRefOid":"{head}","baseRefName":"{base}","url":"https://github.com/acme/widgets/pull/1"}}"#
             )
         } else if argv[1] == "graphql" {
             let names = nth(&self.required, self.requirement_reads.get());
@@ -271,4 +275,33 @@ fn a_last_poll_happens_one_interval_before_the_deadline() {
     // end of a long idle pause.
     assert_eq!(sleeps.iter().sum::<Duration>(), Duration::from_secs(600));
     assert_eq!(*sleeps.last().unwrap(), Duration::from_secs(10));
+}
+
+#[test]
+fn a_required_check_added_mid_wait_is_enforced_by_the_confirming_read() {
+    let mut runner = CountingGithub::new(vec![
+        vec![("build", false)],
+        vec![("build", true)],
+        vec![("build", true)],
+        vec![("build", true), ("lint", true)],
+    ]);
+    // The first read sees only build; lint becomes required afterwards.
+    runner.required = vec![&["build"], &["build", "lint"]];
+    let (outcome, _) = wait(&runner);
+    let WaitOutcome::Success(snapshot) = outcome else {
+        panic!("expected success once lint registered and passed");
+    };
+    // The all-green poll on the stale set was not admitted: lint counts.
+    assert_eq!(snapshot.required_count, 2);
+}
+
+#[test]
+fn a_base_branch_change_reads_the_required_set_again() {
+    let mut runner = CountingGithub::new(vec![vec![("build", false)], vec![("build", true)]]);
+    // The first poll sees main; later reads see develop.
+    runner.bases = vec!["main", "main", "develop"];
+    let (outcome, _) = wait(&runner);
+    assert!(matches!(outcome, WaitOutcome::Success(_)));
+    // First poll, the polling read after the base moved, and the confirming read.
+    assert_eq!(runner.count("ForgeCheckRequirements"), 3);
 }
