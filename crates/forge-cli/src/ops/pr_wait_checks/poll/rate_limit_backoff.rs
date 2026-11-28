@@ -2,8 +2,9 @@
 //!
 //! A throttled read is transient: failing the wait (or re-reading at the
 //! fixed poll interval) only adds load to a budget that is already spent. The
-//! delay honours a `Retry-After` / `X-RateLimit-Reset` hint when the backend
-//! output carries one, and otherwise doubles per consecutive throttled read.
+//! delay honours a `Retry-After` / `X-RateLimit-Reset` hint (never shorter than
+//! the poll interval) when the backend output carries one, and otherwise
+//! doubles per consecutive throttled read.
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Upper bound for the computed (hint-less) exponential delay.
@@ -20,7 +21,9 @@ pub(super) fn delay(detail: Option<&str>, streak: u32, interval: Duration) -> Du
 
 fn delay_at(detail: Option<&str>, streak: u32, interval: Duration, now_epoch: u64) -> Duration {
     if let Some(hint) = detail.and_then(|text| hint_secs(text, now_epoch)) {
-        return Duration::from_secs(hint);
+        // A zero or already-past hint must not turn a persistent throttle into
+        // a busy loop, so the poll interval is the shortest wait.
+        return Duration::from_secs(hint).max(interval);
     }
     interval
         .saturating_mul(2u32.saturating_pow(streak.min(16)))
@@ -64,8 +67,10 @@ mod tests {
             delay_at(Some(detail), 1, INTERVAL, 1000),
             Duration::from_secs(90)
         );
-        // A reset already in the past carries no wait beyond the next read.
-        assert_eq!(delay_at(Some(detail), 1, INTERVAL, 2000), Duration::ZERO);
+        // A reset already in the past, or `Retry-After: 0`, still waits one
+        // poll interval so a persistent throttle cannot spin.
+        assert_eq!(delay_at(Some(detail), 1, INTERVAL, 2000), INTERVAL);
+        assert_eq!(delay_at(Some("Retry-After: 0"), 1, INTERVAL, 0), INTERVAL);
     }
 
     #[test]

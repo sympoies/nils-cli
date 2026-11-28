@@ -91,18 +91,20 @@ pub(super) fn poll_until_terminal_or_timeout<R: BackendRunner, C: Clock>(
                 throttled_streak = 0;
                 snapshot
             }
-            Err(error)
-                if error.kind() == crate::rate_limit::RATE_LIMITED_KIND
-                    && clock.now() < deadline =>
-            {
-                // Transient: back off (bounded by the budget) and re-read.
+            Err(error) if error.kind() == crate::rate_limit::RATE_LIMITED_KIND => {
+                // Transient: back off (bounded by the budget) and re-read. A
+                // throttle that outlasts the budget is reported as itself, not
+                // as a head whose checks never registered.
+                if clock.now() >= deadline {
+                    return Err(error);
+                }
                 throttled_streak = throttled_streak.saturating_add(1);
                 let wait =
                     rate_limit_backoff::delay(error.detail(), throttled_streak, args.interval);
                 let remaining = deadline.saturating_duration_since(clock.now());
                 clock.sleep(wait.min(remaining));
                 if clock.now() >= deadline {
-                    return Ok(expired(last, start, clock.now(), ever_saw_a_check));
+                    return Err(error);
                 }
                 continue;
             }

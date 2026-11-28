@@ -124,13 +124,32 @@ fn rate_limited_reads_honour_retry_after() {
 }
 
 #[test]
-fn rate_limit_backoff_never_outlives_the_wait_budget() {
+fn a_throttle_that_outlasts_the_budget_is_reported_as_a_rate_limit() {
     let (outcome, clock, _) = wait(
         vec![throttled(Some("Retry-After: 3600"))],
         Duration::from_secs(30),
     );
-    assert!(matches!(outcome, Ok(WaitOutcome::NotRegistered(..))));
+    // Never "checks_not_registered": the checks were not observable at all.
+    assert_eq!(
+        outcome.err().map(|e| e.kind()),
+        Some(crate::rate_limit::RATE_LIMITED_KIND)
+    );
     assert_eq!(*clock.sleeps.borrow(), vec![Duration::from_secs(30)]);
+}
+
+#[test]
+fn a_zero_hint_cannot_spin_a_persistent_throttle() {
+    let failures = (0..100)
+        .map(|_| throttled(Some("Retry-After: 0")))
+        .collect();
+    let (outcome, clock, calls) = wait(failures, Duration::from_secs(30));
+    assert_eq!(
+        outcome.err().map(|e| e.kind()),
+        Some(crate::rate_limit::RATE_LIMITED_KIND)
+    );
+    // The 10s poll interval is the shortest wait: 30s of budget, 3 reads.
+    assert_eq!(calls, 3);
+    assert_eq!(*clock.sleeps.borrow(), vec![Duration::from_secs(10); 3]);
 }
 
 #[test]
