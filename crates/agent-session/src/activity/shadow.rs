@@ -407,6 +407,8 @@ fn sample(record: &SessionRecord, tmux_bin: &Path, phase: &TurnPhase) -> ShadowO
             Err(reason) => claude_agents::unavailable_observation(reason),
         };
     }
+    // Stamp before reading the pane so later output cannot look already observed.
+    let observed_at = now();
     let target = crate::managed_tmux_pane_target(&record.tmux_session);
     let title = command_output(
         tmux_bin,
@@ -423,7 +425,7 @@ fn sample(record: &SessionRecord, tmux_bin: &Path, phase: &TurnPhase) -> ShadowO
     ShadowObservationView {
         observer_version: SHADOW_VERSION.to_string(),
         rule_id: rule_id.to_string(),
-        observed_at: now(),
+        observed_at,
         projection: projection.to_string(),
         disagrees: disagrees(phase, projection),
         extra: serde_json::Map::new(),
@@ -537,6 +539,95 @@ mod tests {
             assert!(Instant::now() < deadline, "shadow sample timed out");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn codex_prompt_observation_is_reused_only_for_a_proven_quiet_window() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let context = CliContext {
+            state_dir: tmp.path().join("state"),
+            host: None,
+        };
+        let ago = |seconds: i64| {
+            Timestamp::now()
+                .checked_sub(jiff::SignedDuration::from_secs(seconds))
+                .unwrap()
+                .to_string()
+        };
+        let working = state(json!({
+            "schema_version": "agent-session.turn-state.v1", "phase": "working",
+            "phase_changed_at": now(), "revision": 10,
+            "source": {"kind": "provider_hook", "provider": "codex", "confidence": "observed"},
+            "semantic_event": {"kind": "progress", "observed_at": now()},
+            "current_turn": {"provider_turn_id": "turn-1", "started_at": now()}
+        }));
+        let counter = tmp.path().join("captures");
+        let tmux = tmp.path().join("fake-tmux");
+        fs::write(&tmux, format!(
+            "#!/bin/sh\ncase \"$1\" in\n display-message) printf 'Codex\\n' ;;\n capture-pane) printf 'capture\\n' >> {}; printf '› \\n' ;;\nesac\n",
+            shell_words::quote(counter.to_str().unwrap()),
+        )).unwrap();
+        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+        // Each case owns a session so an earlier detached sampler cannot hold
+        // the shadow lock of the next case.
+        let view = |id: &str, cached_revision: u64, activity: &str| {
+            let record = record(id, "launch-a", 1);
+            write_record(&context, &record);
+            let path = session_dir(&context, &record.id).join(SHADOW_FILE);
+            let _ = fs::remove_file(&counter);
+            fs::write(
+                &path,
+                serde_json::to_vec(&json!({
+                    "schema_version": SHADOW_DOCUMENT_VERSION, "runtime_id": "launch-a",
+                    "runtime_generation": 1, "activity_revision": cached_revision,
+                    "observation": {"observer_version": SHADOW_VERSION,
+                        "rule_id": "codex_prompt_visible", "observed_at": ago(20),
+                        "projection": "waiting", "disagrees": false}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            annotate_for_view(
+                &context,
+                &record,
+                "running",
+                &tmux,
+                working.clone(),
+                true,
+                Some(activity),
+            );
+            let deadline = Instant::now() + Duration::from_millis(400);
+            while !counter.exists() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            counter.exists()
+        };
+        assert!(
+            !view("quiet-a", 10, &ago(60)),
+            "quiet window must reuse the sample"
+        );
+        assert!(view("quiet-b", 10, &ago(5)), "newer activity must resample");
+        assert!(
+            view("quiet-c", 9, &ago(60)),
+            "a changed revision must resample"
+        );
+    }
+
+    #[test]
+    fn codex_observation_is_stamped_before_the_tmux_commands_run() {
+        // Output arriving while the capture runs must postdate the stamp, so a
+        // quiet-window reuse can never treat it as already observed.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let tmux = tmp.path().join("tmux");
+        fs::write(&tmux, "#!/bin/sh\nsleep 0.2\nprintf '› \\n'\n").unwrap();
+        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+        // Start 0.1 s before a second boundary so the two 0.2 s commands cross it.
+        let wait = 1_000_000_000 - i64::from(Timestamp::now().subsec_nanosecond()) - 100_000_000;
+        thread::sleep(Duration::from_nanos(wait.rem_euclid(1_000_000_000) as u64));
+        let started = Timestamp::now().as_second();
+        let observation = sample(&record("stamp", "launch-a", 1), &tmux, &TurnPhase::Waiting);
+        let observed = observation.observed_at.parse::<Timestamp>().unwrap();
+        assert_eq!(observed.as_second(), started);
     }
 
     #[test]

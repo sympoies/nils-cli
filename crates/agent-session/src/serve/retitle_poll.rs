@@ -19,7 +19,13 @@ pub(super) struct AutomaticRetitleCandidate {
 #[derive(Default)]
 pub(super) struct AutomaticRetitleTracker {
     entries: HashMap<String, AutomaticRetitleAttempt>,
+    // Candidates the canonical live view did not admit, such as a stopped
+    // session, keyed by tracking key with the request they were declined for.
+    declined: HashMap<String, (String, Instant)>,
 }
+
+/// A declined candidate is rechecked on a new request key or after this delay.
+const DECLINED_RECHECK: Duration = Duration::from_secs(60);
 
 struct AutomaticRetitleAttempt {
     attempts: u8,
@@ -44,6 +50,19 @@ impl AutomaticRetitleTracker {
         self.entries
             .get(key)
             .is_none_or(|attempt| attempt.ready(now))
+    }
+
+    pub(super) fn is_declined(&self, key: &str, request_key: &str, now: Instant) -> bool {
+        self.declined
+            .get(key)
+            .is_some_and(|(declined, until)| declined == request_key && now < *until)
+    }
+
+    pub(super) fn decline(&mut self, key: &str, request_key: &str, now: Instant) {
+        self.declined.insert(
+            key.to_string(),
+            (request_key.to_string(), now + DECLINED_RECHECK),
+        );
     }
 
     pub(super) fn begin(&mut self, key: &str, now: Instant) -> bool {
@@ -93,7 +112,8 @@ impl AutomaticRetitleTracker {
         }
     }
 
-    fn prune(&mut self) {
+    fn prune(&mut self, now: Instant) {
+        self.declined.retain(|_, (_, until)| now < *until);
         if self.entries.len() <= 4096 {
             return;
         }
@@ -241,6 +261,11 @@ pub(super) async fn auto_retitle_loop(state: Arc<ServeState>) {
         let now = Instant::now();
         candidates.retain(|candidate| {
             tracker.ready(&candidate.tracking_key, now)
+                && !tracker.is_declined(
+                    &candidate.tracking_key,
+                    &candidate.request.idempotency_key,
+                    now,
+                )
                 && !RetitleV3ContinuationGuard::is_registered(
                     &state.retitle_v3_continuations,
                     &crate::retitle_v3::request_operation_hash(&candidate.id, &candidate.request),
@@ -258,6 +283,20 @@ pub(super) async fn auto_retitle_loop(state: Arc<ServeState>) {
         else {
             continue;
         };
+        let admitted: HashSet<String> = sessions
+            .iter()
+            .filter_map(automatic_retitle_candidate)
+            .map(|candidate| candidate.tracking_key)
+            .collect();
+        for candidate in &candidates {
+            if !admitted.contains(&candidate.tracking_key) {
+                tracker.decline(
+                    &candidate.tracking_key,
+                    &candidate.request.idempotency_key,
+                    now,
+                );
+            }
+        }
         let mut tasks = JoinSet::new();
         let mut pending_keys = HashSet::new();
         for candidate in sessions.iter().filter_map(automatic_retitle_candidate) {
@@ -294,6 +333,86 @@ pub(super) async fn auto_retitle_loop(state: Arc<ServeState>) {
         for key in pending_keys {
             tracker.finish(&key, Err(&worker_failed), Instant::now());
         }
-        tracker.prune();
+        tracker.prune(Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    fn seed(context: &CliContext, id: &str, resume: bool, completed_turn: Option<&str>) {
+        let dir = context.state_dir.join("sessions").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut record = json!({
+            "schema_version": "agent-session.session.v1", "id": id, "agent": "codex",
+            "mode": "interactive", "title": null, "cwd": "/tmp",
+            "tmux_session": format!("hs-codex-{id}"), "prompt_file": null, "log_file": null,
+            "created_at": "2026-09-07T00:00:00Z", "updated_at": "2026-09-07T00:00:00Z",
+            "runtime": {"kind": "tmux", "tmux_session": format!("hs-codex-{id}"),
+                "generation": 1, "started_at": "2026-09-07T00:00:00Z", "launch_id": "launch-a"}
+        });
+        if resume {
+            record["provider_resume"] = json!({
+                "provider": "codex", "session_id": format!("provider-{id}"),
+                "captured_at": "2026-09-07T00:00:00Z", "capture_method": "fixture",
+                "resume_args": []
+            });
+        }
+        std::fs::write(
+            dir.join("session.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("activity.json"),
+            serde_json::to_vec(&json!({
+                "schema_version": "agent-session.activity.v1",
+                "runtime_id": "launch-a", "runtime_generation": 1,
+                "state": {
+                    "schema_version": "agent-session.turn-state.v1", "phase": "waiting",
+                    "phase_changed_at": "2026-09-07T00:00:00Z", "revision": 3,
+                    "source": {"kind": "provider_hook", "provider": "codex", "confidence": "authoritative"},
+                    "last_turn": completed_turn.map(|turn| json!({
+                        "provider_turn_id": turn,
+                        "completed_at": "2026-09-07T00:00:01Z", "outcome": "completed"
+                    }))
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn prefilter_keeps_only_sessions_with_resume_and_a_durable_turn() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let context = CliContext {
+            state_dir: tmp.path().to_path_buf(),
+            host: None,
+        };
+        seed(&context, "due", true, Some("turn-1"));
+        seed(&context, "no-resume", false, Some("turn-1"));
+        seed(&context, "no-turn", true, None);
+        let ids = discover_candidates(&context)
+            .into_iter()
+            .map(|candidate| candidate.id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["due".to_string()]);
+    }
+
+    #[test]
+    fn declined_candidate_is_skipped_until_its_request_or_the_recheck_changes() {
+        let start = Instant::now();
+        let mut tracker = AutomaticRetitleTracker::default();
+        assert!(!tracker.is_declined("turn", "request-1", start));
+        tracker.decline("turn", "request-1", start);
+        assert!(tracker.is_declined("turn", "request-1", start + Duration::from_secs(59)));
+        assert!(!tracker.is_declined("turn", "request-2", start + Duration::from_secs(1)));
+        assert!(!tracker.is_declined("turn", "request-1", start + DECLINED_RECHECK));
+        tracker.prune(start + DECLINED_RECHECK);
+        assert!(tracker.declined.is_empty());
     }
 }
