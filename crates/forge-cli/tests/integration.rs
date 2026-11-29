@@ -15,6 +15,7 @@ mod integration {
     mod exit_codes_full;
     mod fixture_lint;
     mod forgejo_http;
+    mod github_permission;
     mod gitlab_merge_fixture;
     mod hook_redeliver;
     mod inbox;

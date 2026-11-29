@@ -13,6 +13,7 @@ pub mod config;
 pub mod envelope;
 pub mod error;
 mod forgejo;
+mod github_permission;
 pub mod glab_version;
 mod identity;
 pub mod local;

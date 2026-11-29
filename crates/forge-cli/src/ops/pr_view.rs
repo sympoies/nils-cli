@@ -118,10 +118,13 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         ));
     }
 
-    let output = runner.run(&call)?;
+    let output = runner
+        .run(&call)
+        .map_err(|error| crate::github_permission::typed(error, "the pull request"))?;
     let mut payload = parse_view_output(&ctx, &output)?;
     if ctx.provider == Provider::GitHub && format == OutputFormat::Json {
-        crate::ops::pr_lifecycle::enrich(runner, &ctx, &mut payload)?;
+        crate::ops::pr_lifecycle::enrich(runner, &ctx, &mut payload)
+            .map_err(|error| crate::github_permission::typed(error, "the pull request"))?;
     }
     Ok(emit_success(
         schema_version_for(BINARY, SCHEMA, SCHEMA_VERSION),
@@ -140,7 +143,9 @@ pub(crate) fn compute<R: BackendRunner>(
     number: u64,
 ) -> Result<PrViewPayload, ForgeError> {
     let call = build_view_call(ctx, &number.to_string());
-    let output = runner.run(&call)?;
+    let output = runner
+        .run(&call)
+        .map_err(|error| crate::github_permission::typed(error, "the pull request"))?;
     parse_view_output(ctx, &output)
 }
 

@@ -301,7 +301,7 @@ fn snapshot_github<R: BackendRunner>(
         Err(err) if is_status_rollup_permission_error(&err) => {
             return snapshot_github_rest_fallback(runner, ctx, args);
         }
-        Err(err) => return Err(err),
+        Err(err) => return Err(crate::github_permission::typed(err, "check runs")),
     };
     let required_call = build_github_required_call(ctx, &args.id);
     let required_output = match run_github_checks_call(runner, &required_call) {
@@ -309,7 +309,7 @@ fn snapshot_github<R: BackendRunner>(
         Err(err) if is_status_rollup_permission_error(&err) => {
             return snapshot_github_rest_fallback(runner, ctx, args);
         }
-        Err(err) => return Err(err),
+        Err(err) => return Err(crate::github_permission::typed(err, "required checks")),
     };
     let mut snapshot = parse_github_snapshot_with_required_output(ctx, &output, &required_output)?;
     if snapshot.checks.is_empty()
@@ -345,29 +345,21 @@ fn snapshot_github_rest_fallback<R: BackendRunner>(
         args.required_only,
     )?);
 
-    Ok(aggregate_github_unknown_requiredness(
-        ctx,
-        checks,
-        args.required_only,
-    ))
+    aggregate_github_unknown_requiredness(ctx, checks, args.required_only)
 }
 
 fn aggregate_github_unknown_requiredness(
     ctx: &ProviderContext,
-    mut checks: Vec<CheckItem>,
+    checks: Vec<CheckItem>,
     required_only: bool,
-) -> PrChecksPayload {
+) -> Result<PrChecksPayload, ForgeError> {
+    // Requiredness is unreadable, so no rows means the required set is unknown:
+    // reporting a pending required check would invent one.
     if required_only && checks.is_empty() {
-        checks.push(CheckItem {
-            name: "github-status-rollup-requiredness-unknown".to_string(),
-            state: CheckState::Pending.as_str(),
-            url: None,
-            conclusion: None,
-            workflow: None,
-            required: true,
-            started_at: None,
-            completed_at: None,
-        });
+        return Err(crate::github_permission::denied(
+            "the required-check set (statusCheckRollup)",
+            None,
+        ));
     }
     let mut payload = aggregate(ctx, checks, required_only, None);
     if required_only {
@@ -375,7 +367,7 @@ fn aggregate_github_unknown_requiredness(
             .warnings
             .push("github_status_rollup_requiredness_unknown_all_rows_gated".to_string());
     }
-    payload
+    Ok(payload)
 }
 
 fn github_repo_slug(ctx: &ProviderContext) -> Result<&str, ForgeError> {
