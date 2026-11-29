@@ -5,7 +5,10 @@
 
 - Test-change confirmations stay valid across forge-cli releases that share the
   same test-change detector version; only a detector change (or an unknown
-  release) yields test_changes_version_mismatch.
+  release) yields test_changes_version_mismatch. Releases newer than the running
+  binary, prerelease/build suffixes and non-canonical numbers are unknown. The
+  detector bump is review-enforced; the rule and order are in
+  `detector_version.rs`.
 
 ### Why / context
 

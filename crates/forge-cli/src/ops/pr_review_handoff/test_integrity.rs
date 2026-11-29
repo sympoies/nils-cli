@@ -245,7 +245,7 @@ pub(super) fn ensure<R: BackendRunner>(
         env!("CARGO_PKG_VERSION")
     );
     let reproduction = format!("Test-only evidence reproduced: {digest}");
-    let prefix = "Test changes confirmed: ";
+    let prefix = "Test changes confirmed: sha256:";
     let mut confirmed = false;
     let mut skew = None;
     for line in report.lines() {
@@ -264,7 +264,7 @@ pub(super) fn ensure<R: BackendRunner>(
             continue;
         };
         if detector_version::of_release(version) == Some(detector_version::CURRENT) {
-            confirmed |= line_digest == digest;
+            confirmed |= digest.strip_prefix("sha256:") == Some(line_digest);
         } else {
             skew = Some(version);
         }

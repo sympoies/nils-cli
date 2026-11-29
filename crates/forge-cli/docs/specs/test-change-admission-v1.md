@@ -304,7 +304,12 @@ release table (`test_integrity/detector_version.rs`). A confirmation is valid
 while its release maps to the running detector version, so a forge-cli release
 that does not change test-change detection keeps published confirmations valid.
 The detector version changes only when the same head, base and declaration would
-produce different findings, finding keys, declaration parsing or digest input.
+produce different findings, finding keys, declaration parsing or digest input;
+review enforces that bump (raise the current version and append a table entry
+for the next release in the same change). Only canonical `major.minor.patch`
+releases no newer than the running binary map to a detector version; a
+prerelease or build suffix, a leading zero or a newer release is unknown, and the
+running version always maps to the current detector version.
 
 A confirmation from a release with a different (or unknown) detector version
 fails with `test_changes_version_mismatch`; re-preview with the current version

@@ -386,6 +386,15 @@ fn confirmation_from_another_detector_version_reports_version_skew() {
 }
 
 #[test]
+fn malformed_confirmation_line_is_unconfirmed_not_version_skew() {
+    let patch = assertion_patch();
+    let metadata = subject(HEAD, BASE, BODY);
+    let report = "Test changes confirmed: not-a-digest (forge-cli 1.44.0)";
+    let error = admit(metadata.clone(), metadata, &patch, report).unwrap_err();
+    assert_eq!(error.kind(), "test_changes_unconfirmed");
+}
+
+#[test]
 fn confirmation_from_another_version_with_the_same_detector_is_accepted() {
     let patch = assertion_patch();
     let metadata = subject(HEAD, BASE, BODY);
