@@ -359,10 +359,11 @@ fn console_operation_pre_registration_error_retains_created_id() {
         ],
         true,
     );
-    assert_eq!(output.code, 1, "{}", output.stdout_text());
+    assert_eq!(output.code, 20, "{}", output.stdout_text());
     let details = error_of(&output)["details"].clone();
     diagnostics(&details);
     assert_eq!(details["created_session_id"], "created-child");
+    assert_eq!(details["outcome"], "created_with_errors");
     assert_eq!(details["safe_to_retry"], false);
     assert!(!output.stdout_text().contains("fixture-sensitive-text"));
     let (status, result) = route(&serve, json!({"operation_id":operation(),"reconcile":true}));

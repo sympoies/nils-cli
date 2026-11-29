@@ -311,6 +311,9 @@ impl Receipt {
             }
             self.value["session"] = session;
             self.value["state"] = json!("created");
+            if let Err(error) = result {
+                self.value["failure_code"] = json!(error.code());
+            }
         } else if let Err(error) = result
             && (error
                 .details()
@@ -362,6 +365,10 @@ impl Receipt {
                 return Err(attestation::unavailable());
             }
             result["session"] = self.value["session"].clone();
+            if let Some(code) = self.value["failure_code"].as_str() {
+                result["reconciliation"]["state"] = json!(super::created_with_errors::OUTCOME);
+                result["reconciliation"]["failure_code"] = json!(code);
+            }
             return Ok(result);
         }
         if self.value["state"] != "ambiguous" || self.pending_attestation() {

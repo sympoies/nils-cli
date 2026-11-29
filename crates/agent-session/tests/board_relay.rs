@@ -113,6 +113,8 @@ impl Seen {
 struct AggregatorState {
     replies: VecDeque<String>,
     seen: Vec<Seen>,
+    /// Runs once per request, before the reply is written.
+    before_reply: Option<Box<dyn Fn() + Send>>,
 }
 
 /// A loopback HTTP/1.1 aggregator that answers each request with the next
@@ -179,6 +181,14 @@ impl Aggregator {
                     });
                     state.replies.pop_front()
                 };
+                if let Some(hook) = shared
+                    .lock()
+                    .expect("aggregator state")
+                    .before_reply
+                    .as_ref()
+                {
+                    hook();
+                }
                 let reply = reply.unwrap_or_else(|| raw(500, "{}", ""));
                 let _ = stream.write_all(reply.as_bytes());
             }
@@ -192,6 +202,10 @@ impl Aggregator {
             .expect("aggregator state")
             .replies
             .push_back(response);
+    }
+
+    fn before_reply(&self, hook: impl Fn() + Send + 'static) {
+        self.state.lock().expect("aggregator state").before_reply = Some(Box::new(hook));
     }
 
     fn reply_json(&self, status: u16, body: &Value) {
@@ -1721,6 +1735,9 @@ mod companion;
 
 #[path = "board_relay/console_operations.rs"]
 mod console_operations;
+
+#[path = "board_relay/console_partial.rs"]
+mod console_partial;
 
 #[path = "board_relay/delegation.rs"]
 mod delegation;
