@@ -6,6 +6,7 @@ mod git;
 mod github_app;
 mod https;
 mod policy;
+mod policy_parse;
 mod probe;
 mod quota_cache;
 mod rate_limit;
@@ -218,6 +219,9 @@ impl LoadedPolicy {
                 return app
                     .installation_token(&selection.target.host, &selection.profile, None)
                     .map(|(token, _)| token);
+            }
+            Credential::Unsupported { .. } => {
+                return Err(Error::new("identity_credential_kind_unsupported"));
             }
             Credential::GhUser { user } => {
                 let mut cmd = Command::new(gh);
