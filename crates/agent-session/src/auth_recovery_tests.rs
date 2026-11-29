@@ -262,7 +262,7 @@ fn auth_recovery_deadline_and_crash_ambiguity_never_restart_blindly() {
     for scenario in [
         "deadline",
         "resume_unknown",
-        "missing_baseline",
+        "other_account_baseline",
         "capability",
         "queued_account",
     ] {
@@ -271,8 +271,9 @@ fn auth_recovery_deadline_and_crash_ambiguity_never_restart_blindly() {
         let context = context(tmp.path());
         let tmux = fake_tmux(tmp.path());
         let mut record = failed_runtime(&context, tmp.path(), &tmux, true);
-        if scenario == "missing_baseline" {
-            record.extra.remove("claude_launch_publication");
+        if scenario == "other_account_baseline" {
+            record.extra.get_mut("claude_launch_publication").unwrap()["publication"]["account"] =
+                json!("beta");
             crate::write_session_record(&context, &record).unwrap();
         }
         if scenario == "capability" {
@@ -301,7 +302,7 @@ fn auth_recovery_deadline_and_crash_ambiguity_never_restart_blindly() {
             match scenario {
                 "deadline" => "publication_deadline",
                 "resume_unknown" => "resume_outcome_unknown",
-                "missing_baseline" => "launch_generation_missing",
+                "other_account_baseline" => "launch_generation_missing",
                 "capability" => "capability_missing",
                 _ => "binding_or_conversation_changed",
             }

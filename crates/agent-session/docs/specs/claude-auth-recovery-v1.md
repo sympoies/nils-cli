@@ -217,9 +217,18 @@ epoch. Binding revisions, timestamps, successful materialization and an old
 fields are not copied into checkpoints or recovery receipts.
 
 Compatibility launches remain supported without this capability. A runtime
-without a launch checkpoint reports `launch_generation_missing` on auth loss;
-it cannot safely infer which generation failed. Missing advertised capability
-reports `capability_missing`. Both remain quarantined. Enabling production
+without a launch checkpoint cannot tell which generation it holds, so it has
+no baseline to compare against. Its receipt records no baseline and, on its
+first poll, it adopts the first complete publication for the bound account
+through the same stop and canonical resume path, once. That publication may be
+the generation that already failed, or one older than a rotation still being
+delivered. The replacement is then unfenced with receipt `runtime_resumed`,
+never `recovered`. The replacement runtime records its own launch
+checkpoint, so a later failure needs a strictly newer generation as above.
+
+A checkpoint naming another account is contradictory evidence and reports
+`launch_generation_missing`. Missing advertised capability reports
+`capability_missing`. Both remain quarantined. Enabling production
 publication and launching tracked runtimes are deployment-owner duties.
 
 ## Bounded recovery and crash behavior

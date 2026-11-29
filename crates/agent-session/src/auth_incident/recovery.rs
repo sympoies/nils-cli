@@ -246,9 +246,12 @@ pub(crate) fn tick(
             .as_ref()
             .is_some_and(|r| r.generation == incident.runtime_generation.saturating_add(1))
             && matches!(receipt.state.as_str(), "resuming" | "awaiting_ready")
-            && generation::baseline(&record)
-                .zip(receipt.baseline.as_ref())
-                .is_some_and(|(new, old)| new.newer_than(old));
+            && generation::baseline(&record).is_some_and(|new| {
+                receipt
+                    .baseline
+                    .as_ref()
+                    .is_none_or(|old| new.newer_than(old))
+            });
         if resumed {
             receipt.new_runtime_incarnation = record.runtime.as_ref().map(|r| r.launch_id.clone());
             receipt.new_runtime_generation = record.runtime.as_ref().map(|r| r.generation);
@@ -262,8 +265,11 @@ pub(crate) fn tick(
     } else if receipt
         .baseline
         .as_ref()
-        .is_none_or(|b| b.account != account)
+        .is_some_and(|b| b.account != account)
     {
+        // A runtime launched without publication evidence has no baseline; it
+        // adopts the published generation below. Evidence for another account
+        // is contradictory and never adopted.
         blocked(&mut receipt, "launch_generation_missing");
     } else if receipt.state == "waiting_generation" {
         // Controller cadence must not consume the publication window early.
@@ -273,7 +279,7 @@ pub(crate) fn tick(
         } else {
             receipt.polls = receipt.polls.saturating_add(1);
             match generation::published(account) {
-                Ok(Some(p)) if p.newer_than(receipt.baseline.as_ref().unwrap()) => {
+                Ok(Some(p)) if receipt.baseline.as_ref().is_none_or(|b| p.newer_than(b)) => {
                     receipt.replacement = Some(p);
                     receipt.state = "stopping".into();
                     receipt.last_reason = None;
@@ -294,7 +300,7 @@ pub(crate) fn tick(
         let result = (|| {
             // Revalidate publication before stopping, including crash re-entry.
             let p = generation::published(account)?.ok_or_else(error)?;
-            if !p.newer_than(receipt.baseline.as_ref().ok_or_else(error)?) {
+            if receipt.baseline.as_ref().is_some_and(|b| !p.newer_than(b)) {
                 return Err(error());
             }
             if receipt
@@ -333,7 +339,10 @@ pub(crate) fn tick(
             if !account_matches(&record, account)
                 || conversation(&record) != Some(receipt.provider_session_id.as_str())
                 || !generation::baseline(&record).is_some_and(|new| {
-                    new.newer_than(receipt.baseline.as_ref().unwrap())
+                    receipt
+                        .baseline
+                        .as_ref()
+                        .is_none_or(|old| new.newer_than(old))
                         && receipt
                             .replacement
                             .as_ref()

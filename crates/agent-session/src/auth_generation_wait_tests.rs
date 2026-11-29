@@ -74,6 +74,63 @@ fn credential_wait_delayed_publication_survives_rapid_ticks_and_restarts_once() 
 }
 
 #[test]
+fn credential_wait_runtime_without_launch_generation_adopts_the_published_generation() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = broker(tmp.path(), &lock);
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let mut record = failed_runtime(&context, tmp.path(), &tmux, true);
+    // The running launch recorded no publication, and the new generation was
+    // already delivered to this host before the first recovery tick.
+    record.extra.remove("claude_launch_publication");
+    crate::write_session_record(&context, &record).unwrap();
+    crate::coordination::auth_effects::test_support::seed(&context, &record);
+    publish(tmp.path(), 2);
+    fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
+    let watcher = on_relaunched_prompt(&context, tmp.path(), &launch_id(&record).unwrap());
+    tick(&context, &record, &tmux, 100);
+    let receipt = recovery_receipt(&context);
+    assert_eq!(receipt["state"], "runtime_resumed", "{receipt}");
+    watcher.join().unwrap();
+    assert_eq!(receipt["polls"], 1);
+    assert_eq!(receipt["replayed"], false);
+    assert!(!receipt.to_string().contains("sensitive-canary"));
+    let current = load_session_record(&context, ID).unwrap();
+    assert_eq!(
+        current.runtime.as_ref().unwrap().generation,
+        record.runtime.as_ref().unwrap().generation + 1
+    );
+    assert!(failover_receipt(&context).is_null());
+    assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &current).is_ok());
+    tick(&context, &current, &tmux, 101);
+    assert_eq!(log(tmp.path()).matches("new-session").count(), 2);
+    // The replacement records its own checkpoint. A second failure on the
+    // same published generation waits for a newer one instead of adopting it
+    // again.
+    assert!(crate::claude_account::generation::baseline(&current).is_some());
+    crate::auth_incident::observe(
+        &context,
+        &current,
+        "synthetic-auth-failure",
+        crate::auth_incident::AuthSource::ClaudeStopFailure,
+        crate::activity::Confidence::Authoritative,
+        &jiff::Timestamp::now().to_string(),
+    )
+    .unwrap();
+    tick(&context, &current, &tmux, 110);
+    tick(&context, &current, &tmux, 140);
+    let store: Value = serde_json::from_slice(
+        &fs::read(crate::session_dir(&context, ID).join("auth-incidents.json")).unwrap(),
+    )
+    .unwrap();
+    let second = &store["incidents"][1]["same_account_recovery"];
+    assert_eq!(second["state"], "blocked", "{second}");
+    assert_eq!(second["last_reason"], "publication_deadline");
+    assert_eq!(log(tmp.path()).matches("new-session").count(), 2);
+}
+
+#[test]
 fn credential_wait_expires_at_thirty_seconds_without_new_publication() {
     let lock = GlobalStateLock::new();
     let tmp = tempfile::tempdir().unwrap();
