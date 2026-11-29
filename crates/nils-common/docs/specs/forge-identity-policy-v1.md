@@ -87,6 +87,22 @@ credential owner supplies that reference through the existing credential backend
 Neither kind changes credential storage, mints tokens, or switches gh accounts;
 `kind = "github_app"` is the one credential that mints its own token (below).
 
+### Credential kind forward compatibility
+
+A policy is shared by every toolchain version on a host, so a credential whose `kind`
+this version does not know (a kind added later) is accepted at parse time and kept
+without checking its other keys. Only selecting it for an operation refuses, with
+`identity_credential_kind_unsupported` naming the credential and its kind. Principals
+and profiles on known credentials keep working. This relaxes only the `kind` value:
+unknown keys inside a known kind, and inside every other table, still refuse, so a
+typo is never silently ignored. A `kind` that is missing, not a string, or not an
+identifier is invalid.
+
+`identity_policy_invalid` from a parse failure carries the failing table and key and a
+reason category (for example "profiles.account-a: unknown field `commit_nmae`"), never
+a value or a source line. Failures of the cross-reference checks after parsing stay
+bare.
+
 ### GitHub App installation credentials
 
 ```toml
@@ -563,7 +579,7 @@ Typed refusal codes include `identity_policy_invalid`, `identity_policy_version`
 `identity_repository_unknown`, `identity_unasserted_noninteractive`, `identity_rule_ambiguous`, `identity_path_conflict`,
 `identity_operation_denied`, `identity_target_unknown`, `identity_target_ambiguous`,
 `identity_gitlab_host_not_configured_add_gitlab_hosts`,
-`identity_credential_missing`, `identity_actor_unavailable`,
+`identity_credential_missing`, `identity_credential_kind_unsupported`, `identity_actor_unavailable`,
 `identity_actor_mismatch`, `identity_app_repository_missing`,
 `identity_signing_key_missing`, `identity_commit_mismatch`, and transport/override
 refusals. `forge-cli` maps policy refusals to DATA (65);

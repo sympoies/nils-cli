@@ -7,6 +7,8 @@
 mod cli_contract;
 #[path = "integration/forge_identity.rs"]
 mod forge_identity;
+#[path = "integration/forge_identity_credential_kind.rs"]
+mod forge_identity_credential_kind;
 #[path = "integration/markdown_table_canonicalization.rs"]
 mod markdown_table_canonicalization;
 #[path = "integration/provider_runtime_contract.rs"]

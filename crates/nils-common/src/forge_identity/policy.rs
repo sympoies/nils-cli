@@ -71,12 +71,21 @@ pub struct Profile {
     pub signing_fingerprint: String,
     pub operations: Vec<Operation>,
 }
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+/// Deserialized by `policy_parse`, which keeps a kind this version does not know as
+/// `Unsupported` so that only selecting it fails.
+#[derive(Debug, Clone)]
 pub enum Credential {
-    GhUser { user: String },
-    Env { name: String },
+    GhUser {
+        user: String,
+    },
+    Env {
+        name: String,
+    },
     GithubApp(super::GithubApp),
+    /// A credential of a kind introduced after this version; refused when selected.
+    Unsupported {
+        kind: String,
+    },
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -192,9 +201,7 @@ pub(super) fn identifier(s: &str) -> bool {
 }
 impl Policy {
     pub fn parse(text: &str) -> Result<Self> {
-        // Do not return TOML diagnostics: they include source lines and unknown field values.
-        let policy: Self =
-            toml::from_str(text).map_err(|_| Error::new("identity_policy_invalid"))?;
+        let policy = super::policy_parse::parse(text)?;
         policy.validate()?;
         Ok(policy)
     }
@@ -380,6 +387,15 @@ impl Policy {
     /// An App installation serves one account on one host. Refuse any other target, or a
     /// scope with no owner, before a provider call.
     fn check_credential_target(&self, profile: &Profile, target: &Target) -> Result<()> {
+        if let Some(Credential::Unsupported { kind }) = self.credentials.get(&profile.credential) {
+            return Err(Error::with_detail(
+                "identity_credential_kind_unsupported",
+                format!(
+                    "credential `{}` has kind `{kind}`, which this version does not support; upgrade the toolchain or select another profile",
+                    profile.credential
+                ),
+            ));
+        }
         let Some(Credential::GithubApp(app)) = self.credentials.get(&profile.credential) else {
             return Ok(());
         };
