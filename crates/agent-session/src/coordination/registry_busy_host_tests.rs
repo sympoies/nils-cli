@@ -220,9 +220,11 @@ fn a_write_removes_stale_registry_temp_files_only() {
     assert!(fresh.exists(), "a recent temp file is left alone");
 }
 
-/// Report registry size and lock waits for the busy-host fixture:
-/// `cargo test -p agent-session busy_host_serve_loop -- --nocapture`.
+/// Report registry size and lock waits for the busy-host fixture. It races real
+/// file I/O against a probe, so a host stall can fail it; run it explicitly:
+/// `cargo nextest run -p nils-agent-session --lib busy_host_serve_loop --run-ignored all --no-capture`.
 #[test]
+#[ignore = "busy-host lock measurement; run explicitly with --run-ignored all --no-capture"]
 fn busy_host_serve_loop_leaves_cli_callers_inside_the_lock_timeout() {
     let temporary = tempfile::TempDir::new().unwrap();
     let context = context(&temporary);

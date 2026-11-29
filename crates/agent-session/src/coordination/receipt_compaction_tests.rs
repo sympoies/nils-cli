@@ -222,3 +222,53 @@ fn a_late_retry_replays_a_thin_outcome_and_a_different_request_is_refused() {
     );
     assert!(registry.receipt_fences.is_empty());
 }
+
+#[test]
+fn auth_incident_resend_after_runtime_replacement_replays_the_fenced_message() {
+    let temporary = tempfile::TempDir::new().unwrap();
+    let context = crate::CliContext {
+        state_dir: temporary.path().join("state"),
+        host: None,
+    };
+    let now = super::super::now_epoch();
+    let key = "auth:incident-0001:observed";
+    let digest = "digest-0123456789abcdef-tail";
+    // Runtime A stored the owner notice; the owner acknowledged it six minutes ago.
+    let mut locked = super::super::lock_registry(&context).unwrap();
+    locked.registry.messages.push(message(
+        "notice-0001",
+        "acknowledged",
+        Some(now - TERMINAL_RETENTION_SECS - 60),
+    ));
+    super::super::store_receipt(
+        &mut locked.registry,
+        key.into(),
+        "session".into(),
+        "incarnation-a".into(),
+        "message-send".into(),
+        digest.into(),
+        json!({"message_id": "notice-0001", "state": "unread"}),
+        now,
+    )
+    .unwrap();
+    locked.save().unwrap();
+    drop(locked);
+    // Full maintenance compacts the receipt.
+    let locked = super::super::lock_registry(&context).unwrap();
+    assert!(locked.registry.receipts.is_empty());
+    drop(locked);
+
+    // Runtime B retries the same notice under the stable key.
+    let replay = super::super::auth_incident_receipt(&context, "session", key, digest).unwrap();
+    assert_eq!(
+        replay,
+        Some(json!({"message_id": "notice-0001", "receipt_compacted": true}))
+    );
+    let conflict = super::super::auth_incident_receipt(&context, "session", key, "another-digest")
+        .unwrap_err();
+    assert_eq!(conflict.code(), "idempotency-key-conflict");
+    assert_eq!(
+        super::super::auth_incident_receipt(&context, "other-session", key, digest).unwrap(),
+        None
+    );
+}

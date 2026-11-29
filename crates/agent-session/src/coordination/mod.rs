@@ -1562,7 +1562,13 @@ pub(crate) fn auth_incident_receipt(
             None,
         )),
         Some(receipt) => Ok(Some(receipt.outcome.clone())),
-        None => Ok(None),
+        None => receipt_compaction::sender_replay(
+            &locked.registry,
+            session,
+            key,
+            expected_digest,
+            now_epoch(),
+        ),
     }
 }
 

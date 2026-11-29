@@ -418,8 +418,14 @@ key, a 16-character digest prefix, the `message_id`, and the expiry
 same request replays `{"message_id": ..., "receipt_compacted": true}` instead of
 delivering again, and a different request under the same key returns
 `idempotency-key-reused`, as for a live receipt. Only the outcome payload is
-lost. Receipts evicted at a cap leave no fence. The counters and fences are
-additive registry fields that older readers ignore.
+lost; clients that parse a replayed outcome must accept this thin shape.
+
+A fence for a `message-send` receipt also keeps the sending principal and incarnation, so the
+provider-incident reconciliation (`auth_incident_receipt`) still matches its
+stable key across a runtime replacement and replays the fenced message. Receipts
+evicted at a cap leave no fence. The counters and fences are additive registry
+fields that older readers ignore; an older writer that rewrites the registry
+drops the fences.
 
 Registry writers remove `.registry.json.tmp-*` files older than ten minutes
 while holding the registry lock; every registry writer creates its temporary

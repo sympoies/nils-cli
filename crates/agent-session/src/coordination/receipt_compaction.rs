@@ -36,6 +36,19 @@ pub(crate) struct ReceiptFence {
     message_id: String,
     #[serde(rename = "e")]
     expires_at_epoch: i64,
+    /// Sender principal and incarnation of a `message-send` receipt, so the
+    /// provider-incident reconciliation can match the stable key across a
+    /// runtime replacement.
+    #[serde(rename = "p", default, skip_serializing_if = "Option::is_none")]
+    principal: Option<String>,
+    #[serde(rename = "i", default, skip_serializing_if = "Option::is_none")]
+    incarnation: Option<String>,
+}
+
+impl ReceiptFence {
+    fn thin_outcome(&self) -> Value {
+        json!({"message_id": self.message_id, "receipt_compacted": true})
+    }
 }
 
 fn digest_prefix(digest: &str) -> String {
@@ -59,9 +72,7 @@ pub(super) fn fence_replay(
         return Ok(None);
     };
     if fence.digest_prefix == digest_prefix(digest) {
-        return Ok(Some(
-            json!({"message_id": fence.message_id, "receipt_compacted": true}),
-        ));
+        return Ok(Some(fence.thin_outcome()));
     }
     Err(CliError::data(
         "idempotency-key-reused",
@@ -89,6 +100,39 @@ fn finished(
                     .is_some_and(|terminal| terminal <= now.saturating_sub(TERMINAL_RETENTION_SECS))
         }
     }
+}
+
+/// Provider-incident reconciliation for a compacted `message-send` receipt: the
+/// stable key is matched across every incarnation of the sending session.
+pub(super) fn sender_replay(
+    registry: &Registry,
+    session: &str,
+    key: &str,
+    digest: &str,
+    now: i64,
+) -> Result<Option<Value>, CliError> {
+    let Some(fence) = registry
+        .receipt_fences
+        .iter()
+        .find_map(|(stored_key, fence)| {
+            (fence.expires_at_epoch > now
+                && fence.principal.as_deref() == Some(session)
+                && fence.incarnation.as_deref().is_some_and(|incarnation| {
+                    *stored_key == super::receipt_key(session, incarnation, "message-send", key)
+                }))
+            .then_some(fence)
+        })
+    else {
+        return Ok(None);
+    };
+    if fence.digest_prefix != digest_prefix(digest) {
+        return Err(CliError::data(
+            "idempotency-key-conflict",
+            "authentication notification identity differs",
+            None,
+        ));
+    }
+    Ok(Some(fence.thin_outcome()))
 }
 
 /// Drop finished receipts and count them per principal. Returns whether the
@@ -124,6 +168,10 @@ pub(super) fn compact_finished(registry: &mut Registry, now: i64) -> bool {
                         digest_prefix: digest_prefix(&receipt.digest),
                         message_id: message_id.to_string(),
                         expires_at_epoch: receipt.expires_at_epoch,
+                        principal: (receipt.operation == "message-send")
+                            .then(|| receipt.principal.clone()),
+                        incarnation: (receipt.operation == "message-send")
+                            .then(|| receipt.incarnation.clone()),
                     },
                 );
             }
