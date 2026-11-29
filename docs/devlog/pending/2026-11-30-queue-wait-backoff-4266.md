@@ -12,17 +12,14 @@
   site.
 - The delivery runbook documents the expected provider calls for a 30-minute queue wait.
 
-
 ### Why / context
 
 - One queue wait made about 30 audited `api_write` provider calls per minute on a
   shared account, because it polled at a fixed interval and every GraphQL read
   counted as a write.
 
-
 ### Evidence
 
 - A fake-provider, fake-clock test counts 121 provider calls for a 30-minute
   wait on the previous code and 20 now (about 6x fewer), with no mutation after
   the enqueue.
-

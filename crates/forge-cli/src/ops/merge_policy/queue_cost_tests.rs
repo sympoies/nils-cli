@@ -207,7 +207,19 @@ fn a_rate_limit_that_outlasts_the_wait_is_reported_as_itself() {
     *provider.throttles.borrow_mut() = (0..100).map(|_| throttled(None)).collect();
     let err = wait(&provider, Duration::from_secs(600)).unwrap_err();
     assert_eq!(err.kind(), crate::rate_limit::RATE_LIMITED_KIND);
+    assert!(err.message().contains("enqueued, still waiting"));
     assert!(clock.elapsed.get() <= Duration::from_secs(600));
+}
+
+#[test]
+fn a_pull_request_merged_during_the_last_throttle_pause_reports_the_merge() {
+    let clock = FakeClock::new();
+    let provider = FakeProvider::new(&clock, Duration::from_secs(1));
+    *provider.throttles.borrow_mut() = vec![throttled(Some("HTTP/2 403\nretry-after: 900"))];
+    // The throttle pause is cut to the remaining wait; one last read still runs.
+    let merged = wait(&provider, Duration::from_secs(600)).unwrap();
+    assert_eq!(merged.as_deref(), Some("abc"));
+    assert_eq!(provider.calls.borrow().len(), 2);
 }
 
 #[test]

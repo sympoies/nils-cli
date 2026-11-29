@@ -303,6 +303,7 @@ pub fn wait_for_merge<R: BackendRunner, C: Clock>(
     let mut previous_entry: Option<String> = None;
     let mut unchanged_polls: u32 = 0;
     let mut throttled_streak: u32 = 0;
+    let mut final_read = false;
     loop {
         let call = graphql_call(
             ctx,
@@ -317,22 +318,24 @@ pub fn wait_for_merge<R: BackendRunner, C: Clock>(
             }
             Err(error) if error.kind() == crate::rate_limit::RATE_LIMITED_KIND => {
                 // Transient, like `pr wait-checks`: back off, bounded by the
-                // timeout, and read again. A throttle that outlasts the wait
-                // is reported as itself.
-                let remaining = timeout.saturating_sub(clock.now().duration_since(started));
-                if remaining.is_zero() {
-                    return Err(error);
+                // timeout, and read again. After the pause that exhausts the
+                // wait one last read still runs, so a pull request that merged
+                // meanwhile reports the merge; a throttle on that read is
+                // reported as itself, noting the pull request is enqueued.
+                if final_read {
+                    return Err(still_waiting(error));
                 }
                 throttled_streak = throttled_streak.saturating_add(1);
-                let pause = rate_limit_backoff::delay(
-                    error.detail(),
-                    throttled_streak,
-                    QUEUE_POLL_INTERVAL,
-                );
-                clock.sleep(pause.min(remaining));
-                if clock.now().duration_since(started) >= timeout {
-                    return Err(error);
+                let remaining = timeout.saturating_sub(clock.now().duration_since(started));
+                if !remaining.is_zero() {
+                    let pause = rate_limit_backoff::delay(
+                        error.detail(),
+                        throttled_streak,
+                        QUEUE_POLL_INTERVAL,
+                    );
+                    clock.sleep(pause.min(remaining));
                 }
+                final_read = clock.now().duration_since(started) >= timeout;
                 continue;
             }
             Err(error) => return Err(error),
@@ -407,6 +410,18 @@ pub fn wait_for_merge<R: BackendRunner, C: Clock>(
         let remaining = timeout.saturating_sub(clock.now().duration_since(started));
         clock.sleep(idle_backoff::delay(QUEUE_POLL_INTERVAL, unchanged_polls).min(remaining));
     }
+}
+
+fn still_waiting(error: ForgeError) -> ForgeError {
+    ForgeError::unavailable(
+        schema_err(),
+        crate::rate_limit::RATE_LIMITED_KIND,
+        format!(
+            "{}; the pull request is enqueued, still waiting; its final merge outcome is unknown",
+            error.message()
+        ),
+        error.detail().map(str::to_owned),
+    )
 }
 
 fn queue_timeout(
