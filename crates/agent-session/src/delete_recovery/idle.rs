@@ -201,10 +201,23 @@ fn require_waiting_activity(context: &CliContext, record: &SessionRecord) -> Res
     }
 }
 
+/// The refusal names the failed predicate; `state` carries the same slug.
 fn active(record: &SessionRecord, state: &str) -> CliError {
+    let message = match state {
+        "working" => "session is not idle: a turn is in progress",
+        "provider-event-pending" => "session is not idle: a provider event is still being recorded",
+        "completion-evidence-pending" => {
+            "session is not idle: its last turn has no native idle proof yet"
+        }
+        "provider-tool-pending" => "session is not idle: a provider tool call is still open",
+        "permission-prompt" => "session is not idle: a permission prompt is waiting",
+        "needs-input" => "session is not idle: the provider is waiting for input",
+        "stopped" => "session is not idle: its runtime is stopped",
+        _ => "session is not a running, idle runtime",
+    };
     CliError::data(
         "session-state-mismatch",
-        "session is not a running, idle runtime",
+        message,
         Some(json!({"id": record.id, "state": state})),
     )
 }

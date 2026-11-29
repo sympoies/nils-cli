@@ -16,8 +16,14 @@ pub(crate) fn check_idle_and_composer(
     deadline: Option<Instant>,
     check_composer: impl Fn() -> Result<(), CliError>,
 ) -> Result<(), CliError> {
-    if pending::unsettled(context, record).ok_or_else(|| unknown(record))? {
-        return Err(active(record, "provider-event-pending"));
+    match pending::claude_unsettled(context, record).ok_or_else(|| unknown(record))? {
+        None => {}
+        Some(pending::ClaudeUnsettled::ProviderEvent) => {
+            return Err(active(record, "provider-event-pending"));
+        }
+        Some(pending::ClaudeUnsettled::CompletionEvidence) => {
+            return Err(active(record, "completion-evidence-pending"));
+        }
     }
     require_waiting(context, record)?;
     require_native_idle(record, deadline)?;

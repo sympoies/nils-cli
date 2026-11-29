@@ -134,6 +134,43 @@ pub(crate) fn unsettled(context: &CliContext, record: &crate::SessionRecord) -> 
     )
 }
 
+/// Why a Claude session's durable activity transaction is not yet settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClaudeUnsettled {
+    /// A provider event still owns a journal or attention transaction.
+    ProviderEvent,
+    /// A Stop was accepted but no native idle proof was observed after it.
+    CompletionEvidence,
+}
+
+/// Like [`unsettled`], but a Stop whose post-Stop idle proof is already
+/// observed counts as settled. Reads never write activity, so such a Stop keeps
+/// its `pending_completion` until the next accepted event materializes it; the
+/// status view projects it as completed, and so must a guard reading it.
+pub(crate) fn claude_unsettled(
+    context: &CliContext,
+    record: &crate::SessionRecord,
+) -> Option<Option<ClaudeUnsettled>> {
+    let path = session_dir(context, &record.id).join(super::ACTIVITY_FILE);
+    let mut document = super::read_document(&path).ok()?;
+    if !super::activity_matches_runtime(&document, record) {
+        return None;
+    }
+    if document.pending_journal.is_some()
+        || !document.pending_attention.is_empty()
+        || document.overflow_attention.is_some()
+    {
+        return Some(Some(ClaudeUnsettled::ProviderEvent));
+    }
+    super::claude_completion::settle_claude_completion(context, record, &mut document);
+    Some(
+        document
+            .pending_completion
+            .is_some()
+            .then_some(ClaudeUnsettled::CompletionEvidence),
+    )
+}
+
 /// Detect unmatched Claude tool starts in the current runtime.
 pub(crate) fn open_claude_tools(
     context: &CliContext,
