@@ -8,13 +8,11 @@
   naming the credential and kind. `identity_policy_invalid` from a parse
   failure now names the failing table/key and a reason, never a value.
 
-
 ### Why / context
 
 - A policy gaining a new credential kind made every older binary on a host
   refuse all identity operations with a bare error, even for principals that
   never use it. Unknown keys inside known tables still refuse.
-
 
 ### Evidence
 
