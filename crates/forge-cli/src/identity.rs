@@ -11,6 +11,7 @@ use nils_common::cli_contract::{OutputFormat, schema_version_for};
 use nils_common::forge_identity::{self as identity, Authorization, Operation, Target};
 use serde::Serialize;
 use std::cell::RefCell;
+use std::path::PathBuf;
 
 thread_local! { static SCOPE: RefCell<Option<(Target, Operation)>> = const { RefCell::new(None) }; }
 pub struct Scope(Option<(Target, Operation)>);
@@ -300,6 +301,31 @@ fn prepare_api_inner(
     call: &BackendCall,
     cmd: &mut std::process::Command,
 ) -> Result<Option<Authorization>, ForgeError> {
+    let Some(authority) = api_authority(call)? else {
+        return Ok(None);
+    };
+    let auth = authority
+        .policy
+        .authorize(
+            &authority.target,
+            authority.path.as_deref(),
+            authority.operation,
+            &call.program.executable(),
+        )
+        .map_err(error)?;
+    auth.apply_api(cmd);
+    Ok(Some(auth))
+}
+/// The configured policy and the target and operation a managed API call is
+/// authorized for.
+struct ApiAuthority {
+    policy: identity::LoadedPolicy,
+    target: Target,
+    operation: Operation,
+    path: Option<PathBuf>,
+}
+/// `None` when no identity policy applies.
+fn api_authority(call: &BackendCall) -> Result<Option<ApiAuthority>, ForgeError> {
     let Some(policy) = identity::load().map_err(error)? else {
         return Ok(None);
     };
@@ -321,16 +347,23 @@ fn prepare_api_inner(
     }
     let operation = scope.map(|(_, o)| o).unwrap_or(Operation::ApiWrite);
     let path = identity::managed_path_optional(None).map_err(error)?;
-    let auth = policy
-        .authorize(
-            &target,
-            path.as_deref(),
-            operation,
-            &call.program.executable(),
-        )
-        .map_err(error)?;
-    auth.apply_api(cmd);
-    Ok(Some(auth))
+    Ok(Some(ApiAuthority {
+        policy,
+        target,
+        operation,
+        path,
+    }))
+}
+/// The identity a managed call runs as, for sharing its rate-limit readings with
+/// other processes. `None` without an identity policy or a readable credential.
+pub(crate) fn quota_scope(call: &BackendCall) -> Option<identity::QuotaScope> {
+    let authority = api_authority(call).ok()??;
+    authority.policy.quota_scope(
+        &authority.target,
+        authority.path.as_deref(),
+        authority.operation,
+        &call.program.executable(),
+    )
 }
 #[derive(Serialize)]
 struct Explanation {

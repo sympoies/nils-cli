@@ -1,11 +1,13 @@
-//! Process-local reuse of a successful actor verification.
+//! Process-local and cross-process reuse of a successful actor verification.
 //!
 //! An entry maps a one-way digest of the credential and the verified identity
 //! to the verified actor. The credential itself is never stored. Only a success
 //! is cached; a refusal or mismatch leaves no entry. Entries expire after
-//! [`TTL`] and are dropped when a managed call reports a rejected credential.
+//! [`TTL`] in memory and [`DISK_TTL`] on disk (see [`super::disk_cache`]), and
+//! are dropped from both when a managed call reports a rejected credential.
+use super::disk_cache::{self, Lock, Store};
 use super::{Authorization, probe};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::process::Output;
@@ -13,6 +15,9 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const TTL: Duration = Duration::from_secs(10 * 60);
+const DISK_TTL: Duration = Duration::from_secs(5 * 60);
+/// Longest a process waits for another process that is verifying the same host.
+const FLIGHT_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(super) type Key = [u8; 32];
 
@@ -27,7 +32,7 @@ pub(super) struct ActorVerification {
     /// Held until the verification is dropped, so concurrent callers wait for the
     /// commit instead of probing again.
     #[serde(skip)]
-    _flight: Option<MutexGuard<'static, ()>>,
+    _flight: Option<Flight>,
 }
 
 impl ActorVerification {
@@ -36,8 +41,34 @@ impl ActorVerification {
     pub(super) fn commit(&self) {
         if let Some((key, actor)) = &self.pending {
             store_at(*key, actor, &self.verified_at, probe::now());
+            if let Some(store) = Store::open(true) {
+                store.write(
+                    &entry_name(key),
+                    &DiskEntry {
+                        actor: actor.clone(),
+                        verified_at: self.verified_at.clone(),
+                    },
+                );
+            }
         }
     }
+}
+
+#[derive(Serialize, Deserialize)]
+struct DiskEntry {
+    actor: String,
+    verified_at: String,
+}
+
+fn entry_name(key: &Key) -> String {
+    format!("actor-{}", disk_cache::hex(key))
+}
+
+/// Held while a missing verification is probed and audited, so concurrent managed
+/// calls, in this process and in others, wait for it and reuse the result.
+pub(super) struct Flight {
+    _local: MutexGuard<'static, ()>,
+    _disk: Option<Lock>,
 }
 
 struct Entry {
@@ -49,10 +80,15 @@ struct Entry {
 static CACHE: LazyLock<Mutex<BTreeMap<Key, Entry>>> = LazyLock::new(Default::default);
 static VERIFYING: Mutex<()> = Mutex::new(());
 
-/// Held while a missing verification is probed and audited, so concurrent managed
-/// calls in one process wait for it and reuse the result instead of each probing.
-pub(super) fn single_flight() -> MutexGuard<'static, ()> {
-    VERIFYING.lock().unwrap_or_else(|e| e.into_inner())
+/// Take the single-flight for a missing verification. The cross-process lock is
+/// best effort: when it cannot be taken in time the caller probes unguarded.
+pub(super) fn single_flight() -> Flight {
+    let local = VERIFYING.lock().unwrap_or_else(|e| e.into_inner());
+    let disk = Store::open(true).and_then(|store| store.lock("verify", FLIGHT_TIMEOUT).ok());
+    Flight {
+        _local: local,
+        _disk: disk,
+    }
 }
 
 /// Digest of everything the verification depends on. A human profile is bound to
@@ -69,6 +105,7 @@ pub(super) fn key(auth: &Authorization) -> Key {
         "forge-identity-actor-verification-v1",
         &auth.token,
         &state.to_string_lossy(),
+        &auth.selection.principal,
         &target.host,
         profile.expected_login.as_deref().unwrap_or(""),
         profile.app_slug.as_deref().unwrap_or(""),
@@ -109,24 +146,24 @@ fn store_at(key: Key, actor: &str, verified_at: &str, now: Instant) {
 
 /// The verified actor and its verification time while the entry is fresh.
 pub(super) fn lookup(auth: &Authorization) -> Option<(String, ActorVerification)> {
-    lookup_at(&key(auth), probe::now()).map(|(actor, verified_at)| {
-        (
-            actor,
-            ActorVerification {
-                cached: true,
-                verified_at,
-                pending: None,
-                _flight: None,
-            },
-        )
-    })
+    let key = key(auth);
+    let (actor, verified_at) = lookup_at(&key, probe::now()).or_else(|| {
+        let entry: DiskEntry = Store::open(false)?.read(&entry_name(&key), DISK_TTL)?;
+        Some((entry.actor, entry.verified_at))
+    })?;
+    Some((
+        actor,
+        ActorVerification {
+            cached: true,
+            verified_at,
+            pending: None,
+            _flight: None,
+        },
+    ))
 }
 
 /// Report a successful probe. It is cached only when the caller commits it.
-pub(super) fn fresh(
-    auth: &Authorization,
-    flight: Option<MutexGuard<'static, ()>>,
-) -> ActorVerification {
+pub(super) fn fresh(auth: &Authorization, flight: Option<Flight>) -> ActorVerification {
     ActorVerification {
         cached: false,
         verified_at: jiff::Timestamp::now().to_string(),
@@ -142,10 +179,11 @@ impl Authorization {
         if output.status.success() || !(rejected(&output.stderr) || rejected(&output.stdout)) {
             return;
         }
-        CACHE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&key(self));
+        let key = key(self);
+        CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+        if let Some(store) = Store::open(false) {
+            store.remove(&entry_name(&key));
+        }
     }
 }
 
@@ -163,7 +201,8 @@ fn rejected(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pretty_assertions::assert_eq;
+    use nils_test_support::EnvGuard;
+    use pretty_assertions::{assert_eq, assert_ne};
 
     #[test]
     fn an_entry_expires_after_the_ttl() {
@@ -210,6 +249,13 @@ mod tests {
         }
     }
 
+    /// Keep the on-disk cache of these tests out of the real state directory.
+    fn isolated_state(lock: &nils_test_support::GlobalStateLock) -> (tempfile::TempDir, EnvGuard) {
+        let state = tempfile::tempdir().unwrap();
+        let guard = EnvGuard::set(lock, "XDG_STATE_HOME", state.path().to_str().unwrap());
+        (state, guard)
+    }
+
     fn reused(stored: &Authorization, other: &Authorization) -> bool {
         fresh(stored, None).commit();
         lookup(other).is_some()
@@ -217,7 +263,8 @@ mod tests {
 
     #[test]
     fn a_verification_is_reused_only_for_the_same_credential_host_and_login() {
-        let _lock = nils_test_support::GlobalStateLock::new();
+        let lock = nils_test_support::GlobalStateLock::new();
+        let _state = isolated_state(&lock);
         let base = auth("unit-human-token", "github.com", "o/r", Some("alice"), None);
         assert!(reused(&base, &base));
         for different in [
@@ -254,7 +301,8 @@ mod tests {
 
     #[test]
     fn an_app_verification_is_bound_to_its_slug_id_and_checked_repository() {
-        let _lock = nils_test_support::GlobalStateLock::new();
+        let lock = nils_test_support::GlobalStateLock::new();
+        let _state = isolated_state(&lock);
         let base = auth(
             "unit-app-token",
             "github.com",
@@ -288,6 +336,26 @@ mod tests {
         ] {
             assert!(!reused(&base, &different));
         }
+    }
+
+    #[test]
+    fn a_rate_limit_reading_is_bound_to_credential_principal_and_host() {
+        use super::super::quota_cache::QuotaScope;
+        let name = |token: &str, host: &str, principal: &str| {
+            let mut a = auth(token, host, "o/r", Some("alice"), None);
+            a.selection.principal = principal.to_owned();
+            QuotaScope::new(&a.selection, token).name().to_owned()
+        };
+        let base = name("unit-token", "github.com", "one");
+        assert_eq!(base, name("unit-token", "github.com", "one"));
+        for different in [
+            name("unit-token-2", "github.com", "one"),
+            name("unit-token", "ghe.example.com", "one"),
+            name("unit-token", "github.com", "two"),
+        ] {
+            assert_ne!(base, different);
+        }
+        assert!(!base.contains("unit-token"));
     }
 
     #[test]

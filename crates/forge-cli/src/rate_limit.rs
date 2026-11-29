@@ -31,6 +31,12 @@
 //! can no longer drift — a newly-added op cannot silently ship ungated. A guard
 //! test (`ops_construct_runner_via_factory`) enforces the convention.
 //!
+//! **Cross-process reuse.** With an identity policy, a healthy reading is also
+//! kept for [`nils_common::forge_identity::QuotaScope`]'s short TTL in an
+//! owner-only cache bound to the host, principal and a digest of the credential,
+//! so short-lived processes of one identity skip the probe while it is fresh.
+//! A `backend_rate_limited` failure drops it.
+//!
 //! The gate is enabled by default and tuned through the environment:
 //!   - `FORGE_CLI_RATE_LIMIT_GATE=off|0|false|no` disables it entirely.
 //!   - `FORGE_CLI_RATE_LIMIT_MIN_REMAINING` (default 50) — proceed immediately
@@ -48,6 +54,7 @@ use crate::backend::{
 };
 use crate::error::ForgeError;
 use crate::ops::pr_wait_checks::{Clock, SystemClock};
+use nils_common::forge_identity::QuotaScope;
 
 /// `error.kind` emitted by the backend when a call is throttled. The gate keys
 /// its reactive retry off this discriminator.
@@ -182,6 +189,8 @@ pub struct RateLimitedRunner<R, C> {
     /// authority (including any non-default HTTPS port) in the key prevents one
     /// host's budget from authorizing work against another host.
     probe_cache: Mutex<HashMap<String, (Instant, u64)>>,
+    /// Resolves the identity whose reading other processes may reuse.
+    quota_scope: fn(&BackendCall) -> Option<QuotaScope>,
 }
 
 /// The default backend runner for every production op `run()` entrypoint, and
@@ -197,7 +206,9 @@ pub struct RateLimitedRunner<R, C> {
 /// op is safe. A guard test enforces that ops use this factory rather than a
 /// bare runner.
 pub fn default_runner() -> RateLimitedRunner<ProcessRunner, SystemClock> {
-    RateLimitedRunner::new(ProcessRunner, SystemClock, GateConfig::from_env())
+    let mut runner = RateLimitedRunner::new(ProcessRunner, SystemClock, GateConfig::from_env());
+    runner.quota_scope = crate::identity::quota_scope;
+    runner
 }
 
 impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
@@ -207,6 +218,7 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
             clock,
             config,
             probe_cache: Mutex::new(HashMap::new()),
+            quota_scope: |_| None,
         }
     }
 
@@ -215,19 +227,47 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
     }
 
     /// Best-effort read of the current GraphQL remaining budget for `host`.
-    fn probe_remaining(&self, host: &str, timeout: Option<Duration>) -> Option<u64> {
+    ///
+    /// A healthy reading another process of the same identity took recently is
+    /// reused without probing; a throttled one is never shared, so a stale low
+    /// reading cannot prolong a wait.
+    fn probe_remaining(
+        &self,
+        call: &BackendCall,
+        host: &str,
+        timeout: Option<Duration>,
+    ) -> Option<u64> {
         let timeout = timeout.map(|budget| budget.min(PROBE_TIMEOUT));
         if timeout.is_some_and(|duration| duration.is_zero()) {
             return None;
+        }
+        let scope = (self.quota_scope)(call);
+        if let Some(remaining) = scope.as_ref().and_then(QuotaScope::graphql_remaining)
+            && remaining > self.config.min_remaining
+        {
+            return Some(remaining);
         }
         let output = self
             .inner
             .run_with_timeout(&probe_call(host), timeout.or(Some(PROBE_TIMEOUT)))
             .ok()?;
-        parse_graphql_remaining(&output.stdout)
+        let remaining = parse_graphql_remaining(&output.stdout)?;
+        if let Some(scope) = &scope {
+            if remaining > self.config.min_remaining {
+                scope.record_graphql_remaining(remaining);
+            } else {
+                scope.forget();
+            }
+        }
+        Some(remaining)
     }
 
-    fn cached_remaining(&self, host: &str, timeout: Option<Duration>) -> Option<u64> {
+    fn cached_remaining(
+        &self,
+        call: &BackendCall,
+        host: &str,
+        timeout: Option<Duration>,
+    ) -> Option<u64> {
         let observed = self
             .probe_cache
             .lock()
@@ -239,7 +279,7 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
         {
             return Some(remaining);
         }
-        let remaining = self.probe_remaining(host, timeout)?;
+        let remaining = self.probe_remaining(call, host, timeout)?;
         let taken_at = self.clock.now();
         let mut cache = self.probe_cache.lock().unwrap_or_else(|e| e.into_inner());
         let current = cache.get(host).copied();
@@ -270,7 +310,10 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
     }
 
     /// Drop only the cached reading for the authority that was throttled.
-    fn invalidate_cache(&self, host: &str) {
+    fn invalidate_cache(&self, call: &BackendCall, host: &str) {
+        if let Some(scope) = (self.quota_scope)(call) {
+            scope.forget();
+        }
         self.probe_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -280,6 +323,7 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
     /// Poll the host-bound rate-limit endpoint until healthy or bounded wait.
     fn wait_until_healthy(
         &self,
+        call: &BackendCall,
         host: &str,
         outer_start: Instant,
         outer_timeout: Option<Duration>,
@@ -290,7 +334,7 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
             if outer_left.is_some_and(|duration| duration.is_zero()) {
                 return;
             }
-            match self.cached_remaining(host, outer_left) {
+            match self.cached_remaining(call, host, outer_left) {
                 None => return,
                 Some(remaining) if remaining > self.config.min_remaining => {
                     if self.reserve_cached_budget(host) {
@@ -341,11 +385,11 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
         }
         let host = call.resolved_host().unwrap_or("github.com");
         let started = self.clock.now();
-        self.wait_until_healthy(host, started, timeout);
+        self.wait_until_healthy(call, host, started, timeout);
         let call_timeout = require_remaining_budget(self.clock.now(), started, timeout)?;
         match run(call, call_timeout) {
             Err(err) if err.kind() == RATE_LIMITED_KIND => {
-                self.invalidate_cache(host);
+                self.invalidate_cache(call, host);
                 let retry_left = require_remaining_budget(self.clock.now(), started, timeout)?;
                 let nap = retry_left
                     .map(|budget| budget.min(self.config.poll_interval))
@@ -354,7 +398,7 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
                     return Err(backend_timeout(timeout));
                 }
                 self.clock.sleep(nap);
-                self.wait_until_healthy(host, started, timeout);
+                self.wait_until_healthy(call, host, started, timeout);
                 let retry_timeout = require_remaining_budget(self.clock.now(), started, timeout)?;
                 run(call, retry_timeout)
             }

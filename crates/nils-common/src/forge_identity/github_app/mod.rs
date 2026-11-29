@@ -88,7 +88,7 @@ impl GithubApp {
     /// came from the cache. `rejected` is a token the provider just refused: a
     /// cached copy of it is replaced, while a token another process has since
     /// cached is reused.
-    fn installation_token(
+    pub(super) fn installation_token(
         &self,
         host: &str,
         profile: &Profile,

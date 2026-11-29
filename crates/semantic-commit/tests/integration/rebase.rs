@@ -99,6 +99,9 @@ fn continuation_refusals_preserve_staged_resolution_and_redact_diagnostics() {
         assert_eq!(fs::read(&index).unwrap(), original_index);
         fs::write(path, original).unwrap();
     }
+    // A recent actor verification is shared across processes; drop it so the
+    // wrong actor below is probed instead of the earlier success being reused.
+    let _ = fs::remove_dir_all(f.root.path().join("state/forge-cli/cache"));
     f.stubs.write_exe(
         "gh",
         "#!/bin/sh\nprintf '%s\\n' '{\"login\":\"wrong-actor\"}'\n",
