@@ -424,11 +424,10 @@ pub(crate) fn tick(
                 return Err(error());
             }
             let _fence = crate::restart::auth_recovery::fence(context, &record)?;
-            // A committed stop can recover an already-stopped boundary. For
-            // a running pane, always use the shared live Claude idle guard.
-            let guard = if receipt.state != "deferred_until_idle"
-                && crate::session_status(context, tmux, &record) == "stopped"
-            {
+            // A runtime that is already stopped has no pane to guard and is
+            // resumed at once, as is a committed stop recovered after a crash.
+            // For a running pane, always use the shared live Claude idle guard.
+            let guard = if crate::session_status(context, tmux, &record) == "stopped" {
                 None
             } else {
                 match idle::require_running(context, &record, tmux)

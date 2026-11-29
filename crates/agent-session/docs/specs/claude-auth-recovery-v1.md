@@ -192,6 +192,8 @@ composer. Busy or unverified idleness defers restart. The next idle tick
 reuses the proof if the publication is still current. The restart preserves
 the same account and canonical provider conversation, uses the normal host
 notice configuration, and does not force an active or indeterminate session.
+A runtime that is already stopped when its publication verifies has no pane
+to guard, so it is resumed at once through the same path rather than deferred.
 
 The optional `auth_recovery` board and glance field records the account
 nickname, generation, whether provider verification succeeded, and outcome

@@ -7,6 +7,7 @@
   and project typed per-session outcomes in board and glance.
 - Share the conditional-retirement idle guard with recovery. Resume verified
   idle sessions and wait for the next idle point on busy sessions.
+  A runtime already stopped when its publication verifies is resumed at once.
 
 ### Why / context
 
