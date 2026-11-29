@@ -3,6 +3,9 @@ use super::*;
 use crate::backend::{BackendOutput, BackendSuccess};
 #[cfg(test)]
 mod deadline_tests;
+mod rate_limit_backoff;
+#[cfg(test)]
+mod rate_limit_tests;
 
 struct DeadlineRunner<'a, R, C> {
     inner: &'a R,
@@ -80,10 +83,31 @@ pub(super) fn poll_until_terminal_or_timeout<R: BackendRunner, C: Clock>(
     // Incomplete snapshots cannot replace the last fully observed state.
     let mut last = pr_checks::aggregate(ctx, Vec::new(), args.required_only, None);
     last.state = "pending";
+    let mut throttled_streak: u32 = 0;
     loop {
         let result = pr_checks::snapshot_for_gate(&runner, global, ctx, snapshot_args);
         let snapshot = match result {
-            Ok(snapshot) => snapshot,
+            Ok(snapshot) => {
+                throttled_streak = 0;
+                snapshot
+            }
+            Err(error) if error.kind() == crate::rate_limit::RATE_LIMITED_KIND => {
+                // Transient: back off (bounded by the budget) and re-read. A
+                // throttle that outlasts the budget is reported as itself, not
+                // as a head whose checks never registered.
+                if clock.now() >= deadline {
+                    return Err(error);
+                }
+                throttled_streak = throttled_streak.saturating_add(1);
+                let wait =
+                    rate_limit_backoff::delay(error.detail(), throttled_streak, args.interval);
+                let remaining = deadline.saturating_duration_since(clock.now());
+                clock.sleep(wait.min(remaining));
+                if clock.now() >= deadline {
+                    return Err(error);
+                }
+                continue;
+            }
             Err(error) if error.kind() == "backend_timeout" || clock.now() >= deadline => {
                 // Classify every expiry from admitted history. A partial read
                 // must not turn a never-observed check into a registered one.
