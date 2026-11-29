@@ -23,11 +23,23 @@ use super::{
 /// Usage rows reported by `message audit`, largest principals first.
 const MAX_USAGE_ROWS: usize = 16;
 
-/// Per-principal record of receipts evicted to admit new work.
+/// Per-principal record of receipts evicted at a cap to admit new work and of
+/// finished receipts compacted proactively (see `receipt_compaction`). The
+/// compaction fields are additive: older readers ignore them.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(crate) struct ReceiptEviction {
     pub evicted: u64,
     pub last_evicted_at_epoch: i64,
+    #[serde(default)]
+    pub compacted: u64,
+    #[serde(default)]
+    pub last_compacted_at_epoch: i64,
+}
+
+impl ReceiptEviction {
+    pub(super) fn last_activity_epoch(&self) -> i64 {
+        self.last_evicted_at_epoch.max(self.last_compacted_at_epoch)
+    }
 }
 
 fn finished(receipt: &IdempotencyReceipt, messages: &HashMap<&str, &str>, now: i64) -> bool {
@@ -112,7 +124,7 @@ pub(super) fn make_room(
     let cutoff = now.saturating_sub(RECEIPT_TTL_SECS);
     registry
         .receipt_evictions
-        .retain(|_, record| record.last_evicted_at_epoch > cutoff);
+        .retain(|_, record| record.last_activity_epoch() > cutoff);
     let record = registry
         .receipt_evictions
         .entry(principal.to_string())
@@ -159,13 +171,22 @@ pub(super) fn usage(
                 "evicted": eviction.map_or(0, |record| record.evicted),
                 "last_evicted_at": eviction
                     .map(|record| super::timestamp(record.last_evicted_at_epoch)),
+                "compacted": eviction.map_or(0, |record| record.compacted),
             })
         })
         .collect();
+    let compacted: u64 = evictions.values().map(|record| record.compacted).sum();
+    let last_compacted_at = evictions
+        .values()
+        .map(|record| record.last_compacted_at_epoch)
+        .max()
+        .filter(|epoch| *epoch > 0)
+        .map(super::timestamp);
     json!({
         "count": receipts.len(),
         "limit": MAX_RECEIPTS_GLOBAL,
         "principal_count": principal_count,
+        "compaction": {"compacted": compacted, "last_compacted_at": last_compacted_at},
         "principals": principals,
     })
 }

@@ -353,7 +353,7 @@ fn migrated_carried_mail_uses_its_current_incarnation_admission_time() {
 }
 
 #[test]
-fn receive_principal_at_receipt_cap_still_accepts_new_delivery() {
+fn receive_principal_with_finished_receipts_still_accepts_new_delivery() {
     let (_temp, context) = tests::fixture();
     let recent = tests::envelope();
     receive(&context, "destination", recent.clone()).unwrap();
@@ -392,8 +392,10 @@ fn receive_principal_at_receipt_cap_still_accepts_new_delivery() {
     assert_eq!(replay["message_id"], json!(recent.message_id));
     let locked = lock_registry(&context).unwrap();
     assert_eq!(locked.registry.messages.len(), 2);
+    // Full maintenance compacts the finished receipts before the cap is reached.
+    let record = &locked.registry.receipt_evictions[RECEIVE_PRINCIPAL];
     assert_eq!(
-        locked.registry.receipt_evictions[RECEIVE_PRINCIPAL].evicted,
-        1
+        (record.evicted, record.compacted),
+        (0, (super::super::MAX_RECEIPTS_PER_PRINCIPAL - 1) as u64)
     );
 }

@@ -46,7 +46,8 @@ Full registry maintenance prunes expired replay receipts and compacts the oldest
 expired, or deleted mail until both terminal-history limits hold. This may
 shorten terminal audit history below its normal retention window. Live unread
 and read mail are preserved. Unexpired idempotency receipts retain their
-original replay window and are never evicted by history compaction. Registry
+original replay window and are never evicted by history compaction; finished receipts follow
+[receipt compaction](session-coordination-v1.md#idempotency). Registry
 writes use compact JSON; existing pretty-printed registries remain readable.
 
 Self-recursive/cyclic reply chains, invalid UTF-8, controls forbidden by the

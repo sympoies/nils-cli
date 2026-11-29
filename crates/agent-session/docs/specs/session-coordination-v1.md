@@ -402,6 +402,21 @@ principal with the latest eviction time; a record idle for one receipt TTL is
 removed lazily by a later eviction. A replay of an evicted key reads as a fresh request, so only finished
 work is ever exposed to that, and only once the principal is full.
 
+Full registry maintenance also compacts finished receipts proactively, so the
+registry does not stay near its high-water mark. A receipt is compacted when
+its outcome names a message that has been `acknowledged`, `expired`, or
+`deleted` for at least five minutes (the terminal retention window), or that is
+no longer retained. Receipts for `unread` or `read` messages, receipts whose
+outcome names no message, and receipts whose expiry lies more than one receipt
+TTL ahead (remote receive receipts, which keep the envelope replay window) are
+never compacted. Compactions are counted per principal alongside evictions and
+summarized in `message audit` (`receipt_usage.compaction`). The counters are
+additive registry fields that older readers ignore.
+
+Registry writers remove `.registry.json.tmp-*` files older than ten minutes
+while holding the registry lock; every registry writer creates its temporary
+file under that lock, so none of them has a live owner.
+
 If the principal's finished receipts cannot make room, the store returns
 `quota-exceeded` before the transition and evicts nothing. Replacing an existing receipt charges
 only the difference, so a replayed request is not billed twice.

@@ -203,12 +203,13 @@ fn usage_reports_principals_against_the_limit() {
             "count": MAX_RECEIPTS_PER_PRINCIPAL + 2,
             "limit": MAX_RECEIPTS_GLOBAL,
             "principal_count": 2,
+            "compaction": {"compacted": 0, "last_compacted_at": null},
             "principals": [
                 {"principal": PRINCIPAL, "count": MAX_RECEIPTS_PER_PRINCIPAL,
                  "limit": MAX_RECEIPTS_PER_PRINCIPAL, "evicted": 1,
-                 "last_evicted_at": super::super::timestamp(NOW)},
+                 "last_evicted_at": super::super::timestamp(NOW), "compacted": 0},
                 {"principal": "worker", "count": 2, "limit": MAX_RECEIPTS_PER_PRINCIPAL,
-                 "evicted": 0, "last_evicted_at": null},
+                 "evicted": 0, "last_evicted_at": null, "compacted": 0},
             ],
         })
     );

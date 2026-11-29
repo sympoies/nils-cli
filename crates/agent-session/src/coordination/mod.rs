@@ -26,8 +26,10 @@ pub(crate) mod read_events;
 pub(crate) mod resume_preflight;
 pub use notification::NotificationProjection;
 pub mod readiness;
+mod receipt_compaction;
 mod receipt_retention;
 mod registry_read;
+mod registry_tmp_cleanup;
 pub use readiness::checkpoint_path_for_state;
 pub(crate) mod remote;
 mod remote_peer_exclusions;
@@ -219,7 +221,10 @@ impl LockedRegistry {
                 MAX_REGISTRY_BYTES as usize,
             ));
         }
-        heartbeat_state::persist(&self.path, &self.registry, &bytes)
+        heartbeat_state::persist(&self.path, &self.registry, &bytes)?;
+        // The exclusive lock is held, so no live writer owns an old temp file.
+        registry_tmp_cleanup::remove_stale(&self.path);
+        Ok(())
     }
 }
 
@@ -3006,3 +3011,6 @@ mod mailbox_wait_contention_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod poll_read_tests;
+
+#[cfg(test)]
+mod registry_busy_host_tests;
