@@ -1,5 +1,6 @@
 use super::*;
 use crate::codex_app_server::prompt_submit::image_input;
+use crate::prompt_delivery::compaction;
 
 #[path = "interrupt.rs"]
 mod interrupt;
@@ -211,7 +212,10 @@ pub(super) async fn submit_claude_structured_prompt(
     text: &str,
     acknowledgement_wait: Duration,
 ) -> Response {
-    let delivery = {
+    // A compacting session cannot accept input. Wait for it without holding the
+    // record lock; each attempt takes the lock only to check and paste.
+    let compaction_deadline = tokio::time::Instant::now() + compaction::queue_wait();
+    let delivery = loop {
         let context = state.context.clone();
         let id = record.id.clone();
         let expected = expected_session_incarnation
@@ -226,7 +230,13 @@ pub(super) async fn submit_claude_structured_prompt(
         })
         .await
         {
-            Ok(Ok(delivery)) => delivery,
+            Ok(Ok(delivery)) => break delivery,
+            Ok(Err(err))
+                if compaction::is_in_progress(&err)
+                    && tokio::time::Instant::now() < compaction_deadline =>
+            {
+                tokio::time::sleep(compaction::POLL_INTERVAL).await;
+            }
             Ok(Err(err)) => return envelope_err(err),
             Err(_) => return join_err(),
         }

@@ -77,9 +77,10 @@ pub(crate) fn status_for(error: &CliError) -> StatusCode {
         | "auth-quarantined"
         | "send-submit-stuck"
         | "session-has-live-children" => StatusCode::CONFLICT,
-        "composer-not-empty" | "composer-unobservable" | "claude-permission-hook-required" => {
-            StatusCode::CONFLICT
-        }
+        "composer-not-empty"
+        | "composer-unobservable"
+        | "claude-permission-hook-required"
+        | "claude-compaction-in-progress" => StatusCode::CONFLICT,
         code if code.starts_with("permission-") => StatusCode::CONFLICT,
         "retitle-v3-memory-not-ready" => StatusCode::UNPROCESSABLE_ENTITY,
         "retitle-v3-objective-unavailable" => StatusCode::UNPROCESSABLE_ENTITY,

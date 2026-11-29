@@ -18,6 +18,8 @@ mod native_busy_reply;
 #[path = "prompt_receipts/rebind_history.rs"]
 mod rebind_history;
 
+#[path = "claude_compaction_queue.rs"]
+mod claude_compaction_queue;
 #[path = "claude_prompt_ack.rs"]
 mod claude_prompt_ack;
 #[path = "claude_stopped_runtime.rs"]

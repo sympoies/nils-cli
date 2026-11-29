@@ -47,6 +47,16 @@ the contract below describes implemented behavior.
   A new turn omits `queued`. Without `require_idle`, when neither is observed the route answers
   HTTP 500 `structured-prompt-outcome-unknown`. Guarded outcomes follow the HTTP 409 rules below.
 
+  Claude drops input typed while it compacts its context. When the pane shows the compaction status
+  just above the composer, the route queues the request instead of pasting: it waits without holding
+  the session-record lock, re-checking the pane every 250 ms, and pastes once compaction ends, which
+  then follows the acknowledgement rules above (`submitted`, exactly one paste). The wait is bounded
+  at 60 seconds. Past it the route answers HTTP 409 `claude-compaction-in-progress` and the keyed
+  receipt is `refused` with that code. Nothing was pasted, so the refusal is retryable: after it, a
+  client may mint a new attempt ID for the same outbox item. The compaction signal is the status
+  line of the visible pane, because the provider's native state does not report compaction; a pane
+  that cannot be read is treated as not compacting. Idle and busy-turn submissions do not wait.
+
   Direct structured replies through either route inspect the composer under the
   submission's session-record lock before terminal paste or native dispatch.
   A fresh observed owner draft returns HTTP 409 `composer-not-empty`, preserving the
