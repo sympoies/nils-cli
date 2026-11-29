@@ -466,30 +466,48 @@ probe errors contain stable codes rather than captured child output.
 
 ## Actor verification reuse
 
-A successful actor verification is reused for the life of the process, so a
-long-running command (`pr wait-checks`, the `pr merge` queue poll) probes the
-actor once instead of before every managed `gh` call. The reuse is process-local
-and in memory only; nothing is written to disk.
+A successful actor verification is reused, in memory for the life of the process
+and across processes through a short-lived on-disk cache, so repeated and
+long-running commands (`pr wait-checks`, the `pr merge` queue poll, background
+patrols that start many short processes) probe the actor once instead of before
+every managed `gh` call.
 
 - **What is cached:** the verified actor and the time it was verified, keyed by a
-  one-way SHA-256 digest of the credential, host, expected login (for an App
-  profile also the app slug, app id and the repository whose installation
+  one-way SHA-256 digest of the credential, host, principal, expected login (for
+  an App profile also the app slug, app id and the repository whose installation
   coverage was checked) and the audit state root. The credential itself is never
   stored or logged.
+- **Where:** `<state>/forge-cli/cache/` (the audit state root), a `0700`
+  directory of `0600` files owned by the current user. A directory or file that
+  is a symbolic link, has other modes or another owner, is oversized, malformed,
+  expired or dated in the future is a miss. Writers hold an advisory lock and
+  publish an entry by renaming a complete temporary file. Any failure to read or
+  write the cache is a miss, never an error.
 - **Only success is cached.** An actor mismatch, missing coverage or any probe
   failure leaves no entry and is verified again on the next call. A verification
   is remembered only after its `authorized` audit record is written, so a cached
   verification was always audited; if that write fails the call is refused and
   the next call probes again.
-- **Invalidation:** an entry expires after 10 minutes; a different credential,
-  host, expected identity or state root is a different key and verifies again; and
-  a managed `gh` call that fails with HTTP 401 or 403 drops the entry so the next
-  call re-verifies. Concurrent managed calls in one process share one probe.
+- **Invalidation:** an in-memory entry expires after 10 minutes and a disk entry
+  after 5 minutes; a different credential, host, principal, expected identity or
+  state root is a different key and verifies again; and a managed `gh` call that
+  fails with HTTP 401 or 403 drops the entry from both so the next call
+  re-verifies.
+- **Single flight:** concurrent managed calls, in one process or several, share one
+  probe: a process that misses waits (up to 20 seconds) for the lock held by the
+  verifying process and then reads its result.
 - **Audit:** the `authorized` record carries `actor_verification` with `cached`
-  (`true` when a prior verification was reused) and `verified_at`, the time of the
-  verification that was used.
+  (`true` when a prior verification, by this or another process, was reused) and
+  `verified_at`, the time of the verification that was used.
 
-Separate processes do not share verifications; each probes once.
+### Rate-limit reading reuse
+
+The GraphQL rate-limit preflight of `forge-cli` shares its reading the same way. A
+reading above the gate's minimum is stored for 30 seconds under a digest of the
+host, principal and credential (never the credential), in the same directory with
+the same checks, and skips `gh api rate_limit` in other processes of that identity.
+A reading at or below the minimum is never shared, and a `backend_rate_limited`
+response drops the stored reading.
 
 ## Diagnostics and audit
 

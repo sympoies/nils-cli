@@ -1,11 +1,13 @@
 //! Optional, metadata-only forge identity policy shared by managed API and Git runners.
 //! Configured sessions resolve the principal from authenticated immutable launch context.
 mod audit_log;
+mod disk_cache;
 mod git;
 mod github_app;
 mod https;
 mod policy;
 mod probe;
+mod quota_cache;
 mod rate_limit;
 mod replay;
 pub mod session;
@@ -17,6 +19,7 @@ pub use git::{
 pub use github_app::GithubApp;
 pub use policy::{Credential, Operation, Policy, Profile, Selection, Target};
 pub use probe::with_deadline as with_probe_deadline;
+pub use quota_cache::QuotaScope;
 pub use replay::execute_replay_commit;
 pub use unasserted::{
     FIX_TEXT as UNASSERTED_FIX_TEXT, Mode as UnassertedMode, is_noninteractive,
@@ -193,12 +196,17 @@ impl LoadedPolicy {
         selection: &Selection,
         gh: &std::ffi::OsStr,
     ) -> Result<(Authorization, ActorVerification)> {
+        let token = self.credential_token(selection, gh)?;
+        self.verify_token(selection, gh, token)
+    }
+    /// Read the credential of the selected profile without verifying it.
+    fn credential_token(&self, selection: &Selection, gh: &std::ffi::OsStr) -> Result<String> {
         let credential = self
             .policy
             .credentials
             .get(&selection.profile.credential)
             .unwrap();
-        let token = match credential {
+        match credential {
             Credential::Env { name } => std::env::var(name).ok(),
             Credential::GithubApp(app) => return self.verify_app(selection, app, gh),
             Credential::GhUser { user } => {
@@ -227,8 +235,22 @@ impl LoadedPolicy {
                     .map(|s| s.trim().to_string())
             }
         }
-        .ok_or(Error::new("identity_credential_missing"))?;
-        self.verify_token(selection, gh, token)
+        .ok_or(Error::new("identity_credential_missing"))
+    }
+    /// The identity whose provider quota readings may be shared across processes, or
+    /// `None` when its credential cannot be read.
+    pub fn quota_scope(
+        &self,
+        target: &Target,
+        path: Option<&Path>,
+        op: Operation,
+        gh: &std::ffi::OsStr,
+    ) -> Option<QuotaScope> {
+        probe::with_deadline(None, || {
+            let selection = self.select(target, path, op).ok()?;
+            let token = self.credential_token(&selection, gh).ok()?;
+            (!token.is_empty()).then(|| QuotaScope::new(&selection, &token))
+        })
     }
     fn verify_token(
         &self,
