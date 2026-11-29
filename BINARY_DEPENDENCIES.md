@@ -96,7 +96,7 @@ in `crates/*/src`.
 | Node.js >=18 | Separate-root HTTP federation integration/installed-artifact fixture (builtins only) | `brew install node` |
 | `zsh` | Required for emergency `agent-session serve` shells and `tests/zsh/completion.test.zsh` | `brew install zsh` |
 | `python3` | `scripts/crates-io-status.sh`, `scripts/publish-crates.sh` | `brew install python` |
-| `bash`, `awk`, `sed` | CI helper scripts in `scripts/ci/` | Typically preinstalled |
+| `bash`, `awk`, `sed` | CI helper scripts in `scripts/ci/`; `scripts/ci/nils-cli-checks-entrypoint.sh` requires Bash 4.4 or newer | `awk` and `sed` typically preinstalled; the preinstalled Bash may be too old (macOS ships 3.2), so install a newer one (`brew install bash`) and invoke the entrypoint with it |
 | `rg` (ripgrep) | Required by docs/CI audit scripts (for example `scripts/ci/docs-hygiene-audit.sh`) | `brew install ripgrep` |
 | `bash-completion` | Bash completion loading (optional) | `brew install bash-completion` |
 | `gh` | PR/release operations in GitHub-driven workflows | `brew install gh` |
