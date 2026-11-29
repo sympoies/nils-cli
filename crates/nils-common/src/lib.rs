@@ -33,6 +33,8 @@ pub mod execution_effect;
 pub mod forge_identity;
 pub mod fs;
 pub mod git;
+#[cfg(feature = "github-app")]
+pub mod github_app_jwt;
 pub mod mailbox_notice;
 pub mod markdown;
 pub mod observation;

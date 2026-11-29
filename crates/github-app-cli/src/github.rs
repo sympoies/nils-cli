@@ -1,6 +1,6 @@
 //! Minimal GitHub REST client for App auth: list installations and mint
 //! installation access tokens. All calls are blocking and authenticated with a
-//! short-lived App JWT (see [`crate::jwt`]).
+//! short-lived App JWT (see [`nils_common::github_app_jwt`]).
 
 use std::time::Duration;
 

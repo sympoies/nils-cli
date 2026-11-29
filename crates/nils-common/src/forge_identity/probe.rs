@@ -47,6 +47,16 @@ pub fn sleep_within_deadline(delay: Duration) -> bool {
 }
 
 pub fn run(command: &mut Command) -> Result<Output> {
+    run_with_input(command, None)
+}
+
+/// Like [`run`], but feeds `input` to the child's stdin and then closes it. A
+/// secret passed this way never appears in the child's arguments or environment.
+pub fn run_with_stdin(command: &mut Command, input: &[u8]) -> Result<Output> {
+    run_with_input(command, Some(input.to_vec()))
+}
+
+fn run_with_input(command: &mut Command, input: Option<Vec<u8>>) -> Result<Output> {
     let deadline = DEADLINE
         .with(|d| d.get())
         .unwrap_or_else(|| now() + STANDALONE_TIMEOUT);
@@ -54,6 +64,9 @@ pub fn run(command: &mut Command) -> Result<Output> {
         return Err(Error::new("identity_probe_timeout"));
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -63,6 +76,13 @@ pub fn run(command: &mut Command) -> Result<Output> {
         .spawn()
         .map_err(|_| Error::new("identity_probe_unavailable"))?;
     let pid = child.id();
+    let writer = input.zip(child.stdin.take()).map(|(input, mut stdin)| {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            // A child that exits early closes the pipe; its status reports the failure.
+            let _ = stdin.write_all(&input);
+        })
+    });
     let (send, receive) = mpsc::channel();
     let readers: Vec<_> = [
         (
@@ -133,7 +153,7 @@ pub fn run(command: &mut Command) -> Result<Output> {
         let _ = child.kill();
         let _ = child.wait();
     }
-    for reader in readers {
+    for reader in readers.into_iter().chain(writer) {
         let _ = reader.join();
     }
     result

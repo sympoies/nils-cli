@@ -2,6 +2,7 @@
 //! Configured sessions resolve the principal from authenticated immutable launch context.
 mod audit_log;
 mod git;
+mod github_app;
 mod https;
 mod policy;
 mod probe;
@@ -13,6 +14,7 @@ mod verified_cache;
 pub use git::{
     authoring_remote, prepare_git, prepare_git_with_deadline, target_for_remote, verify_key,
 };
+pub use github_app::GithubApp;
 pub use policy::{Credential, Operation, Policy, Profile, Selection, Target};
 pub use probe::with_deadline as with_probe_deadline;
 pub use replay::execute_replay_commit;
@@ -198,6 +200,7 @@ impl LoadedPolicy {
             .unwrap();
         let token = match credential {
             Credential::Env { name } => std::env::var(name).ok(),
+            Credential::GithubApp(app) => return self.verify_app(selection, app, gh),
             Credential::GhUser { user } => {
                 let mut cmd = Command::new(gh);
                 clean_gh(&mut cmd);

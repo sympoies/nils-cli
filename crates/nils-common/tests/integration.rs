@@ -35,3 +35,7 @@ mod forge_identity_network;
 #[cfg(unix)]
 #[path = "integration/forge_identity_verification_cache.rs"]
 mod forge_identity_verification_cache;
+
+#[cfg(unix)]
+#[path = "integration/forge_identity_github_app.rs"]
+mod forge_identity_github_app;

@@ -6,10 +6,18 @@ license.workspace = true
 description = "Library crate for nils-common in the nils-cli workspace."
 repository = "https://github.com/sympoies/nils-cli"
 
+[features]
+# GitHub App JWT signing for the forge identity `github_app` credential and
+# `github-app-cli`. Off by default so other dependents do not compile aws-lc-sys.
+github-app = ["dep:jsonwebtoken"]
+
 [dependencies]
 anyhow = { workspace = true }
 base64 = "0.23"
 clap = { workspace = true }
+# RS256 App JWTs only. The `aws_lc_rs` backend avoids the `rsa` crate (RUSTSEC-2023-0071)
+# and a second RustCrypto generation; jsonwebtoken panics without a backend selected.
+jsonwebtoken = { version = "11", optional = true, default-features = false, features = ["use_pem", "aws_lc_rs"] }
 jiff = { workspace = true }
 libc = { workspace = true }
 regex = "1"
@@ -21,5 +29,7 @@ thiserror = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
-nils-test-support = { version = "1.46.0", path = "../nils-test-support" }
+# Integration tests of the `github_app` credential need the feature and a test key.
+nils-common = { path = ".", features = ["github-app"] }
+nils-test-support = { version = "1.46.0", path = "../nils-test-support", features = ["rsa-key"] }
 pretty_assertions = { workspace = true }

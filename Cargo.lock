@@ -2422,7 +2422,9 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "jiff",
+ "jsonwebtoken",
  "libc",
+ "nils-common",
  "nils-test-support",
  "pretty_assertions",
  "regex",
@@ -2606,7 +2608,6 @@ version = "1.46.0"
 dependencies = [
  "clap",
  "clap_complete",
- "jsonwebtoken",
  "nils-build-info",
  "nils-common",
  "pretty_assertions",
@@ -2825,6 +2826,8 @@ dependencies = [
 name = "nils-test-support"
 version = "1.46.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
  "pretty_assertions",
  "serde",
  "serde_json",

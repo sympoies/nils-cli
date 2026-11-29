@@ -14,6 +14,8 @@ pub mod help;
 pub mod hermetic;
 pub mod http;
 pub mod node;
+#[cfg(feature = "rsa-key")]
+pub mod rsa_key;
 pub mod stubs;
 pub mod tempdir;
 #[cfg(unix)]
