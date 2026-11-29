@@ -56,6 +56,13 @@ Open only the references relevant to the requested change:
 
 - Exact check contents and tool prerequisites are defined in
   `docs/runbooks/workspace-maintenance-reference.md`.
+- Every `nils-cli-checks-entrypoint.sh` invocation below requires Bash 4.4 or
+  newer; the entrypoint rejects older interpreters up front. The commands run
+  the `bash` resolved from PATH, so confirm `bash --version` reports 4.4 or
+  newer first. On hosts whose system Bash is older (macOS `/bin/bash` is 3.2),
+  install a newer Bash (`brew install bash`) and invoke the entrypoint with it,
+  for example
+  `"$(brew --prefix bash)/bin/bash" scripts/ci/nils-cli-checks-entrypoint.sh --local-fast`.
 - Default local development and pre-PR check:
   `bash scripts/ci/nils-cli-checks-entrypoint.sh --local-fast`
 - Docs-only changes:

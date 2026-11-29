@@ -103,7 +103,14 @@ This selects `DEVLOG_LAYOUT=fragments` for devlog writers. Install released
    routing instead.
 4. Make the smallest observable change and keep every affected package,
    completion, generated artifact, and contract test aligned.
-5. Run focused checks while iterating, then the default local finish-line:
+5. Run focused checks while iterating, then the default local finish-line.
+   Every `nils-cli-checks-entrypoint.sh` invocation, including the docs-only
+   lane below, requires Bash 4.4 or newer; the entrypoint rejects older
+   interpreters before any check runs. The commands use the `bash` resolved
+   from PATH; when `bash --version` reports an older interpreter (macOS
+   `/bin/bash` is 3.2), install a newer Bash (`brew install bash`) and invoke
+   the entrypoint with it, for example
+   `"$(brew --prefix bash)/bin/bash" scripts/ci/nils-cli-checks-entrypoint.sh --local-fast`:
 
    ```bash
    bash scripts/ci/nils-cli-checks-entrypoint.sh --local-fast
