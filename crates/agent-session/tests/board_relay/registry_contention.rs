@@ -13,13 +13,20 @@ fn hold_registry(fixture: &Fixture) -> fs::File {
         .mode(0o600)
         .open(fixture.state_dir.join("coordination/registry.lock"))
         .expect("open fixture registry lock");
-    // SAFETY: the lock descriptor is valid and held for the returned File's lifetime.
-    assert_eq!(
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0,
-        "hold fixture registry lock"
-    );
-    lock
+    // serve and its startup registry writers hold this lock briefly, so wait
+    // for them up to a deadline instead of failing on the first attempt.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        // SAFETY: the lock descriptor is valid and held for the returned File's lifetime.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return lock;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "hold fixture registry lock before the deadline"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -48,4 +55,16 @@ fn daemon_board_relay_uses_the_committed_registry_under_contention() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body, view());
     assert_eq!(aggregator.seen().len(), 1);
+}
+
+#[test]
+fn registry_hold_waits_for_a_transient_serve_holder() {
+    let fixture = Fixture::new();
+    let transient = hold_registry(&fixture);
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(transient);
+    });
+    let _held = hold_registry(&fixture);
+    release.join().expect("release transient holder");
 }
