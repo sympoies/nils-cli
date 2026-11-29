@@ -131,29 +131,41 @@ fn authenticated_empty_notice_ignores_unfamiliar_screen_at_authorization() {
     }
 }
 
-fn module_peer(
-    fixture: &super::super::Fixture,
-    mode: &'static str,
-) -> std::thread::JoinHandle<std::process::Output> {
+/// Starts the synthetic native module and returns once it is polling. It runs
+/// until `module_trace` closes its stdin after the sender has returned, so
+/// neither a slow module start nor a slow sender races a wall-clock deadline.
+fn module_peer(fixture: &super::super::Fixture, mode: &'static str) -> std::process::Child {
     let (module, _) = bind_modeled_peer(fixture);
-    let root = fixture.root().to_owned();
-    std::thread::spawn(move || {
-        let mut command = nils_test_support::node::command();
-        command
-            .arg(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures/claude-notice-composer.mjs"),
-            )
-            .arg(root)
-            .arg(module)
-            .arg(mode);
-        nils_test_support::cmd::strip_ambient_managed_session_env(&mut command);
-        command.output().expect("synthetic native module")
-    })
+    let mut command = nils_test_support::node::command();
+    command
+        .arg(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-notice-composer.mjs"),
+        )
+        .arg(fixture.root())
+        .arg(module)
+        .arg(mode)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    nils_test_support::cmd::strip_ambient_managed_session_env(&mut command);
+    let mut child = command.spawn().expect("synthetic native module");
+    let ready = fixture.root().join("module-ready");
+    while !ready.exists() {
+        if child.try_wait().unwrap().is_some() {
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "synthetic native module exited before it was ready: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    child
 }
 
-fn module_trace(thread: std::thread::JoinHandle<std::process::Output>) -> Value {
-    let output = thread.join().unwrap();
+fn module_trace(mut child: std::process::Child) -> Value {
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
     assert!(
         output.status.success(),
         "{}",
