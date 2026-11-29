@@ -11,6 +11,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { writeHeartbeat } from './remote-mailbox-heartbeat.mjs';
 import { assertHeartbeatWriterBoundary } from './remote-mailbox-heartbeat.test.mjs';
 import { replyDeadlineAcceptance } from './remote-mailbox-reply-deadline.mjs';
+import { assertRegistryMutationSerializedWithBroker } from './remote-mailbox-registry-mutation.test.mjs';
+import { mutateRegistry } from './remote-mailbox-registry-mutation.mjs';
 import { registryContentionAcceptance } from './remote-mailbox-registry-contention.mjs';
 import { mailboxDaemon } from './mailbox-daemon.mjs';
 
@@ -79,6 +81,7 @@ async function send(source,target,label){return cli(source,['send','--from',sour
 async function inspect(target,id,text){const value=await cli(target,['show','--session',target.session,'--message',id]);assert.equal(value.body.text,text);assert.equal(value.body.classification,'peer_message');return value;}
 try {
   assertHeartbeatWriterBoundary();
+  await assertRegistryMutationSerializedWithBroker();
   hosts.forEach(seed);
   for(const collision of ['relay','ingress']){
     const h=hosts[0];
@@ -132,7 +135,7 @@ try {
   assert(timedJournal.next_attempt_epoch>timedSentEpoch+15,'retry deadline begins after request completion');
   await stop(alpha);
   const journalPath=join(alpha.root,'coordination','federation-journal.json');const journal=JSON.parse(readFileSync(journalPath,'utf8'));journal.remote_outbox.find(i=>i.envelope.message_id===timed.message_id).state='delivery-unknown';privateWrite(journalPath,journal);
-  const betaRegistryPath=join(beta.root,'coordination','registry.json');const betaRegistry=JSON.parse(readFileSync(betaRegistryPath,'utf8'));betaRegistry.messages=betaRegistry.messages.filter(m=>m.message_id!==following.message_id);privateWrite(betaRegistryPath,betaRegistry);
+  const betaRegistryPath=join(beta.root,'coordination','registry.json');await mutateRegistry(beta,registry=>{registry.messages=registry.messages.filter(m=>m.message_id!==following.message_id);});
   await start(alpha);checks.push('fair-two-entry-timeout-post-request-deadline');
   dropOnce=true;
   const initial=await send(alpha,beta,'response-loss');assert.equal(initial.state,'queued');
@@ -330,7 +333,8 @@ await registryContentionAcceptance({alpha,beta,cli,bodyFile,delivered,waitFor,ch
   beta.incarnation=originalBetaIncarnation;record.runtime.launch_id=beta.incarnation;privateWrite(recordPath,record);
   writeHeartbeat(join(beta.root,'sessions',beta.session,'coordination','heartbeat'),beta.incarnation+':'+now()+'\n');
   const orphan=await send(alpha,beta,'audit-accepted-then-stopped');await delivered(alpha,orphan.message_id);
-  const stoppedRegistry=JSON.parse(readFileSync(betaRegistryPath,'utf8'));stoppedRegistry.brokers[beta.session].state='stopped';privateWrite(betaRegistryPath,stoppedRegistry);
+  // The delivery is committed (alpha saw the receipt); stop the broker record under the broker's own lock.
+  await mutateRegistry(beta,registry=>{assert(registry.messages.some(m=>m.message_id===orphan.message_id),'destination registry must hold the delivered message before the stop edit');registry.brokers[beta.session].state='stopped';});
   const destinationBefore=readFileSync(betaRegistryPath);
   const destinationAuditResponse=await fetch(beta.url+'/coordination/messages/audit/v1',{headers:{Authorization:`Bearer ${beta.operator}`}});
   assert.equal(destinationAuditResponse.status,200);
@@ -358,8 +362,7 @@ await registryContentionAcceptance({alpha,beta,cli,bodyFile,delivered,waitFor,ch
   const peerRecord=JSON.parse(readFileSync(join(alpha.root,'sessions',alpha.session,'session.json'),'utf8'));
   peerRecord.id=localPeer.session;peerRecord.runtime.launch_id=localPeer.incarnation;privateWrite(join(peerRoot,'session.json'),peerRecord);
   localPeer.capabilityFile=join(peerRoot,'coordination','capability-'+hash(localPeer.incarnation));privateWrite(localPeer.capabilityFile,localPeer.capability);
-  const localRegistryPath=join(alpha.root,'coordination','registry.json');const localRegistry=JSON.parse(readFileSync(localRegistryPath,'utf8'));
-  localRegistry.brokers[localPeer.session]={...localRegistry.brokers[alpha.session],session_id:localPeer.session,incarnation:localPeer.incarnation,capability_digest:hash(localPeer.capability)};privateWrite(localRegistryPath,localRegistry);
+  await mutateRegistry(alpha,registry=>{registry.brokers[localPeer.session]={...registry.brokers[alpha.session],session_id:localPeer.session,incarnation:localPeer.incarnation,capability_digest:hash(localPeer.capability)};});
   await start(alpha,false);
   writeHeartbeat(join(peerRoot,'coordination','heartbeat'),localPeer.incarnation+':'+now()+'\n');
   const local=await cli(alpha,['send','--from',alpha.session,'--to',localPeer.session,'--body-file',bodyFile('local','local'),'--idempotency-key','local-0001']);
