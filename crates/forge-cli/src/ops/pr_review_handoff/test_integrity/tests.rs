@@ -1,6 +1,8 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
+#[path = "declaration_tests.rs"]
+mod declaration_tests;
 #[path = "key_tests.rs"]
 mod key_tests;
 #[path = "ordinary_tests.rs"]

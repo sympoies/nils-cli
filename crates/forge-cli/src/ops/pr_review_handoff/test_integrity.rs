@@ -312,25 +312,46 @@ fn expected_declaration(findings: &[diff::Finding]) -> String {
 }
 
 fn validate_with_findings(body: &str, findings: &[diff::Finding]) -> Result<(), ForgeError> {
-    validate_declarations(body).map_err(|_| error("test_changes_undeclared", "invalid ## Test changes declaration; use - path | kind | reason with a reason of at least 12 characters", Some(expected_declaration(findings))))
+    validate_with(body, Some(expected_declaration(findings)))
 }
 
 pub(crate) fn validate_declarations(body: &str) -> Result<(), ForgeError> {
+    validate_with(body, None)
+}
+
+/// Reject a malformed section and quote the rejected lines of the body that
+/// was read from the provider for this call, so a stale edit is visible.
+fn validate_with(body: &str, expected: Option<String>) -> Result<(), ForgeError> {
     let declaration = declarations(body);
     if declaration.trim() == "None." {
         return Ok(());
     }
-    if declaration.lines().any(|line| {
-        let line = line.trim();
-        !line.is_empty() && declared_rows(line).is_empty()
-    }) {
-        return Err(error(
-            "test_changes_undeclared",
-            "invalid ## Test changes declaration; use - path | kind | reason with a reason of at least 12 characters",
-            None,
+    let offending: Vec<&str> = declaration
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && declared_rows(line).is_empty())
+        .collect();
+    if offending.is_empty() {
+        return Ok(());
+    }
+    let quoted = offending
+        .iter()
+        .map(|line| format!("  {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut detail = format!(
+        "Rejected line(s) in the ## Test changes section of the PR body read from the provider during this call (edit the PR body, then rerun):\n{quoted}\nAccepted: the single line `None.`, or only rows `- path | kind | reason` with a reason of at least 12 characters."
+    );
+    if let Some(expected) = expected {
+        detail.push_str(&format!(
+            "\nDeclaration expected for this head (replace <reason>):\n{expected}"
         ));
     }
-    Ok(())
+    Err(error(
+        "test_changes_undeclared",
+        "invalid ## Test changes declaration; use - path | kind | reason with a reason of at least 12 characters",
+        Some(detail),
+    ))
 }
 
 fn declared_rows(declarations: &str) -> Vec<(&str, &str)> {
