@@ -84,7 +84,94 @@ signers outside the repository. `gh_user` retrieves the named stored account wit
 `gh auth token --hostname HOST --user USER`, with inherited token overrides removed.
 `kind = "env"` instead requires `name = "CONFIGURED_CREDENTIAL_REFERENCE"`; the
 credential owner supplies that reference through the existing credential backend.
-This feature does not change credential storage, mint tokens, or switch gh accounts.
+Neither kind changes credential storage, mints tokens, or switches gh accounts;
+`kind = "github_app"` is the one credential that mints its own token (below).
+
+### GitHub App installation credentials
+
+```toml
+[credentials.background_read]
+kind = "github_app"
+host = "github.com"                     # optional; this is the default
+app_id = 123456
+owner = "example-org"
+installation_id = 7890123
+private_key_file = "/absolute/path/to/app-key.pem"
+operations = ["api_read", "git_read"]   # optional; this is the default
+```
+
+One `github_app` credential describes exactly one App installation. Several Apps
+or owners are several credentials; the existing principal, profile and rule
+selection picks the credential for a target.
+
+- `app_id` and `installation_id` are positive integers; `owner` is the account the
+  App is installed on; `host` is the GitHub host of the installation, in canonical
+  form (lowercase, no scheme, port or path) and never a GitLab host. A target owned
+  by another account, or a scope with no owner (host-wide cross-repository reads),
+  refuses with `identity_app_owner_mismatch`; a target on another host, including a
+  GitLab target, refuses with `identity_app_host_mismatch`. Both happen before any
+  provider call, so the App's JWT is only ever sent to its own host.
+- `private_key_file` is an absolute path to a regular file (not a symlink) owned
+  by the current user, readable, with no group or world access (mode `0600`).
+  Policy parsing validates only the credential's shape, so a host where the key is
+  not materialized still serves every other principal. The file's metadata (never
+  its content) is checked when the credential is selected for an operation, and
+  again on the opened file when it is read to sign; a missing, non-regular or
+  group/world-accessible file refuses that operation with
+  `identity_app_key_unusable`. There is no environment-variable key source, because
+  a multi-line PEM in the environment leaks to child processes.
+- `operations` defaults to `api_read` and `git_read`. Only those two are accepted:
+  write-capable Apps are not supported. A profile on a `github_app` credential must
+  be an App profile for the same `app_id` and may list only operations the
+  credential allows, so write, push and commit operations through it refuse
+  with `identity_operation_denied`. The profile's `commit_name`, `commit_email`
+  and `signing_fingerprint` remain required but unused for read-only profiles.
+
+Build feature. RS256 signing is behind the off-by-default `github-app` cargo
+feature of `nils-common`, enabled by `forge-cli` and `github-app-cli`, so other
+dependents do not compile the crypto backend. A binary built without it refuses a
+mint with `identity_app_unsupported_build`; a still-valid cached token is used
+without it.
+
+Token flow. nils-cli signs a short-lived RS256 JWT (`iss` = App id, `iat` back-dated
+60 seconds, `exp` nine minutes after issue) with the key file and exchanges it at
+`POST /app/installations/{installation_id}/access_tokens` (`api.github.com`, or
+`https://HOST/api/v3` for an Enterprise host). The exchange runs `curl -q`
+with the JWT on its standard input, so the JWT is never an argument or an
+environment value, with HTTPS only (`--proto =https`), no redirects
+(`--max-redirs 0`), `--suppress-connect-headers`, a 20 second limit, the shared
+probe deadline and an output cap. `SSLKEYLOGFILE`, `CURL_CA_BUNDLE`,
+`SSL_CERT_FILE`, `SSL_CERT_DIR` and `CURL_HOME` are removed from its environment, so
+the trust store comes from the system; proxy variables stay operator-owned.
+
+The installation token then follows the same path as an `env` credential: the actor is
+verified as `<app_slug>[bot]` with installation coverage of the repository, `gh`
+receives it in `GH_TOKEN` (or `GH_ENTERPRISE_TOKEN`), and Git receives it through
+the pinned `FORGE_IDENTITY_TOKEN` helper. An HTTPS `git_read` uses this token
+rather than a system credential helper.
+
+Cache. The installation token is cached in
+`$XDG_STATE_HOME/forge-cli/app-tokens/<digest>.json` (directory `0700`, file `0600`,
+written atomically, opened without following symlinks, ownership and mode
+rechecked on read; the digest hides the App and installation identifiers). It
+is reused until fewer than five minutes remain before `expires_at`, then
+minted again. An advisory lock per entry makes concurrent processes mint once.
+When the provider rejects a cached token with HTTP 401 during actor verification,
+the entry is replaced once; a freshly minted token that fails is not retried. The
+key, the JWT and the token are never logged, audited or placed in an argument,
+and protected child output is redacted of the token.
+
+Read-only enforcement does not rely on policy alone. The exchange response carries the
+token's permissions; a token with any permission other than `read` (or no
+permissions object) is refused with `identity_app_token_unavailable` (cause
+`write_permission`) and is never cached or passed on, so the App must be installed
+with read permissions only.
+
+Failures are typed. An exchange the provider rejects, or a missing `curl`, reports
+`identity_app_token_unavailable` with a bounded cause (HTTP status class, no
+provider body); 429 and 5xx are retryable and other statuses are not. A rate
+limit reports `github_rate_limited` naming the App slug, not a user. There is no
+fallback to another credential or principal in either direction.
 
 A profile has exactly one actor form: `expected_login`, or `expected_app_id` plus
 `app_slug`. An App profile verifies its public App ID, the credential's GraphQL

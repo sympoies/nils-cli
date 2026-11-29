@@ -76,6 +76,7 @@ pub struct Profile {
 pub enum Credential {
     GhUser { user: String },
     Env { name: String },
+    GithubApp(super::GithubApp),
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -235,6 +236,13 @@ impl Policy {
                 {
                     return Err(invalid());
                 }
+                Credential::GithubApp(app) => {
+                    // GitLab is not a GitHub App host.
+                    if app.host == "gitlab.com" || self.gitlab_hosts.contains(&app.host) {
+                        return Err(invalid());
+                    }
+                    app.validate()?
+                }
                 _ => {}
             }
         }
@@ -262,6 +270,16 @@ impl Policy {
                 (Some(login), None, None) if identifier(login) => {}
                 (None, Some(id), Some(slug)) if id > 0 && identifier(slug) => {}
                 _ => return Err(invalid()),
+            }
+            // An App credential serves exactly its own App, and no operation it does not allow.
+            if let Some(Credential::GithubApp(app)) = self.credentials.get(&profile.credential)
+                && (profile.expected_app_id != Some(app.app_id)
+                    || profile
+                        .operations
+                        .iter()
+                        .any(|op| !app.operations.contains(op)))
+            {
+                return Err(invalid());
             }
         }
         for (id, principal) in &self.principals {
@@ -359,6 +377,21 @@ impl Policy {
             Target::new(host, repo)
         }
     }
+    /// An App installation serves one account on one host. Refuse any other target, or a
+    /// scope with no owner, before a provider call.
+    fn check_credential_target(&self, profile: &Profile, target: &Target) -> Result<()> {
+        let Some(Credential::GithubApp(app)) = self.credentials.get(&profile.credential) else {
+            return Ok(());
+        };
+        if target.host != app.host {
+            return Err(Error::new("identity_app_host_mismatch"));
+        }
+        match target.repo.split_once('/') {
+            Some((owner, _)) if owner.eq_ignore_ascii_case(&app.owner) => Ok(()),
+            _ => Err(Error::new("identity_app_owner_mismatch")),
+        }?;
+        app.check_key_file()
+    }
     pub fn resolve(
         &self,
         principal: &str,
@@ -414,6 +447,7 @@ impl Policy {
             if !profile.operations.contains(&operation) {
                 return Err(Error::new("identity_operation_denied"));
             }
+            self.check_credential_target(&profile, target)?;
             return Ok(Selection {
                 principal: principal.to_string(),
                 target: target.clone(),
@@ -485,6 +519,7 @@ impl Policy {
         if !profile.operations.contains(&operation) {
             return Err(Error::new("identity_operation_denied"));
         }
+        self.check_credential_target(&profile, target)?;
         Ok(Selection {
             principal: principal.to_string(),
             target: target.clone(),

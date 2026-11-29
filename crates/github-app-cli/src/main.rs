@@ -12,10 +12,11 @@ use github_app_cli::commands::installations::InstallationsPayload;
 use github_app_cli::commands::token::TokenMetadata;
 use github_app_cli::error::CommandError;
 use github_app_cli::github::Client;
-use github_app_cli::{BINARY, completion, jwt, now_unix};
+use github_app_cli::{BINARY, completion, now_unix};
 use nils_common::cli_contract::{
     Envelope, EnvelopeError, OutputFormat, emit_parse_error, exit, schema_version_for,
 };
+use nils_common::github_app_jwt as jwt;
 
 fn main() {
     let cli = parse_or_exit();

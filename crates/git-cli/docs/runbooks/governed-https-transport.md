@@ -58,6 +58,12 @@ identity profile through its owner, then retry the original governed command.
 Do not paste tokens into remote URLs, command arguments, logs, or issue text.
 API profile credentials and commit signing requirements remain independent.
 
+A profile whose credential is a `github_app` needs no helper: for `git_read` the
+guard mints the App installation token itself (see
+[GitHub App installation credentials](../../../nils-common/docs/specs/forge-identity-policy-v1.md#github-app-installation-credentials))
+and pins it to the selected repository. Such a profile is read-only, so push and
+commit through it refuse.
+
 ## Multi-account helper and isolated testing
 
 A trusted helper can select the requested account without changing the active

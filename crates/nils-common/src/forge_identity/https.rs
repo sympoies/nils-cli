@@ -1,5 +1,5 @@
 //! Resolve the configured HTTPS helper once, verify its actor, then pin its token.
-use super::{Authorization, Error, LoadedPolicy, Operation, Result, Target, probe};
+use super::{Authorization, Credential, Error, LoadedPolicy, Operation, Result, Target, probe};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
@@ -16,6 +16,12 @@ impl LoadedPolicy {
         // Resolve session/principal/profile/operation before invoking any helper.
         let selected = self.select(target, Some(path), operation);
         let result = selected.as_ref().map_err(Clone::clone).and_then(|selection| {
+            // An App credential mints its own token; no credential helper is consulted.
+            if let Some(Credential::GithubApp(app)) =
+                self.policy.credentials.get(&selection.profile.credential)
+            {
+                return self.verify_app(selection, app, OsStr::new("gh"));
+            }
             let token = credential(cwd, url, selection.profile.expected_login.as_deref())?;
             self.verify_token(selection, OsStr::new("gh"), token)
         }).map_err(|error| match error.code {

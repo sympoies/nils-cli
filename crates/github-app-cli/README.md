@@ -5,7 +5,7 @@ under a GitHub App bot identity (for example, having `forge-cli` open issues,
 PRs, comments, and merges as `your-app[bot]` instead of a human account).
 
 The crate is a self-contained Rust tool: it signs the App JWT in-process
-(`jsonwebtoken`, RS256) and calls the GitHub REST API directly (`reqwest`). It
+(RS256, shared `nils_common::github_app_jwt`) and calls the GitHub REST API directly (`reqwest`). It
 shells out to no external binary.
 
 ## Commands
@@ -81,4 +81,4 @@ Implements the workspace output contract
 ## Dependencies
 
 - Runtime: none external (HTTP and JWT signing are in-process).
-- Build: `jsonwebtoken`, `reqwest` (blocking, rustls), `clap`, `serde`.
+- Build: `nils-common` (JWT signing), `reqwest` (blocking, rustls), `clap`, `serde`.

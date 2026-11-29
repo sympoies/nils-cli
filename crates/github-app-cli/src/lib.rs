@@ -12,7 +12,6 @@ pub mod commands;
 pub mod completion;
 pub mod error;
 pub mod github;
-pub mod jwt;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
