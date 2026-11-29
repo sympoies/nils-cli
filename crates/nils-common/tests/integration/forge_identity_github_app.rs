@@ -400,6 +400,7 @@ esac
                 stack.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
             } else if let Ok(content) = fs::read_to_string(&path) {
                 text.push_str(&content);
+                text.push('\n');
             }
         }
         text
@@ -674,12 +675,26 @@ fn protected_output_is_redacted_of_the_installation_token() {
 }
 
 impl Harness {
+    /// The audit records only, read file by file. Never join files into one string:
+    /// the token cache entry has no trailing newline and would fuse with the first
+    /// audit record depending on directory order.
     fn read_audit(&self) -> String {
-        self.everything_written()
-            .lines()
-            .filter(|line| line.contains("forge.identity.audit"))
-            .collect::<Vec<_>>()
-            .join("\n")
+        let mut records = Vec::new();
+        let mut stack = vec![self.home.path().join("state")];
+        while let Some(path) = stack.pop() {
+            if path.is_dir() {
+                stack.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            } else if let Ok(content) = fs::read_to_string(&path) {
+                records.extend(
+                    content
+                        .lines()
+                        .filter(|line| line.contains("forge.identity.audit"))
+                        .map(str::to_owned),
+                );
+            }
+        }
+        assert!(!records.is_empty(), "no audit record was written");
+        records.join("\n")
     }
 }
 
