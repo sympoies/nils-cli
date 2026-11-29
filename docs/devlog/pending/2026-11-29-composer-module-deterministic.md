@@ -14,4 +14,10 @@
 
 ### Evidence
 
-- TODO
+- Red on main with an injected 11 s sender delay: the module failed with
+  `module did not finish the synthetic offer`. Green with the fix under the
+  same delay.
+- `cargo test -p nils-agent-session --test guarded_send claude_notice::composer`
+  passed 150 consecutive runs; before the readiness signal about 1 in 25 runs
+  failed locally.
+- `bash scripts/ci/nils-cli-checks-entrypoint.sh --local-fast` passed.
