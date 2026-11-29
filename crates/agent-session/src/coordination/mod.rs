@@ -26,8 +26,10 @@ pub(crate) mod read_events;
 pub(crate) mod resume_preflight;
 pub use notification::NotificationProjection;
 pub mod readiness;
+mod receipt_compaction;
 mod receipt_retention;
 mod registry_read;
+mod registry_tmp_cleanup;
 pub use readiness::checkpoint_path_for_state;
 pub(crate) mod remote;
 mod remote_peer_exclusions;
@@ -131,6 +133,7 @@ pub(crate) struct Registry {
     cursors: BTreeMap<String, mailbox::InboxCursor>,
     receipts: BTreeMap<String, IdempotencyReceipt>,
     receipt_evictions: BTreeMap<String, receipt_retention::ReceiptEviction>,
+    receipt_fences: BTreeMap<String, receipt_compaction::ReceiptFence>,
     notifications: BTreeMap<String, notification::NotificationReceipt>,
     advisory_acknowledgements: BTreeMap<String, advisory::AdvisoryAcknowledgement>,
     advisory_observations: BTreeMap<String, advisory::AdvisoryObservation>,
@@ -219,7 +222,10 @@ impl LockedRegistry {
                 MAX_REGISTRY_BYTES as usize,
             ));
         }
-        heartbeat_state::persist(&self.path, &self.registry, &bytes)
+        heartbeat_state::persist(&self.path, &self.registry, &bytes)?;
+        // The exclusive lock is held, so no live writer owns an old temp file.
+        registry_tmp_cleanup::remove_stale(&self.path);
+        Ok(())
     }
 }
 
@@ -1556,7 +1562,13 @@ pub(crate) fn auth_incident_receipt(
             None,
         )),
         Some(receipt) => Ok(Some(receipt.outcome.clone())),
-        None => Ok(None),
+        None => receipt_compaction::sender_replay(
+            &locked.registry,
+            session,
+            key,
+            expected_digest,
+            now_epoch(),
+        ),
     }
 }
 
@@ -1571,7 +1583,7 @@ pub(crate) fn idempotency_replay(
     validate_idempotency_key(key)?;
     let receipt_key = receipt_key(principal, incarnation, operation, key);
     let Some(receipt) = registry.receipts.get(&receipt_key) else {
-        return Ok(None);
+        return receipt_compaction::fence_replay(registry, &receipt_key, digest, now_epoch());
     };
     if receipt.expires_at_epoch <= now_epoch() {
         return Ok(None);
@@ -3006,3 +3018,6 @@ mod mailbox_wait_contention_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod poll_read_tests;
+
+#[cfg(test)]
+mod registry_busy_host_tests;

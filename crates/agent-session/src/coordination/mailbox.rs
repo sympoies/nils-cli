@@ -1894,6 +1894,7 @@ pub(super) fn maintain_retention(registry: &mut Registry, now: i64) -> bool {
     registry
         .receipts
         .retain(|_, receipt| receipt.expires_at_epoch > now);
+    changed |= super::receipt_compaction::compact_finished(registry, now);
     changed |= compact_terminal_records(registry);
     changed
         || registry.messages.len() != message_count

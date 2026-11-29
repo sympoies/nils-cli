@@ -484,14 +484,51 @@ fn unresolved_candidates(registry: &mut Registry, now: i64) -> Vec<NotificationC
         .collect()
 }
 
+/// Discovery polls every second from serve. Parsing a large registry and
+/// probing recipient runtimes under the exclusive lock is the dominant lock hold
+/// on a busy host, so compute from an atomic snapshot and return the result when
+/// nothing needs to be written. A change, or an unreadable snapshot, takes the
+/// locked read-modify-write path instead.
+fn discover_unlocked<T>(
+    context: &CliContext,
+    discover: impl FnOnce(&mut Registry) -> (bool, T),
+) -> Option<T> {
+    let mut snapshot = super::read_registry_snapshot(context).ok()?;
+    let (changed, found) = discover(&mut snapshot);
+    (!changed).then_some(found)
+}
+
+fn pending_discovery(registry: &mut Registry, now: i64) -> (bool, Vec<NotificationCandidate>) {
+    let changed =
+        normalize_registry(registry, now) | recovery::resolve_drained_generations(registry, now);
+    (changed, deliverable_candidates(registry, now))
+}
+
+fn unresolved_discovery(
+    context: &CliContext,
+    registry: &mut Registry,
+    now: i64,
+) -> (bool, Vec<(NotificationCandidate, bool)>) {
+    let changed = normalize_registry(registry, now)
+        | resolve_unavailable_attempts(context, registry, now)
+        | recovery::resolve_drained_generations(registry, now);
+    let attempts = unresolved_receipts(registry)
+        .map(|receipt| (attempted_candidate(receipt), receipt.state == "attempting"))
+        .collect();
+    (changed, attempts)
+}
+
 pub(crate) fn pending(context: &CliContext) -> Result<Vec<NotificationCandidate>, CliError> {
     let now = now_epoch();
-    // Discovery polls every second from serve; it needs only notification
-    // normalization, not claim and lease maintenance (sympoies/nils-cli#1860).
+    if let Some(candidates) =
+        discover_unlocked(context, |registry| pending_discovery(registry, now))
+    {
+        return Ok(candidates);
+    }
+    // Discovery needs only notification normalization, not claim and lease
+    // maintenance (sympoies/nils-cli#1860).
     let mut locked = super::lock_registry_observational(context)?;
-    let changed = normalize_registry(&mut locked.registry, now)
-        | recovery::resolve_drained_generations(&mut locked.registry, now);
-    let candidates = deliverable_candidates(&mut locked.registry, now);
+    let (changed, candidates) = pending_discovery(&mut locked.registry, now);
     if changed {
         locked.save()?;
     }
@@ -502,18 +539,17 @@ pub(crate) fn unresolved_attempts(
     context: &CliContext,
 ) -> Result<Vec<(NotificationCandidate, bool)>, CliError> {
     let now = now_epoch();
-    // Discovery polls every second from serve; it needs only notification
-    // normalization, not claim and lease maintenance (sympoies/nils-cli#1860).
+    if let Some(attempts) = discover_unlocked(context, |registry| {
+        unresolved_discovery(context, registry, now)
+    }) {
+        return Ok(attempts);
+    }
     let mut locked = super::lock_registry_observational(context)?;
-    let changed = normalize_registry(&mut locked.registry, now)
-        | resolve_unavailable_attempts(context, &mut locked.registry, now)
-        | recovery::resolve_drained_generations(&mut locked.registry, now);
+    let (changed, attempts) = unresolved_discovery(context, &mut locked.registry, now);
     if changed {
         locked.save()?;
     }
-    Ok(unresolved_receipts(&locked.registry)
-        .map(|receipt| (attempted_candidate(receipt), receipt.state == "attempting"))
-        .collect())
+    Ok(attempts)
 }
 
 #[cfg(test)]

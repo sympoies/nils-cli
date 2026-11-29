@@ -402,6 +402,35 @@ principal with the latest eviction time; a record idle for one receipt TTL is
 removed lazily by a later eviction. A replay of an evicted key reads as a fresh request, so only finished
 work is ever exposed to that, and only once the principal is full.
 
+Full registry maintenance also compacts finished receipts proactively, so the
+registry does not stay near its high-water mark. A receipt is compacted when
+its outcome names a message that has been `acknowledged`, `expired`, or
+`deleted` for at least five minutes (the terminal retention window), or that is
+no longer retained. Receipts for `unread` or `read` messages, receipts whose
+outcome names no message, and receipts whose expiry lies more than one receipt
+TTL ahead (remote receive receipts, which keep the envelope replay window) are
+never compacted. Compactions are counted per principal alongside evictions and
+summarized in `message audit` (`receipt_usage.compaction`).
+
+A compacted receipt leaves a fence for the rest of its original TTL: the receipt
+key, a 16-character digest prefix, the `message_id`, and the expiry
+(`receipt_fences`; at most 32,768, nearest expiry dropped first). A retry of the
+same request replays `{"message_id": ..., "receipt_compacted": true}` instead of
+delivering again, and a different request under the same key returns
+`idempotency-key-reused`, as for a live receipt. Only the outcome payload is
+lost; clients that parse a replayed outcome must accept this thin shape.
+
+A fence for a `message-send` receipt also keeps the sending principal and incarnation, so the
+provider-incident reconciliation (`auth_incident_receipt`) still matches its
+stable key across a runtime replacement and replays the fenced message. Receipts
+evicted at a cap leave no fence. The counters and fences are additive registry
+fields that older readers ignore; an older writer that rewrites the registry
+drops the fences.
+
+Registry writers remove `.registry.json.tmp-*` files older than ten minutes
+while holding the registry lock; every registry writer creates its temporary
+file under that lock, so none of them has a live owner.
+
 If the principal's finished receipts cannot make room, the store returns
 `quota-exceeded` before the transition and evicts nothing. Replacing an existing receipt charges
 only the difference, so a replayed request is not billed twice.
