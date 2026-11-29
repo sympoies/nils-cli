@@ -107,3 +107,34 @@ fn refusal_before_creation_keeps_the_not_created_contract() {
     );
     assert!(error["details"].get("outcome").is_none(), "{error}");
 }
+
+#[test]
+fn unrecordable_outcome_after_creation_keeps_the_created_with_errors_envelope() {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let _serve = fixture.serve(&[], Some(&aggregator));
+    aggregator.reply_json(409, &account_refusal());
+    // The daemon holds no lock during the aggregator call: make the receipt unwritable meanwhile.
+    let coordination = fixture.state_dir.join("coordination");
+    aggregator.before_reply(move || {
+        for entry in fs::read_dir(&coordination).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("console-start-") && name.ends_with(".json") {
+                fs::remove_file(entry.path()).unwrap();
+                fs::create_dir_all(entry.path().join("blocked")).unwrap();
+            }
+        }
+    });
+    let output = fixture.start_via_console(&start_args("json"), true);
+    assert_eq!(
+        output.code,
+        CREATED_WITH_ERRORS_EXIT,
+        "{}",
+        output.stdout_text()
+    );
+    let error = error_of(&output);
+    assert_eq!(error["details"]["outcome"], "created_with_errors");
+    assert_eq!(error["details"]["created_session_id"], "created-child");
+    assert_eq!(error["details"]["failure_cause"], "persist_failed");
+    assert_eq!(aggregator.seen().len(), 1);
+}

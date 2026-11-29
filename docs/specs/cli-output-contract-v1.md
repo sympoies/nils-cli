@@ -167,6 +167,10 @@ Rules:
 - Binaries MUST NOT inline numeric exit literals for usage errors. Call
   the shared constants so `cargo grep std::process::exit\(64\)` stays
   empty post-migration.
+- A command MAY add an exit code outside this set only when it names a distinct,
+  caller-actionable outcome, its spec documents the code, and its `--help`
+  `EXIT CODES` lists it. `agent-session start --via-console` exits `20` when the
+  session exists but a later step failed.
 - Each binary MUST ship at least one exit-code matrix test covering
   `success`, `usage`, `data`, and `runtime` paths.
 - Clap's default unmatched-flag/value exit code is `2`. This contract

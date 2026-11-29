@@ -472,9 +472,15 @@ fn persist_failed(result: &Result<Value, CliError>) -> CliError {
         false,
         false,
     );
-    if let Ok(value) = result {
-        error.details_mut().as_mut().unwrap()["created_session_id"] =
-            value["session"]["id"].clone();
+    let created = match result {
+        Ok(value) => value["session"]["id"].clone(),
+        Err(failure) => failure
+            .details()
+            .and_then(created_with_errors::id)
+            .map_or(Value::Null, |id| json!(id)),
+    };
+    if !created.is_null() {
+        error.details_mut().as_mut().unwrap()["created_session_id"] = created;
     }
     error
 }

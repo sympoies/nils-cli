@@ -586,7 +586,13 @@ details, and exit classes, and carry no `created_session_id` or `outcome`.
 The operation receipt records the failing code with the session. Reconciling or
 resubmitting the same `--operation-id` never creates a second session: reconcile reports
 `reconciliation.state: created_with_errors` with `failure_code` and `session.id`, and an
-exact resubmission repeats the exit-20 failure with the same session ID.
+exact resubmission repeats the exit-20 failure with the same session ID. The daemon records
+only failures it observes. The client-side checks `launch-env-unconfirmed` and
+`title-mode-unconfirmed` run on a successful daemon answer, so for them the receipt and
+`--reconcile` report `created` while the start itself exits 20; the session ID is the same.
+If the daemon cannot record the outcome, the start still fails as created with errors
+(exit 20) with the session ID, but no receipt exists to reconcile against. Adopt or delete the
+named session directly.
 
 ### Operation diagnostics and reconciliation
 
@@ -799,6 +805,11 @@ without an aggregator call. Every successful start also returns `operation_id` a
 | `receipt.state: not_created` | The service recorded a definitive refusal before creation. | Follow `receipt.safe_to_retry`; when true, a deliberate new start may use a fresh UUIDv7 and current expiry. Reusing this ID only replays its receipt. |
 | `receipt.state: ambiguous` | Unknown or still in flight; `session` is null. Board candidates are suggestions, not proof. | `safe_to_retry: false`; never infer not-created from an empty or unavailable scan. |
 | `receipt.state: start_failed` | Creation and a startup failure were recorded; the receipt names the child. | Follow its typed failure and `safe_to_retry`; do not treat it as a missing creation. |
+
+A created child whose start also failed keeps `receipt.state: created`; the lookup's
+`reconciliation.state` is then `created_with_errors` and `reconciliation.failure_code` names the
+failing step. `failure_code` appears only under `reconciliation`, never in `receipt`, so a consumer
+rebinds on `receipt.state` and `session.id` and reads `reconciliation` for the failure.
 
 `console-start-operation-not-found` and `console-start-operation-expired` are lookup failures,
 not definitive not-created results. They do not authorize a fresh start: receipts may be absent or

@@ -55,3 +55,27 @@ pub(super) fn replayed(body: &Value) -> Option<CliError> {
         &id,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn unrecorded_failure_after_creation_still_names_the_session() {
+        let refusal = CliError::runtime(
+            "example-account-step-refused",
+            "refused",
+            Some(daemon_details("created-child")),
+        );
+        for result in [Ok(json!({"session":{"id":"created-child"}})), Err(refusal)] {
+            let error = super::super::persist_failed(&result);
+            let details = error.details().expect("typed details");
+            assert_eq!(id(details), Some("created-child"), "{details}");
+            assert_eq!(mark(error, "created-child").into_inner().exit_code, EXIT);
+        }
+        // A failure that never named a session keeps the plain not-recorded error.
+        let error = super::super::persist_failed(&Err(CliError::runtime("refused", "no", None)));
+        assert_eq!(id(error.details().expect("typed details")), None);
+    }
+}
