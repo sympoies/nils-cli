@@ -8,6 +8,7 @@ use crate::ops::review_state::sha256_digest;
 use crate::provider::ProviderContext;
 use serde::Deserialize;
 
+mod detector_version;
 pub(crate) mod diff;
 mod provenance;
 #[cfg(test)]
@@ -244,36 +245,48 @@ pub(super) fn ensure<R: BackendRunner>(
         env!("CARGO_PKG_VERSION")
     );
     let reproduction = format!("Test-only evidence reproduced: {digest}");
-    if !subject.author.eq_ignore_ascii_case(review_author)
-        && !report.lines().any(|line| line.trim() == confirmation)
-    {
-        for line in report.lines() {
-            if let Some((_, version)) = line
-                .trim()
-                .strip_prefix("Test changes confirmed: sha256:")
-                .and_then(|line| line.split_once(" (forge-cli "))
-                .and_then(|(digest, version)| version.strip_suffix(')').map(|v| (digest, v)))
-                && !version.is_empty()
-                && version
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
-                && version != env!("CARGO_PKG_VERSION")
-            {
-                return Err(error(
-                    "test_changes_version_mismatch",
-                    format!(
-                        "test-change confirmation used forge-cli {version}, but this check uses forge-cli {}; re-preview with the current version and publish a new confirmation",
-                        env!("CARGO_PKG_VERSION")
-                    ),
-                    Some(format!(
-                        "Run `forge-cli pr review-handoff test-changes {number} --expected-head {head}` with the current version and have the reviewer publish its confirmation."
-                    )),
-                ));
-            }
+    let prefix = "Test changes confirmed: ";
+    let mut confirmed = false;
+    let mut skew = None;
+    for line in report.lines() {
+        let Some((line_digest, version)) = line
+            .trim()
+            .strip_prefix(prefix)
+            .and_then(|line| line.split_once(" (forge-cli "))
+            .and_then(|(digest, version)| version.strip_suffix(')').map(|v| (digest, v)))
+            .filter(|(_, version)| {
+                !version.is_empty()
+                    && version
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
+            })
+        else {
+            continue;
+        };
+        if detector_version::of_release(version) == Some(detector_version::CURRENT) {
+            confirmed |= line_digest == digest;
+        } else {
+            skew = Some(version);
         }
     }
+    if !subject.author.eq_ignore_ascii_case(review_author)
+        && !confirmed
+        && let Some(version) = skew
+    {
+        return Err(error(
+            "test_changes_version_mismatch",
+            format!(
+                "test-change confirmation used forge-cli {version}, which has a different test-change detector than forge-cli {} (detector {}); re-preview with the current version and publish a new confirmation",
+                env!("CARGO_PKG_VERSION"),
+                detector_version::CURRENT
+            ),
+            Some(format!(
+                "Run `forge-cli pr review-handoff test-changes {number} --expected-head {head}` with the current version and have the reviewer publish its confirmation."
+            )),
+        ));
+    }
     if subject.author.eq_ignore_ascii_case(review_author)
-        || !report.lines().any(|line| line.trim() == confirmation)
+        || !confirmed
         || (reproduce && !report.lines().any(|line| line.trim() == reproduction))
     {
         let evidence_hint = if reproduce {

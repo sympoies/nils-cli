@@ -1,5 +1,5 @@
 use super::*;
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 
 #[path = "key_tests.rs"]
 mod key_tests;
@@ -383,6 +383,33 @@ fn confirmation_from_another_detector_version_reports_version_skew() {
     assert!(diagnostic.contains("1.44.0"));
     assert!(diagnostic.contains(env!("CARGO_PKG_VERSION")));
     assert!(diagnostic.contains("preview"));
+}
+
+#[test]
+fn confirmation_from_another_version_with_the_same_detector_is_accepted() {
+    let patch = assertion_patch();
+    let metadata = subject(HEAD, BASE, BODY);
+    let current = confirmation(&patch, BASE, HEAD, BODY);
+    let other = current.replace(
+        &format!("(forge-cli {})", env!("CARGO_PKG_VERSION")),
+        "(forge-cli 1.46.0)",
+    );
+    assert_ne!(current, other);
+    assert_eq!(
+        admit(metadata.clone(), metadata.clone(), &patch, &other).map_err(|e| e.kind()),
+        Ok(())
+    );
+
+    let stale = confirmation(&patch.replace("value > 0", "value >= 0"), BASE, HEAD, BODY).replace(
+        &format!("(forge-cli {})", env!("CARGO_PKG_VERSION")),
+        "(forge-cli 1.46.0)",
+    );
+    assert_eq!(
+        admit(metadata.clone(), metadata, &patch, &stale)
+            .unwrap_err()
+            .kind(),
+        "test_changes_unconfirmed"
+    );
 }
 
 #[test]
