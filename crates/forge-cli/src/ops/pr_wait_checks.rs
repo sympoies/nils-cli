@@ -34,7 +34,7 @@
 //! sequences.
 
 pub(crate) mod discovery;
-mod poll;
+pub(crate) mod poll;
 
 use poll::poll_until_terminal_or_timeout;
 use std::time::{Duration, Instant};

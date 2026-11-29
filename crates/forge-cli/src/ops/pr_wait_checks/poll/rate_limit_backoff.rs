@@ -12,7 +12,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(300);
 
 /// Delay before the next read after the `streak`-th consecutive throttled read
 /// (1-based). `detail` is the backend stderr attached to the error.
-pub(super) fn delay(detail: Option<&str>, streak: u32, interval: Duration) -> Duration {
+pub(crate) fn delay(detail: Option<&str>, streak: u32, interval: Duration) -> Duration {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());

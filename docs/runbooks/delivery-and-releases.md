@@ -158,6 +158,22 @@ repeated read counts against the same provider rate limit.
 - Set `--timeout` to the longest wait you can accept and rerun the same command
   on `checks_timeout`; use `pr checks` only for a one-off look.
 
+## Waiting in the merge queue
+
+`forge-cli pr merge` on a queued base enqueues once, then only reads.
+
+- Each poll is one GraphQL query, authorized and audited as `api_read`;
+  mutations stay `api_write`.
+- The first pause is 15 s. It grows by half per poll while the queue entry is
+  unchanged, up to 120 s, and any change resets it.
+- `backend_rate_limited` is transient. The wait honours `Retry-After` and
+  `X-RateLimit-Reset`, else doubles the pause up to five minutes, never past
+  `--queue-timeout`.
+- The exit grace polls every 5 s for at most 60 s.
+- A typical 30-minute wait on an unchanged entry makes 20 queue reads, plus
+  the policy read and the one enqueue. A verified identity is reused for 10
+  minutes, so the wait adds about one identity verification per 10 minutes.
+
 ## Release flow
 
 Before version preparation, write and review `docs/releases/vX.Y.Z.md` in an

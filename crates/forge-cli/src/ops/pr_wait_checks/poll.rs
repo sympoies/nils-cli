@@ -4,10 +4,10 @@ use crate::backend::{BackendOutput, BackendSuccess};
 use crate::ops::pr_checks::github_gate::{self, RequirementsMemo};
 #[cfg(test)]
 mod deadline_tests;
-mod idle_backoff;
+pub(crate) mod idle_backoff;
 #[cfg(test)]
 mod poll_cost_tests;
-mod rate_limit_backoff;
+pub(crate) mod rate_limit_backoff;
 #[cfg(test)]
 mod rate_limit_tests;
 

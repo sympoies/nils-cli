@@ -11,7 +11,7 @@ use crate::ops::pr_checks::PrChecksPayload;
 
 /// Longest pause between polls while the checks are unchanged. A configured
 /// interval above the cap is kept as is.
-pub(super) const IDLE_CAP: Duration = Duration::from_secs(120);
+pub(crate) const IDLE_CAP: Duration = Duration::from_secs(120);
 
 /// What "nothing changed" means: the aggregate state plus each check's state.
 pub(super) fn fingerprint(snapshot: &PrChecksPayload) -> String {
@@ -27,7 +27,7 @@ pub(super) fn fingerprint(snapshot: &PrChecksPayload) -> String {
 
 /// Pause before the next poll after `unchanged_polls` consecutive polls that
 /// observed the same fingerprint.
-pub(super) fn delay(interval: Duration, unchanged_polls: u32) -> Duration {
+pub(crate) fn delay(interval: Duration, unchanged_polls: u32) -> Duration {
     let cap = IDLE_CAP.max(interval);
     let mut pause = interval;
     for _ in 0..unchanged_polls {

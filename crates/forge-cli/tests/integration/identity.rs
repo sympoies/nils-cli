@@ -147,6 +147,77 @@ esac
     }
 
     #[test]
+    fn identity_audits_a_graphql_query_as_a_read_and_a_mutation_as_a_write() {
+        let f = cross_repo_fixture(&single_profile_policy());
+        fs::write(
+            &f.gh,
+            r#"#!/bin/sh
+case "$1:$2" in
+ api:user) printf '{"login":"account-a"}'; exit 0;;
+esac
+printf '%s\n' "$*" >> "$FIXTURE_CALL_LOG"
+case "$1:$2" in
+ pr:view) printf '{"number":7,"url":"https://github.com/sandbox/widget/pull/7","state":"OPEN","isDraft":false,"title":"demo","headRefName":"feat/x","baseRefName":"main","mergeable":"MERGEABLE","mergedAt":null,"labels":[]}';;
+ api:graphql)
+  case "$*" in
+   *resolveReviewThread*) printf '{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}';;
+   *viewerCanResolve*) printf '{"data":{"node":{"id":"PRRT_abc","viewerCanResolve":true,"isResolved":false,"comments":{"nodes":[{"fullDatabaseId":"9"}]}}}}';;
+   *) printf '{"data":{"repository":{"pullRequest":{"headRefOid":"head-7","reviewThreads":{"nodes":[{"id":"PRRT_abc","isResolved":false,"isOutdated":false,"path":"src/lib.rs","diffSide":"RIGHT","line":10,"originalLine":10,"originalStartLine":null,"startDiffSide":null,"startLine":null,"subjectType":"LINE","comments":{"nodes":[{"id":"PRRC_1","author":{"login":"reviewer"},"body":"finding","createdAt":"t","url":"https://github.com/sandbox/widget/pull/7#discussion_r1"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}';;
+  esac;;
+ *) exit 99;;
+esac
+"#,
+        )
+        .unwrap();
+        let out = f
+            .command()
+            .current_dir(f.home.path())
+            .args([
+                "--provider",
+                "github",
+                "pr",
+                "review-threads",
+                "resolve",
+                "7",
+                "--thread",
+                "PRRT_abc",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let calls = fs::read_to_string(f.home.path().join("calls")).unwrap();
+        assert!(calls.contains("resolveReviewThread"), "{calls}");
+        let operations: Vec<String> = f
+            .audit()
+            .lines()
+            .map(|l| {
+                let row: serde_json::Value = serde_json::from_str(l).unwrap();
+                row["operation"].as_str().unwrap().to_string()
+            })
+            .collect();
+        // Each provider call leaves a command row and an execution row. Two
+        // GraphQL queries precede the one mutation; the document decides, not
+        // the write command around it.
+        let mut calls = operations.chunks(2).rev().take(3).collect::<Vec<_>>();
+        calls.reverse();
+        assert_eq!(
+            calls,
+            [
+                ["api_read", "api_read"],
+                ["api_read", "api_read"],
+                ["api_write", "api_write"]
+            ],
+            "{operations:?}"
+        );
+    }
+
+    #[test]
     fn identity_cross_repo_reads_resolve_single_profile_without_checkout() {
         let f = cross_repo_fixture(&single_profile_policy());
         for args in [
