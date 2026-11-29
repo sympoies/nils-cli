@@ -20,6 +20,10 @@ const EXPIRY_MARGIN_SECS: i64 = 5 * 60;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GithubApp {
+    /// The GitHub host this installation lives on; a target on any other host refuses,
+    /// so the App's JWT is only ever sent to this host's API.
+    #[serde(default = "github_com")]
+    pub host: String,
     pub app_id: u64,
     /// The account (organization or user) the App is installed on. Targets owned
     /// by any other account are refused before a provider call.
@@ -33,6 +37,10 @@ pub struct GithubApp {
     pub operations: Vec<Operation>,
 }
 
+fn github_com() -> String {
+    "github.com".to_owned()
+}
+
 fn read_only() -> Vec<Operation> {
     vec![Operation::ApiRead, Operation::GitRead]
 }
@@ -40,7 +48,11 @@ fn read_only() -> Vec<Operation> {
 impl GithubApp {
     pub(super) fn validate(&self) -> Result<()> {
         let invalid = || Error::new("identity_policy_invalid");
-        if self.app_id == 0
+        // A host in canonical form: lowercase, no alias, scheme, port or path.
+        let canonical =
+            super::Target::cross_repository(&self.host).is_ok_and(|t| t.host == self.host);
+        if !canonical
+            || self.app_id == 0
             || self.installation_id == 0
             || !super::policy::identifier(&self.owner)
             || self.operations.is_empty()

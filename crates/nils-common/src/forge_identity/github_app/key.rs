@@ -40,3 +40,45 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>> {
     }
     Ok(pem)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn file(dir: &Path, name: &str, mode: u32, content: &[u8]) -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    #[test]
+    fn read_checks_the_opened_file_and_bounds_its_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = file(dir.path(), "good", 0o600, b"pem");
+        assert_eq!(read(&good).unwrap(), b"pem");
+        for mode in [0o644, 0o640, 0o604, 0o200] {
+            let loose = file(dir.path(), &format!("m{mode:o}"), mode, b"pem");
+            assert_eq!(
+                read(&loose).unwrap_err().code,
+                "identity_app_key_unusable",
+                "{mode:o}"
+            );
+        }
+        let link = dir.path().join("link");
+        symlink(&good, &link).unwrap();
+        assert_eq!(read(&link).unwrap_err().code, "identity_app_key_unusable");
+        let big = file(
+            dir.path(),
+            "big",
+            0o600,
+            &vec![b'a'; KEY_LIMIT as usize + 1],
+        );
+        assert_eq!(read(&big).unwrap_err().code, "identity_app_key_unusable");
+        assert_eq!(
+            read(&dir.path().join("missing")).unwrap_err().code,
+            "identity_app_key_unusable"
+        );
+    }
+}

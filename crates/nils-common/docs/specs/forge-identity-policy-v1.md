@@ -92,6 +92,7 @@ Neither kind changes credential storage, mints tokens, or switches gh accounts;
 ```toml
 [credentials.background_read]
 kind = "github_app"
+host = "github.com"                     # optional; this is the default
 app_id = 123456
 owner = "example-org"
 installation_id = 7890123
@@ -104,10 +105,12 @@ or owners are several credentials; the existing principal, profile and rule
 selection picks the credential for a target.
 
 - `app_id` and `installation_id` are positive integers; `owner` is the account the
-  App is installed on. A target owned by another account, or a scope with no
-  owner (host-wide cross-repository reads), refuses with
-  `identity_app_owner_mismatch` before any provider call. A GitLab target refuses
-  with `identity_provider_unsupported`.
+  App is installed on; `host` is the GitHub host of the installation, in canonical
+  form (lowercase, no scheme, port or path) and never a GitLab host. A target owned
+  by another account, or a scope with no owner (host-wide cross-repository reads),
+  refuses with `identity_app_owner_mismatch`; a target on another host, including a
+  GitLab target, refuses with `identity_app_host_mismatch`. Both happen before any
+  provider call, so the App's JWT is only ever sent to its own host.
 - `private_key_file` is an absolute path to a regular file (not a symlink) owned
   by the current user, readable, with no group or world access (mode `0600`).
   Policy parsing validates only the credential's shape, so a host where the key is
@@ -133,10 +136,15 @@ without it.
 Token flow. nils-cli signs a short-lived RS256 JWT (`iss` = App id, `iat` back-dated
 60 seconds, `exp` nine minutes after issue) with the key file and exchanges it at
 `POST /app/installations/{installation_id}/access_tokens` (`api.github.com`, or
-`https://HOST/api/v3` for an Enterprise host). The exchange runs `curl`
+`https://HOST/api/v3` for an Enterprise host). The exchange runs `curl -q`
 with the JWT on its standard input, so the JWT is never an argument or an
-environment value, with HTTPS only, no redirects and the shared probe deadline. The
-installation token then follows the same path as an `env` credential: the actor is
+environment value, with HTTPS only (`--proto =https`), no redirects
+(`--max-redirs 0`), `--suppress-connect-headers`, a 20 second limit, the shared
+probe deadline and an output cap. `SSLKEYLOGFILE`, `CURL_CA_BUNDLE`,
+`SSL_CERT_FILE`, `SSL_CERT_DIR` and `CURL_HOME` are removed from its environment, so
+the trust store comes from the system; proxy variables stay operator-owned.
+
+The installation token then follows the same path as an `env` credential: the actor is
 verified as `<app_slug>[bot]` with installation coverage of the repository, `gh`
 receives it in `GH_TOKEN` (or `GH_ENTERPRISE_TOKEN`), and Git receives it through
 the pinned `FORGE_IDENTITY_TOKEN` helper. An HTTPS `git_read` uses this token
@@ -152,6 +160,12 @@ When the provider rejects a cached token with HTTP 401 during actor verification
 the entry is replaced once; a freshly minted token that fails is not retried. The
 key, the JWT and the token are never logged, audited or placed in an argument,
 and protected child output is redacted of the token.
+
+Read-only enforcement does not rely on policy alone. The exchange response carries the
+token's permissions; a token with any permission other than `read` (or no
+permissions object) is refused with `identity_app_token_unavailable` (cause
+`write_permission`) and is never cached or passed on, so the App must be installed
+with read permissions only.
 
 Failures are typed. An exchange the provider rejects, or a missing `curl`, reports
 `identity_app_token_unavailable` with a bounded cause (HTTP status class, no

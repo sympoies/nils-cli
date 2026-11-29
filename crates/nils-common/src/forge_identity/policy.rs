@@ -236,7 +236,13 @@ impl Policy {
                 {
                     return Err(invalid());
                 }
-                Credential::GithubApp(app) => app.validate()?,
+                Credential::GithubApp(app) => {
+                    // GitLab is not a GitHub App host.
+                    if app.host == "gitlab.com" || self.gitlab_hosts.contains(&app.host) {
+                        return Err(invalid());
+                    }
+                    app.validate()?
+                }
                 _ => {}
             }
         }
@@ -371,14 +377,14 @@ impl Policy {
             Target::new(host, repo)
         }
     }
-    /// An App installation serves one GitHub account. Refuse any other target, or a
+    /// An App installation serves one account on one host. Refuse any other target, or a
     /// scope with no owner, before a provider call.
     fn check_credential_target(&self, profile: &Profile, target: &Target) -> Result<()> {
         let Some(Credential::GithubApp(app)) = self.credentials.get(&profile.credential) else {
             return Ok(());
         };
-        if target.host == "gitlab.com" || self.gitlab_hosts.contains(&target.host) {
-            return Err(Error::new("identity_provider_unsupported"));
+        if target.host != app.host {
+            return Err(Error::new("identity_app_host_mismatch"));
         }
         match target.repo.split_once('/') {
             Some((owner, _)) if owner.eq_ignore_ascii_case(&app.owner) => Ok(()),

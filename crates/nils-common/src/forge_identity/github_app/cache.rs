@@ -4,7 +4,7 @@
 //! host, App and installation, guarded by an advisory lock on `<digest>.lock` so
 //! processes that need a token at the same time mint it once.
 use super::super::{Error, Result, probe};
-use super::{EXPIRY_MARGIN_SECS, GithubApp, exchange::Minted};
+use super::{EXPIRY_MARGIN_SECS, GithubApp, exchange};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -116,7 +116,8 @@ impl Cache {
             let entry: Entry = serde_json::from_slice(&bytes).ok()?;
             let expires_at = entry.expires_at.parse::<jiff::Timestamp>().ok()?;
             let remaining = expires_at.as_second() - jiff::Timestamp::now().as_second();
-            (entry.v == 1 && remaining > EXPIRY_MARGIN_SECS).then_some(entry.token)
+            (entry.v == 1 && remaining > EXPIRY_MARGIN_SECS && exchange::valid_token(&entry.token))
+                .then_some(entry.token)
         };
         let token = usable();
         if token.is_none() {
@@ -125,7 +126,7 @@ impl Cache {
         token
     }
 
-    pub(super) fn write(&self, minted: &Minted) -> Result<()> {
+    pub(super) fn write(&self, minted: &exchange::Minted) -> Result<()> {
         let bytes = serde_json::to_vec(&Entry {
             v: 1,
             token: minted.token.clone(),

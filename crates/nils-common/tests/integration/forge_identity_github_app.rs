@@ -231,7 +231,7 @@ fn a_github_app_refuses_foreign_owners_host_scopes_other_providers_and_writes_at
             &Target::new_gitlab("gitlab.com", "sandbox/widget").unwrap(),
             Operation::ApiRead
         ),
-        Err("identity_provider_unsupported")
+        Err("identity_app_host_mismatch")
     );
     for write in [Operation::ApiWrite, Operation::GitPush, Operation::Commit] {
         assert_eq!(resolve(&own, write), Err("identity_operation_denied"));
@@ -257,7 +257,7 @@ fn timestamp_in(seconds: i64) -> String {
 
 fn minted(token: &str, expires_in: i64) -> String {
     format!(
-        "HTTP/2 201 Created\r\nX-GitHub-Request-Id: AB12:34\r\n\r\n{{\"token\":\"{token}\",\"expires_at\":\"{}\",\"permissions\":{{}}}}",
+        "HTTP/2 201 Created\r\nX-GitHub-Request-Id: AB12:34\r\n\r\n{{\"token\":\"{token}\",\"expires_at\":\"{}\",\"permissions\":{{\"contents\":\"read\",\"issues\":\"read\"}}}}",
         timestamp_in(expires_in)
     )
 }
@@ -286,6 +286,7 @@ cat > "$d/curl-stdin-$n"
 printf '%s\n' "$@" > "$d/curl-argv-$n"
 env > "$d/curl-env-$n"
 sleep "${FIXTURE_CURL_DELAY:-0}"
+if [ -f "$d/curl-flood" ]; then head -c 8388609 /dev/zero; exit 0; fi
 if [ -f "$d/curl-fail" ]; then
   printf 'FIXTURE_CHILD_STDERR %s\n' "$(cat "$d/curl-stdin-$n")" >&2
   exit 7
@@ -719,4 +720,246 @@ fn an_https_git_read_uses_the_installation_token_instead_of_a_credential_helper(
         .unwrap();
     assert_eq!(error.code, "identity_operation_denied");
     assert_eq!(h.curl_calls(), 1);
+}
+
+// ---- Review hardening ----------------------------------------------------------
+
+impl Harness {
+    fn cache_entry(&self) -> PathBuf {
+        fs::read_dir(self.cache_dir())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|x| x == "json"))
+            .expect("a cached token entry")
+    }
+}
+
+#[test]
+fn the_exchange_runs_curl_with_the_hardened_flags_and_a_scrubbed_environment() {
+    let h = Harness::new();
+    let _env: Vec<_> = [
+        "SSLKEYLOGFILE",
+        "CURL_CA_BUNDLE",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CURL_HOME",
+    ]
+    .into_iter()
+    .map(|name| EnvGuard::set(&h.lock, name, "/fixture/inherited"))
+    .collect();
+    h.authorize().unwrap();
+    let argv = h.read("curl-argv-1");
+    let args: Vec<_> = argv.lines().collect();
+    assert_eq!(
+        args,
+        [
+            "-q",
+            "-sS",
+            "--include",
+            "--max-time",
+            "20",
+            "--proto",
+            "=https",
+            "--max-redirs",
+            "0",
+            "--suppress-connect-headers",
+            "--config",
+            "-"
+        ]
+    );
+    let env = h.read("curl-env-1");
+    for name in [
+        "SSLKEYLOGFILE",
+        "CURL_CA_BUNDLE",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CURL_HOME",
+    ] {
+        assert!(!env.contains(&format!("{name}=")), "{name} reached curl");
+    }
+}
+
+#[test]
+fn a_token_with_write_or_admin_access_is_refused_and_never_cached() {
+    for permissions in [
+        "{\"contents\":\"write\"}",
+        "{\"contents\":\"read\",\"administration\":\"admin\"}",
+        "{\"contents\":\"read\",\"issues\":\"write\"}",
+        "[]",
+        "null",
+    ] {
+        let h = Harness::new();
+        h.respond(&format!(
+            "HTTP/2 201 Created\r\n\r\n{{\"token\":\"{TOKEN_ONE}\",\"expires_at\":\"{}\",\"permissions\":{permissions}}}",
+            timestamp_in(3600)
+        ));
+        let error = h.authorize().err().unwrap();
+        assert_eq!(
+            error.code, "identity_app_token_unavailable",
+            "{permissions}"
+        );
+        assert_eq!(error.details.clone().unwrap()["retryable"], false);
+        assert!(!format!("{error:?}").contains(TOKEN_ONE));
+        assert!(!h.cache_dir().join("x").exists());
+        let cached = fs::read_dir(h.cache_dir())
+            .map(|dir| {
+                dir.filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .path()
+                        .extension()
+                        .is_some_and(|x| x == "json")
+                })
+                .count()
+            })
+            .unwrap_or(0);
+        assert_eq!(cached, 0, "{permissions}");
+        assert_eq!(h.gh_log(), "", "no backend call may carry the token");
+    }
+    // A response without a permissions object cannot be proven read-only either.
+    let h = Harness::new();
+    h.respond(&format!(
+        "HTTP/2 201 Created\r\n\r\n{{\"token\":\"{TOKEN_ONE}\",\"expires_at\":\"{}\"}}",
+        timestamp_in(3600)
+    ));
+    assert_eq!(
+        h.authorize().err().unwrap().code,
+        "identity_app_token_unavailable"
+    );
+}
+
+#[test]
+fn a_redirect_or_an_oversized_response_is_not_followed_or_cached() {
+    let h = Harness::new();
+    h.respond("HTTP/2 302 Found\r\nLocation: https://redirect.example.invalid/\r\n\r\n");
+    let error = h.authorize().err().unwrap();
+    assert_eq!(error.code, "identity_app_token_unavailable");
+    let details = error.details.unwrap();
+    assert_eq!(details["retryable"], false);
+    assert_eq!(details["cause"]["http_status"], 302);
+    assert_eq!(h.curl_calls(), 1);
+    assert!(!format!("{details}").contains("redirect.example.invalid"));
+
+    fs::write(h.fixture("curl-flood"), "").unwrap();
+    assert_eq!(
+        h.authorize().err().unwrap().code,
+        "identity_probe_output_limit"
+    );
+    let cached = fs::read_dir(h.cache_dir())
+        .map(|dir| {
+            dir.filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "json")
+            })
+            .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(cached, 0);
+}
+
+fn damage_entry(what: &str, entry: &Path, intact: &str, outside: &Path) {
+    match what {
+        "garbage" => fs::write(entry, "not json").unwrap(),
+        "world readable" => {
+            fs::write(entry, intact).unwrap();
+            fs::set_permissions(entry, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        "token with whitespace" => {
+            fs::write(entry, intact.replace(TOKEN_ONE, "bad token\nvalue")).unwrap();
+            fs::set_permissions(entry, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        "symlink" => {
+            fs::write(outside, intact).unwrap();
+            fs::set_permissions(outside, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::remove_file(entry).unwrap();
+            symlink(outside, entry).unwrap();
+        }
+        other => panic!("unknown damage {other}"),
+    }
+}
+
+#[test]
+fn a_damaged_foreign_or_symlinked_cache_entry_is_replaced_by_a_fresh_mint() {
+    let h = Harness::new();
+    h.authorize().unwrap();
+    assert_eq!(h.curl_calls(), 1);
+    let entry = h.cache_entry();
+    let intact = fs::read_to_string(&entry).unwrap();
+    let outside = h.home.path().join("outside-target");
+    let mut expected_calls = 1;
+    for what in [
+        "garbage",
+        "world readable",
+        "token with whitespace",
+        "symlink",
+    ] {
+        damage_entry(what, &entry, &intact, &outside);
+        assert_eq!(
+            Harness::token_of(&h.authorize().unwrap()),
+            TOKEN_ONE,
+            "{what}"
+        );
+        expected_calls += 1;
+        assert_eq!(
+            h.curl_calls(),
+            expected_calls,
+            "{what} was reused instead of replaced"
+        );
+        let meta = fs::symlink_metadata(&entry).unwrap();
+        assert!(meta.is_file(), "{what}");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{what}");
+    }
+}
+
+#[test]
+fn a_cache_directory_open_to_others_refuses_without_a_provider_call() {
+    let h = Harness::new();
+    h.authorize().unwrap();
+    assert_eq!(h.curl_calls(), 1);
+    fs::set_permissions(h.cache_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+    let error = h.authorize().err().unwrap();
+    assert_eq!(error.code, "identity_app_token_cache_unavailable");
+    assert_eq!(h.curl_calls(), 1);
+}
+
+#[test]
+fn a_credential_serves_only_its_own_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path(), 0o600);
+    let text = policy_text(&key, "host = \"ghe.example.com\"", "").replace(
+        "default_repositories = [",
+        "default_repositories = [\"ghe.example.com/sandbox/widget\", ",
+    );
+    let policy = Policy::parse(&text).unwrap();
+    let code = |host: &str| {
+        policy
+            .resolve(
+                "background",
+                &Target::new(host, "sandbox/widget").unwrap(),
+                None,
+                Operation::ApiRead,
+            )
+            .map(|s| s.profile_id)
+            .map_err(|e| e.code)
+    };
+    assert_eq!(code("ghe.example.com"), Ok("bg".to_owned()));
+    assert_eq!(code("github.com"), Err("identity_app_host_mismatch"));
+    for bad in [
+        "gitlab.com",
+        "GHE.example.com",
+        "https://ghe.example.com",
+        "ghe.example.com:8443",
+        "ssh.github.com",
+    ] {
+        assert_eq!(
+            Policy::parse(&policy_text(&key, &format!("host = {bad:?}"), ""))
+                .unwrap_err()
+                .code,
+            "identity_policy_invalid",
+            "{bad}"
+        );
+    }
 }

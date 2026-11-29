@@ -39,7 +39,7 @@ impl Fixture {
         write(
             "curl",
             &format!(
-                "#!/bin/sh\nprintf 'exchange\\n' >> \"$FIXTURE_DIR/curl-log\"\ncat >/dev/null\nprintf 'HTTP/2 201 Created\\r\\n\\r\\n{{\"token\":\"{TOKEN}\",\"expires_at\":\"2999-01-01T00:00:00Z\"}}'\n"
+                "#!/bin/sh\nprintf 'exchange\\n' >> \"$FIXTURE_DIR/curl-log\"\ncat >/dev/null\nprintf 'HTTP/2 201 Created\\r\\n\\r\\n{{\"token\":\"{TOKEN}\",\"expires_at\":\"2999-01-01T00:00:00Z\",\"permissions\":{{\"contents\":\"read\"}}}}'\n"
             ),
         );
         write(

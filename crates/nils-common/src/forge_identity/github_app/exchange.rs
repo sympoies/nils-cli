@@ -11,6 +11,15 @@ pub(super) struct Minted {
     pub expires_at: jiff::Timestamp,
 }
 
+/// A plausible installation token: no whitespace or control characters, bounded length.
+pub(super) fn valid_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 4096
+        && !token
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+}
+
 pub(super) fn api_base(host: &str) -> String {
     if host == "github.com" {
         "https://api.github.com".to_owned()
@@ -59,6 +68,17 @@ pub(super) fn mint(
         api_base(host)
     );
     let mut command = Command::new("curl");
+    // The JWT is a bearer secret: do not let the environment swap the trust store,
+    // log TLS session keys, or relocate curl's configuration. Proxies stay operator-owned.
+    for name in [
+        "SSLKEYLOGFILE",
+        "CURL_CA_BUNDLE",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CURL_HOME",
+    ] {
+        command.env_remove(name);
+    }
     // `-q` first: ignore any curlrc. Only HTTPS, no redirects.
     command.args([
         "-q",
@@ -70,6 +90,7 @@ pub(super) fn mint(
         "=https",
         "--max-redirs",
         "0",
+        "--suppress-connect-headers",
         "--config",
         "-",
     ]);
@@ -108,14 +129,18 @@ pub(super) fn mint(
         .as_str()
         .and_then(|text| text.parse::<jiff::Timestamp>().ok())
         .ok_or_else(invalid)?;
-    if token.is_empty()
-        || token.len() > 4096
-        || token
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-        || expires_at <= jiff::Timestamp::now()
-    {
+    if !valid_token(token) || expires_at <= jiff::Timestamp::now() {
         return Err(invalid());
+    }
+    // The token carries whatever the installation grants, and the policy only gates it
+    // on this side: refuse one with write or admin access, so a read-only profile can
+    // never hold a write-capable token. The App must be installed with read permissions.
+    let permissions = value["permissions"].as_object().ok_or_else(invalid)?;
+    if permissions
+        .values()
+        .any(|level| !matches!(level.as_str(), Some("read")))
+    {
+        return Err(unavailable("write_permission", Some(status), false));
     }
     Ok(Minted {
         token: token.to_owned(),
