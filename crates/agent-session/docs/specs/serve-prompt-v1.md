@@ -55,8 +55,9 @@ the contract below describes implemented behavior.
   receipt is `refused` with that code. Nothing was pasted, so the refusal is retryable: after it, a
   client may mint a new attempt ID for the same outbox item. The compaction signal is the status
   line of the visible pane, because the provider's native state does not report compaction; a pane
-  that cannot be read is treated as not compacting. Idle and busy-turn submissions do not wait. The
-  wait runs inside the request, so a client MUST allow more than 65 seconds before abandoning it;
+  that cannot be read is treated as not compacting. Idle and busy-turn submissions do not wait.
+
+  The wait runs inside the request, so a client MUST allow more than 65 seconds before abandoning it;
   a client that disconnects earlier leaves the keyed attempt `unknown` and nothing is pasted. Waiting
   requests are not ordered among themselves. The `require_idle: true` guarded route never waits: it
   refuses a busy session as `busy`.
