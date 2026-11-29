@@ -506,6 +506,10 @@ it creates no provider object and changes no credentials or identity settings.
 Both support JSON envelopes `cli.forge-cli.identity.explain.v1` and
 `cli.forge-cli.identity.doctor.v1`. With no policy, they report `enforced: false`.
 
+A `gh api graphql` call is authorized and audited by its document, not by its
+command's scope: a query is `api_read`, a mutation is `api_write`. A call whose
+document is neither keeps the scope's operation.
+
 Private audit is `${XDG_STATE_HOME:-$HOME/.local/state}/forge-cli/identity-audit.jsonl`
 (mode 0600). Records use `forge.identity.audit.v1`, with policy version/digest,
 principal/session reference, repository, operation, rule/profile, observed actor,

@@ -12,6 +12,8 @@ use nils_common::forge_identity::{self as identity, Authorization, Operation, Ta
 use serde::Serialize;
 use std::cell::RefCell;
 
+mod graphql_operation;
+
 thread_local! { static SCOPE: RefCell<Option<(Target, Operation)>> = const { RefCell::new(None) }; }
 pub struct Scope(Option<(Target, Operation)>);
 pub(crate) fn current_scope() -> Option<(Target, Operation)> {
@@ -319,7 +321,10 @@ fn prepare_api_inner(
     if target.host != call.resolved_host().unwrap_or("github.com") {
         return Err(error(identity::Error::new("identity_target_ambiguous")));
     }
-    let operation = scope.map(|(_, o)| o).unwrap_or(Operation::ApiWrite);
+    // A GraphQL document decides its own operation; the scope covers the rest.
+    let operation = graphql_operation::operation_of(call)
+        .or_else(|| scope.map(|(_, o)| o))
+        .unwrap_or(Operation::ApiWrite);
     let path = identity::managed_path_optional(None).map_err(error)?;
     let auth = policy
         .authorize(

@@ -22,6 +22,7 @@ use crate::cli::BINARY;
 use crate::config::MergeMethod;
 use crate::error::ForgeError;
 use crate::ops::pr_wait_checks::Clock;
+use crate::ops::pr_wait_checks::poll::{idle_backoff, rate_limit_backoff};
 use crate::provider::ProviderContext;
 
 /// Label whose open issues are active merge freezes.
@@ -299,6 +300,9 @@ pub fn wait_for_merge<R: BackendRunner, C: Clock>(
 ) -> Result<Option<String>, ForgeError> {
     let started = clock.now();
     let mut transitional_since = None;
+    let mut previous_entry: Option<String> = None;
+    let mut unchanged_polls: u32 = 0;
+    let mut throttled_streak: u32 = 0;
     loop {
         let call = graphql_call(
             ctx,
@@ -306,7 +310,33 @@ pub fn wait_for_merge<R: BackendRunner, C: Clock>(
             &[("owner", owner), ("name", name)],
             &[("pr", pr)],
         );
-        let output = runner.run(&call)?;
+        let output = match runner.run(&call) {
+            Ok(output) => {
+                throttled_streak = 0;
+                output
+            }
+            Err(error) if error.kind() == crate::rate_limit::RATE_LIMITED_KIND => {
+                // Transient, like `pr wait-checks`: back off, bounded by the
+                // timeout, and read again. A throttle that outlasts the wait
+                // is reported as itself.
+                let remaining = timeout.saturating_sub(clock.now().duration_since(started));
+                if remaining.is_zero() {
+                    return Err(error);
+                }
+                throttled_streak = throttled_streak.saturating_add(1);
+                let pause = rate_limit_backoff::delay(
+                    error.detail(),
+                    throttled_streak,
+                    QUEUE_POLL_INTERVAL,
+                );
+                clock.sleep(pause.min(remaining));
+                if clock.now().duration_since(started) >= timeout {
+                    return Err(error);
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let value = parse_json(&output.stdout, "merge queue poll")?;
         reject_errors(&value, "merge queue poll", poll_failed)?;
         let pull = &value["data"]["repository"]["pullRequest"];
@@ -339,6 +369,7 @@ pub fn wait_for_merge<R: BackendRunner, C: Clock>(
                     Err(queue_timeout(pr, "none", timeout, ctx, owner, name))
                 };
             }
+            previous_entry = None;
             clock.sleep(QUEUE_EXIT_POLL_INTERVAL);
             continue;
         }
@@ -364,7 +395,17 @@ pub fn wait_for_merge<R: BackendRunner, C: Clock>(
                 name,
             ));
         }
-        clock.sleep(QUEUE_POLL_INTERVAL);
+        // Space unchanged reads out up to the idle cap; any change in the
+        // entry starts over from the poll interval.
+        let fingerprint = format!("{}:{}", entry["state"], entry["position"]);
+        if previous_entry.as_deref() == Some(fingerprint.as_str()) {
+            unchanged_polls = unchanged_polls.saturating_add(1);
+        } else {
+            unchanged_polls = 0;
+        }
+        previous_entry = Some(fingerprint);
+        let remaining = timeout.saturating_sub(clock.now().duration_since(started));
+        clock.sleep(idle_backoff::delay(QUEUE_POLL_INTERVAL, unchanged_polls).min(remaining));
     }
 }
 
@@ -493,6 +534,9 @@ fn schema_err() -> String {
 }
 
 #[cfg(test)]
+mod queue_cost_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
@@ -618,19 +662,6 @@ mod tests {
                 "{detail}"
             );
         }
-    }
-
-    #[test]
-    fn the_default_queue_budget_covers_ninety_minutes_with_polling_margin() {
-        assert_eq!(DEFAULT_QUEUE_TIMEOUT, Duration::from_secs(5700));
-        let queued = poll("OPEN", r#"{"state":"QUEUED","position":3}"#);
-        // Land one poll beyond the declared 90-minute check window.
-        let mut responses = vec![queued.as_str(); 361];
-        responses.push(r#"{"data":{"repository":{"pullRequest":{"state":"MERGED","mergeCommit":{"oid":"abc"},"mergeQueueEntry":null}}}}"#);
-        assert_eq!(
-            wait(&responses, DEFAULT_QUEUE_TIMEOUT).unwrap().as_deref(),
-            Some("abc")
-        );
     }
 
     #[test]
