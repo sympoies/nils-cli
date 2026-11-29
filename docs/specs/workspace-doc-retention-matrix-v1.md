@@ -161,6 +161,7 @@ because BSD-style `-path` lets `*` cross slash boundaries.
 - `crates/forge-cli/docs/specs/forge-default-push-v1.md`
 - `crates/forge-cli/docs/specs/forge-webhooks-v1.md`
 - `crates/forge-cli/docs/specs/forge-checks-review-reads-v1.md`
+- `crates/forge-cli/docs/specs/forge-github-app-permissions-v1.md`
 - `crates/forge-cli/docs/specs/forge-review-state-v1.md`
 - `crates/forge-cli/docs/specs/forge-run-rerun-v1.md`
 - `crates/forge-cli/docs/specs/test-change-admission-v1.md`

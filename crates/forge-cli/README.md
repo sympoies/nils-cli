@@ -584,9 +584,11 @@ same compatibility path. If `gh pr checks` fails on a GitHub
 `gh pr view --json headRefOid,statusCheckRollup` and returns the readable
 head-SHA rollup rows instead of surfacing a backend error. If that fallback
 cannot recover required-check classification, required-only snapshots fail
-closed by gating every readable row, synthesize a pending required row when the
-readable rollup is empty, and include
+closed by gating every readable row and include
 `github_status_rollup_requiredness_unknown_all_rows_gated` in `data.warnings[]`.
+
+An empty rollup fails with `github_permission_denied`; App permissions are in
+`docs/specs/forge-github-app-permissions-v1.md`.
 
 ## GitLab MR delivery compatibility
 

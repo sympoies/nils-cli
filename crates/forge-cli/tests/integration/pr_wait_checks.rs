@@ -787,7 +787,7 @@ mod configured_gate {
             rules_error: Some("gh: Resource not accessible by integration (HTTP 403)"),
             ..Fixture::default()
         };
-        assert_eq!(gate(&f).unwrap_err().kind(), "backend_error");
+        assert_eq!(gate(&f).unwrap_err().kind(), "github_permission_denied");
     }
     #[test]
     fn required_workflow_rule_cannot_pass_with_only_optional_checks() {

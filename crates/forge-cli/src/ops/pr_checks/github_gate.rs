@@ -125,7 +125,9 @@ fn requirements<R: BackendRunner>(
         argv.extend(["-f".into(), format!("{key}={value}").into()]);
     }
     ctx.push_github_api_hostname(&mut argv);
-    let output = runner.run(&BackendCall::new(BackendProgram::Gh, argv))?;
+    let output = runner
+        .run(&BackendCall::new(BackendProgram::Gh, argv))
+        .map_err(|error| crate::github_permission::typed(error, "branch protection"))?;
     let value: serde_json::Value =
         serde_json::from_str(&output.stdout).map_err(|_| invalid("branch protection"))?;
     if value
@@ -173,7 +175,7 @@ fn requirements<R: BackendRunner>(
             );
             return Ok(required);
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(crate::github_permission::typed(error, "branch rules")),
     };
     let rules = rules
         .as_array()
@@ -297,6 +299,17 @@ fn apply_requirements(rows: &mut [Row], required: &[Requirement]) -> Vec<CheckIt
 }
 
 fn collect<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    args: &PrChecksArgs,
+    memo: Option<&RequirementsMemo>,
+    polling: bool,
+) -> Result<PrChecksPayload, ForgeError> {
+    collect_rows(runner, ctx, args, memo, polling)
+        .map_err(|error| crate::github_permission::typed(error, "GitHub check data"))
+}
+
+fn collect_rows<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     args: &PrChecksArgs,
