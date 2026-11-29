@@ -40,7 +40,7 @@ impl Admission<'_> {
         }
         // Admission brackets the composer snapshot with this shared native
         // probe and repeats both checks before releasing the mailbox input.
-        crate::delete_recovery::require_claude_native_idle(self.record).map_err(|error| {
+        crate::delete_recovery::require_claude_native_idle(self.record, None).map_err(|error| {
             if error.code() == "session-state-mismatch" {
                 self.refusal(
                     "send-session-not-idle",
