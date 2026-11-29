@@ -16,16 +16,32 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_key(None)
+    }
+
+    /// `relative_key` places the key under the policy directory and names it relatively.
+    fn with_key(relative_key: Option<&str>) -> Self {
         let home = tempfile::tempdir().unwrap();
-        let key = home.path().join("app-key.pem");
+        fs::create_dir(home.path().join("forge-cli")).unwrap();
+        let (key, configured) = match relative_key {
+            Some(rel) => {
+                let key = home.path().join("forge-cli").join(rel);
+                fs::create_dir_all(key.parent().unwrap()).unwrap();
+                (key, rel.to_owned())
+            }
+            None => {
+                let key = home.path().join("app-key.pem");
+                let configured = key.to_str().unwrap().to_owned();
+                (key, configured)
+            }
+        };
         fs::write(&key, &rsa_test_key().pem).unwrap();
         fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::create_dir(home.path().join("forge-cli")).unwrap();
         fs::write(
             home.path().join("forge-cli/identity.toml"),
             format!(
                 "version = 1\n[credentials.bg]\nkind = \"github_app\"\napp_id = 4242\nowner = \"sandbox\"\ninstallation_id = 987\nprivate_key_file = {}\n[profiles.bg]\nexpected_app_id = 4242\napp_slug = \"fixture-app\"\ncredential = \"bg\"\ncommit_name = \"Fixture App\"\ncommit_email = \"fixture-app@example.invalid\"\nsigning_fingerprint = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\noperations = [\"api_read\", \"git_read\"]\n[principals.background]\nprofiles = [\"bg\"]\ndefault_profile = \"bg\"\ndefault_repositories = [\"github.com/sandbox/widget\"]\n",
-                toml::Value::String(key.to_str().unwrap().into())
+                toml::Value::String(configured)
             ),
         )
         .unwrap();
@@ -154,4 +170,13 @@ fn pr_view_and_checks_use_the_installation_token_and_a_write_is_refused() {
     let audit = f.audit();
     assert!(audit.contains("fixture-app[bot]"), "{audit}");
     assert!(!audit.contains(TOKEN) && !audit.contains("PRIVATE KEY"));
+}
+
+#[test]
+fn a_relative_key_path_resolves_against_the_policy_directory_end_to_end() {
+    let f = Fixture::with_key(Some("app-keys/monitor.pem"));
+    let out = f.run(&["pr", "view", "1"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(f.read("curl-log").lines().count(), 1);
+    assert!(f.read("gh-log").starts_with(&format!("{TOKEN}|")));
 }

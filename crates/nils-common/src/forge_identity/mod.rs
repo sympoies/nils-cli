@@ -91,8 +91,8 @@ fn config_home() -> Result<PathBuf> {
         .ok_or(Error::new("identity_config_unavailable"))
 }
 fn read_policy() -> Result<Option<LoadedPolicy>> {
-    let path = config_home()?.join("forge-cli/identity.toml");
-    let text = match fs::read_to_string(path) {
+    let dir = config_home()?.join("forge-cli");
+    let text = match fs::read_to_string(dir.join("identity.toml")) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(Error::new("identity_policy_unreadable")),
@@ -101,7 +101,8 @@ fn read_policy() -> Result<Option<LoadedPolicy>> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-    let policy = Policy::parse(&text)?;
+    let mut policy = Policy::parse(&text)?;
+    github_app::anchor_relative_keys(&mut policy, &dir);
     Ok(Some(LoadedPolicy { policy, digest }))
 }
 // Presence, including an empty/non-Unicode value, activates strict selection.

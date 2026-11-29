@@ -78,8 +78,7 @@ fn invalid_github_app_credentials_are_refused() {
     refused(&good.replace("owner = \"sandbox\"", "owner = \"bad owner\""));
     // No environment key source and no inline key.
     refused(&good.replace("private_key_file = ", "private_key_env = \"X\"\nignored = "));
-    // A relative or parent-relative path.
-    refused(&good.replace(key.to_str().unwrap(), "relative/key.pem"));
+    // A parent-relative path.
     refused(&good.replace(
         key.to_str().unwrap(),
         &format!("{}/../app-key.pem", dir.path().display()),
@@ -976,5 +975,95 @@ fn a_credential_serves_only_its_own_host() {
             "identity_policy_invalid",
             "{bad}"
         );
+    }
+}
+
+// ---- Relative key paths --------------------------------------------------------
+
+mod relative_key_path {
+    use super::{
+        EnvGuard, GlobalStateLock, LoadedPolicy, Operation, Path, PermissionsExt, Target, fs,
+        identity, policy_text, symlink, test_key,
+    };
+    use pretty_assertions::assert_eq;
+
+    const REL: &str = "app-keys/bg.pem";
+
+    /// Install a policy naming `configured` as the key, with `place` laying out the policy dir.
+    fn load_with(
+        configured: &str,
+        place: impl FnOnce(&Path),
+    ) -> (
+        tempfile::TempDir,
+        nils_common::forge_identity::Result<Option<LoadedPolicy>>,
+    ) {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("forge-cli");
+        fs::create_dir_all(dir.join("app-keys")).unwrap();
+        place(&dir);
+        fs::write(
+            dir.join("identity.toml"),
+            policy_text(Path::new(configured), "", ""),
+        )
+        .unwrap();
+        let lock = GlobalStateLock::new();
+        let _xdg = EnvGuard::set(&lock, "XDG_CONFIG_HOME", home.path().to_str().unwrap());
+        let _principal = EnvGuard::set(&lock, "FORGE_IDENTITY_PRINCIPAL", "background");
+        let loaded = identity::load();
+        (home, loaded)
+    }
+
+    fn selected_code(loaded: &LoadedPolicy) -> Option<&'static str> {
+        let target = Target::new("github.com", "sandbox/widget").unwrap();
+        loaded
+            .policy
+            .resolve("background", &target, None, Operation::ApiRead)
+            .err()
+            .map(|e| e.code)
+    }
+
+    #[test]
+    fn a_relative_key_is_accepted_and_checked_at_the_resolved_path() {
+        let (_home, loaded) = load_with(REL, |dir| {
+            let key = dir.join(REL);
+            fs::write(&key, &test_key().pem).unwrap();
+            fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+        });
+        assert_eq!(selected_code(&loaded.unwrap().unwrap()), None);
+    }
+
+    #[test]
+    fn a_relative_key_with_group_access_or_a_symlink_is_unusable() {
+        let (_home, loose) = load_with(REL, |dir| {
+            let key = dir.join(REL);
+            fs::write(&key, &test_key().pem).unwrap();
+            fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
+        });
+        assert_eq!(
+            selected_code(&loose.unwrap().unwrap()),
+            Some("identity_app_key_unusable")
+        );
+        let (_home, linked) = load_with(REL, |dir| {
+            let real = dir.join("real.pem");
+            fs::write(&real, &test_key().pem).unwrap();
+            fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+            symlink(&real, dir.join(REL)).unwrap();
+        });
+        assert_eq!(
+            selected_code(&linked.unwrap().unwrap()),
+            Some("identity_app_key_unusable")
+        );
+    }
+
+    #[test]
+    fn a_relative_key_that_leaves_the_policy_directory_is_refused() {
+        for escaping in ["../app-key.pem", "app-keys/../../app-key.pem"] {
+            let (_home, loaded) = load_with(escaping, |_| {});
+            assert_eq!(
+                loaded.err().map(|e| e.code),
+                Some("identity_policy_invalid"),
+                "{escaping}"
+            );
+        }
     }
 }
