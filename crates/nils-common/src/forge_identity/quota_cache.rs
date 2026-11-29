@@ -40,6 +40,11 @@ impl QuotaScope {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
     /// The GraphQL budget measured within the last [`TTL`], if any.
     pub fn graphql_remaining(&self) -> Option<u64> {
         let reading: Reading = Store::open(false)?.read(&self.name, TTL)?;

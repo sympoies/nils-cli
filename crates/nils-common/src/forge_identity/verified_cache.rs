@@ -202,7 +202,7 @@ fn rejected(bytes: &[u8]) -> bool {
 mod tests {
     use super::*;
     use nils_test_support::EnvGuard;
-    use pretty_assertions::assert_eq;
+    use pretty_assertions::{assert_eq, assert_ne};
 
     #[test]
     fn an_entry_expires_after_the_ttl() {
@@ -336,6 +336,26 @@ mod tests {
         ] {
             assert!(!reused(&base, &different));
         }
+    }
+
+    #[test]
+    fn a_rate_limit_reading_is_bound_to_credential_principal_and_host() {
+        use super::super::quota_cache::QuotaScope;
+        let name = |token: &str, host: &str, principal: &str| {
+            let mut a = auth(token, host, "o/r", Some("alice"), None);
+            a.selection.principal = principal.to_owned();
+            QuotaScope::new(&a.selection, token).name().to_owned()
+        };
+        let base = name("unit-token", "github.com", "one");
+        assert_eq!(base, name("unit-token", "github.com", "one"));
+        for different in [
+            name("unit-token-2", "github.com", "one"),
+            name("unit-token", "ghe.example.com", "one"),
+            name("unit-token", "github.com", "two"),
+        ] {
+            assert_ne!(base, different);
+        }
+        assert!(!base.contains("unit-token"));
     }
 
     #[test]

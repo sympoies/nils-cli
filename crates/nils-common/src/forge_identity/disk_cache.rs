@@ -47,7 +47,7 @@ fn open_private(path: &Path, create_new: bool) -> io::Result<File> {
     options
         .write(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW);
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     if create_new {
         options.create_new(true);
     } else {
@@ -85,7 +85,7 @@ impl Store {
     fn read_at<T: DeserializeOwned>(&self, name: &str, ttl: Duration, now: i64) -> Option<T> {
         let mut file = OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(self.path(name))
             .ok()?;
         let metadata = file.metadata().ok()?;
@@ -128,10 +128,10 @@ impl Store {
         published
     }
 
+    /// Unlinking needs no lock: a rename publishes whole entries, so removal is
+    /// atomic and must not be skipped when a writer holds the lock.
     pub(super) fn remove(&self, name: &str) {
-        if let Ok(_lock) = self.lock("cache", WRITE_LOCK_TIMEOUT) {
-            let _ = fs::remove_file(self.path(name));
-        }
+        let _ = fs::remove_file(self.path(name));
     }
 
     fn prune(&self) {
@@ -196,6 +196,49 @@ mod tests {
     }
 
     const TTL: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn open_refuses_a_directory_that_is_not_private_or_is_a_symlink() {
+        let lock = nils_test_support::GlobalStateLock::new();
+        let state = tempfile::tempdir().unwrap();
+        let _env = nils_test_support::EnvGuard::set(
+            &lock,
+            "XDG_STATE_HOME",
+            state.path().to_str().unwrap(),
+        );
+        let dir = state.path().join("forge-cli").join(DIR_NAME);
+        assert!(Store::open(true).is_some());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Store::open(true).is_none());
+        fs::remove_dir(&dir).unwrap();
+        let elsewhere = state.path().join("elsewhere");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&elsewhere)
+            .unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+        assert!(Store::open(true).is_none());
+        assert!(Store::open(false).is_none());
+    }
+
+    #[test]
+    fn a_lock_file_that_is_not_private_is_refused() {
+        let (_root, store) = store();
+        let path = store.dir.join("flight.lock");
+        fs::write(&path, "").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let error = store.lock("flight", Duration::from_secs(1)).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn removal_succeeds_while_a_writer_holds_the_lock() {
+        let (_root, store) = store();
+        store.write_at("a", &1_u64, 1000).unwrap();
+        let _held = store.lock("cache", Duration::from_secs(1)).unwrap();
+        store.remove("a");
+        assert_eq!(store.read_at::<u64>("a", TTL, 1000), None);
+    }
 
     #[test]
     fn an_entry_is_fresh_only_inside_its_ttl_and_never_from_the_future() {

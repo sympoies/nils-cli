@@ -42,7 +42,7 @@ profile = "account-a"
 const GH: &str = r#"#!/bin/sh
 case "$1:$2" in
  api:user) test -z "$FIXTURE_SLOW" || sleep 1; echo user >> "$FIXTURE_CALL_LOG"; printf '{"login":"account-a"}'; exit 0;;
- api:rate_limit) echo rate_limit >> "$FIXTURE_CALL_LOG"; printf '{"resources":{"graphql":{"limit":5000,"remaining":4999,"reset":1700000000}}}'; exit 0;;
+ api:rate_limit) echo rate_limit >> "$FIXTURE_CALL_LOG"; printf '{"resources":{"graphql":{"limit":5000,"remaining":%s,"reset":1700000000}}}' "${FIXTURE_REMAINING:-4999}"; exit 0;;
 esac
 echo call >> "$FIXTURE_CALL_LOG"
 if test -n "$FIXTURE_REJECT"; then echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
@@ -230,4 +230,22 @@ fn concurrent_processes_verify_the_actor_once() {
     });
     outputs.iter().for_each(ok);
     assert_eq!(f.count("user"), 1);
+}
+
+#[test]
+fn a_throttled_reading_is_never_shared() {
+    let f = Fixture::new();
+    let throttled = [
+        ("FIXTURE_REMAINING", "10"),
+        ("FORGE_CLI_RATE_LIMIT_MAX_WAIT_SECS", "0"),
+    ];
+    ok(&f.run("one", CANARY, &throttled));
+    ok(&f.run("one", CANARY, &throttled));
+    assert_eq!(f.count("rate_limit"), 2);
+    assert!(!files(&f.state().join("cache")).iter().any(|path| {
+        path.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("rate-")
+    }));
 }
