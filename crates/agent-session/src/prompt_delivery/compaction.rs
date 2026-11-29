@@ -32,19 +32,22 @@ pub(crate) fn set_queue_wait_for_test(wait: Duration) {
     TEST_QUEUE_WAIT.set(wait);
 }
 
+/// A live status is a spinner glyph followed by the phrase. Plain text that
+/// starts with the phrase is transcript, so a glyph is required.
 pub(crate) fn pane_is_compacting(pane: &str) -> bool {
+    // `capture-pane` pads to the pane height; count only rows with content.
     let lines: Vec<&str> = pane.lines().collect();
-    let start = lines.len().saturating_sub(STATUS_REGION_LINES);
-    lines[start..].iter().any(|line| {
-        let line = line.trim();
-        let mut chars = line.chars();
-        let text = match chars.next() {
-            Some(glyph) if !glyph.is_alphanumeric() && !TRANSCRIPT_MARKERS.contains(&glyph) => {
-                chars.as_str().trim_start()
-            }
-            _ => line,
-        };
-        text.starts_with(STATUS_TEXT)
+    let end = lines
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(0, |last| last + 1);
+    let start = end.saturating_sub(STATUS_REGION_LINES);
+    lines[start..end].iter().any(|line| {
+        let mut chars = line.trim().chars();
+        chars
+            .next()
+            .is_some_and(|glyph| !glyph.is_alphanumeric() && !TRANSCRIPT_MARKERS.contains(&glyph))
+            && chars.as_str().trim_start().starts_with(STATUS_TEXT)
     })
 }
 
@@ -80,11 +83,21 @@ mod tests {
     }
 
     #[test]
+    fn status_in_a_tall_padded_pane_is_still_compaction() {
+        let pane = format!(
+            "✻ Compacting conversation… (2s)\n{COMPOSER}{}",
+            "\n".repeat(40)
+        );
+        assert!(pane_is_compacting(&pane));
+    }
+
+    #[test]
     fn transcript_text_or_a_finished_compaction_is_not_compaction() {
         for pane in [
             format!("● Compacting conversation… was the previous step.\n{COMPOSER}"),
             format!("> Compacting conversation next\n{COMPOSER}"),
             format!("✻ Conversation compacted (ctrl+o for history)\n{COMPOSER}"),
+            format!("  Compacting conversation is what the previous step did.\n{COMPOSER}"),
             format!(
                 "✻ Compacting conversation…\n{}{COMPOSER}",
                 "line\n".repeat(20)
