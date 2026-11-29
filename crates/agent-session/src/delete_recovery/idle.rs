@@ -89,6 +89,9 @@ pub(super) fn delete_if_idle(
             .map_err(|_| unknown(&record))?
             .ok_or_else(|| active(&record, "working"))?;
         let activity = acquire_activity(context, &record)?;
+        if activity::pending::unsettled(context, &record).ok_or_else(|| unknown(&record))? {
+            return Err(active(&record, "provider-event-pending"));
+        }
         require_waiting_activity(context, &record)?;
         let deadline = Instant::now() + crate::send::guarded_hold_budget(&record, false);
         require_codex_idle(&record, deadline)?;
@@ -143,9 +146,8 @@ fn acquire_activity(
     let ingress = activity::pending::probe_lock(context, &record.id)
         .map_err(|_| unknown(record))?
         .ok_or_else(|| active(record, "provider-event-pending"))?;
-    if activity::pending::unsettled(context, record).ok_or_else(|| unknown(record))? {
-        return Err(active(record, "provider-event-pending"));
-    }
+    // Each provider then judges unsettled events itself: Claude treats a Stop
+    // with an observed native idle proof as settled, Codex does not.
     Ok(ActivityFence {
         _activity: activity,
         _ingress: ingress,
