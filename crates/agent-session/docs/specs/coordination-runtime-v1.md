@@ -212,10 +212,25 @@ operation ID and launch inputs. The relay's receipt and destination-ID fence pre
 second launch. The origin reports a created session only after verifying the
 requested ID and attested steward context.
 
+How a caller reacts to each outcome of `start --via-console`:
+
+| Outcome | Signal | Caller action |
+| --- | --- | --- |
+| Started | exit 0, `session.id` | Use the session. |
+| `created` (replay) | `reconciliation.state: created` | Adopt `session.id`; do not start again. |
+| `created_with_errors` | exit 20, `details.created_session_id`, `failure_code` | Adopt or delete that session, then repair the failed step; never retry with a fresh operation ID. |
+| `start_failed` | `failure.code: start-failed` | Follow `next_action`; retry only when `safe_to_retry` is true. |
+| `not_created` | any other failure with `safe_to_retry: true` | Repair the cause, then retry with a fresh operation ID. |
+| `ambiguous` | `safe_to_retry: false`, no session ID | Reconcile and inspect Console before any retry. |
+
 - `reconciliation.state: created` reports the recorded existing session ID,
   including a child created before registration or response delivery failed.
   It does not launch, resume, or reattach the child, and does not assert the
   child is still running. `safe_to_retry` remains false.
+- `created_with_errors` is `created` for an operation whose start also failed after
+  the session existed (for example a refused account step). It adds `failure_code`
+  and returns the same `session.id`; the start command exits 20. `safe_to_retry`
+  remains false.
 - `start_failed` records a definite provider startup failure, retaining the
   addressable failed attempt under `session.id`. `failure` includes code
   `start-failed`, a recognized startup `reason`, nullable numeric

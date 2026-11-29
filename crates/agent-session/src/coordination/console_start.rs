@@ -19,6 +19,7 @@ use crate::lineage::{self, LineageSeed, WorkRequest};
 use crate::{CliContext, CliError};
 
 pub(crate) mod attestation;
+mod created_with_errors;
 pub(crate) mod diagnostics;
 mod operation;
 mod retention;
@@ -565,15 +566,7 @@ fn relay_create(
         ));
     }
     let error = &body["error"];
-    let created_id = error["details"]["created_session_id"]
-        .as_str()
-        .filter(|id| {
-            !id.is_empty()
-                && id.len() <= 128
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        });
+    let created_id = created_with_errors::id(&error["details"]);
     if error["code"] == UNAVAILABLE_CODE
         || (error["code"] == "create-outcome-unknown" && created_id.is_some())
     {
@@ -596,17 +589,8 @@ fn relay_create(
     }
     let mut failure = start_failure::forward(error)
         .unwrap_or_else(|| forwarded(error["code"].as_str(), &error["message"]));
-    if matches!(
-        failure.code(),
-        "title-mode-unconfirmed" | "launch-env-unconfirmed"
-    ) && let Some(id) = error["details"]["created_session_id"].as_str()
-        && !id.is_empty()
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
-        *failure.details_mut() = Some(json!({"created_session_id":id,"safe_to_retry":false}));
+    if let Some(id) = created_with_errors::id(&error["details"]) {
+        *failure.details_mut() = Some(created_with_errors::daemon_details(id));
     }
     Err(failure)
 }
@@ -786,20 +770,26 @@ fn cli_request(
         )
     })?;
     if status.is_success() {
-        if body["schema_version"] == RESULT_SCHEMA
-            && body["reconciliation"].is_object()
-            && (reconcile || body["reconciliation"]["state"] != "created")
-        {
-            return Ok(body);
+        if body["schema_version"] == RESULT_SCHEMA && body["reconciliation"].is_object() {
+            if !reconcile && let Some(failure) = created_with_errors::replayed(&body) {
+                return Err(failure);
+            }
+            if reconcile || body["reconciliation"]["state"] != "created" {
+                return Ok(body);
+            }
         }
         if !requested_launch_env.is_empty()
             && body["session"]["id"].is_string()
             && body["session"]["launch_env"] != json!(requested_launch_env)
         {
-            return Err(CliError::runtime(
-                "launch-env-unconfirmed",
-                "the created session did not confirm its launch env; inspect it before retrying",
-                Some(json!({"created_session_id":body["session"]["id"],"safe_to_retry":false})),
+            return Err(created_with_errors::mark(
+                CliError::runtime(
+                    "launch-env-unconfirmed",
+                    "the created session did not confirm its launch env; inspect it before retrying",
+                    None,
+                ),
+                created_with_errors::id(&json!({"created_session_id":body["session"]["id"]}))
+                    .ok_or_else(result_unconfirmed)?,
             ));
         }
         if requested_pinned
@@ -807,23 +797,19 @@ fn cli_request(
             && (body["session"]["title_mode"] != "pinned"
                 || body["session"]["display_revision"].as_u64().is_none())
         {
-            return Err(CliError::runtime(
-                "title-mode-unconfirmed",
-                "the created session did not confirm pinned title mode; inspect it before retrying",
-                Some(json!({"created_session_id":body["session"]["id"],"safe_to_retry":false})),
+            return Err(created_with_errors::mark(
+                CliError::runtime(
+                    "title-mode-unconfirmed",
+                    "the created session did not confirm pinned title mode; inspect it before retrying",
+                    None,
+                ),
+                created_with_errors::id(&json!({"created_session_id":body["session"]["id"]}))
+                    .ok_or_else(result_unconfirmed)?,
             ));
         }
         return (body["schema_version"] == RESULT_SCHEMA && body["session"]["id"].is_string())
             .then_some(body)
-            .ok_or_else(|| {
-                unavailable(
-                    "daemon_response",
-                    "result_unconfirmed",
-                    "the console start answer did not confirm the created session; inspect Console before retrying",
-                    false,
-                    false,
-                )
-            });
+            .ok_or_else(result_unconfirmed);
     }
     let error = &body["error"];
     let mut failure = if error["code"] == "console-start-busy"
@@ -842,22 +828,25 @@ fn cli_request(
         start_failure::forward(error)
             .unwrap_or_else(|| forwarded(error["code"].as_str(), &error["message"]))
     };
-    let details = failure.details_mut().get_or_insert_with(|| json!({}));
-    diagnostics::copy(&error["details"], details, operation_id);
-    if matches!(
-        error["code"].as_str(),
-        Some("title-mode-unconfirmed" | "launch-env-unconfirmed" | "console-start-unavailable")
-    ) && let Some(id) = error["details"]["created_session_id"].as_str()
-        && !id.is_empty()
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
-        details["created_session_id"] = json!(id);
-        details["safe_to_retry"] = json!(false);
+    diagnostics::copy(
+        &error["details"],
+        failure.details_mut().get_or_insert_with(|| json!({})),
+        operation_id,
+    );
+    if let Some(id) = created_with_errors::id(&error["details"]) {
+        failure = created_with_errors::mark(failure, id);
     }
     Err(failure)
+}
+
+fn result_unconfirmed() -> CliError {
+    unavailable(
+        "daemon_response",
+        "result_unconfirmed",
+        "the console start answer did not confirm the created session; inspect Console before retrying",
+        false,
+        false,
+    )
 }
 
 /// Re-project the local daemon's typed unavailable details through a fixed

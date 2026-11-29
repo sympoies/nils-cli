@@ -1722,6 +1722,9 @@ mod companion;
 #[path = "board_relay/console_operations.rs"]
 mod console_operations;
 
+#[path = "board_relay/console_partial.rs"]
+mod console_partial;
+
 #[path = "board_relay/delegation.rs"]
 mod delegation;
 

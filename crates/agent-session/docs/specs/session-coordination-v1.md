@@ -573,6 +573,21 @@ code, bounded redacted diagnostic, retained session ID, and cleanup/retry policy
 The `--via-console` client preserves only recognized failure fields and treats
 missing or malformed details as unsafe.
 
+### Created with errors
+
+When the aggregator or target daemon reports a safe-shaped `details.created_session_id`
+with any error, the session exists, so the result never reads as "not started". The
+failure keeps its own `code`; `--via-console` additionally sets
+`details.outcome: created_with_errors`, `details.created_session_id`,
+`details.safe_to_retry: false`, a message that names the session, and exit code 20.
+Exit 20 is used by no other start failure. Failures before creation keep their codes,
+details, and exit classes, and carry no `created_session_id` or `outcome`.
+
+The operation receipt records the failing code with the session. Reconciling or
+resubmitting the same `--operation-id` never creates a second session: reconcile reports
+`reconciliation.state: created_with_errors` with `failure_code` and `session.id`, and an
+exact resubmission repeats the exit-20 failure with the same session ID.
+
 ### Operation diagnostics and reconciliation
 
 See [Operation diagnostics and reconciliation](coordination-runtime-v1.md#operation-diagnostics-and-reconciliation).
