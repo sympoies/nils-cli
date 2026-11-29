@@ -218,6 +218,15 @@ pub(crate) fn deliver_claude_structured_prompt_locked(
     )?;
     send_guard::require_empty_composer(context, &record, tmux_bin)?;
     codex_account::ensure_input_allowed(&record)?;
+    // Compaction ends the wait the caller runs outside this lock. Refuse before
+    // any state changes or input: Claude drops input typed while it compacts.
+    let queue_before = capture_visible_pane(tmux_bin, &format!("{}:0.0", record.tmux_session));
+    if queue_before
+        .as_deref()
+        .is_some_and(compaction::pane_is_compacting)
+    {
+        return Err(compaction::in_progress(&record.id));
+    }
     auto_resume::cancel_for_manual_input_locked(
         context,
         &record.id,
@@ -229,7 +238,6 @@ pub(crate) fn deliver_claude_structured_prompt_locked(
     let turn_baseline = activity::prompt_turn_baseline(context, &record);
     let prompt_tail = crate::provider_prompt::ProviderPromptTail::resolve_source(&record)
         .and_then(crate::provider_prompt::ProviderPromptTail::open_source_at_eof);
-    let queue_before = capture_visible_pane(tmux_bin, &format!("{}:0.0", record.tmux_session));
 
     let nonce = uuid::Uuid::new_v4();
     let staged = session_dir(context, &record.id).join(format!("structured-prompt-{nonce}"));
@@ -355,6 +363,7 @@ fn composer_image_label(pane: &str, count: usize, rest: &str) -> Option<String> 
         .then_some(input)
 }
 
+pub(crate) mod compaction;
 mod paste;
 pub(crate) mod post_paste;
 #[cfg(test)]
