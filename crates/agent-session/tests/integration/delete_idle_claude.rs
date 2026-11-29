@@ -4,6 +4,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, os::fd::AsRawFd, os::unix::process::ExitStatusExt, thread, time::Duration};
 
+#[path = "delete_idle_claude_history.rs"]
+mod history;
+
 fn tmux_calls(fixture: &Fixture) -> Vec<String> {
     fs::read_to_string(fixture._tmp.path().join("tmux-calls"))
         .unwrap_or_default()
