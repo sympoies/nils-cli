@@ -298,9 +298,26 @@ A changed head, base, diff or declaration invalidates confirmation. The ordinary
 handoff gate selects and authenticates the review report first; a PR-body claim,
 mailbox message, stale review, superseded report or another review author's
 confirmation does not count. A PR author cannot confirm their own test changes.
-A confirmation from a different recorded detector version fails with
-`test_changes_version_mismatch`; re-preview with the current version and publish
-a new confirmation. A missing or stale confirmation fails with
+
+The recorded forge-cli version selects a detector version through a built-in
+release table (`test_integrity/detector_version.rs`). A confirmation is valid
+while its release maps to the running detector version, so a forge-cli release
+that does not change test-change detection keeps published confirmations valid.
+The detector version changes only when the same head, base and declaration would
+produce different findings, finding keys, declaration parsing or digest input;
+review enforces that bump (raise the current version and append a table entry
+for the next release in the same change). Only canonical `major.minor.patch`
+releases no newer than the running binary map to a detector version; a
+prerelease or build suffix, a leading zero or a newer release is unknown, and the
+running version always maps to the current detector version.
+
+A confirmation from a release with a different (or unknown) detector version
+fails with `test_changes_version_mismatch`; re-preview with the current version
+and publish a new confirmation. Emitted lines are unchanged. A binary whose
+detector version differs from the confirmation's rejects it; one that shares it
+accepts it.
+
+A missing or stale confirmation fails with
 `test_changes_unconfirmed` and the
 exact line the reviewer must publish. A carried source review across a base
 sync must also satisfy the current comparison's confirmation.
