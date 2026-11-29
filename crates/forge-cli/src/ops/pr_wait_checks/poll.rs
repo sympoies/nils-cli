@@ -1,8 +1,12 @@
 //! A single budget follows every backend invocation in the polling operation.
 use super::*;
 use crate::backend::{BackendOutput, BackendSuccess};
+use crate::ops::pr_checks::github_gate::{self, RequirementsMemo};
 #[cfg(test)]
 mod deadline_tests;
+mod idle_backoff;
+#[cfg(test)]
+mod poll_cost_tests;
 mod rate_limit_backoff;
 #[cfg(test)]
 mod rate_limit_tests;
@@ -83,41 +87,64 @@ pub(super) fn poll_until_terminal_or_timeout<R: BackendRunner, C: Clock>(
     // Incomplete snapshots cannot replace the last fully observed state.
     let mut last = pr_checks::aggregate(ctx, Vec::new(), args.required_only, None);
     last.state = "pending";
+    let memo = RequirementsMemo::default();
+    let mut previous_fingerprint: Option<String> = None;
+    let mut unchanged_polls: u32 = 0;
     let mut throttled_streak: u32 = 0;
+    let mut first_poll = true;
     loop {
-        let result = pr_checks::snapshot_for_gate(&runner, global, ctx, snapshot_args);
-        let snapshot = match result {
-            Ok(snapshot) => {
-                throttled_streak = 0;
-                snapshot
-            }
-            Err(error) if error.kind() == crate::rate_limit::RATE_LIMITED_KIND => {
-                // Transient: back off (bounded by the budget) and re-read. A
-                // throttle that outlasts the budget is reported as itself, not
-                // as a head whose checks never registered.
-                if clock.now() >= deadline {
-                    return Err(error);
+        // The first GitHub poll is a complete read that fills the memo. Later
+        // polls read cheaply while the wait is undecided, and anything that
+        // would end the wait is re-collected completely before it is admitted.
+        let mut complete = ctx.provider != Provider::GitHub || first_poll;
+        first_poll = false;
+        let snapshot = loop {
+            let result = if complete && ctx.provider == Provider::GitHub {
+                github_gate::snapshot_remembering(&runner, ctx, snapshot_args, &memo)
+            } else if complete {
+                pr_checks::snapshot_for_gate(&runner, global, ctx, snapshot_args)
+            } else {
+                github_gate::snapshot_polling(&runner, ctx, snapshot_args, &memo)
+            };
+            let snapshot = match result {
+                Ok(snapshot) => {
+                    throttled_streak = 0;
+                    snapshot
                 }
-                throttled_streak = throttled_streak.saturating_add(1);
-                let wait =
-                    rate_limit_backoff::delay(error.detail(), throttled_streak, args.interval);
-                let remaining = deadline.saturating_duration_since(clock.now());
-                clock.sleep(wait.min(remaining));
-                if clock.now() >= deadline {
-                    return Err(error);
+                Err(error) if error.kind() == crate::rate_limit::RATE_LIMITED_KIND => {
+                    // Transient: back off (bounded by the budget) and re-read in
+                    // the same mode. A throttle that outlasts the budget is
+                    // reported as itself, not as a head whose checks never
+                    // registered.
+                    if clock.now() >= deadline {
+                        return Err(error);
+                    }
+                    throttled_streak = throttled_streak.saturating_add(1);
+                    let wait =
+                        rate_limit_backoff::delay(error.detail(), throttled_streak, args.interval);
+                    let remaining = deadline.saturating_duration_since(clock.now());
+                    clock.sleep(wait.min(remaining));
+                    if clock.now() >= deadline {
+                        return Err(error);
+                    }
+                    continue;
                 }
+                Err(error) if error.kind() == "backend_timeout" || clock.now() >= deadline => {
+                    // Classify every expiry from admitted history. A partial read
+                    // must not turn a never-observed check into a registered one.
+                    return Ok(expired(last, start, clock.now(), ever_saw_a_check));
+                }
+                Err(error) => return Err(error),
+            };
+            // Backends in tests may not implement timeouts; terminal results still
+            // need the same deadline check before they can be admitted.
+            let snapshot = gate_visible_checks_when_none_required(ctx, snapshot_args, snapshot);
+            if !complete && is_terminal(&snapshot, presence) {
+                complete = true;
                 continue;
             }
-            Err(error) if error.kind() == "backend_timeout" || clock.now() >= deadline => {
-                // Classify every expiry from admitted history. A partial read
-                // must not turn a never-observed check into a registered one.
-                return Ok(expired(last, start, clock.now(), ever_saw_a_check));
-            }
-            Err(error) => return Err(error),
+            break snapshot;
         };
-        // Backends in tests may not implement timeouts; terminal results still
-        // need the same deadline check before they can be admitted.
-        let snapshot = gate_visible_checks_when_none_required(ctx, snapshot_args, snapshot);
         let admitted_at = clock.now();
         if admitted_at >= deadline {
             return Ok(expired(last, start, admitted_at, ever_saw_a_check));
@@ -152,8 +179,23 @@ pub(super) fn poll_until_terminal_or_timeout<R: BackendRunner, C: Clock>(
                 ));
             }
         }
+        let fingerprint = idle_backoff::fingerprint(&last);
+        if previous_fingerprint.as_deref() == Some(fingerprint.as_str()) {
+            unchanged_polls = unchanged_polls.saturating_add(1);
+        } else {
+            unchanged_polls = 0;
+        }
+        previous_fingerprint = Some(fingerprint);
         let remaining = deadline.saturating_duration_since(clock.now());
-        clock.sleep(args.interval.min(remaining));
+        let pause = idle_backoff::delay(args.interval, unchanged_polls);
+        // Keep a last poll one interval before the deadline, so a long idle
+        // pause cannot skip the final reads of the budget.
+        let pause = if pause >= remaining && remaining > args.interval {
+            remaining - args.interval
+        } else {
+            pause.min(remaining)
+        };
+        clock.sleep(pause);
         if clock.now() >= deadline {
             return Ok(expired(last, start, clock.now(), ever_saw_a_check));
         }

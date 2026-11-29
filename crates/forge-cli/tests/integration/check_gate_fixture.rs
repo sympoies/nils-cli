@@ -40,3 +40,17 @@ fi
     let (first, rest) = body.split_once('\n').expect("shell fixture shebang");
     format!("{first}\n{shim}\n{rest}")
 }
+
+pub fn assert_no_all_check_call_after_required(calls: &str) {
+    let required_index = calls
+        .lines()
+        .position(|line| line.contains("--required"))
+        .expect("required-only classification call");
+    assert!(
+        calls
+            .lines()
+            .skip(required_index + 1)
+            .all(|line| line.contains("--required")),
+        "terminal retained snapshots must not trigger a later all-check request"
+    );
+}

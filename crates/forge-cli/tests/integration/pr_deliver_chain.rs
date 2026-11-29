@@ -24,6 +24,7 @@ use forge_cli::ops::review_state::{
 use nils_common::cli_contract::OutputFormat;
 use nils_test_support::fixtures::SubjectBoundEvidenceFixture;
 
+use super::support::check_gate_fixture::assert_no_all_check_call_after_required;
 use super::support::{CmdOutput, StubEnv, parse_envelope, run_forge_cli_in, write_label_catalog};
 
 const FIXTURE_CREATE_STDOUT: &str = include_str!("../fixtures/github/pr_create/create_stdout.txt");
@@ -541,20 +542,6 @@ fn run_zero_required_delivery_allowing_no_checks(
         ],
     );
     (stub, output)
-}
-
-fn assert_no_all_check_call_after_required(calls: &str) {
-    let required_index = calls
-        .lines()
-        .position(|line| line.contains("--required"))
-        .expect("required-only classification call");
-    assert!(
-        calls
-            .lines()
-            .skip(required_index + 1)
-            .all(|line| line.contains("--required")),
-        "terminal retained snapshots must not trigger a later all-check request"
-    );
 }
 
 fn write_chain_stub_with_checks(

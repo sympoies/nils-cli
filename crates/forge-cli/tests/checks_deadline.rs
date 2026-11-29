@@ -501,8 +501,15 @@ esac
 
 #[test]
 fn interrupted_read_after_an_empty_poll_is_not_registered() {
-    let stub = backend(&format!("if [ -f \"$0.second\" ]; then {STALL}; fi"));
+    // The second poll stalls on the status read, which every poll performs.
+    let stub = backend(":");
     rewrite_backend(&stub, |body| {
+        let body = body.replace(
+            "    echo '{\"total_count\":0,\"statuses\":[]}'",
+            &format!(
+                "    if [ -f \"$0.second\" ]; then {STALL}; fi\n    echo '{{\"total_count\":0,\"statuses\":[]}}'"
+            ),
+        );
         body.replace(
         "    echo '{\"total_count\":1,\"check_runs\":[{\"name\":\"build\",\"status\":\"completed\",\"conclusion\":\"success\"}]}'",
         "    if [ ! -f \"$0.first\" ]; then\n      : > \"$0.first\"\n      echo '{\"total_count\":0,\"check_runs\":[]}'\n    else\n      : > \"$0.second\"\n      echo '{\"total_count\":1,\"check_runs\":[{\"name\":\"build\",\"status\":\"in_progress\",\"conclusion\":null}]}'\n    fi",

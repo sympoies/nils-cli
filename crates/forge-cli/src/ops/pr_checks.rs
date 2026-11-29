@@ -11,7 +11,7 @@
 //! for the gating decision but still reports them under `data.checks`. The
 //! aggregate `data.state` derives from the gating subset.
 
-mod github_gate;
+pub(crate) mod github_gate;
 mod scope;
 mod strict;
 

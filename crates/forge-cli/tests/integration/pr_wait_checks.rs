@@ -449,7 +449,12 @@ fn pr_wait_checks_without_required_checks_waits_for_visible_checks() {
     assert_eq!(env["data"]["required_count"], 1);
     assert_eq!(env["data"]["success_count"], 1);
     let polls = std::fs::read_to_string(stub.tempdir.path().join("counter")).expect("counter");
-    assert_eq!(polls.trim(), "3", "success must wait for the third poll");
+    // Three polls, then one complete re-read that confirms the verdict.
+    assert_eq!(
+        polls.trim(),
+        "4",
+        "success must wait for the third poll and its confirming read"
+    );
 }
 
 /// A visible check that stays queued must expire as `checks_timeout`, never
@@ -607,7 +612,8 @@ mod registration {
         let WaitOutcome::Success(snapshot) = outcome else {
             panic!("registered successful checks must pass")
         };
-        assert_eq!(polls, 3);
+        // Two incomplete polls, the passing poll and its confirming re-read.
+        assert_eq!(polls, 4);
         assert_eq!(snapshot.required_count, 2);
     }
 
@@ -620,11 +626,13 @@ mod registration {
             panic!("new head eventually passes")
         };
         assert!(snapshot.duration_ms.unwrap() > 0);
-        assert_eq!(polls, 2);
+        // The new head's passing poll is confirmed by one more complete read.
+        assert_eq!(polls, 3);
         assert_eq!(
             requested,
             [
                 "repos/example/project/commits/head/check-runs?per_page=100",
+                "repos/example/project/commits/new-head/check-runs?per_page=100",
                 "repos/example/project/commits/new-head/check-runs?per_page=100",
             ]
         );

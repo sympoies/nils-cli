@@ -214,10 +214,94 @@ fn is_free_plan_rules_limitation(error: &ForgeError) -> bool {
         })
 }
 
-pub(super) fn snapshot<R: BackendRunner>(
+/// Required-check set remembered across the polls of one wait. The branch
+/// protection and ruleset reads cost two provider calls and only change when
+/// someone edits repository settings, so a waiting poll reads them from the
+/// last complete read of the same (repository, base branch). A verdict is
+/// never computed from this memo: callers take it from a complete read
+/// ([`snapshot_remembering`]), which refreshes the memo, and a polling read
+/// refreshes it itself whenever a required check is still missing.
+#[derive(Default)]
+pub(crate) struct RequirementsMemo(std::cell::RefCell<Option<(String, String, Vec<Requirement>)>>);
+
+impl RequirementsMemo {
+    fn remember(&self, head: &Head, rows: &[Requirement]) {
+        *self.0.borrow_mut() = Some((head.repo.clone(), head.base.clone(), rows.to_vec()));
+    }
+
+    fn recall(&self, head: &Head) -> Option<Vec<Requirement>> {
+        let memo = self.0.borrow();
+        let (repo, base, rows) = memo.as_ref()?;
+        (*repo == head.repo && *base == head.base).then(|| rows.clone())
+    }
+}
+
+/// Complete exact-head snapshot: fresh requirements, queued-run lookup and a
+/// trailing head re-read. This is what every verdict is computed from.
+pub(crate) fn snapshot<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     args: &PrChecksArgs,
+) -> Result<PrChecksPayload, ForgeError> {
+    collect(runner, ctx, args, None, false)
+}
+
+/// [`snapshot`] that also stores the required set it read in `memo`, for the
+/// cheaper reads that follow.
+pub(crate) fn snapshot_remembering<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    args: &PrChecksArgs,
+    memo: &RequirementsMemo,
+) -> Result<PrChecksPayload, ForgeError> {
+    collect(runner, ctx, args, Some(memo), false)
+}
+
+/// Cheaper snapshot for a poll that has not reached a verdict yet. It reads the
+/// same exact-head rows but takes the required set from `memo` (reading it only
+/// when the memo holds another base branch), looks up queued workflow runs only
+/// while no check row exists, and skips the trailing head re-read. Its result
+/// must only steer the wait; a terminal result is re-collected with
+/// [`snapshot_remembering`] before it is admitted.
+pub(crate) fn snapshot_polling<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    args: &PrChecksArgs,
+    memo: &RequirementsMemo,
+) -> Result<PrChecksPayload, ForgeError> {
+    collect(runner, ctx, args, Some(memo), true)
+}
+
+type Row = (CheckItem, Option<i64>, bool);
+
+/// Mark the rows the configured set requires and return a pending row for each
+/// requirement that no row satisfies.
+fn apply_requirements(rows: &mut [Row], required: &[Requirement]) -> Vec<CheckItem> {
+    let mut missing_checks = Vec::new();
+    for requirement in required {
+        let mut found = false;
+        for (check, app, is_status) in rows.iter_mut() {
+            if check.name == requirement.name {
+                let matches_app = requirement.app.is_none_or(|id| *app == Some(id));
+                // A same-name commit status must pass too, but cannot replace
+                // the check run from the configured App.
+                check.required |= matches_app || *is_status;
+                found |= matches_app;
+            }
+        }
+        if !found {
+            missing_checks.push(pending(&requirement.name));
+        }
+    }
+    missing_checks
+}
+
+fn collect<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    args: &PrChecksArgs,
+    memo: Option<&RequirementsMemo>,
+    polling: bool,
 ) -> Result<PrChecksPayload, ForgeError> {
     let head = read_head(runner, ctx, &args.id)?;
     let runs = api(
@@ -253,22 +337,32 @@ pub(super) fn snapshot<R: BackendRunner>(
     for row in status_rows {
         rows.push((parse_github_rest_status(row, false)?, None, true));
     }
-    let required = requirements(runner, ctx, &head)?;
-    let mut missing_checks = Vec::new();
-    for requirement in required {
-        let mut found = false;
-        for (check, app, is_status) in &mut rows {
-            if check.name == requirement.name {
-                let matches_app = requirement.app.is_none_or(|id| *app == Some(id));
-                // A same-name commit status must pass too, but cannot replace
-                // the check run from the configured App.
-                check.required |= matches_app || *is_status;
-                found |= matches_app;
+    let recalled = memo.filter(|_| polling).and_then(|memo| memo.recall(&head));
+    let from_memo = recalled.is_some();
+    let required = match recalled {
+        Some(required) => required,
+        None => {
+            let required = requirements(runner, ctx, &head)?;
+            if let Some(memo) = memo {
+                memo.remember(&head, &required);
             }
+            required
         }
-        if !found {
-            missing_checks.push(pending(&requirement.name));
+    };
+    let pristine = from_memo.then(|| rows.clone());
+    let mut missing_checks = apply_requirements(&mut rows, &required);
+    if let Some(pristine) = pristine
+        && !missing_checks.is_empty()
+    {
+        // A check that is still missing may have been dropped from the required
+        // set since the memo was filled. Refresh it now, so the wait cannot be
+        // held pending by a requirement that no longer exists.
+        let fresh = requirements(runner, ctx, &head)?;
+        if let Some(memo) = memo {
+            memo.remember(&head, &fresh);
         }
+        rows = pristine;
+        missing_checks = apply_requirements(&mut rows, &fresh);
     }
     let suites: HashSet<i64> = runs_rows
         .iter()
@@ -277,9 +371,15 @@ pub(super) fn snapshot<R: BackendRunner>(
     let mut checks: Vec<_> = rows.into_iter().map(|(check, _, _)| check).collect();
     checks.extend(missing_checks);
     let mut warnings = Vec::new();
-    match queued_runs_without_jobs(runner, ctx, &head, &suites) {
-        Ok(rows) => checks.extend(rows),
-        Err(_) => warnings.push("github_workflow_runs_unavailable".to_string()),
+    // While checks are running, queued workflow runs only add more pending
+    // rows to an already pending snapshot, so a polling read skips the lookup
+    // until nothing at all has registered.
+    let nothing_registered = runs_rows.is_empty() && status_rows.is_empty();
+    if !polling || nothing_registered {
+        match queued_runs_without_jobs(runner, ctx, &head, &suites) {
+            Ok(rows) => checks.extend(rows),
+            Err(_) => warnings.push("github_workflow_runs_unavailable".to_string()),
+        }
     }
     if json_total_count_exceeds_len(&runs, runs_rows.len())
         || json_total_count_exceeds_len(&statuses, status_rows.len())
@@ -288,7 +388,7 @@ pub(super) fn snapshot<R: BackendRunner>(
     }
     // Never return green for a snapshot collected while the PR changed head
     // or target branch. The waiter retries; the merge gate refuses it.
-    if read_head(runner, ctx, &args.id)? != head {
+    if !polling && read_head(runner, ctx, &args.id)? != head {
         checks.clear();
         checks.push(pending("github-pr-head-changed"));
     }
