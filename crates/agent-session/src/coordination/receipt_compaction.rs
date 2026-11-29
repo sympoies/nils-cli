@@ -9,11 +9,66 @@
 //! explicit replay horizon beyond the default TTL (remote receive receipts keep
 //! the envelope replay window) are never compacted. Compaction is counted per
 //! principal in `receipt_evictions` next to cap evictions.
+//!
+//! A compacted receipt leaves a compact fence (a digest prefix, the message id
+//! and the original expiry) for the rest of its TTL, so a late retry of the
+//! same request replays a thin outcome instead of delivering a duplicate, and a
+//! different request under the same key is still refused.
 use std::collections::{BTreeMap, HashMap};
 
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
-use super::{IdempotencyReceipt, RECEIPT_TTL_SECS, Registry, TERMINAL_RETENTION_SECS};
+use super::{
+    CliError, IdempotencyReceipt, MAX_RECEIPTS_GLOBAL, RECEIPT_TTL_SECS, Registry,
+    TERMINAL_RETENTION_SECS,
+};
+
+const DIGEST_PREFIX_LEN: usize = 16;
+
+/// What survives of a compacted receipt. Field names are short because the
+/// registry holds one entry per compacted receipt.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct ReceiptFence {
+    #[serde(rename = "d")]
+    digest_prefix: String,
+    #[serde(rename = "m")]
+    message_id: String,
+    #[serde(rename = "e")]
+    expires_at_epoch: i64,
+}
+
+fn digest_prefix(digest: &str) -> String {
+    digest.chars().take(DIGEST_PREFIX_LEN).collect()
+}
+
+/// Replay for a key whose receipt was compacted: the same request gets a thin
+/// outcome naming its message, a different request is refused as for a live
+/// receipt, and an unknown or expired key is a fresh request.
+pub(super) fn fence_replay(
+    registry: &Registry,
+    receipt_key: &str,
+    digest: &str,
+    now: i64,
+) -> Result<Option<Value>, CliError> {
+    let Some(fence) = registry
+        .receipt_fences
+        .get(receipt_key)
+        .filter(|fence| fence.expires_at_epoch > now)
+    else {
+        return Ok(None);
+    };
+    if fence.digest_prefix == digest_prefix(digest) {
+        return Ok(Some(
+            json!({"message_id": fence.message_id, "receipt_compacted": true}),
+        ));
+    }
+    Err(CliError::data(
+        "idempotency-key-reused",
+        "idempotency key is already bound to another request",
+        None,
+    ))
+}
 
 fn finished(
     receipt: &IdempotencyReceipt,
@@ -43,6 +98,7 @@ pub(super) fn compact_finished(registry: &mut Registry, now: i64) -> bool {
         messages,
         receipts,
         receipt_evictions,
+        receipt_fences,
         ..
     } = registry;
     let messages: HashMap<&str, (&str, Option<i64>)> = messages
@@ -54,16 +110,42 @@ pub(super) fn compact_finished(registry: &mut Registry, now: i64) -> bool {
             )
         })
         .collect();
+    let fences_before = receipt_fences.len();
+    receipt_fences.retain(|_, fence| fence.expires_at_epoch > now);
     let mut compacted: BTreeMap<String, u64> = BTreeMap::new();
-    receipts.retain(|_, receipt| {
+    receipts.retain(|key, receipt| {
         let drop = finished(receipt, &messages, now);
         if drop {
             *compacted.entry(receipt.principal.clone()).or_default() += 1;
+            if let Some(message_id) = receipt.outcome.get("message_id").and_then(Value::as_str) {
+                receipt_fences.insert(
+                    key.clone(),
+                    ReceiptFence {
+                        digest_prefix: digest_prefix(&receipt.digest),
+                        message_id: message_id.to_string(),
+                        expires_at_epoch: receipt.expires_at_epoch,
+                    },
+                );
+            }
         }
         !drop
     });
+    // Fences are bounded like receipts; the ones nearest expiry go first.
+    if receipt_fences.len() > MAX_RECEIPTS_GLOBAL {
+        let mut by_expiry: Vec<_> = receipt_fences
+            .iter()
+            .map(|(key, fence)| (fence.expires_at_epoch, key.clone()))
+            .collect();
+        by_expiry.sort();
+        for (_, key) in by_expiry
+            .into_iter()
+            .take(receipt_fences.len() - MAX_RECEIPTS_GLOBAL)
+        {
+            receipt_fences.remove(&key);
+        }
+    }
     if compacted.is_empty() {
-        return false;
+        return receipt_fences.len() != fences_before;
     }
     let cutoff = now.saturating_sub(RECEIPT_TTL_SECS);
     receipt_evictions.retain(|_, record| record.last_activity_epoch() > cutoff);

@@ -163,4 +163,62 @@ fn audit_usage_reports_the_compaction_summary() {
         json!({"compacted": 1, "last_compacted_at": super::super::timestamp(NOW)})
     );
     assert_eq!(usage["principals"][0]["compacted"], 1);
+    assert_eq!(usage["principals"][0]["evicted"], 0);
+    assert_eq!(usage["principals"][0]["last_evicted_at"], json!(null));
+}
+
+#[test]
+fn a_late_retry_replays_a_thin_outcome_and_a_different_request_is_refused() {
+    let now = super::super::now_epoch();
+    let mut registry = Registry::default();
+    registry.messages.push(message(
+        "acked-old",
+        "acknowledged",
+        Some(now - TERMINAL_RETENTION_SECS - 1),
+    ));
+    let key = super::super::receipt_key(PRINCIPAL, "v1", "operation", "retry-key-0001");
+    insert(
+        &mut registry,
+        &key,
+        json!({"message_id": "acked-old", "state": "acknowledged", "body": "x".repeat(600)}),
+        now + RECEIPT_TTL_SECS - 60,
+    );
+    registry.receipts.get_mut(&key).unwrap().digest = "digest-0123456789abcdef-tail".into();
+    assert!(compact_finished(&mut registry, now));
+    assert!(registry.receipts.is_empty());
+
+    let replay = |registry: &Registry, digest: &str| {
+        super::super::idempotency_replay(
+            registry,
+            "retry-key-0001",
+            PRINCIPAL,
+            "v1",
+            "operation",
+            digest,
+        )
+    };
+    assert_eq!(
+        replay(&registry, "digest-0123456789abcdef-tail").unwrap(),
+        Some(json!({"message_id": "acked-old", "receipt_compacted": true}))
+    );
+    assert_eq!(
+        replay(&registry, "another-request-digest")
+            .unwrap_err()
+            .code(),
+        "idempotency-key-reused"
+    );
+    registry
+        .receipt_fences
+        .get_mut(&key)
+        .unwrap()
+        .expires_at_epoch = now - 1;
+    assert_eq!(
+        replay(&registry, "digest-0123456789abcdef-tail").unwrap(),
+        None
+    );
+    assert!(
+        compact_finished(&mut registry, now),
+        "expired fences are pruned"
+    );
+    assert!(registry.receipt_fences.is_empty());
 }

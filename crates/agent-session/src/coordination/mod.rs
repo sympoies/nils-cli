@@ -133,6 +133,7 @@ pub(crate) struct Registry {
     cursors: BTreeMap<String, mailbox::InboxCursor>,
     receipts: BTreeMap<String, IdempotencyReceipt>,
     receipt_evictions: BTreeMap<String, receipt_retention::ReceiptEviction>,
+    receipt_fences: BTreeMap<String, receipt_compaction::ReceiptFence>,
     notifications: BTreeMap<String, notification::NotificationReceipt>,
     advisory_acknowledgements: BTreeMap<String, advisory::AdvisoryAcknowledgement>,
     advisory_observations: BTreeMap<String, advisory::AdvisoryObservation>,
@@ -1576,7 +1577,7 @@ pub(crate) fn idempotency_replay(
     validate_idempotency_key(key)?;
     let receipt_key = receipt_key(principal, incarnation, operation, key);
     let Some(receipt) = registry.receipts.get(&receipt_key) else {
-        return Ok(None);
+        return receipt_compaction::fence_replay(registry, &receipt_key, digest, now_epoch());
     };
     if receipt.expires_at_epoch <= now_epoch() {
         return Ok(None);

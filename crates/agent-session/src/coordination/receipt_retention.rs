@@ -170,6 +170,7 @@ pub(super) fn usage(
                 "limit": MAX_RECEIPTS_PER_PRINCIPAL,
                 "evicted": eviction.map_or(0, |record| record.evicted),
                 "last_evicted_at": eviction
+                    .filter(|record| record.last_evicted_at_epoch > 0)
                     .map(|record| super::timestamp(record.last_evicted_at_epoch)),
                 "compacted": eviction.map_or(0, |record| record.compacted),
             })

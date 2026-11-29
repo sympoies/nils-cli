@@ -159,11 +159,13 @@ fn one_write_compacts_finished_receipts_and_keeps_in_flight_replay() {
 
     let after = read_registry_snapshot(&context).expect("snapshot");
     assert!(
-        registry_bytes(&context) < before_bytes / 3,
+        registry_bytes(&context) < before_bytes / 2,
         "registry should shrink: {before_bytes} -> {}",
         registry_bytes(&context)
     );
     assert!(!after.receipts.contains_key(&finished));
+    // A late retry of a compacted request still replays instead of delivering twice.
+    assert!(after.receipt_fences.contains_key(&finished));
     assert!(after.receipts.contains_key(&in_flight));
     assert!(after.receipts.contains_key(&non_message));
     assert_eq!(

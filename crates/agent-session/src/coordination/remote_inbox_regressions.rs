@@ -399,3 +399,68 @@ fn receive_principal_with_finished_receipts_still_accepts_new_delivery() {
         (0, (super::super::MAX_RECEIPTS_PER_PRINCIPAL - 1) as u64)
     );
 }
+
+#[test]
+fn late_retries_after_compaction_replay_instead_of_delivering_twice() {
+    let (_temp, context) = tests::fixture();
+    let submit = || {
+        super::super::service::submit(
+            &context,
+            "destination",
+            None,
+            super::super::service::Submit {
+                service_id: "reporter".into(),
+                service_generation: "generation-1".into(),
+                to_machine: None,
+                to_session: "recipient".into(),
+                body: "late retry fixture body".into(),
+                idempotency_key: "late-submit-key-0001".into(),
+                expires_in: None,
+                expected_recipient_incarnation: None,
+                category: None,
+            },
+            || Ok(()),
+        )
+    };
+    let id = submit().expect("first submit")["message_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let revision = show(&context, &id)["revision"].as_u64().unwrap();
+    let ack = || {
+        mailbox::ack(
+            &context,
+            MessageAckArgs {
+                session: "recipient".into(),
+                message: id.clone(),
+                if_revision: revision,
+                idempotency_key: "late-ack-key-0001".into(),
+                capability_file: Some(super::super::capability_path(
+                    &context,
+                    "recipient",
+                    "recipient-incarnation",
+                )),
+                format: OutputFormat::Json,
+            },
+        )
+    };
+    ack().expect("first ack");
+    // The acknowledgement is now older than the terminal retention window, so
+    // the next full maintenance compacts both receipts.
+    let mut locked = lock_registry(&context).unwrap();
+    for message in &mut locked.registry.messages {
+        message.terminal_at_epoch = Some(now_epoch() - 360);
+    }
+    locked.save().unwrap();
+    drop(locked);
+    let locked = lock_registry(&context).unwrap();
+    assert_eq!(locked.registry.receipt_fences.len(), 2);
+    drop(locked);
+
+    assert_eq!(
+        submit().expect("late submit retry")["message_id"],
+        json!(id)
+    );
+    assert_eq!(ack().expect("late ack retry")["message_id"], json!(id));
+    assert_eq!(lock_registry(&context).unwrap().registry.messages.len(), 1);
+}

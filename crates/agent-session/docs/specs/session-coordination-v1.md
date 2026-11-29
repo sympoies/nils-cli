@@ -410,7 +410,15 @@ no longer retained. Receipts for `unread` or `read` messages, receipts whose
 outcome names no message, and receipts whose expiry lies more than one receipt
 TTL ahead (remote receive receipts, which keep the envelope replay window) are
 never compacted. Compactions are counted per principal alongside evictions and
-summarized in `message audit` (`receipt_usage.compaction`). The counters are
+summarized in `message audit` (`receipt_usage.compaction`).
+
+A compacted receipt leaves a fence for the rest of its original TTL: the receipt
+key, a 16-character digest prefix, the `message_id`, and the expiry
+(`receipt_fences`; at most 32,768, nearest expiry dropped first). A retry of the
+same request replays `{"message_id": ..., "receipt_compacted": true}` instead of
+delivering again, and a different request under the same key returns
+`idempotency-key-reused`, as for a live receipt. Only the outcome payload is
+lost. Receipts evicted at a cap leave no fence. The counters and fences are
 additive registry fields that older readers ignore.
 
 Registry writers remove `.registry.json.tmp-*` files older than ten minutes
