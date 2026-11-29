@@ -196,6 +196,11 @@ impl LoadedPolicy {
         selection: &Selection,
         gh: &std::ffi::OsStr,
     ) -> Result<(Authorization, ActorVerification)> {
+        if let Some(Credential::GithubApp(app)) =
+            self.policy.credentials.get(&selection.profile.credential)
+        {
+            return self.verify_app(selection, app, gh);
+        }
         let token = self.credential_token(selection, gh)?;
         self.verify_token(selection, gh, token)
     }
@@ -208,7 +213,11 @@ impl LoadedPolicy {
             .unwrap();
         match credential {
             Credential::Env { name } => std::env::var(name).ok(),
-            Credential::GithubApp(app) => return self.verify_app(selection, app, gh),
+            Credential::GithubApp(app) => {
+                return app
+                    .installation_token(&selection.target.host, &selection.profile, None)
+                    .map(|(token, _)| token);
+            }
             Credential::GhUser { user } => {
                 let mut cmd = Command::new(gh);
                 clean_gh(&mut cmd);
