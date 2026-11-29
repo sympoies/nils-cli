@@ -96,7 +96,7 @@ host = "github.com"                     # optional; this is the default
 app_id = 123456
 owner = "example-org"
 installation_id = 7890123
-private_key_file = "/absolute/path/to/app-key.pem"
+private_key_file = "/absolute/path/to/app-key.pem"  # or relative: "app-keys/monitor.pem"
 operations = ["api_read", "git_read"]   # optional; this is the default
 ```
 
@@ -111,15 +111,22 @@ selection picks the credential for a target.
   refuses with `identity_app_owner_mismatch`; a target on another host, including a
   GitLab target, refuses with `identity_app_host_mismatch`. Both happen before any
   provider call, so the App's JWT is only ever sent to its own host.
-- `private_key_file` is an absolute path to a regular file (not a symlink) owned
-  by the current user, readable, with no group or world access (mode `0600`).
+- `private_key_file` is an absolute path, or a path relative to the directory
+  that contains the policy file (for example `app-keys/monitor.pem` next to
+  `identity.toml`), so one policy can be deployed to hosts whose home directories
+  differ. No `~` or environment-variable expansion is performed. A path with a
+  `..` component is refused with `identity_policy_invalid`, so a relative path
+  cannot leave the policy directory.
+- The resolved key path names a regular file (not a symlink) owned by the current
+  user, readable, with no group or world access (mode `0600`).
   Policy parsing validates only the credential's shape, so a host where the key is
   not materialized still serves every other principal. The file's metadata (never
   its content) is checked when the credential is selected for an operation, and
   again on the opened file when it is read to sign; a missing, non-regular or
   group/world-accessible file refuses that operation with
-  `identity_app_key_unusable`. There is no environment-variable key source, because
-  a multi-line PEM in the environment leaks to child processes.
+  `identity_app_key_unusable`.
+- There is no environment-variable key source, because a multi-line PEM in the
+  environment leaks to child processes.
 - `operations` defaults to `api_read` and `git_read`. Only those two are accepted:
   write-capable Apps are not supported. A profile on a `github_app` credential must
   be an App profile for the same `app_id` and may list only operations the

@@ -7,6 +7,9 @@
 mod cache;
 mod exchange;
 mod key;
+mod key_path;
+
+pub(super) use key_path::anchor_relative_keys;
 
 use super::verified_cache::ActorVerification;
 use super::{Authorization, Error, LoadedPolicy, Operation, Profile, Result, Selection};
@@ -30,6 +33,7 @@ pub struct GithubApp {
     pub owner: String,
     pub installation_id: u64,
     /// Owner-only (0600) regular file holding the App's RSA private key in PEM form.
+    /// Absolute, or relative to the policy file's directory (no `..` component).
     pub private_key_file: PathBuf,
     /// Operations this App may serve; read-only unless declared. Write-capable
     /// Apps are not supported yet, so only read operations are accepted.
@@ -65,7 +69,6 @@ impl GithubApp {
                 .iter()
                 .enumerate()
                 .any(|(i, op)| self.operations[..i].contains(op))
-            || !self.private_key_file.is_absolute()
             || self
                 .private_key_file
                 .components()
