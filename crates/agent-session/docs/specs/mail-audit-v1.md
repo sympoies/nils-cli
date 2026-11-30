@@ -241,7 +241,7 @@ scans; they must not treat a partial/failed scan as a clean host.
 
 ## Retention and compatibility
 
-Readers accept registry v1 through v7 and federation journal v1 through v6.
+Readers accept registry v1 through v7 and federation journal v1 through v7.
 Journal v5 retains quota refusal details; v6 retains destination suppression
 receipts. Registry v3 fences older writers that would erase suppression decisions;
 registry v4 is the fence written by the first worker delegation (see

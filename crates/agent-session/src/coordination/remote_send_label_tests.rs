@@ -369,3 +369,62 @@ fn ingress_rejects_a_label_outside_the_labeled_schema_and_persists_nothing() {
     receive(&destination, "destination", message).expect("labeled envelope is accepted");
     assert_eq!(inbox_count(&destination, SESSION_A), 1);
 }
+
+#[test]
+fn mismatch_after_an_unconfirmed_attempt_is_still_a_definitive_refusal() {
+    let (_source_dir, source) = fixture();
+    let (_destination_dir, destination) = fixture();
+    set_label(&destination, SESSION_A, "gen-1");
+    let edge = Edge::new(destination.clone(), false);
+    // The first attempt cannot reach the edge, so the entry stays queued with one attempt.
+    let mut unreachable = edge.config.clone();
+    unreachable.url = "http://127.0.0.1:1".into();
+    let sent = submit(
+        &source,
+        &edge.config,
+        SENDER,
+        TOKEN,
+        guarded(SESSION_A, "retry-key-0001", "gen-1"),
+    )
+    .expect("queued");
+    drain(&source, &unreachable).expect("drain");
+    let id = sent["message_id"].as_str().unwrap();
+    assert_eq!(delivery_state(&source, id)["state"], "queued");
+    set_label(&destination, SESSION_A, "moved");
+    let mut locked = lock_journal(&source).expect("journal");
+    locked.registry.remote_outbox[0].next_attempt_epoch = now_epoch();
+    locked.save().expect("retry due");
+    drop(locked);
+    drain(&source, &edge.config).expect("drain");
+    let outcome = delivery_state(&source, id);
+    assert_eq!(outcome["state"], "rejected");
+    assert_eq!(outcome["reason"], "send-label-mismatch");
+    assert_eq!(inbox_count(&destination, SESSION_A), 0);
+}
+
+#[test]
+fn reusing_a_key_with_a_different_label_conflicts() {
+    let (_source_dir, source) = fixture();
+    let (_destination_dir, destination) = fixture();
+    let edge = Edge::new(destination, false);
+    submit(
+        &source,
+        &edge.config,
+        SENDER,
+        TOKEN,
+        guarded(SESSION_A, "key-0000000001", "gen-1"),
+    )
+    .expect("queued");
+    assert_eq!(
+        submit(
+            &source,
+            &edge.config,
+            SENDER,
+            TOKEN,
+            guarded(SESSION_A, "key-0000000001", "gen-2")
+        )
+        .unwrap_err()
+        .code(),
+        "idempotency-key-conflict"
+    );
+}

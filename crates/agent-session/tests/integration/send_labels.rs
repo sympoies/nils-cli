@@ -174,6 +174,35 @@ fn send_labels_matching_local_and_unguarded_enqueue_and_replay() {
 }
 
 #[test]
+fn send_labels_federated_expectation_goes_to_the_daemon_instead_of_a_local_refusal() {
+    let fixture = Fixture::new();
+    // With no daemon the request fails at the transport; the old local refusal
+    // (`send-label-unsupported`) is gone and nothing is queued.
+    assert_error(
+        fixture.send(
+            "remote",
+            &[
+                "--to",
+                "recipient",
+                "--to-machine",
+                "other",
+                "--expect-label",
+                "assignment=current",
+            ],
+        ),
+        1,
+        "remote-messaging-unavailable",
+    );
+    assert!(
+        !fixture
+            .state
+            .join("coordination/federation-journal.json")
+            .exists()
+    );
+    assert!(fixture.inbox().is_empty());
+}
+
+#[test]
 fn send_labels_terminal_refuses_before_writing_and_delivers_on_match() {
     let fixture = Fixture::new();
     fixture.set_label("current");

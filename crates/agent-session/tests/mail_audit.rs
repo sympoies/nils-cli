@@ -268,3 +268,23 @@ fn audit_cli_preserves_parse_errors_and_reports_semantic_query_errors() {
         assert_eq!(value["error"]["code"], expected);
     }
 }
+
+#[test]
+fn audit_reads_a_labeled_federation_journal_as_available() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/coordination/mail-audit-v1.json")).unwrap();
+    let mut journal = fixture["journal"].clone();
+    journal["schema_version"] = json!("agent-session.federation-journal.v7");
+    write_private(
+        &temp.path().join("coordination/registry.json"),
+        &fixture["registry"],
+    );
+    write_private(
+        &temp.path().join("coordination/federation-journal.json"),
+        &journal,
+    );
+    let page = audit(temp.path(), &[]);
+    assert_eq!(page["sources"]["outbox"], "available");
+    assert_eq!(page["partial"], false);
+}

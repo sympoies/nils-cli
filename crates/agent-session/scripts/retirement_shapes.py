@@ -199,15 +199,16 @@ def journal_counts(journal):
     outbox = collection(journal, "remote_outbox", list, required=True)
     retained = collection(journal, "retained", list)
     result = {
-        "schema": schema(journal, "agent-session.federation-journal.", tuple(f"v{i}" for i in range(1, 7))),
+        "schema": schema(journal, "agent-session.federation-journal.", tuple(f"v{i}" for i in range(1, 8))),
         "outbox": len(outbox), "retained": len(retained), "queued": 0,
         "invalid_envelopes": 0,
-        "envelope_schema": buckets("missing", "null", "invalid", "other", "session_v1", "session_v2", "service_v2"),
+        "envelope_schema": buckets("missing", "null", "invalid", "other", "session_v1", "session_v2", "session_v3", "service_v2"),
         "category": buckets("missing", "null", "invalid", "other", "uncategorized", "progress", "handoff", "blocker", "decision", "report"),
         "forwarding": buckets("missing", "null", "present", "invalid"),
     }
     names = {"agent-session.remote-message.v1": "session_v1",
              "agent-session.remote-message.v2": "session_v2",
+             "agent-session.remote-message.v3": "session_v3",
              "agent-session.remote-service-message.v2": "service_v2"}
     for item in outbox:
         result["queued"] += item.get("state") == "queued"
