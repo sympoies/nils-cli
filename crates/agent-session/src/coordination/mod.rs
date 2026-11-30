@@ -136,7 +136,7 @@ pub(crate) struct Registry {
     receipt_evictions: BTreeMap<String, receipt_retention::ReceiptEviction>,
     receipt_fences: BTreeMap<String, receipt_compaction::ReceiptFence>,
     notifications: BTreeMap<String, notification::NotificationReceipt>,
-    wake_deferrals: BTreeMap<String, wake_deferral::WakeDeferral>,
+    wake_deferrals: Vec<wake_deferral::WakeDeferral>,
     advisory_acknowledgements: BTreeMap<String, advisory::AdvisoryAcknowledgement>,
     advisory_observations: BTreeMap<String, advisory::AdvisoryObservation>,
 }

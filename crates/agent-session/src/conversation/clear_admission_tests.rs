@@ -419,7 +419,11 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
                         "working session was not yet safe to clear"
                     );
                     assert!(
-                        coordination::wake_deferral::active(&context, &record.id),
+                        coordination::wake_deferral::active(
+                            &context,
+                            &record.id,
+                            &coordination::incarnation(&record).unwrap(),
+                        ),
                         "mailbox wakes must be deferred while the clear waits for idle"
                     );
                     write_private_file(&activity_path, &waiting).unwrap();
@@ -503,7 +507,11 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
         observer.join().unwrap();
     }
     assert!(
-        !coordination::wake_deferral::active(&context, &record.id),
+        !coordination::wake_deferral::active(
+            &context,
+            &record.id,
+            &coordination::incarnation(&record).unwrap(),
+        ),
         "the deferral must end with the clear, whatever its outcome"
     );
     if matches!(scenario, InitialPrompt::Draft | InitialPrompt::NeverIdle) {
@@ -665,4 +673,30 @@ fn input_fence_probes_coexist_and_only_exclusive_hold_fences() {
     drop(probe);
     let _clear = hold(libc::LOCK_EX);
     assert!(input_fenced(tmp.path()));
+}
+
+#[test]
+fn a_wake_claim_made_after_the_deferral_is_blocked_only_by_the_deferral() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, _) = tests::fixture(&tmp, AgentKind::Claude);
+    let incarnation = coordination::incarnation(&record).unwrap();
+    let block = || {
+        let mut quiescence =
+            coordination::lock_session_quiescence_observational(&context, &record.id, &incarnation)
+                .unwrap();
+        // This fake receiver has no real broker; hold the other predicates constant.
+        quiescence.broker_authoritative = true;
+        quiescence.notification_block(false)
+    };
+    assert_eq!(block(), None);
+    let deferral = coordination::wake_deferral::Guard::acquire(
+        &context,
+        &record.id,
+        &incarnation,
+        coordination::now_epoch() + 60,
+    )
+    .unwrap();
+    assert_eq!(block(), Some("wake-deferred"));
+    drop(deferral);
+    assert_eq!(block(), None);
 }

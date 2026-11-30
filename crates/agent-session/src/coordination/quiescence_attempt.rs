@@ -49,6 +49,14 @@ impl SessionQuiescenceGuard {
             })
         {
             Some("clear-fenced")
+        } else if wake_deferral::is_deferred(
+            &self._locked.registry.wake_deferrals,
+            &self.session_id,
+            &self.incarnation,
+            now_epoch(),
+        ) {
+            // Covers a notice discovered before the deferral and claimed after.
+            Some("wake-deferred")
         } else {
             None
         }

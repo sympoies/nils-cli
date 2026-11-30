@@ -191,8 +191,12 @@ pub(crate) fn claim_hook_reminder(
         return None;
     }
     normalize_registry(registry, now);
-    if super::wake_deferral::is_deferred(&registry.wake_deferrals, target_session_id, now)
-        || !has_pending_content(registry, target_session_id, target_incarnation, now)
+    if super::wake_deferral::is_deferred(
+        &registry.wake_deferrals,
+        target_session_id,
+        target_incarnation,
+        now,
+    ) || !has_pending_content(registry, target_session_id, target_incarnation, now)
     {
         return None;
     }
@@ -421,7 +425,12 @@ pub(crate) fn pending_candidates(registry: &mut Registry, now: i64) -> Vec<Notif
         .values()
         .filter(|receipt| {
             receipt.state == "queued"
-                && !super::wake_deferral::is_deferred(deferrals, &receipt.target_session_id, now)
+                && !super::wake_deferral::is_deferred(
+                    deferrals,
+                    &receipt.target_session_id,
+                    &receipt.target_incarnation,
+                    now,
+                )
                 && receipt.last_reason.as_deref() != Some("mailbox-drained")
                 && receipt.generation > receipt.notified_generation
                 && receipt.next_attempt_at_epoch <= now

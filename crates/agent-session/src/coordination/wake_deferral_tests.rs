@@ -32,7 +32,7 @@ fn unread(id: &str) -> StoredMessage {
         created_at_epoch: 100,
         created_at_epoch_millis: 100_000,
         expires_at: String::new(),
-        expires_at_epoch: 10_000,
+        expires_at_epoch: i64::MAX / 2,
         terminal_at_epoch: None,
         remote_created_at_epoch: None,
         forwarded_from_incarnation: None,
@@ -59,7 +59,7 @@ fn candidates(registry: &mut Registry, now: i64) -> usize {
 #[test]
 fn deferred_session_gets_no_wake_but_keeps_its_mail() {
     let mut registry = Registry::default();
-    defer(&mut registry, SESSION, 500);
+    defer(&mut registry, SESSION, INCARNATION, "a", 500);
     receive(&mut registry, "m1", 101);
     assert_eq!(candidates(&mut registry, 102), 0);
     assert_eq!(
@@ -75,11 +75,11 @@ fn deferred_session_gets_no_wake_but_keeps_its_mail() {
 #[test]
 fn release_delivers_exactly_one_notice_for_all_retained_mail() {
     let mut registry = Registry::default();
-    defer(&mut registry, SESSION, 500);
+    defer(&mut registry, SESSION, INCARNATION, "a", 500);
     receive(&mut registry, "m1", 101);
     receive(&mut registry, "m2", 102);
     assert_eq!(candidates(&mut registry, 103), 0);
-    assert!(release(&mut registry, SESSION));
+    assert!(release(&mut registry, "a"));
     let pending = deliverable_candidates(&mut registry, 104);
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].generation, 2);
@@ -90,10 +90,10 @@ fn mail_arriving_after_the_idle_check_is_deferred_not_lost() {
     // The deferral is recorded before the clear starts waiting, so a message
     // admitted between the idle check and the clear execution is already held.
     let mut registry = Registry::default();
-    defer(&mut registry, SESSION, 500);
+    defer(&mut registry, SESSION, INCARNATION, "a", 500);
     receive(&mut registry, "late", 200);
     assert_eq!(candidates(&mut registry, 201), 0);
-    release(&mut registry, SESSION);
+    release(&mut registry, "a");
     assert_eq!(candidates(&mut registry, 202), 1);
 }
 
@@ -102,7 +102,7 @@ fn hook_claim_is_refused_while_deferred() {
     let context = ctx(std::path::Path::new("/nonexistent"));
     let mut registry = Registry::default();
     receive(&mut registry, "m1", 101);
-    defer(&mut registry, SESSION, 500);
+    defer(&mut registry, SESSION, INCARNATION, "a", 500);
     assert!(claim_hook_reminder(&context, &mut registry, SESSION, INCARNATION, 102).is_none());
     assert_eq!(
         registry.notifications.values().next().unwrap().state,
@@ -122,7 +122,7 @@ fn hook_claim_is_refused_while_deferred() {
 #[test]
 fn stale_deferral_stops_blocking_at_its_deadline() {
     let mut registry = Registry::default();
-    defer(&mut registry, SESSION, 150);
+    defer(&mut registry, SESSION, INCARNATION, "a", 150);
     receive(&mut registry, "m1", 101);
     assert_eq!(candidates(&mut registry, 149), 0);
     assert_eq!(candidates(&mut registry, 150), 1);
@@ -131,9 +131,13 @@ fn stale_deferral_stops_blocking_at_its_deadline() {
 #[test]
 fn other_sessions_are_not_deferred() {
     let mut registry = Registry::default();
-    defer(&mut registry, "someone-else", 500);
+    defer(&mut registry, "someone-else", INCARNATION, "a", 500);
     receive(&mut registry, "m1", 101);
     assert_eq!(candidates(&mut registry, 102), 1);
+}
+
+fn deferred(context: &CliContext) -> bool {
+    active(context, SESSION, INCARNATION)
 }
 
 #[test]
@@ -141,16 +145,73 @@ fn guard_releases_the_deferral_on_drop_even_after_failure() {
     let temp = tempfile::tempdir().unwrap();
     let context = ctx(&temp.path().join("state"));
     {
-        let _guard = Guard::acquire(&context, SESSION, now_epoch() + 600).unwrap();
-        assert!(is_deferred(
-            &lock_registry(&context).unwrap().registry.wake_deferrals,
-            SESSION,
-            now_epoch()
-        ));
+        let _guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+        assert!(deferred(&context));
     }
-    assert!(!is_deferred(
-        &lock_registry(&context).unwrap().registry.wake_deferrals,
-        SESSION,
-        now_epoch()
-    ));
+    assert!(!deferred(&context));
+}
+
+#[test]
+fn concurrent_clears_hold_independent_deferrals() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let first = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+    let second = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 900).unwrap();
+    drop(first);
+    assert!(
+        deferred(&context),
+        "the first clear must not release the second"
+    );
+    drop(second);
+    assert!(!deferred(&context));
+}
+
+#[test]
+fn a_deferral_never_covers_another_incarnation() {
+    let mut registry = Registry::default();
+    defer(&mut registry, SESSION, "previous-incarnation", "a", 500);
+    receive(&mut registry, "m1", 101);
+    assert_eq!(candidates(&mut registry, 102), 1);
+}
+
+#[test]
+fn mail_racing_a_clear_is_deferred_then_announced_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+    let sender = {
+        let context = context.clone();
+        std::thread::spawn(move || {
+            for index in 0..5 {
+                let mut locked = lock_registry(&context).unwrap();
+                receive(&mut locked.registry, &format!("m{index}"), now_epoch());
+                locked.save().unwrap();
+            }
+        })
+    };
+    let mut announced = 0;
+    while !sender.is_finished() {
+        let mut locked = lock_registry(&context).unwrap();
+        announced += deliverable_candidates(&mut locked.registry, now_epoch() + 1).len();
+    }
+    sender.join().unwrap();
+    assert_eq!(
+        announced, 0,
+        "no wake may start a turn while the clear waits"
+    );
+    drop(guard);
+    let mut locked = lock_registry(&context).unwrap();
+    assert_eq!(
+        deliverable_candidates(&mut locked.registry, now_epoch() + 1).len(),
+        1
+    );
+    assert_eq!(
+        locked
+            .registry
+            .messages
+            .iter()
+            .filter(|m| m.state == "unread")
+            .count(),
+        5
+    );
 }
