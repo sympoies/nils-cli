@@ -22,9 +22,9 @@
   with send-completion-evidence-missing; sampler stub call count 0 instead of
   1) and pass after it; 194 related agent-session lib tests pass; cargo fmt
   --check and clippy -D warnings are clean.
-- Full nils-agent-session run before the rebase: 3584 passed, 14 failed; the
-  same 14 doctor, codex dispatch and auth-recovery tests fail on the unchanged
-  origin/main baseline in this host sandbox.
+- The nils-cli local-fast gate passes at the delivered head (3598 agent-session
+  tests passed, 0 failed), as do the strict markdownlint, file-size, docs-prose
+  and compat audits and the devlog policy check.
 
 ### Links
 
