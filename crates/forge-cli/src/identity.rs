@@ -14,6 +14,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 mod graphql_operation;
+mod usage;
 
 thread_local! { static SCOPE: RefCell<Option<(Target, Operation)>> = const { RefCell::new(None) }; }
 pub struct Scope(Option<(Target, Operation)>);
@@ -383,6 +384,9 @@ pub fn run(
     format: OutputFormat,
     remote_explicit: bool,
 ) -> Result<i32, ForgeError> {
+    if let IdentityCommand::Usage(args) = command {
+        return usage::run(args, format);
+    }
     identity::with_probe_deadline(None, || run_inner(global, command, format, remote_explicit))
 }
 fn run_inner(
@@ -394,6 +398,7 @@ fn run_inner(
     let (doctor, operation) = match command {
         IdentityCommand::Explain { operation } => (false, operation.operation()),
         IdentityCommand::Doctor { operation } => (true, operation.operation()),
+        IdentityCommand::Usage(_) => unreachable!("usage is dispatched before policy loading"),
     };
     let policy = identity::load_ungated().map_err(error)?;
     let mut payload = Explanation {

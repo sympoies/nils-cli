@@ -55,6 +55,10 @@ impl Fixture {
     }
 
     fn run(&self, flag: Option<&str>, env: Option<&str>) -> Output {
+        self.run_os(flag, env.map(std::ffi::OsStr::new))
+    }
+
+    fn run_os(&self, flag: Option<&str>, env: Option<&std::ffi::OsStr>) -> Output {
         let mut c = Command::new(resolve("forge-cli"));
         c.args(["--format", "json", "--repo", "sandbox/widget"]);
         if let Some(flag) = flag {
@@ -156,4 +160,40 @@ fn invalid_label_is_refused_before_any_provider_call() {
         assert_eq!(f.provider_calls(), "");
         assert_eq!(f.audit().len(), 0);
     }
+}
+
+#[test]
+fn non_utf8_env_label_is_refused_before_any_provider_call() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new();
+    let out = f.run_os(None, Some(std::ffi::OsStr::from_bytes(b"bad\xff")));
+    assert_ne!(out.status.code(), Some(0));
+    let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(body["error"]["code"], "caller_site_invalid");
+    assert_eq!(f.provider_calls(), "");
+    assert_eq!(f.audit().len(), 0);
+}
+
+#[test]
+fn usage_summary_reports_the_label_the_writer_recorded() {
+    let f = Fixture::new();
+    assert_ok(&f.run(Some("triage-bot"), None));
+    assert_ok(&f.run(None, None));
+    let out = Command::new(resolve("forge-cli"))
+        .args(["--format", "json", "identity", "usage"])
+        .env("HOME", f.home.path())
+        .env("XDG_STATE_HOME", f.home.path().join("state"))
+        .env_remove("FORGE_CALLER_SITE")
+        .output()
+        .unwrap();
+    assert_ok(&out);
+    let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let groups = body["data"]["groups"].as_array().unwrap();
+    let sites: Vec<_> = groups.iter().map(|g| g["caller_site"].clone()).collect();
+    assert_eq!(sites, [Value::Null, Value::from("triage-bot")]);
+    assert!(
+        groups
+            .iter()
+            .all(|g| g["principal"] == "one" && g["calls"].as_u64().unwrap() >= 1)
+    );
 }

@@ -6,7 +6,9 @@ use nils_common::forge_identity::caller_site::{self, CALLER_SITE_ENV};
 
 /// Apply the `--caller-site` flag (winning over `FORGE_CALLER_SITE`) to the audit writer.
 pub(crate) fn apply(flag: Option<&str>) -> Result<(), ForgeError> {
-    let env = std::env::var(CALLER_SITE_ENV).ok();
+    // Lossy conversion keeps a non-UTF-8 value present: U+FFFD is outside the label
+    // alphabet, so `resolve` refuses it instead of treating it as unset.
+    let env = std::env::var_os(CALLER_SITE_ENV).map(|v| v.to_string_lossy().into_owned());
     let label = caller_site::resolve(flag, env.as_deref()).map_err(|code| {
         ForgeError::validation(
             schema_version_for(BINARY, "caller-site", 1),

@@ -23,6 +23,9 @@ pub use release::*;
 mod hook;
 pub use hook::*;
 
+mod identity;
+pub use identity::{IdentityArgs, IdentityCommand, IdentityOperation, IdentityUsageArgs};
+
 mod repo;
 pub use repo::*;
 
@@ -323,45 +326,6 @@ pub struct WorkflowDispatchArgs {
     #[arg(long)]
     pub inputs_file: Option<String>,
 }
-#[derive(Args, Debug)]
-pub struct IdentityArgs {
-    #[command(subcommand)]
-    pub command: IdentityCommand,
-}
-#[derive(Subcommand, Debug)]
-pub enum IdentityCommand {
-    /// Explain selection without reading credentials or contacting the forge.
-    Explain {
-        #[arg(long, value_enum, default_value = "api-read")]
-        operation: IdentityOperation,
-    },
-    /// Verify the selected credential actor and local signing key.
-    Doctor {
-        #[arg(long, value_enum, default_value = "api-read")]
-        operation: IdentityOperation,
-    },
-}
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum IdentityOperation {
-    ApiRead,
-    ApiWrite,
-    GitRead,
-    GitPush,
-    Commit,
-}
-impl IdentityOperation {
-    pub fn operation(self) -> nils_common::forge_identity::Operation {
-        use nils_common::forge_identity::Operation as O;
-        match self {
-            Self::ApiRead => O::ApiRead,
-            Self::ApiWrite => O::ApiWrite,
-            Self::GitRead => O::GitRead,
-            Self::GitPush => O::GitPush,
-            Self::Commit => O::Commit,
-        }
-    }
-}
-
 #[derive(Args, Debug)]
 pub struct ProviderArgs {
     #[command(subcommand)]

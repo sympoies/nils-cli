@@ -86,3 +86,5 @@ mod identity_github_app;
 #[cfg(unix)]
 #[path = "integration/identity_unasserted.rs"]
 mod identity_unasserted;
+#[path = "integration/identity_usage.rs"]
+mod identity_usage;

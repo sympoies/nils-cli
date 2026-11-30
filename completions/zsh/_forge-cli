@@ -4012,6 +4012,23 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
+(usage)
+_arguments "${_arguments_options[@]}" : \
+'--since=[Window start\: an RFC 3339 timestamp or a relative age such as 30m, 24h or 7d]:WHEN:_default' \
+'--until=[Window end (exclusive)\: an RFC 3339 timestamp or a relative age. Defaults to now]:WHEN:_default' \
+'--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
+'--provider=[Override auto-detected provider]:PROVIDER:(github gitlab local)' \
+'--host=[Override the forge authority (\`hostname\` or \`hostname\:port\`). With \`--provider\`, a syntactically valid custom authority is accepted unless it is positively identified as the other provider. Without \`--provider\`, the authority must identify a supported provider]:HOST:_default' \
+'--repo=[Override the remote-derived repository path. Accepted shapes\: GitHub \`owner/name\`; GitLab \`group\[/subgroup...\]/project\`; Local \`local\:<slug>\` or \`<slug>\`]:REPOSITORY:_default' \
+'--store-root=[Root directory of the file-backed store used by \`--provider local\`. Overrides the \`FORGE_CLI_LOCAL_STORE\` env var]:path:_files' \
+'--caller-site=[Caller label recorded in identity audit records (\`\[a-z0-9._\:-\]\`, at most 64 bytes). Overrides \`FORGE_CALLER_SITE\`]:LABEL:_default' \
+'--dry-run[Validate and describe the planned operation without applying its mutation. Read-only preflight calls may still run]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 ":: :_forge-cli__subcmd__identity__subcmd__help_commands" \
@@ -4029,6 +4046,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (doctor)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(usage)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -4982,6 +5003,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(usage)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
         esac
     ;;
 esac
@@ -5316,6 +5341,7 @@ _forge-cli__subcmd__help__subcmd__identity_commands() {
     local commands; commands=(
 'explain:Explain selection without reading credentials or contacting the forge' \
 'doctor:Verify the selected credential actor and local signing key' \
+'usage:Summarize audited provider calls by principal and caller label over a time window' \
     )
     _describe -t commands 'forge-cli help identity commands' commands "$@"
 }
@@ -5328,6 +5354,11 @@ _forge-cli__subcmd__help__subcmd__identity__subcmd__doctor_commands() {
 _forge-cli__subcmd__help__subcmd__identity__subcmd__explain_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli help identity explain commands' commands "$@"
+}
+(( $+functions[_forge-cli__subcmd__help__subcmd__identity__subcmd__usage_commands] )) ||
+_forge-cli__subcmd__help__subcmd__identity__subcmd__usage_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli help identity usage commands' commands "$@"
 }
 (( $+functions[_forge-cli__subcmd__help__subcmd__inbox_commands] )) ||
 _forge-cli__subcmd__help__subcmd__inbox_commands() {
@@ -6058,6 +6089,7 @@ _forge-cli__subcmd__identity_commands() {
     local commands; commands=(
 'explain:Explain selection without reading credentials or contacting the forge' \
 'doctor:Verify the selected credential actor and local signing key' \
+'usage:Summarize audited provider calls by principal and caller label over a time window' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'forge-cli identity commands' commands "$@"
@@ -6077,6 +6109,7 @@ _forge-cli__subcmd__identity__subcmd__help_commands() {
     local commands; commands=(
 'explain:Explain selection without reading credentials or contacting the forge' \
 'doctor:Verify the selected credential actor and local signing key' \
+'usage:Summarize audited provider calls by principal and caller label over a time window' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'forge-cli identity help commands' commands "$@"
@@ -6095,6 +6128,16 @@ _forge-cli__subcmd__identity__subcmd__help__subcmd__explain_commands() {
 _forge-cli__subcmd__identity__subcmd__help__subcmd__help_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli identity help help commands' commands "$@"
+}
+(( $+functions[_forge-cli__subcmd__identity__subcmd__help__subcmd__usage_commands] )) ||
+_forge-cli__subcmd__identity__subcmd__help__subcmd__usage_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli identity help usage commands' commands "$@"
+}
+(( $+functions[_forge-cli__subcmd__identity__subcmd__usage_commands] )) ||
+_forge-cli__subcmd__identity__subcmd__usage_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli identity usage commands' commands "$@"
 }
 (( $+functions[_forge-cli__subcmd__inbox_commands] )) ||
 _forge-cli__subcmd__inbox_commands() {
