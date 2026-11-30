@@ -418,6 +418,10 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
                         !submissions.exists(),
                         "working session was not yet safe to clear"
                     );
+                    assert!(
+                        coordination::wake_deferral::active(&context, &record.id),
+                        "mailbox wakes must be deferred while the clear waits for idle"
+                    );
                     write_private_file(&activity_path, &waiting).unwrap();
                     break;
                 }
@@ -498,6 +502,10 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
     if let Some(observer) = observer {
         observer.join().unwrap();
     }
+    assert!(
+        !coordination::wake_deferral::active(&context, &record.id),
+        "the deferral must end with the clear, whatever its outcome"
+    );
     if matches!(scenario, InitialPrompt::Draft | InitialPrompt::NeverIdle) {
         assert_eq!(
             result, 1,

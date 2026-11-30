@@ -198,6 +198,11 @@ idle observations and checks the composer again before sending input.
 - A reported approval or question returns `agent-blocked`. Pending provider
   event ingestion returns `send-provider-event-pending`.
 - Either new option permits unread messages without consuming them.
+- `--wait-idle` defers every mailbox wake notice for the target session until
+  the clear completes, fails, is cancelled or times out. Mail is still accepted
+  and kept unread, and one notice is then delivered for it. The deferral is
+  bounded by the wait deadline, so a crashed clear cannot suppress wakes
+  indefinitely.
   Without those options, unread messages still return `session-mailbox-not-empty`
   unless `--allow-unread-mail` is set. An unreadable registry returns
   `session-mailbox-unknown` regardless.

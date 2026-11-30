@@ -20,6 +20,7 @@ mod mailbox_sender_relation;
 mod mailbox_wait;
 mod notification;
 mod quiescence_attempt;
+pub(crate) mod wake_deferral;
 pub(crate) use quiescence_attempt::NOTIFICATION_NOT_QUIESCENT_CODE;
 mod notification_policy;
 pub(crate) mod read_events;
@@ -135,6 +136,7 @@ pub(crate) struct Registry {
     receipt_evictions: BTreeMap<String, receipt_retention::ReceiptEviction>,
     receipt_fences: BTreeMap<String, receipt_compaction::ReceiptFence>,
     notifications: BTreeMap<String, notification::NotificationReceipt>,
+    wake_deferrals: BTreeMap<String, wake_deferral::WakeDeferral>,
     advisory_acknowledgements: BTreeMap<String, advisory::AdvisoryAcknowledgement>,
     advisory_observations: BTreeMap<String, advisory::AdvisoryObservation>,
 }

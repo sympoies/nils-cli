@@ -191,7 +191,9 @@ pub(crate) fn claim_hook_reminder(
         return None;
     }
     normalize_registry(registry, now);
-    if !has_pending_content(registry, target_session_id, target_incarnation, now) {
+    if super::wake_deferral::is_deferred(&registry.wake_deferrals, target_session_id, now)
+        || !has_pending_content(registry, target_session_id, target_incarnation, now)
+    {
         return None;
     }
     let notice_prompt = notice::encode_counts(
@@ -413,11 +415,13 @@ pub(super) fn submission_fences_session(
 
 pub(crate) fn pending_candidates(registry: &mut Registry, now: i64) -> Vec<NotificationCandidate> {
     normalize_registry(registry, now);
+    let deferrals = &registry.wake_deferrals;
     registry
         .notifications
         .values()
         .filter(|receipt| {
             receipt.state == "queued"
+                && !super::wake_deferral::is_deferred(deferrals, &receipt.target_session_id, now)
                 && receipt.last_reason.as_deref() != Some("mailbox-drained")
                 && receipt.generation > receipt.notified_generation
                 && receipt.next_attempt_at_epoch <= now
