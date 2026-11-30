@@ -125,16 +125,21 @@ pub struct Args {
 }
 #[derive(Debug, clap::Subcommand)]
 enum Command {
+    /// Consume a matching injection record for the calling session.
     Classify(ClassifyArgs),
 }
 #[derive(Debug, clap::Args)]
 struct ClassifyArgs {
+    /// Calling managed session id.
     #[arg(long)]
     session: String,
+    /// Lowercase SHA-256 of the exact provider prompt bytes.
     #[arg(long)]
     prompt_sha256: String,
+    /// Session capability file; defaults to AGENT_SESSION_CAPABILITY_FILE.
     #[arg(long)]
     capability_file: Option<PathBuf>,
+    /// Output format.
     #[arg(long, value_enum, default_value_t = crate::OutputFormat::Text)]
     format: crate::OutputFormat,
 }

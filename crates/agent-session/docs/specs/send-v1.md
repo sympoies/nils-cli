@@ -696,14 +696,36 @@ stale-draft admission is unchanged.
 A hook in a managed session can call `agent-session input classify --session
 "$AGENT_SESSION_ID" --prompt-sha256 <sha256> --format json`, hashing the exact
 UTF-8 prompt bytes reported by its provider. The caller's session capability
-and runtime identity authenticate the query. Records are scoped to the session
-and incarnation, eligible for five minutes and capped at 128 per session.
-Expired records are pruned on the next access. A matching record is consumed once and returns `source: agent-session`,
-its `kind` and `injection_id`; otherwise the source is `unknown`. Launch
-prompts and launch notices are recorded as `send` and `notice`, respectively.
-The initial prompt after a conversation clear is recorded as `send`.
-A notice marker alone does not establish origin.
+and runtime identity authenticate the query. `--capability-file` selects the
+private capability file; otherwise `AGENT_SESSION_CAPABILITY_FILE` is used.
+Records are scoped to the session and incarnation, eligible for five minutes
+and capped at 128 per session. Expired records are pruned on the next access.
 
-A human submission byte-identical to a pending, unconsumed injection within the
-window can consume its record and be classified as agent-session. Providers that
-do not expose a submission origin cannot distinguish those two observations.
+A matching record is consumed once and returns `source: agent-session`, its
+`kind` (`send`, `notice`, `mailbox-wake`, or `revive`), and `injection_id`.
+Otherwise the source is `unknown`: this is **not proof of human input**. A
+queued injection may reach the provider after its record expires, and a second
+hook or retry sees `unknown` after the first match is consumed. Provider
+transformation of pasted text can also prevent a match; exact hook-visible bytes
+have not been verified for every provider and input form. A notice marker alone
+does not establish origin. Launch prompts and launch notices are recorded as
+`send` and `notice`, respectively. The initial prompt after a conversation
+clear is recorded as `send`. A session without a runtime incarnation has no
+classifiable record.
+
+Records are written before delivery. A failed or uncertain delivery can leave
+an unconsumed record, and a text-only send can leave one while the text remains
+in the composer. A human submission byte-identical to any unconsumed record
+within the window can consume it and be classified as agent-session. Providers
+that do not expose a submission origin cannot distinguish those observations.
+
+Record storage failures refuse delivery and classification with
+`input-origin-unavailable`. An invalid hash is rejected with
+`invalid-prompt-sha256`; a caller identity mismatch returns
+`input-origin-identity-mismatch`. For a corrupt per-session record, an operator
+must stop the affected runtime and have the state owner remove its corresponding
+`input-origin/<session-hash>.json` file under the state directory, where
+`session-hash` is the lowercase SHA-256 of the UTF-8 session id. Keep the lock
+file in place. This discards any pending classification evidence. Text output is the result object as JSON on
+one line; JSON format wraps it in the standard CLI envelope. There is no
+`--since` option; the fixed window controls eligibility.
