@@ -280,7 +280,8 @@ async fn restart_during_the_wait_ends_in_a_terminal_refusal_without_a_paste() {
             .await
         });
         assert!(abandoned.is_err());
-        // A killed daemon runs no destructors: freeze the attempt where it stands.
+        // The forgotten runtime owns no temp directory; the test's own TempDir still drops.
+        // tempdir-leak-audit: allow — a killed daemon runs no destructors.
         std::mem::forget(runtime);
     })
     .join()
