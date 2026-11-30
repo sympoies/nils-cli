@@ -699,4 +699,138 @@ fn a_wake_claim_made_after_the_deferral_is_blocked_only_by_the_deferral() {
     assert_eq!(block(), Some("wake-deferred"));
     drop(deferral);
     assert_eq!(block(), None);
+||||||| parent of e92f7a4 (fix(agent-session): wait on completion evidence in clear --wait-idle)
+
+/// A Claude turn whose Stop has no native idle proof yet.
+fn stop_without_idle_proof(context: &CliContext, record: &SessionRecord) {
+    let runtime = &record.runtime.as_ref().unwrap().launch_id;
+    for (id, kind) in [
+        ("turn-start", "turn_started"),
+        ("turn-stop", "stop_observed"),
+    ] {
+        let stop = kind == "stop_observed";
+        let event: activity::TurnEvent = serde_json::from_value(json!({
+            "schema_version": activity::TURN_EVENT_VERSION,
+            "event_id": id,
+            "runtime_id": runtime,
+            "provider": "claude",
+            "provider_session_id": "old-conversation",
+            "provider_turn_id": "turn-1",
+            "kind": kind,
+            "completion_candidate": stop,
+            "completion_candidate_reason": stop.then_some("candidate"),
+            "confidence": "observed",
+            "source_kind": "provider_hook",
+        }))
+        .unwrap();
+        activity::ingest_event(context, &record.id, event).unwrap();
+    }
+}
+
+fn observe_idle_after_stop(context: &CliContext, record: &SessionRecord) {
+    let path = session_dir(context, &record.id);
+    let activity: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join("activity.json")).unwrap()).unwrap();
+    let runtime = record.runtime.as_ref().unwrap();
+    fs::write(
+        path.join("activity.shadow.json"),
+        json!({
+            "schema_version": "agent-session.activity-shadow.v1",
+            "runtime_id": runtime.launch_id,
+            "runtime_generation": runtime.generation,
+            "activity_revision": activity["state"]["revision"],
+            "observation": {
+                "observer_version": "claude-agents.v1",
+                "rule_id": "claude_agents_idle",
+                "observed_at": Timestamp::now().to_string(),
+                "projection": "waiting",
+                "disagrees": false,
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn clear_wait_idle_waits_for_claude_completion_evidence() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux) = tests::fixture(&tmp, AgentKind::Claude);
+    let bin = tmp.path().join("fake-claude");
+    fs::write(
+        &bin,
+        "#!/bin/sh\n[ \"$*\" = 'agents --json' ] || exit 42\nexec cat \"${0%/*}/claude-agents.json\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        tmp.path().join("claude-agents.json"),
+        json!([{"sessionId": "old-conversation", "status": "idle"}]).to_string(),
+    )
+    .unwrap();
+    let _claude = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_BIN", bin.to_str().unwrap());
+    install_fixture_tmux(&tmp, &context, &record, &tmux);
+    fs::write(
+        tmp.path().join("pane"),
+        pane(AgentKind::Claude, Scenario::Clean),
+    )
+    .unwrap();
+    stop_without_idle_proof(&context, &record);
+    let observer = {
+        let (context, record) = (context.clone(), record.clone());
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(500));
+            observe_idle_after_stop(&context, &record);
+        })
+    };
+    let args = [
+        "agent-session",
+        "clear",
+        &record.id,
+        "--state-dir",
+        context.state_dir.to_str().unwrap(),
+        "--tmux-bin",
+        tmux.to_str().unwrap(),
+        "--wait-idle",
+        "10",
+        "--timeout",
+        "1",
+        "--format",
+        "json",
+    ]
+    .map(str::to_owned);
+    let _ = tokio::task::spawn_blocking(move || crate::run_with_args(args))
+        .await
+        .unwrap();
+    observer.join().unwrap();
+    // The clear waited out the missing idle proof instead of refusing at once,
+    // then submitted exactly once. Confirmation of a new conversation is not
+    // part of this fixture.
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("submissions")).unwrap_or_default(),
+        "/clear\n"
+    );
+}
+
+#[test]
+fn wait_idle_absorbs_only_states_that_settle_by_themselves() {
+    let mismatch = |state: &str| {
+        CliError::data(
+            "session-state-mismatch",
+            "session is not idle",
+            Some(json!({"state": state})),
+        )
+    };
+    for state in [
+        "working",
+        "provider-tool-pending",
+        "provider-event-pending",
+        "completion-evidence-pending",
+    ] {
+        assert!(waitable(&mismatch(state)), "{state} settles by itself");
+    }
+    for state in ["stopped", "permission-prompt", "needs-input"] {
+        assert!(!waitable(&mismatch(state)), "{state} must refuse at once");
+    }
 }

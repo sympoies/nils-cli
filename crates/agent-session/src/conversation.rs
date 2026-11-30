@@ -816,7 +816,12 @@ fn waitable(err: &CliError) -> bool {
             err.details()
                 .and_then(|details| details.get("state"))
                 .and_then(serde_json::Value::as_str),
-            Some("working" | "provider-tool-pending" | "provider-event-pending")
+            Some(
+                "working"
+                    | "provider-tool-pending"
+                    | "provider-event-pending"
+                    | "completion-evidence-pending"
+            )
         ))
 }
 

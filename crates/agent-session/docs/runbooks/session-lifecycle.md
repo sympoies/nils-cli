@@ -798,7 +798,7 @@ session record.
 | Error code | Reason |
 | --- | --- |
 | `session-incarnation-conflict` | The exact runtime incarnation changed. |
-| `session-state-mismatch` | The session is stopped or has active or pending provider work. `details.state` names the failed predicate: `stopped`, `working`, `provider-event-pending`, `completion-evidence-pending` (a Claude Stop without a native idle observation after it), `provider-tool-pending`, `permission-prompt` or `needs-input`. A Claude Stop whose idle proof was observed is settled even before the next hook event rewrites the activity file. |
+| `session-state-mismatch` | The session is stopped or has active or pending provider work. `details.state` names the failed predicate: `stopped`, `working`, `provider-event-pending`, `completion-evidence-pending` (a Claude Stop without a native idle observation after it), `provider-tool-pending`, `permission-prompt` or `needs-input`. A Claude Stop whose idle proof was observed is settled even before the next hook event rewrites the activity file. `clear --wait-idle` waits on `working`, `provider-event-pending`, `completion-evidence-pending` and `provider-tool-pending`, and refuses at once on `stopped`, `permission-prompt` and `needs-input`. |
 | `session-status-unknown` | Running status, the provider fence, or idle state could not be verified. |
 | `send-composer-not-empty` | The composer contains a draft. |
 | `send-composer-unobservable` | An empty composer could not be verified. |
