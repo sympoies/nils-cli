@@ -1472,7 +1472,7 @@ _forge__cli() {
 
     case "${cmd}" in
         forge__cli)
-            opts="-h -V --format --remote --provider --host --repo --store-root --dry-run --help --version provider pr issue release workflow run comment activity label inbox search repo org security identity auth operation-effect completion help"
+            opts="-h -V --format --remote --provider --host --repo --store-root --dry-run --caller-site --help --version provider pr issue release workflow run comment activity label inbox search repo org security identity auth operation-effect completion help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1502,6 +1502,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1510,7 +1514,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__activity)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help commits events feed summary help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help commits events feed summary help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1540,6 +1544,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1548,7 +1556,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__activity__commits)
-            opts="-h --user --since --limit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --user --since --limit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1587,6 +1595,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1598,7 +1610,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__activity__events)
-            opts="-h --user --limit --public-only --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --user --limit --public-only --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1636,6 +1648,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1644,7 +1660,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__activity__feed)
-            opts="-h --since --limit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --since --limit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1679,6 +1695,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1774,7 +1794,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__activity__summary)
-            opts="-h --user --since --limit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --user --since --limit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1816,6 +1836,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1824,7 +1848,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__auth)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help status help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help status help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1851,6 +1875,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1904,7 +1932,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__auth__status)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1934,6 +1962,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1942,7 +1974,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__comment)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help edit redact delete help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help edit redact delete help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1972,6 +2004,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1980,7 +2016,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__comment__delete)
-            opts="-h --kind --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --kind --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2014,6 +2050,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2022,7 +2062,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__comment__edit)
-            opts="-h --kind --body --body-file --expected-updated-at --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --kind --body --body-file --expected-updated-at --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2065,6 +2105,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2146,7 +2190,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__comment__redact)
-            opts="-h --inspect --expected-author --expected-body-sha256 --body-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --inspect --expected-author --expected-body-sha256 --body-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2188,6 +2232,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2196,7 +2244,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__completion)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help bash elvish fish powershell zsh"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help bash elvish fish powershell zsh"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2223,6 +2271,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -4138,7 +4190,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__identity)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help explain doctor help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help explain doctor help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4168,6 +4220,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4176,7 +4232,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__identity__doctor)
-            opts="-h --operation --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --operation --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4207,6 +4263,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -4218,7 +4278,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__identity__explain)
-            opts="-h --operation --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --operation --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4249,6 +4309,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -4316,7 +4380,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__inbox)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help status list next help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help status list next help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4343,6 +4407,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -4424,7 +4492,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__inbox__list)
-            opts="-h --gitlab-host --kind --item-type --limit --gitlab-vpn --gitlab-vpn-check --gitlab-vpn-check-timeout --gitlab-openvpn-profile --provider-timeout --strict-providers --cache-fallback --cache-max-age --no-cache --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --gitlab-host --kind --item-type --limit --gitlab-vpn --gitlab-vpn-check --gitlab-vpn-check-timeout --gitlab-openvpn-profile --provider-timeout --strict-providers --cache-fallback --cache-max-age --no-cache --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4491,6 +4559,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -4502,7 +4574,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__inbox__next)
-            opts="-h --gitlab-host --kind --item-type --limit --gitlab-vpn --gitlab-vpn-check --gitlab-vpn-check-timeout --gitlab-openvpn-profile --provider-timeout --strict-providers --cache-fallback --cache-max-age --no-cache --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --gitlab-host --kind --item-type --limit --gitlab-vpn --gitlab-vpn-check --gitlab-vpn-check-timeout --gitlab-openvpn-profile --provider-timeout --strict-providers --cache-fallback --cache-max-age --no-cache --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4569,6 +4641,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -4580,7 +4656,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__inbox__status)
-            opts="-h --gitlab-host --kind --item-type --limit --gitlab-vpn --gitlab-vpn-check --gitlab-vpn-check-timeout --gitlab-openvpn-profile --provider-timeout --strict-providers --cache-fallback --cache-max-age --no-cache --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --gitlab-host --kind --item-type --limit --gitlab-vpn --gitlab-vpn-check --gitlab-vpn-check-timeout --gitlab-openvpn-profile --provider-timeout --strict-providers --cache-fallback --cache-max-age --no-cache --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4650,6 +4726,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4658,7 +4738,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help create view events list edit comment comment-edit close reopen tracker help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help create view events list edit comment comment-edit close reopen tracker help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4688,6 +4768,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4696,7 +4780,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__close)
-            opts="-h --reason --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --reason --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4730,6 +4814,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4738,7 +4826,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__comment)
-            opts="-h --body --body-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --body --body-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4776,6 +4864,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4784,7 +4876,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__comment__edit)
-            opts="-h --parent --body-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --parent --body-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4822,6 +4914,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4830,7 +4926,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__create)
-            opts="-h --title --body --body-file --label --assignee --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --title --body --body-file --label --assignee --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4880,6 +4976,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4888,7 +4988,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__edit)
-            opts="-h --title --body --body-file --add-label --remove-label --add-assignee --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --title --body --body-file --add-label --remove-label --add-assignee --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4942,6 +5042,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4950,7 +5054,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__events)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4977,6 +5081,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -5212,7 +5320,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__list)
-            opts="-h --state --label --author --assignee --limit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --state --label --author --assignee --limit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5262,6 +5370,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -5270,7 +5382,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__reopen)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5297,6 +5409,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -5308,7 +5424,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__tracker)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help lint graph tick show help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help lint graph tick show help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5338,6 +5454,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -5346,7 +5466,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__tracker__graph)
-            opts="-h --body-file --write --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --body-file --write --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5377,6 +5497,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -5472,7 +5596,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__tracker__lint)
-            opts="-h --body-file --check-state --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --body-file --check-state --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5506,6 +5630,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -5514,7 +5642,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__tracker__show)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5544,6 +5672,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -5552,7 +5684,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__tracker__tick)
-            opts="-h --item --pr --comment-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --item --pr --comment-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5594,6 +5726,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -5602,7 +5738,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__view)
-            opts="-h --with-comments --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --with-comments --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5632,6 +5768,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -5640,7 +5780,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__label)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help list audit ensure help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help list audit ensure help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5670,6 +5810,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -5678,7 +5822,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__label__audit)
-            opts="-h --catalog --limit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --catalog --limit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5713,6 +5857,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -5724,7 +5872,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__label__ensure)
-            opts="-h --catalog --update-existing --limit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --catalog --update-existing --limit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5759,6 +5907,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -5840,7 +5992,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__label__list)
-            opts="-h --limit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --limit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5874,6 +6026,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -5882,7 +6038,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__operation__effect)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5912,6 +6068,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -5920,7 +6080,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__org)
-            opts="-h --org --format --remote --provider --host --repo --store-root --dry-run --help hook help"
+            opts="-h --org --format --remote --provider --host --repo --store-root --dry-run --caller-site --help hook help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5951,6 +6111,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -6088,7 +6252,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__org__hook)
-            opts="-h --org --format --remote --provider --host --repo --store-root --dry-run --help list create set-url set-active redeliver batch help"
+            opts="-h --org --format --remote --provider --host --repo --store-root --dry-run --caller-site --help list create set-url set-active redeliver batch help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6122,6 +6286,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6130,7 +6298,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__org__hook__batch)
-            opts="-h --file --org --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --file --org --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6168,6 +6336,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6176,7 +6348,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__org__hook__create)
-            opts="-h --url --events --content-type --secret-env --active --inactive --org --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --url --events --content-type --secret-env --active --inactive --org --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6223,6 +6395,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -6346,7 +6522,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__org__hook__list)
-            opts="-h --org --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --org --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6380,6 +6556,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6388,7 +6568,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__org__hook__redeliver)
-            opts="-h --hook --delivery-id --status --since --until --org --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --hook --delivery-id --status --since --until --org --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6442,6 +6622,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6450,7 +6634,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__org__hook__set__active)
-            opts="-h --hook --active --inactive --org --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --hook --active --inactive --org --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6488,6 +6672,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6496,7 +6684,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__org__hook__set__url)
-            opts="-h --hook --from --to --org --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --hook --from --to --org --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6542,6 +6730,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6550,7 +6742,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help create view list edit comment comment-edit review comments ready review-threads reviews pending-review review-loop review-handoff review-dismiss tasks merge close reopen checks wait-checks deliver help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help create view list edit comment comment-edit review comments ready review-threads reviews pending-review review-loop review-handoff review-dismiss tasks merge close reopen checks wait-checks deliver help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6580,6 +6772,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6588,7 +6784,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__checks)
-            opts="-h --required-only --strict --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --required-only --strict --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6622,6 +6818,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6630,7 +6830,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__close)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6660,6 +6860,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6668,7 +6872,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__comment)
-            opts="-h --body --body-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --body --body-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6706,6 +6910,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6714,7 +6922,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__comment__edit)
-            opts="-h --parent --body-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --parent --body-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6752,6 +6960,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6760,7 +6972,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__comments)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6790,6 +7002,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6798,7 +7014,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__create)
-            opts="-h --head --base --title --body --body-file --kind --no-draft --reviewer --label --label-catalog --strict-labels --test-first-evidence --supersedes --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --head --base --title --body --body-file --kind --no-draft --reviewer --label --label-catalog --strict-labels --test-first-evidence --supersedes --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6872,6 +7088,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6880,7 +7100,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__deliver)
-            opts="-h --kind --title --body --body-file --head --base --method --reviewer --label --label-catalog --strict-labels --test-first-evidence --timeout --no-merge --no-issue-closeout --allow-non-default-base --allow-unresolved-threads --allow-unresolved-threads-reason --review-convergence --allow-unchecked-tasks --allow-unchecked-tasks-reason --allow-no-checks --allow-no-checks-reason --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --kind --title --body --body-file --head --base --method --reviewer --label --label-catalog --strict-labels --test-first-evidence --timeout --no-merge --no-issue-closeout --allow-non-default-base --allow-unresolved-threads --allow-unresolved-threads-reason --review-convergence --allow-unchecked-tasks --allow-unchecked-tasks-reason --allow-no-checks --allow-no-checks-reason --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6974,6 +7194,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -6982,7 +7206,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__edit)
-            opts="-h --title --body --body-file --base --add-label --remove-label --add-reviewer --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --title --body --body-file --base --add-label --remove-label --add-reviewer --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7037,6 +7261,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -7664,7 +7892,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__list)
-            opts="-h --state --author --head --base --limit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --state --author --head --base --limit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7714,6 +7942,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -7722,7 +7954,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__merge)
-            opts="-h --expected-head --expected-base --method --keep-branch --delete-branch-even-if-stacked --allow-non-default-base --allow-unresolved-threads --allow-unresolved-threads-reason --review-convergence --allow-no-checks --allow-no-checks-reason --allow-unchecked-tasks --allow-unchecked-tasks-reason --allow-merge-freeze --allow-merge-freeze-reason --queue-timeout --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --expected-head --expected-base --method --keep-branch --delete-branch-even-if-stacked --allow-non-default-base --allow-unresolved-threads --allow-unresolved-threads-reason --review-convergence --allow-no-checks --allow-no-checks-reason --allow-unchecked-tasks --allow-unchecked-tasks-reason --allow-merge-freeze --allow-merge-freeze-reason --queue-timeout --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7792,6 +8024,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -7800,7 +8036,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__pending__review)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help inspect resume-submit submit discard delete help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help inspect resume-submit submit discard delete help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7830,6 +8066,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -7838,7 +8078,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__pending__review__delete)
-            opts="-h --review --expected-head --expected-commit --expected-body --expected-body-file --confirm-abandoned --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --review --expected-head --expected-commit --expected-body --expected-body-file --confirm-abandoned --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7888,6 +8128,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -7896,7 +8140,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__pending__review__discard)
-            opts="-h --review --expected-head --expected-commit --expected-snapshot --confirm-discard --confirm-inline-content-loss --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --review --expected-head --expected-commit --expected-snapshot --confirm-discard --confirm-inline-content-loss --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7939,6 +8183,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -8048,7 +8296,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__pending__review__inspect)
-            opts="-h --review --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --review --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8082,6 +8330,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8090,7 +8342,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__pending__review__resume__submit)
-            opts="-h --review --review-run-id --expected-head --expected-commit --expected-snapshot --decision --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --review --review-run-id --expected-head --expected-commit --expected-snapshot --decision --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8144,6 +8396,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8152,7 +8408,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__pending__review__submit)
-            opts="-h --review --expected-head --expected-commit --expected-snapshot --decision --confirm-unmarked-submit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --review --expected-head --expected-commit --expected-snapshot --decision --confirm-unmarked-submit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8202,6 +8458,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8210,7 +8470,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__ready)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8240,6 +8500,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8248,7 +8512,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__reopen)
-            opts="-h --expected-head --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --expected-head --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8282,6 +8546,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8290,7 +8558,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review)
-            opts="-h --decision --comment --comment-file --lens --issue --mirror-issue --submit-review --expected-head --thread-file --recover-pending --specialist-report --metadata-only --native-review-url --native-review-author --format --remote --provider --host --repo --store-root --dry-run --help validate edit help"
+            opts="-h --decision --comment --comment-file --lens --issue --mirror-issue --submit-review --expected-head --thread-file --recover-pending --specialist-report --metadata-only --native-review-url --native-review-author --format --remote --provider --host --repo --store-root --dry-run --caller-site --help validate edit help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8356,6 +8624,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8364,7 +8636,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__dismiss)
-            opts="-h --review-id --expected-head --stale-head --reason-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --review-id --expected-head --stale-head --reason-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8406,6 +8678,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8414,7 +8690,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__handoff)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help assign inspect test-changes check surrender recover help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help assign inspect test-changes check surrender recover help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8444,6 +8720,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8452,7 +8732,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__handoff__assign)
-            opts="-h --approval-policy --reviewer-session --review-author --base-sha --expected-head --expected-state --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --approval-policy --reviewer-session --review-author --base-sha --expected-head --expected-state --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8506,6 +8786,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8514,7 +8798,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__handoff__check)
-            opts="-h --approval-policy --expected-head --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --approval-policy --expected-head --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8549,6 +8833,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -8672,7 +8960,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__handoff__inspect)
-            opts="-h --expected-head --review-author --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --expected-head --review-author --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8710,6 +8998,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8718,7 +9010,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__handoff__recover)
-            opts="-h --expected-head --expected-state --reason --coordinator-session --base-sha --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --expected-head --expected-state --reason --coordinator-session --base-sha --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8768,6 +9060,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8776,7 +9072,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__handoff__surrender)
-            opts="-h --expected-head --expected-state --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --expected-head --expected-state --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8814,6 +9110,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8822,7 +9122,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__handoff__test__changes)
-            opts="-h --expected-head --emit-declaration --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --expected-head --emit-declaration --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8856,6 +9156,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8864,7 +9168,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__loop)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help inspect observe extend validate help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help inspect observe extend validate help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8894,6 +9198,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -8902,7 +9210,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__loop__extend)
-            opts="-h --expected-head --expected-state --stop-code --budget-field --increment --proposal-digest --approval-comment --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --expected-head --expected-state --stop-code --budget-field --increment --proposal-digest --approval-comment --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8957,6 +9265,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -9052,7 +9364,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__loop__inspect)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9082,6 +9394,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -9090,7 +9406,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__loop__observe)
-            opts="-h --expected-head --findings-file --expected-state --auto-state --preflight --body --body-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --expected-head --findings-file --expected-state --auto-state --preflight --body --body-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9140,6 +9456,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -9148,7 +9468,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__loop__validate)
-            opts="-h --findings-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --findings-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9182,6 +9502,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -9190,7 +9514,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__threads)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help list resolve reply help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help list resolve reply help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9217,6 +9541,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -9298,7 +9626,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__threads__list)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9328,6 +9656,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -9336,7 +9668,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__threads__reply)
-            opts="-h --thread --body --body-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --thread --body --body-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9378,6 +9710,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -9386,7 +9722,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__threads__resolve)
-            opts="-h --thread --note --note-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --thread --note --note-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9428,6 +9764,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -9436,7 +9776,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__edit)
-            opts="-h --review --body-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --review --body-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9471,6 +9811,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -9538,7 +9882,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__validate)
-            opts="-h --comment --comment-file --thread-file --check-diff --specialist-report --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --comment --comment-file --thread-file --check-diff --specialist-report --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9580,6 +9924,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -9588,7 +9936,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__reviews)
-            opts="-h --review-id --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --review-id --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9622,6 +9970,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -9630,7 +9982,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__tasks)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9657,6 +10009,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -9668,7 +10024,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__view)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9698,6 +10054,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -9706,7 +10066,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__wait__checks)
-            opts="-h --timeout --interval --allow-no-checks --required-only --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --timeout --interval --allow-no-checks --required-only --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9748,6 +10108,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -9756,7 +10120,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__provider)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help add list view help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help add list view help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9786,6 +10150,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -9794,7 +10162,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__provider__add)
-            opts="-h --kind --base-url --token-env --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --kind --base-url --token-env --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9833,6 +10201,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -9914,7 +10286,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__provider__list)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9941,6 +10313,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -9952,7 +10328,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__provider__view)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9982,6 +10358,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -9990,7 +10370,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__release)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help create upload delete-asset view edit delete help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help create upload delete-asset view edit delete help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10020,6 +10400,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -10028,7 +10412,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__release__create)
-            opts="-h --title --notes-file --target --verify-tag --draft --prerelease --latest --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --title --notes-file --target --verify-tag --draft --prerelease --latest --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10074,6 +10458,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -10082,7 +10470,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__release__delete)
-            opts="-h --cleanup-tag --allow-version-tag --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --cleanup-tag --allow-version-tag --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10112,6 +10500,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -10120,7 +10512,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__release__delete__asset)
-            opts="-h --expect-sha256 --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --expect-sha256 --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10154,6 +10546,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -10162,7 +10558,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__release__edit)
-            opts="-h --notes-file --title --draft --publish --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --notes-file --title --draft --publish --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10197,6 +10593,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -10320,7 +10720,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__release__upload)
-            opts="-h --clobber --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --clobber --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10347,6 +10747,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -10358,7 +10762,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__release__view)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10388,6 +10792,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -10396,7 +10804,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help view list bootstrap push-default freeze hook help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help view list bootstrap push-default freeze hook help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10426,6 +10834,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -10434,7 +10846,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__bootstrap)
-            opts="-h --owner-kind --visibility --existing-empty --default-branch --file --message --reason-file --abandon --resume --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --owner-kind --visibility --existing-empty --default-branch --file --message --reason-file --abandon --resume --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10488,6 +10900,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -10496,7 +10912,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__freeze)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help start end status help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help start end status help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10526,6 +10942,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -10534,7 +10954,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__freeze__end)
-            opts="-h --issue --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --issue --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10565,6 +10985,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -10646,7 +11070,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__freeze__start)
-            opts="-h --reason --until --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --reason --until --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10684,6 +11108,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -10692,7 +11120,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__freeze__status)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10719,6 +11147,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -10954,7 +11386,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__hook)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help list set-url set-active redeliver batch help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help list set-url set-active redeliver batch help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10984,6 +11416,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -10992,7 +11428,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__hook__batch)
-            opts="-h --file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11023,6 +11459,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -11132,7 +11572,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__hook__list)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11162,6 +11602,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -11170,7 +11614,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__hook__redeliver)
-            opts="-h --hook --delivery-id --status --since --until --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --hook --delivery-id --status --since --until --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11220,6 +11664,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -11228,7 +11676,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__hook__set__active)
-            opts="-h --hook --active --inactive --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --hook --active --inactive --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11262,6 +11710,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -11270,7 +11722,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__hook__set__url)
-            opts="-h --hook --from --to --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --hook --from --to --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11312,6 +11764,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -11320,7 +11776,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__list)
-            opts="-h --org --source --no-archived --limit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --org --source --no-archived --limit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11358,6 +11814,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -11366,7 +11826,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__push__default)
-            opts="-h --head --expected-base --reason-file --default-branch-receipt --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --head --expected-base --reason-file --default-branch-receipt --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11412,6 +11872,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -11420,7 +11884,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__view)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11450,6 +11914,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -11458,7 +11926,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__run)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help rerun approve help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help rerun approve help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11488,6 +11956,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -11496,7 +11968,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__run__approve)
-            opts="-h --expected-head --pr --reason-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --expected-head --pr --reason-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11535,6 +12007,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -11602,7 +12078,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__run__rerun)
-            opts="-h --job --failed-only --expected-head --receipt-timeout-secs --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --job --failed-only --expected-head --receipt-timeout-secs --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11644,6 +12120,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -11652,7 +12132,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__search)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help issues prs completions refs-to help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help issues prs completions refs-to help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11682,6 +12162,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -11690,7 +12174,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__search__completions)
-            opts="-h --kind --since --until --page-size --max-pages --max-connection-pages --cursor --exclude-forks --exclude-archived --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --kind --since --until --page-size --max-pages --max-connection-pages --cursor --exclude-forks --exclude-archived --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11745,6 +12229,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -11840,7 +12328,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__search__issues)
-            opts="-h --match --limit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --match --limit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11875,6 +12363,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -11886,7 +12378,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__search__prs)
-            opts="-h --match --limit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --match --limit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11924,6 +12416,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -11932,7 +12428,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__search__refs__to)
-            opts="-h --limit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --limit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -11966,6 +12462,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -11974,7 +12474,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__security)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help alerts settings help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help alerts settings help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12004,6 +12504,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -12012,7 +12516,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__security__alerts)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help list view dismiss reopen help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help list view dismiss reopen help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12042,6 +12546,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -12050,7 +12558,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__security__alerts__dismiss)
-            opts="-h --reason --comment-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --reason --comment-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12085,6 +12593,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -12180,7 +12692,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__security__alerts__list)
-            opts="-h --kind --state --limit --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --kind --state --limit --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12222,6 +12734,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -12230,7 +12746,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__security__alerts__reopen)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12260,6 +12776,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -12268,7 +12788,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__security__alerts__view)
-            opts="-h --kind --ref --commit --include-sarif --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --kind --ref --commit --include-sarif --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12307,6 +12827,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -12444,7 +12968,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__security__settings)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help view help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help view help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12471,6 +12995,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -12524,7 +13052,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__security__settings__view)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12554,6 +13082,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -12562,7 +13094,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__workflow)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --help dispatch help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help dispatch help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12592,6 +13124,10 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -12600,7 +13136,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__workflow__dispatch)
-            opts="-f -h --ref --input --inputs-file --format --remote --provider --host --repo --store-root --dry-run --help"
+            opts="-f -h --ref --input --inputs-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12643,6 +13179,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

@@ -1,6 +1,7 @@
 //! Optional, metadata-only forge identity policy shared by managed API and Git runners.
 //! Configured sessions resolve the principal from authenticated immutable launch context.
 mod audit_log;
+pub mod caller_site;
 mod disk_cache;
 mod git;
 mod github_app;
@@ -455,8 +456,13 @@ fn append_audit(record: &impl Serialize) -> Result<()> {
     let state = state_home().ok_or(Error::new("identity_audit_unavailable"))?;
     let dir = state.join("forge-cli");
     fs::create_dir_all(&dir).map_err(|_| Error::new("identity_audit_unavailable"))?;
+    let mut value =
+        serde_json::to_value(record).map_err(|_| Error::new("identity_audit_unavailable"))?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("caller_site".into(), caller_site::current().into());
+    }
     let mut bytes =
-        serde_json::to_vec(record).map_err(|_| Error::new("identity_audit_unavailable"))?;
+        serde_json::to_vec(&value).map_err(|_| Error::new("identity_audit_unavailable"))?;
     bytes.push(b'\n');
     audit_log::append(&dir, &bytes, audit_log::LIMITS).map_err(audit_error)
 }

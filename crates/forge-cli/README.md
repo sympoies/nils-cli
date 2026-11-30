@@ -49,6 +49,11 @@ Use `--remote <name>` to select a remote other than `origin`. For the local
 provider, `--store-root <path>` overrides `FORGE_CLI_LOCAL_STORE`; it does not
 affect GitHub or GitLab operations.
 
+Use `--caller-site <label>` (or `FORGE_CALLER_SITE`; the flag wins) to tag
+identity audit records with a short `[a-z0-9._:-]` caller label so usage can be
+grouped by caller and principal. See the
+[identity audit contract](../nils-common/docs/specs/forge-identity-policy-v1.md#diagnostics-and-audit).
+
 ## PR body section headings
 
 Use `--kind test` with a `## Test changes` section for additive test coverage

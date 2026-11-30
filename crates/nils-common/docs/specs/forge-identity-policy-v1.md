@@ -562,6 +562,16 @@ credentials, or provider response bodies are retained. Audit inability refuses
 before execution; `identity_audit_failed_after_execution` explicitly denotes
 partial success if an execution completed before a subsequent append failed.
 
+Every record also carries `caller_site`, an optional caller label that names the
+background job or site that asked for the provider call, so usage can be grouped
+by caller and principal. `forge-cli` takes it from the global `--caller-site
+<LABEL>` flag or the `FORGE_CALLER_SITE` environment variable; the flag wins and an
+empty environment value counts as unset. A label is 1-64 bytes of `[a-z0-9._:-]`
+and must never hold a secret. Any other value is refused with the
+`caller_site_invalid` validation error (exit 65) before identity resolution, any
+provider call, or any audit write. With no label the field is an explicit `null`,
+never a guess. The label is not part of any cache key.
+
 The audit file is size-bounded. Before an append would push the active
 `identity-audit.jsonl` past 4 MiB, it is renamed to `identity-audit.jsonl.1`, older
 copies shift to `.2` through `.4`, and the previous `.4` is deleted; the record being

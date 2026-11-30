@@ -78,6 +78,8 @@ mod identity;
 #[cfg(unix)]
 #[path = "integration/identity_cache.rs"]
 mod identity_cache;
+#[path = "integration/identity_caller_site.rs"]
+mod identity_caller_site;
 #[cfg(unix)]
 #[path = "integration/identity_github_app.rs"]
 mod identity_github_app;
