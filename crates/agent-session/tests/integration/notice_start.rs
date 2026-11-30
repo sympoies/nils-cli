@@ -495,6 +495,13 @@ fn notice_start_stages_exact_encoded_stdin_for_both_providers() {
             expected.as_bytes()
         );
         assert!(!output.stdout_text().contains(body));
+        let origin_path = state
+            .join("input-origin")
+            .join(format!("{}.json", super::coordination::digest("synthetic")));
+        let records: serde_json::Value =
+            serde_json::from_slice(&fs::read(origin_path).unwrap()).unwrap();
+        assert_eq!(records[0]["kind"], "notice");
+        assert_eq!(records[0]["hash"], super::coordination::digest(&expected));
         let receipt = state.join("sessions/synthetic/launch-notice.json");
         assert_eq!(receipt.is_file(), provider == "claude");
         assert_eq!(

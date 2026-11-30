@@ -699,8 +699,10 @@ UTF-8 prompt bytes reported by its provider. The caller's session capability
 and runtime identity authenticate the query. Records are scoped to the session
 and incarnation, eligible for five minutes and capped at 128 per session.
 Expired records are pruned on the next access. A matching record is consumed once and returns `source: agent-session`,
-its `kind` and `injection_id`; otherwise the source is `unknown`. A notice
-marker alone does not establish origin.
+its `kind` and `injection_id`; otherwise the source is `unknown`. Launch
+prompts and launch notices are recorded as `send` and `notice`, respectively.
+The initial prompt after a conversation clear is recorded as `send`.
+A notice marker alone does not establish origin.
 
 A human submission byte-identical to a pending, unconsumed injection within the
 window can consume its record and be classified as agent-session. Providers that

@@ -328,18 +328,6 @@ fn send_observing(
     let submits_prompt = carries_literal_text(text.as_deref()) && args.keys == [SpecialKey::Enter];
     let keys_after_paste: &[SpecialKey] = if submits_prompt { &[] } else { &args.keys };
     let hold_started = Instant::now();
-    if let Some(text) = text.as_deref() {
-        input_origin::record(
-            context,
-            &record,
-            text,
-            if args.guards.notice_envelope {
-                input_origin::Kind::Notice
-            } else {
-                input_origin::Kind::Send
-            },
-        )?;
-    }
     send_input_unlocked(
         context,
         &record,

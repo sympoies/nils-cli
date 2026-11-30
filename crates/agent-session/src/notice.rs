@@ -4,6 +4,8 @@ pub(crate) mod generated;
 pub mod labels;
 pub(crate) mod launch;
 pub(crate) mod start;
+mod start_delivery;
+pub(crate) use start_delivery::paste_start;
 mod summary;
 pub use envelope::{NoticeEnvelope, NoticeError, ParsedNotice, parse_notice};
 pub(crate) use summary::render_summary;
