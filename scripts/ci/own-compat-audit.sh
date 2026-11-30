@@ -10,6 +10,7 @@ import argparse
 import calendar
 from collections import Counter
 import datetime
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -191,7 +192,7 @@ for index, row in enumerate(rows, 1):
         if expiry <= today:
             raise ValueError(f'expired on {expiry}')
         if (expiry - today).days <= warn_days:
-            warnings.append(f'{label}: expires on {expiry} ({(expiry - today).days} days): {row["path"]}')
+            warnings.append(f'{label}: expires on {expiry} ({(expiry - today).days} days): {json.dumps(row["path"])}')
         key = (row['path'], row['match'])
         if key in seen:
             raise ValueError('duplicate path+match')
@@ -241,7 +242,8 @@ for path, match in sorted(actual.keys() - seen):
 for warning in warnings:
     print(f'WARN: {warning}')
     if os.environ.get('GITHUB_ACTIONS'):
-        print(f'::warning title=own-compat-audit::{warning}')
+        escaped = warning.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+        print(f'::warning title=own-compat-audit::{escaped}')
 for error in errors:
     print(f'FAIL: {error}')
 if errors:
