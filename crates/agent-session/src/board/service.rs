@@ -5,10 +5,20 @@ use crate::{
     cli::BoardArgs,
     coordination::{remote, service},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub(crate) const ROUTE: &str = "/coordination/services/board/v1";
 const UPSTREAM: &str = "/api/coordination/board/service/v1";
+
+pub(crate) fn unauthorized() -> CliError {
+    CliError::data(
+        "board-service-unauthorized",
+        "service board query is not authorized",
+        Some(
+            json!({"retryable": false, "next_action": "request_service_admission", "recovery": {"kind": "operator"}}),
+        ),
+    )
+}
 
 fn unavailable() -> CliError {
     CliError::unavailable(
@@ -34,7 +44,8 @@ fn checked(value: Value) -> Result<Value, CliError> {
 }
 
 pub(super) fn fetch(context: &CliContext, args: &BoardArgs) -> Result<Value, CliError> {
-    let token = service::credential(args.credential_file.as_deref().ok_or_else(unavailable)?)?;
+    let token = service::credential(args.credential_file.as_deref().ok_or_else(unavailable)?)
+        .map_err(|_| unauthorized())?;
     let mut url = remote::daemon_url(context).map_err(|_| unavailable())?;
     url.set_path(ROUTE);
     {
@@ -76,6 +87,9 @@ pub(super) fn fetch(context: &CliContext, args: &BoardArgs) -> Result<Value, Cli
         .pointer("/error/code")
         .and_then(Value::as_str)
         .unwrap_or("");
+    if code == "board-service-unauthorized" {
+        return Err(unauthorized());
+    }
     Err(relay::forwarded(code, &body["error"]["message"]))
 }
 

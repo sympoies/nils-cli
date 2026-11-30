@@ -25,7 +25,7 @@ async fn board(
     query: Result<Query<QueryArgs>, QueryRejection>,
 ) -> Response {
     if !crate::activity_ingress::from_loopback_peer(&parts) {
-        return envelope_err(service::unauthorized());
+        return envelope_err(crate::board::service::unauthorized());
     }
     let args = match coordination_query(query) {
         Ok(args) => args,
@@ -33,7 +33,7 @@ async fn board(
     };
     let token = match remote_session_token(&parts.headers) {
         Ok(token) => token,
-        Err(_) => return envelope_err(service::unauthorized()),
+        Err(_) => return envelope_err(crate::board::service::unauthorized()),
     };
     let permit = match state.mailbox_service_workers.clone().try_acquire_owned() {
         Ok(permit) => permit,
@@ -58,7 +58,14 @@ async fn board(
             &args.service_generation,
             &token,
             &forbidden,
-        )?;
+        )
+        .map_err(|error| {
+            if error.code() == "mailbox-service-unauthorized" {
+                crate::board::service::unauthorized()
+            } else {
+                error
+            }
+        })?;
         if !owner.board {
             return Err(CliError::unavailable(
                 "board-relay-unavailable",

@@ -123,13 +123,27 @@ fn service_rejects_bad_generation_and_revocation_without_local_fallback() {
     private_file(&wrong, b"wrong-mailbox-service-credential-000000001");
     for (path, generation) in [(&credential, "wrong"), (&wrong, GENERATION)] {
         let output = board(&f, path, generation);
-        assert_ne!(output.code, 0);
+        assert_eq!(output.code, 65);
         let body: Value = output.stdout_json();
-        assert_eq!(body["error"]["code"], "mailbox-service-unauthorized");
+        assert_eq!(body["error"]["code"], "board-service-unauthorized");
+        assert_eq!(body["error"]["details"]["retryable"], false);
+        assert_eq!(
+            body["error"]["details"]["next_action"],
+            "request_service_admission"
+        );
     }
     private_file(&file, &serde_json::to_vec(&json!({"schema_version":"agent-session.mailbox-services.v2", "services":[], "retired":[{"service_id":SERVICE,"service_generation":GENERATION}]})).unwrap());
-    assert_ne!(board(&f, &credential, GENERATION).code, 0);
-    assert_ne!(board(&f, &f.root.join("missing"), GENERATION).code, 0);
+    for path in [&credential, &f.root.join("missing")] {
+        let output = board(&f, path, GENERATION);
+        assert_eq!(output.code, 65);
+        let body = output.stdout_json();
+        assert_eq!(body["error"]["code"], "board-service-unauthorized");
+        assert_eq!(body["error"]["details"]["retryable"], false);
+        assert_eq!(
+            body["error"]["details"]["next_action"],
+            "request_service_admission"
+        );
+    }
     assert!(a.seen().is_empty());
 }
 
