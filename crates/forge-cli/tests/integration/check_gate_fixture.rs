@@ -1,5 +1,11 @@
 //! Translate the existing rollup scenarios into explicit head/configuration
 //! fixtures for gate tests. New registration tests use native REST fixtures.
+/// Shell that answers the single-query poll read (`ForgeCheckPoll`) from the
+/// stub's own REST check-runs reply. Expects `fixture_repo` (`owner/name`) and
+/// `fixture_head` to be set.
+pub const POLL_REPLY: &str = r#"rest_runs=$("$0" api "repos/$fixture_repo/commits/$fixture_head/check-runs?per_page=100")
+python3 -c 'import json,sys; repo,head=sys.argv[1:3]; runs=json.loads(sys.argv[3])["check_runs"]; nodes=[{"databaseId":i,"app":None,"workflowRun":({"workflow":{"name":r["workflow"]}} if r.get("workflow") else None),"checkRuns":{"totalCount":1,"nodes":[{"name":r["name"],"status":r["status"],"conclusion":r["conclusion"],"detailsUrl":r.get("details_url")}]}} for i,r in enumerate(runs)]; print(json.dumps({"data":{"repository":{"pullRequest":{"headRefOid":head,"baseRefName":"main","url":"https://github.com/%s/pull/42"%repo,"commits":{"nodes":[{"commit":{"oid":head,"checkSuites":{"totalCount":len(nodes),"nodes":nodes},"status":{"contexts":[]}}}]}}}}}))' "$fixture_repo" "$fixture_head" "$rest_runs""#;
+
 pub fn adapt(body: &str) -> String {
     let shim = r#"
 if [ "$1" = "--rollup-gate-fixture" ]; then
@@ -20,6 +26,16 @@ else
       esac;;
     "api graphql")
       case " $* " in
+        *"ForgeCheckPoll"*)
+          fixture_owner=
+          fixture_name=
+          for arg in "$@"; do
+            case "$arg" in owner=*) fixture_owner="${arg#owner=}";; name=*) fixture_name="${arg#name=}";; esac
+          done
+          fixture_repo="$fixture_owner/$fixture_name"
+          fixture_head=fixture-head
+          @POLL_REPLY@
+          exit 0;;
         *"ForgeCheckRequirements"*)
           python3 -c 'import json,sys; rows=json.load(open(sys.argv[1])); print(json.dumps({"data":{"repository":{"ref":{"branchProtectionRule":{"requiredStatusChecks":[{"context":r["name"],"app":None} for r in rows]}}}}}))' "$0.required"
           exit 0;;
@@ -37,6 +53,7 @@ else
   esac
 fi
 "#;
+    let shim = shim.replace("@POLL_REPLY@", POLL_REPLY);
     let (first, rest) = body.split_once('\n').expect("shell fixture shebang");
     format!("{first}\n{shim}\n{rest}")
 }

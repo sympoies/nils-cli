@@ -520,14 +520,53 @@ mod registration {
         move_head: bool,
         requested_heads: RefCell<Vec<String>>,
     }
+    impl RegistrationRunner {
+        fn head(&self) -> &'static str {
+            if self.move_head && self.polls.get() > 0 {
+                "new-head"
+            } else {
+                "head"
+            }
+        }
+
+        /// The check runs of the current read, as the REST rows.
+        fn runs(&self) -> serde_json::Value {
+            self.polls.set(self.polls.get() + 1);
+            if self.move_head || (self.late && self.polls.get() >= 3) {
+                serde_json::json!({"total_count":2,"check_runs":[{"name":"test","status":"completed","conclusion":"success"},{"name":"coverage","status":"completed","conclusion":"success"}]})
+            } else {
+                serde_json::json!({"total_count":1,"check_runs":[{"name":"optional","status":"completed","conclusion":"success"}]})
+            }
+        }
+    }
     impl BackendRunner for RegistrationRunner {
         fn run(&self, call: &BackendCall) -> Result<BackendSuccess, ForgeError> {
             let argv: Vec<_> = call.argv.iter().map(|s| s.to_string_lossy()).collect();
+            if argv.iter().any(|a| a.contains("ForgeCheckPoll")) {
+                // The single-query poll read: head metadata and rows together.
+                let sha = self.head();
+                self.requested_heads
+                    .borrow_mut()
+                    .push(format!("poll {sha}"));
+                let runs = self.runs();
+                let text = serde_json::json!({"data":{"repository":{"pullRequest":{
+                    "headRefOid":sha,"baseRefName":"main",
+                    "url":"https://github.com/example/project/pull/42",
+                    "commits":{"nodes":[{"commit":{"oid":sha,
+                        "checkSuites":{"totalCount":1,"nodes":[{"databaseId":1,"app":null,
+                            "checkRuns":{"totalCount":runs["total_count"],"nodes":runs["check_runs"]}}]},
+                        "status":{"contexts":[]}}}]}}}}})
+                .to_string();
+                return Ok(BackendSuccess {
+                    stdout: text,
+                    stderr: String::new(),
+                });
+            }
             let text = match (argv[0].as_ref(), argv[1].as_ref()) {
                 // Old gh rollups can contain only a fast optional check.
                 ("pr", "checks") => r#"[{"name":"optional","bucket":"pass"}]"#.to_string(),
                 ("pr", "view") => {
-                    let sha = if self.move_head && self.polls.get() > 0 { "new-head" } else { "head" };
+                    let sha = self.head();
                     format!(r#"{{"headRefOid":"{sha}","baseRefName":"main","url":"https://github.com/example/project/pull/42"}}"#)
                 }
                 ("api", "graphql") =>
@@ -535,12 +574,7 @@ mod registration {
                 ("api", endpoint) if endpoint.contains("/rules/branches/") => "[]".to_string(),
                 ("api", endpoint) if endpoint.contains("/check-runs?") => {
                     self.requested_heads.borrow_mut().push(endpoint.to_string());
-                    self.polls.set(self.polls.get() + 1);
-                    if self.move_head || (self.late && self.polls.get() >= 3) {
-                        r#"{"total_count":2,"check_runs":[{"name":"test","status":"completed","conclusion":"success"},{"name":"coverage","status":"completed","conclusion":"success"}]}"#.to_string()
-                    } else {
-                        r#"{"total_count":1,"check_runs":[{"name":"optional","status":"completed","conclusion":"success"}]}"#.to_string()
-                    }
+                    self.runs().to_string()
                 }
                 ("api", endpoint) if endpoint.contains("/status?") => r#"{"total_count":0,"statuses":[]}"#.to_string(),
                 ("api", endpoint) if endpoint.contains("/actions/runs?") => r#"{"total_count":0,"workflow_runs":[]}"#.to_string(),
@@ -626,13 +660,14 @@ mod registration {
             panic!("new head eventually passes")
         };
         assert!(snapshot.duration_ms.unwrap() > 0);
-        // The new head's passing poll is confirmed by one more complete read.
+        // The new head's passing single-query poll is confirmed by one more
+        // complete read.
         assert_eq!(polls, 3);
         assert_eq!(
             requested,
             [
                 "repos/example/project/commits/head/check-runs?per_page=100",
-                "repos/example/project/commits/new-head/check-runs?per_page=100",
+                "poll new-head",
                 "repos/example/project/commits/new-head/check-runs?per_page=100",
             ]
         );
