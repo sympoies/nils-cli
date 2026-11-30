@@ -740,6 +740,16 @@ fn admit_clear(
     let composer_deadline = deadline.map_or(composer_budget, |d| d.min(composer_budget));
     let check_composer = || check_composer(context, current, tmux, composer_deadline);
     if shared_claude_admission {
+        // Nothing else samples while no client polls serve, so a waiting clear
+        // takes its own bounded sample, reused for one sampler interval.
+        if deadline.is_some()
+            && matches!(
+                activity::pending::claude_unsettled(context, current),
+                Some(Some(activity::pending::ClaudeUnsettled::CompletionEvidence))
+            )
+        {
+            activity::shadow::sample_claude_idle(context, current);
+        }
         crate::delete_recovery::check_claude_idle_and_composer(
             context,
             current,

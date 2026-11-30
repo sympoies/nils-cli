@@ -193,7 +193,10 @@ target's current turn needs a separate worker so that the turn can finish.
 
 Before sending terminal input, clear checks provider attention, the mailbox, and
 the exact composer. For Claude, either new option also requires fresh native
-idle observations and checks the composer again before sending input.
+idle observations and checks the composer again before sending input. A
+`--wait-idle` clear that finds a Claude Stop without a post-Stop idle sample
+takes its own bounded sample, reused for one sampler interval, because serve
+samples only while a client polls.
 
 - A reported approval or question returns `agent-blocked`. Pending provider
   event ingestion returns `send-provider-event-pending`.

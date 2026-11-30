@@ -727,33 +727,7 @@ fn stop_without_idle_proof(context: &CliContext, record: &SessionRecord) {
     }
 }
 
-fn observe_idle_after_stop(context: &CliContext, record: &SessionRecord) {
-    let path = session_dir(context, &record.id);
-    let activity: serde_json::Value =
-        serde_json::from_slice(&fs::read(path.join("activity.json")).unwrap()).unwrap();
-    let runtime = record.runtime.as_ref().unwrap();
-    fs::write(
-        path.join("activity.shadow.json"),
-        json!({
-            "schema_version": "agent-session.activity-shadow.v1",
-            "runtime_id": runtime.launch_id,
-            "runtime_generation": runtime.generation,
-            "activity_revision": activity["state"]["revision"],
-            "observation": {
-                "observer_version": "claude-agents.v1",
-                "rule_id": "claude_agents_idle",
-                "observed_at": Timestamp::now().to_string(),
-                "projection": "waiting",
-                "disagrees": false,
-            },
-        })
-        .to_string(),
-    )
-    .unwrap();
-}
-
-#[tokio::test]
-async fn clear_wait_idle_waits_for_claude_completion_evidence() {
+async fn clear_after_a_claude_stop(status: &str, wait: &str) -> (i32, String) {
     let lock = GlobalStateLock::new();
     let tmp = tempfile::TempDir::new().unwrap();
     let (context, record, tmux) = tests::fixture(&tmp, AgentKind::Claude);
@@ -766,7 +740,7 @@ async fn clear_wait_idle_waits_for_claude_completion_evidence() {
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(
         tmp.path().join("claude-agents.json"),
-        json!([{"sessionId": "old-conversation", "status": "idle"}]).to_string(),
+        json!([{"sessionId": "old-conversation", "status": status}]).to_string(),
     )
     .unwrap();
     let _claude = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_BIN", bin.to_str().unwrap());
@@ -777,13 +751,6 @@ async fn clear_wait_idle_waits_for_claude_completion_evidence() {
     )
     .unwrap();
     stop_without_idle_proof(&context, &record);
-    let observer = {
-        let (context, record) = (context.clone(), record.clone());
-        thread::spawn(move || {
-            thread::sleep(Duration::from_millis(500));
-            observe_idle_after_stop(&context, &record);
-        })
-    };
     let args = [
         "agent-session",
         "clear",
@@ -793,24 +760,36 @@ async fn clear_wait_idle_waits_for_claude_completion_evidence() {
         "--tmux-bin",
         tmux.to_str().unwrap(),
         "--wait-idle",
-        "10",
+        wait,
         "--timeout",
         "1",
         "--format",
         "json",
     ]
     .map(str::to_owned);
-    let _ = tokio::task::spawn_blocking(move || crate::run_with_args(args))
+    let result = tokio::task::spawn_blocking(move || crate::run_with_args(args))
         .await
         .unwrap();
-    observer.join().unwrap();
-    // The clear waited out the missing idle proof instead of refusing at once,
-    // then submitted exactly once. Confirmation of a new conversation is not
-    // part of this fixture.
-    assert_eq!(
-        fs::read_to_string(tmp.path().join("submissions")).unwrap_or_default(),
-        "/clear\n"
-    );
+    let submissions = fs::read_to_string(tmp.path().join("submissions")).unwrap_or_default();
+    (result, submissions)
+}
+
+#[tokio::test]
+async fn clear_wait_idle_samples_idle_itself_after_a_claude_stop() {
+    // No serve poller and no hand-written proof: the clear takes its own sample,
+    // waits out the missing proof instead of refusing, and submits exactly once.
+    // Confirmation of a new conversation is not part of this fixture.
+    let (result, submissions) = clear_after_a_claude_stop("idle", "5").await;
+    assert_eq!(submissions, "/clear\n");
+    // The fixture never reports a new conversation, so the clear ends unconfirmed.
+    assert_eq!(result, 1);
+}
+
+#[tokio::test]
+async fn clear_wait_idle_times_out_while_the_provider_reports_busy() {
+    let (result, submissions) = clear_after_a_claude_stop("busy", "2").await;
+    assert_eq!(result, 1);
+    assert_eq!(submissions, "");
 }
 
 #[test]
