@@ -196,7 +196,7 @@ jobs:
 
   test:
     if: always() && github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-    needs: [changes, full_validation]
+    needs: changes
     outputs:
       validation_scope: ${{ steps.validation.outputs.validation_scope }}
     runs-on: ubuntu-24.04
@@ -204,14 +204,16 @@ jobs:
     # audit step. A hung test is ended first by the `ci` nextest profile's
     # `slow-timeout`, which names it. The slowest of 186 successful full-lane
     # runs on 2026-09-28..30 took 21 minutes (19 with a cold cache). Keep the
-    # test job limits below the merge queue's 90 minute check timeout and the
-    # release PR's 60 minute check wait, so a waiter sees the job fail instead
-    # of reaching its own timeout. A release queue entry runs this job after
-    # `full_validation`. In the v1.40.8 merge-group run 41797597406, its
-    # Linux `test` critical path took 28.5 minutes, the macOS partitions took
-    # 26.1 and 17.7 minutes, and this job took about 2 minutes. The entry took
-    # 31.4 minutes, leaving about 28.6 minutes of the release PR's wait.
-    timeout-minutes: 50
+    # test job limit below the merge queue's 90 minute check timeout, so a
+    # waiter sees the job fail instead of reaching its own timeout.
+    # On a merge group this job runs beside `full_validation`; its last step
+    # waits up to 50 minutes for the final gate. A recovered hosted macOS
+    # runner retry then adds no Linux time, and an entry takes the longer of
+    # the two paths. In the v1.40.8 merge-group run 41797597406, the Linux
+    # `test` critical path took 28.5 minutes and the macOS partitions took
+    # 26.1 and 17.7 minutes. The limit leaves about 30 minutes for the
+    # validation work ahead of that wait.
+    timeout-minutes: 80
     permissions:
       actions: read
       contents: read
@@ -235,17 +237,6 @@ jobs:
             echo 'error: change detection did not succeed; Linux validation is blocked' >&2
             exit 1
           fi
-
-      - name: Require exact-commit queue validation
-        if: github.event_name == 'merge_group'
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const { requireValidatedCommit } = require('./.github/scripts/full-validation-gate.cjs');
-            const commit = await requireValidatedCommit({
-              github, context, attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
-            });
-            core.info('Validated merge-group commit ' + commit);
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
@@ -397,6 +388,21 @@ jobs:
         if: always() && steps.junit-report.outputs.present == 'true'
         continue-on-error: true
         run: python3 scripts/ci/slow-test-ratchet.py --junit "$NILS_CLI_REPORT_DIR/nextest/ci/junit.xml" --summary "$GITHUB_STEP_SUMMARY"
+
+      # Last, so the Linux work above overlaps the macOS partitions and any
+      # hosted-runner retry. The required check still passes only when the final
+      # `full_validation / gate` job of this run succeeded for this commit.
+      - name: Require exact-commit queue validation
+        if: github.event_name == 'merge_group'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { waitForValidatedCommit } = require('./.github/scripts/full-validation-gate.cjs');
+            const commit = await waitForValidatedCommit({
+              github, context, attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+              maxWaitMs: 50 * 60 * 1000,
+            });
+            core.info('Validated merge-group commit ' + commit);
 
   # The cgroup containment checks need a systemd user
   # scope and compile their own agent-session targets (~5.5 min). They run

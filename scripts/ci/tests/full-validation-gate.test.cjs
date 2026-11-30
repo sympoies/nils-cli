@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const gate = require('../../../.github/scripts/full-validation-gate.cjs');
-const { requireFullValidation, requireValidatedCommit } = gate;
+const { requireFullValidation, requireValidatedCommit, waitForValidatedCommit } = gate;
 const retryRun = require('./fixtures/queue-validation-retry-run.json');
 const nightlyRetryRun = require('./fixtures/nightly-validation-retry-run.json');
 const sha = 'a'.repeat(40);
@@ -108,6 +108,56 @@ for (const [description, gates] of [
     await assert.rejects(replayQueueGate([...otherJobs, ...gates]), /full validation/i);
   });
 }
+
+// A merge group runs Linux validation beside full validation, so the final gate may still be running.
+function waitFixture(snapshots) {
+  const { github, context, attempt } = replayContext(retryRun, retryJobs, 'merge_group');
+  const polls = [];
+  let clock = 0;
+  const jobs = [...snapshots];
+  github.paginate = async () => {
+    polls.push(clock);
+    return jobs.length > 1 ? jobs.shift() : jobs[0];
+  };
+  const sleep = async ms => { clock += ms; };
+  return { github, context, attempt, polls, sleep, now: () => clock };
+}
+const running = [...otherJobs, { ...retryGate, status: 'in_progress', conclusion: null }];
+
+test('the wait returns once a running final gate succeeds, polling at the interval', async () => {
+  const fixture = waitFixture([running, running, retryJobs]);
+  const commit = await waitForValidatedCommit({ ...fixture, intervalMs: 1000, maxWaitMs: 10000 });
+  assert.equal(commit, retryRun.sha);
+  assert.deepEqual(fixture.polls, [0, 1000, 2000]);
+});
+
+test('the wait fails when the final gate completes unsuccessfully', async () => {
+  const failed = [...otherJobs, { ...retryGate, conclusion: 'failure' }];
+  const fixture = waitFixture([running, failed]);
+  await assert.rejects(
+    waitForValidatedCommit({ ...fixture, intervalMs: 1000, maxWaitMs: 10000 }),
+    /final gate: completed\/failure/,
+  );
+  assert.deepEqual(fixture.polls, [0, 1000]);
+});
+
+for (const [description, snapshot] of [['running', running], ['absent', otherJobs]]) {
+  test(`the wait ends at its budget and rejects a ${description} final gate`, async () => {
+    const fixture = waitFixture([snapshot]);
+    await assert.rejects(
+      waitForValidatedCommit({ ...fixture, intervalMs: 1000, maxWaitMs: 3000 }),
+      new RegExp(`wait budget \\(final gate: ${description === 'running' ? 'in_progress' : 'absent'}\\)`),
+    );
+    assert.deepEqual(fixture.polls, [0, 1000, 2000, 3000]);
+  });
+}
+
+test('the wait still checks run, attempt and commit of a finished gate', async () => {
+  const wrong = [...otherJobs, { ...retryGate, head_sha: 'b'.repeat(40) }];
+  const fixture = waitFixture([wrong]);
+  await assert.rejects(waitForValidatedCommit({ ...fixture, intervalMs: 1000, maxWaitMs: 3000 }), /full validation/i);
+  assert.deepEqual(fixture.polls, [0]);
+});
 
 const ci = readFileSync(path.join(__dirname, '../../../.github/workflows/ci.yml'), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
