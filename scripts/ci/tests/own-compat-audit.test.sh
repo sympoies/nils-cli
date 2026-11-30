@@ -73,6 +73,15 @@ with tempfile.TemporaryDirectory(prefix="own-compat-audit-") as temporary:
     malformed['expires'] = '2000-01-01'
     write_rows([malformed])
     run('hard expiry', 1, 'expired')
+    soon = (datetime.date.today() + datetime.timedelta(days=10)).isoformat()
+    write_rows([dict(row(), expires=soon)])
+    run('row expiring within 14 days warns and passes', 0, 'WARN: baseline row 1: expires on')
+    write_rows([row()])
+    result = subprocess.run(['bash', 'scripts/ci/own-compat-audit.sh'], cwd=root,
+                            text=True, capture_output=True)
+    if 'WARN' in result.stdout + result.stderr:
+        raise AssertionError('row expiring in 30 days must not warn')
+    print('ok: row expiring beyond 14 days does not warn')
     baseline.write_text('schema_version = 1\n[[retention]\n')
     run('malformed TOML', 2, 'TOML')
 
