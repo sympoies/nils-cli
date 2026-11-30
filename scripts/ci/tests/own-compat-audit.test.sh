@@ -7,6 +7,7 @@ source "$repo_root/scripts/dev-env.sh"
 python3 - "$repo_root" <<'PY'
 import datetime
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -23,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix="own-compat-audit-") as temporary:
     source = root / "crates/example/src/lib.rs"
     source.parent.mkdir(parents=True)
     baseline = root / "scripts/ci/own-compat-allowlist.toml"
-    future = (datetime.date.today() + datetime.timedelta(days=30)).isoformat()
+    future = (datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(days=30)).isoformat()
 
     def write_rows(rows):
         text = "schema_version = 1\n"
@@ -73,6 +74,36 @@ with tempfile.TemporaryDirectory(prefix="own-compat-audit-") as temporary:
     malformed['expires'] = '2000-01-01'
     write_rows([malformed])
     run('hard expiry', 1, 'expired')
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+
+    def expiring(days):
+        return dict(row(), expires=(today + datetime.timedelta(days=days)).isoformat())
+
+    for days in (1, 14):
+        write_rows([expiring(days)])
+        run(f'row expiring in {days} days warns and passes', 0, 'WARN: baseline row 1: expires on')
+    for days, label, expected, needle in ((15, 'row expiring in 15 days is silent', 0, 'PASS'),
+                                          (0, 'row expiring today fails hard', 1, 'expired')):
+        write_rows([expiring(days)])
+        result = subprocess.run(['bash', 'scripts/ci/own-compat-audit.sh'], cwd=root,
+                                text=True, capture_output=True)
+        output = result.stdout + result.stderr
+        if result.returncode != expected or needle not in output or (expected == 0 and 'WARN' in output):
+            raise AssertionError(f'{label}: exit {result.returncode}\n{output}')
+        print(f'ok: {label}')
+    odd = root / 'crates/example/src/a%b::c\nd.rs'
+    odd.write_text('const LEGACY_X: u32 = 1;\n')
+    source.write_text('')
+    write_rows([dict(expiring(10), path='crates/example/src/a%b::c\nd.rs')])
+    result = subprocess.run(['bash', 'scripts/ci/own-compat-audit.sh'], cwd=root, text=True,
+                            capture_output=True, env=dict(os.environ, GITHUB_ACTIONS='true'))
+    annotations = [line for line in result.stdout.splitlines() if line.startswith('::warning')]
+    if (result.returncode != 0 or len(annotations) != 1 or '%0A' not in annotations[0]
+            and '\\n' not in annotations[0] or 'a%25b' not in annotations[0]):
+        raise AssertionError(f'annotation escaping: exit {result.returncode}\n{result.stdout}{result.stderr}')
+    odd.unlink()
+    source.write_text('const LEGACY_X: u32 = 1;\n')
+    print('ok: annotation escapes % and newline in one line')
     baseline.write_text('schema_version = 1\n[[retention]\n')
     run('malformed TOML', 2, 'TOML')
 
@@ -99,7 +130,7 @@ with tempfile.TemporaryDirectory(prefix="own-compat-audit-") as temporary:
     write_rows([external])
     run('unversioned external support', 1, 'external_version')
     external['external_version'] = 'Example provider API 2026-10-01'
-    external['expires'] = (datetime.date.today() + datetime.timedelta(days=200)).isoformat()
+    external['expires'] = (datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(days=200)).isoformat()
     write_rows([external])
     run('external support has a bounded review date', 1, 'six-month')
 

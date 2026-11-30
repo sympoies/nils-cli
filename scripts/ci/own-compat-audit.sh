@@ -10,6 +10,8 @@ import argparse
 import calendar
 from collections import Counter
 import datetime
+import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -161,6 +163,8 @@ seen = set()
 required = {'path', 'match', 'kind', 'reason', 'issue', 'expires', 'count'}
 optional = {'previous_release', 'current_release', 'first_disallowed_release', 'cross_host', 'external_version'}
 today = datetime.datetime.now(datetime.timezone.utc).date()
+warn_days = 14  # Pre-expiry warning window; expiry itself stays a hard failure.
+warnings = []
 for index, row in enumerate(rows, 1):
     label = f'baseline row {index}'
     try:
@@ -187,6 +191,8 @@ for index, row in enumerate(rows, 1):
             raise ValueError('expires must be YYYY-MM-DD')
         if expiry <= today:
             raise ValueError(f'expired on {expiry}')
+        if (expiry - today).days <= warn_days:
+            warnings.append(f'{label}: expires on {expiry} ({(expiry - today).days} days): {json.dumps(row["path"])}')
         key = (row['path'], row['match'])
         if key in seen:
             raise ValueError('duplicate path+match')
@@ -233,6 +239,11 @@ for index, row in enumerate(rows, 1):
         errors.append(f'{label}: {error}')
 for path, match in sorted(actual.keys() - seen):
     errors.append(f'unlisted {path}:{locations[path, match]}: {match} (count={actual[path, match]})')
+for warning in warnings:
+    print(f'WARN: {warning}')
+    if os.environ.get('GITHUB_ACTIONS'):
+        escaped = warning.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+        print(f'::warning title=own-compat-audit::{escaped}')
 for error in errors:
     print(f'FAIL: {error}')
 if errors:
