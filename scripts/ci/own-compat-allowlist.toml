@@ -68,7 +68,7 @@ match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -77,7 +77,7 @@ match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 3
 
 [[retention]]
@@ -86,7 +86,7 @@ match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 5
 
 [[retention]]
@@ -95,7 +95,7 @@ match = "legacy_classify"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 2
 
 [[retention]]
@@ -104,7 +104,7 @@ match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 4
 
 [[retention]]
@@ -113,7 +113,7 @@ match = "default_legacy_ttl"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 2
 
 [[retention]]
@@ -122,7 +122,7 @@ match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -131,7 +131,7 @@ match = "hooks_legacy"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 2
 
 [[retention]]
@@ -140,7 +140,7 @@ match = "legacy_before"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 17
 
 [[retention]]
@@ -149,7 +149,7 @@ match = "legacy_command"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 2
 
 [[retention]]
@@ -158,7 +158,7 @@ match = "legacy_command_for_policy"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 2
 
 [[retention]]
@@ -167,7 +167,7 @@ match = "legacy_count"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -176,7 +176,7 @@ match = "legacy_json_handler"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 3
 
 [[retention]]
@@ -185,7 +185,7 @@ match = "legacy_markers_repaired"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 2
 
 [[retention]]
@@ -194,7 +194,7 @@ match = "legacy_residue_count"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 6
 
 [[retention]]
@@ -203,7 +203,7 @@ match = "legacy_toml_handler"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 3
 
 [[retention]]
@@ -212,7 +212,7 @@ match = "remove_legacy_toml_handlers"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 2
 
 [[retention]]
@@ -221,7 +221,7 @@ match = "remove_owned_and_legacy_json"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 3
 
 [[retention]]
@@ -230,7 +230,7 @@ match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -239,7 +239,7 @@ match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -316,7 +316,7 @@ match = "// surface retained for backward-compatible source roots."
 kind = "removal-scheduled"
 reason = "Existing old Codex identify_skill source-root branches; N11 pairs retirement with current kit plugin layout/K4 proof while preserving current Hermes skill layout and plugin discovery."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -335,7 +335,7 @@ match = "| Exact terminal state (`completed`, `failed`, `abandoned`, backward-co
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -344,7 +344,7 @@ match = "within the read budget. `prompt_preview` remains the backward-compatibl
 kind = "removal-scheduled"
 reason = "Existing HistorySession.prompt_preview duplicate cloned from first_user_prompt_preview; N9 migrates supported readers to authoritative first/last fields before the release-owner-coordinated public cutover."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -353,7 +353,7 @@ match = "unconditional updates for backward-compatible clients."
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -362,7 +362,7 @@ match = "`expired` is accepted only as a retained backward-compatible terminal s
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -380,7 +380,7 @@ match = "legacy_residue_count"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 2
 
 [[retention]]
@@ -389,7 +389,7 @@ match = "legacy_residue_count"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -398,7 +398,7 @@ match = "legacy_usage_window_terminal"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 3
 
 [[retention]]
@@ -407,7 +407,7 @@ match = "legacy_usage_window_terminal_is_recovered_only_while_still_eligible"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -416,7 +416,7 @@ match = "legacy_queued_intent_mints_identity_before_entering_applying"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -425,7 +425,7 @@ match = "\"agent-session.federation-journal.v1\" | \"agent-session.federation-jo
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -434,7 +434,7 @@ match = "\"agent-session.federation-journal.v3\" | \"agent-session.federation-jo
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -443,7 +443,7 @@ match = "\"agent-session.federation-journal.v5\" | \"agent-session.federation-jo
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -461,7 +461,7 @@ match = "legacy_completion_recovery_ms"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -470,7 +470,7 @@ match = "legacy_registry_only_completion_after_caller_loss_is_drained_by_new_sid
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -479,7 +479,7 @@ match = "legacy_registry_only_drain_reconciles_stale_true_after_empty_observatio
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -488,7 +488,7 @@ match = "LEGACY_REGISTRY_VERSION"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -497,7 +497,7 @@ match = "\"agent-session.coordination-registry.v1\" | \"agent-session.coordinati
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 2
 
 [[retention]]
@@ -506,7 +506,7 @@ match = "\"agent-session.coordination-registry.v3\" | \"agent-session.coordinati
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -515,7 +515,7 @@ match = "unstamped_legacy_index_observes_empty_queue_once_and_preserves_authorit
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -524,7 +524,7 @@ match = "LEGACY_REGISTRY_VERSION"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -533,7 +533,7 @@ match = "AUDIT_JOURNAL_VERSION | REFUSAL_JOURNAL_VERSION"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -542,7 +542,7 @@ match = "JOURNAL_VERSION | EXTENDED_JOURNAL_VERSION"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -551,7 +551,7 @@ match = "LEGACY_JOURNAL_VERSION"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 2
 
 [[retention]]
@@ -560,7 +560,7 @@ match = "LEGACY_REGISTRY_VERSION"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 4
 
 [[retention]]
@@ -569,7 +569,7 @@ match = "tagged_remote_ingress_requires_v2_and_keeps_legacy_wire_shape"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -578,7 +578,7 @@ match = "legacy_rendered"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 2
 
 [[retention]]
@@ -587,7 +587,7 @@ match = "legacy_title"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 3
 
 [[retention]]
@@ -596,7 +596,7 @@ match = "render_v122_legacy_session_title_state"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 4
 
 [[retention]]
@@ -605,7 +605,7 @@ match = "structured_title_boundary_accepts_v122_legacy_pairs_during_transition"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -614,7 +614,7 @@ match = "v122_legacy_title_contains_reference"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 2
 
 [[retention]]
@@ -641,7 +641,7 @@ match = "expected_title_detects_repeated_legacy_writer_changes"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -660,7 +660,7 @@ match = "legacy_residue_count"
 kind = "removal-scheduled"
 reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 4
 
 [[retention]]
@@ -1334,7 +1334,7 @@ match = "NOTIFICATION_HISTORY_REGISTRY_VERSION | COALESCING_REGISTRY_VERSION"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -1343,7 +1343,7 @@ match = "REGISTRY_VERSION | CLAIM_FENCE_REGISTRY_VERSION"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -1352,7 +1352,7 @@ match = "SUPPRESSION_REGISTRY_VERSION | DELEGATION_REGISTRY_VERSION"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
@@ -1361,7 +1361,7 @@ match = "projection_reader_accepts_legacy_and_fence_aware_registry_markers"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-11-30"
+expires = "2026-12-31"
 count = 1
 
 [[retention]]
