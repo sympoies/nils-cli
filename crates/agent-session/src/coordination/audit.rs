@@ -379,17 +379,7 @@ fn snapshot_at(
         let Some(j) = j else {
             return Ok(Journal::default());
         };
-        if matches!(
-            j.schema_version.as_str(),
-            "agent-session.federation-journal.v1"
-                | "agent-session.federation-journal.v2"
-                | "agent-session.federation-journal.v3"
-                | "agent-session.federation-journal.v4"
-                | "agent-session.federation-journal.v5"
-                | "agent-session.federation-journal.v6"
-                | "agent-session.federation-journal.v7"
-        ) && (j.schema_version != "agent-session.federation-journal.v1" || j.retained.is_empty())
-        {
+        if super::remote::journal_version::supported(&j.schema_version) {
             Ok(j)
         } else {
             Err("unsupported")

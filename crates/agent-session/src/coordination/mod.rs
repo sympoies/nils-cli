@@ -20,6 +20,7 @@ mod mailbox_sender_relation;
 mod mailbox_wait;
 mod notification;
 mod quiescence_attempt;
+mod retired_shape;
 pub(crate) mod wake_deferral;
 pub(crate) use quiescence_attempt::NOTIFICATION_NOT_QUIESCENT_CODE;
 mod notification_policy;
@@ -79,7 +80,6 @@ use crate::{
 
 const REGISTRY_VERSION: &str = "agent-session.coordination-registry.v1";
 const SUPPRESSION_REGISTRY_VERSION: &str = "agent-session.coordination-registry.v3";
-const LEGACY_REGISTRY_VERSION: &str = "agent-session.coordination-registry.v2";
 const REGISTRY_FILE: &str = "registry.json";
 const REGISTRY_LOCK: &str = "registry.lock";
 const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -210,9 +210,7 @@ impl LockedRegistry {
         if self.registry.schema_version.is_empty() {
             self.registry.schema_version = REGISTRY_VERSION.to_string();
         }
-        if !delegation::registry_version_supported(&self.registry.schema_version) {
-            return Err(store_corrupt());
-        }
+        retired_shape::require_supported(&self.registry.schema_version)?;
         // Preserve every admitted compatibility fence, including worker state.
         delegation::fence_registry(&mut self.registry);
         let bytes = serde_json::to_vec(&self.registry).map_err(|_| store_corrupt())?;

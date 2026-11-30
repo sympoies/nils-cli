@@ -555,7 +555,7 @@ fn safe_removal_fences_active_claim_and_nonterminal_operation_bindings() {
             Path::new(&fixture.target),
         )
         .unwrap();
-        let registry = serde_json::json!({"schema_version":"agent-session.coordination-registry.v2",
+        let registry = serde_json::json!({"schema_version":"agent-session.coordination-registry.v1",
             "fingerprint_epoch":1,"fingerprint_key":key,"brokers":{},
             "claims":[{"schema_version":"agent-session.work-context.v1","claim_id":"claim",
                 "session_id":"holder","session_incarnation":"holder-incarnation", "state":claim_state,
@@ -583,7 +583,7 @@ fn safe_removal_allows_known_terminal_claim_states() {
             Path::new(&fixture.target),
         )
         .unwrap();
-        let registry = serde_json::json!({"schema_version":"agent-session.coordination-registry.v2",
+        let registry = serde_json::json!({"schema_version":"agent-session.coordination-registry.v1",
             "fingerprint_epoch":1,"fingerprint_key":key,"brokers":{},
             "claims":[{"schema_version":"agent-session.work-context.v1","claim_id":"claim",
                 "session_id":"holder","session_incarnation":"holder-incarnation", "state":state,
@@ -612,7 +612,7 @@ fn safe_removal_unknown_ownership_state_warns() {
             Path::new(&fixture.target),
         )
         .unwrap();
-        let registry = serde_json::json!({"schema_version":"agent-session.coordination-registry.v2",
+        let registry = serde_json::json!({"schema_version":"agent-session.coordination-registry.v1",
             "fingerprint_epoch":1,"fingerprint_key":key,"brokers":{},
             "claims":[{"schema_version":"agent-session.work-context.v1","claim_id":"claim",
                 "session_id":"holder","session_incarnation":"holder-incarnation",

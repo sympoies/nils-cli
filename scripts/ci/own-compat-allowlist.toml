@@ -420,33 +420,6 @@ expires = "2026-12-31"
 count = 1
 
 [[retention]]
-path = "crates/agent-session/src/coordination/audit.rs"
-match = "\"agent-session.federation-journal.v1\" | \"agent-session.federation-journal.v2\""
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
-issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
-count = 1
-
-[[retention]]
-path = "crates/agent-session/src/coordination/audit.rs"
-match = "\"agent-session.federation-journal.v3\" | \"agent-session.federation-journal.v4\""
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
-issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
-count = 1
-
-[[retention]]
-path = "crates/agent-session/src/coordination/audit.rs"
-match = "\"agent-session.federation-journal.v5\" | \"agent-session.federation-journal.v6\""
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
-issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
-count = 1
-
-[[retention]]
 path = "crates/agent-session/src/coordination/broker.rs"
 match = "/// Resume retains the old record before the new pane identity overwrites it."
 kind = "current-contract"
@@ -483,30 +456,21 @@ expires = "2026-12-31"
 count = 1
 
 [[retention]]
-path = "crates/agent-session/src/coordination/delegation/mod.rs"
-match = "LEGACY_REGISTRY_VERSION"
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
-issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
-count = 1
-
-[[retention]]
 path = "crates/agent-session/src/coordination/delegation/tests.rs"
 match = "\"agent-session.coordination-registry.v1\" | \"agent-session.coordination-registry.v2\""
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+kind = "current-contract"
+reason = "Registry v1 is the base version current fence_registry (coordination/delegation/mod.rs) writes when no later feature is present, and the version a new registry is created with; this fixture is current producer output, not an old-schema reader."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-11-30"
 count = 2
 
 [[retention]]
 path = "crates/agent-session/src/coordination/delegation/tests.rs"
 match = "\"agent-session.coordination-registry.v3\" | \"agent-session.coordination-registry.v4\""
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+kind = "current-contract"
+reason = "Registry v3 is written by current fence_registry (coordination/delegation/mod.rs) whenever a stored message has notification_suppressed set; this fixture is current producer output, not an old-schema reader."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-11-30"
 count = 1
 
 [[retention]]
@@ -519,49 +483,22 @@ expires = "2026-12-31"
 count = 1
 
 [[retention]]
-path = "crates/agent-session/src/coordination/mod.rs"
-match = "LEGACY_REGISTRY_VERSION"
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
-issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
-count = 1
-
-[[retention]]
-path = "crates/agent-session/src/coordination/remote.rs"
+path = "crates/agent-session/src/coordination/remote_journal_version.rs"
 match = "AUDIT_JOURNAL_VERSION | REFUSAL_JOURNAL_VERSION"
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+kind = "current-contract"
+reason = "Journal v4 and v5 are written by current journal_version::select (coordination/remote_journal_version.rs) when audit timestamps or quota refusal details are present."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-11-30"
 count = 1
 
 [[retention]]
-path = "crates/agent-session/src/coordination/remote.rs"
+path = "crates/agent-session/src/coordination/remote_journal_version.rs"
 match = "JOURNAL_VERSION | EXTENDED_JOURNAL_VERSION"
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+kind = "current-contract"
+reason = "Journal v2 is the base and v3 is written by current journal_version::select (coordination/remote_journal_version.rs) when category or forwarding metadata is present."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-11-30"
 count = 1
-
-[[retention]]
-path = "crates/agent-session/src/coordination/remote.rs"
-match = "LEGACY_JOURNAL_VERSION"
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
-issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
-count = 2
-
-[[retention]]
-path = "crates/agent-session/src/coordination/remote.rs"
-match = "LEGACY_REGISTRY_VERSION"
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
-issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
-count = 4
 
 [[retention]]
 path = "crates/agent-session/src/coordination/remote.rs"
@@ -1330,38 +1267,29 @@ count = 1
 
 [[retention]]
 path = "crates/nils-common/src/coordination_projection.rs"
-match = "NOTIFICATION_HISTORY_REGISTRY_VERSION | COALESCING_REGISTRY_VERSION"
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+match = "COALESCING_REGISTRY_VERSION | QUOTA_REGISTRY_VERSION"
+kind = "current-contract"
+reason = "Registry v6 and v7 are written by current fence_registry (coordination/delegation/mod.rs) for coalescing state and mailbox quota signals; the projection reader mirrors the writer ladder."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-11-30"
 count = 1
 
 [[retention]]
 path = "crates/nils-common/src/coordination_projection.rs"
-match = "REGISTRY_VERSION | CLAIM_FENCE_REGISTRY_VERSION"
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+match = "REGISTRY_VERSION | SUPPRESSION_REGISTRY_VERSION"
+kind = "current-contract"
+reason = "Registry v1 is the base version and v3 is written when a stored message has notification_suppressed set, both by current fence_registry (coordination/delegation/mod.rs); the projection reader mirrors the writer ladder."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-11-30"
 count = 1
 
 [[retention]]
 path = "crates/nils-common/src/coordination_projection.rs"
-match = "SUPPRESSION_REGISTRY_VERSION | DELEGATION_REGISTRY_VERSION"
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+match = "DELEGATION_REGISTRY_VERSION | NOTIFICATION_HISTORY_REGISTRY_VERSION"
+kind = "current-contract"
+reason = "Registry v4 and v5 are written by current fence_registry (coordination/delegation/mod.rs) for worker delegation and notification attempt history; the projection reader mirrors the writer ladder."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
-count = 1
-
-[[retention]]
-path = "crates/nils-common/src/coordination_projection.rs"
-match = "projection_reader_accepts_legacy_and_fence_aware_registry_markers"
-kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
-issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-11-30"
 count = 1
 
 [[retention]]

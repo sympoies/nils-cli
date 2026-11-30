@@ -1,6 +1,19 @@
 //! Sticky schema fences for strict retained-journal readers.
 use super::*;
 
+/// Every journal schema a current writer can produce; the single reader list.
+pub(in crate::coordination) fn supported(version: &str) -> bool {
+    matches!(
+        version,
+        JOURNAL_VERSION
+            | EXTENDED_JOURNAL_VERSION
+            | AUDIT_JOURNAL_VERSION
+            | REFUSAL_JOURNAL_VERSION
+            | SUPPRESSION_JOURNAL_VERSION
+            | LABEL_JOURNAL_VERSION
+    )
+}
+
 pub(super) fn select(journal: &Journal) -> &'static str {
     let refusal = journal.schema_version == REFUSAL_JOURNAL_VERSION
         || journal

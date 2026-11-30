@@ -1,6 +1,6 @@
 {
   "registry": {
-    "schema_version": "agent-session.coordination-registry.v2",
+    "schema_version": "agent-session.coordination-registry.v1",
     "brokers": {
       "stopped": {
         "session_id": "stopped",

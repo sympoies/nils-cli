@@ -16,7 +16,6 @@ pub(super) fn registry_version_supported(version: &str) -> bool {
         || matches!(
             version,
             super::REGISTRY_VERSION
-                | super::LEGACY_REGISTRY_VERSION
                 | super::SUPPRESSION_REGISTRY_VERSION
                 | nils_common::coordination_projection::DELEGATION_REGISTRY_VERSION
                 | nils_common::coordination_projection::NOTIFICATION_HISTORY_REGISTRY_VERSION

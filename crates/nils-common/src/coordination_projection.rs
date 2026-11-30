@@ -12,7 +12,6 @@ use sha2::{Digest, Sha256};
 pub const REGISTRY_VERSION: &str = "agent-session.coordination-registry.v1";
 pub const DELEGATION_REGISTRY_VERSION: &str = "agent-session.coordination-registry.v4";
 pub const SUPPRESSION_REGISTRY_VERSION: &str = "agent-session.coordination-registry.v3";
-pub const CLAIM_FENCE_REGISTRY_VERSION: &str = "agent-session.coordination-registry.v2";
 pub const NOTIFICATION_HISTORY_REGISTRY_VERSION: &str = "agent-session.coordination-registry.v5";
 pub const COALESCING_REGISTRY_VERSION: &str = "agent-session.coordination-registry.v6";
 pub const QUOTA_REGISTRY_VERSION: &str = "agent-session.coordination-registry.v7";
@@ -149,7 +148,6 @@ pub fn load(state_dir: &Path) -> Result<Option<RegistryProjection>, ReadError> {
     if !matches!(
         projection.schema_version.as_str(),
         REGISTRY_VERSION
-            | CLAIM_FENCE_REGISTRY_VERSION
             | SUPPRESSION_REGISTRY_VERSION
             | DELEGATION_REGISTRY_VERSION
             | NOTIFICATION_HISTORY_REGISTRY_VERSION
@@ -163,7 +161,6 @@ pub fn load(state_dir: &Path) -> Result<Option<RegistryProjection>, ReadError> {
             &projection.schema_version,
             &[
                 REGISTRY_VERSION,
-                CLAIM_FENCE_REGISTRY_VERSION,
                 SUPPRESSION_REGISTRY_VERSION,
                 DELEGATION_REGISTRY_VERSION,
                 NOTIFICATION_HISTORY_REGISTRY_VERSION,
@@ -386,10 +383,9 @@ mod tests {
     }
 
     #[test]
-    fn projection_reader_accepts_legacy_and_fence_aware_registry_markers() {
+    fn projection_reader_accepts_every_registry_marker_current_writers_produce() {
         for schema_version in [
             REGISTRY_VERSION,
-            CLAIM_FENCE_REGISTRY_VERSION,
             SUPPRESSION_REGISTRY_VERSION,
             DELEGATION_REGISTRY_VERSION,
             NOTIFICATION_HISTORY_REGISTRY_VERSION,
@@ -423,6 +419,17 @@ mod tests {
     #[test]
     fn another_registry_generation_is_incompatible_while_corruption_stays_invalid() {
         for (body, expected) in [
+            (
+                serde_json::json!({
+                    "schema_version": "agent-session.coordination-registry.v2",
+                    "fingerprint_epoch": 1,
+                    "fingerprint_key": "k".repeat(32),
+                    "brokers": {},
+                    "claims": []
+                })
+                .to_string(),
+                ReadError::Incompatible,
+            ),
             (
                 serde_json::json!({
                     "schema_version": "agent-session.coordination-registry.v9",

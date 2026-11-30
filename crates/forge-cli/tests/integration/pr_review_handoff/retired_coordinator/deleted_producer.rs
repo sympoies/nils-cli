@@ -45,7 +45,7 @@ fn local_board_caller(state: &Path) -> PathBuf {
     private_file(
         &state.join("coordination/registry.json"),
         &serde_json::to_vec(&json!({
-            "schema_version": "agent-session.coordination-registry.v2",
+            "schema_version": "agent-session.coordination-registry.v1",
             "fingerprint_epoch": 1,
             "fingerprint_key": "fixture-private-fingerprint-key-material-0000000001",
             "brokers": {id: {
