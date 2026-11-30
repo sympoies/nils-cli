@@ -699,7 +699,7 @@ fn a_wake_claim_made_after_the_deferral_is_blocked_only_by_the_deferral() {
     assert_eq!(block(), Some("wake-deferred"));
     drop(deferral);
     assert_eq!(block(), None);
-||||||| parent of e92f7a4 (fix(agent-session): wait on completion evidence in clear --wait-idle)
+}
 
 /// A Claude turn whose Stop has no native idle proof yet.
 fn stop_without_idle_proof(context: &CliContext, record: &SessionRecord) {
