@@ -154,7 +154,7 @@ fn invalid_label_is_refused_before_any_provider_call() {
     for (flag, env) in [(Some("Bad Label"), None), (None, Some("a/b"))] {
         let f = Fixture::new();
         let out = f.run(flag, env);
-        assert_ne!(out.status.code(), Some(0));
+        assert_eq!(out.status.code(), Some(65));
         let body: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(body["error"]["code"], "caller_site_invalid");
         assert_eq!(f.provider_calls(), "");
@@ -167,7 +167,7 @@ fn non_utf8_env_label_is_refused_before_any_provider_call() {
     use std::os::unix::ffi::OsStrExt;
     let f = Fixture::new();
     let out = f.run_os(None, Some(std::ffi::OsStr::from_bytes(b"bad\xff")));
-    assert_ne!(out.status.code(), Some(0));
+    assert_eq!(out.status.code(), Some(65));
     let body: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(body["error"]["code"], "caller_site_invalid");
     assert_eq!(f.provider_calls(), "");
