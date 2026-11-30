@@ -123,6 +123,10 @@ fn select_mode(
     args: &BoardArgs,
     query: &Query,
 ) -> Result<(Value, Option<Caller>), CliError> {
+    if args.service.is_some() {
+        return super::service::fetch(context, args)
+            .map(|board| (json!({ "mode": "federated", "board": board }), None));
+    }
     let claimed = relay::claimed_session();
     if let Some(session_id) = &claimed
         && relay::endpoint_present(context)

@@ -1,6 +1,8 @@
 //! Loopback routes for explicitly admitted local services.
 use super::*;
 
+#[path = "service_board.rs"]
+mod board;
 #[path = "service_mailbox.rs"]
 mod mailbox;
 
@@ -32,6 +34,7 @@ impl ServiceFiles {
 pub(super) fn routes() -> Router<Arc<ServeState>> {
     Router::new()
         .merge(mailbox::routes())
+        .merge(board::routes())
         .route(
             crate::coordination::service::ROUTE,
             post(service_mailbox_handler),

@@ -376,6 +376,10 @@ impl Fixture {
     }
 
     fn serve(&self, args: &[&str], relay: Option<&Aggregator>) -> Serve {
+        self.serve_machine(args, relay, MACHINE)
+    }
+
+    fn serve_machine(&self, args: &[&str], relay: Option<&Aggregator>, machine: &str) -> Serve {
         let endpoint = self.state_dir.join("coordination/daemon-endpoint.json");
         let _ = fs::remove_file(&endpoint);
         let stderr_path = self.root.join("serve.stderr");
@@ -386,7 +390,7 @@ impl Fixture {
             &self.fake_tmux(),
             |command| {
                 command
-                    .args(["--bind", "127.0.0.1:0", "--machine", MACHINE])
+                    .args(["--bind", "127.0.0.1:0", "--machine", machine])
                     .args(args)
                     .env("HOME", &self.home)
                     .env("AGENT_SESSION_RULES_FILE", self.root.join("rules.json"))
@@ -1753,3 +1757,6 @@ mod console_attestation;
 
 #[path = "board_relay/registry_contention.rs"]
 mod registry_contention;
+
+#[path = "board_relay/service_board.rs"]
+mod service_board;

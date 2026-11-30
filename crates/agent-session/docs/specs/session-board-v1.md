@@ -796,11 +796,30 @@ and CLI never call that route.
 ## CLI
 
 ```text
-agent-session board [--state live|stopped|closed|all] [--since <dur>] [--repo <name>] [--machine <name>] [--root <session-id>] [--format text|json]
+agent-session board [--service ID --service-generation GENERATION --credential-file PATH] [--state live|stopped|closed|all] [--since <dur>] [--repo <name>] [--machine <name>] [--root <session-id>] [--format text|json]
 ```
 
 Filters have the meanings in [Query](#query). `--state` defaults to `all`;
 an omitted `--since` means the full retained window of the source.
+
+### Service board relay
+
+A mailbox-admitted service can query the federated view with `--service`,
+`--service-generation`, and `--credential-file`. The local daemon requires a
+direct loopback request and checks the mailbox admission and exact generation.
+It forwards only the service selectors and filters to
+`GET /api/coordination/services/board/v1`, using its relay bearer; the service
+credential never leaves the daemon. The aggregator must bind those selectors to
+the relay machine and a service admission, scope the view to its permitted
+principal and machines, and return the board v1 view. The existing Console
+start reconciliation query has different, narrower semantics.
+
+The service result has `mode: federated`. Inspect `machines[].available` and
+`machines[].last_seen_at` to recognize an unavailable or stale machine, and
+`truncated` for the record limit. Admission failure, disabled federation, an
+unreachable daemon or aggregator, an unsupported route, and an invalid view
+are errors. The service query never falls back to a local board and does not
+return message bodies or grant mutation authority.
 
 ### Mode selection
 
