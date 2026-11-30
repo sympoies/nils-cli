@@ -45,7 +45,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn('Require exact-commit queue validation', linux)
         self.assertIn('waitForValidatedCommit', linux)
         self.assertLess(linux.index('Nils CLI checks'), linux.index('Require exact-commit queue validation'))
-        self.assertIn('timeout-minutes: 80', linux)
+        self.assertIn('timeout-minutes: 130', linux)
 
     def test_macos_clippy_runs_on_every_queue_group(self):
         macos = job(workflow('full-validation.yml'), 'macos_clippy')
@@ -261,7 +261,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn("if: github.event_name == 'merge_group'", step)
         self.assertIn('uses: actions/github-script@v9', step)
         self.assertIn('await waitForValidatedCommit({', step)
-        self.assertIn('deadlineMs: Number(process.env.JOB_STARTED_MS) + 75 * 60 * 1000', step)
+        self.assertIn('deadlineMs: Number(process.env.JOB_STARTED_MS) + 120 * 60 * 1000', step)
         self.assertIn('github, context, attempt: Number(process.env.GITHUB_RUN_ATTEMPT)', step)
         self.assertIn('actions: read', body)
         self.assertNotIn('needs.full_validation.outputs', step)

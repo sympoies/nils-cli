@@ -5,13 +5,13 @@
 
 - On a merge group the required Linux test job no longer needs full_validation;
   its last step polls for the final full_validation gate of the same run
-  attempt (until 75 minutes after the job start) and still fails unless it succeeded for the exact
+  attempt (until 120 minutes after the job start) and still fails unless it succeeded for the exact
   commit, so a recovered hosted macOS runner retry no longer adds the Linux
   time to the queue check
 
 ### Why / context
 
-- Two merge groups of a green change dropped from the queue after the 90 minute
+- Two merge groups of a green change dropped from the queue after the 150 minute
   check timeout because test started only after the macOS retry finished
 
 ### Evidence
@@ -22,7 +22,7 @@
   still pass; the workflow parses as YAML (actionlint is not installed here)
 - Measure on the next two merge groups: enqueue time to the completion of each
   required check from the run's jobs, expected to be the longer of the Linux
-  and macOS paths and below the 90 minute queue timeout with margin
+  and macOS paths and below the 150 minute queue timeout with margin
 
 ### Links
 

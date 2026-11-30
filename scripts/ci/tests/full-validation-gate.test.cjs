@@ -155,6 +155,30 @@ test('the last poll lands on the deadline even when it is not a multiple of the 
   assert.deepEqual(fixture.polls, [0, 1000, 1500]);
 });
 
+for (const minutes of [72, 100]) {
+  test(`a gate completing ${minutes} minutes after the job start passes within the 120 minute deadline`, async () => {
+    const fixture = waitFixture([running]);
+    const gateDone = minutes * 60000;
+    const real = fixture.github.paginate;
+    fixture.github.paginate = async (...args) => {
+      await real(...args);
+      return fixture.now() >= gateDone ? retryJobs : running;
+    };
+    const commit = await waitForValidatedCommit({ ...fixture, intervalMs: 60000, deadlineMs: 120 * 60000 });
+    assert.equal(commit, retryRun.sha);
+    assert.equal(fixture.now(), gateDone);
+  });
+}
+
+test('a gate still running at the 120 minute deadline fails closed', async () => {
+  const fixture = waitFixture([running]);
+  await assert.rejects(
+    waitForValidatedCommit({ ...fixture, intervalMs: 60000, deadlineMs: 120 * 60000 }),
+    /wait budget \(final gate: in_progress\)/,
+  );
+  assert.equal(fixture.now(), 120 * 60000);
+});
+
 test('the wait fails when the final gate completes unsuccessfully', async () => {
   const failed = [...otherJobs, { ...retryGate, conclusion: 'failure' }];
   const fixture = waitFixture([running, failed]);
