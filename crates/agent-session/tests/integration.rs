@@ -31,6 +31,8 @@ mod delete_guards;
 mod diagnose;
 #[path = "integration/doctor.rs"]
 mod doctor;
+#[path = "integration/input_origin.rs"]
+mod input_origin;
 #[path = "integration/lineage.rs"]
 mod lineage;
 #[path = "integration/mailbox_any_unread.rs"]

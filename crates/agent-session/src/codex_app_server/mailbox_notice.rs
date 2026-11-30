@@ -127,6 +127,12 @@ pub(super) async fn lock(
             return Err(refused());
         }
         composer?;
+        crate::send::input_origin::record(
+            &context,
+            &current,
+            &text,
+            crate::send::input_origin::Kind::MailboxWake,
+        )?;
         Ok(Some(WriteGuard {
             _record: record_lock,
             _quiescence: quiescence,

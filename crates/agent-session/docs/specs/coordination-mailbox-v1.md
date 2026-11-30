@@ -736,3 +736,9 @@ attempt-text state; updated metadata projection readers accept v6. This fence
 remains after the selected recipient drains its mailbox. Upgrade the complete
 CLI/controller/broker stack before enabling the policy; unconfigured registries
 retain their existing version behavior.
+
+### Hook classification of mailbox wakes
+
+A managed-session hook can classify a mailbox wake using the authenticated,
+one-shot prompt hash interface in [send-v1](send-v1.md#hook-input-classification).
+The interface also describes retention and the identical-bytes limitation.

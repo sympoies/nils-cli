@@ -44,6 +44,7 @@ fn run(context: &CliContext, command: Command, attested_create_token: Option<Str
         Command::Attach(args) => run_attach(context, args),
         Command::Logs(args) => run_logs(context, args),
         Command::Diagnose(args) => diagnose::run_diagnose(context, args),
+        Command::Input(args) => send::input_origin::run(context, args),
         Command::Send(args) => send::run(context, args),
         Command::Attempt(args) => send::attempt::run(context, args),
         Command::Permission(args) => cli::permission::run(context, args),

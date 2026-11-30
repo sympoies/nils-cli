@@ -67,6 +67,9 @@ fn paste_prompt_file_observing(
         .filter(|_| record.agent == "claude")
         .map(|(context, text)| send::stranded::begin(context, record, text))
         .transpose()?;
+    if let Some((context, text)) = response_context {
+        send::input_origin::record(context, record, text, send::input_origin::Kind::Send)?;
+    }
     paste::load_and_paste_buffer(tmux_bin, &buffer_name, &target, prompt_file, record)?;
     if let (Some(evidence), Some((context, _))) = (evidence.as_mut(), response_context)
         && let Err(mut error) = evidence.pasted(context, record)

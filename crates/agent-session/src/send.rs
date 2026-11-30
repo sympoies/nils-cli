@@ -4,6 +4,9 @@ pub(crate) mod claude_notice;
 pub(crate) mod codex_notice;
 pub(crate) mod daemon_notice;
 pub(crate) mod input;
+pub(crate) mod input_origin;
+#[cfg(test)]
+mod input_origin_tests;
 pub(crate) mod stranded;
 use crate::serve::prompt_receipts::reply_delivery;
 
@@ -325,6 +328,18 @@ fn send_observing(
     let submits_prompt = carries_literal_text(text.as_deref()) && args.keys == [SpecialKey::Enter];
     let keys_after_paste: &[SpecialKey] = if submits_prompt { &[] } else { &args.keys };
     let hold_started = Instant::now();
+    if let Some(text) = text.as_deref() {
+        input_origin::record(
+            context,
+            &record,
+            text,
+            if args.guards.notice_envelope {
+                input_origin::Kind::Notice
+            } else {
+                input_origin::Kind::Send
+            },
+        )?;
+    }
     send_input_unlocked(
         context,
         &record,
@@ -737,6 +752,20 @@ fn guarded(
                 if args.guards.idempotency_key.is_none() && args.keys == [SpecialKey::Enter] {
                     stranded = Some(stranded::begin(context, &record, text)?);
                 }
+                input_origin::record(
+                    context,
+                    &record,
+                    text,
+                    if attempt.recovery.is_some() {
+                        input_origin::Kind::Revive
+                    } else if attempt.notification.is_some() {
+                        input_origin::Kind::MailboxWake
+                    } else if args.guards.notice_envelope {
+                        input_origin::Kind::Notice
+                    } else {
+                        input_origin::Kind::Send
+                    },
+                )?;
                 delivery.composer(send_guard::key::Composer::Unknown);
                 Ok(permission)
             },

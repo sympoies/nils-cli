@@ -690,3 +690,18 @@ store bounds and read routes. Unobservable panes retain their refusal.
 Supported attached Claude native notices do not use this repair: any native
 human draft defers the notice until the human clears it. Ordinary terminal
 stale-draft admission is unchanged.
+
+### Hook input classification
+
+A hook in a managed session can call `agent-session input classify --session
+"$AGENT_SESSION_ID" --prompt-sha256 <sha256> --format json`, hashing the exact
+UTF-8 prompt bytes reported by its provider. The caller's session capability
+and runtime identity authenticate the query. Records are scoped to the session
+and incarnation, eligible for five minutes and capped at 128 per session.
+Expired records are pruned on the next access. A matching record is consumed once and returns `source: agent-session`,
+its `kind` and `injection_id`; otherwise the source is `unknown`. A notice
+marker alone does not establish origin.
+
+A human submission byte-identical to a pending, unconsumed injection within the
+window can consume its record and be classified as agent-session. Providers that
+do not expose a submission origin cannot distinguish those two observations.

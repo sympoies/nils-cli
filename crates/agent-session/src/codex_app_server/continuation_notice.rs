@@ -147,6 +147,13 @@ where
     }
     // The reacquired lock is held through the one write, then released before ingress can
     // synchronously checkpoint activity. No manual cancellation is introduced.
+    crate::send::input_origin::record(
+        context,
+        &current,
+        message,
+        crate::send::input_origin::Kind::Revive,
+    )
+    .map_err(|_| "notice origin record unavailable".to_string())?;
     let request = control::prompt_request(request_id, thread_id, message, Some(client), None);
     tokio::time::timeout_at(
         tokio::time::Instant::from_std(deadline),
