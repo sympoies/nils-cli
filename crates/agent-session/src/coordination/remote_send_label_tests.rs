@@ -428,3 +428,31 @@ fn reusing_a_key_with_a_different_label_conflicts() {
         "idempotency-key-conflict"
     );
 }
+
+#[test]
+fn cli_send_request_carries_the_expectation_only_when_requested() {
+    let args = crate::cli::MessageSendArgs {
+        from_session: SENDER.into(),
+        to_session: Some(SESSION_A.into()),
+        to_machine: Some("destination".into()),
+        expect_label: None,
+        body_file: "body.txt".into(),
+        capability_file: None,
+        idempotency_key: "cli-key-0001".into(),
+        reply_to: None,
+        reply_by: None,
+        expires_in: None,
+        category: None,
+        format: nils_common::cli_contract::OutputFormat::Json,
+    };
+    let label = Label::parse("assignment=gen-1").unwrap();
+    let guarded = cli_requests::send_request(&args, SESSION_A, "body".into(), Some(&label));
+    assert_eq!(
+        guarded["expect_label"],
+        json!({"key":"assignment","value":"gen-1"})
+    );
+    // The daemon route accepts exactly what the CLI sends.
+    assert!(serde_json::from_value::<Submit>(guarded).is_ok());
+    let plain = cli_requests::send_request(&args, SESSION_A, "body".into(), None);
+    assert!(plain.get("expect_label").is_none());
+}
