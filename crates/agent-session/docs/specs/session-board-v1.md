@@ -196,7 +196,7 @@ the extension. A session with lineage and work looks like this:
 | Lifecycle | `closed_at` | string or null | New. The ledger append time for `deleted` or `archived`; the aggregator's first confirmed absence for `vanished`. `null` unless `state` is `closed`. |
 | Lifecycle | `close_reason` | string or null | New. `deleted`, `archived`, `exited`, or `vanished`. See [Close reasons](#close-reasons). `null` unless `state` is `closed`. |
 | Role | `role` | string or null | `SessionView.role`: `coordinator`, or `null`. See [session-lineage-work-v1](session-lineage-work-v1.md#role). |
-| Lineage | `lineage` | object or null | `SessionView.lineage` and `SessionView.lineage_adoption`, projected to `{parent, effective_parent, root, depth, starter, budget}`; `null` for a session started before lineage existed. References are `{machine, session_id, session_created_at}` and never carry an incarnation. `parent` is `null` for a root; `effective_parent` is the adopting steward when `lineage adopt` named one, otherwise `parent`; `root` is the session itself for a root; `depth` is 0 for a root; `starter` is `{kind, via}`; `budget` is the stored subtree budget, or `null`. See [session-lineage-work-v1](session-lineage-work-v1.md#lineage). |
+| Lineage | `lineage` | object or null | `SessionView.lineage` and `SessionView.lineage_adoption`, projected to `{parent, effective_parent, root, depth, starter, budget}`; `null` for a session started before lineage existed. References are `{machine, session_id, session_created_at}` and never carry an incarnation. `parent` is `null` for a root; `effective_parent` is the adopting steward when `lineage adopt` named one, otherwise `parent`; `root` is the session itself for a root, except that service-board views may redact an out-of-grant `root` to `null`; `depth` is 0 for a root; `starter` is `{kind, via}`; `budget` is the stored subtree budget, or `null`. See [session-lineage-work-v1](session-lineage-work-v1.md#lineage). |
 | Work | `work` | object or null | `SessionView.work`, projected to `{program, issues, inherited}` (provider references `{provider, repository, number}`); `null` for a session with no program or issue. The revision is not exposed. See [session-lineage-work-v1](session-lineage-work-v1.md#work). |
 | Reserved | `summary` | string or null | Reserved for the `agent-session.work-context.v1` `summary` (at most 240 UTF-8 bytes). v1 producers always emit `null`; v1 consumers accept a string or `null` and must not depend on it. |
 
@@ -815,7 +815,8 @@ The aggregator must bind those selectors to the relay machine and a service admi
 owners and target machines, and return the board v1 view. The grant is separate
 from Console-start admission and is refused by default. It binds service ID,
 exact generation, and permitted source machines to the relay bearer. Inactive
-machines are omitted; lineage references outside the grant are null. A grant
+machines are omitted; lineage references outside the grant, including
+`lineage.root`, are null. The client accepts those redacted records. A grant
 mismatch returns `board-service-denied` (HTTP 403). The existing Console
 start reconciliation query has different, narrower semantics.
 
