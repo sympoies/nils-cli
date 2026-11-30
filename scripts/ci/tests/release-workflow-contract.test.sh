@@ -208,8 +208,8 @@ assert_contains <(printf '%s\n' "$linux_job") 'RELEASE_ONLY_DETECTOR="${policy_d
   "Linux reduced validation uses the protected detector"
 assert_contains <(printf '%s\n' "$linux_job") '"${mode_args[@]}"' \
   "Linux reduced validation passes its selected mode to the checker"
-assert_contains <(printf '%s\n' "$linux_job") '    timeout-minutes: 50' \
-  "Linux validation retains its 50-minute backstop"
+assert_contains <(printf '%s\n' "$linux_job") '    timeout-minutes: 80' \
+  "Linux validation keeps an 80-minute backstop that covers the queue gate wait"
 assert_contains <(workflow_job .github/workflows/ci.yml test_containment) '    timeout-minutes: 25' \
   "Linux containment retains its 25-minute backstop"
 assert_contains <(workflow_job .github/workflows/ci.yml cargo_deny) '    timeout-minutes: 15' \

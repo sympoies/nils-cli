@@ -126,16 +126,34 @@ const running = [...otherJobs, { ...retryGate, status: 'in_progress', conclusion
 
 test('the wait returns once a running final gate succeeds, polling at the interval', async () => {
   const fixture = waitFixture([running, running, retryJobs]);
-  const commit = await waitForValidatedCommit({ ...fixture, intervalMs: 1000, maxWaitMs: 10000 });
+  const commit = await waitForValidatedCommit({ ...fixture, intervalMs: 1000, deadlineMs: 10000 });
   assert.equal(commit, retryRun.sha);
   assert.deepEqual(fixture.polls, [0, 1000, 2000]);
+});
+
+test('the wait retries a transient API error but fails on persistent ones', async () => {
+  const flaky = waitFixture([retryJobs]);
+  const real = flaky.github.paginate;
+  let calls = 0;
+  flaky.github.paginate = async (...args) => { if (calls++ === 0) throw new Error('503'); return real(...args); };
+  assert.equal(await waitForValidatedCommit({ ...flaky, intervalMs: 1000, deadlineMs: 10000 }), retryRun.sha);
+  const down = waitFixture([retryJobs]);
+  down.github.paginate = async () => { throw new Error('503'); };
+  await assert.rejects(waitForValidatedCommit({ ...down, intervalMs: 1000, deadlineMs: 10000 }), /503/);
+});
+
+test('the deadline is absolute, so earlier work does not shorten the wait', async () => {
+  const fixture = waitFixture([running, running, retryJobs]);
+  const started = fixture.now();
+  const commit = await waitForValidatedCommit({ ...fixture, intervalMs: 1000, deadlineMs: started + 5000 });
+  assert.equal(commit, retryRun.sha);
 });
 
 test('the wait fails when the final gate completes unsuccessfully', async () => {
   const failed = [...otherJobs, { ...retryGate, conclusion: 'failure' }];
   const fixture = waitFixture([running, failed]);
   await assert.rejects(
-    waitForValidatedCommit({ ...fixture, intervalMs: 1000, maxWaitMs: 10000 }),
+    waitForValidatedCommit({ ...fixture, intervalMs: 1000, deadlineMs: 10000 }),
     /final gate: completed\/failure/,
   );
   assert.deepEqual(fixture.polls, [0, 1000]);
@@ -145,7 +163,7 @@ for (const [description, snapshot] of [['running', running], ['absent', otherJob
   test(`the wait ends at its budget and rejects a ${description} final gate`, async () => {
     const fixture = waitFixture([snapshot]);
     await assert.rejects(
-      waitForValidatedCommit({ ...fixture, intervalMs: 1000, maxWaitMs: 3000 }),
+      waitForValidatedCommit({ ...fixture, intervalMs: 1000, deadlineMs: 3000 }),
       new RegExp(`wait budget \\(final gate: ${description === 'running' ? 'in_progress' : 'absent'}\\)`),
     );
     assert.deepEqual(fixture.polls, [0, 1000, 2000, 3000]);
@@ -155,7 +173,7 @@ for (const [description, snapshot] of [['running', running], ['absent', otherJob
 test('the wait still checks run, attempt and commit of a finished gate', async () => {
   const wrong = [...otherJobs, { ...retryGate, head_sha: 'b'.repeat(40) }];
   const fixture = waitFixture([wrong]);
-  await assert.rejects(waitForValidatedCommit({ ...fixture, intervalMs: 1000, maxWaitMs: 3000 }), /full validation/i);
+  await assert.rejects(waitForValidatedCommit({ ...fixture, intervalMs: 1000, deadlineMs: 3000 }), /full validation/i);
   assert.deepEqual(fixture.polls, [0]);
 });
 

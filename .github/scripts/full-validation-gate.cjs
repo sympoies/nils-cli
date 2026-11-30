@@ -51,20 +51,34 @@ async function requireValidatedCommit({ github, context, attempt }) {
 }
 
 // Linux validation runs beside full validation on a merge group, so the final
-// gate may still be running. Poll until it completes or the budget ends, then
-// apply the same exact-commit check; an unfinished or absent gate still fails.
+// gate may still be running. Poll until it completes or `deadlineMs` (an
+// absolute time) passes, then apply the same exact-commit check; an unfinished
+// or absent gate still fails. A few consecutive API errors are retried, since
+// one transient failure must not drop a queue entry; a persistent one fails.
 async function waitForValidatedCommit({
-  github, context, attempt, maxWaitMs, intervalMs = 60000,
+  github, context, attempt, deadlineMs, intervalMs = 60000, maxApiFailures = 3,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now,
 }) {
-  const deadline = now() + maxWaitMs;
+  exactRun({ context, attempt });
+  if (!Number.isFinite(deadlineMs)) throw new Error('Full validation wait needs a deadline');
+  let failures = 0;
   for (;;) {
-    const gates = await finalGates({ github, context, attempt });
-    const pending = gates.length === 0 || (gates.length === 1 && gates[0].status !== 'completed');
-    if (!pending) return verifyGate(gates, { context, attempt });
-    if (now() + intervalMs > deadline) {
-      const state = gates.length === 1 ? gates[0].status : 'absent';
-      throw new Error(`Full validation did not finish within the wait budget (final gate: ${state})`);
+    let gates;
+    try {
+      gates = await finalGates({ github, context, attempt });
+      failures = 0;
+    } catch (error) {
+      if (++failures >= maxApiFailures) throw error;
+    }
+    if (gates) {
+      const pending = gates.length === 0 || (gates.length === 1 && gates[0].status !== 'completed');
+      if (!pending) return verifyGate(gates, { context, attempt });
+      if (now() + intervalMs > deadlineMs) {
+        const state = gates.length === 1 ? gates[0].status : 'absent';
+        throw new Error(`Full validation did not finish within the wait budget (final gate: ${state})`);
+      }
+    } else if (now() + intervalMs > deadlineMs) {
+      throw new Error('Full validation gate could not be read before the wait budget ended');
     }
     await sleep(intervalMs);
   }

@@ -24,7 +24,7 @@ def job(text, name):
 
 
 class DeliveryTests(unittest.TestCase):
-    def test_release_queue_runs_shared_full_validation_before_required_linux_check(self):
+    def test_release_queue_runs_shared_full_validation_beside_the_required_linux_check(self):
         ci = workflow('ci.yml')
         self.assertNotIn('\n  test_macos:', ci)
         self.assertNotIn('deferred-full', ci)
@@ -261,7 +261,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn("if: github.event_name == 'merge_group'", step)
         self.assertIn('uses: actions/github-script@v9', step)
         self.assertIn('await waitForValidatedCommit({', step)
-        self.assertIn('maxWaitMs: 50 * 60 * 1000', step)
+        self.assertIn('deadlineMs: Number(process.env.JOB_STARTED_MS) + 70 * 60 * 1000', step)
         self.assertIn('github, context, attempt: Number(process.env.GITHUB_RUN_ATTEMPT)', step)
         self.assertIn('actions: read', body)
         self.assertNotIn('needs.full_validation.outputs', step)

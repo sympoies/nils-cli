@@ -5,7 +5,7 @@
 
 - On a merge group the required Linux test job no longer needs full_validation;
   its last step polls for the final full_validation gate of the same run
-  attempt (50 minute budget) and still fails unless it succeeded for the exact
+  attempt (until 70 minutes after the job start) and still fails unless it succeeded for the exact
   commit, so a recovered hosted macOS runner retry no longer adds the Linux
   time to the queue check
 
@@ -16,8 +16,8 @@
 
 ### Evidence
 
-- full-validation-gate.test.cjs (51 passed, including polling, budget end,
-  unsuccessful, absent and mismatched-gate cases) and delivery-workflow.test.py
+- full-validation-gate.test.cjs (53 passed, including polling, budget end,
+  unsuccessful, absent, mismatched-gate and transient API error cases) and delivery-workflow.test.py
   pin the new shape; the queue-detection, merge-plan and macOS-capacity tests
   still pass; the workflow parses as YAML (actionlint is not installed here)
 - Measure on the next two merge groups: enqueue time to the completion of each
