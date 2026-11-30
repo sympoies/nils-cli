@@ -12,6 +12,7 @@ use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use super::{Outcome, Receipt, ResultRecord, store};
 use crate::{CliContext, session_dir};
@@ -24,9 +25,9 @@ pub(super) const SATURATED_CODE: &str = "prompt-attempts-saturated";
 static ACTIVE: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
 
 /// One detached attempt's place in its session's bounded set.
-pub(super) struct Slot(String);
+pub(in crate::serve) struct Slot(String);
 
-pub(super) fn acquire(session: &str) -> Option<Slot> {
+pub(in crate::serve) fn acquire(session: &str) -> Option<Slot> {
     let mut active = ACTIVE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -110,8 +111,44 @@ impl Marker {
     }
 }
 
-pub(super) fn clear(context: &CliContext, receipt: &Receipt) {
-    let _ = fs::remove_file(marker_path(context, receipt));
+/// Ends the attempt's marker on every exit path. A published result only needs
+/// the marker removed. An attempt that stops without one (panic, runtime
+/// shutdown) while the marker still proves nothing was pasted is finished as a
+/// terminal refusal instead of staying pending until the next restart.
+pub(super) struct AttemptGuard {
+    context: CliContext,
+    receipt: Receipt,
+    published: bool,
+}
+
+impl AttemptGuard {
+    pub(super) fn new(context: &CliContext, receipt: Receipt) -> Self {
+        Self {
+            context: context.clone(),
+            receipt,
+            published: false,
+        }
+    }
+
+    pub(super) fn published(&mut self) {
+        self.published = true;
+    }
+}
+
+impl Drop for AttemptGuard {
+    fn drop(&mut self) {
+        let marker = marker_path(&self.context, &self.receipt);
+        if !self.published
+            && fs::symlink_metadata(&marker).is_ok()
+            && store::lookup_finished(&self.context, &self.receipt).is_none()
+        {
+            let _ = store::finish_at(
+                &store::path(&self.context, &self.receipt),
+                &refusal(self.receipt.clone(), ABANDONED_CODE, 409),
+            );
+        }
+        let _ = fs::remove_file(marker);
+    }
 }
 
 fn refusal(receipt: Receipt, code: &str, status: u16) -> ResultRecord {
@@ -135,8 +172,10 @@ pub(super) fn saturated(receipt: Receipt) -> ResultRecord {
 }
 
 /// Boot recovery: no daemon owns a marker that survived a restart, and a marker
-/// means nothing was pasted, so the claim ends as a terminal refusal.
-pub(in crate::serve) fn abandon_unfinished(context: &CliContext) -> usize {
+/// means nothing was pasted, so the claim ends as a terminal refusal. Only
+/// markers written before `boot` qualify; a newer one belongs to a live attempt,
+/// so the walk can run in the background while the listener already serves.
+pub(in crate::serve) fn abandon_unfinished(context: &CliContext, boot: SystemTime) -> usize {
     let Ok(sessions) = fs::read_dir(context.state_dir.join("sessions")) else {
         return 0;
     };
@@ -148,6 +187,13 @@ pub(in crate::serve) fn abandon_unfinished(context: &CliContext) -> usize {
         for entry in entries.flatten() {
             let marker = entry.path();
             if marker.extension().and_then(|ext| ext.to_str()) != Some("waiting") {
+                continue;
+            }
+            let stale = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|modified| modified < boot);
+            if !stale {
                 continue;
             }
             let claim = marker.with_extension("json");

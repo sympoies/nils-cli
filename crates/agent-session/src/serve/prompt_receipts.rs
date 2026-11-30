@@ -302,8 +302,11 @@ pub(super) async fn submit(
     let Some(slot) = waiting::acquire(&receipt.session_id) else {
         let result = waiting::saturated(receipt);
         let persisted = result.clone();
-        let _ = tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await;
-        return result.response(&state.machine);
+        return match tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await {
+            Ok(Ok(())) => result.response(&state.machine),
+            // Never acknowledge a terminal result that lookup cannot recover.
+            _ => ResultRecord::unknown(result.receipt).response(&state.machine),
+        };
     };
     // The attempt outlives the request: a client that disconnects mid-wait
     // cannot leave a claim without a terminal result.
@@ -319,7 +322,7 @@ async fn run_claimed(
     _slot: waiting::Slot,
 ) -> Response {
     let receipt = claim.receipt.clone();
-    let marker_receipt = receipt.clone();
+    let mut attempt = waiting::AttemptGuard::new(&state.context, receipt.clone());
     let proof = Arc::new(Mutex::new(None));
     let response = dispatch_observing(
         state.clone(),
@@ -341,9 +344,9 @@ async fn run_claimed(
     }
     let persisted = result.clone();
     let published = tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await;
-    waiting::clear(&state.context, &marker_receipt);
     match published {
         Ok(Ok(())) => {
+            attempt.published();
             if result.history_turn_id.is_some() {
                 state.history_catalog.invalidate();
             }

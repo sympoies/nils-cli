@@ -180,6 +180,11 @@ async fn disconnected_client_still_gets_one_paste_when_compaction_ends() {
     let receipt = terminal_receipt(&st, id, &launch).await;
 
     assert_eq!(receipt["outcome"], "submitted", "{receipt}");
+    assert_eq!(
+        waiting_markers(&st.context.state_dir, id),
+        0,
+        "marker gone after the paste"
+    );
     assert!(!tmp.path().join("input-while-compacting").exists());
     assert_eq!(
         fs::read_to_string(tmp.path().join("input-calls"))
@@ -237,4 +242,139 @@ async fn same_key_retry_during_the_wait_is_pending_and_never_pastes_twice() {
         3,
         "exactly one paste"
     );
+}
+
+fn waiting_markers(state_dir: &Path, id: &str) -> usize {
+    let dir = state_dir.join("sessions").join(id);
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "waiting"))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn restart_during_the_wait_ends_in_a_terminal_refusal_without_a_paste() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let id = "claude-restart-abandoned";
+    let launch = seed_claude_prompt_session(tmp.path(), id);
+    let st = state(tmp.path(), Some(TOKEN), compaction_tmux(tmp.path(), true));
+    let record = load_session_record(&st.context, id).unwrap();
+    crate::activity::activate_runtime(&st.context, &record).unwrap();
+
+    // The first daemon dies mid-wait: its runtime is dropped with the attempt.
+    let (st_first, id_first, launch_first) = (st.clone(), id.to_string(), launch.clone());
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let abandoned = runtime.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                submit(&st_first, &id_first, &launch_first),
+            )
+            .await
+        });
+        assert!(abandoned.is_err());
+        // A killed daemon runs no destructors: freeze the attempt where it stands.
+        std::mem::forget(runtime);
+    })
+    .join()
+    .unwrap();
+    assert_eq!(
+        waiting_markers(&st.context.state_dir, id),
+        1,
+        "the wait is recorded"
+    );
+    let (_, body) = lookup(&st, id, &launch).await;
+    assert_eq!(body["data"]["receipt"]["outcome"], "pending", "{body}");
+
+    // The restarted daemon's startup recovery settles the claim.
+    let _listener = super::super::cleanup::bind_listener_and_start_delete_tombstone_cleanup(
+        &st.context,
+        "127.0.0.1:0".parse().unwrap(),
+        &st.tmux_bin,
+    )
+    .await
+    .unwrap();
+    let receipt = terminal_receipt(&st, id, &launch).await;
+
+    assert_eq!(receipt["outcome"], "refused", "{receipt}");
+    assert_eq!(receipt["code"], "prompt-attempt-abandoned", "{receipt}");
+    assert!(!tmp.path().join("input-while-compacting").exists());
+    assert!(!tmp.path().join("input-calls").exists());
+    assert_eq!(waiting_markers(&st.context.state_dir, id), 0);
+}
+
+#[tokio::test]
+async fn a_saturated_session_refuses_a_keyed_attempt_terminally() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let id = "claude-saturated";
+    let launch = seed_claude_prompt_session(tmp.path(), id);
+    let st = state(tmp.path(), Some(TOKEN), compaction_tmux(tmp.path(), false));
+    let record = load_session_record(&st.context, id).unwrap();
+    crate::activity::activate_runtime(&st.context, &record).unwrap();
+    let _held: Vec<_> = (0..8)
+        .map(|_| super::super::prompt_receipts::waiting::acquire(id).expect("free slot"))
+        .collect();
+
+    let (status, body) = submit(&st, id, &launch).await;
+
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(
+        body["error"]["details"]["receipt"]["code"], "prompt-attempts-saturated",
+        "{body}"
+    );
+    let receipt = terminal_receipt(&st, id, &launch).await;
+    assert_eq!(receipt["outcome"], "refused", "{receipt}");
+    assert!(!tmp.path().join("input-calls").exists());
+}
+
+#[test]
+fn the_before_paste_hook_runs_before_input_and_a_failure_blocks_the_paste() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let id = "claude-before-paste";
+    let launch = seed_claude_prompt_session(tmp.path(), id);
+    let st = state(tmp.path(), Some(TOKEN), compaction_tmux(tmp.path(), false));
+    let record = load_session_record(&st.context, id).unwrap();
+    crate::activity::activate_runtime(&st.context, &record).unwrap();
+    let input = tmp.path().join("input-calls");
+
+    let refused = crate::prompt_delivery::deliver_claude_structured_prompt_locked(
+        &st.context,
+        id,
+        &launch,
+        PROMPT,
+        &st.tmux_bin,
+        &|| {
+            Err(CliError::runtime(
+                "prompt-receipt-storage-unavailable",
+                "marker could not be cleared",
+                None,
+            ))
+        },
+    );
+    assert_eq!(
+        refused.err().map(|error| error.code().to_string()),
+        Some("prompt-receipt-storage-unavailable".to_string())
+    );
+    assert!(!input.exists(), "a failed hook must block the paste");
+
+    let delivered = crate::prompt_delivery::deliver_claude_structured_prompt_locked(
+        &st.context,
+        id,
+        &launch,
+        PROMPT,
+        &st.tmux_bin,
+        &|| {
+            assert!(!input.exists(), "the hook runs before any input");
+            Ok(())
+        },
+    );
+    assert!(delivered.is_ok());
+    assert!(input.exists());
 }

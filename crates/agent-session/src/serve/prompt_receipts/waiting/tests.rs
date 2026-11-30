@@ -1,11 +1,16 @@
 use super::*;
 use pretty_assertions::assert_eq;
+use std::time::Duration;
 
 fn context(temp: &tempfile::TempDir) -> CliContext {
     CliContext {
         state_dir: temp.path().join("state"),
         host: None,
     }
+}
+
+fn after_marker() -> SystemTime {
+    SystemTime::now() + Duration::from_secs(60)
 }
 
 fn claim(context: &CliContext, key: &str) -> Receipt {
@@ -33,7 +38,7 @@ fn restart_turns_a_waiting_claim_into_a_terminal_refusal_without_a_paste() {
         Outcome::Pending
     );
 
-    assert_eq!(abandon_unfinished(&context), 1);
+    assert_eq!(abandon_unfinished(&context, after_marker()), 1);
 
     let result = store::lookup(&context, &receipt).unwrap().unwrap();
     assert_eq!(result.receipt.outcome, Outcome::Refused);
@@ -47,7 +52,7 @@ fn a_claim_without_a_marker_stays_unknown_after_a_restart() {
     let context = context(&temp);
     let receipt = claim(&context, "dispatching");
 
-    assert_eq!(abandon_unfinished(&context), 0);
+    assert_eq!(abandon_unfinished(&context, after_marker()), 0);
 
     assert_eq!(
         store::lookup(&context, &receipt)
@@ -69,4 +74,79 @@ fn a_session_holds_a_bounded_number_of_detached_attempts() {
     assert!(acquire("another-session").is_some());
     drop(slots);
     assert!(acquire("bounded-session").is_some());
+}
+
+#[test]
+fn a_marker_written_after_boot_belongs_to_a_live_attempt() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = context(&temp);
+    let receipt = claim(&context, "live");
+    Marker::new(&context, "waiting-session", "launch-1", "live")
+        .begin()
+        .unwrap();
+    let boot = SystemTime::now() - Duration::from_secs(60);
+
+    assert_eq!(abandon_unfinished(&context, boot), 0);
+
+    assert!(active(&context, &receipt));
+}
+
+#[test]
+fn an_attempt_that_stops_while_waiting_is_finished_as_abandoned() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = context(&temp);
+    let receipt = claim(&context, "stopped");
+    Marker::new(&context, "waiting-session", "launch-1", "stopped")
+        .begin()
+        .unwrap();
+
+    drop(AttemptGuard::new(&context, receipt.clone()));
+
+    let result = store::lookup(&context, &receipt).unwrap().unwrap();
+    assert_eq!(result.receipt.outcome, Outcome::Refused);
+    assert_eq!(result.receipt.code.as_deref(), Some(ABANDONED_CODE));
+    assert!(!active(&context, &receipt));
+}
+
+#[test]
+fn a_stopped_attempt_that_already_pasted_stays_unknown() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = context(&temp);
+    let receipt = claim(&context, "pasted");
+
+    drop(AttemptGuard::new(&context, receipt.clone()));
+
+    assert_eq!(
+        store::lookup(&context, &receipt)
+            .unwrap()
+            .unwrap()
+            .receipt
+            .outcome,
+        Outcome::Unknown,
+        "without a marker the prompt may have been pasted"
+    );
+}
+
+#[test]
+fn a_published_attempt_only_clears_its_marker() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = context(&temp);
+    let receipt = claim(&context, "published");
+    Marker::new(&context, "waiting-session", "launch-1", "published")
+        .begin()
+        .unwrap();
+    let mut guard = AttemptGuard::new(&context, receipt.clone());
+    guard.published();
+    drop(guard);
+
+    assert!(!active(&context, &receipt));
+    assert_eq!(
+        store::lookup(&context, &receipt)
+            .unwrap()
+            .unwrap()
+            .receipt
+            .outcome,
+        Outcome::Unknown,
+        "the guard publishes nothing for an attempt that finished on its own"
+    );
 }

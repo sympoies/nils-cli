@@ -62,15 +62,16 @@ the contract below describes implemented behavior.
   sighting records a durable waiting marker beside the claim; the daemon removes it under the
   session-record lock immediately before the paste, so a marker without a result always means
   nothing was pasted. While it exists, a lookup or a POST with the same key returns the non-terminal
-  receipt `outcome: "pending"` with HTTP 202 (`data.pending: true`) and never pastes again. The
+  receipt `outcome: "pending"` and never pastes again: a same-key POST answers HTTP 202 with
+  `data.pending: true`, and a lookup answers HTTP 200 with `receipt.outcome: "pending"`. The
   terminal results are `submitted` after exactly one paste, `refused` with
   `claude-compaction-in-progress` once the 60-second bound passes, and `refused` with
   `prompt-attempt-abandoned` (HTTP 409) when the daemon restarts during the wait.
 
   The first keyed POST holds its HTTP response until the terminal result (up to the 60-second bound plus
   the acknowledgement wait, under 65 seconds) and answers `pending` only to a later same-key request; it keeps running if its client disconnects.
-  In every refusal nothing was pasted, so the client may mint a new attempt ID. A session holds at most 8 detached
-  attempts; beyond that a new keyed attempt is `refused` with `prompt-attempts-saturated`
+  In every refusal nothing was pasted, so the client may mint a new attempt ID. A session holds at most 8 in-flight
+  keyed attempts of any kind, not only compaction waits; beyond that a new keyed attempt is `refused` with `prompt-attempts-saturated`
   (HTTP 429). A client SHOULD poll the receipt lookup after a disconnect instead of resending, and
   MAY use any request deadline. An unkeyed request still waits inside the request. Waiting requests
   are not ordered among themselves. The `require_idle: true` guarded route never waits: it refuses a
