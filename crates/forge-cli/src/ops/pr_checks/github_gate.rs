@@ -1,11 +1,23 @@
 //! GitHub gate snapshots use exact-head REST rows and the configured required
 //! set, rather than inferring completeness from already registered rollups.
 use super::*;
+mod poll_query;
+
 #[derive(PartialEq, Eq)]
 struct Head {
     sha: String,
     base: String,
     repo: String,
+    number: u64,
+}
+
+/// The exact-head rows of one read, in the shape of the REST rows.
+struct HeadRows {
+    head: Head,
+    runs: Vec<serde_json::Value>,
+    statuses: Vec<serde_json::Value>,
+    /// A connection held more rows than the read returned.
+    truncated: bool,
 }
 #[derive(Clone, PartialEq, Eq)]
 struct Requirement {
@@ -29,9 +41,15 @@ fn read_head<R: BackendRunner>(
     let value = runner.run(&BackendCall::new(BackendProgram::Gh, argv))?;
     let value: serde_json::Value =
         serde_json::from_str(&value.stdout).map_err(|_| invalid("PR head metadata"))?;
-    let sha = json_string(&value, &["headRefOid"]).ok_or_else(|| invalid("PR head SHA"))?;
-    let base = json_string(&value, &["baseRefName"]).ok_or_else(|| invalid("PR base branch"))?;
-    let pr_url = json_string(&value, &["url"]).ok_or_else(|| invalid("PR repository URL"))?;
+    parse_head(ctx, &value)
+}
+
+/// Validate head metadata (`headRefOid`, `baseRefName`, `url`) and bind it to
+/// the expected provider authority and repository.
+fn parse_head(ctx: &ProviderContext, value: &serde_json::Value) -> Result<Head, ForgeError> {
+    let sha = json_string(value, &["headRefOid"]).ok_or_else(|| invalid("PR head SHA"))?;
+    let base = json_string(value, &["baseRefName"]).ok_or_else(|| invalid("PR base branch"))?;
+    let pr_url = json_string(value, &["url"]).ok_or_else(|| invalid("PR repository URL"))?;
     let url = url::Url::parse(&pr_url).map_err(|_| invalid("PR repository URL"))?;
     let host = url
         .host_str()
@@ -51,6 +69,7 @@ fn read_head<R: BackendRunner>(
     if parts.len() != 4 || parts[2] != "pull" || parts[0].is_empty() || parts[1].is_empty() {
         return Err(invalid("PR head metadata"));
     }
+    let number: u64 = parts[3].parse().map_err(|_| invalid("PR head metadata"))?;
     let repo = format!("{}/{}", parts[0], parts[1]);
     if ctx
         .repo
@@ -59,7 +78,12 @@ fn read_head<R: BackendRunner>(
     {
         return Err(invalid("PR repository binding"));
     }
-    Ok(Head { sha, base, repo })
+    Ok(Head {
+        sha,
+        base,
+        repo,
+        number,
+    })
 }
 fn invalid(surface: &str) -> ForgeError {
     ForgeError::validation(
@@ -224,17 +248,30 @@ fn is_free_plan_rules_limitation(error: &ForgeError) -> bool {
 /// ([`snapshot_remembering`]), which refreshes the memo, and a polling read
 /// refreshes it itself whenever a required check is still missing.
 #[derive(Default)]
-pub(crate) struct RequirementsMemo(std::cell::RefCell<Option<(String, String, Vec<Requirement>)>>);
+pub(crate) struct RequirementsMemo {
+    required: std::cell::RefCell<Option<(String, String, Vec<Requirement>)>>,
+    /// Repository and number of the pull request the last complete read
+    /// resolved, so a polling read can address it with a single query.
+    target: std::cell::RefCell<Option<(String, u64)>>,
+}
 
 impl RequirementsMemo {
     fn remember(&self, head: &Head, rows: &[Requirement]) {
-        *self.0.borrow_mut() = Some((head.repo.clone(), head.base.clone(), rows.to_vec()));
+        *self.required.borrow_mut() = Some((head.repo.clone(), head.base.clone(), rows.to_vec()));
     }
 
     fn recall(&self, head: &Head) -> Option<Vec<Requirement>> {
-        let memo = self.0.borrow();
+        let memo = self.required.borrow();
         let (repo, base, rows) = memo.as_ref()?;
         (*repo == head.repo && *base == head.base).then(|| rows.clone())
+    }
+
+    fn remember_target(&self, head: &Head) {
+        *self.target.borrow_mut() = Some((head.repo.clone(), head.number));
+    }
+
+    fn target(&self) -> Option<(String, u64)> {
+        self.target.borrow().clone()
     }
 }
 
@@ -309,14 +346,13 @@ fn collect<R: BackendRunner>(
         .map_err(|error| crate::github_permission::typed(error, "GitHub check data"))
 }
 
-fn collect_rows<R: BackendRunner>(
+/// The REST read: head metadata, then the check runs and statuses of that SHA.
+fn rest_rows<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
-    args: &PrChecksArgs,
-    memo: Option<&RequirementsMemo>,
-    polling: bool,
-) -> Result<PrChecksPayload, ForgeError> {
-    let head = read_head(runner, ctx, &args.id)?;
+    id: &str,
+) -> Result<HeadRows, ForgeError> {
+    let head = read_head(runner, ctx, id)?;
     let runs = api(
         runner,
         ctx,
@@ -341,13 +377,44 @@ fn collect_rows<R: BackendRunner>(
         .get("statuses")
         .and_then(|v| v.as_array())
         .ok_or_else(|| invalid("head statuses"))?;
+    let truncated = json_total_count_exceeds_len(&runs, runs_rows.len())
+        || json_total_count_exceeds_len(&statuses, status_rows.len());
+    Ok(HeadRows {
+        head,
+        runs: runs_rows.clone(),
+        statuses: status_rows.clone(),
+        truncated,
+    })
+}
+
+fn collect_rows<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    args: &PrChecksArgs,
+    memo: Option<&RequirementsMemo>,
+    polling: bool,
+) -> Result<PrChecksPayload, ForgeError> {
+    let target = memo.filter(|_| polling).and_then(RequirementsMemo::target);
+    let HeadRows {
+        head,
+        runs: runs_rows,
+        statuses: status_rows,
+        truncated,
+    } = match target {
+        // A waiting poll reads the head metadata and both row sets at once.
+        Some((repo, number)) => poll_query::read(runner, ctx, &repo, number)?,
+        None => rest_rows(runner, ctx, &args.id)?,
+    };
+    if let Some(memo) = memo {
+        memo.remember_target(&head);
+    }
     let mut rows = Vec::new();
-    for row in runs_rows {
+    for row in &runs_rows {
         let check = parse_github_rest_check_run(row, false)?;
         let app = row.pointer("/app/id").and_then(|v| v.as_i64());
         rows.push((check, app, false));
     }
-    for row in status_rows {
+    for row in &status_rows {
         rows.push((parse_github_rest_status(row, false)?, None, true));
     }
     let recalled = memo.filter(|_| polling).and_then(|memo| memo.recall(&head));
@@ -394,9 +461,7 @@ fn collect_rows<R: BackendRunner>(
             Err(_) => warnings.push("github_workflow_runs_unavailable".to_string()),
         }
     }
-    if json_total_count_exceeds_len(&runs, runs_rows.len())
-        || json_total_count_exceeds_len(&statuses, status_rows.len())
-    {
+    if truncated {
         checks.push(pending("github-checks-pagination-truncated"));
     }
     // Never return green for a snapshot collected while the PR changed head

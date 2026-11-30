@@ -527,7 +527,12 @@ mod tests {
             } else {
                 outs.remove(0)
             };
-            let next = if call
+            let next = if is_poll_query(call) {
+                if !outs.is_empty() {
+                    outs.remove(0);
+                }
+                gate_poll(&next)
+            } else if call
                 .argv
                 .get(1)
                 .is_some_and(|a| a.to_string_lossy().contains("/check-runs?"))
@@ -552,6 +557,10 @@ mod tests {
             return Some(r#"{"headRefOid":"head","baseRefName":"main","url":"https://github.com/acme/widgets/pull/1"}"#.into());
         }
         let endpoint = argv.get(1)?;
+        if argv.iter().any(|a| a.contains("ForgeCheckPoll")) {
+            // The single-query poll read is served from the row sequence.
+            return None;
+        }
         if endpoint == "graphql" {
             return Some(r#"{"data":{"repository":{"ref":{"branchProtectionRule":{"requiredStatusChecks":[{"context":"build","app":null}]}}}}}"#.into());
         }
@@ -565,6 +574,24 @@ mod tests {
             return Some(r#"{"workflow_runs":[],"total_count":0}"#.into());
         }
         None
+    }
+    fn is_poll_query(call: &BackendCall) -> bool {
+        call.argv
+            .iter()
+            .any(|a| a.to_string_lossy().contains("ForgeCheckPoll"))
+    }
+    /// The single-query poll read of the same rows [`gate_runs`] serves.
+    fn gate_poll(body: &str) -> String {
+        let runs: serde_json::Value = serde_json::from_str(&gate_runs(body)).unwrap();
+        let runs = runs["check_runs"].clone();
+        json!({"data":{"repository":{"pullRequest":{
+            "headRefOid":"head","baseRefName":"main",
+            "url":"https://github.com/acme/widgets/pull/1",
+            "commits":{"nodes":[{"commit":{"oid":"head",
+                "checkSuites":{"totalCount":1,"nodes":[{"databaseId":9,"app":{"databaseId":1},
+                    "checkRuns":{"totalCount":runs.as_array().map_or(0, Vec::len),"nodes":runs}}]},
+                "status":{"contexts":[]}}}]}}}}})
+        .to_string()
     }
     fn gate_runs(body: &str) -> String {
         let rows: serde_json::Value = serde_json::from_str(body).unwrap_or(json!([]));
@@ -923,7 +950,11 @@ mod tests {
                 checks.remove(0);
             }
             Ok(BackendSuccess {
-                stdout: gate_runs(&next),
+                stdout: if is_poll_query(call) {
+                    gate_poll(&next)
+                } else {
+                    gate_runs(&next)
+                },
                 stderr: String::new(),
             })
         }

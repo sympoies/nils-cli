@@ -149,10 +149,11 @@ Authors and stewards wait for a PR's checks with a single
 `gh pr checks`. One shared account serves every waiting session, so each
 repeated read counts against the same provider rate limit.
 
-- `pr wait-checks` reads the head's checks cheaply between verdicts and
+- `pr wait-checks` reads the head's checks cheaply between verdicts, with one
+  GraphQL query per poll for the head metadata, check runs and statuses, and
   confirms every success or failure with one complete read. A required check
-  that is still missing makes the poll re-read the required set, so a changed
-  configuration is picked up while the wait is pending.
+  that is still missing makes the poll re-read the required set (two more
+  calls), so a changed configuration is picked up while the wait is pending.
 - `--interval` is the first pause. While the checks stay unchanged the pause
   grows by half per poll up to two minutes; any change in the checks resets it.
 - Set `--timeout` to the longest wait you can accept and rerun the same command

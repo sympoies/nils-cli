@@ -97,6 +97,30 @@ impl BackendRunner for CountingGithub {
             format!(
                 r#"{{"headRefOid":"{head}","baseRefName":"{base}","url":"https://github.com/acme/widgets/pull/1"}}"#
             )
+        } else if line.contains("ForgeCheckPoll") {
+            // The single-query poll read: head metadata, check runs and
+            // statuses of the same commit in one response.
+            let head = nth(&self.heads, self.head_reads.get());
+            let base = nth(&self.bases, self.head_reads.get());
+            self.head_reads.set(self.head_reads.get() + 1);
+            let rows = nth(&self.runs, self.run_reads.get());
+            self.run_reads.set(self.run_reads.get() + 1);
+            let runs: Vec<_> = rows
+                .iter()
+                .map(|(name, finished)| {
+                    let (status, conclusion) = if *finished {
+                        ("COMPLETED", r#""SUCCESS""#)
+                    } else {
+                        ("IN_PROGRESS", "null")
+                    };
+                    format!(r#"{{"name":"{name}","status":"{status}","conclusion":{conclusion}}}"#)
+                })
+                .collect();
+            format!(
+                r#"{{"data":{{"repository":{{"pullRequest":{{"headRefOid":"{head}","baseRefName":"{base}","url":"https://github.com/acme/widgets/pull/1","commits":{{"nodes":[{{"commit":{{"oid":"{head}","checkSuites":{{"totalCount":1,"nodes":[{{"databaseId":9,"app":{{"databaseId":1}},"checkRuns":{{"totalCount":{n},"nodes":[{runs}]}}}}]}},"status":{{"contexts":[]}}}}}}]}}}}}}}}}}"#,
+                n = runs.len(),
+                runs = runs.join(",")
+            )
         } else if argv[1] == "graphql" {
             let names = nth(&self.required, self.requirement_reads.get());
             self.requirement_reads.set(self.requirement_reads.get() + 1);
@@ -199,16 +223,17 @@ fn undecided_polls_skip_the_slow_reads_and_the_verdict_reads_everything() {
     ]);
     let (outcome, _) = wait(&runner);
     assert!(matches!(outcome, WaitOutcome::Success(_)));
-    // Five reads of the head's rows: four polls and the confirming read.
-    assert_eq!(runner.count("check-runs?"), 5);
-    assert_eq!(runner.count("/status?"), 5);
-    assert_eq!(runner.count("pr view"), 7);
-    // Required checks and queued runs: read by the first poll, skipped by the
-    // two undecided polls after it, and read again to confirm the verdict.
+    // The two complete reads (first poll and verdict) use the REST rows; the
+    // three undecided polls between them are one GraphQL call each.
+    assert_eq!(runner.count("ForgeCheckPoll"), 3);
+    assert_eq!(runner.count("check-runs?"), 2);
+    assert_eq!(runner.count("/status?"), 2);
+    assert_eq!(runner.count("pr view"), 4);
+    // Required checks and queued runs: read by the two complete reads only.
     assert_eq!(runner.count("ForgeCheckRequirements"), 2);
     assert_eq!(runner.count("/rules/branches/"), 2);
     assert_eq!(runner.count("/actions/runs?"), 2);
-    assert_eq!(runner.calls.borrow().len(), 23);
+    assert_eq!(runner.calls.borrow().len(), 17);
 }
 
 #[test]
@@ -257,11 +282,14 @@ fn a_still_missing_required_check_reads_the_required_set_once_per_poll() {
     runner.required = vec![&["build", "lint"]];
     let (outcome, _) = wait_for(&runner, Duration::from_secs(30));
     assert!(matches!(outcome, WaitOutcome::TimedOut(_)));
-    // Each undecided poll costs the rows plus one required-set refresh.
-    assert_eq!(
-        runner.count("ForgeCheckRequirements"),
-        runner.count("check-runs?")
-    );
+    // Each undecided poll costs the single rows query plus one required-set
+    // refresh (branch protection and rules); the first complete read reads the
+    // set once more.
+    let polls = runner.count("ForgeCheckPoll");
+    assert!(polls > 0);
+    assert_eq!(runner.count("ForgeCheckRequirements"), polls + 1);
+    assert_eq!(runner.count("/rules/branches/"), polls + 1);
+    assert_eq!(runner.count("check-runs?"), 1);
 }
 
 #[test]
@@ -304,4 +332,23 @@ fn a_base_branch_change_reads_the_required_set_again() {
     assert!(matches!(outcome, WaitOutcome::Success(_)));
     // First poll, the polling read after the base moved, and the confirming read.
     assert_eq!(runner.count("ForgeCheckRequirements"), 3);
+}
+
+#[test]
+fn a_steady_state_poll_is_one_provider_call() {
+    // Three pending polls, then a finished check. After the first complete
+    // read, each undecided poll must cost exactly one provider round trip.
+    let runner = CountingGithub::new(vec![
+        vec![("build", false)],
+        vec![("build", false)],
+        vec![("build", false)],
+        vec![("build", true)],
+    ]);
+    let (outcome, _) = wait(&runner);
+    assert!(matches!(outcome, WaitOutcome::Success(_)));
+    // Complete first read (7), three single-call polls, complete confirming
+    // read (7).
+    assert_eq!(runner.calls.borrow().len(), 7 + 3 + 7);
+    assert_eq!(runner.count("ForgeCheckPoll"), 3);
+    assert_eq!(runner.count("check-runs?"), 2);
 }

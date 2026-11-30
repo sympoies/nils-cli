@@ -32,7 +32,13 @@ case "$1 $2" in
     echo '{{"headRefOid":"test-head","baseRefName":"main","url":"https://github.com/example/project/pull/1"}}';;
   "pr checks") echo '{rollup}';;
   "api graphql")
-    echo '{{"data":{{"repository":{{"ref":{{"branchProtectionRule":null}}}}}}}}';;
+    case " $* " in
+      *ForgeCheckPoll*)
+        fixture_repo=example/project
+        fixture_head=test-head
+        {poll_reply};;
+      *) echo '{{"data":{{"repository":{{"ref":{{"branchProtectionRule":null}}}}}}}}';;
+    esac;;
   "api repos/example/project/rules/branches/main?per_page=100") echo '[]';;
   "api repos/example/project/commits/test-head/check-runs?per_page=100")
     echo '{{"total_count":{check_total},"check_runs":{check_runs}}}';;
@@ -42,7 +48,8 @@ case "$1 $2" in
     {runs_reply};;
   *) echo "unexpected fixture request: $*" >&2; exit 99;;
 esac
-"#
+"#,
+        poll_reply = support::check_gate_fixture::POLL_REPLY,
     ))
 }
 

@@ -28,7 +28,13 @@ case "$1 $2" in
       *) echo '[{{"name":"build","bucket":"pass","state":"COMPLETED"}}]';;
     esac;;
   "api graphql")
-    echo '{{"data":{{"repository":{{"ref":{{"branchProtectionRule":null}}}}}}}}';;
+    case " $* " in
+      *ForgeCheckPoll*)
+        fixture_repo=example/project
+        fixture_head=test-head
+        {poll_reply};;
+      *) echo '{{"data":{{"repository":{{"ref":{{"branchProtectionRule":null}}}}}}}}';;
+    esac;;
   "api repos/example/project/rules/branches/main?per_page=100")
     {delay}
     echo '[]';;
@@ -38,7 +44,8 @@ case "$1 $2" in
     echo '{{"total_count":0,"statuses":[]}}';;
   *) echo "unexpected fixture request: $*" >&2; exit 99;;
 esac
-"#
+"#,
+        poll_reply = support::check_gate_fixture::POLL_REPLY,
     ));
     warm_binary(&stub);
     stub
@@ -501,18 +508,13 @@ esac
 
 #[test]
 fn interrupted_read_after_an_empty_poll_is_not_registered() {
-    // The second poll stalls on the status read, which every poll performs.
+    // The second poll is one query whose rows come from the check-runs reply,
+    // so it stalls there.
     let stub = backend(":");
     rewrite_backend(&stub, |body| {
-        let body = body.replace(
-            "    echo '{\"total_count\":0,\"statuses\":[]}'",
-            &format!(
-                "    if [ -f \"$0.second\" ]; then {STALL}; fi\n    echo '{{\"total_count\":0,\"statuses\":[]}}'"
-            ),
-        );
         body.replace(
         "    echo '{\"total_count\":1,\"check_runs\":[{\"name\":\"build\",\"status\":\"completed\",\"conclusion\":\"success\"}]}'",
-        "    if [ ! -f \"$0.first\" ]; then\n      : > \"$0.first\"\n      echo '{\"total_count\":0,\"check_runs\":[]}'\n    else\n      : > \"$0.second\"\n      echo '{\"total_count\":1,\"check_runs\":[{\"name\":\"build\",\"status\":\"in_progress\",\"conclusion\":null}]}'\n    fi",
+        &format!("    if [ ! -f \"$0.first\" ]; then\n      : > \"$0.first\"\n      echo '{{\"total_count\":0,\"check_runs\":[]}}'\n    else\n      : > \"$0.second\"\n      {STALL}\n      echo '{{\"total_count\":1,\"check_runs\":[{{\"name\":\"build\",\"status\":\"in_progress\",\"conclusion\":null}}]}}'\n    fi"),
     )
     });
     let out = run_forge_cli(
