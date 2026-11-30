@@ -450,6 +450,7 @@ fn auth_quarantine_blocks_structured_and_auto_resume_prompts() {
         &launch_id(&record).unwrap(),
         "synthetic prompt",
         &tmux,
+        &|| Ok(()),
     );
     assert_eq!(
         result.err().map(|e| e.code().to_string()),
@@ -724,6 +725,7 @@ fn assert_activity_capacity_quarantine(structured: bool) {
             &launch,
             "synthetic prompt",
             &tmux,
+            &|| Ok(()),
         )
         .err()
         .expect("structured prompt must be refused")

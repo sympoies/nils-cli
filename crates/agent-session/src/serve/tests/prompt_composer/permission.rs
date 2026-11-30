@@ -150,6 +150,7 @@ with (root / 'sessions/structured/.activity-ingress.lock').open('a+') as ingress
         &launch,
         "please continue",
         &tmux,
+        &|| Ok(()),
     );
     for verb in ["paste-buffer", "send-keys"] {
         assert!(

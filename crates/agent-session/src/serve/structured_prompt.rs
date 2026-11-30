@@ -212,8 +212,35 @@ pub(super) async fn submit_claude_structured_prompt(
     text: &str,
     acknowledgement_wait: Duration,
 ) -> Response {
+    submit_claude_structured_prompt_keyed(
+        state,
+        record,
+        launch_id,
+        expected_session_incarnation,
+        text,
+        acknowledgement_wait,
+        None,
+    )
+    .await
+}
+
+/// Like [`submit_claude_structured_prompt`]; a keyed attempt (`incarnation`,
+/// `request_id`) records its compaction wait durably.
+pub(super) async fn submit_claude_structured_prompt_keyed(
+    state: &Arc<ServeState>,
+    record: &SessionRecord,
+    launch_id: &str,
+    expected_session_incarnation: Option<&str>,
+    text: &str,
+    acknowledgement_wait: Duration,
+    keyed: Option<(&str, &str)>,
+) -> Response {
     // A compacting session cannot accept input. Wait for it without holding the
-    // record lock; each attempt takes the lock only to check and paste.
+    // record lock; each attempt takes the lock only to check and paste. A keyed
+    // attempt records the wait durably and drops the record under the paste lock.
+    let marker = keyed.map(|(incarnation, request_id)| {
+        prompt_receipts::waiting::Marker::new(&state.context, &record.id, incarnation, request_id)
+    });
     let compaction_deadline = tokio::time::Instant::now() + compaction::queue_wait();
     let delivery = loop {
         let context = state.context.clone();
@@ -223,9 +250,25 @@ pub(super) async fn submit_claude_structured_prompt(
             .to_string();
         let text = text.to_string();
         let tmux_bin = state.tmux_bin.clone();
+        let paste_marker = marker.clone();
         match tokio::task::spawn_blocking(move || {
             crate::deliver_claude_structured_prompt_locked(
-                &context, &id, &expected, &text, &tmux_bin,
+                &context,
+                &id,
+                &expected,
+                &text,
+                &tmux_bin,
+                &|| {
+                    paste_marker.as_ref().map_or(Ok(()), |marker| {
+                        marker.end().map_err(|error| {
+                            CliError::runtime(
+                                "prompt-receipt-storage-unavailable",
+                                format!("prompt wait marker could not be cleared: {error}"),
+                                None,
+                            )
+                        })
+                    })
+                },
             )
         })
         .await
@@ -235,6 +278,11 @@ pub(super) async fn submit_claude_structured_prompt(
                 if compaction::is_in_progress(&err)
                     && tokio::time::Instant::now() < compaction_deadline =>
             {
+                if let Some(marker) = &marker
+                    && marker.begin().is_err()
+                {
+                    return envelope_err(err);
+                }
                 tokio::time::sleep(compaction::POLL_INTERVAL).await;
             }
             Ok(Err(err)) => return envelope_err(err),
@@ -435,13 +483,14 @@ pub(super) async fn submit_structured_prompt_handler_with_fence(
         ) {
             return envelope_err(err);
         }
-        return submit_claude_structured_prompt(
+        return submit_claude_structured_prompt_keyed(
             &state,
             &record,
             &launch_id,
             expected_session_incarnation,
             &text,
             CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
+            expected_session_incarnation.zip(request_id.as_deref()),
         )
         .await;
     }

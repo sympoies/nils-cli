@@ -188,7 +188,7 @@ pub(super) fn digest(value: &impl Serialize) -> String {
     encoded
 }
 
-fn path(context: &CliContext, receipt: &Receipt) -> PathBuf {
+pub(super) fn path(context: &CliContext, receipt: &Receipt) -> PathBuf {
     let key = digest(&(&receipt.session_incarnation, &receipt.request_id));
     session_dir(context, &receipt.session_id).join(format!("prompt-receipt-{key}.json"))
 }
@@ -270,7 +270,20 @@ pub(super) fn lookup(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(persist_error(error)),
     }
-    let result = read(&claim_path.with_extension("result"))
+    // A published result wins; a live waiting marker means nothing was pasted yet.
+    let result = lookup_finished(context, receipt).unwrap_or_else(|| {
+        if super::waiting::active(context, receipt) {
+            ResultRecord::pending(receipt.clone())
+        } else {
+            ResultRecord::unknown(receipt.clone())
+        }
+    });
+    Ok(Some(result))
+}
+
+/// The published terminal result for this receipt, if any.
+pub(super) fn lookup_finished(context: &CliContext, receipt: &Receipt) -> Option<ResultRecord> {
+    read(&path(context, receipt).with_extension("result"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<ResultRecord>(&bytes).ok())
         .filter(|result| {
@@ -278,15 +291,23 @@ pub(super) fn lookup(
                 && result.receipt.session_id == receipt.session_id
                 && result.receipt.session_incarnation == receipt.session_incarnation
         })
-        .unwrap_or_else(|| ResultRecord::unknown(receipt.clone()));
-    Ok(Some(result))
+}
+
+/// The receipt recorded by a durable claim file.
+pub(super) fn claimed_receipt(claim_path: &Path) -> Option<Receipt> {
+    read(claim_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<ClaimRecord>(&bytes).ok())
+        .map(|claim| claim.receipt)
 }
 
 pub(super) fn finish(claim: Claim, result: &ResultRecord) -> Result<(), CliError> {
-    let destination = claim.path.with_extension("result");
-    let temporary = claim
-        .path
-        .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    finish_at(&claim.path, result)
+}
+
+pub(super) fn finish_at(claim_path: &Path, result: &ResultRecord) -> Result<(), CliError> {
+    let destination = claim_path.with_extension("result");
+    let temporary = claim_path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let write = || -> io::Result<()> {
         let mut file = OpenOptions::new()
             .create_new(true)

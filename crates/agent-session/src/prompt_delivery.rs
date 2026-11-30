@@ -186,6 +186,7 @@ pub(crate) fn deliver_claude_structured_prompt_locked(
     expected_launch_id: &str,
     text: &str,
     tmux_bin: &Path,
+    before_paste: &dyn Fn() -> Result<(), CliError>,
 ) -> Result<ClaudePromptDelivery, CliError> {
     let _record_lock = acquire_session_record_lock(context, id)?;
     let mut record = load_session_record(context, id)?;
@@ -227,6 +228,9 @@ pub(crate) fn deliver_claude_structured_prompt_locked(
     {
         return Err(compaction::in_progress(&record.id));
     }
+    // Past compaction and about to paste: a detached attempt drops its waiting
+    // marker here, under the lock that fences the paste.
+    before_paste()?;
     auto_resume::cancel_for_manual_input_locked(
         context,
         &record.id,

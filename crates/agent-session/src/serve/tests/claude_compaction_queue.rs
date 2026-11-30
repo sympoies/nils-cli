@@ -134,3 +134,107 @@ async fn prompt_outlasting_the_compaction_wait_is_a_retryable_refusal_that_is_ne
     assert!(!tmp.path().join("input-while-compacting").exists());
     assert!(!tmp.path().join("input-calls").exists());
 }
+
+async fn lookup(st: &Arc<ServeState>, id: &str, launch: &str) -> (StatusCode, Value) {
+    call(
+        router(st.clone()),
+        get_auth(
+            &format!(
+                "/sessions/{id}/prompt/v2/receipts/compact-attempt?expected_session_incarnation={launch}"
+            ),
+            Some(TOKEN),
+        ),
+    )
+    .await
+}
+
+/// The client gives up after one second; the daemon must still finish the attempt.
+async fn submit_then_disconnect(st: &Arc<ServeState>, id: &str, launch: &str) {
+    let abandoned = tokio::time::timeout(Duration::from_secs(1), submit(st, id, launch)).await;
+    assert!(abandoned.is_err(), "the request must still be waiting");
+}
+
+async fn terminal_receipt(st: &Arc<ServeState>, id: &str, launch: &str) -> Value {
+    for _ in 0..80 {
+        let (_, body) = lookup(st, id, launch).await;
+        let receipt = body["data"]["receipt"].clone();
+        if receipt["outcome"] != "pending" && receipt["outcome"] != "unknown" {
+            return receipt;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the attempt never reached a terminal receipt");
+}
+
+#[tokio::test]
+async fn disconnected_client_still_gets_one_paste_when_compaction_ends() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let id = "claude-disconnect-submitted";
+    let launch = seed_claude_prompt_session(tmp.path(), id);
+    let st = state(tmp.path(), Some(TOKEN), compaction_tmux(tmp.path(), true));
+    let record = load_session_record(&st.context, id).unwrap();
+    crate::activity::activate_runtime(&st.context, &record).unwrap();
+
+    submit_then_disconnect(&st, id, &launch).await;
+    fs::remove_file(tmp.path().join("compacting")).unwrap();
+    let receipt = terminal_receipt(&st, id, &launch).await;
+
+    assert_eq!(receipt["outcome"], "submitted", "{receipt}");
+    assert!(!tmp.path().join("input-while-compacting").exists());
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("input-calls"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["load-buffer", "paste-buffer", "send-keys"]
+    );
+}
+
+#[tokio::test]
+async fn disconnected_client_gets_a_refusal_when_compaction_outlasts_the_bound() {
+    crate::prompt_delivery::compaction::set_queue_wait_for_test(Duration::from_millis(1500));
+    let tmp = tempfile::TempDir::new().unwrap();
+    let id = "claude-disconnect-refused";
+    let launch = seed_claude_prompt_session(tmp.path(), id);
+    let st = state(tmp.path(), Some(TOKEN), compaction_tmux(tmp.path(), true));
+    let record = load_session_record(&st.context, id).unwrap();
+    crate::activity::activate_runtime(&st.context, &record).unwrap();
+
+    submit_then_disconnect(&st, id, &launch).await;
+    let receipt = terminal_receipt(&st, id, &launch).await;
+
+    assert_eq!(receipt["outcome"], "refused", "{receipt}");
+    assert_eq!(
+        receipt["code"], "claude-compaction-in-progress",
+        "{receipt}"
+    );
+    assert!(!tmp.path().join("input-while-compacting").exists());
+    assert!(!tmp.path().join("input-calls").exists());
+}
+
+#[tokio::test]
+async fn same_key_retry_during_the_wait_is_pending_and_never_pastes_twice() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let id = "claude-disconnect-pending";
+    let launch = seed_claude_prompt_session(tmp.path(), id);
+    let st = state(tmp.path(), Some(TOKEN), compaction_tmux(tmp.path(), true));
+    let record = load_session_record(&st.context, id).unwrap();
+    crate::activity::activate_runtime(&st.context, &record).unwrap();
+
+    submit_then_disconnect(&st, id, &launch).await;
+    let (status, body) = submit(&st, id, &launch).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["data"]["receipt"]["outcome"], "pending", "{body}");
+    fs::remove_file(tmp.path().join("compacting")).unwrap();
+    let receipt = terminal_receipt(&st, id, &launch).await;
+
+    assert_eq!(receipt["outcome"], "submitted", "{receipt}");
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("input-calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        3,
+        "exactly one paste"
+    );
+}
