@@ -195,3 +195,119 @@ fn a_recent_observation_before_stop_cannot_admit_or_authorize_codex() {
     fixture.record.agent = "codex".into();
     assert!(fixture.admission().idle_at("admission", at(30)).is_err());
 }
+
+const PROVIDER_SESSION: &str = "00000000-0000-4000-8000-000000000001";
+
+/// A Stop ten minutes old that never received `idle_prompt`, with no cached
+/// structured sample and a stub `claude agents --json` on `$bin_dir`.
+fn stop_without_completion(bin_dir: &Path, stub_body: &str) -> (Fixture, std::path::PathBuf) {
+    let calls = bin_dir.join("calls");
+    let bin = bin_dir.join("claude");
+    fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\n[ -n \"$STUB_PROBE\" ] && exit 0\nprintf 'x\\n' >> '{}'\n{stub_body}\n",
+            calls.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    // A sibling fork can hold the write descriptor until it execs (ETXTBSY).
+    nils_test_support::cmd::retry_executable_file_busy(|| {
+        std::process::Command::new(&bin)
+            .env("STUB_PROBE", "1")
+            .status()
+    })
+    .unwrap();
+    let mut fixture = Fixture::new();
+    let ago = |seconds: i64| {
+        jiff::Timestamp::now()
+            .checked_sub(jiff::SignedDuration::from_secs(seconds))
+            .unwrap()
+            .to_string()
+    };
+    let (started, stopped) = (ago(660), ago(600));
+    fixture.edit("activity.json", |d| {
+        d["state"]["phase_changed_at"] = json!(started);
+        d["state"]["current_turn"]["started_at"] = json!(started);
+        d["last_provider_event_at"] = json!(stopped);
+        d["last_event_at"] = json!(stopped);
+    });
+    fs::remove_file(fixture.path("activity.shadow.json")).unwrap();
+    let mut record = serde_json::to_value(&fixture.record).unwrap();
+    record["provider_resume"] = json!({"provider":"claude", "session_id":PROVIDER_SESSION,
+        "captured_at":"2000-01-01T00:00:00Z", "capture_method":"test", "resume_args":[]});
+    fixture.record = serde_json::from_value(record).unwrap();
+    // The sampler re-reads the stored record before it keeps a sample.
+    crate::write_session_record(&fixture.context, &fixture.record).unwrap();
+    (fixture, calls)
+}
+
+fn listing(status: &str) -> String {
+    format!("printf '%s\\n' '[{{\"sessionId\":\"{PROVIDER_SESSION}\",\"status\":\"{status}\"}}]'")
+}
+
+fn call_count(calls: &Path) -> usize {
+    fs::read_to_string(calls).map_or(0, |calls| calls.lines().count())
+}
+
+#[test]
+fn exact_stop_without_cached_sample_is_admitted_by_one_live_idle_sample() {
+    let lock = nils_test_support::GlobalStateLock::new();
+    let stubs = tempfile::tempdir().unwrap();
+    let (fixture, calls) = stop_without_completion(stubs.path(), &listing("idle"));
+    let _bin = nils_test_support::EnvGuard::set(
+        &lock,
+        "AGENT_SESSION_CLAUDE_BIN",
+        stubs.path().join("claude").to_str().unwrap(),
+    );
+    let admission = fixture.admission();
+    admission
+        .idle_at("admission", jiff::Timestamp::now())
+        .expect("a live post-Stop idle sample admits the wake");
+    admission
+        .idle_at("claimed", jiff::Timestamp::now())
+        .expect("the admitted proof is rechecked from the stored sample");
+    assert_eq!(call_count(&calls), 1);
+    let stored: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.path("activity.shadow.json")).unwrap()).unwrap();
+    assert_eq!(stored["observation"]["rule_id"], "claude_agents_idle");
+    assert_eq!(stored["activity_revision"], 3);
+}
+
+#[test]
+fn exact_stop_without_cached_sample_stays_refused_unless_live_sample_is_idle() {
+    for (case, body) in [
+        ("busy", listing("busy")),
+        ("waiting", listing("waiting")),
+        ("unmatched", "printf '[]'".to_string()),
+        ("unavailable", "exit 1".to_string()),
+    ] {
+        let lock = nils_test_support::GlobalStateLock::new();
+        let stubs = tempfile::tempdir().unwrap();
+        let (fixture, calls) = stop_without_completion(stubs.path(), &body);
+        let _bin = nils_test_support::EnvGuard::set(
+            &lock,
+            "AGENT_SESSION_CLAUDE_BIN",
+            stubs.path().join("claude").to_str().unwrap(),
+        );
+        let admission = fixture.admission();
+        for _ in 0..2 {
+            let error = admission
+                .idle_at("admission", jiff::Timestamp::now())
+                .expect_err(case);
+            // The stored sample may surface as the unobservable refusal once
+            // serve's own projection reads it; both are existing refusals.
+            assert!(
+                matches!(
+                    error.code(),
+                    "send-completion-evidence-missing" | "send-idle-unobservable"
+                ),
+                "{case}: {}",
+                error.code()
+            );
+        }
+        // The stored sample is reused for one sampler interval.
+        assert_eq!(call_count(&calls), 1, "{case}");
+    }
+}

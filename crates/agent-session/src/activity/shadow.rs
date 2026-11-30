@@ -224,61 +224,68 @@ fn schedule_sample(
     };
     thread::spawn(move || {
         let _permit = permit;
-        let dir = session_dir(&context, &record.id);
-        let path = dir.join(SHADOW_FILE);
-        let Some(_lock) = acquire_shadow_lock(&dir) else {
-            return;
-        };
-        let previous = read_current(&path, &record);
-        if previous.as_ref().is_some_and(|cached| {
-            is_recent(&cached.observation.observed_at, SAMPLE_INTERVAL_SECONDS)
-        }) {
-            return;
-        }
-        let observation = sample(&record, &tmux_bin, &state.phase);
-        let Ok(current) = crate::load_session_record(&context, &record.id) else {
-            return;
-        };
-        let Some(runtime) = current.runtime.as_ref() else {
-            return;
-        };
-        let Some(sampled_runtime) = record.runtime.as_ref() else {
-            return;
-        };
-        if runtime.launch_id != sampled_runtime.launch_id
-            || runtime.generation != sampled_runtime.generation
-            || current.tmux_session != record.tmux_session
-            || super::state_for_view(&context, &current)
-                .is_none_or(|current| current.revision != state.revision)
-        {
-            return;
-        }
-        let interrupt_since = is_interrupt_rule(&record.agent, &observation.rule_id).then(|| {
-            previous
-                .as_ref()
-                .filter(|previous| {
-                    previous.activity_revision == Some(state.revision)
-                        && previous.observation.rule_id == observation.rule_id
-                        && is_recent(
-                            &previous.observation.observed_at,
-                            SAMPLE_INTERVAL_SECONDS * 2,
-                        )
-                })
-                .and_then(|previous| previous.interrupt_since.clone())
-                .unwrap_or_else(|| observation.observed_at.clone())
-        });
-        let document = ShadowDocument {
-            schema_version: SHADOW_DOCUMENT_VERSION.to_string(),
-            runtime_id: runtime.launch_id.clone(),
-            runtime_generation: runtime.generation,
-            observation,
-            activity_revision: Some(state.revision),
-            interrupt_since,
-        };
-        if let Ok(bytes) = serde_json::to_vec_pretty(&document) {
-            let _ = write_atomic(&path, &bytes, SECRET_FILE_MODE);
-        }
+        take_sample(&context, &record, &tmux_bin, &state);
     });
+}
+
+/// One sample, stored under the same runtime and revision fences for every
+/// caller. A stored sample newer than one sampler interval is reused.
+fn take_sample(context: &CliContext, record: &SessionRecord, tmux_bin: &Path, state: &TurnState) {
+    let dir = session_dir(context, &record.id);
+    let path = dir.join(SHADOW_FILE);
+    let Some(_lock) = acquire_shadow_lock(&dir) else {
+        return;
+    };
+    let previous = read_current(&path, record);
+    if previous
+        .as_ref()
+        .is_some_and(|cached| is_recent(&cached.observation.observed_at, SAMPLE_INTERVAL_SECONDS))
+    {
+        return;
+    }
+    let observation = sample(record, tmux_bin, &state.phase);
+    let Ok(current) = crate::load_session_record(context, &record.id) else {
+        return;
+    };
+    let Some(runtime) = current.runtime.as_ref() else {
+        return;
+    };
+    let Some(sampled_runtime) = record.runtime.as_ref() else {
+        return;
+    };
+    if runtime.launch_id != sampled_runtime.launch_id
+        || runtime.generation != sampled_runtime.generation
+        || current.tmux_session != record.tmux_session
+        || super::state_for_view(context, &current)
+            .is_none_or(|current| current.revision != state.revision)
+    {
+        return;
+    }
+    let interrupt_since = is_interrupt_rule(&record.agent, &observation.rule_id).then(|| {
+        previous
+            .as_ref()
+            .filter(|previous| {
+                previous.activity_revision == Some(state.revision)
+                    && previous.observation.rule_id == observation.rule_id
+                    && is_recent(
+                        &previous.observation.observed_at,
+                        SAMPLE_INTERVAL_SECONDS * 2,
+                    )
+            })
+            .and_then(|previous| previous.interrupt_since.clone())
+            .unwrap_or_else(|| observation.observed_at.clone())
+    });
+    let document = ShadowDocument {
+        schema_version: SHADOW_DOCUMENT_VERSION.to_string(),
+        runtime_id: runtime.launch_id.clone(),
+        runtime_generation: runtime.generation,
+        observation,
+        activity_revision: Some(state.revision),
+        interrupt_since,
+    };
+    if let Ok(bytes) = serde_json::to_vec_pretty(&document) {
+        let _ = write_atomic(&path, &bytes, SECRET_FILE_MODE);
+    }
 }
 
 fn sampler_permit() -> Option<SamplerPermit> {
