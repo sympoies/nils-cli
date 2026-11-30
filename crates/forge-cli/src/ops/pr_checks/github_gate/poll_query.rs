@@ -4,7 +4,7 @@
 //! same response keeps the exact-head property of the REST reads.
 use super::*;
 
-const QUERY: &str = "query ForgeCheckPoll($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid baseRefName url commits(last:1){nodes{commit{oid checkSuites(first:100){totalCount nodes{databaseId app{databaseId name} workflowRun{workflow{name}} checkRuns(first:100){totalCount nodes{name status conclusion detailsUrl startedAt completedAt}}}} status{contexts{context state targetUrl createdAt}}}}}}}}";
+const QUERY: &str = "query ForgeCheckPoll($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid baseRefName url commits(last:1){nodes{commit{oid checkSuites(first:100){totalCount nodes{databaseId app{databaseId name} workflowRun{workflow{name}} checkRuns(first:100,filterBy:{checkType:LATEST}){totalCount nodes{name status conclusion detailsUrl startedAt completedAt}}}} status{contexts{context state targetUrl createdAt}}}}}}}}";
 
 /// Read the head rows of pull request `number` in `repo` with one call.
 pub(super) fn read<R: BackendRunner>(
