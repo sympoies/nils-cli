@@ -1,4 +1,5 @@
 use super::*;
+use crate::session_dir;
 use pretty_assertions::assert_eq;
 
 fn context(temp: &tempfile::TempDir) -> CliContext {

@@ -483,16 +483,31 @@ pub(super) async fn submit_structured_prompt_handler_with_fence(
         ) {
             return envelope_err(err);
         }
-        return submit_claude_structured_prompt_keyed(
-            &state,
-            &record,
-            &launch_id,
-            expected_session_incarnation,
-            &text,
-            CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
-            expected_session_incarnation.zip(request_id.as_deref()),
-        )
-        .await;
+        return match expected_session_incarnation.zip(request_id.as_deref()) {
+            Some(keyed) => {
+                submit_claude_structured_prompt_keyed(
+                    &state,
+                    &record,
+                    &launch_id,
+                    expected_session_incarnation,
+                    &text,
+                    CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
+                    Some(keyed),
+                )
+                .await
+            }
+            None => {
+                submit_claude_structured_prompt(
+                    &state,
+                    &record,
+                    &launch_id,
+                    expected_session_incarnation,
+                    &text,
+                    CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
+                )
+                .await
+            }
+        };
     }
     if !codex_app_server::runtime_is_supported(&record) {
         return status_json(

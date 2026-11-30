@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::{Outcome, Receipt, ResultRecord, store};
-use crate::{CliContext, session_dir};
+use crate::CliContext;
 
 /// Detached attempts one session may hold at once. Each is a bounded wait.
 const MAX_ATTEMPTS_PER_SESSION: usize = 8;
