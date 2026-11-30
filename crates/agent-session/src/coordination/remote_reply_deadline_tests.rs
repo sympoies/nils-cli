@@ -62,6 +62,7 @@ fn reply_deadline_remote_outbox_acceptance_and_replay_clear_original_obligation(
         expected_recipient_incarnation: None,
         category: None,
         forward: None,
+        expect_label: None,
     };
     let outcome = submit(
         &context,
@@ -145,6 +146,7 @@ fn accepted_reply_crash_gap_is_reconciled_without_resubmission() {
             expected_recipient_incarnation: None,
             category: None,
             forward: None,
+            expect_label: None,
         },
     )
     .unwrap();

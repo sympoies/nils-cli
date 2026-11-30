@@ -57,10 +57,11 @@ agent-session message reminder --session ID [--capability-file FILE]
 The `send --reply-to` form without an explicit destination requires a
 service-origin parent. It and `message reply` follow the
 [service recipient contract](coordination-mailbox-v1.md#service-recipients).
-For a local session destination, `--expect-label` checks the workflow label
-atomically with enqueueing. A mismatch exits `75` with `send-label-mismatch`.
-Remote destinations and service replies refuse the option with exit `69`
-and `send-label-unsupported`. See the
+For a session destination, `--expect-label` checks the workflow label
+atomically with delivery, on this host or on the receiving daemon of a
+federated destination. A local mismatch exits `75` with `send-label-mismatch`;
+a federated mismatch is reported by `message delivery`. Service replies refuse
+the option with exit `69` and `send-label-unsupported`. See the
 [workflow label precondition](send-v1.md#workflow-label-precondition).
 
 JSON uses the existing `cli.agent-session.<command>.v1` success/error envelope

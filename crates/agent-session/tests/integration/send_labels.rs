@@ -174,33 +174,6 @@ fn send_labels_matching_local_and_unguarded_enqueue_and_replay() {
 }
 
 #[test]
-fn send_labels_remote_expectation_refuses_before_outbox() {
-    let fixture = Fixture::new();
-    assert_error(
-        fixture.send(
-            "remote",
-            &[
-                "--to",
-                "recipient",
-                "--to-machine",
-                "other",
-                "--expect-label",
-                "assignment=current",
-            ],
-        ),
-        69,
-        "send-label-unsupported",
-    );
-    assert!(
-        !fixture
-            .state
-            .join("coordination/federation-journal.json")
-            .exists()
-    );
-    assert!(fixture.inbox().is_empty());
-}
-
-#[test]
 fn send_labels_terminal_refuses_before_writing_and_delivers_on_match() {
     let fixture = Fixture::new();
     fixture.set_label("current");

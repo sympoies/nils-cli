@@ -688,6 +688,7 @@ fn send(
         expected_recipient_incarnation: None,
         category: Some(crate::cli::MessageCategory::Report),
         forward: None,
+        expect_label: None,
     };
     let remote_digest = crate::coordination::digest_bytes(
         &serde_json::to_vec(&remote_request).map_err(|_| error())?,

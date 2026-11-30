@@ -23,18 +23,23 @@ pub(crate) fn cli_send(
     context: &CliContext,
     args: crate::cli::MessageSendArgs,
     recipient: &str,
+    label: Option<&crate::metadata::send_labels::Label<'_>>,
 ) -> Result<Value, CliError> {
     super::super::mailbox::parse_reply_by(args.reply_by.as_deref())?;
     let body = super::super::mailbox::read_body(&args.body_file)?;
+    let mut request = with_category(
+        json!({"to_machine":args.to_machine,"to_session":recipient,"body":body,"idempotency_key":args.idempotency_key,"reply_to":args.reply_to,"expires_in":args.expires_in,"reply_by":args.reply_by,"reply_revision":null}),
+        args.category,
+    );
+    if let Some(label) = label {
+        request["expect_label"] = json!(label);
+    }
     local_request(
         context,
         &args.from_session,
         args.capability_file.as_deref(),
         &format!("/sessions/{}/messages/remote/v1", args.from_session),
-        Some(with_category(
-            json!({"to_machine":args.to_machine,"to_session":recipient,"body":body,"idempotency_key":args.idempotency_key,"reply_to":args.reply_to,"expires_in":args.expires_in,"reply_by":args.reply_by,"reply_revision":null}),
-            args.category,
-        )),
+        Some(request),
     )
 }
 pub(crate) fn cli_reply(

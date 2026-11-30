@@ -157,7 +157,9 @@ The label comparison is atomic with respect to the setter. The observation
 limits below still apply to terminal and provider state.
 
 An explicit `--to-machine` naming the local machine uses the local mailbox
-transaction. A different machine or a destination resolved as a service reply
+transaction. A different machine uses the
+[federated conditional send](coordination-federation-v1.md#conditional-send).
+A destination resolved as a service reply
 exits `69` with `send-label-unsupported` before outbox creation. A retained
 successful mailbox receipt replays for an identical request even after a
 rotation. Changing the expected label while reusing that idempotency key

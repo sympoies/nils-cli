@@ -81,6 +81,7 @@ fn envelope(config: &Config, item: &Retained, sender: &Address) -> Envelope<Orig
         reply_depth: 0,
         category: Some(crate::cli::MessageCategory::Report),
         forwarding: None,
+        expect_label: None,
     }
 }
 

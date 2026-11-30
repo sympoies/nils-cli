@@ -29,7 +29,14 @@ pub(super) fn select(journal: &Journal) -> &'static str {
             .retained
             .iter()
             .any(|entry| entry.category.is_some() || entry.forwarding.is_some());
-    if journal.schema_version == SUPPRESSION_JOURNAL_VERSION
+    if journal.schema_version == LABEL_JOURNAL_VERSION
+        || journal
+            .remote_outbox
+            .iter()
+            .any(|entry| entry.envelope.expect_label.is_some())
+    {
+        LABEL_JOURNAL_VERSION
+    } else if journal.schema_version == SUPPRESSION_JOURNAL_VERSION
         || journal
             .retained
             .iter()

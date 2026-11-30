@@ -15,12 +15,20 @@ pub(crate) use delivery_notice::State as NoticeState;
 #[path = "remote_delivery_lookup.rs"]
 mod delivery_lookup;
 pub(crate) use delivery_lookup::delivery;
+#[path = "remote_send_label.rs"]
+mod send_label;
+pub(crate) use send_label::Expectation;
+#[path = "remote_relay_error.rs"]
+mod relay;
+use relay::relay_error;
+pub(super) use relay::relay_reason_code;
 
 const JOURNAL_VERSION: &str = "agent-session.federation-journal.v2";
 const EXTENDED_JOURNAL_VERSION: &str = "agent-session.federation-journal.v3";
 const REFUSAL_JOURNAL_VERSION: &str = "agent-session.federation-journal.v5";
 const AUDIT_JOURNAL_VERSION: &str = "agent-session.federation-journal.v4";
 const SUPPRESSION_JOURNAL_VERSION: &str = "agent-session.federation-journal.v6";
+const LABEL_JOURNAL_VERSION: &str = "agent-session.federation-journal.v7";
 const LEGACY_JOURNAL_VERSION: &str = "agent-session.federation-journal.v1";
 const JOURNAL_FILE: &str = "federation-journal.json";
 const MAX_QUOTA_TEXT_BYTES: usize = 128;
@@ -39,6 +47,7 @@ const RECEIVE_INCARNATION: &str = "v1";
 const RECEIVE_OPERATION: &str = "remote-message-receive";
 const ENVELOPE_VERSION: &str = "agent-session.remote-message.v1";
 const ENVELOPE_V2: &str = "agent-session.remote-message.v2";
+const ENVELOPE_V3: &str = "agent-session.remote-message.v3";
 const SERVICE_ENVELOPE_V2: &str = "agent-session.remote-service-message.v2";
 const DELIVERY_VERSION: &str = "agent-session.remote-delivery.v1";
 /// Queued (undelivered) envelopes for one destination machine. Each carries its
@@ -180,6 +189,8 @@ pub(crate) struct Envelope<F = Address> {
     pub category: Option<crate::cli::MessageCategory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forwarding: Option<super::forwarding::Provenance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_label: Option<Expectation>,
 }
 impl<F: Into<Origin>> Envelope<F> {
     fn into_origin(self) -> Envelope<Origin> {
@@ -197,6 +208,7 @@ impl<F: Into<Origin>> Envelope<F> {
             reply_depth: self.reply_depth,
             category: self.category,
             forwarding: self.forwarding,
+            expect_label: self.expect_label,
         }
     }
 }
@@ -442,6 +454,7 @@ fn read_journal(context: &CliContext) -> Result<Journal, CliError> {
                 | AUDIT_JOURNAL_VERSION
                 | REFUSAL_JOURNAL_VERSION
                 | SUPPRESSION_JOURNAL_VERSION => true,
+                LABEL_JOURNAL_VERSION => true,
                 LEGACY_JOURNAL_VERSION => journal.retained.is_empty(),
                 _ => false,
             };
@@ -532,6 +545,8 @@ pub(crate) struct Submit {
     pub category: Option<crate::cli::MessageCategory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward: Option<super::forwarding::Request>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_label: Option<Expectation>,
 }
 
 pub(super) fn recipient_not_discovered_message() -> String {
@@ -605,69 +620,6 @@ fn local_daemon_error(value: &Value) -> CliError {
         text("/error/message").unwrap_or("local agent-session daemon rejected the request"),
         details,
     )
-}
-pub(super) fn relay_reason_code(code: &str) -> Option<&'static str> {
-    [
-        "unauthorized",
-        "ownership-unknown",
-        "origin-forbidden",
-        "principal-forbidden",
-        "machine-forbidden",
-        "federation-disabled",
-        "coordination-unauthorized",
-        "ownership-not-found",
-        "ownership-mismatch",
-        "session-incarnation-conflict",
-        "message-not-found",
-        "remote-messaging-unsupported",
-        "remote-message-invalid",
-        "quota-exceeded",
-        "rate-limited",
-        "idempotency-key-conflict",
-        "message-expired",
-        "message-revision-conflict",
-        "message-category-conflict",
-        "message-forward-loop",
-        "message-forward-depth-exceeded",
-        "message-forward-invalid",
-        "notification-policy-invalid",
-    ]
-    .into_iter()
-    .find(|known| *known == code)
-}
-/// Relay refusals keep only allowlisted codes and the content-free quota fields.
-fn relay_error(value: &Value) -> CliError {
-    let code = value
-        .pointer("/error/code")
-        .and_then(Value::as_str)
-        .unwrap_or("remote-messaging-unavailable");
-    let code = relay_reason_code(code).unwrap_or("remote-messaging-unavailable");
-    // Preserve only this fixed retry classification, never remote diagnostics.
-    let code = if code == "remote-messaging-unsupported"
-        && value
-            .pointer("/error/details/messaging_unavailable_reason")
-            .and_then(Value::as_str)
-            == Some("coordination-unavailable")
-    {
-        "coordination-unavailable"
-    } else {
-        code
-    };
-    let mut details = (code == "quota-exceeded")
-        .then(|| QuotaRefusal::from_details(value.pointer("/error/details")))
-        .flatten()
-        .map(|details| json!(details));
-    let mut message = "remote mailbox request was rejected".to_string();
-    if let Some(details) = details.as_mut()
-        && details["quota"]
-            .as_str()
-            .is_some_and(super::mailbox::recipient_quota)
-    {
-        details["recovery"] = super::mailbox::quota_recovery();
-        message.push_str("; ");
-        message.push_str(&super::mailbox::quota_recovery_hint());
-    }
-    CliError::data(code, message, details)
 }
 pub(crate) fn peers(
     context: &CliContext,
@@ -799,6 +751,7 @@ where
         expected_recipient_incarnation: args.expected_recipient_incarnation,
         category: args.category,
         forward: None,
+        expect_label: None,
     };
     submit_origin(
         context,
@@ -847,6 +800,16 @@ where
             || args.reply_revision.is_some()
             || args.expires_in.is_some()
             || args.reply_by.is_some())
+    {
+        return Err(invalid());
+    }
+    // A precondition belongs to a first-hand session send; no other shape carries one.
+    let session_origin = matches!(origin, Origin::Session(_));
+    if let Some(label) = &args.expect_label
+        && !label.sendable(
+            session_origin,
+            args.forward.is_some() || args.reply_to.is_some(),
+        )
     {
         return Err(invalid());
     }
@@ -1075,8 +1038,12 @@ where
         None
     };
     let envelope = Envelope {
-        schema_version: envelope_version(&origin, args.category.is_some() || forwarding.is_some())
-            .into(),
+        schema_version: envelope_version(
+            &origin,
+            args.category.is_some() || forwarding.is_some(),
+            args.expect_label.is_some(),
+        )
+        .into(),
         message_id: uuid::Uuid::new_v4().to_string(),
         from: origin.clone(),
         to: destination,
@@ -1092,6 +1059,7 @@ where
         reply_depth,
         category: args.category,
         forwarding,
+        expect_label: args.expect_label.clone(),
     };
     // Authenticate again after discovery, then persist without any network-held locks.
     let _source_lock = if matches!(origin, Origin::Session(_)) {
@@ -1409,12 +1377,15 @@ pub(crate) fn drain_with_notice_state(
                 ) {
                     // A previous unconfirmed attempt may already have persisted.
                     // Later admission failure cannot establish nondelivery.
-                    current.state = if current.attempts > 1 {
-                        "delivery-unknown"
-                    } else {
-                        "rejected"
-                    }
-                    .into();
+                    // A label mismatch is checked after durable replay, so an earlier
+                    // attempt cannot have persisted; it is a definitive refusal.
+                    current.state =
+                        if current.attempts > 1 && error.code() != "send-label-mismatch" {
+                            "delivery-unknown"
+                        } else {
+                            "rejected"
+                        }
+                        .into();
                 }
             }
         }
@@ -1567,6 +1538,7 @@ where
         reply_depth: 0,
         category: args.category,
         forwarding: None,
+        expect_label: None,
     };
     receive_admitted(
         context,
@@ -1609,7 +1581,14 @@ fn receive_admitted(
         != envelope_version(
             &envelope.from,
             envelope.category.is_some() || envelope.forwarding.is_some(),
+            envelope.expect_label.is_some(),
         )
+        || envelope.expect_label.as_ref().is_some_and(|label| {
+            !label.sendable(
+                matches!(envelope.from, Origin::Session(_)),
+                envelope.forwarding.is_some() || envelope.reply_to.is_some(),
+            )
+        })
         || uuid::Uuid::parse_str(&envelope.message_id).is_err()
         || envelope.to.machine != machine
         || envelope.body.is_empty()
@@ -1687,6 +1666,11 @@ fn receive_admitted(
             "remote recipient was replaced",
             None,
         ));
+    }
+    // The session lock above spans this comparison and the registry save, so a
+    // label rotation cannot interleave. A mismatch persists nothing.
+    if let Some(label) = &envelope.expect_label {
+        label.admit(&recipient, &envelope.to.session_id)?;
     }
     if locked
         .registry
@@ -1869,7 +1853,10 @@ pub(crate) fn daemon_endpoint(
     }
     Ok((url, endpoint["machine"].as_str().map(str::to_owned)))
 }
-fn envelope_version(origin: &Origin, extended: bool) -> &str {
+fn envelope_version(origin: &Origin, extended: bool, labeled: bool) -> &str {
+    if labeled {
+        return ENVELOPE_V3;
+    }
     if !extended {
         return origin.wire_version();
     }
@@ -1956,6 +1943,7 @@ pub(crate) fn reply_replay(
         expected_recipient_incarnation: None,
         category: args.category,
         forward: None,
+        expect_label: None,
     };
     let digest = digest_bytes(&serde_json::to_vec(&submission).map_err(|_| invalid())?);
     if digest != item.request_digest {
@@ -2008,6 +1996,10 @@ mod inbox_regressions;
 #[cfg(test)]
 #[path = "remote_delivery_failure_regressions.rs"]
 mod delivery_failure_regressions;
+
+#[cfg(test)]
+#[path = "remote_send_label_tests.rs"]
+mod send_label_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2159,6 +2151,7 @@ mod tests {
                 expected_recipient_incarnation: Some("supported-incarnation".into()),
                 category: None,
                 forward: None,
+                expect_label: None,
             };
             let result = submit(&context, &config, "recipient", TOKEN, args.clone());
             server.join().unwrap();
@@ -2285,6 +2278,7 @@ mod tests {
                 expected_recipient_incarnation: None,
                 category: None,
                 forward: None,
+                expect_label: None,
             };
             let error = submit(&context, &config, "recipient", TOKEN, args).unwrap_err();
             server.join().unwrap();
@@ -2380,6 +2374,7 @@ mod tests {
         Envelope {
             category: None,
             forwarding: None,
+            expect_label: None,
             schema_version: ENVELOPE_VERSION.into(),
             message_id: uuid::Uuid::new_v4().to_string(),
             from: Address {
@@ -2810,6 +2805,7 @@ mod tests {
         let args = Submit {
             category: None,
             forward: None,
+            expect_label: None,
 
             to_machine: "source".into(),
             to_session: "recipient".into(),
@@ -3002,6 +2998,7 @@ mod tests {
         let args = Submit {
             category: None,
             forward: None,
+            expect_label: None,
 
             to_machine: "other".into(),
             to_session: "other-agent".into(),
@@ -3293,6 +3290,7 @@ mod tests {
         Submit {
             category: None,
             forward: None,
+            expect_label: None,
             expected_recipient_incarnation: None,
             to_machine: "source".into(),
             to_session: "recipient".into(),
@@ -3986,6 +3984,7 @@ mod tests {
                 expected_recipient_incarnation: None,
                 category: None,
                 forward: None,
+                expect_label: None,
             },
         )
         .expect("supported duplicate of selected incarnation");
