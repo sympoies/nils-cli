@@ -15,6 +15,8 @@ use crate::error::ForgeError;
 use crate::ops;
 use crate::provider::ProviderHint;
 
+mod parse_errors;
+use parse_errors::{detect_format_from_argv, render_clap_message};
 mod release;
 pub use release::*;
 
@@ -97,6 +99,11 @@ pub struct Cli {
     /// mutation. Read-only preflight calls may still run.
     #[arg(long, global = true, action = ArgAction::SetTrue)]
     pub dry_run: bool,
+
+    /// Caller label recorded in identity audit records (`[a-z0-9._:-]`, at most
+    /// 64 bytes). Overrides `FORGE_CALLER_SITE`.
+    #[arg(long, global = true, value_name = "LABEL")]
+    pub caller_site: Option<String>,
 
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -1858,6 +1865,9 @@ pub use crate::ops::pr_wait_checks::discovery::dispatch;
 pub(crate) fn dispatch_parsed(cli: Cli) -> i32 {
     let global: GlobalFlags = (&cli).into();
     let format = global.output_format();
+    if let Err(error) = crate::caller_site::apply(cli.caller_site.as_deref()) {
+        return error.emit(format);
+    }
     let _identity_scope = match crate::identity::scope(&cli, &global) {
         Ok(scope) => scope,
         Err(error) => {
@@ -2222,45 +2232,6 @@ pub(crate) fn parse_or_exit(args: Vec<OsString>) -> Result<Cli, i32> {
             Err(emit_parse_error(BINARY, format, code, &message))
         }
     }
-}
-
-/// Scan raw argv for `--format json`, `--format=json`, or the (forbidden but
-/// pre-parse-time) `--json` token so parse errors render as the JSON envelope
-/// when the caller asked for JSON.
-fn detect_format_from_argv(argv: &[OsString]) -> OutputFormat {
-    let mut iter = argv.iter().skip(1);
-    while let Some(arg) = iter.next() {
-        let Some(s) = arg.to_str() else { continue };
-        if s == "--format"
-            && let Some(next) = iter.next()
-            && let Some(value) = next.to_str()
-            && value.eq_ignore_ascii_case("json")
-        {
-            return OutputFormat::Json;
-        }
-        if let Some(rest) = s.strip_prefix("--format=")
-            && rest.eq_ignore_ascii_case("json")
-        {
-            return OutputFormat::Json;
-        }
-    }
-    OutputFormat::Text
-}
-
-/// Reduce clap's multi-line error rendering to a single, terse message
-/// suitable for the envelope's `error.message` field.
-fn render_clap_message(err: &clap::Error) -> String {
-    err.to_string()
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .map(|line| {
-            let line = line.trim();
-            line.strip_prefix("error:")
-                .map(str::trim)
-                .unwrap_or(line)
-                .to_string()
-        })
-        .unwrap_or_else(|| "command-line parse failed".to_string())
 }
 
 /// Emit a clap-generated shell-completion script to stdout. The bash output
