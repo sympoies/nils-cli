@@ -1,6 +1,5 @@
 use super::*;
 use pretty_assertions::assert_eq;
-use std::time::Duration;
 
 fn context(temp: &tempfile::TempDir) -> CliContext {
     CliContext {
@@ -9,8 +8,9 @@ fn context(temp: &tempfile::TempDir) -> CliContext {
     }
 }
 
-fn after_marker() -> SystemTime {
-    SystemTime::now() + Duration::from_secs(60)
+/// A marker as another boot left it.
+fn from_previous_boot(context: &CliContext, receipt: &Receipt) {
+    fs::write(marker_path(context, receipt), "previous-boot").unwrap();
 }
 
 fn claim(context: &CliContext, key: &str) -> Receipt {
@@ -29,6 +29,7 @@ fn restart_turns_a_waiting_claim_into_a_terminal_refusal_without_a_paste() {
     Marker::new(&context, "waiting-session", "launch-1", "restarted")
         .begin()
         .unwrap();
+    from_previous_boot(&context, &receipt);
     assert_eq!(
         store::lookup(&context, &receipt)
             .unwrap()
@@ -38,7 +39,7 @@ fn restart_turns_a_waiting_claim_into_a_terminal_refusal_without_a_paste() {
         Outcome::Pending
     );
 
-    assert_eq!(abandon_unfinished(&context, after_marker()), 1);
+    assert_eq!(abandon_unfinished(&context), 1);
 
     let result = store::lookup(&context, &receipt).unwrap().unwrap();
     assert_eq!(result.receipt.outcome, Outcome::Refused);
@@ -52,7 +53,7 @@ fn a_claim_without_a_marker_stays_unknown_after_a_restart() {
     let context = context(&temp);
     let receipt = claim(&context, "dispatching");
 
-    assert_eq!(abandon_unfinished(&context, after_marker()), 0);
+    assert_eq!(abandon_unfinished(&context), 0);
 
     assert_eq!(
         store::lookup(&context, &receipt)
@@ -77,18 +78,56 @@ fn a_session_holds_a_bounded_number_of_detached_attempts() {
 }
 
 #[test]
-fn a_marker_written_after_boot_belongs_to_a_live_attempt() {
+fn a_marker_of_this_boot_belongs_to_a_live_attempt() {
     let temp = tempfile::tempdir().unwrap();
     let context = context(&temp);
     let receipt = claim(&context, "live");
     Marker::new(&context, "waiting-session", "launch-1", "live")
         .begin()
         .unwrap();
-    let boot = SystemTime::now() - Duration::from_secs(60);
 
-    assert_eq!(abandon_unfinished(&context, boot), 0);
+    assert_eq!(abandon_unfinished(&context), 0);
 
     assert!(active(&context, &receipt));
+}
+
+#[test]
+fn an_abandoned_attempt_never_pastes() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = context(&temp);
+    let receipt = claim(&context, "abandoned-before-paste");
+    let marker = Marker::new(
+        &context,
+        "waiting-session",
+        "launch-1",
+        "abandoned-before-paste",
+    );
+    marker.begin().unwrap();
+
+    // The attempt future is dropped while its delivery is already in flight.
+    drop(AttemptGuard::new(&context, receipt.clone()));
+
+    assert_eq!(
+        store::lookup(&context, &receipt)
+            .unwrap()
+            .unwrap()
+            .receipt
+            .outcome,
+        Outcome::Refused
+    );
+    assert!(
+        marker.end().is_err(),
+        "the delivery must not paste after the receipt became a refusal"
+    );
+}
+
+#[test]
+fn an_attempt_that_never_waited_may_paste() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = context(&temp);
+    let marker = Marker::new(&context, "waiting-session", "launch-1", "never-waited");
+
+    assert!(marker.end().is_ok());
 }
 
 #[test]

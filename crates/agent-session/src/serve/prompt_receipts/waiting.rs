@@ -8,11 +8,11 @@
 //! without a result always means nothing was pasted.
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::{Outcome, Receipt, ResultRecord, store};
 use crate::{CliContext, session_dir};
@@ -21,6 +21,12 @@ use crate::{CliContext, session_dir};
 const MAX_ATTEMPTS_PER_SESSION: usize = 8;
 pub(super) const ABANDONED_CODE: &str = "prompt-attempt-abandoned";
 pub(super) const SATURATED_CODE: &str = "prompt-attempts-saturated";
+
+/// Identifies this process: a marker written by another boot has no live owner.
+fn boot_token() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    TOKEN.get_or_init(|| uuid::Uuid::new_v4().to_string())
+}
 
 static ACTIVE: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
 
@@ -67,6 +73,9 @@ pub(super) fn active(context: &CliContext, receipt: &Receipt) -> bool {
 pub(in crate::serve) struct Marker {
     context: CliContext,
     receipt: Receipt,
+    /// Shared by every clone: once the wait was recorded, a missing marker
+    /// means the attempt was abandoned and must not paste.
+    begun: Arc<AtomicBool>,
 }
 
 impl Marker {
@@ -83,6 +92,7 @@ impl Marker {
                 incarnation.to_string(),
                 request_id.to_string(),
             ),
+            begun: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -96,17 +106,33 @@ impl Marker {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&path)
         {
-            Ok(file) => file.sync_all(),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(error) => Err(error),
+            Ok(mut file) => {
+                file.write_all(boot_token().as_bytes())?;
+                file.sync_all()?;
+            }
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            Err(_) => {}
         }
+        self.begun.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
-    /// Called under the record lock right before the paste.
+    /// Called under the record lock right before the paste. Removing the marker
+    /// is the single decision point: if the attempt was abandoned meanwhile the
+    /// marker is gone, and the paste must not happen.
     pub(in crate::serve) fn end(&self) -> io::Result<()> {
         match fs::remove_file(marker_path(&self.context, &self.receipt)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if self.begun.load(Ordering::SeqCst) {
+                    Err(io::Error::other(
+                        "the attempt was abandoned while it waited",
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            Err(error) => Err(error),
+            Ok(()) => Ok(()),
         }
     }
 }
@@ -115,7 +141,7 @@ impl Marker {
 /// the marker removed. An attempt that stops without one (panic, runtime
 /// shutdown) while the marker still proves nothing was pasted is finished as a
 /// terminal refusal instead of staying pending until the next restart.
-pub(super) struct AttemptGuard {
+pub(in crate::serve) struct AttemptGuard {
     context: CliContext,
     receipt: Receipt,
     published: bool,
@@ -137,9 +163,11 @@ impl AttemptGuard {
 
 impl Drop for AttemptGuard {
     fn drop(&mut self) {
-        let marker = marker_path(&self.context, &self.receipt);
-        if !self.published
-            && fs::symlink_metadata(&marker).is_ok()
+        // Removing the marker decides who owns the attempt's end: if the
+        // delivery already took it to paste, this guard wins nothing.
+        let owned = fs::remove_file(marker_path(&self.context, &self.receipt)).is_ok();
+        if owned
+            && !self.published
             && store::lookup_finished(&self.context, &self.receipt).is_none()
         {
             let _ = store::finish_at(
@@ -147,7 +175,6 @@ impl Drop for AttemptGuard {
                 &refusal(self.receipt.clone(), ABANDONED_CODE, 409),
             );
         }
-        let _ = fs::remove_file(marker);
     }
 }
 
@@ -171,11 +198,11 @@ pub(super) fn saturated(receipt: Receipt) -> ResultRecord {
     refusal(receipt, SATURATED_CODE, 429)
 }
 
-/// Boot recovery: no daemon owns a marker that survived a restart, and a marker
-/// means nothing was pasted, so the claim ends as a terminal refusal. Only
-/// markers written before `boot` qualify; a newer one belongs to a live attempt,
-/// so the walk can run in the background while the listener already serves.
-pub(in crate::serve) fn abandon_unfinished(context: &CliContext, boot: SystemTime) -> usize {
+/// Boot recovery: a marker written by another boot has no live owner, and a
+/// marker means nothing was pasted, so the claim ends as a terminal refusal.
+/// A marker carrying this boot's token belongs to a live attempt, so the walk
+/// can run in the background while the listener already serves.
+pub(in crate::serve) fn abandon_unfinished(context: &CliContext) -> usize {
     let Ok(sessions) = fs::read_dir(context.state_dir.join("sessions")) else {
         return 0;
     };
@@ -189,21 +216,18 @@ pub(in crate::serve) fn abandon_unfinished(context: &CliContext, boot: SystemTim
             if marker.extension().and_then(|ext| ext.to_str()) != Some("waiting") {
                 continue;
             }
-            let stale = entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .is_ok_and(|modified| modified < boot);
-            if !stale {
+            if fs::read_to_string(&marker).is_ok_and(|token| token == boot_token()) {
                 continue;
             }
             let claim = marker.with_extension("json");
-            if let Some(receipt) = store::claimed_receipt(&claim)
+            // Winning the removal is what makes the refusal safe to write.
+            if fs::remove_file(&marker).is_ok()
+                && let Some(receipt) = store::claimed_receipt(&claim)
                 && store::lookup_finished(context, &receipt).is_none()
                 && store::finish_at(&claim, &refusal(receipt, ABANDONED_CODE, 409)).is_ok()
             {
                 abandoned += 1;
             }
-            let _ = fs::remove_file(&marker);
         }
     }
     abandoned

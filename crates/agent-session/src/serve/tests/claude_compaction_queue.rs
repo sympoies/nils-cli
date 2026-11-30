@@ -290,6 +290,14 @@ async fn restart_during_the_wait_ends_in_a_terminal_refusal_without_a_paste() {
         1,
         "the wait is recorded"
     );
+    // The first daemon wrote the marker under another boot's identity.
+    let marker = fs::read_dir(st.context.state_dir.join("sessions").join(id))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "waiting"))
+        .unwrap();
+    fs::write(marker, "previous-boot").unwrap();
     let (_, body) = lookup(&st, id, &launch).await;
     assert_eq!(body["data"]["receipt"]["outcome"], "pending", "{body}");
 

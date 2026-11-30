@@ -11,11 +11,10 @@ pub(super) async fn bind_listener_and_start_delete_tombstone_cleanup(
     let listener = tokio::net::TcpListener::bind(bind).await?;
     start_boot_recovery(context.clone(), tmux_bin.to_path_buf()).await;
     // No daemon owns a prompt wait that survived a restart; nothing was pasted.
-    // The walk runs in the background; only markers older than this boot qualify.
-    let boot = std::time::SystemTime::now();
+    // The walk runs in the background; only markers of another boot qualify.
     let recovery_context = context.clone();
     tokio::task::spawn_blocking(move || {
-        super::prompt_receipts::waiting::abandon_unfinished(&recovery_context, boot)
+        super::prompt_receipts::waiting::abandon_unfinished(&recovery_context)
     });
     let cleanup_context = context.clone();
     std::thread::spawn(move || {
