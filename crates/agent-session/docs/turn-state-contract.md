@@ -201,6 +201,13 @@ idle observations and checks the composer again before sending input.
   Without those options, unread messages still return `session-mailbox-not-empty`
   unless `--allow-unread-mail` is set. An unreadable registry returns
   `session-mailbox-unknown` regardless.
+- `--wait-idle` defers every mailbox wake notice for the target session until
+  the clear completes, fails, is cancelled or times out. Mail is still accepted
+  and kept unread, and one notice is then delivered for it. Each clear holds its
+  own deferral; wakes resume when the last one ends. A clear that is killed
+  without unwinding (SIGINT, SIGTERM, SIGKILL) releases at its recorded
+  deadline: the wait deadline plus `--timeout` (post-submit confirmation) plus
+  5 seconds, so a dead clear cannot suppress wakes beyond that bound.
 - The same composer check as `notice --require-empty-composer` returns
   `send-composer-not-empty` for a draft. It returns `send-composer-unobservable`
   when it cannot verify an empty composer, including a dialog visible before

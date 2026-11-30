@@ -408,6 +408,9 @@ fn operation(
     }
 }
 
+/// Margin past the clear's wait and confirmation deadlines.
+const WAKE_DEFERRAL_GRACE_SECS: i64 = 5;
+
 fn transition(
     context: &CliContext,
     args: ConversationArgs,
@@ -421,6 +424,22 @@ fn transition(
         .provider_resume
         .as_ref()
         .map(|resume| resume.session_id.clone());
+    // Held until the transition ends, whatever its outcome, so wake notices
+    // cannot start turns that postpone the idle window.
+    let _wake_deferral = match request.as_ref().and_then(|(options, _)| options.wait_idle) {
+        Some(seconds) => Some(crate::coordination::wake_deferral::Guard::acquire(
+            context,
+            &expected.id,
+            &crate::coordination::incarnation(expected)?,
+            // The wait, the post-submit confirmation and a margin: a clear
+            // killed without unwinding releases no later than this.
+            crate::coordination::now_epoch()
+                .saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX / 4))
+                .saturating_add(i64::try_from(args.timeout).unwrap_or(i64::MAX / 4))
+                .saturating_add(WAKE_DEFERRAL_GRACE_SECS),
+        )?),
+        None => None,
+    };
     if let Some((options, attempt)) = request.as_mut() {
         let deadline = options
             .wait_idle
