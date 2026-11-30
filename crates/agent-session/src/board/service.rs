@@ -8,7 +8,7 @@ use crate::{
 use serde_json::Value;
 
 pub(crate) const ROUTE: &str = "/coordination/services/board/v1";
-const UPSTREAM: &str = "/api/coordination/services/board/v1";
+const UPSTREAM: &str = "/api/coordination/board/service/v1";
 
 fn unavailable() -> CliError {
     CliError::unavailable(
@@ -102,6 +102,15 @@ pub(crate) fn forward(
     let body = relay::read_json(response).ok_or_else(unavailable)?;
     if status.is_success() {
         return checked(body);
+    }
+    if status.as_u16() == 403
+        && body.pointer("/error/code").and_then(Value::as_str) == Some("board-service-denied")
+    {
+        return Err(CliError::data(
+            "board-service-denied",
+            "the aggregator denied this service board query",
+            None,
+        ));
     }
     Err(unavailable())
 }

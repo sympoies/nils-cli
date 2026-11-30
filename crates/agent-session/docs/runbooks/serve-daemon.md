@@ -796,7 +796,10 @@ agent-session --state-dir "$DAEMON_STATE_DIR" board \
 ```
 
 Enable the daemon board and federation, and configure a compatible aggregator
-service-board admission for the service and its permitted principal. The result
+service-board grant for the service, exact generation, permitted source
+machines, and explicit target owners and machines. The grant is independent of
+Console-start admission; a mismatch returns `board-service-denied`. Inactive
+machines are omitted and lineage references outside the grant are null. The result
 is read-only; `data.mode` is `federated`, and each permitted machine's
 `available` and `last_seen_at` fields expose freshness. A failed peer remains
 in the machine list. Authentication and relay failures are explicit; a service

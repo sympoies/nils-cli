@@ -268,7 +268,8 @@ pub(super) fn forwarded(code: &str, message: &Value) -> CliError {
     let message = bounded_line(message).unwrap_or("the board relay request failed");
     match code {
         QUERY_INVALID_CODE => CliError::usage(code, message, None),
-        "coordination-unauthorized"
+        "board-service-denied"
+        | "coordination-unauthorized"
         | "session-incarnation-conflict"
         | "ownership-unknown"
         | "machine-forbidden" => CliError::data(code, message, None),

@@ -808,10 +808,15 @@ A mailbox-admitted service can query the federated view with `--service`,
 `--service-generation`, and `--credential-file`. The local daemon requires a
 direct loopback request and checks the mailbox admission and exact generation.
 It forwards only the service selectors and filters to
-`GET /api/coordination/services/board/v1`, using its relay bearer; the service
-credential never leaves the daemon. The aggregator must bind those selectors to
-the relay machine and a service admission, scope the view to its permitted
-principal and machines, and return the board v1 view. The existing Console
+`GET /api/coordination/board/service/v1`, using its relay bearer; the service
+credential never leaves the daemon.
+
+The aggregator must bind those selectors to the relay machine and a service admission, scope the view to its permitted
+owners and target machines, and return the board v1 view. The grant is separate
+from Console-start admission and is refused by default. It binds service ID,
+exact generation, and permitted source machines to the relay bearer. Inactive
+machines are omitted; lineage references outside the grant are null. A grant
+mismatch returns `board-service-denied` (HTTP 403). The existing Console
 start reconciliation query has different, narrower semantics.
 
 The service result has `mode: federated`. Inspect `machines[].available` and
