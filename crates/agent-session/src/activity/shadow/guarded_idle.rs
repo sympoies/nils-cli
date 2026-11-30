@@ -32,7 +32,22 @@ pub(crate) fn stopped_claude_idle(
     let stopped_at = document.last_provider_event_at.as_deref()?;
     // The shared observation reader owns the Claude-only, runtime/version and
     // post-Stop sample fences.
-    let observed_at = completion_observed_at(context, record, state.revision, stopped_at)?;
+    let mut at = at;
+    let observed_at = match completion_observed_at(context, record, state.revision, stopped_at) {
+        Some(observed_at) => observed_at,
+        // A lost `idle_prompt` leaves no other completion evidence, and nothing
+        // else samples while no client polls serve. Only a fresh admission
+        // samples; a bound recheck must find the proof it was admitted on.
+        None if admitted.is_none() && record.agent == "claude" => {
+            // The sample is bounded by the provider listing's 1.5 s fetch
+            // limit; a timeout or any failure stores an unavailable sample and
+            // the admission refuses as before.
+            super::take_sample(context, record, Path::new(""), &state);
+            at = Timestamp::now();
+            completion_observed_at(context, record, state.revision, stopped_at)?
+        }
+        None => return None,
+    };
     let proof = StoppedIdle {
         runtime_id: runtime.launch_id.clone(),
         generation: runtime.generation,
