@@ -173,8 +173,10 @@ are optional: omit the whole section rather than leaving a placeholder in it.
 
 <!-- devlog-pending-index -->
 
-- [2026-11-29-claude-failover-credential-wait](pending/2026-11-29-claude-failover-credential-wait.md)
-- [2026-11-29-forge-cli-wait-checks-backs-off-on-rate-limits-18ec4911e90cba30-362f18](pending/2026-11-29-forge-cli-wait-checks-backs-off-on-rate-limits-18ec4911e90cba30-362f18.md)
-- [2026-11-29-forge-cli-wait-checks-polls-with-fewer-provider-calls-18ec4a85c95b43c6-fec5f](pending/2026-11-29-forge-cli-wait-checks-polls-with-fewer-provider-calls-18ec4a85c95b43c6-fec5f.md)
-- [2026-11-29-issue-4214-python-event-runner](pending/2026-11-29-issue-4214-python-event-runner.md)
-- [2026-11-29-issue-4237-compaction-queue](pending/2026-11-29-issue-4237-compaction-queue.md)
+- [2026-11-30-board-relay-contention-flake](pending/2026-11-30-board-relay-contention-flake.md)
+- [2026-11-30-detector-version-confirmations-4259](pending/2026-11-30-detector-version-confirmations-4259.md)
+- [2026-11-30-federation-acceptance-registry-lock](pending/2026-11-30-federation-acceptance-registry-lock.md)
+- [2026-11-30-forge-unreadable-github-fields](pending/2026-11-30-forge-unreadable-github-fields.md)
+- [2026-11-30-issue-4261-credential-kind-forward-compat](pending/2026-11-30-issue-4261-credential-kind-forward-compat.md)
+- [2026-11-30-queue-wait-backoff-4266](pending/2026-11-30-queue-wait-backoff-4266.md)
+- [2026-11-30-relative-github-app-key-path](pending/2026-11-30-relative-github-app-key-path.md)
