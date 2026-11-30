@@ -15,6 +15,18 @@ pub(crate) struct StoppedIdle {
     observed_at: Timestamp,
 }
 
+/// Take the bounded live sample a waiting caller needs when no client polls
+/// serve. A stored sample newer than one sampler interval is reused, so a wait
+/// loop cannot re-query the provider on every iteration.
+pub(crate) fn sample_claude_idle(context: &CliContext, record: &SessionRecord) {
+    if record.agent != "claude" {
+        return;
+    }
+    if let Some(state) = controller_state_for_record(context, record) {
+        super::take_sample(context, record, Path::new(""), &state);
+    }
+}
+
 pub(crate) fn stopped_claude_idle(
     context: &CliContext,
     record: &SessionRecord,

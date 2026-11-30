@@ -700,3 +700,116 @@ fn a_wake_claim_made_after_the_deferral_is_blocked_only_by_the_deferral() {
     drop(deferral);
     assert_eq!(block(), None);
 }
+
+/// A Claude turn whose Stop has no native idle proof yet.
+fn stop_without_idle_proof(context: &CliContext, record: &SessionRecord) {
+    let runtime = &record.runtime.as_ref().unwrap().launch_id;
+    for (id, kind) in [
+        ("turn-start", "turn_started"),
+        ("turn-stop", "stop_observed"),
+    ] {
+        let stop = kind == "stop_observed";
+        let event: activity::TurnEvent = serde_json::from_value(json!({
+            "schema_version": activity::TURN_EVENT_VERSION,
+            "event_id": id,
+            "runtime_id": runtime,
+            "provider": "claude",
+            "provider_session_id": "old-conversation",
+            "provider_turn_id": "turn-1",
+            "kind": kind,
+            "completion_candidate": stop,
+            "completion_candidate_reason": stop.then_some("candidate"),
+            "confidence": "observed",
+            "source_kind": "provider_hook",
+        }))
+        .unwrap();
+        activity::ingest_event(context, &record.id, event).unwrap();
+    }
+}
+
+async fn clear_after_a_claude_stop(status: &str, wait: &str) -> (i32, String) {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux) = tests::fixture(&tmp, AgentKind::Claude);
+    let bin = tmp.path().join("fake-claude");
+    fs::write(
+        &bin,
+        "#!/bin/sh\n[ \"$*\" = 'agents --json' ] || exit 42\nexec cat \"${0%/*}/claude-agents.json\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        tmp.path().join("claude-agents.json"),
+        json!([{"sessionId": "old-conversation", "status": status}]).to_string(),
+    )
+    .unwrap();
+    let _claude = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_BIN", bin.to_str().unwrap());
+    install_fixture_tmux(&tmp, &context, &record, &tmux);
+    fs::write(
+        tmp.path().join("pane"),
+        pane(AgentKind::Claude, Scenario::Clean),
+    )
+    .unwrap();
+    stop_without_idle_proof(&context, &record);
+    let args = [
+        "agent-session",
+        "clear",
+        &record.id,
+        "--state-dir",
+        context.state_dir.to_str().unwrap(),
+        "--tmux-bin",
+        tmux.to_str().unwrap(),
+        "--wait-idle",
+        wait,
+        "--timeout",
+        "1",
+        "--format",
+        "json",
+    ]
+    .map(str::to_owned);
+    let result = tokio::task::spawn_blocking(move || crate::run_with_args(args))
+        .await
+        .unwrap();
+    let submissions = fs::read_to_string(tmp.path().join("submissions")).unwrap_or_default();
+    (result, submissions)
+}
+
+#[tokio::test]
+async fn clear_wait_idle_samples_idle_itself_after_a_claude_stop() {
+    // No serve poller and no hand-written proof: the clear takes its own sample,
+    // waits out the missing proof instead of refusing, and submits exactly once.
+    // Confirmation of a new conversation is not part of this fixture.
+    let (result, submissions) = clear_after_a_claude_stop("idle", "5").await;
+    assert_eq!(submissions, "/clear\n");
+    // The fixture never reports a new conversation, so the clear ends unconfirmed.
+    assert_eq!(result, 1);
+}
+
+#[tokio::test]
+async fn clear_wait_idle_times_out_while_the_provider_reports_busy() {
+    let (result, submissions) = clear_after_a_claude_stop("busy", "2").await;
+    assert_eq!(result, 1);
+    assert_eq!(submissions, "");
+}
+
+#[test]
+fn wait_idle_absorbs_only_states_that_settle_by_themselves() {
+    let mismatch = |state: &str| {
+        CliError::data(
+            "session-state-mismatch",
+            "session is not idle",
+            Some(json!({"state": state})),
+        )
+    };
+    for state in [
+        "working",
+        "provider-tool-pending",
+        "provider-event-pending",
+        "completion-evidence-pending",
+    ] {
+        assert!(waitable(&mismatch(state)), "{state} settles by itself");
+    }
+    for state in ["stopped", "permission-prompt", "needs-input"] {
+        assert!(!waitable(&mismatch(state)), "{state} must refuse at once");
+    }
+}
