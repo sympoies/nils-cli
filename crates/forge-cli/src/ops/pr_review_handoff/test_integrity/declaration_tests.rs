@@ -13,6 +13,8 @@ fn added_and_modified_tests() -> String {
     )
 }
 
+/// The human-readable detail string, decoded from the structured envelope
+/// exactly as the text and JSON renderers expose it.
 fn detail(error: ForgeError) -> String {
     let ForgeError::Validation {
         detail: Some(detail),
@@ -21,7 +23,16 @@ fn detail(error: ForgeError) -> String {
     else {
         panic!("expected validation details")
     };
-    detail
+    let details: serde_json::Value = serde_json::from_str(
+        detail
+            .strip_prefix("\u{1e}forge-cli-json-details-v1:")
+            .expect("structured details"),
+    )
+    .expect("structured details JSON");
+    details["detail"]
+        .as_str()
+        .expect("inner detail")
+        .to_string()
 }
 
 /// An additive modified file plus an added file are not findings, so the
@@ -71,4 +82,58 @@ fn a_rejected_body_names_the_offending_line_and_the_next_read_sees_the_edit() {
         "",
     )
     .unwrap();
+}
+
+/// Quoted rejections are a diagnostic excerpt: a bounded number of lines,
+/// each truncated, with the remainder counted, so a huge section cannot
+/// flood the error.
+#[test]
+fn many_rejected_lines_are_quoted_up_to_a_bound_with_an_omitted_count() {
+    let long = format!("junk-start {} junk-end", "x".repeat(200));
+    let mut body = String::from("## Test changes\n\n");
+    body.push_str(&long);
+    body.push('\n');
+    for index in 0..7 {
+        body.push_str(&format!("junk line {index}\n"));
+    }
+    let detail = detail(validate_declarations(&body).unwrap_err());
+    assert!(detail.contains("junk-start"), "{detail}");
+    assert!(!detail.contains("junk-end"), "{detail}");
+    for index in 0..4 {
+        assert!(detail.contains(&format!("junk line {index}")), "{detail}");
+    }
+    assert!(!detail.contains("junk line 4"), "{detail}");
+    assert!(
+        detail.contains("3 more rejected line(s) omitted"),
+        "{detail}"
+    );
+}
+
+/// Control characters from the live body must not reach the terminal or the
+/// JSON payload raw, so they are escaped to visible form.
+#[test]
+fn control_characters_in_quoted_lines_are_escaped() {
+    let body = "## Test changes\n\nbad\x1b[31mcolor\x07bell\x00nul tail\n";
+    let detail = detail(validate_declarations(body).unwrap_err());
+    assert!(detail.contains("\\u{1b}[31m"), "{detail:?}");
+    assert!(detail.contains("\\u{7}bell"), "{detail:?}");
+    assert!(detail.contains("\\0nul"), "{detail:?}");
+    assert!(
+        detail.chars().all(|c| c == '\n' || !c.is_control()),
+        "{detail:?}"
+    );
+}
+
+/// The accepted-forms text must name every form the validator accepts:
+/// the empty section, the standalone `None.`, declared rows and allow rows.
+#[test]
+fn accepted_forms_text_lists_every_accepted_form() {
+    let detail = detail(validate_declarations("## Test changes\n\nnot a row\n").unwrap_err());
+    assert!(detail.contains("empty section"), "{detail}");
+    assert!(detail.contains("None."), "{detail}");
+    assert!(
+        detail.contains("`- allow <path> | <kind> | <reason>`"),
+        "{detail}"
+    );
+    assert!(detail.contains("12 characters"), "{detail}");
 }

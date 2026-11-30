@@ -332,6 +332,34 @@ pub(crate) fn validate_declarations(body: &str) -> Result<(), ForgeError> {
     validate_with(body, None)
 }
 
+/// Upper bound on how many rejected body lines the diagnostic echoes.
+const MAX_QUOTED_REJECTED_LINES: usize = 5;
+/// Upper bound on the echoed length of a single rejected body line.
+const MAX_QUOTED_REJECTED_LINE_CHARS: usize = 120;
+
+/// Escape control characters to visible form and truncate to a bounded
+/// length so provider body text cannot corrupt the terminal or JSON payload.
+fn quoted_line(line: &str) -> String {
+    let mut escaped = String::with_capacity(line.len());
+    for c in line.chars() {
+        if c.is_control() {
+            escaped.extend(c.escape_debug());
+        } else {
+            escaped.push(c);
+        }
+    }
+    let mut chars = escaped.chars();
+    let head: String = chars
+        .by_ref()
+        .take(MAX_QUOTED_REJECTED_LINE_CHARS)
+        .collect();
+    if chars.next().is_some() {
+        format!("{head}...")
+    } else {
+        head
+    }
+}
+
 /// Reject a malformed section and quote the rejected lines of the body that
 /// was read from the provider for this call, so a stale edit is visible.
 fn validate_with(body: &str, expected: Option<String>) -> Result<(), ForgeError> {
@@ -347,13 +375,20 @@ fn validate_with(body: &str, expected: Option<String>) -> Result<(), ForgeError>
     if offending.is_empty() {
         return Ok(());
     }
-    let quoted = offending
+    let mut quoted: Vec<String> = offending
         .iter()
-        .map(|line| format!("  {line}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+        .take(MAX_QUOTED_REJECTED_LINES)
+        .map(|line| format!("  {}", quoted_line(line)))
+        .collect();
+    if offending.len() > MAX_QUOTED_REJECTED_LINES {
+        quoted.push(format!(
+            "  ... {} more rejected line(s) omitted",
+            offending.len() - MAX_QUOTED_REJECTED_LINES
+        ));
+    }
+    let quoted = quoted.join("\n");
     let mut detail = format!(
-        "Rejected line(s) in the ## Test changes section of the PR body read from the provider during this call (edit the PR body, then rerun):\n{quoted}\nAccepted: the single line `None.`, or only rows `- path | kind | reason` with a reason of at least 12 characters."
+        "Rejected line(s) in the ## Test changes section of the PR body read from the provider during this call (edit the PR body, then rerun):\n{quoted}\nAccepted: an empty section or the standalone line `None.` declares no findings (neither covers an actual finding); otherwise only rows `- path | kind | reason` or `- allow <path> | <kind> | <reason>` (exact entries, no globs) with a reason of at least 12 characters."
     );
     if let Some(expected) = expected {
         detail.push_str(&format!(
