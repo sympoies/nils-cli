@@ -744,11 +744,13 @@ poll interval or get overwritten by a sample of the projected completed revision
 Only newer accepted activity or a runtime boundary invalidates it. There is no one-second quiet timer or
 completion wakeup deadline. Reads project completion without writing activity;
 the next accepted event materializes the same settled state before reduction.
+
 A guarded admission that finds the exact Stop without a stored post-Stop idle
 sample takes one live sample itself, because serve schedules sampling only while
 a client polls its session list. The sample is stored under the same runtime and
 revision fences and reused for one sampler interval; a busy, waiting,
 unavailable or unmatched result keeps the refusal.
+
 Later accepted work or a reentrant/parallel Stop invalidates the earlier revision.
 
 Busy, blocked, unavailable, stale, pre-Stop or mismatched observations never
