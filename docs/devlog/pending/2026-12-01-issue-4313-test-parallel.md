@@ -5,7 +5,7 @@
 
 - On a merge group the required Linux test job no longer needs full_validation;
   its last step polls for the final full_validation gate of the same run
-  attempt (until 70 minutes after the job start) and still fails unless it succeeded for the exact
+  attempt (until 75 minutes after the job start) and still fails unless it succeeded for the exact
   commit, so a recovered hosted macOS runner retry no longer adds the Linux
   time to the queue check
 

@@ -149,6 +149,12 @@ test('the deadline is absolute, so earlier work does not shorten the wait', asyn
   assert.equal(commit, retryRun.sha);
 });
 
+test('the last poll lands on the deadline even when it is not a multiple of the interval', async () => {
+  const fixture = waitFixture([running, running, retryJobs]);
+  assert.equal(await waitForValidatedCommit({ ...fixture, intervalMs: 1000, deadlineMs: 1500 }), retryRun.sha);
+  assert.deepEqual(fixture.polls, [0, 1000, 1500]);
+});
+
 test('the wait fails when the final gate completes unsuccessfully', async () => {
   const failed = [...otherJobs, { ...retryGate, conclusion: 'failure' }];
   const fixture = waitFixture([running, failed]);

@@ -73,14 +73,15 @@ async function waitForValidatedCommit({
     if (gates) {
       const pending = gates.length === 0 || (gates.length === 1 && gates[0].status !== 'completed');
       if (!pending) return verifyGate(gates, { context, attempt });
-      if (now() + intervalMs > deadlineMs) {
+      if (now() >= deadlineMs) {
         const state = gates.length === 1 ? gates[0].status : 'absent';
         throw new Error(`Full validation did not finish within the wait budget (final gate: ${state})`);
       }
-    } else if (now() + intervalMs > deadlineMs) {
+    } else if (now() >= deadlineMs) {
       throw new Error('Full validation gate could not be read before the wait budget ended');
     }
-    await sleep(intervalMs);
+    // The last poll lands exactly on the deadline, so the tolerated time is not rounded down.
+    await sleep(Math.min(intervalMs, deadlineMs - now()));
   }
 }
 

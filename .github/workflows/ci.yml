@@ -207,7 +207,7 @@ jobs:
     # test job limit below the merge queue's 90 minute check timeout, so a
     # waiter sees the job fail instead of reaching its own timeout.
     # On a merge group this job runs beside `full_validation`; its last step
-    # waits until 70 minutes after the job start for the final gate. A recovered hosted macOS
+    # waits until 75 minutes after the job start for the final gate. A recovered hosted macOS
     # runner retry then adds no Linux time, and an entry takes the longer of
     # the two paths. In the v1.40.8 merge-group run 41797597406, the Linux
     # `test` critical path took 28.5 minutes and the macOS partitions took
@@ -401,10 +401,10 @@ jobs:
           script: |
             const { waitForValidatedCommit } = require('./.github/scripts/full-validation-gate.cjs');
             // The deadline counts from the job start, so short Linux work leaves the
-            // whole window: a final gate finishing within 70 minutes is accepted.
+            // whole window: a final gate finishing within 75 minutes is accepted.
             const commit = await waitForValidatedCommit({
               github, context, attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
-              deadlineMs: Number(process.env.JOB_STARTED_MS) + 70 * 60 * 1000,
+              deadlineMs: Number(process.env.JOB_STARTED_MS) + 75 * 60 * 1000,
             });
             core.info('Validated merge-group commit ' + commit);
 

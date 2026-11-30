@@ -261,7 +261,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn("if: github.event_name == 'merge_group'", step)
         self.assertIn('uses: actions/github-script@v9', step)
         self.assertIn('await waitForValidatedCommit({', step)
-        self.assertIn('deadlineMs: Number(process.env.JOB_STARTED_MS) + 70 * 60 * 1000', step)
+        self.assertIn('deadlineMs: Number(process.env.JOB_STARTED_MS) + 75 * 60 * 1000', step)
         self.assertIn('github, context, attempt: Number(process.env.GITHUB_RUN_ATTEMPT)', step)
         self.assertIn('actions: read', body)
         self.assertNotIn('needs.full_validation.outputs', step)

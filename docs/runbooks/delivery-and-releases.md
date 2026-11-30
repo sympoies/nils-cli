@@ -405,7 +405,7 @@ publishing a conflicting release. Never bypass a failed validation gate.
 | Release invocation authorization | 35 minutes |
 
 A merge-group entry runs the required `test` job beside the Linux and the two
-macOS partition jobs. Its last step waits until 70 minutes after the job start
+macOS partition jobs. Its last step waits until 75 minutes after the job start
 for the final full-validation gate, so a recovered hosted macOS runner retry
 adds no Linux time. The wait fails closed unless the gate succeeded for the exact
 run attempt and commit.
