@@ -1,6 +1,6 @@
 [package]
 name = "nils-common"
-version = "1.46.1"
+version = "1.46.2"
 edition.workspace = true
 license.workspace = true
 description = "Library crate for nils-common in the nils-cli workspace."
@@ -31,6 +31,6 @@ toml = { workspace = true }
 
 [dev-dependencies]
 # Integration tests of the `github_app` credential need the feature and a test key.
-nils-common = { version = "1.46.1", path = ".", features = ["github-app"] }
-nils-test-support = { version = "1.46.1", path = "../nils-test-support", features = ["rsa-key"] }
+nils-common = { version = "1.46.2", path = ".", features = ["github-app"] }
+nils-test-support = { version = "1.46.2", path = "../nils-test-support", features = ["rsa-key"] }
 pretty_assertions = { workspace = true }
