@@ -67,6 +67,8 @@ the contract below describes implemented behavior.
   `claude-compaction-in-progress` once the 60-second bound passes, and `refused` with
   `prompt-attempt-abandoned` (HTTP 409) when the daemon restarts during the wait.
 
+  The first keyed POST holds its HTTP response until the terminal result (up to the 60-second bound plus
+  the acknowledgement wait, under 65 seconds) and answers `pending` only to a later same-key request; it keeps running if its client disconnects.
   In every refusal nothing was pasted, so the client may mint a new attempt ID. A session holds at most 8 detached
   attempts; beyond that a new keyed attempt is `refused` with `prompt-attempts-saturated`
   (HTTP 429). A client SHOULD poll the receipt lookup after a disconnect instead of resending, and
