@@ -38,8 +38,9 @@ supervisor. The actor must differ from the recorded coordinator and reviewer.
 ## Inspect and recover
 
 Read the PR's current head/base and `pr review-handoff inspect` state. Fetch the
-selected remote's base branch so its cached commit exactly matches the provider
-base. Retain the current ledger tip, then run:
+selected remote's base branch. Its cached tip must match the provider base, or
+the provider base must be the merge-base of that tip and the locally available
+PR head. Retain the current ledger tip, then run:
 
 ```bash
 forge-cli pr review-handoff recover "$PR" \
