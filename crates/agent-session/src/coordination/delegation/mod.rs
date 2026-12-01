@@ -22,7 +22,6 @@ pub(super) fn registry_version_supported(version: &str) -> bool {
                 | nils_common::coordination_projection::NOTIFICATION_HISTORY_REGISTRY_VERSION
                 | nils_common::coordination_projection::COALESCING_REGISTRY_VERSION
                 | nils_common::coordination_projection::QUOTA_REGISTRY_VERSION
-                | nils_common::coordination_projection::WAKE_DEFERRAL_REGISTRY_VERSION
         )
 }
 
@@ -32,31 +31,6 @@ pub(super) fn fence_registry(registry: &mut Registry) {
         nils_common::coordination_projection::NOTIFICATION_HISTORY_REGISTRY_VERSION;
     let coalescing = nils_common::coordination_projection::COALESCING_REGISTRY_VERSION;
     let quota = nils_common::coordination_projection::QUOTA_REGISTRY_VERSION;
-    let wake_deferral = nils_common::coordination_projection::WAKE_DEFERRAL_REGISTRY_VERSION;
-    // A deferral is short-lived state a binary without it would silently drop,
-    // so an active one raises the fence above every other feature. The fence
-    // falls back once none remains, to the version it held before (a sticky
-    // rung stays), and the lower rungs are then derived from content again.
-    let now = super::now_epoch();
-    if registry
-        .wake_deferrals
-        .iter()
-        .any(|d| now < d.deadline_epoch)
-    {
-        if registry.schema_version != wake_deferral {
-            registry.deferral_floor = Some(std::mem::take(&mut registry.schema_version));
-        }
-        registry.schema_version = wake_deferral.into();
-        return;
-    }
-    if registry.schema_version == wake_deferral {
-        registry.schema_version = registry
-            .deferral_floor
-            .take()
-            .filter(|floor| !floor.is_empty() && floor != wake_deferral)
-            .unwrap_or_else(|| super::REGISTRY_VERSION.into());
-    }
-    registry.deferral_floor = None;
     if registry.schema_version == quota
         || !registry.quota_rejections.is_empty()
         || registry.notifications.values().any(|r| r.quota.is_some())

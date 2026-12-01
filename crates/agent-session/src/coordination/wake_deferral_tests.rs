@@ -2,6 +2,7 @@ use pretty_assertions::assert_eq;
 
 use super::super::mailbox::StoredMessage;
 use super::super::notification::{claim_hook_reminder, deliverable_candidates, schedule};
+use super::super::{REGISTRY_FILE, coordination_root};
 use super::*;
 
 fn ctx(state_dir: &std::path::Path) -> CliContext {
@@ -216,129 +217,79 @@ fn mail_racing_a_clear_is_deferred_then_announced_once() {
     );
 }
 
-const OLDEST_TO_V7: [&str; 7] = [
-    "agent-session.coordination-registry.v1",
-    "agent-session.coordination-registry.v2",
-    "agent-session.coordination-registry.v3",
-    "agent-session.coordination-registry.v4",
-    "agent-session.coordination-registry.v5",
-    "agent-session.coordination-registry.v6",
-    "agent-session.coordination-registry.v7",
-];
+fn stored_registry(context: &CliContext) -> serde_json::Value {
+    let bytes = std::fs::read(coordination_root(context).unwrap().join(REGISTRY_FILE)).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
 
-fn stored_version(context: &CliContext) -> String {
-    let bytes = std::fs::read(
-        super::super::coordination_root(context)
+#[test]
+fn a_deferral_survives_a_registry_save_that_drops_the_field() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+    // An older writer does not know the field, so its save strips the mirror.
+    let path = coordination_root(&context).unwrap().join(REGISTRY_FILE);
+    let mut stored = stored_registry(&context);
+    stored.as_object_mut().unwrap().remove("wake_deferrals");
+    std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    assert!(deferred(&context), "the side file is the truth");
+    drop(guard);
+    assert!(!deferred(&context));
+}
+
+#[test]
+fn a_registry_save_never_resurrects_a_released_deferral_from_the_mirror() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+    let stale = stored_registry(&context);
+    drop(guard);
+    let path = coordination_root(&context).unwrap().join(REGISTRY_FILE);
+    std::fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
+    assert!(!deferred(&context), "a stale mirror is never read as truth");
+}
+
+#[test]
+fn an_active_deferral_does_not_raise_the_registry_version() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let _guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+    assert_eq!(
+        stored_registry(&context)["schema_version"],
+        "agent-session.coordination-registry.v1",
+        "an older binary must not be refused"
+    );
+}
+
+#[test]
+fn the_mirror_carries_the_active_deferral() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+    assert_eq!(
+        stored_registry(&context)["wake_deferrals"]
+            .as_array()
             .unwrap()
-            .join("registry.json"),
-    )
-    .unwrap();
-    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["schema_version"]
-        .as_str()
-        .unwrap()
-        .to_string()
-}
-
-#[test]
-fn an_active_deferral_raises_the_fence_so_a_binary_without_it_refuses_the_store() {
-    let temp = tempfile::tempdir().unwrap();
-    let context = ctx(&temp.path().join("state"));
-    let _guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
-
-    let version = stored_version(&context);
-
-    assert_eq!(
-        version,
-        nils_common::coordination_projection::WAKE_DEFERRAL_REGISTRY_VERSION
+            .len(),
+        1
     );
+    drop(guard);
     assert!(
-        !OLDEST_TO_V7.contains(&version.as_str()),
-        "a binary that predates wake deferrals must refuse before it rewrites the store"
-    );
-    // The current projection reader accepts the new version.
-    assert!(!matches!(
-        nils_common::coordination_projection::load(&context.state_dir),
-        Err(nils_common::coordination_projection::ReadError::Incompatible)
-    ));
-}
-
-#[test]
-fn the_fence_drops_back_once_no_deferral_remains() {
-    let temp = tempfile::tempdir().unwrap();
-    let context = ctx(&temp.path().join("state"));
-    drop(Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap());
-
-    assert_eq!(
-        stored_version(&context),
-        "agent-session.coordination-registry.v1"
-    );
-}
-
-fn store_at(context: &CliContext, version: &str) {
-    let mut locked = lock_registry(context).unwrap();
-    locked.registry.schema_version = version.to_string();
-    locked.save().unwrap();
-}
-
-#[test]
-fn a_registry_returns_to_its_fence_after_a_deferral() {
-    for version in [
-        "agent-session.coordination-registry.v1",
-        "agent-session.coordination-registry.v3",
-        "agent-session.coordination-registry.v4",
-        "agent-session.coordination-registry.v5",
-        "agent-session.coordination-registry.v6",
-        "agent-session.coordination-registry.v7",
-    ] {
-        let temp = tempfile::tempdir().unwrap();
-        let context = ctx(&temp.path().join("state"));
-        store_at(&context, version);
-        let guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
-        assert_eq!(
-            stored_version(&context),
-            nils_common::coordination_projection::WAKE_DEFERRAL_REGISTRY_VERSION
-        );
-        drop(guard);
-        assert_eq!(stored_version(&context), version, "the floor is restored");
-    }
-}
-
-#[test]
-fn the_fence_follows_the_deadline_not_the_record() {
-    let temp = tempfile::tempdir().unwrap();
-    let context = ctx(&temp.path().join("state"));
-    {
-        let mut locked = lock_registry(&context).unwrap();
-        defer(
-            &mut locked.registry,
-            SESSION,
-            INCARNATION,
-            "expired",
-            now_epoch() - 10,
-        );
-        locked.save().unwrap();
-    }
-    assert_eq!(
-        stored_version(&context),
-        "agent-session.coordination-registry.v1",
-        "an expired deferral must not raise the fence"
+        stored_registry(&context)["wake_deferrals"]
+            .as_array()
+            .unwrap()
+            .is_empty()
     );
 }
 
 #[test]
-fn every_writer_path_keeps_the_fence_while_a_deferral_is_active() {
+fn an_expired_deferral_is_dropped_by_the_next_clear() {
     let temp = tempfile::tempdir().unwrap();
     let context = ctx(&temp.path().join("state"));
-    let _guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
-    let mut observational = super::super::lock_registry_observational(&context).unwrap();
-    observational.save().unwrap();
-    drop(observational);
-    let mut lifecycle = super::super::lock_registry_for_lifecycle(&context).unwrap();
-    lifecycle.save().unwrap();
-    drop(lifecycle);
-
+    let _stale = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() - 1).unwrap();
+    let _fresh = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
     assert_eq!(
-        stored_version(&context),
-        nils_common::coordination_projection::WAKE_DEFERRAL_REGISTRY_VERSION
+        read_side_file(&coordination_root(&context).unwrap()).len(),
+        1
     );
 }

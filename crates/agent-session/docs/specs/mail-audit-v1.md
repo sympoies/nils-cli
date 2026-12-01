@@ -241,7 +241,7 @@ scans; they must not treat a partial/failed scan as a clean host.
 
 ## Retention and compatibility
 
-Readers accept registry v1 and v3 through v8 and federation journal v1 through v6.
+Readers accept registry v1 through v7 and federation journal v1 through v6.
 Journal v5 retains quota refusal details; v6 retains destination suppression
 receipts. Registry v3 fences older writers that would erase suppression decisions;
 registry v4 is the fence written by the first worker delegation (see
@@ -249,16 +249,13 @@ registry v4 is the fence written by the first worker delegation (see
 Registry v5 fences notification history and v6 fences routine coalescing (see
 [routine coordinator wake windows](coordination-mailbox-v1.md#routine-coordinator-wake-windows)).
 Registry v7 fences destination quota evidence and alert state.
-Registry v8 fences an active `clear --wait-idle` wake deferral: while one exists the registry is
-stored as v8, so a binary that predates deferrals refuses the store instead of rewriting it and
-dropping the deferral. When the last deferral ends the fence returns to the version it held before,
-so a sticky v3 to v7 fence stays; the registry then stays v8 only until its next save.
 
-While a deferral is active, every binary without v8 refuses the registry, hooks included: a
-pre-v8 hook reports `runtime-version-skew` and a managed write exits 65. That window lasts the wait
-seconds plus the confirmation `--timeout` plus 5 seconds, and until that deadline if the clear is
-killed. Upgrade every hook and agent-session binary on a host before using `--wait-idle`; 1.46.4
-and 1.46.5 binaries honour deferrals but do not know v8, so they are locked out too.
+A `clear --wait-idle` wake deferral is not registry state and has no fence. It
+lives in `coordination/wake-deferrals.json`, written atomically under its own
+lock and read without one, and `lock_registry` overlays it onto the in-memory
+registry. The registry JSON keeps a best-effort mirror for hook binaries 1.46.4
+and 1.46.5, never read back as truth. Serve and the target hooks must be
+1.46.6 or later for full protection.
 
 Missing stores are empty; corrupt/unreadable/unsupported stores produce `partial` with a fixed
 source code, leaving the other source observable. Store reads retain existing

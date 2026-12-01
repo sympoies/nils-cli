@@ -1,29 +1,28 @@
-## 2026-12-01 - agent-session: fence the registry while a wake deferral is active (#4324)
+## 2026-12-01 - agent-session: keep wake deferrals in a side file (#4324)
 <!-- devlog-id: 2026-12-01-agent-session-fence-wake-deferral-4324 -->
 
 ### Result
 
-- The coordination registry is stored as v8 while a wake deferral is active, so
-  a binary that predates deferrals refuses the store instead of rewriting it
-  and silently dropping the deferral; once none remains the fence returns to
-  the version it held before (a sticky v3 to v7 rung stays, kept in
-  deferral_floor)
+- A `clear --wait-idle` wake deferral now lives in
+  `coordination/wake-deferrals.json` (atomic write, own lock, lock-free read)
+  instead of the registry, and `lock_registry` overlays it onto the in-memory
+  registry. A registry saved by a binary that predates deferrals can no longer
+  drop it, and the registry version is never raised, so no older binary or
+  hook is refused
 
 ### Why / context
 
-- wake_deferrals shares the registry file but the schema fence was not raised,
-  and Registry does not preserve unknown fields, so an older binary saving the
-  registry released the wakes a clear was deferring
+- Registry does not preserve unknown fields, so an older saver released the
+  wakes a clear was deferring; a registry fence would have refused every older
+  binary, hooks included, for the whole window. The registry JSON keeps a
+  best-effort mirror for 1.46.4 and 1.46.5 hooks, never read back as truth
 
 ### Evidence
 
-- Red: cargo nextest run -p nils-agent-session --lib an_active_deferral_raises
-  the_fence_drops_back failed (stored version v1 instead of v8 while a deferral
-  was active). Green: wake_deferral, coordination, projection and clear tests,
-  381 passed; own-compat-audit passes with one new current-contract row for the
-  v7/v8 reader line. Not done: a warning from clear --wait-idle when the target
-  runs an older binary, because the consumer is the serve daemon, whose release
-  the registry does not record
+- Test: cargo nextest run -p nils-agent-session --lib wake_deferral. A
+  deferral survives a registry saved with the field stripped, a stale mirror
+  never resurrects a released deferral, and the stored version stays v1 while
+  one is active
 
 ### Links
 
