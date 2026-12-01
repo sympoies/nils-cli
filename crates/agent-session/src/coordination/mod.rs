@@ -137,6 +137,7 @@ pub(crate) struct Registry {
     receipt_fences: BTreeMap<String, receipt_compaction::ReceiptFence>,
     notifications: BTreeMap<String, notification::NotificationReceipt>,
     wake_deferrals: Vec<wake_deferral::WakeDeferral>,
+    deferral_floor: Option<String>, // fence before a deferral raised it to v8
     advisory_acknowledgements: BTreeMap<String, advisory::AdvisoryAcknowledgement>,
     advisory_observations: BTreeMap<String, advisory::AdvisoryObservation>,
 }

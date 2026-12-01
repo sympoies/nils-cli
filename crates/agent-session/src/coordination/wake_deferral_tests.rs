@@ -273,3 +273,70 @@ fn the_fence_drops_back_once_no_deferral_remains() {
         "agent-session.coordination-registry.v1"
     );
 }
+
+fn store_at(context: &CliContext, version: &str) {
+    let mut locked = lock_registry(context).unwrap();
+    locked.registry.schema_version = version.to_string();
+    locked.save().unwrap();
+}
+
+#[test]
+fn a_sticky_rung_survives_a_deferral() {
+    for version in [
+        "agent-session.coordination-registry.v3",
+        "agent-session.coordination-registry.v5",
+        "agent-session.coordination-registry.v6",
+        "agent-session.coordination-registry.v7",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let context = ctx(&temp.path().join("state"));
+        store_at(&context, version);
+        let guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+        assert_eq!(
+            stored_version(&context),
+            nils_common::coordination_projection::WAKE_DEFERRAL_REGISTRY_VERSION
+        );
+        drop(guard);
+        assert_eq!(stored_version(&context), version, "the floor is restored");
+    }
+}
+
+#[test]
+fn the_fence_follows_the_deadline_not_the_record() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    {
+        let mut locked = lock_registry(&context).unwrap();
+        defer(
+            &mut locked.registry,
+            SESSION,
+            INCARNATION,
+            "expired",
+            now_epoch() - 10,
+        );
+        locked.save().unwrap();
+    }
+    assert_eq!(
+        stored_version(&context),
+        "agent-session.coordination-registry.v1",
+        "an expired deferral must not raise the fence"
+    );
+}
+
+#[test]
+fn every_writer_path_keeps_the_fence_while_a_deferral_is_active() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let _guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+    let mut observational = super::super::lock_registry_observational(&context).unwrap();
+    observational.save().unwrap();
+    drop(observational);
+    let mut lifecycle = super::super::lock_registry_for_lifecycle(&context).unwrap();
+    lifecycle.save().unwrap();
+    drop(lifecycle);
+
+    assert_eq!(
+        stored_version(&context),
+        nils_common::coordination_projection::WAKE_DEFERRAL_REGISTRY_VERSION
+    );
+}

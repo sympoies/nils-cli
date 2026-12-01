@@ -5,8 +5,9 @@
 
 - The coordination registry is stored as v8 while a wake deferral is active, so
   a binary that predates deferrals refuses the store instead of rewriting it
-  and silently dropping the deferral; the fence falls back to the
-  content-derived version once none remains
+  and silently dropping the deferral; once none remains the fence returns to
+  the version it held before (a sticky v3 to v7 rung stays, kept in
+  deferral_floor)
 
 ### Why / context
 
