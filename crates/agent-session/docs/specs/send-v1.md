@@ -705,7 +705,7 @@ A matching record is consumed once and returns `source: agent-session`, its
 `kind` (`send`, `notice`, `mailbox-wake`, or `revive`), and `injection_id`.
 Otherwise the source is `unknown`: this is **not proof of human input**. A
 queued injection may reach the provider after its record expires, and a second
-hook or retry sees `unknown` after the first match is consumed. Provider
+hook or retry can see `unknown` after the first match is consumed. Provider
 transformation of pasted text can also prevent a match; exact hook-visible bytes
 have not been verified for every provider and input form. A notice marker alone
 does not establish origin. Launch prompts and launch notices are recorded as
