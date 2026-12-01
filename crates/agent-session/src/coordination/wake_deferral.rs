@@ -7,14 +7,72 @@
 //! not a hook claim, and not an attempt claimed under the quiescence guard.
 //! Ending the last deferral lets the single coalesced generation deliver once.
 //!
-//! The registry lock is the only writer. Each holder owns its own record, so
-//! concurrent holders cannot release one another, and every record carries the
-//! deadline of the operation that set it, so a crashed holder cannot defer
-//! wakes past it.
+//! The truth lives in a side file (`wake-deferrals.json`) written atomically
+//! under its own lock, not in the registry: a registry saved by a binary that
+//! predates deferrals drops unknown fields, and a registry fence would refuse
+//! every such binary, hooks included. `lock_registry` overlays the side file
+//! onto the in-memory registry, so the gates read it unchanged. The registry
+//! JSON keeps a best-effort mirror for older hook binaries, never read back.
+//! Each holder owns its own record, so concurrent holders cannot release one
+//! another, and every record carries the deadline of the operation that set
+//! it, so a crashed holder cannot defer wakes past it.
+use std::path::Path;
+
+use nils_common::fs::{SECRET_FILE_MODE, write_atomic};
 use serde::{Deserialize, Serialize};
 
-use super::{Registry, lock_registry, now_epoch};
+use super::{Registry, coordination_root, lock_private_store, lock_registry, now_epoch};
 use crate::{CliContext, CliError};
+
+const SIDE_FILE: &str = "wake-deferrals.json";
+const SIDE_LOCK: &str = "wake-deferrals.lock";
+const MAX_SIDE_FILE_BYTES: u64 = 1 << 20;
+
+#[derive(Default, Deserialize, Serialize)]
+struct SideFile {
+    #[serde(default)]
+    deferrals: Vec<WakeDeferral>,
+}
+
+/// Lock-free read: the file is replaced atomically. Unreadable means none.
+pub(super) fn read_side_file(root: &Path) -> Vec<WakeDeferral> {
+    let path = root.join(SIDE_FILE);
+    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+        return Vec::new();
+    };
+    if !metadata.is_file() || metadata.len() > MAX_SIDE_FILE_BYTES {
+        return Vec::new();
+    }
+    std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<SideFile>(&bytes).ok())
+        .map_or_else(Vec::new, |side| side.deferrals)
+}
+
+/// The side file wins over whatever the registry JSON carried.
+pub(super) fn overlay(root: &Path, registry: &mut Registry) {
+    registry.wake_deferrals = read_side_file(root);
+}
+
+fn update_side_file(
+    context: &CliContext,
+    change: impl FnOnce(&mut Vec<WakeDeferral>),
+) -> Result<(), CliError> {
+    let _lock = lock_private_store(context, SIDE_LOCK)?;
+    let root = coordination_root(context)?;
+    let mut deferrals = read_side_file(&root);
+    change(&mut deferrals);
+    let bytes = serde_json::to_vec(&SideFile { deferrals }).map_err(|_| super::store_corrupt())?;
+    write_atomic(&root.join(SIDE_FILE), &bytes, SECRET_FILE_MODE)
+        .map_err(|_| super::store_unavailable())
+}
+
+/// Refresh the registry's mirror from the side file (best effort).
+fn refresh_mirror(context: &CliContext) {
+    if let Ok(mut locked) = lock_registry(context) {
+        let _ = locked.save();
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct WakeDeferral {
@@ -38,6 +96,7 @@ pub(crate) fn is_deferred(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn defer(
     registry: &mut Registry,
     session: &str,
@@ -54,15 +113,11 @@ pub(crate) fn defer(
     });
 }
 
+#[cfg(test)]
 pub(crate) fn release(registry: &mut Registry, owner: &str) -> bool {
     let before = registry.wake_deferrals.len();
     registry.wake_deferrals.retain(|d| d.owner != owner);
     registry.wake_deferrals.len() != before
-}
-
-/// Drop deferrals whose deadline has passed; the caller holds the registry lock.
-pub(crate) fn expire(registry: &mut Registry, now: i64) {
-    registry.wake_deferrals.retain(|d| now < d.deadline_epoch);
 }
 
 #[cfg(test)]
@@ -92,28 +147,28 @@ impl<'a> Guard<'a> {
         deadline_epoch: i64,
     ) -> Result<Self, CliError> {
         let owner = uuid::Uuid::new_v4().to_string();
-        let mut locked = lock_registry(context)?;
-        expire(&mut locked.registry, now_epoch());
-        defer(
-            &mut locked.registry,
-            session,
-            incarnation,
-            &owner,
-            deadline_epoch,
-        );
-        locked.save()?;
+        update_side_file(context, |deferrals| {
+            let now = now_epoch();
+            deferrals.retain(|d| now < d.deadline_epoch && d.owner != owner);
+            deferrals.push(WakeDeferral {
+                session_id: session.to_string(),
+                incarnation: incarnation.to_string(),
+                owner: owner.clone(),
+                deadline_epoch,
+            });
+        })?;
+        refresh_mirror(context);
         Ok(Self { context, owner })
     }
 }
 
 impl Drop for Guard<'_> {
     fn drop(&mut self) {
-        // Best effort: the deadline bounds the deferral if this cannot save.
-        if let Ok(mut locked) = lock_registry(self.context)
-            && release(&mut locked.registry, &self.owner)
-        {
-            let _ = locked.save();
-        }
+        // Best effort: the deadline bounds the deferral if this cannot write.
+        let _ = update_side_file(self.context, |deferrals| {
+            deferrals.retain(|d| d.owner != self.owner);
+        });
+        refresh_mirror(self.context);
     }
 }
 

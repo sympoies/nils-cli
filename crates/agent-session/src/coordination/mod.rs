@@ -1210,6 +1210,7 @@ fn lock_registry_within(
         },
         |snapshot| (*snapshot).clone(),
     );
+    wake_deferral::overlay(&root, &mut registry);
     let now = now_epoch();
     let mut renewed = if maintenance == RegistryMaintenance::Full {
         notification::normalize_registry(&mut registry, now)

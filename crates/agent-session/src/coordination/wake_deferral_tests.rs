@@ -2,6 +2,7 @@ use pretty_assertions::assert_eq;
 
 use super::super::mailbox::StoredMessage;
 use super::super::notification::{claim_hook_reminder, deliverable_candidates, schedule};
+use super::super::{REGISTRY_FILE, coordination_root};
 use super::*;
 
 fn ctx(state_dir: &std::path::Path) -> CliContext {
@@ -213,5 +214,82 @@ fn mail_racing_a_clear_is_deferred_then_announced_once() {
             .filter(|m| m.state == "unread")
             .count(),
         5
+    );
+}
+
+fn stored_registry(context: &CliContext) -> serde_json::Value {
+    let bytes = std::fs::read(coordination_root(context).unwrap().join(REGISTRY_FILE)).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[test]
+fn a_deferral_survives_a_registry_save_that_drops_the_field() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+    // An older writer does not know the field, so its save strips the mirror.
+    let path = coordination_root(&context).unwrap().join(REGISTRY_FILE);
+    let mut stored = stored_registry(&context);
+    stored.as_object_mut().unwrap().remove("wake_deferrals");
+    std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    assert!(deferred(&context), "the side file is the truth");
+    drop(guard);
+    assert!(!deferred(&context));
+}
+
+#[test]
+fn a_registry_save_never_resurrects_a_released_deferral_from_the_mirror() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+    let stale = stored_registry(&context);
+    drop(guard);
+    let path = coordination_root(&context).unwrap().join(REGISTRY_FILE);
+    std::fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
+    assert!(!deferred(&context), "a stale mirror is never read as truth");
+}
+
+#[test]
+fn an_active_deferral_does_not_raise_the_registry_version() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let _guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+    assert_eq!(
+        stored_registry(&context)["schema_version"],
+        "agent-session.coordination-registry.v1",
+        "an older binary must not be refused"
+    );
+}
+
+#[test]
+fn the_mirror_carries_the_active_deferral() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+    assert_eq!(
+        stored_registry(&context)["wake_deferrals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    drop(guard);
+    assert!(
+        stored_registry(&context)["wake_deferrals"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_expired_deferral_is_dropped_by_the_next_clear() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let _stale = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() - 1).unwrap();
+    let _fresh = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+    assert_eq!(
+        read_side_file(&coordination_root(&context).unwrap()).len(),
+        1
     );
 }
