@@ -490,6 +490,16 @@ pub enum HistoryParts {
 
 #[derive(Debug, Args)]
 pub struct BoardArgs {
+    /// Service ID admitted by the owning daemon.
+    #[arg(long, requires_all = ["service_generation", "credential_file"])]
+    pub service: Option<String>,
+    /// Exact admitted service generation.
+    #[arg(long, requires = "service")]
+    pub service_generation: Option<String>,
+    /// Private service credential reference.
+    #[arg(long, requires = "service", value_name = "PATH")]
+    pub credential_file: Option<PathBuf>,
+
     /// Only records in this state: live, stopped, closed, or all.
     #[arg(long, value_name = "STATE", default_value = "all")]
     pub state: String,

@@ -787,6 +787,32 @@ borrowed session capability. `serve --mailbox-services-file FILE` (fallback:
 Omission disables mailbox service admission. This setting is separate from
 `serve --config` and from the submitting job's CLI arguments.
 
+A service may also read the federated board with this same admission:
+
+```bash
+agent-session --state-dir "$DAEMON_STATE_DIR" board \
+  --service reporter --service-generation generation-2 \
+  --credential-file "$SERVICE_CREDENTIAL_FILE" --format json
+```
+
+Enable the daemon board and federation, and configure a compatible aggregator
+service-board grant for the service, exact generation, permitted source
+machines, and explicit target owners and machines. The grant is independent of
+Console-start admission; a grant mismatch returns `board-service-denied`.
+
+Machines configured inactive are omitted from the view, as are machines outside
+the grant; callers cannot distinguish those cases from the view alone. Granted
+active machines that are unreachable or stale remain listed as unavailable.
+Lineage references outside the grant are null. Local credential or generation
+refusal returns non-retryable `board-service-unauthorized` with
+`next_action: request_service_admission`.
+
+The result is read-only; `data.mode` is `federated`, and each permitted machine's
+`available` and `last_seen_at` fields expose freshness. A failed peer remains
+in the machine list. Authentication and relay failures are explicit; a service
+query never silently returns a local board. The service board does not expose
+mailbox bodies or grant session authority.
+
 Operator activation is a separate deployment decision:
 
 1. Choose the daemon state root and private absolute admission/credential paths

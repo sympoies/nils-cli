@@ -199,6 +199,9 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 ;;
 (board)
 _arguments "${_arguments_options[@]}" : \
+'--service=[Service ID admitted by the owning daemon]:SERVICE:_default' \
+'--service-generation=[Exact admitted service generation]:SERVICE_GENERATION:_default' \
+'--credential-file=[Private service credential reference]:PATH:_files' \
 '--state=[Only records in this state\: live, stopped, closed, or all]:STATE:_default' \
 '--since=[Only stopped rows updated, and closed rows closed, within this window (\`<n>\` with unit m, h, d, w, or mo). Defaults to, and is clamped to, the source'\''s retention]:DURATION:_default' \
 '--repo=[Only records whose repository name matches exactly]:NAME:_default' \

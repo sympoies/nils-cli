@@ -90,7 +90,7 @@ fn is_code(code: &str) -> bool {
 }
 
 /// The JSON body of a response, read to at most `MAX_BODY_BYTES`.
-fn read_json(response: reqwest::blocking::Response) -> Option<Value> {
+pub(super) fn read_json(response: reqwest::blocking::Response) -> Option<Value> {
     let mut bytes = Vec::new();
     response
         .take(MAX_BODY_BYTES + 1)
@@ -103,7 +103,7 @@ fn read_json(response: reqwest::blocking::Response) -> Option<Value> {
 }
 
 /// Only a supported `agent-session.board-view.v1` object is accepted.
-fn checked_view(value: Value) -> Option<Value> {
+pub(super) fn checked_view(value: Value) -> Option<Value> {
     (value["schema_version"] == super::view::VIEW_SCHEMA
         && value["machines"].is_array()
         && value["records"].is_array())
@@ -259,7 +259,7 @@ pub(super) fn fetch(
 
 /// The daemon's failure, forwarded with its own code and message when both
 /// have a safe shape, classified by the coordination v1 exit codes.
-fn forwarded(code: &str, message: &Value) -> CliError {
+pub(super) fn forwarded(code: &str, message: &Value) -> CliError {
     let code = if is_code(code) {
         code
     } else {
@@ -268,7 +268,8 @@ fn forwarded(code: &str, message: &Value) -> CliError {
     let message = bounded_line(message).unwrap_or("the board relay request failed");
     match code {
         QUERY_INVALID_CODE => CliError::usage(code, message, None),
-        "coordination-unauthorized"
+        "board-service-denied"
+        | "coordination-unauthorized"
         | "session-incarnation-conflict"
         | "ownership-unknown"
         | "machine-forbidden" => CliError::data(code, message, None),

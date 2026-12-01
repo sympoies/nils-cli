@@ -19,6 +19,7 @@ use crate::{CliContext, CliError, SessionRecord, SessionView};
 mod ledger;
 mod programs;
 mod relay;
+pub(crate) mod service;
 mod view;
 
 pub(crate) use ledger::{CloseReason, cursor_invalid};

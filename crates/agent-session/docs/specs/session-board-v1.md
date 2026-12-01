@@ -196,7 +196,7 @@ the extension. A session with lineage and work looks like this:
 | Lifecycle | `closed_at` | string or null | New. The ledger append time for `deleted` or `archived`; the aggregator's first confirmed absence for `vanished`. `null` unless `state` is `closed`. |
 | Lifecycle | `close_reason` | string or null | New. `deleted`, `archived`, `exited`, or `vanished`. See [Close reasons](#close-reasons). `null` unless `state` is `closed`. |
 | Role | `role` | string or null | `SessionView.role`: `coordinator`, or `null`. See [session-lineage-work-v1](session-lineage-work-v1.md#role). |
-| Lineage | `lineage` | object or null | `SessionView.lineage` and `SessionView.lineage_adoption`, projected to `{parent, effective_parent, root, depth, starter, budget}`; `null` for a session started before lineage existed. References are `{machine, session_id, session_created_at}` and never carry an incarnation. `parent` is `null` for a root; `effective_parent` is the adopting steward when `lineage adopt` named one, otherwise `parent`; `root` is the session itself for a root; `depth` is 0 for a root; `starter` is `{kind, via}`; `budget` is the stored subtree budget, or `null`. See [session-lineage-work-v1](session-lineage-work-v1.md#lineage). |
+| Lineage | `lineage` | object or null | `SessionView.lineage` and `SessionView.lineage_adoption`, projected to `{parent, effective_parent, root, depth, starter, budget}`; `null` for a session started before lineage existed. References are `{machine, session_id, session_created_at}` and never carry an incarnation. `parent` is `null` for a root; `effective_parent` is the adopting steward when `lineage adopt` named one, otherwise `parent`; `root` is the session itself for a root. Service-board views may redact any out-of-grant `parent`, `effective_parent`, or `root` to `null`; `depth` is 0 for a root; `starter` is `{kind, via}`; `budget` is the stored subtree budget, or `null`. See [session-lineage-work-v1](session-lineage-work-v1.md#lineage). |
 | Work | `work` | object or null | `SessionView.work`, projected to `{program, issues, inherited}` (provider references `{provider, repository, number}`); `null` for a session with no program or issue. The revision is not exposed. See [session-lineage-work-v1](session-lineage-work-v1.md#work). |
 | Reserved | `summary` | string or null | Reserved for the `agent-session.work-context.v1` `summary` (at most 240 UTF-8 bytes). v1 producers always emit `null`; v1 consumers accept a string or `null` and must not depend on it. |
 
@@ -796,11 +796,42 @@ and CLI never call that route.
 ## CLI
 
 ```text
-agent-session board [--state live|stopped|closed|all] [--since <dur>] [--repo <name>] [--machine <name>] [--root <session-id>] [--format text|json]
+agent-session board [--service ID --service-generation GENERATION --credential-file PATH] [--state live|stopped|closed|all] [--since <dur>] [--repo <name>] [--machine <name>] [--root <session-id>] [--format text|json]
 ```
 
 Filters have the meanings in [Query](#query). `--state` defaults to `all`;
 an omitted `--since` means the full retained window of the source.
+
+### Service board relay
+
+A mailbox-admitted service can query the federated view with `--service`,
+`--service-generation`, and `--credential-file`. The local daemon requires a
+direct loopback request and checks the mailbox admission and exact generation.
+It forwards only the service selectors and filters to
+`GET /api/coordination/board/service/v1`, using its relay bearer; the service
+credential never leaves the daemon.
+
+The aggregator must bind those selectors to the relay machine and a service
+admission, scope the view to its permitted owners and target machines, and return the board v1 view. The grant is separate
+from Console-start admission and is refused by default. It binds service ID,
+exact generation, and permitted source machines to the relay bearer.
+
+Machines configured inactive are omitted from both `machines` and `records`;
+a view alone cannot distinguish them from machines outside the grant. Granted
+active machines that are unreachable or stale remain in `machines` with
+`available: false`. Lineage references outside the grant, including
+`lineage.root`, are null. The client accepts those redacted records. A grant
+mismatch returns `board-service-denied` (HTTP 403). The existing Console
+start reconciliation query has different, narrower semantics.
+
+The service result has `mode: federated`. Inspect `machines[].available` and
+`machines[].last_seen_at` to recognize an unavailable or stale machine, and
+`truncated` for the record limit. Local service admission failure returns
+`board-service-unauthorized` with `retryable: false` and
+`next_action: request_service_admission`. Disabled federation, an
+unreachable daemon or aggregator, an unsupported route, and an invalid view
+are errors. The service query never falls back to a local board and does not
+return message bodies or grant mutation authority.
 
 ### Mode selection
 

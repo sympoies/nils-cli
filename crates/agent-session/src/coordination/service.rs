@@ -103,7 +103,7 @@ pub(crate) fn unauthorized() -> CliError {
         })),
     )
 }
-pub(super) fn credential(path: &Path) -> Result<String, CliError> {
+pub(crate) fn credential(path: &Path) -> Result<String, CliError> {
     let token = String::from_utf8(read_private_file(path, 257).map_err(|_| unauthorized())?)
         .map_err(|_| unauthorized())?;
     let token = token.trim().to_string();

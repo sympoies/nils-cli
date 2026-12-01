@@ -31,11 +31,13 @@ pub(crate) fn status_for(error: &CliError) -> StatusCode {
         | "message-not-found"
         | "retitle-v3-operation-not-found"
         | "history-session-not-found" => StatusCode::NOT_FOUND,
-        "mailbox-service-forbidden"
+        "board-service-denied"
+        | "mailbox-service-forbidden"
         | "console-create-attestation-forbidden"
         | "console-create-binding-mismatch"
         | "console-create-role-forbidden" => StatusCode::FORBIDDEN,
-        "coordination-unauthorized"
+        "board-service-unauthorized"
+        | "coordination-unauthorized"
         | "mailbox-service-unauthorized"
         | "console-start-service-unauthorized"
         | "unauthorized" => StatusCode::UNAUTHORIZED,
