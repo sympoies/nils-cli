@@ -390,6 +390,11 @@ TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
   and `support`.
 - Idle admission is mandatory with or without `--expect-idle`; busy, blocked,
   starting, unknown, stopped, and unsupported sessions are refused.
+- `--wait-idle <seconds>` (1 to 120) waits for verified idle and an empty
+  composer instead of refusing at invocation. `--initial-prompt-file <path>`
+  submits one UTF-8 prompt to the confirmed new conversation. Both options, the
+  mailbox and composer checks they change, and the clear receipt are in the
+  [turn-state contract](../turn-state-contract.md#conversation-transitions).
 - `--timeout` bounds clear confirmation (default 15 seconds). A confirmation
   timeout is not success and must not be blindly retried: inspect the native
   prompt/dialog and use `rebind <id> --format json`.
