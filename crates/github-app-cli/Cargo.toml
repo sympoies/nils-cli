@@ -1,6 +1,6 @@
 [package]
 name = "nils-github-app-cli"
-version = "1.46.3"
+version = "1.46.4"
 edition.workspace = true
 license.workspace = true
 
@@ -18,8 +18,8 @@ path = "src/main.rs"
 [dependencies]
 clap = { workspace = true, features = ["env"] }
 clap_complete = { workspace = true }
-nils-build-info = { version = "1.46.3", path = "../nils-build-info" }
-nils-common = { version = "1.46.3", path = "../nils-common", package = "nils-common", features = ["github-app"] }
+nils-build-info = { version = "1.46.4", path = "../nils-build-info" }
+nils-common = { version = "1.46.4", path = "../nils-common", package = "nils-common", features = ["github-app"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
