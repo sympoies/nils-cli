@@ -7,12 +7,26 @@ use serde_json::json;
 const FAILED_AT: &str = "2030-01-01T00:00:00Z";
 
 fn record() -> SessionRecord {
-    serde_json::from_value(json!({
+    let mut record: SessionRecord = serde_json::from_value(json!({
         "schema_version":"agent-session.session.v1", "id":"auth-health", "agent":"claude", "mode":"interactive", "title":null,
         "cwd":"/fixture/repository", "tmux_session":"auth-health", "prompt_file":null, "log_file":null,
         "created_at":"2030-01-01T00:00:00Z", "updated_at":"2030-01-01T00:00:00Z",
         "runtime":{"kind":"tmux", "tmux_session":"auth-health", "generation":1, "started_at":"2030-01-01T00:00:00Z", "launch_id":"runtime-a"}
-    })).unwrap()
+    })).unwrap();
+    record.extra.insert(
+        "claude_account_binding".into(),
+        json!({
+            "schema_version": crate::claude_account::BINDING_SCHEMA_VERSION,
+            "selected_account": "alpha",
+            "selection_source": "explicit",
+            "revision": 1,
+            "state": "bound",
+            "applied_runtime_id": "runtime-a",
+            "config_dir": "/fixture/alpha",
+            "updated_at": FAILED_AT,
+        }),
+    );
+    record
 }
 
 /// An incident whose verified recovery waits in `deferred_until_idle`.
@@ -172,4 +186,52 @@ fn another_runtime_never_relaxes_the_restart_wait() {
         &replacement,
         started
     ));
+}
+
+#[test]
+fn an_unbound_account_does_not_heal_so_the_receipt_never_ends_blocked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, record) = stranded(&tmp);
+    let mut unbound = record.clone();
+    unbound.extra.remove("claude_account_binding");
+    crate::write_session_record(&context, &unbound).unwrap();
+    recover_for_turn(
+        &context,
+        &unbound,
+        "healthy",
+        "2030-01-01T05:00:00Z",
+        Some("2030-01-01T04:00:00Z"),
+    )
+    .unwrap();
+    assert_eq!(status(&context, &unbound), "auth_failed");
+}
+
+#[test]
+fn a_failure_after_the_heal_quarantines_the_runtime_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, record) = stranded(&tmp);
+    recover_for_turn(
+        &context,
+        &record,
+        "healthy",
+        "2030-01-01T05:00:00Z",
+        Some("2030-01-01T04:00:00Z"),
+    )
+    .unwrap();
+    assert!(recovery::ensure_input_allowed(&context, &record).is_ok());
+    observe(
+        &context,
+        &record,
+        "later-event",
+        AuthSource::ClaudeStopFailure,
+        Confidence::Authoritative,
+        "2030-01-01T06:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(
+        recovery::ensure_input_allowed(&context, &record)
+            .unwrap_err()
+            .code(),
+        "auth-quarantined"
+    );
 }

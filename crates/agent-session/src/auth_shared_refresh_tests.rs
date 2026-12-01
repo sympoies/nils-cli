@@ -287,6 +287,8 @@ fn shared_refresh_recovers_idle_and_busy_siblings_on_one_late_publication() {
     );
     let state = crate::activity::bound_claude_state(&busy.context, &busy.initial).unwrap();
     assert_eq!(state.phase, crate::activity::TurnPhase::Waiting);
+    // The idle sibling above is the counterpart: it ran no turn after the
+    // incident, so it still restarts as before (#4199).
     // The busy sibling's turn began after the incident, so completing it proves
     // the old process holds valid credentials: the incident settles in place
     // and the verified deferred restart is not run.

@@ -81,10 +81,12 @@ pub(super) fn restart_blocks_health(
         .and_then(|at| at.parse::<jiff::Timestamp>().ok())
         .zip(incident.observed_at.parse::<jiff::Timestamp>().ok())
         .is_some_and(|(started, observed)| started > observed);
-    let same_account = !record.extra.contains_key("claude_account_next")
-        && crate::claude_account::view_for_record(record)
-            .and_then(|view| view.selected_account)
-            .is_none_or(|selected| Some(selected.as_str()) == incident.account_nickname.as_deref());
+    // The same check the recovery tick makes, so an incident never settles
+    // while its receipt would then end blocked on `binding_or_conversation_changed`.
+    let same_account = account_matches(
+        record,
+        incident.account_nickname.as_deref().unwrap_or_default(),
+    );
     !(after_incident && same_account)
 }
 
@@ -215,7 +217,7 @@ fn defer_until_idle(receipt: &mut Receipt, cause: &CliError) {
     );
 }
 
-fn account_matches(record: &SessionRecord, account: &str) -> bool {
+pub(super) fn account_matches(record: &SessionRecord, account: &str) -> bool {
     crate::claude_account::config_dir_for_runtime(record).is_some()
         && !record.extra.contains_key("claude_account_next")
         && crate::claude_account::view_for_record(record)
