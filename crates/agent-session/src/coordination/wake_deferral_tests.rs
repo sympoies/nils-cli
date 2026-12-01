@@ -281,9 +281,11 @@ fn store_at(context: &CliContext, version: &str) {
 }
 
 #[test]
-fn a_sticky_rung_survives_a_deferral() {
+fn a_registry_returns_to_its_fence_after_a_deferral() {
     for version in [
+        "agent-session.coordination-registry.v1",
         "agent-session.coordination-registry.v3",
+        "agent-session.coordination-registry.v4",
         "agent-session.coordination-registry.v5",
         "agent-session.coordination-registry.v6",
         "agent-session.coordination-registry.v7",
