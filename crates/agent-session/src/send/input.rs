@@ -89,6 +89,15 @@ fn deliver_input_unlocked(
             let buffer_name = format!("{}-send-{nonce}", record.id);
             let temp = session_dir(context, &record.id).join(format!("send-input-{nonce}"));
             write_private_file(&temp, text.as_bytes())?;
+            if let Err(error) = crate::send::input_origin::record(
+                context,
+                record,
+                text,
+                crate::send::input_origin::Kind::Send,
+            ) {
+                let _ = fs::remove_file(&temp);
+                return Err(error);
+            }
             let result = load_and_paste_buffer_with_timeout(
                 tmux_bin,
                 &buffer_name,

@@ -1807,7 +1807,7 @@ fn start_session_inner_unjournaled(
         if args.paste_delay_ms > 0 {
             thread::sleep(Duration::from_millis(args.paste_delay_ms));
         }
-        match paste_prompt(&tmux_bin, &created.record) {
+        match notice::paste_start(context, &tmux_bin, &created.record, &args.notice) {
             Ok(observation) => prompt_delivery_observation = Some(observation),
             Err(err) => {
                 let cleanup = startup::recover_prompt_failure(

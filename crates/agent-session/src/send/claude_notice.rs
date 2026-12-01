@@ -240,6 +240,18 @@ pub(super) fn deliver(
         // record lock BEFORE the module enters prompt.submit.
         drop(manual.record_lock.take());
         stage = "submit";
+        super::input_origin::record(
+            context,
+            &record,
+            &text,
+            if attempt.recovery.is_some() {
+                super::input_origin::Kind::Revive
+            } else if attempt.notification.is_some() {
+                super::input_origin::Kind::MailboxWake
+            } else {
+                super::input_origin::Kind::Notice
+            },
+        )?;
         delivery.dispatch();
         connection
             .respond(

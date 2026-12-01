@@ -113,6 +113,20 @@ pub(super) fn deliver(
         lock,
         reply_delivery::AdmittedInput::Native(&mut client),
     )?;
+    super::input_origin::record(
+        context,
+        &record,
+        &text,
+        if attempt.recovery.is_some() {
+            super::input_origin::Kind::Revive
+        } else if attempt.notification.is_some() {
+            super::input_origin::Kind::MailboxWake
+        } else if args.guards.notice_envelope {
+            super::input_origin::Kind::Notice
+        } else {
+            super::input_origin::Kind::Send
+        },
+    )?;
     delivery.dispatch();
     let mut accepted_turn = None;
     let dispatched = client.dispatch(&text, input.as_deref(), client_message_id, |turn_id| {

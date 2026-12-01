@@ -109,6 +109,11 @@ pub(super) async fn submit_structured_prompt_locked(
                 &jiff::Timestamp::now().to_string(),
             )?;
             crate::codex_account::ensure_input_allowed(&current)?;
+            let injection_kind = if notification_fence.is_some() {
+                crate::send::input_origin::Kind::MailboxWake
+            } else {
+                crate::send::input_origin::Kind::Send
+            };
             if let Some(fence) = notification_fence {
                 let eligible = codex_quiet::fenced_eligible(&lock_context, &current, &fence);
                 let mut quiescence = crate::coordination::lock_session_quiescence(
@@ -131,6 +136,7 @@ pub(super) async fn submit_structured_prompt_locked(
                     ));
                 }
             }
+            crate::send::input_origin::record(&lock_context, &current, &prompt, injection_kind)?;
             let client_message_id = request_id
                 .as_deref()
                 .and_then(|id| prompt_receipts::client_message_id(&current, id));

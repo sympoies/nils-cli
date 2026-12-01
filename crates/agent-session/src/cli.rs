@@ -109,6 +109,8 @@ pub enum Command {
     Logs(LogsArgs),
     /// Print the redacted control-plane diagnostic bundle.
     Diagnose(DiagnoseArgs),
+    /// Classify input delivered to the calling session.
+    Input(crate::send::input_origin::Args),
     /// Send input (literal text and/or special keys) to a live session.
     Send(SendArgs),
     /// Read or recover a keyed guarded-send or notice attempt.

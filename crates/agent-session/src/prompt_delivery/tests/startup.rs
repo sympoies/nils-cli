@@ -106,3 +106,44 @@ fn startup_uncertain_paste_failure_never_replays_or_submits() {
     assert_eq!(fixture.calls("send-keys"), 0);
     assert!(!fixture.dir.path().join("first-turn").exists());
 }
+
+#[test]
+fn startup_notice_is_recorded_for_exact_prompt_once() {
+    let mut fixture = Fixture::new("unchanged", false);
+    let mut value = serde_json::to_value(&fixture.record).unwrap();
+    value["runtime"] = json!({"kind":"tmux", "tmux_session":"startup-fixture", "generation":1, "started_at":"2030-01-01T00:00:00Z", "launch_id":"launch-startup"});
+    fixture.record = serde_json::from_value(value).unwrap();
+    let context = CliContext {
+        state_dir: fixture.dir.path().to_owned(),
+        host: None,
+    };
+    let notice = crate::notice::StartNoticeArgs {
+        notice_kind: Some("dispatch.bootstrap".into()),
+        notice_source: Some("scheduler".into()),
+        notice_id: None,
+    };
+    crate::notice::paste_start(&context, &fixture.tmux, &fixture.record, &notice).unwrap();
+    let store = crate::send::input_origin::Store::new(&context.state_dir.join("input-origin"));
+    let now = crate::coordination::now_epoch().max(0) as u64;
+    let entry = store
+        .consume(
+            "startup-fixture",
+            "launch-startup",
+            b"synthetic initial prompt",
+            now,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.kind, crate::send::input_origin::Kind::Notice);
+    assert!(
+        store
+            .consume(
+                "startup-fixture",
+                "launch-startup",
+                b"synthetic initial prompt",
+                now
+            )
+            .unwrap()
+            .is_none()
+    );
+}

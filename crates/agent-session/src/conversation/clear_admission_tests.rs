@@ -560,6 +560,18 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
         InitialPrompt::Confirmed => {
             assert_eq!(receipt["new_provider_session_id"], "new-conversation");
             assert_eq!(receipt["prompt_sent"], true);
+            let store =
+                crate::send::input_origin::Store::new(&context.state_dir.join("input-origin"));
+            let entry = store
+                .consume(
+                    &record.id,
+                    &coordination::incarnation(&record).unwrap(),
+                    PROMPT.as_bytes(),
+                    coordination::now_epoch().max(0) as u64,
+                )
+                .unwrap()
+                .expect("clear prompt was injected");
+            assert_eq!(entry.kind, crate::send::input_origin::Kind::Send);
         }
         InitialPrompt::NeverIdle => {
             assert_eq!(receipt["error_code"], "conversation-idle-timeout");

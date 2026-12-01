@@ -126,6 +126,10 @@ async fn mailbox_notice_unattached_claude_delivers_once() {
         .unwrap().lines().map(|row| serde_json::from_str(row).unwrap()).collect();
     assert_eq!(submissions.len(), 1);
     let wake = &submissions[0];
+    let store = crate::send::input_origin::Store::new(&fixture.state.context.state_dir.join("input-origin"));
+    let entry = store.consume("beta", &fixture.candidate.target_incarnation, wake.as_bytes(), crate::coordination::now_epoch().max(0) as u64).unwrap().expect("mailbox wake must be recorded");
+    assert_eq!(entry.kind, crate::send::input_origin::Kind::MailboxWake);
+    assert!(store.consume("beta", &fixture.candidate.target_incarnation, wake.as_bytes(), crate::coordination::now_epoch().max(0) as u64).unwrap().is_none());
     assert!(!wake.contains('\n'), "{wake}");
     let (_, command) = wake.split_once("run ").expect("run command");
     assert!(command.starts_with('/'), "absolute path: {wake}");
