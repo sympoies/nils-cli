@@ -152,6 +152,9 @@ discarding otherwise valid windows. Cached results omit it and consumers must
 not interpret absence as zero. Live diagnostics prefer the dedicated
 `/wham/rate-limit-reset-credits` details response and fall back to the
 `/wham/usage` value if that request fails or does not contain a valid count.
+With `--usage-only`, live results instead contain `reset_credits: {"status": "not_queried"}`
+without `available_count`; no reset-credit details request is sent, even when
+the usage response contains a count.
 
 Provider usage failures may carry additive `reason_code` on a per-account
 `result`. Command-level errors carry the same value under

@@ -411,6 +411,9 @@ pub struct RateLimitsArgs {
     /// Disable refresh-on-401 behavior even when CODEX_AUTO_REFRESH_ENABLED=true
     #[arg(long = "no-refresh-auth")]
     pub no_refresh_auth: bool,
+    /// Query usage windows without requesting reset credits
+    #[arg(long = "usage-only")]
+    pub usage_only: bool,
     /// Output format (`text` or `json`)
     #[arg(long = "format", value_enum, value_name = "format")]
     pub format: Option<OutputFormat>,

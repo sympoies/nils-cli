@@ -212,6 +212,144 @@ fn rate_limits_all_json_outputs_results() {
 }
 
 #[test]
+fn rate_limits_usage_only_skips_credit_request() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    fs::create_dir_all(&secrets).expect("secret dir");
+    fs::write(
+        secrets.join("alpha.json"),
+        r#"{"tokens":{"access_token":"fake-token"}}"#,
+    )
+    .expect("secret");
+    fs::write(
+        secrets.join("beta.json"),
+        r#"{"tokens":{"access_token":"fake-token-2"}}"#,
+    )
+    .expect("secret");
+    let server = LoopbackServer::new().expect("server");
+    server.add_route(
+        "GET",
+        "/wham/usage",
+        HttpResponse::new(
+            200,
+            r#"{"rate_limit":{},"rate_limit_reset_credits":{"available_count":0}}"#,
+        ),
+    );
+    server.add_route(
+        "GET",
+        "/wham/rate-limit-reset-credits",
+        HttpResponse::new(200, r#"{"available_count":3}"#),
+    );
+    let output = run(
+        &[
+            "diag",
+            "rate-limits",
+            "--all",
+            "--format",
+            "json",
+            "--no-refresh-auth",
+            "--usage-only",
+        ],
+        &[("CODEX_SECRET_DIR", &secrets)],
+        &[("CODEX_CHATGPT_BASE_URL", &server.url())],
+    );
+    assert_exit(&output, 0);
+    let payload: Value = serde_json::from_str(&stdout(&output)).expect("json");
+    assert_eq!(
+        payload["results"][0]["reset_credits"]["status"],
+        "not_queried"
+    );
+    assert!(
+        payload["results"][0]["reset_credits"]
+            .get("available_count")
+            .is_none()
+    );
+    assert_eq!(
+        payload["results"][1]["reset_credits"]["status"],
+        "not_queried"
+    );
+    assert_eq!(
+        server
+            .take_requests()
+            .iter()
+            .map(|request| request.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["/wham/usage", "/wham/usage"]
+    );
+    let output = run(
+        &[
+            "diag",
+            "rate-limits",
+            "--all",
+            "--format",
+            "json",
+            "--no-refresh-auth",
+        ],
+        &[("CODEX_SECRET_DIR", &secrets)],
+        &[("CODEX_CHATGPT_BASE_URL", &server.url())],
+    );
+    assert_exit(&output, 0);
+    let payload: Value = serde_json::from_str(&stdout(&output)).expect("json");
+    assert_eq!(payload["results"][0]["reset_credits"]["available_count"], 3);
+    let requests = server.take_requests();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.path == "/wham/usage")
+            .count(),
+        2
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.path == "/wham/rate-limit-reset-credits")
+            .count(),
+        2
+    );
+    for (extra, single) in [(&["alpha.json"][..], true), (&["--async"][..], false)] {
+        let mut args = vec![
+            "diag",
+            "rate-limits",
+            "--format",
+            "json",
+            "--no-refresh-auth",
+            "--usage-only",
+        ];
+        args.extend_from_slice(extra);
+        let output = run(
+            &args,
+            &[("CODEX_SECRET_DIR", &secrets)],
+            &[("CODEX_CHATGPT_BASE_URL", &server.url())],
+        );
+        assert_exit(&output, 0);
+        let payload: Value = serde_json::from_str(&stdout(&output)).expect("json");
+        let result = if single {
+            &payload["result"]
+        } else {
+            &payload["results"][0]
+        };
+        assert_eq!(result["reset_credits"]["status"], "not_queried");
+        let requests = server.take_requests();
+        assert_eq!(requests.len(), if single { 1 } else { 2 });
+        assert!(requests.iter().all(|request| request.path == "/wham/usage"));
+    }
+    let output = run(
+        &[
+            "diag",
+            "rate-limits",
+            "--all",
+            "--no-refresh-auth",
+            "--usage-only",
+        ],
+        &[("CODEX_SECRET_DIR", &secrets)],
+        &[("CODEX_CHATGPT_BASE_URL", &server.url())],
+    );
+    assert_exit(&output, 0);
+    assert!(stdout(&output).contains("Reset credits: not queried"));
+    assert_eq!(server.take_requests().len(), 2);
+}
+
+#[test]
 fn rate_limits_all_exposes_reset_credits_and_aligns_the_complete_table() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let secrets = dir.path().join("secrets");

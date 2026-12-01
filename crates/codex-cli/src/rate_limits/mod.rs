@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::auth;
 use crate::diag_output;
 use crate::provider_profile::CODEX_PROVIDER_PROFILE;
-use crate::rate_limits::client::{UsageRequest, fetch_usage_with_reset_credits};
+use crate::rate_limits::client::{UsageRequest, fetch_rate_limit_usage};
 use nils_common::env as shared_env;
 use nils_common::fs;
 use nils_common::provider_runtime::persistence::{
@@ -59,8 +59,12 @@ fn refresh_on_401_enabled(no_refresh_auth: bool) -> bool {
 }
 
 pub fn run(args: &RateLimitsOptions) -> Result<i32> {
+    if args.usage_only && !args.json && !args.one_line && !args.cached {
+        println!("Reset credits: not queried");
+    }
     let provider = CodexRateLimits {
         no_refresh_auth: args.no_refresh_auth,
+        usage_only: args.usage_only,
     };
     driver::run(&provider, args)
 }
@@ -68,6 +72,7 @@ pub fn run(args: &RateLimitsOptions) -> Result<i32> {
 /// Codex's usage client, cache, and secret model for the shared driver.
 struct CodexRateLimits {
     no_refresh_auth: bool,
+    usage_only: bool,
 }
 
 struct CodexProgress(Progress);
@@ -138,17 +143,29 @@ impl RateLimitsProvider for CodexRateLimits {
         cached: bool,
         fallback: CacheFallbackPolicy,
     ) -> RateLimitResult {
-        collect_json_result_for_secret(target, cached, self.no_refresh_auth, fallback)
+        collect_json_result_for_secret(
+            target,
+            cached,
+            self.no_refresh_auth,
+            self.usage_only,
+            fallback,
+        )
     }
 
     fn async_one_line(&self, target: &Path, cached: bool) -> OneLineFetch {
         let secret_name = target_file_name(target);
-        async_fetch_one_line(target, cached, self.no_refresh_auth, &secret_name)
+        async_fetch_one_line(
+            target,
+            cached,
+            self.no_refresh_auth,
+            self.usage_only,
+            &secret_name,
+        )
     }
 
     fn sequential_one_line(&self, target: &Path, cached: bool, debug: bool) -> OneLineFetch {
-        let result =
-            single_one_line(target, cached, self.no_refresh_auth, debug).unwrap_or_default();
+        let result = single_one_line(target, cached, self.no_refresh_auth, self.usage_only, debug)
+            .unwrap_or_default();
         OneLineFetch {
             line: result.line,
             no_window: result.no_window,
@@ -271,6 +288,7 @@ fn collect_json_result_for_secret(
     target_file: &Path,
     cached_mode: bool,
     no_refresh_auth: bool,
+    usage_only: bool,
     cache_fallback: CacheFallbackPolicy,
 ) -> RateLimitJsonResult {
     if cached_mode {
@@ -290,7 +308,7 @@ fn collect_json_result_for_secret(
         max_time_seconds: max_time,
     };
 
-    match fetch_usage_with_reset_credits(&usage_request) {
+    match fetch_rate_limit_usage(&usage_request, usage_only) {
         Ok(usage) => {
             if should_writeback_usage(target_file)
                 && let Err(err) = writeback::write_weekly(target_file, &usage.json)
@@ -340,7 +358,7 @@ fn collect_json_result_for_secret(
                         backoff_until: None,
                         summary: Some(summary),
                         windows: Some(windows),
-                        reset_credits: reset_credits_from_usage(&usage.json),
+                        reset_credits: reset_credits_from_usage(&usage.json, usage_only),
                         plan: None,
                         limit_resets: None,
                         limit_resets_checked_at: None,
@@ -359,11 +377,15 @@ fn collect_json_result_for_secret(
                         let mut fallback =
                             collect_json_from_cache(target_file, "cache-fallback", false);
                         if fallback.ok {
-                            fallback.reset_credits = reset_credits_from_usage(&usage.json);
+                            fallback.reset_credits =
+                                reset_credits_from_usage(&usage.json, usage_only);
                             return fallback;
                         }
                     }
-                    json_result_no_window(target_file, reset_credits_from_usage(&usage.json))
+                    json_result_no_window(
+                        target_file,
+                        reset_credits_from_usage(&usage.json, usage_only),
+                    )
                 }
                 None => json_result_error(
                     target_file,
@@ -493,9 +515,17 @@ pub(crate) fn reset_credits_available_count(usage_json: &Value) -> Option<i64> {
         .filter(|value| *value >= 0)
 }
 
-fn reset_credits_from_usage(usage_json: &Value) -> Option<ResetCredits> {
-    reset_credits_available_count(usage_json)
-        .map(|available_count| ResetCredits { available_count })
+fn reset_credits_from_usage(usage_json: &Value, usage_only: bool) -> Option<ResetCredits> {
+    if usage_only {
+        return Some(ResetCredits {
+            available_count: None,
+            status: Some("not_queried"),
+        });
+    }
+    reset_credits_available_count(usage_json).map(|available_count| ResetCredits {
+        available_count: Some(available_count),
+        status: None,
+    })
 }
 
 fn summary_and_windows_from_usage(
@@ -621,6 +651,7 @@ fn async_fetch_one_line(
     target_file: &Path,
     cached_mode: bool,
     no_refresh_auth: bool,
+    usage_only: bool,
     secret_name: &str,
 ) -> AsyncFetchResult {
     if cached_mode {
@@ -631,14 +662,14 @@ fn async_fetch_one_line(
     let max_attempts = 2;
     let mut network_err: Option<String> = None;
 
-    let mut result = fetch_one_line_network(target_file, no_refresh_auth);
+    let mut result = fetch_one_line_network(target_file, no_refresh_auth, usage_only);
     if !result.err.is_empty() {
         network_err = Some(result.err.clone());
     }
 
     while attempt < max_attempts && result.rc == 3 {
         thread::sleep(Duration::from_millis(250));
-        let next = fetch_one_line_network(target_file, no_refresh_auth);
+        let next = fetch_one_line_network(target_file, no_refresh_auth, usage_only);
         if !next.err.is_empty() {
             network_err = Some(next.err.clone());
         }
@@ -717,7 +748,11 @@ fn async_fetch_one_line(
     }
 }
 
-fn fetch_one_line_network(target_file: &Path, no_refresh_auth: bool) -> AsyncFetchResult {
+fn fetch_one_line_network(
+    target_file: &Path,
+    no_refresh_auth: bool,
+    usage_only: bool,
+) -> AsyncFetchResult {
     if !target_file.is_file() {
         return AsyncFetchResult {
             line: None,
@@ -741,7 +776,7 @@ fn fetch_one_line_network(target_file: &Path, no_refresh_auth: bool) -> AsyncFet
         max_time_seconds: max_time,
     };
 
-    let usage = match fetch_usage_with_reset_credits(&usage_request) {
+    let usage = match fetch_rate_limit_usage(&usage_request, usage_only) {
         Ok(value) => value,
         Err(err) => {
             let msg = err.to_string();
@@ -1051,7 +1086,7 @@ fn run_single_mode(
         max_time_seconds: max_time,
     };
 
-    let usage = match fetch_usage_with_reset_credits(&usage_request) {
+    let usage = match fetch_rate_limit_usage(&usage_request, args.usage_only) {
         Ok(value) => value,
         Err(err) => {
             let reason = err.reason();
@@ -1142,7 +1177,7 @@ fn run_single_mode(
                     &target_file,
                     output_json,
                     one_line,
-                    reset_credits_from_usage(&usage.json),
+                    reset_credits_from_usage(&usage.json, args.usage_only),
                 );
             }
             if output_json {
@@ -1170,7 +1205,7 @@ fn run_single_mode(
             &target_file,
             output_json,
             one_line,
-            reset_credits_from_usage(&usage.json),
+            reset_credits_from_usage(&usage.json, args.usage_only),
         );
     }
 
@@ -1192,7 +1227,7 @@ fn run_single_mode(
             backoff_until: None,
             summary: Some(summary_from_weekly_values(&weekly)),
             windows: Some(windows),
-            reset_credits: reset_credits_from_usage(&usage.json),
+            reset_credits: reset_credits_from_usage(&usage.json, args.usage_only),
             plan: None,
             limit_resets: None,
             limit_resets_checked_at: None,
@@ -1281,8 +1316,8 @@ fn emit_single_no_window(
                 render::format_epoch_local_datetime(reset_epoch).unwrap_or_else(|| "?".to_string());
             println!("Weekly {remaining}% • {reset}");
         }
-        if let Some(reset_credits) = reset_credits {
-            println!("Earned resets available: {}", reset_credits.available_count);
+        if let Some(count) = reset_credits.and_then(|credits| credits.available_count) {
+            println!("Earned resets available: {count}");
         }
         return Ok(0);
     }
@@ -1294,8 +1329,8 @@ fn emit_single_no_window(
     }
 
     println!("No active rate-limit window");
-    if let Some(reset_credits) = reset_credits {
-        println!("Earned resets available: {}", reset_credits.available_count);
+    if let Some(count) = reset_credits.and_then(|credits| credits.available_count) {
+        println!("Earned resets available: {count}");
     }
     Ok(0)
 }
@@ -1311,6 +1346,7 @@ fn single_one_line(
     target_file: &Path,
     cached_mode: bool,
     no_refresh_auth: bool,
+    usage_only: bool,
     debug_mode: bool,
 ) -> Result<SingleOneLineResult> {
     if !target_file.is_file() {
@@ -1355,7 +1391,7 @@ fn single_one_line(
         max_time_seconds: max_time,
     };
 
-    let usage = match fetch_usage_with_reset_credits(&usage_request) {
+    let usage = match fetch_rate_limit_usage(&usage_request, usage_only) {
         Ok(value) => value,
         Err(err) => {
             if debug_mode {
@@ -1785,7 +1821,7 @@ mod tests {
         cache::write_prompt_segment_cache(&missing, fresh_fetched_at(), &values)
             .expect("write cache");
 
-        let result = async_fetch_one_line(&missing, false, true, "ghost");
+        let result = async_fetch_one_line(&missing, false, true, false, "ghost");
         assert_eq!(result.rc, 0);
         let line = result.line.expect("line");
         assert!(line.contains("3h:68%"));
@@ -1816,14 +1852,14 @@ mod tests {
         cache::write_prompt_segment_cache(&alpha, fresh_fetched_at(), &values)
             .expect("write cache");
 
-        let hit = single_one_line(&alpha, true, true, false).expect("single");
+        let hit = single_one_line(&alpha, true, true, false, false).expect("single");
         assert!(hit.line.expect("line").contains("3h:61%"));
 
-        let miss = single_one_line(&beta, true, true, true).expect("single");
+        let miss = single_one_line(&beta, true, true, false, true).expect("single");
         assert!(miss.line.is_none());
 
-        let missing =
-            single_one_line(&secret_dir.join("missing.json"), true, true, true).expect("single");
+        let missing = single_one_line(&secret_dir.join("missing.json"), true, true, false, true)
+            .expect("single");
         assert!(missing.line.is_none());
     }
 

@@ -128,6 +128,20 @@ pub fn fetch_usage_with_reset_credits(
     Ok(usage)
 }
 
+pub fn fetch_rate_limit_usage(
+    request: &UsageRequest,
+    usage_only: bool,
+) -> Result<UsageResponse, UsageFetchError> {
+    if !usage_only {
+        return fetch_usage_with_reset_credits(request);
+    }
+    let mut usage = fetch_usage(request)?;
+    if let Some(object) = usage.json.as_object_mut() {
+        object.remove("rate_limit_reset_credits");
+    }
+    Ok(usage)
+}
+
 fn fetch_reset_credit_count(request: &UsageRequest) -> Result<i64, UsageFetchError> {
     let (access_token, account_id) = read_tokens(&request.target_file)
         .map_err(|error| UsageFetchError::new(token_read_failure_reason(&error)))?;

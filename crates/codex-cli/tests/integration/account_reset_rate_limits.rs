@@ -1,4 +1,6 @@
-use codex_cli::rate_limits::client::{ResetCreditRequest, consume_reset_credit};
+use codex_cli::rate_limits::client::{
+    ResetCreditRequest, UsageRequest, consume_reset_credit, fetch_usage_with_reset_credits,
+};
 use nils_common::provider_usage::ProviderUsageReason;
 use nils_test_support::bin;
 use nils_test_support::cmd::{self, CmdOptions, CmdOutput};
@@ -77,6 +79,42 @@ fn reset_request(target_file: PathBuf, base_url: String) -> ResetCreditRequest {
         max_time_seconds: 3,
         idempotency_key: IDEMPOTENCY_KEY.to_string(),
     }
+}
+
+#[test]
+fn reset_credit_check_reads_live_details() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    write_secret(&secrets);
+    let server = LoopbackServer::new().expect("server");
+    server.add_route(
+        "GET",
+        "/wham/usage",
+        HttpResponse::new(200, r#"{"rate_limit":{}}"#),
+    );
+    server.add_route(
+        "GET",
+        "/wham/rate-limit-reset-credits",
+        HttpResponse::new(200, r#"{"available_count":3}"#),
+    );
+    let usage = fetch_usage_with_reset_credits(&UsageRequest {
+        target_file: secrets.join("alpha.json"),
+        refresh_on_401: false,
+        suppress_auth_refresh_output: true,
+        base_url: server.url(),
+        connect_timeout_seconds: 1,
+        max_time_seconds: 3,
+    })
+    .expect("usage");
+    assert_eq!(usage.json["rate_limit_reset_credits"]["available_count"], 3);
+    assert_eq!(
+        server
+            .take_requests()
+            .iter()
+            .map(|request| request.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["/wham/usage", "/wham/rate-limit-reset-credits"]
+    );
 }
 
 #[test]

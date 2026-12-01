@@ -241,6 +241,7 @@ fn handle_diag(args: &cli::DiagArgs) -> i32 {
                 debug: rate_args.debug,
                 cached: rate_args.cached,
                 no_refresh_auth: rate_args.no_refresh_auth,
+                usage_only: rate_args.usage_only,
                 json: output_json,
                 one_line: rate_args.one_line,
                 all: rate_args.all,

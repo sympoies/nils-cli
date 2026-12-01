@@ -1417,7 +1417,7 @@ _codex__cli() {
             return 0
             ;;
         codex__cli__diag__rate__limits)
-            opts="-c -d -h --clear-cache --debug --cached --no-refresh-auth --format --json --one-line --all --async --watch --jobs --help"
+            opts="-c -d -h --clear-cache --debug --cached --no-refresh-auth --usage-only --format --json --one-line --all --async --watch --jobs --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

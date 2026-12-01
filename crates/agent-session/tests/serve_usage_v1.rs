@@ -366,6 +366,54 @@ fn usage_v1_projects_provider_clis_into_the_edge_contract() {
 }
 
 #[test]
+fn usage_v1_opt_in_forwards_usage_only_and_preserves_credit_status() {
+    let (tmp, stubs) = setup();
+    let mut diag = fixture("codex-diag-all.json");
+    diag["results"][0]["reset_credits"] = json!({"status": "not_queried"});
+    stubs.answer("codex-diag", &diag, 0);
+    let serve = Serve::spawn(
+        tmp.path(),
+        &stubs,
+        &[
+            ("AGENT_SESSION_CODEX_USAGE_ONLY", "1"),
+            ("AGENT_SESSION_CODEX_RESET_ACCOUNTS", "alpha"),
+        ],
+    );
+    let body = serve.usage("/usage/v1");
+    assert_eq!(
+        body["data"]["usage"]["providers"][0]["reset_credits"],
+        json!({"status": "not_queried"})
+    );
+    assert_eq!(
+        stubs.calls("codex-cli", "diag"),
+        vec!["diag rate-limits --all --format json --no-refresh-auth --usage-only"]
+    );
+    stubs.answer("codex-diag", &diag_with_alpha_credits(1), 0);
+    let (status, text) = serve.post(
+        "/codex/reset/v1",
+        Some(TOKEN),
+        &json!({"account": "alpha", "idempotency_key": RESET_KEY}),
+    );
+    assert_eq!(status, 200);
+    let reset: Value = serde_json::from_str(&text).expect("reset json");
+    assert_eq!(
+        reset["usage"]["providers"][0]["reset_credits"]["available_count"],
+        1
+    );
+    stubs.wait_for_calls("codex-cli", "diag", 3);
+    let calls = stubs.calls("codex-cli", "diag");
+    assert_eq!(calls.iter().filter(|call| call.as_str() == "diag rate-limits --all --format json --no-refresh-auth").count(), 1);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.as_str()
+                == "diag rate-limits --all --format json --no-refresh-auth --usage-only")
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn usage_v1_keeps_safe_unfamiliar_codex_plan() {
     let (tmp, stubs) = setup();
     let mut diag = fixture("codex-diag-all.json");

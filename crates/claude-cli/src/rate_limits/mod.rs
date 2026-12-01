@@ -481,7 +481,9 @@ fn run_single(
         }
     }
     let plan = result.plan.as_deref();
-    let remaining = result.reset_credits.map(|credits| credits.available_count);
+    let remaining = result
+        .reset_credits
+        .and_then(|credits| credits.available_count);
     if let Some(note) = display::note(plan, remaining, true) {
         println!("{note}");
     }
@@ -603,8 +605,10 @@ fn rate_limit_deadline(target: &Path) -> Option<i64> {
 }
 
 fn reset_credits(status: &Value) -> Option<ResetCredits> {
-    display::diagnostic_remaining(Some(status))
-        .map(|available_count| ResetCredits { available_count })
+    display::diagnostic_remaining(Some(status)).map(|available_count| ResetCredits {
+        available_count: Some(available_count),
+        status: None,
+    })
 }
 
 fn display_note(plan: Option<&str>, status: Option<&Value>) -> Option<String> {
