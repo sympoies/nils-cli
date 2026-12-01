@@ -11,6 +11,14 @@ pub(super) fn refused(record: &SessionRecord, reason: &str) -> CliError {
     )
 }
 
+/// A recovery that never finished (for example one deferred forever on an idle
+/// guard) must not refuse a same-account recheck indefinitely.
+const LEASE_SECONDS: i64 = 30 * 60;
+
+fn recovery_blocks_recheck(receipt: &recovery::Receipt, now: i64) -> bool {
+    recovery::active(receipt) && now < receipt.started_at_epoch.saturating_add(LEASE_SECONDS)
+}
+
 /// Incidents that currently fence input for this runtime: each clause mirrors
 /// one input guard, so an incident the guard no longer enforces is not owned.
 pub(super) fn quarantining(incident: &AuthIncident, record: &SessionRecord) -> bool {
@@ -48,7 +56,7 @@ pub(crate) fn settle(
             || incident
                 .same_account_recovery
                 .as_ref()
-                .is_some_and(recovery::active)
+                .is_some_and(|r| recovery_blocks_recheck(r, jiff::Timestamp::now().as_second()))
     }) {
         return Err(refused(record, "recovery_in_progress"));
     }
@@ -248,3 +256,7 @@ pub(crate) fn settle_codex(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "recheck_lease_tests.rs"]
+mod lease_tests;

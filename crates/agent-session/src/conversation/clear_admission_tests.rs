@@ -727,10 +727,14 @@ fn stop_without_idle_proof(context: &CliContext, record: &SessionRecord) {
     }
 }
 
-async fn clear_after_a_claude_stop(status: &str, wait: &str) -> (i32, String) {
-    let lock = GlobalStateLock::new();
-    let tmp = tempfile::TempDir::new().unwrap();
-    let (context, record, tmux) = tests::fixture(&tmp, AgentKind::Claude);
+/// A Claude session whose Stop has no native idle proof and whose provider
+/// listing reports `status`; nothing polls serve.
+fn claude_stop_fixture(
+    lock: &GlobalStateLock,
+    tmp: &tempfile::TempDir,
+    status: &str,
+) -> (CliContext, SessionRecord, std::path::PathBuf, EnvGuard) {
+    let (context, record, tmux) = tests::fixture(tmp, AgentKind::Claude);
     let bin = tmp.path().join("fake-claude");
     fs::write(
         &bin,
@@ -743,14 +747,21 @@ async fn clear_after_a_claude_stop(status: &str, wait: &str) -> (i32, String) {
         json!([{"sessionId": "old-conversation", "status": status}]).to_string(),
     )
     .unwrap();
-    let _claude = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_BIN", bin.to_str().unwrap());
-    install_fixture_tmux(&tmp, &context, &record, &tmux);
+    let claude = EnvGuard::set(lock, "AGENT_SESSION_CLAUDE_BIN", bin.to_str().unwrap());
+    install_fixture_tmux(tmp, &context, &record, &tmux);
     fs::write(
         tmp.path().join("pane"),
         pane(AgentKind::Claude, Scenario::Clean),
     )
     .unwrap();
     stop_without_idle_proof(&context, &record);
+    (context, record, tmux, claude)
+}
+
+async fn clear_after_a_claude_stop(status: &str, wait: &str) -> (i32, String) {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, status);
     let args = [
         "agent-session",
         "clear",
@@ -812,4 +823,30 @@ fn wait_idle_absorbs_only_states_that_settle_by_themselves() {
     for state in ["stopped", "permission-prompt", "needs-input"] {
         assert!(!waitable(&mismatch(state)), "{state} must refuse at once");
     }
+}
+
+#[test]
+fn auth_recovery_guard_samples_idle_itself_when_no_poller_stored_one() {
+    // Verified recovery waits for the idle guard; with no serve poller the
+    // stored post-Stop sample never appears, so the guard must take its own.
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
+    crate::delete_recovery::idle::claude::acquire(&context, &record, &tmux)
+        .expect("a provider that reports idle admits the recovery stop");
+}
+
+#[test]
+fn auth_recovery_guard_keeps_deferring_while_the_provider_is_busy() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "busy");
+    let error = crate::delete_recovery::idle::claude::acquire(&context, &record, &tmux)
+        .err()
+        .expect("a busy provider stays deferred");
+    // A busy sample stores no idle proof, so the recovery stays deferred.
+    assert_eq!(
+        error.details().unwrap()["state"],
+        "completion-evidence-pending"
+    );
 }

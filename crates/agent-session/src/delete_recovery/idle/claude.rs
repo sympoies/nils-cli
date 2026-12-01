@@ -60,6 +60,15 @@ pub(crate) fn acquire(
     tmux: &Path,
 ) -> Result<Guard, CliError> {
     let activity = acquire_activity(context, record)?;
+    // Nothing else samples while no client polls serve, so a recovery that
+    // would defer forever on a missing post-Stop sample takes its own bounded
+    // one (reused for one sampler interval), as a waiting clear does.
+    if matches!(
+        pending::claude_unsettled(context, record),
+        Some(Some(pending::ClaudeUnsettled::CompletionEvidence))
+    ) {
+        crate::activity::shadow::sample_claude_idle(context, record);
+    }
     let deadline = Instant::now() + crate::send::guarded_hold_budget(record, false);
     check_idle_and_composer(context, record, None, || {
         check_composer(context, record, tmux, deadline)
