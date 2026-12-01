@@ -12,6 +12,7 @@ mod reconcile;
 pub(crate) mod reply_delivery;
 mod store;
 mod terminal;
+pub(in crate::serve) mod waiting;
 
 pub(crate) fn history_bindings(
     state_dir: &std::path::Path,
@@ -58,6 +59,8 @@ enum Outcome {
     CommandDispatched,
     Refused,
     Unknown,
+    /// Non-terminal: the prompt waits unpasted for Claude compaction to end.
+    Pending,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -94,7 +97,7 @@ struct Receipt {
 }
 
 impl Receipt {
-    fn unknown(session_id: String, incarnation: String, request_id: String) -> Self {
+    pub(super) fn unknown(session_id: String, incarnation: String, request_id: String) -> Self {
         Self {
             request_id,
             session_id,
@@ -127,6 +130,22 @@ struct ResultRecord {
 }
 
 impl ResultRecord {
+    fn pending(receipt: Receipt) -> Self {
+        Self {
+            receipt: Receipt {
+                outcome: Outcome::Pending,
+                code: None,
+                confirmation_diagnostic: None,
+                ..receipt
+            },
+            status: 202,
+            queued: false,
+            history_turn_id: None,
+            history_session_id: None,
+            native_confirmation: None,
+        }
+    }
+
     fn unknown(receipt: Receipt) -> Self {
         Self {
             receipt,
@@ -139,6 +158,13 @@ impl ResultRecord {
     }
 
     fn response(&self, machine: &str) -> Response {
+        if self.receipt.outcome == Outcome::Pending {
+            let body = json!({"schema_version":serve_schema(), "ok":true,
+                "data":{"machine":machine, "submitted":false, "pending":true,
+                    "session_incarnation":self.receipt.session_incarnation,
+                    "receipt":self.receipt}});
+            return (StatusCode::ACCEPTED, Json(body)).into_response();
+        }
         if matches!(
             self.receipt.outcome,
             Outcome::Submitted | Outcome::CommandDispatched
@@ -273,6 +299,30 @@ pub(super) async fn submit(
         Err(_) => return join_err(),
     };
     let receipt = claim.receipt.clone();
+    let Some(slot) = waiting::acquire(&receipt.session_id) else {
+        let result = waiting::saturated(receipt);
+        let persisted = result.clone();
+        return match tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await {
+            Ok(Ok(())) => result.response(&state.machine),
+            // Never acknowledge a terminal result that lookup cannot recover.
+            _ => ResultRecord::unknown(result.receipt).response(&state.machine),
+        };
+    };
+    // The attempt outlives the request: a client that disconnects mid-wait
+    // cannot leave a claim without a terminal result.
+    let task = tokio::spawn(run_claimed(state, claim, body, delivery_kind, slot));
+    task.await.unwrap_or_else(|_| join_err())
+}
+
+async fn run_claimed(
+    state: Arc<ServeState>,
+    claim: store::Claim,
+    body: SubmitBody,
+    delivery_kind: Option<DeliveryKind>,
+    _slot: waiting::Slot,
+) -> Response {
+    let receipt = claim.receipt.clone();
+    let mut attempt = waiting::AttemptGuard::new(&state.context, receipt.clone());
     let proof = Arc::new(Mutex::new(None));
     let response = dispatch_observing(
         state.clone(),
@@ -293,8 +343,10 @@ pub(super) async fn submit(
         }
     }
     let persisted = result.clone();
-    match tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await {
+    let published = tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await;
+    match published {
         Ok(Ok(())) => {
+            attempt.published();
             if result.history_turn_id.is_some() {
                 state.history_catalog.invalidate();
             }

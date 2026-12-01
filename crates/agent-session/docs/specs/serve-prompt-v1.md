@@ -57,10 +57,28 @@ the contract below describes implemented behavior.
   line of the visible pane, because the provider's native state does not report compaction; a pane
   that cannot be read is treated as not compacting. Idle and busy-turn submissions do not wait.
 
-  The wait runs inside the request, so a client MUST allow more than 65 seconds before abandoning it;
-  a client that disconnects earlier leaves the keyed attempt `unknown` and nothing is pasted. Waiting
-  requests are not ordered among themselves. The `require_idle: true` guarded route never waits: it
-  refuses a busy session as `busy`.
+  A keyed attempt (`request_id`) runs this wait detached from the HTTP request, so a client may
+  disconnect at any time: the claimed attempt still reaches a terminal receipt. The first compaction
+  sighting records a durable waiting marker beside the claim; the daemon removes it under the
+  session-record lock immediately before the paste, so a marker without a result always means
+  nothing was pasted. While it exists, a lookup or a POST with the same key returns the non-terminal
+  receipt `outcome: "pending"` and never pastes again: a same-key POST answers HTTP 202 with
+  `data.pending: true`, and a lookup answers HTTP 200 with `receipt.outcome: "pending"`. The
+  terminal results are `submitted` after exactly one paste, `refused` with
+  `claude-compaction-in-progress` once the 60-second bound passes, and `refused` with
+  `prompt-attempt-abandoned` (HTTP 409) when the daemon restarts during the wait.
+
+  The first keyed POST holds its HTTP response until the terminal result and answers `pending`
+  only to a later same-key request; it keeps running if its client disconnects. A refusal at the
+  bound returns after about 60 seconds. A prompt pasted just before the bound waits for the pane
+  (up to 4 seconds) and its acknowledgement (up to 7 seconds), so the response can take about
+  71 seconds; a client deadline SHOULD be at least 80 seconds.
+  In every refusal nothing was pasted, so the client may mint a new attempt ID. A session holds at most 8 in-flight
+  keyed attempts of any kind, not only compaction waits; beyond that a new keyed attempt is `refused` with `prompt-attempts-saturated`
+  (HTTP 429). A client SHOULD poll the receipt lookup after a disconnect instead of resending, and
+  SHOULD NOT treat a shorter deadline as a failure. An unkeyed request still waits inside the request. Waiting requests
+  are not ordered among themselves. The `require_idle: true` guarded route never waits: it refuses a
+  busy session as `busy`.
 
   Direct structured replies through either route inspect the composer under the
   submission's session-record lock before terminal paste or native dispatch.
@@ -169,7 +187,7 @@ the contract below describes implemented behavior.
   }
   ```
 
-  `outcome` is `submitted`, `command_dispatched`, `refused` or `unknown`.
+  `outcome` is `submitted`, `command_dispatched`, `refused`, `unknown` or the non-terminal `pending`.
   `code` is null for submitted/command-dispatched, the stable refusal code for
   refused, or `structured-prompt-outcome-unknown` for unknown. A confirmed
   boundary-fenced prompt adds `delivery_kind: "idle_boundary"` to its submitted

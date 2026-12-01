@@ -100,6 +100,7 @@ fn deliver(
         &launch,
         text,
         tmux,
+        &|| Ok(()),
     );
     (state.context.clone(), delivered)
 }
