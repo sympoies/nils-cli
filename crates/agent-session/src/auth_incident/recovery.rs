@@ -431,7 +431,7 @@ pub(crate) fn tick(
                 None
             } else {
                 match idle::require_running(context, &record, tmux)
-                    .and_then(|()| idle::claude::acquire(context, &record, tmux))
+                    .and_then(|()| idle::claude::acquire_sampled(context, &record, tmux))
                 {
                     Ok(guard) => Some(guard),
                     Err(cause) => {

@@ -832,7 +832,7 @@ fn auth_recovery_guard_samples_idle_itself_when_no_poller_stored_one() {
     let lock = GlobalStateLock::new();
     let tmp = tempfile::TempDir::new().unwrap();
     let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
-    crate::delete_recovery::idle::claude::acquire(&context, &record, &tmux)
+    crate::delete_recovery::idle::claude::acquire_sampled(&context, &record, &tmux)
         .expect("a provider that reports idle admits the recovery stop");
 }
 
@@ -841,7 +841,7 @@ fn auth_recovery_guard_keeps_deferring_while_the_provider_is_busy() {
     let lock = GlobalStateLock::new();
     let tmp = tempfile::TempDir::new().unwrap();
     let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "busy");
-    let error = crate::delete_recovery::idle::claude::acquire(&context, &record, &tmux)
+    let error = crate::delete_recovery::idle::claude::acquire_sampled(&context, &record, &tmux)
         .err()
         .expect("a busy provider stays deferred");
     // A busy sample stores no idle proof, so the recovery stays deferred.

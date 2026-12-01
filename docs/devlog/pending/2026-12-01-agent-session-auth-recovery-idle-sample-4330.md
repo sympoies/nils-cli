@@ -8,8 +8,10 @@
   so a resident with no serve poller no longer defers forever on
   completion-evidence-pending. Busy, waiting and unavailable samples keep
   deferring
-- A recovery receipt older than a 30 minute lease no longer refuses a
-  same-account recheck with recovery_in_progress
+- A recovery deferred on the idle guard for more than 30 minutes no longer
+  refuses a same-account recheck with recovery_in_progress; every other active
+  state keeps blocking. The sample is taken only by the recovery
+  (acquire_sampled), so delete --if-idle still names a missing idle proof
 
 ### Why / context
 

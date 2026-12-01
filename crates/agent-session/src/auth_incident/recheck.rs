@@ -11,12 +11,16 @@ pub(super) fn refused(record: &SessionRecord, reason: &str) -> CliError {
     )
 }
 
-/// A recovery that never finished (for example one deferred forever on an idle
-/// guard) must not refuse a same-account recheck indefinitely.
+/// A recovery deferred on the idle guard has no deadline of its own, so a
+/// resident that never goes idle would refuse a same-account recheck forever.
+/// Only that state expires; every other active state is bounded by its own
+/// deadline or by the operation, and always blocks.
 const LEASE_SECONDS: i64 = 30 * 60;
 
 fn recovery_blocks_recheck(receipt: &recovery::Receipt, now: i64) -> bool {
-    recovery::active(receipt) && now < receipt.started_at_epoch.saturating_add(LEASE_SECONDS)
+    recovery::active(receipt)
+        && !(receipt.state == "deferred_until_idle"
+            && now >= receipt.started_at_epoch.saturating_add(LEASE_SECONDS))
 }
 
 /// Incidents that currently fence input for this runtime: each clause mirrors

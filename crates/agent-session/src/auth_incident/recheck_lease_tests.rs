@@ -44,3 +44,20 @@ fn a_recovery_older_than_its_lease_no_longer_blocks_a_recheck() {
 fn a_settled_recovery_never_blocks_a_recheck() {
     assert!(!recovery_blocks_recheck(&receipt("blocked", 1_000), 1_000));
 }
+
+#[test]
+fn only_a_deferred_recovery_expires_every_other_active_state_keeps_blocking() {
+    for state in [
+        "waiting_generation",
+        "verifying",
+        "stopping",
+        "stopped",
+        "resuming",
+        "awaiting_ready",
+    ] {
+        assert!(
+            recovery_blocks_recheck(&receipt(state, 1_000), 1_000 + 10 * LEASE_SECONDS),
+            "{state} must keep blocking"
+        );
+    }
+}
