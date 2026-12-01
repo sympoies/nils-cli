@@ -1347,7 +1347,7 @@ _arguments "${_arguments_options[@]}" : \
 '--from=[Authenticated managed session id sending the message]:FROM_SESSION:_default' \
 '--to=[Session destination. Omit for a reply to an authenticated service origin]:TO_SESSION:_default' \
 '--to-machine=[Remote machine; omitted keeps local mailbox behavior]:TO_MACHINE:_default' \
-'--expect-label=[Require a matching label on a local session destination before enqueueing]:KEY=VALUE:_default' \
+'--expect-label=[Require a matching label on the session destination before delivery]:KEY=VALUE:_default' \
 '--body-file=[]:PATH:_files' \
 '--capability-file=[Private capability file; defaults to AGENT_SESSION_CAPABILITY_FILE]:PATH:_files' \
 '--idempotency-key=[]:IDEMPOTENCY_KEY:_default' \

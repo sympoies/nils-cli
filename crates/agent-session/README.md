@@ -108,7 +108,8 @@ settings, and secret safety. [Send v1](docs/specs/send-v1.md) defines guarded
 continuation admission and its observation limits.
 To bind a send to a workflow assignment, the workflow sets a value with
 `agent-session metadata set-label <id> assignment=<value>`. Callers then use
-`--expect-label assignment=<value>` with `send` or local `message send`. See the
+`--expect-label assignment=<value>` with `send` or `message send`, including a
+federated `--to-machine` destination. See the
 [workflow label precondition](docs/specs/send-v1.md#workflow-label-precondition).
 
 With the [notice writer rollout gate](docs/specs/session-notices-v1.md#rollout-and-remaining-work)

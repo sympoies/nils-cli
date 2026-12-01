@@ -13,8 +13,8 @@ mailbox state, such as `unread`, `read`, or `acknowledged`.
 retains the local mailbox, and a `--to-machine` naming the sender's own machine
 is delivered through the local mailbox without a federation journal entry.
 
-With `--expect-label`, a different machine is refused before outbox creation
-with `send-label-unsupported` (exit `69`). A target naming the local machine
+With `--expect-label`, a different machine receives a
+[conditional send](#conditional-send). A target naming the local machine
 uses the [local label check](send-v1.md#workflow-label-precondition).
 
 Recipients apply the [verification guidance](coordination-mailbox-v1.md#recipient-guidance)
@@ -35,6 +35,45 @@ visibility, Console list, attach, or transcript access. The daemon never accepts
 allowance or bypasses discovery for a new send. The edge binds its outbound service bearer to the source
 machine and chooses destinations from its configured machine inventory. Configure an allowance in the
 owning relay implementation; no additional daemon setting is required.
+
+### Conditional send
+
+`message send --to-machine MACHINE --to ID --expect-label KEY=VALUE` carries the
+expectation to the receiving daemon, which compares it. The sender never reads
+the remote label, so no unconditional entry can exist for a later delivery.
+
+- The local daemon route accepts an optional `expect_label` object with `key`
+  and `value` and rejects it on a reply, forwarded, or service-origin send.
+  The relay envelope carries the same optional object. Both omit it when
+  absent, so unconditional requests, digests, and envelopes are unchanged.
+- A labeled envelope uses schema `agent-session.remote-message.v3`. Ingress
+  requires that schema exactly when the object is present and rejects the
+  object under any other schema. An older daemon rejects the unknown schema
+  and field, and a strict relay rejects the schema, so an unsupporting
+  receiver refuses with `remote-message-invalid` and never delivers
+  unconditionally. Journals holding a labeled entry use
+  `agent-session.federation-journal.v7`.
+- The receiving daemon compares after its durable-replay and incarnation checks
+  and before mailbox admission, under the recipient session lock held through
+  the registry save. The label writer takes the same lock. The recipient must be
+  addressed by its exact session ID. A missing or different value persists
+  nothing and returns `send-label-mismatch` without echoing either value.
+- The sender's outbox entry ends in terminal `rejected` with reason
+  `send-label-mismatch`, even after earlier unconfirmed attempts, because a
+  prior delivery would have replayed its receipt first. A mismatch is never
+  retried, so a stale request cannot arrive later. A request that stays queued
+  while the destination is unreachable is compared when it arrives.
+- The expectation is part of the request digest. Reusing an idempotency key
+  with the same label returns the original outcome, and with a different label
+  returns `idempotency-key-conflict`. An unknown outcome is read with
+  `message delivery`, which reports `delivered`, `rejected` with its reason, or
+  `delivery-unknown`.
+- Workflows rotate the former holder's label before publishing the new
+  assignment, as for a local send. A request validated against an earlier
+  generation is then refused by whichever session it addressed.
+
+Upgrade receiving daemons before relying on federated preconditions. Sending
+to an older daemon fails visibly as above.
 
 ### Owned provider lifecycle continuity
 

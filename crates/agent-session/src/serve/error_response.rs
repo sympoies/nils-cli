@@ -57,6 +57,7 @@ pub(crate) fn status_for(error: &CliError) -> StatusCode {
         | "operation-revision-conflict"
         | "activity-revision-conflict"
         | "message-revision-conflict"
+        | "send-label-mismatch"
         | "idempotency-conflict"
         | "idempotency-key-conflict"
         | "idempotency-key-reused"

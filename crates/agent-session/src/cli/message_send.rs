@@ -16,7 +16,7 @@ pub struct MessageSendArgs {
     /// Remote machine; omitted keeps local mailbox behavior.
     #[arg(long, requires = "to_session")]
     pub to_machine: Option<String>,
-    /// Require a matching label on a local session destination before enqueueing.
+    /// Require a matching label on the session destination before delivery.
     #[arg(long, value_name = "KEY=VALUE")]
     pub expect_label: Option<String>,
     #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath)]

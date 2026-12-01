@@ -174,8 +174,10 @@ fn send_labels_matching_local_and_unguarded_enqueue_and_replay() {
 }
 
 #[test]
-fn send_labels_remote_expectation_refuses_before_outbox() {
+fn send_labels_federated_expectation_goes_to_the_daemon_instead_of_a_local_refusal() {
     let fixture = Fixture::new();
+    // With no daemon the request fails at the transport; the old local refusal
+    // (`send-label-unsupported`) is gone and nothing is queued.
     assert_error(
         fixture.send(
             "remote",
@@ -188,8 +190,8 @@ fn send_labels_remote_expectation_refuses_before_outbox() {
                 "assignment=current",
             ],
         ),
-        69,
-        "send-label-unsupported",
+        1,
+        "remote-messaging-unavailable",
     );
     assert!(
         !fixture

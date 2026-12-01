@@ -249,7 +249,7 @@ class StateProbeTests(unittest.TestCase):
                              {key: int(key == expected) for key in ('true', 'false', 'invalid')})
 
     def test_journal_envelope_schema_category_forwarding_and_totals(self):
-        for version in range(1, 7):
+        for version in range(1, 8):
             self.write('coordination/federation-journal.json', {
                 'schema_version': f'agent-session.federation-journal.v{version}',
                 'remote_outbox': [{'state': 'queued', 'envelope': {

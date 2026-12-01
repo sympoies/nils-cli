@@ -21,6 +21,10 @@ pub(crate) struct Label<'a> {
 impl<'a> Label<'a> {
     pub(crate) fn parse(input: &'a str) -> Result<Self, CliError> {
         let (key, value) = input.split_once('=').ok_or_else(invalid)?;
+        Self::from_parts(key, value)
+    }
+
+    pub(crate) fn from_parts(key: &'a str, value: &'a str) -> Result<Self, CliError> {
         if key.is_empty()
             || key.len() > LABEL_MAX_BYTES
             || !key.as_bytes()[0].is_ascii_lowercase()

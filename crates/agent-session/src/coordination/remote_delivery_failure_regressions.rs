@@ -265,6 +265,7 @@ fn submit_fixture(
             expected_recipient_incarnation: Some(TARGET_INCARNATION.into()),
             category: None,
             forward: None,
+            expect_label: None,
         },
     )
 }

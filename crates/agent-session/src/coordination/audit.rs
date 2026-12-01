@@ -387,6 +387,7 @@ fn snapshot_at(
                 | "agent-session.federation-journal.v4"
                 | "agent-session.federation-journal.v5"
                 | "agent-session.federation-journal.v6"
+                | "agent-session.federation-journal.v7"
         ) && (j.schema_version != "agent-session.federation-journal.v1" || j.retained.is_empty())
         {
             Ok(j)

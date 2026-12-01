@@ -184,10 +184,7 @@ pub(crate) fn send(context: &CliContext, mut args: MessageSendArgs) -> Result<Va
         .as_deref()
         .is_some_and(|machine| machine != local_machine)
     {
-        if label.is_some() {
-            return Err(label_unsupported());
-        }
-        return super::remote::cli_send(context, args, &recipient);
+        return super::remote::cli_send(context, args, &recipient, label.as_ref());
     }
     send_impl(context, args, &recipient, label)
 }
@@ -195,7 +192,7 @@ pub(crate) fn send(context: &CliContext, mut args: MessageSendArgs) -> Result<Va
 fn label_unsupported() -> CliError {
     CliError::unavailable(
         "send-label-unsupported",
-        "delivery label expectations require a local session destination",
+        "delivery label expectations require a session destination",
         None,
     )
 }
