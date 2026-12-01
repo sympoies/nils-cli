@@ -572,6 +572,18 @@ and must never hold a secret. Any other value is refused with the
 provider call, or any audit write. With no label the field is an explicit `null`,
 never a guess. The label is not part of any cache key.
 
+`forge-cli identity usage` reads the active audit file and its rotated copies and
+groups records in the window `[since, until)` by `principal` and `caller_site`. It
+never writes an audit record. Per group, `calls` counts `authorized` records (each is
+one allowed provider call) and `refused` counts every other record except the
+`execution_succeeded` and `execution_failed` follow-ups of an already counted call.
+`unparsed_records` counts lines that are not a record with a valid `timestamp`. The
+`since` and `until` bounds accept an RFC 3339 timestamp or an age (`30m`, `24h`, `7d`,
+counted back from now); an invalid bound or `since >= until` is refused with the
+`usage_window_invalid` validation error (exit 65). Records written before the label
+existed have no `caller_site` key and group as unset. Because rotation keeps at most
+five files, a window older than the oldest retained record is silently incomplete.
+
 The audit file is size-bounded. Before an append would push the active
 `identity-audit.jsonl` past 4 MiB, it is renamed to `identity-audit.jsonl.1`, older
 copies shift to `.2` through `.4`, and the previous `.4` is deleted; the record being

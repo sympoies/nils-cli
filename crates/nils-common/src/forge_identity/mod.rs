@@ -14,6 +14,7 @@ mod rate_limit;
 mod replay;
 pub mod session;
 mod unasserted;
+pub mod usage;
 mod verified_cache;
 pub use git::{
     authoring_remote, prepare_git, prepare_git_with_deadline, target_for_remote, verify_key,

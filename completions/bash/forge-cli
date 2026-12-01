@@ -226,6 +226,9 @@ _forge__cli() {
             forge__cli__help__identity,explain)
                 cmd="forge__cli__help__identity__explain"
                 ;;
+            forge__cli__help__identity,usage)
+                cmd="forge__cli__help__identity__usage"
+                ;;
             forge__cli__help__inbox,list)
                 cmd="forge__cli__help__inbox__list"
                 ;;
@@ -553,6 +556,9 @@ _forge__cli() {
             forge__cli__identity,help)
                 cmd="forge__cli__identity__help"
                 ;;
+            forge__cli__identity,usage)
+                cmd="forge__cli__identity__usage"
+                ;;
             forge__cli__identity__help,doctor)
                 cmd="forge__cli__identity__help__doctor"
                 ;;
@@ -561,6 +567,9 @@ _forge__cli() {
                 ;;
             forge__cli__identity__help,help)
                 cmd="forge__cli__identity__help__help"
+                ;;
+            forge__cli__identity__help,usage)
+                cmd="forge__cli__identity__help__usage"
                 ;;
             forge__cli__inbox,help)
                 cmd="forge__cli__inbox__help"
@@ -2482,7 +2491,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__identity)
-            opts="explain doctor"
+            opts="explain doctor usage"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2510,6 +2519,20 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__identity__explain)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__help__identity__usage)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -4190,7 +4213,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__identity)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help explain doctor help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help explain doctor usage help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4324,7 +4347,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__identity__help)
-            opts="explain doctor help"
+            opts="explain doctor usage help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4372,6 +4395,70 @@ _forge__cli() {
                 return 0
             fi
             case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__identity__help__usage)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__identity__usage)
+            opts="-h --since --until --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --since)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --until)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --remote)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --provider)
+                    COMPREPLY=($(compgen -W "github gitlab local" -- "${cur}"))
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --repo)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
