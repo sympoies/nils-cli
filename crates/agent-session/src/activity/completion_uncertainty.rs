@@ -1,5 +1,20 @@
 use super::*;
 
+/// Probe availability can replace the display diagnostic without resetting its quiet window.
+pub(crate) fn claude_stalled(
+    context: &CliContext,
+    record: &SessionRecord,
+    at: jiff::Timestamp,
+) -> bool {
+    record.agent == "claude"
+        && controller_state_for_record(context, record).is_some_and(|mut state| {
+            project(&mut state, &at.to_string());
+            state
+                .diagnostic
+                .is_some_and(|diagnostic| diagnostic.reason == "completion_evidence_missing")
+        })
+}
+
 /// Presentation only: a missing completion never grants control authority.
 pub(super) fn project(state: &mut TurnState, at: &str) {
     if state.phase != TurnPhase::Working

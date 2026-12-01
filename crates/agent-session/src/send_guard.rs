@@ -530,7 +530,6 @@ impl Admission<'_> {
                 },
             );
         }
-        let state = activity::state_for_view(self.context, self.record);
         let admitted = self.stopped_idle.borrow();
         let was_bound = stage != "admission" && admitted.is_some();
         let proof = if stage == "admission" || admitted.is_some() {
@@ -561,6 +560,26 @@ impl Admission<'_> {
                 "idle",
                 stage,
             ));
+        }
+        let state = activity::state_for_view(self.context, self.record);
+        if state.as_ref().is_some_and(|state| {
+            state.phase == activity::TurnPhase::Unknown
+                && activity::state_view::completion_uncertainty::claude_stalled(
+                    self.context,
+                    self.record,
+                    at,
+                )
+        }) {
+            let mut error = self.refusal(
+                "send-completion-evidence-missing",
+                "provider completion evidence is missing and the Stop is stalled. Inspect activity status for runtime-bound provider idle evidence",
+                "idle",
+                stage,
+            );
+            if let Some(details) = error.details_mut() {
+                details["reason"] = json!(COMPLETION_EVIDENCE_STALLED);
+            }
+            return Err(error);
         }
         if state.as_ref().is_some_and(|state| {
             state.phase == activity::TurnPhase::Unknown
@@ -636,6 +655,16 @@ impl Admission<'_> {
             "safe_to_retry": stage == "admission"})),
         )
     }
+}
+
+pub(crate) const COMPLETION_EVIDENCE_STALLED: &str = "completion-evidence-stalled";
+
+pub(crate) fn completion_evidence_stalled(error: &CliError) -> bool {
+    error.code() == "send-completion-evidence-missing"
+        && error
+            .details()
+            .and_then(|details| details["reason"].as_str())
+            == Some(COMPLETION_EVIDENCE_STALLED)
 }
 
 pub(crate) fn capture_styled(tmux_bin: &Path, target: &str, timeout: Duration) -> Option<String> {

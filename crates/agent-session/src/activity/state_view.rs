@@ -1,6 +1,6 @@
 use super::*;
 #[path = "completion_uncertainty.rs"]
-mod completion_uncertainty;
+pub(crate) mod completion_uncertainty;
 #[path = "runtime_stopped.rs"]
 mod runtime_stopped;
 #[path = "session_ready.rs"]

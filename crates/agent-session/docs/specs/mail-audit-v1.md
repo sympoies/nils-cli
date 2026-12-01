@@ -171,6 +171,9 @@ For `provider-not-ready` it names the branch that deferred:
   the Claude idle proof or its bounded observation was insufficient. Let any
   pending work or hook ingestion finish and check activity status if the
   refusal persists.
+- `completion-evidence-stalled`: the Claude Stop still lacks completion or
+  admissible provider idle evidence after the five-minute quiet window.
+  Check activity status and the provider observation.
 - `notice-not-prepared`: the wake notice could not be prepared for another
   reason.
 - `prompt-control-unavailable`: no structured prompt control for the Codex

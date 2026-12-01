@@ -48,6 +48,7 @@ fn stop_authorization_rejects_each_independent_conflict() {
         "pending-attention",
         "overflow-attention",
         "turn-attention",
+        "open-tool",
     ] {
         let mut value = document();
         let mut state = baseline.state.clone();
@@ -60,6 +61,7 @@ fn stop_authorization_rejects_each_independent_conflict() {
             "pending-attention" => value["pending_attention"] = json!([{"id":"question", "kind":"clarification", "requested_at":"2000-01-01T00:00:00Z"}]),
             "overflow-attention" => value["overflow_attention"] = json!({"kind":"clarification", "count":1, "requested_at":"2000-01-01T00:00:00Z"}),
             "turn-attention" => state.current_turn.as_mut().unwrap().attention = Some(serde_json::from_value(json!({"kind":"clarification", "requested_at":"2000-01-01T00:00:00Z", "pending_count":1})).unwrap()),
+            "open-tool" => value["open_tool_calls"] = json!([{"turn_id":"turn-one", "call_id":"tool-one", "input_digest":"synthetic"}]),
             _ => unreachable!(),
         }
         let changed: ActivityDocument = serde_json::from_value(value).unwrap();

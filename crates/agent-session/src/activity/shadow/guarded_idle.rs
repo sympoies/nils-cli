@@ -45,16 +45,24 @@ pub(crate) fn stopped_claude_idle(
     // The shared observation reader owns the Claude-only, runtime/version and
     // post-Stop sample fences.
     let mut at = at;
-    let observed_at = match completion_observed_at(context, record, state.revision, stopped_at) {
+    let cached = completion_observed_at(context, record, state.revision, stopped_at)
+        .filter(|observed_at| admitted.is_some() || fresh(observed_at, at));
+    let observed_at = match cached {
         Some(observed_at) => observed_at,
-        // A lost `idle_prompt` leaves no other completion evidence, and nothing
-        // else samples while no client polls serve. Only a fresh admission
-        // samples; a bound recheck must find the proof it was admitted on.
+        // A lost `idle_prompt` can leave a missing or expired idle sample
+        // while no client polls serve. Bound rechecks only read stored proof.
         None if admitted.is_none() && record.agent == "claude" => {
             // The sample is bounded by the provider listing's 1.5 s fetch
             // limit; a timeout or any failure stores an unavailable sample and
             // the admission refuses as before.
             super::take_sample(context, record, Path::new(""), &state);
+            // The new sample may have settled a completion candidate, or the
+            // revision may have changed. Let the caller read the current state.
+            if controller_state_for_record(context, record)
+                .is_none_or(|current| current.revision != state.revision)
+            {
+                return None;
+            }
             at = Timestamp::now();
             completion_observed_at(context, record, state.revision, stopped_at)?
         }
@@ -107,6 +115,7 @@ fn exact_stop(state: &TurnState, document: &ActivityDocument) -> bool {
         && document.last_event_at == document.last_provider_event_at
         && document.pending_attention.is_empty()
         && document.overflow_attention.is_none()
+        && document.open_tool_calls.is_empty()
 }
 
 fn fresh(observed_at: &str, at: Timestamp) -> bool {

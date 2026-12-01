@@ -1150,6 +1150,7 @@ fn provider_not_ready_detail(detail: &str) -> Option<String> {
             | "send-idle-unobservable"
             | "send-provider-event-pending"
             | "send-completion-evidence-missing"
+            | crate::send_guard::COMPLETION_EVIDENCE_STALLED
             | "send-guard-observation-timeout"
             | "notice-not-prepared"
             | "prompt-control-unavailable"

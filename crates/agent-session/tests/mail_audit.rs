@@ -174,6 +174,11 @@ fn audit_reports_which_provider_not_ready_branch_deferred_the_wake() {
             json!("send-completion-evidence-missing"),
         ),
         (
+            "provider-not-ready",
+            "completion-evidence-stalled",
+            json!("completion-evidence-stalled"),
+        ),
+        (
             "recipient-coordination-not-quiescent",
             "broker-not-authoritative",
             json!("broker-not-authoritative"),
