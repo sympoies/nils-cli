@@ -172,11 +172,3 @@ are optional: omit the whole section rather than leaving a placeholder in it.
 ## Pending
 
 <!-- devlog-pending-index -->
-
-- [2026-11-30-board-relay-contention-flake](pending/2026-11-30-board-relay-contention-flake.md)
-- [2026-11-30-detector-version-confirmations-4259](pending/2026-11-30-detector-version-confirmations-4259.md)
-- [2026-11-30-federation-acceptance-registry-lock](pending/2026-11-30-federation-acceptance-registry-lock.md)
-- [2026-11-30-forge-unreadable-github-fields](pending/2026-11-30-forge-unreadable-github-fields.md)
-- [2026-11-30-issue-4261-credential-kind-forward-compat](pending/2026-11-30-issue-4261-credential-kind-forward-compat.md)
-- [2026-11-30-queue-wait-backoff-4266](pending/2026-11-30-queue-wait-backoff-4266.md)
-- [2026-11-30-relative-github-app-key-path](pending/2026-11-30-relative-github-app-key-path.md)
