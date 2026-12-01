@@ -134,20 +134,18 @@ async fn resumed_claude_wake_capture_loss_is_recoverable_without_a_second_paste(
     let fixture = WakeFixture::new(AgentKind::Claude).await;
     bind_idle(&fixture);
     let tmux = &fixture.state.tmux_bin;
-    let script = fs::read_to_string(tmux).unwrap().replace("import subprocess", "import subprocess, time").replace(
-        "elif command == 'paste-buffer':",
-        "elif command == 'paste-buffer':\n    (root / 'paste-time').write_text(str(time.monotonic()))",
-    ).replace(
+    let script = fs::read_to_string(tmux).unwrap().replace(
         "    text = (root / 'composer').read_text()\n    if (root / 'unknown-layout-after-enter').exists()",
-        "    text = (root / 'composer').read_text()\n    if text and (root / 'paste-time').exists() and time.monotonic() - float((root / 'paste-time').read_text()) < 1.0: sys.exit(1)\n    if (root / 'unknown-layout-after-enter').exists()",
+        "    text = (root / 'composer').read_text()\n    if text and not (root / 'capture-lost-once').exists(): (root / 'capture-lost-once').touch(); sys.exit(1)\n    if (root / 'unknown-layout-after-enter').exists()",
     );
-    assert!(script.contains("time.monotonic() - float"));
+    assert!(script.contains("capture-lost-once"));
     fs::write(tmux, script).unwrap();
 
     drain_coordination_notifications(fixture.state.clone()).await;
 
     let receipt = notification_fixture(fixture.temp.path());
     let calls = fs::read_to_string(fixture.temp.path().join("calls")).unwrap();
+    assert!(fixture.temp.path().join("capture-lost-once").exists());
     assert_eq!(calls.lines().filter(|line| line.contains("paste-buffer")).count(), 1);
     if receipt["state"] != "prompt_submitted" {
         assert!(fs::read_to_string(fixture.temp.path().join("composer")).unwrap() == fs::read_to_string(fixture.temp.path().join("buffer")).unwrap(), "wake input was changed");

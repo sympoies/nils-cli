@@ -121,10 +121,16 @@ fn wrapped_paste_with_unproven_logical_start_never_submits() {
 fn transient_capture_retry_leaves_time_for_wrapped_composer_proof() {
     let (fixture, text) = wrapped_fixture(44, "");
     std::fs::write(fixture.root().join("fail-post-paste-capture-once"), "3").unwrap();
-    std::fs::write(fixture.root().join("slow-right-observation-ms"), "300").unwrap();
 
     let output = guarded_text(&fixture, &text);
     assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert!(
+        std::fs::read_to_string(fixture.root().join("post-paste-capture-count"))
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
+            > 3
+    );
     assert_eq!(
         output.stdout_json()["data"]["submission"]["enter_presses"],
         1

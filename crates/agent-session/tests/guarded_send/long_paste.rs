@@ -47,9 +47,9 @@ fn delay_paste(fixture: &Fixture, first_chunk: usize) {
     assert!(script.contains(reveal));
     let script = script
         .replace(paste, &format!(
-            "if (root / 'late-render').exists(): (root / 'composer').write_text((root / 'buffer').read_text()[:{first_chunk}]); (root / 'late').write_text((root / 'divergent-tail').read_text() if (root / 'divergent-tail').exists() else (root / 'buffer').read_text()[{first_chunk}:]); (root / 'render-start').write_text(str(time.monotonic()))"
+            "if (root / 'late-render').exists(): (root / 'composer').write_text((root / 'buffer').read_text()[:{first_chunk}]); (root / 'late').write_text((root / 'divergent-tail').read_text() if (root / 'divergent-tail').exists() else (root / 'buffer').read_text()[{first_chunk}:])"
         ))
-        .replace(reveal, "if not (root / 'stall-paste').exists() and time.monotonic() - float((root / 'render-start').read_text()) >= 0.85:");
+        .replace(reveal, "if not (root / 'stall-paste').exists() and n >= 3:");
     fs::write(&path, script).unwrap();
     fs::write(fixture.root().join("late-render"), "").unwrap();
 }
