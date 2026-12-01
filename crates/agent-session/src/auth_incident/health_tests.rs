@@ -31,6 +31,10 @@ fn record() -> SessionRecord {
 
 /// An incident whose verified recovery waits in `deferred_until_idle`.
 fn stranded(tmp: &tempfile::TempDir) -> (CliContext, SessionRecord) {
+    stranded_at(tmp, FAILED_AT)
+}
+
+fn stranded_at(tmp: &tempfile::TempDir, failed_at: &str) -> (CliContext, SessionRecord) {
     let context = CliContext {
         state_dir: tmp.path().join("state"),
         host: None,
@@ -44,7 +48,7 @@ fn stranded(tmp: &tempfile::TempDir) -> (CliContext, SessionRecord) {
         "event",
         AuthSource::ClaudeStopFailure,
         Confidence::Authoritative,
-        FAILED_AT,
+        failed_at,
     )
     .unwrap();
     let mut store = read(&context, &record).unwrap();
@@ -234,4 +238,70 @@ fn a_failure_after_the_heal_quarantines_the_runtime_again() {
             .code(),
         "auth-quarantined"
     );
+}
+
+/// A real hook event on the runtime, so `observe_activity` is exercised.
+fn hook_event(context: &CliContext, record: &SessionRecord, id: &str, kind: &str) {
+    let event: crate::activity::TurnEvent = serde_json::from_value(json!({
+        "schema_version": crate::activity::TURN_EVENT_VERSION,
+        "event_id": id,
+        "runtime_id": "runtime-a",
+        "provider": "claude",
+        "provider_session_id": "conversation",
+        "provider_turn_id": "turn-1",
+        "kind": kind,
+        "confidence": "observed",
+        "source_kind": "provider_hook",
+    }))
+    .unwrap();
+    crate::activity::ingest_event(context, &record.id, event).unwrap();
+}
+
+#[test]
+fn a_turn_in_flight_at_the_failure_that_completes_leaves_the_restart_scheduled() {
+    // The incident is observed after the turn began (the turn starts at the
+    // real clock, the incident is in 2030): the #4199 case.
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, record) = stranded(&tmp);
+    crate::activity::activate_runtime(&context, &record).unwrap();
+    hook_event(&context, &record, "start", "turn_started");
+    hook_event(&context, &record, "done", "turn_completed");
+    let store = read(&context, &record).unwrap();
+    assert_eq!(store.incidents[0].status, "auth_failed");
+    assert_eq!(
+        store.incidents[0]
+            .same_account_recovery
+            .as_ref()
+            .unwrap()
+            .state,
+        "deferred_until_idle"
+    );
+}
+
+#[test]
+fn a_turn_that_begins_after_the_failure_and_completes_heals_through_the_hook_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, record) = stranded_at(&tmp, "2020-01-01T00:00:00Z");
+    crate::activity::activate_runtime(&context, &record).unwrap();
+    hook_event(&context, &record, "start", "turn_started");
+    hook_event(&context, &record, "done", "turn_completed");
+    assert_eq!(status(&context, &record), "recovered");
+}
+
+#[test]
+fn a_bound_account_that_differs_from_the_incident_does_not_heal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, record) = stranded(&tmp);
+    let mut switched = record.clone();
+    switched.extra.get_mut("claude_account_binding").unwrap()["selected_account"] = json!("beta");
+    crate::write_session_record(&context, &switched).unwrap();
+    recover_for_turn(
+        &context,
+        &switched,
+        "healthy",
+        "2030-01-01T05:00:00Z",
+        Some("2030-01-01T04:00:00Z"),
+    )
+    .unwrap();
+    assert_eq!(status(&context, &switched), "auth_failed");
 }
