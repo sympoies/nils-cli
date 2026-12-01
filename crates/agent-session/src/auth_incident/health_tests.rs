@@ -34,7 +34,7 @@ fn stranded(tmp: &tempfile::TempDir) -> (CliContext, SessionRecord) {
     stranded_at(tmp, FAILED_AT)
 }
 
-fn stranded_at(tmp: &tempfile::TempDir, failed_at: &str) -> (CliContext, SessionRecord) {
+fn session(tmp: &tempfile::TempDir) -> (CliContext, SessionRecord) {
     let context = CliContext {
         state_dir: tmp.path().join("state"),
         host: None,
@@ -42,16 +42,28 @@ fn stranded_at(tmp: &tempfile::TempDir, failed_at: &str) -> (CliContext, Session
     let record = record();
     fs::create_dir_all(session_dir(&context, &record.id)).unwrap();
     crate::write_session_record(&context, &record).unwrap();
+    (context, record)
+}
+
+fn stranded_at(tmp: &tempfile::TempDir, failed_at: &str) -> (CliContext, SessionRecord) {
+    let (context, record) = session(tmp);
+    verified_pending_incident(&context, &record, failed_at);
+    (context, record)
+}
+
+/// An incident observed at `failed_at` whose verified recovery waits in
+/// `deferred_until_idle`.
+fn verified_pending_incident(context: &CliContext, record: &SessionRecord, failed_at: &str) {
     observe(
-        &context,
-        &record,
+        context,
+        record,
         "event",
         AuthSource::ClaudeStopFailure,
         Confidence::Authoritative,
         failed_at,
     )
     .unwrap();
-    let mut store = read(&context, &record).unwrap();
+    let mut store = read(context, record).unwrap();
     store.incidents[0].same_account_recovery = Some(
         serde_json::from_value(json!({
             "schema_version": "agent-session.auth-recovery.v1",
@@ -75,8 +87,7 @@ fn stranded_at(tmp: &tempfile::TempDir, failed_at: &str) -> (CliContext, Session
         }))
         .unwrap(),
     );
-    save(&context, &record, &store).unwrap();
-    (context, record)
+    save(context, record, &store).unwrap();
 }
 
 fn status(context: &CliContext, record: &SessionRecord) -> String {
@@ -259,12 +270,15 @@ fn hook_event(context: &CliContext, record: &SessionRecord, id: &str, kind: &str
 
 #[test]
 fn a_turn_in_flight_at_the_failure_that_completes_leaves_the_restart_scheduled() {
-    // The incident is observed after the turn began (the turn starts at the
-    // real clock, the incident is in 2030): the #4199 case.
+    // started_at < observed_at <= completed_at: the #4199 case. Only the start
+    // bound refuses it, because the completion is after the incident.
     let tmp = tempfile::tempdir().unwrap();
-    let (context, record) = stranded(&tmp);
+    let (context, record) = session(&tmp);
     crate::activity::activate_runtime(&context, &record).unwrap();
     hook_event(&context, &record, "start", "turn_started");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    verified_pending_incident(&context, &record, &jiff::Timestamp::now().to_string());
+    std::thread::sleep(std::time::Duration::from_millis(20));
     hook_event(&context, &record, "done", "turn_completed");
     let store = read(&context, &record).unwrap();
     assert_eq!(store.incidents[0].status, "auth_failed");
