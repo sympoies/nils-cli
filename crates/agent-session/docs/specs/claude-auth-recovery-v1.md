@@ -270,8 +270,11 @@ and the replacement launch must capture that same publication. If the
 publication changed, a later generation needs independent verification.
 Existing exact-runtime stop proofs and restart readiness deadlines remain
 mandatory. A healthy provider turn on the old runtime can settle the incident
-before provider verification is committed. A verified deferred restart remains
-scheduled when the old turn completes.
+before provider verification is committed. After verification, a verified
+deferred restart stays scheduled only while the turn that was in flight at the
+failure completes; a turn that began after the incident, on the same runtime,
+generation and account with no account switch pending, settles the incident and
+ends the receipt as `recovered_in_place` without a restart.
 
 Stages are `waiting_generation`, `verifying`, `deferred_until_idle`,
 `stopping`, `stopped`, `resuming`, `awaiting_ready`, `runtime_resumed`,

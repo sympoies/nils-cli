@@ -137,3 +137,39 @@ fn a_replacement_runtime_is_not_healed_by_the_old_runtimes_turn() {
     );
     assert_eq!(status(&context, &replacement), "auth_failed");
 }
+
+#[test]
+fn the_start_bound_is_strict_and_fails_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, record) = stranded(&tmp);
+    for started in [Some(FAILED_AT), Some("not-a-time"), Some("")] {
+        recover_for_turn(
+            &context,
+            &record,
+            "healthy",
+            "2030-01-01T05:00:00Z",
+            started,
+        )
+        .unwrap();
+        assert_eq!(status(&context, &record), "auth_failed", "{started:?}");
+    }
+}
+
+#[test]
+fn another_runtime_never_relaxes_the_restart_wait() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, record) = stranded(&tmp);
+    let incident = read(&context, &record).unwrap().incidents.remove(0);
+    let started = Some("2030-01-01T04:00:00Z");
+    assert!(!recovery::restart_blocks_health(
+        &incident, &record, started
+    ));
+    let mut replacement = record.clone();
+    replacement.runtime.as_mut().unwrap().launch_id = "runtime-b".into();
+    replacement.runtime.as_mut().unwrap().generation = 2;
+    assert!(recovery::restart_blocks_health(
+        &incident,
+        &replacement,
+        started
+    ));
+}

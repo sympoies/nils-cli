@@ -51,7 +51,8 @@ pub(super) fn active(receipt: &Receipt) -> bool {
 }
 
 /// After a successful verification, wait for the restart even if the old
-/// process finishes its current turn successfully.
+/// process finishes the turn that was already in flight at the failure. A turn
+/// that began after the incident heals instead (`restart_blocks_health`).
 pub(super) fn verified_restart_pending(receipt: &Receipt) -> bool {
     receipt.verification == Some(Verification::Verified) && receipt.state == "deferred_until_idle"
 }
@@ -71,6 +72,10 @@ pub(super) fn restart_blocks_health(
         .is_some_and(verified_restart_pending)
     {
         return false;
+    }
+    // Observed health of another runtime says nothing about this recovery.
+    if !same_runtime(incident, record) {
+        return true;
     }
     let after_incident = started_at
         .and_then(|at| at.parse::<jiff::Timestamp>().ok())

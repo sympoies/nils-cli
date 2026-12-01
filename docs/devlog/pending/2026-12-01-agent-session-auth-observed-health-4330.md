@@ -23,8 +23,10 @@
 
 - Red: cargo nextest run -p nils-agent-session --lib health_tests failed the
   positive case (status stayed auth_failed). Green: health_tests and
-  auth_incident, 50 passed. Tests: a turn before the incident, a pending
-  account change and a replaced runtime do not heal. The Linux-only recovery
+  auth_incident, 52 passed. Tests: a turn before the incident, an equal or
+  unparseable start, a pending account change and a replaced runtime do not
+  heal. The shared-refresh test now expects a busy sibling whose turn began
+  after the incident to settle in place instead of restarting. The Linux-only recovery
   integration tests were not run on this macOS host
 
 ### Links
