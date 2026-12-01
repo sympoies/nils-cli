@@ -8,7 +8,8 @@
   coordination-registry-retired-shape, naming the shape and leaving the file
   untouched, instead of being read; the audit reader and the send path share
   one supported journal list; the projection reader reports v2 as incompatible
-- Registry v1 and v3 and journal v3 stay: current fence_registry and
+- Registry v1 and v3 and journal v3 (and the v7 label journal that landed
+  since) stay: current fence_registry and
   journal_version::select write them; their rows are relabeled current-contract
   with the writer cited
 - Eight own-compat rows are deleted with their code, docs and tests

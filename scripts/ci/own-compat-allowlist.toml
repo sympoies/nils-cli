@@ -493,6 +493,15 @@ count = 1
 
 [[retention]]
 path = "crates/agent-session/src/coordination/remote_journal_version.rs"
+match = "SUPPRESSION_JOURNAL_VERSION | LABEL_JOURNAL_VERSION"
+kind = "current-contract"
+reason = "Journal v6 and v7 are written by current journal_version::select (coordination/remote_journal_version.rs) when destination suppression receipts or send label preconditions are present."
+issue = "https://github.com/sympoies/nils-cli/issues/3081"
+expires = "2027-11-30"
+count = 1
+
+[[retention]]
+path = "crates/agent-session/src/coordination/remote_journal_version.rs"
 match = "JOURNAL_VERSION | EXTENDED_JOURNAL_VERSION"
 kind = "current-contract"
 reason = "Journal v2 is the base and v3 is written by current journal_version::select (coordination/remote_journal_version.rs) when category or forwarding metadata is present."
