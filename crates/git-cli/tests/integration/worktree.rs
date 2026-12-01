@@ -572,6 +572,39 @@ fn safe_removal_fences_active_claim_and_nonterminal_operation_bindings() {
 }
 
 #[test]
+fn safe_removal_refuses_a_registry_it_cannot_read_instead_of_skipping_the_binding() {
+    use std::os::unix::fs::PermissionsExt;
+    // A registry at a retired or newer schema still binds this worktree to an
+    // active session, so removal must not proceed without examining it.
+    for schema in [
+        "agent-session.coordination-registry.v2",
+        "agent-session.coordination-registry.v9",
+    ] {
+        let fixture = RemovalFixture::new();
+        let key = "f".repeat(64);
+        let fingerprint = nils_common::coordination_projection::worktree_fingerprint(
+            1,
+            &key,
+            Path::new(&fixture.target),
+        )
+        .unwrap();
+        let registry = serde_json::json!({"schema_version":schema,
+            "fingerprint_epoch":1,"fingerprint_key":key,"brokers":{},
+            "claims":[{"schema_version":"agent-session.work-context.v1","claim_id":"claim",
+                "session_id":"holder","session_incarnation":"holder-incarnation", "state":"active",
+                "worktrees":[fingerprint],"expires_at_epoch":4102444800i64}],
+            "operations":[]});
+        let path = fixture
+            .home
+            .path()
+            .join("sessions/coordination/registry.json");
+        fs::write(&path, serde_json::to_vec(&registry).unwrap()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        fixture.refused("removal-session-registry-incompatible");
+    }
+}
+
+#[test]
 fn safe_removal_allows_known_terminal_claim_states() {
     use std::os::unix::fs::PermissionsExt;
     for state in ["released", "expired", "stale"] {

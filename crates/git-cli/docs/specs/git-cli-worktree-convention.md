@@ -96,6 +96,7 @@ Positive evidence retains the target with exit 65 and structured details:
 | Code | Evidence |
 | --- | --- |
 | `removal-session-active` | Foreign running session cwd inside the target, or a foreign active claim/nonterminal operation bound to it |
+| `removal-session-registry-incompatible` | The session ownership registry declares a schema this release cannot read (retired or newer), so a binding to the target cannot be ruled out |
 | `removal-lease-active` | Foreign unexpired checkout lease |
 | `removal-process-active` | Readable process cwd, open descriptor, or mapping inside the target, or a non-Linux target inode holder; details identify PID and command name |
 | `removal-proof-unavailable` | A bounded non-Linux holder probe could not complete reliably; target retained |

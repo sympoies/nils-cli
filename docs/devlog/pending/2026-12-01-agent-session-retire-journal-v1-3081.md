@@ -12,6 +12,9 @@
   since) stay: current fence_registry and
   journal_version::select write them; their rows are relabeled current-contract
   with the writer cited
+- git-cli worktree removal now refuses with removal-session-registry-incompatible
+  when the ownership registry is at a retired or newer schema, instead of
+  warning and removing past a possible active binding
 - Eight own-compat rows are deleted with their code, docs and tests
 
 ### Why / context

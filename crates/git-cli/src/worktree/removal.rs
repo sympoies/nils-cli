@@ -367,6 +367,15 @@ fn registry_idle(
     let projection = match coordination_projection::load(state) {
         Ok(Some(projection)) => projection,
         Ok(None) => return Ok(()),
+        // A registry written by another release generation (a retired or a
+        // newer schema) can still bind this worktree to an active session, so
+        // its ownership is unknown rather than absent: never remove past it.
+        Err(coordination_projection::ReadError::Incompatible) => {
+            return Err(refused(
+                "removal-session-registry-incompatible",
+                "the session ownership registry was written by another release and cannot be read",
+            ));
+        }
         Err(error) => {
             warnings.push(format!(
                 "session ownership projection unavailable: {error:?}"
