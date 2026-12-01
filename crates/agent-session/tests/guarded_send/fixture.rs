@@ -83,11 +83,6 @@ def print_cursor():
         if count < 3: x, y = 3, 1
     if (root / 'cursor-not-at-start').exists(): x, y = 3, 1
     if (root / 'wrong-prefix-end').exists() and (root / 'right-sent').exists(): x += 1
-    if (root / 'slow-right-observation-ms').exists() and (root / 'slow-right-count').exists():
-        right_count = int((root / 'slow-right-count').read_text())
-        started = float((root / f'slow-right-start-{right_count}').read_text())
-        delay = int((root / 'slow-right-observation-ms').read_text()) / 1000
-        if time.monotonic() - started < delay: x, y = 3, 1
     if (root / 'collapsed-label').exists() and text.startswith((root / 'collapsed-label').read_text()):
         label = (root / 'collapsed-label').read_text()
         x, y = (2 if cursor == 0 else 2 + len(label) + cell_width(text[len(label):][:cursor - 1])), (0 if provider == 'codex' else 1)
@@ -202,11 +197,6 @@ elif command == 'send-keys' and args[-1] == 'Right':
     length = 1 + len(text) - len((root / 'collapsed-label').read_text()) if (root / 'collapsed-label').exists() and text.startswith((root / 'collapsed-label').read_text()) else len(text)
     (root / 'cursor').write_text(str(min(length, cursor + count)))
     (root / 'right-sent').touch()
-    if (root / 'slow-right-observation-ms').exists():
-        count_path = root / 'slow-right-count'
-        slow_count = int(count_path.read_text()) + 1 if count_path.exists() else 1
-        count_path.write_text(str(slow_count))
-        (root / f'slow-right-start-{slow_count}').write_text(str(time.monotonic()))
     if (root / 'replace-after-right').exists():
         path = root / 'right-count'
         count = int(path.read_text()) + 1 if path.exists() else 1
