@@ -56,6 +56,33 @@ pub(super) fn verified_restart_pending(receipt: &Receipt) -> bool {
     receipt.verification == Some(Verification::Verified) && receipt.state == "deferred_until_idle"
 }
 
+/// Whether a verified recovery that waits for its restart still holds back
+/// observed health. Only a turn that began after the incident, on the same
+/// account with no switch pending, proves the running process is healthy; a
+/// turn already in flight at the failure says nothing about it.
+pub(super) fn restart_blocks_health(
+    incident: &AuthIncident,
+    record: &SessionRecord,
+    started_at: Option<&str>,
+) -> bool {
+    if !incident
+        .same_account_recovery
+        .as_ref()
+        .is_some_and(verified_restart_pending)
+    {
+        return false;
+    }
+    let after_incident = started_at
+        .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+        .zip(incident.observed_at.parse::<jiff::Timestamp>().ok())
+        .is_some_and(|(started, observed)| started > observed);
+    let same_account = !record.extra.contains_key("claude_account_next")
+        && crate::claude_account::view_for_record(record)
+            .and_then(|view| view.selected_account)
+            .is_none_or(|selected| Some(selected.as_str()) == incident.account_nickname.as_deref());
+    !(after_incident && same_account)
+}
+
 /// A receipt that no longer fences the replacement runtime.
 pub(super) fn settled(receipt: &Receipt) -> bool {
     matches!(

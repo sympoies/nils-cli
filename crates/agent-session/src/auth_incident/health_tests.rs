@@ -1,0 +1,139 @@
+//! A verified recovery waits for its restart, unless the running process itself
+//! proves healthy with a turn that began after the incident.
+use super::*;
+use pretty_assertions::assert_eq;
+use serde_json::json;
+
+const FAILED_AT: &str = "2030-01-01T00:00:00Z";
+
+fn record() -> SessionRecord {
+    serde_json::from_value(json!({
+        "schema_version":"agent-session.session.v1", "id":"auth-health", "agent":"claude", "mode":"interactive", "title":null,
+        "cwd":"/fixture/repository", "tmux_session":"auth-health", "prompt_file":null, "log_file":null,
+        "created_at":"2030-01-01T00:00:00Z", "updated_at":"2030-01-01T00:00:00Z",
+        "runtime":{"kind":"tmux", "tmux_session":"auth-health", "generation":1, "started_at":"2030-01-01T00:00:00Z", "launch_id":"runtime-a"}
+    })).unwrap()
+}
+
+/// An incident whose verified recovery waits in `deferred_until_idle`.
+fn stranded(tmp: &tempfile::TempDir) -> (CliContext, SessionRecord) {
+    let context = CliContext {
+        state_dir: tmp.path().join("state"),
+        host: None,
+    };
+    let record = record();
+    fs::create_dir_all(session_dir(&context, &record.id)).unwrap();
+    crate::write_session_record(&context, &record).unwrap();
+    observe(
+        &context,
+        &record,
+        "event",
+        AuthSource::ClaudeStopFailure,
+        Confidence::Authoritative,
+        FAILED_AT,
+    )
+    .unwrap();
+    let mut store = read(&context, &record).unwrap();
+    store.incidents[0].same_account_recovery = Some(
+        serde_json::from_value(json!({
+            "schema_version": "agent-session.auth-recovery.v1",
+            "operation_id": "op",
+            "state": "deferred_until_idle",
+            "started_at_epoch": 1_893_456_000,
+            "deadline_epoch": 1_893_456_120,
+            "polls": 0,
+            "last_reason": "working",
+            "provider_session_id": "p",
+            "baseline": null,
+            "replacement": null,
+            "verification": "verified",
+            "new_runtime_incarnation": null,
+            "new_runtime_generation": null,
+            "reread": "unsupported",
+            "unknown_in_flight_effects": [],
+            "unknown_operation_count": 0,
+            "untracked_effects": "none",
+            "replayed": false,
+        }))
+        .unwrap(),
+    );
+    save(&context, &record, &store).unwrap();
+    (context, record)
+}
+
+fn status(context: &CliContext, record: &SessionRecord) -> String {
+    read(context, record).unwrap().incidents[0].status.clone()
+}
+
+#[test]
+fn a_turn_that_began_after_the_incident_heals_a_verified_pending_recovery() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, record) = stranded(&tmp);
+    recover_for_turn(
+        &context,
+        &record,
+        "healthy",
+        "2030-01-01T05:00:00Z",
+        Some("2030-01-01T04:00:00Z"),
+    )
+    .unwrap();
+    assert_eq!(status(&context, &record), "recovered");
+}
+
+#[test]
+fn a_turn_that_began_before_the_incident_does_not_heal_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, record) = stranded(&tmp);
+    for started in [Some("2029-12-31T23:00:00Z"), None] {
+        recover_for_turn(
+            &context,
+            &record,
+            "healthy",
+            "2030-01-01T05:00:00Z",
+            started,
+        )
+        .unwrap();
+        assert_eq!(status(&context, &record), "auth_failed");
+    }
+}
+
+#[test]
+fn a_pending_account_change_does_not_heal_the_incident() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, mut record) = stranded(&tmp);
+    record
+        .extra
+        .insert("claude_account_next".into(), json!({"account": "beta"}));
+    crate::write_session_record(&context, &record).unwrap();
+    recover_for_turn(
+        &context,
+        &record,
+        "healthy",
+        "2030-01-01T05:00:00Z",
+        Some("2030-01-01T04:00:00Z"),
+    )
+    .unwrap();
+    assert_eq!(status(&context, &record), "auth_failed");
+}
+
+#[test]
+fn a_replacement_runtime_is_not_healed_by_the_old_runtimes_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, record) = stranded(&tmp);
+    let mut replacement = record.clone();
+    replacement.runtime.as_mut().unwrap().launch_id = "runtime-b".into();
+    replacement.runtime.as_mut().unwrap().generation = 2;
+    crate::write_session_record(&context, &replacement).unwrap();
+    // The turn belongs to the replaced runtime: the identity check refuses it.
+    assert!(
+        recover_for_turn(
+            &context,
+            &record,
+            "healthy",
+            "2030-01-01T05:00:00Z",
+            Some("2030-01-01T04:00:00Z"),
+        )
+        .is_err()
+    );
+    assert_eq!(status(&context, &replacement), "auth_failed");
+}

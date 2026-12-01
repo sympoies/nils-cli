@@ -407,7 +407,13 @@ pub(crate) fn observe_activity(
         && event.source_kind == SourceKind::ProviderHook
         && last.outcome == "completed"
     {
-        recover(context, record, "healthy", &last.completed_at)
+        recover_for_turn(
+            context,
+            record,
+            "healthy",
+            &last.completed_at,
+            last.started_at.as_deref(),
+        )
     } else {
         Ok(())
     }
@@ -427,6 +433,18 @@ pub(crate) fn recover(
     result: &str,
     at: &str,
 ) -> Result<(), CliError> {
+    recover_for_turn(context, record, result, at, None)
+}
+
+/// `started_at` is when the healthy turn began; a verified recovery that waits
+/// for its restart is only healed by a turn that began after the incident.
+pub(crate) fn recover_for_turn(
+    context: &CliContext,
+    record: &SessionRecord,
+    result: &str,
+    at: &str,
+    started_at: Option<&str>,
+) -> Result<(), CliError> {
     let _lock =
         crate::acquire_session_record_lock_timed(context, &record.id, Duration::from_millis(250))?;
     let current = crate::load_session_record(context, &record.id)?;
@@ -435,14 +453,11 @@ pub(crate) fn recover(
         return Ok(());
     }
     let mut store = read(context, &current)?;
-    let changed = failover::observe_result(&mut store, &current, result, at);
+    let changed = failover::observe_result(&mut store, &current, result, at, started_at);
     if let Some(incident) = store.incidents.last_mut().filter(|incident| {
         same_runtime(incident, &current)
             && incident.status == "auth_failed"
-            && !incident
-                .same_account_recovery
-                .as_ref()
-                .is_some_and(recovery::verified_restart_pending)
+            && !recovery::restart_blocks_health(incident, &current, started_at)
             && at
                 .parse::<jiff::Timestamp>()
                 .ok()
@@ -539,7 +554,13 @@ fn sample(
                 same_runtime(incident, record) && incident.status == "auth_failed"
             })
     {
-        recover(context, record, "healthy", &last.completed_at)?;
+        recover_for_turn(
+            context,
+            record,
+            "healthy",
+            &last.completed_at,
+            last.started_at.as_deref(),
+        )?;
     }
     if state.as_ref().is_some_and(|state| {
         state.source.kind == SourceKind::ProviderHook
@@ -971,6 +992,10 @@ fn merge_delivery(store: &mut Store, pending: Vec<AuthIncident>) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "auth_incident/health_tests.rs"]
+mod health_tests;
 
 #[cfg(test)]
 mod tests {
