@@ -282,9 +282,10 @@ and maximum-depth (16) checks.
 Federation preserves the local coordination registry schema unless destination notification policy admits
 suppressed mail; it never changes session runtime. Source envelopes live in the private
 `coordination/federation-journal.json`, with supported schemas `agent-session.federation-journal.v2`
-through v6. The v2 schema adds `retained` alongside `remote_outbox`, v3 retains category/forwarding
+through v7. The v2 schema adds `retained` alongside `remote_outbox`, v3 retains category/forwarding
 metadata, v4 retains audit timestamps, and v5 retains quota refusal details as described in [Mail audit
-v1](mail-audit-v1.md). The v6 schema retains destination suppression receipts.
+v1](mail-audit-v1.md). The v6 schema retains destination suppression receipts, and v7 retains the send label
+precondition carried in the relay envelope.
 
 Reads and writes are bounded to 38,535,168 bytes, 2048 queued envelopes and 16384 identities, with the
 admission reserve described above. A retired v1 journal is refused with
