@@ -51,9 +51,43 @@ pub(super) fn active(receipt: &Receipt) -> bool {
 }
 
 /// After a successful verification, wait for the restart even if the old
-/// process finishes its current turn successfully.
+/// process finishes the turn that was already in flight at the failure. A turn
+/// that began after the incident heals instead (`restart_blocks_health`).
 pub(super) fn verified_restart_pending(receipt: &Receipt) -> bool {
     receipt.verification == Some(Verification::Verified) && receipt.state == "deferred_until_idle"
+}
+
+/// Whether a verified recovery that waits for its restart still holds back
+/// observed health. Only a turn that began after the incident, on the same
+/// account with no switch pending, proves the running process is healthy; a
+/// turn already in flight at the failure says nothing about it.
+pub(super) fn restart_blocks_health(
+    incident: &AuthIncident,
+    record: &SessionRecord,
+    started_at: Option<&str>,
+) -> bool {
+    if !incident
+        .same_account_recovery
+        .as_ref()
+        .is_some_and(verified_restart_pending)
+    {
+        return false;
+    }
+    // Observed health of another runtime says nothing about this recovery.
+    if !same_runtime(incident, record) {
+        return true;
+    }
+    let after_incident = started_at
+        .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+        .zip(incident.observed_at.parse::<jiff::Timestamp>().ok())
+        .is_some_and(|(started, observed)| started > observed);
+    // The same check the recovery tick makes, so an incident never settles
+    // while its receipt would then end blocked on `binding_or_conversation_changed`.
+    let same_account = account_matches(
+        record,
+        incident.account_nickname.as_deref().unwrap_or_default(),
+    );
+    !(after_incident && same_account)
 }
 
 /// A receipt that no longer fences the replacement runtime.
@@ -183,7 +217,7 @@ fn defer_until_idle(receipt: &mut Receipt, cause: &CliError) {
     );
 }
 
-fn account_matches(record: &SessionRecord, account: &str) -> bool {
+pub(super) fn account_matches(record: &SessionRecord, account: &str) -> bool {
     crate::claude_account::config_dir_for_runtime(record).is_some()
         && !record.extra.contains_key("claude_account_next")
         && crate::claude_account::view_for_record(record)

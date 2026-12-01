@@ -140,6 +140,7 @@ pub(super) fn observe_result(
     record: &SessionRecord,
     result: &str,
     at: &str,
+    started_at: Option<&str>,
 ) -> bool {
     if !matches!(result, "healthy" | "credentials_refreshed") {
         return false;
@@ -180,11 +181,7 @@ pub(super) fn observe_result(
         } else {
             r.mark_credentials_refreshed();
         }
-        if !incident
-            .same_account_recovery
-            .as_ref()
-            .is_some_and(recovery::verified_restart_pending)
-        {
+        if !recovery::restart_blocks_health(incident, record, started_at) {
             incident.status = "recovered".into();
             incident.settle(observed_path(result), result, at);
             incident.recovery_notification = Notification::default();
