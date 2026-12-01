@@ -593,6 +593,30 @@ fn scheduled_recheck_applies_to_a_carried_quarantine_on_the_new_runtime() {
 }
 
 #[test]
+fn scheduled_recheck_is_not_refused_by_a_recovery_deferred_past_its_lease() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = broker(tmp.path(), &lock);
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = quarantined(&context, tmp.path(), &tmux);
+    publish(tmp.path(), 2);
+    // The fixture receipt was created at epoch 100, far past the lease.
+    change_receipt(&context, "deferred_until_idle");
+    crate::auth_incident::auto_settle::tick(
+        &context,
+        &record,
+        jiff::Timestamp::now().as_second() + 30,
+    )
+    .unwrap();
+    let store = incident_store(&context);
+    assert_ne!(
+        store["incidents"][0]["auto_settle"]["attempts"][0]["result"],
+        "recovery_in_progress"
+    );
+}
+
+#[test]
 fn scheduled_recheck_records_account_mismatch_and_in_flight_refusals() {
     let lock = GlobalStateLock::new();
     for reason in [

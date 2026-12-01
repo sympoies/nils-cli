@@ -70,6 +70,25 @@ pub(crate) fn acquire(
     })
 }
 
+/// The auth recovery's guard. Nothing else samples while no client polls
+/// serve, so a recovery that would defer forever on a missing post-Stop sample
+/// takes its own bounded one (reused for one sampler interval), as a waiting
+/// clear does. `acquire` itself stays sample-free: `delete --if-idle` still
+/// names a Stop whose idle proof is missing.
+pub(crate) fn acquire_sampled(
+    context: &CliContext,
+    record: &SessionRecord,
+    tmux: &Path,
+) -> Result<Guard, CliError> {
+    if matches!(
+        pending::claude_unsettled(context, record),
+        Some(Some(pending::ClaudeUnsettled::CompletionEvidence))
+    ) {
+        crate::activity::shadow::sample_claude_idle(context, record);
+    }
+    acquire(context, record, tmux)
+}
+
 fn require_waiting(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
     if pending::open_claude_tools(context, record).ok_or_else(|| unknown(record))? {
         return Err(active(record, "provider-tool-pending"));

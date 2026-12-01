@@ -62,7 +62,8 @@ as `credentials_refreshed`; this does not prove a healthy provider request.
 A refused preflight returns
 `claude-account-recheck-refused` and leaves every receipt unchanged. A recovery or
 failover operation still in flight is never overridden (`recovery_in_progress`),
-and a later authentication failure quarantines the runtime again.
+except a recovery deferred on the idle guard for more than 30 minutes, which no
+longer refuses; and a later authentication failure quarantines the runtime again.
 
 ### Unchanged publication without independent provider proof
 
@@ -118,7 +119,8 @@ may run a due attempt on its next tick; it never launches a separate timer.
 The recheck uses the same credential preflight and publication proof as the
 operator recheck. It does not switch accounts, restart the runtime, submit input
 or change the failover policy gate. Existing controller-owned recovery is never
-overridden; `recovery_in_progress` is a recorded refusal.
+overridden (a recovery deferred on the idle guard for more than 30 minutes
+excepted); `recovery_in_progress` is a recorded refusal.
 
 The session-record lock covers runtime/account validation, credential preflight
 and settlement. Any next-account intent, including an intent on the same runtime,
