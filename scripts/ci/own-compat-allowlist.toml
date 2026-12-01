@@ -1339,6 +1339,15 @@ count = 1
 
 [[retention]]
 path = "crates/nils-common/src/coordination_projection.rs"
+match = "QUOTA_REGISTRY_VERSION | WAKE_DEFERRAL_REGISTRY_VERSION"
+kind = "current-contract"
+reason = "Registry v7 and v8 are written by current fence_registry (coordination/delegation/mod.rs): v7 for mailbox quota evidence, v8 while a wake deferral is active; the projection reader mirrors the writer ladder."
+issue = "https://github.com/sympoies/nils-cli/issues/4324"
+expires = "2027-11-30"
+count = 1
+
+[[retention]]
+path = "crates/nils-common/src/coordination_projection.rs"
 match = "REGISTRY_VERSION | CLAIM_FENCE_REGISTRY_VERSION"
 kind = "removal-scheduled"
 reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."

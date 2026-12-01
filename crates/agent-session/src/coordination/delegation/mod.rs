@@ -22,6 +22,7 @@ pub(super) fn registry_version_supported(version: &str) -> bool {
                 | nils_common::coordination_projection::NOTIFICATION_HISTORY_REGISTRY_VERSION
                 | nils_common::coordination_projection::COALESCING_REGISTRY_VERSION
                 | nils_common::coordination_projection::QUOTA_REGISTRY_VERSION
+                | nils_common::coordination_projection::WAKE_DEFERRAL_REGISTRY_VERSION
         )
 }
 
@@ -31,6 +32,23 @@ pub(super) fn fence_registry(registry: &mut Registry) {
         nils_common::coordination_projection::NOTIFICATION_HISTORY_REGISTRY_VERSION;
     let coalescing = nils_common::coordination_projection::COALESCING_REGISTRY_VERSION;
     let quota = nils_common::coordination_projection::QUOTA_REGISTRY_VERSION;
+    let wake_deferral = nils_common::coordination_projection::WAKE_DEFERRAL_REGISTRY_VERSION;
+    // A deferral is short-lived state a binary without it would silently drop,
+    // so an active one raises the fence above every other feature. Unlike the
+    // sticky rungs below, the fence falls back once none remains: the lower
+    // rungs are then derived from the stored content again.
+    let now = super::now_epoch();
+    if registry
+        .wake_deferrals
+        .iter()
+        .any(|d| now < d.deadline_epoch)
+    {
+        registry.schema_version = wake_deferral.into();
+        return;
+    }
+    if registry.schema_version == wake_deferral {
+        registry.schema_version = super::REGISTRY_VERSION.into();
+    }
     if registry.schema_version == quota
         || !registry.quota_rejections.is_empty()
         || registry.notifications.values().any(|r| r.quota.is_some())

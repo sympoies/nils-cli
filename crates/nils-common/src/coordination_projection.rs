@@ -16,6 +16,7 @@ pub const CLAIM_FENCE_REGISTRY_VERSION: &str = "agent-session.coordination-regis
 pub const NOTIFICATION_HISTORY_REGISTRY_VERSION: &str = "agent-session.coordination-registry.v5";
 pub const COALESCING_REGISTRY_VERSION: &str = "agent-session.coordination-registry.v6";
 pub const QUOTA_REGISTRY_VERSION: &str = "agent-session.coordination-registry.v7";
+pub const WAKE_DEFERRAL_REGISTRY_VERSION: &str = "agent-session.coordination-registry.v8";
 /// Fixed, body-free quota signal shared by the mailbox writer and hook consumer.
 pub const MAILBOX_QUOTA_ALERT_NOTICE: &str = "<!-- agent-notice:v1 kind=mailbox.alert source=agent-session -->\n\nMailbox alert: Mailbox capacity needs attention. Read pending messages and acknowledge handled messages; inspect the mailbox audit for rejected sends.";
 pub const CLAIM_VERSION: &str = "agent-session.work-context.v1";
@@ -155,6 +156,7 @@ pub fn load(state_dir: &Path) -> Result<Option<RegistryProjection>, ReadError> {
             | NOTIFICATION_HISTORY_REGISTRY_VERSION
             | COALESCING_REGISTRY_VERSION
             | QUOTA_REGISTRY_VERSION
+            | WAKE_DEFERRAL_REGISTRY_VERSION
     ) {
         // A well-formed body in this schema family that declares an unknown
         // version came from another release generation. Report drift so the
@@ -169,6 +171,7 @@ pub fn load(state_dir: &Path) -> Result<Option<RegistryProjection>, ReadError> {
                 NOTIFICATION_HISTORY_REGISTRY_VERSION,
                 COALESCING_REGISTRY_VERSION,
                 QUOTA_REGISTRY_VERSION,
+                WAKE_DEFERRAL_REGISTRY_VERSION,
             ],
         ) {
             return Err(ReadError::Incompatible);
@@ -395,6 +398,7 @@ mod tests {
             NOTIFICATION_HISTORY_REGISTRY_VERSION,
             COALESCING_REGISTRY_VERSION,
             QUOTA_REGISTRY_VERSION,
+            WAKE_DEFERRAL_REGISTRY_VERSION,
         ] {
             let temporary = tempfile::TempDir::new().expect("temporary state");
             let coordination = temporary.path().join("coordination");

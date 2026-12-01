@@ -241,7 +241,7 @@ scans; they must not treat a partial/failed scan as a clean host.
 
 ## Retention and compatibility
 
-Readers accept registry v1 through v7 and federation journal v1 through v6.
+Readers accept registry v1 through v8 and federation journal v1 through v6.
 Journal v5 retains quota refusal details; v6 retains destination suppression
 receipts. Registry v3 fences older writers that would erase suppression decisions;
 registry v4 is the fence written by the first worker delegation (see
@@ -249,6 +249,9 @@ registry v4 is the fence written by the first worker delegation (see
 Registry v5 fences notification history and v6 fences routine coalescing (see
 [routine coordinator wake windows](coordination-mailbox-v1.md#routine-coordinator-wake-windows)).
 Registry v7 fences destination quota evidence and alert state.
+Registry v8 fences an active `clear --wait-idle` wake deferral: while one exists the registry is
+stored as v8, so a binary that predates deferrals refuses the store instead of rewriting it and
+dropping the deferral. The fence falls back once no deferral remains.
 
 Missing stores are empty; corrupt/unreadable/unsupported stores produce `partial` with a fixed
 source code, leaving the other source observable. Store reads retain existing

@@ -215,3 +215,61 @@ fn mail_racing_a_clear_is_deferred_then_announced_once() {
         5
     );
 }
+
+const OLDEST_TO_V7: [&str; 7] = [
+    "agent-session.coordination-registry.v1",
+    "agent-session.coordination-registry.v2",
+    "agent-session.coordination-registry.v3",
+    "agent-session.coordination-registry.v4",
+    "agent-session.coordination-registry.v5",
+    "agent-session.coordination-registry.v6",
+    "agent-session.coordination-registry.v7",
+];
+
+fn stored_version(context: &CliContext) -> String {
+    let bytes = std::fs::read(
+        super::super::coordination_root(context)
+            .unwrap()
+            .join("registry.json"),
+    )
+    .unwrap();
+    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["schema_version"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn an_active_deferral_raises_the_fence_so_a_binary_without_it_refuses_the_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let _guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+
+    let version = stored_version(&context);
+
+    assert_eq!(
+        version,
+        nils_common::coordination_projection::WAKE_DEFERRAL_REGISTRY_VERSION
+    );
+    assert!(
+        !OLDEST_TO_V7.contains(&version.as_str()),
+        "a binary that predates wake deferrals must refuse before it rewrites the store"
+    );
+    // The current projection reader accepts the new version.
+    assert!(!matches!(
+        nils_common::coordination_projection::load(&context.state_dir),
+        Err(nils_common::coordination_projection::ReadError::Incompatible)
+    ));
+}
+
+#[test]
+fn the_fence_drops_back_once_no_deferral_remains() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    drop(Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap());
+
+    assert_eq!(
+        stored_version(&context),
+        "agent-session.coordination-registry.v1"
+    );
+}
