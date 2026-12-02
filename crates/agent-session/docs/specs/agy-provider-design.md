@@ -1,11 +1,9 @@
 # Antigravity CLI provider design
 
 This is phase 1 of [#4365](https://github.com/sympoies/nils-cli/issues/4365).
-The target is a managed `agent-session start --provider agy` session with the
+The target is a managed `agent-session start --agent agy` session with the
 existing send, mailbox wake, activity, conversation, and resume interfaces.
-The launch slice migrates the current `start` provider selector and all its
-callers, help, completion, and tests from `--agent` to `--provider`, retaining
-the existing provider values and flags such as `--cwd` and `--resume`.
+The launch slice adds `agy` to the existing provider selector.
 [Start arguments](../../src/cli.rs).
 
 ## Control surface
@@ -24,8 +22,9 @@ NDJSON input in print mode. ACP help exposes stdio and `--sandbox`.
 Conversation help exposes `list`, `clean`, and `compact`, with size and age
 sorting and a limit on `list`. These commands establish the available
 surfaces. The capability inventory must verify their behavior for managed
-sessions. [Google's CLI command reference](https://antigravity.google/docs/cli/reference)
-and [ACP guide](https://antigravity.google/docs/cli/acp).
+sessions using the documented interfaces.
+[CLI command reference](https://antigravity.google/docs/cli/reference),
+[ACP guide](https://antigravity.google/docs/cli/acp).
 
 ACP is preferred for request correlation, a structured permission channel,
 and cancellation in the [protocol](https://agentclientprotocol.com/protocol/v1/prompt-turn).
@@ -47,10 +46,26 @@ generation, verified stop/restart/delete, and the
 holds the conversation lease and records child identity for process-tree
 verification. It accepts control only in the current runtime, workspace,
 provider profile and conversation binding. Publish the verified bridge
-ownership before releasing the launch gate. Use a per-runtime socket in the
-existing private runtime state directory and bind requests to that identity.
-The bridge outlives a serve restart. Reuse the lifecycle and local-control patterns of the
+ownership before releasing the launch gate. The bridge outlives a serve
+restart. Reuse the lifecycle and local-control patterns of the
 [Codex controller](../../src/codex_app_server.rs) where the evidence fits.
+
+Create a per-runtime Unix socket with mode `0600` in the existing `0700`
+private runtime state directory. The managed session owner's effective UID
+owns both. Verify socket ownership on reconnect and require the
+OS-authenticated peer UID to match the owner on every accepted connection.
+Refuse control if peer credentials cannot be verified.
+
+The socket accepts typed send, wake and interrupt operations. For each
+request, enforce the existing authorization and input fence against the
+current launch generation and bound provider conversation before dispatch.
+Send and wake must match their exact admitted attempt claim, and wake must
+also match the recipient incarnation and mailbox generation. Guarded input
+rechecks idle, attention and outstanding input inside the dispatch fence.
+Interrupt verifies the authorized operator request and the exact active turn
+inside that fence. The bridge only dispatches protocol operations after
+those checks. [Send contract](send-v1.md),
+[Mailbox notification contract](coordination-mailbox-v1.md#notification-ownership).
 
 | Situation | Required behavior |
 | --- | --- |
@@ -87,10 +102,11 @@ Pin and verify the policy before submitting any prompt and after resume.
 Verify what settings, hooks, plugins and permission rules the provider loads
 from its home and workspace. Refuse profiles with inherited rules that can
 bypass the restriction. Supply no client filesystem, terminal or MCP
-capabilities in the initial profile. A requested write is rejected by policy
-and recorded as a denial on the turn. Answer permission requests with the
-ACP rejection or cancellation outcome immediately, without waiting for an
-operator. [ACP tool calls and permissions](https://agentclientprotocol.com/protocol/v1/tool-calls).
+capabilities in the initial profile. A requested write is rejected by policy.
+Project a bounded `current_turn.restricted_denial_count` and retain it as
+`last_turn.restricted_denial_count` when the turn finishes. Answer permission
+requests immediately with the ACP rejection or cancellation outcome.
+[ACP tool calls and permissions](https://agentclientprotocol.com/protocol/v1/tool-calls).
 
 agy owns its authentication. The integration never reads, copies or logs agy
 credentials or account state, including token files, account files and
@@ -140,8 +156,18 @@ through the bridge. Under the existing lifecycle fence, bind the request
 to the current incarnation and exact active turn. Confirm interruption
 only when the matching prompt ends with a cancelled outcome. Report the
 actual outcome if the turn completes first and an unknown outcome after a
-timeout. Cancellation alone gives insufficient evidence of idle.
+timeout. An idle session returns `no_active_turn`. Cancellation alone gives
+insufficient evidence of idle.
 [ACP cancellation](https://agentclientprotocol.com/protocol/v1/prompt-turn#cancellation).
+
+| HTTP status and code | Condition |
+| --- | --- |
+| `409 session-incarnation-conflict` | The caller's expected incarnation is stale. |
+| `409 agy-interrupt-unsupported` | This runtime has no verified ACP cancellation support. |
+| `409 agy-interrupt-busy` | Another mutation holds the turn fence. |
+| `409 agy-interrupt-target-changed` | The admitted binding or active turn changes before dispatch. |
+| `503 agy-interrupt-unavailable` | Bridge control or current turn state is unavailable. |
+| `502 agy-interrupt-outcome-unknown` | A dispatched interrupt reaches its deadline without matching terminal evidence. |
 
 Google documents `SessionStart`, `PostInvocation` and `Stop` hooks.
 `PostInvocation` covers an individual model invocation. Verify whether agy's
@@ -153,10 +179,10 @@ next prompt or wake. Use the existing
 allowlisted metadata from any hook. Missing, stale or ambiguous evidence
 leaves admission closed. [Antigravity hooks](https://antigravity.google/docs/hooks#stop).
 
-The initial restricted profile reports automatic denial as a turn outcome or
-tool disposition and exposes no approve/deny controls. In the deferred
-write-capable slice (N9), a bound ACP `session/request_permission` enters the
-existing attention reducer. Session metadata and the turn view expose the
+The initial restricted profile reports the denial count and exposes no
+approve/deny controls. The plan uses N9 for the deferred write-capable
+permission slice. In that slice, a bound ACP `session/request_permission`
+enters the existing attention reducer. Session metadata and the turn view expose the
 pending approval via `needs_input`, approval kind and pending count.
 Authorized approve/deny must bind to the current runtime, turn and request.
 The request ID remains private. While approval is pending, guarded send
@@ -190,13 +216,14 @@ resume, without becoming a second history feed or a live activity signal.
 Expose prompt and response text through the authorized history response.
 Keep raw ACP or hook payloads, prompts, responses, tool commands, arguments
 and results, credential or account values, attachment and workspace paths,
-and provider stderr out of logs, traces, errors, activity, pane output and
-automatic previews. Bound transient buffers, restrict them to the owning
-session and discard them when consumed or when the runtime is replaced.
+and provider stderr out of logs, traces, errors, activity, pane output,
+automatic previews, audit rows and receipts. Bound transient buffers,
+restrict them to the owning session and discard them when consumed or when
+the runtime is replaced.
 Glance and capture read the metadata-only pane, with its bounded scrollback.
 [Serve history](serve-history-v1.md).
 
-Map `agent-session start --provider agy --resume <id>` to the exact agy
+Map `agent-session start --agent agy --resume <id>` to the exact agy
 conversation that `--conversation <id>` selects. Under ACP, verify
 `loadSession` and call `session/load` with the mapped ACP ID and bound
 working directory. ID equality remains unverified. Reuse
@@ -232,8 +259,8 @@ standalone guarded send is enabled.
 
 | Slice | Size | Fake-provider assertion | Manual smoke on real agy |
 | --- | --- | --- | --- |
-| Launch and identity | L | Bind one bridge and child to the managed incarnation. Reject missing policy, bad binding and unproved teardown. Verify read-only attach metadata and input refusal, serve reconnect, and bounded buffering. | Start a restricted session, check its read-only pane and identity, reconnect serve, and verify teardown. |
-| Idle, completion and interrupt | M | Correlate work, denial and terminal events. Cancel only the active turn. Missing evidence, transport loss, or background activity keeps admission closed. | Observe working and idle through `activity status`. Trigger a restricted denial, interrupt an active turn, and observe its terminal result. |
+| Launch and identity | L | Bind one bridge and child to the managed incarnation. Refuse missing policy, invalid peer or runtime binding, and unproved teardown. Verify read-only attach metadata and input refusal, serve reconnect, and bounded buffering. | Run `agent-session start --agent agy` for a restricted session, check its read-only pane and identity, reconnect serve, and verify teardown. |
+| Idle, completion and interrupt | M | Correlate work, denial counts and terminal events. Cancel only the active turn and return the typed interrupt refusals. Missing evidence, transport loss, or background activity keeps admission closed. | Observe working and idle through `activity status`. Trigger a restricted denial, interrupt an active turn, and observe its terminal result. |
 | Guarded send | M | Dispatch one eligible text prompt. Busy, identity drift and a possible write followed by timeout preserve guard, claim and receipt semantics. | Send a harmless prompt and verify receipts and refusal while another turn runs. |
 | Mailbox wake | M | Send one body-free wake per eligible generation to the exact idle recipient. Busy defers, and ambiguity retains the claim. | Deliver a test message, observe wake, and have the restricted recipient read its inbox. |
 | Transcript read | L | Normalize synthetic provider rows into existing frames and pages. Verify wrong identity, unsafe path, partial or replaced file, and privacy canaries. | Ask real agy to produce a disposable two-turn transcript. Read its normalized frames through the authorized history route and verify diagnostic privacy. |
