@@ -221,9 +221,10 @@ cannot substitute for this gate. Releases build native Linux x86_64/aarch64 and 
 archives, audit third-party notices, upload assets, publish the GitHub Release,
 and wait up to 30 minutes for the matching tap update run. A failed or pending
 tap run emits a warning with its link; release publication does not wait on
-runner capacity indefinitely. The release workflow run can remain active for
-up to approximately 33 minutes after dispatch while it finds and checks the tap
-run.
+runner capacity indefinitely.
+
+The release workflow run can remain active for up to approximately 33 minutes
+after dispatch while it finds and checks the tap run.
 
 After the GitHub Release,
 a hosted job publishes workspace crates in the audited order when the latest
@@ -400,13 +401,13 @@ a new release commit/tag. For infrastructure-only failures, the authorized
 broker may rerun the existing tag; full validation must succeed before builds.
 If publication or tap dispatch fails after successful builds, inspect the
 existing release/run first and use the broker's recovery flow to avoid
-publishing a conflicting release. For a failed tap update, open the tap run
-linked in the **Dispatch Homebrew tap update** job warning, inspect the named
+publishing a conflicting release. Never bypass a failed validation gate.
+
+For a failed tap update, open the tap run linked in the **Dispatch Homebrew tap update** job warning, inspect the named
 failed or cancelled job, and check the current tap formula version. Re-run
 failed jobs only if a newer release has not already updated the formula; an
 older run can overwrite a newer version. After resolving the problem, use
-**Re-run failed jobs** and confirm the formula version after the rerun. Never
-bypass a failed validation gate.
+**Re-run failed jobs** and confirm the formula version after the rerun.
 
 ## Time limits
 
