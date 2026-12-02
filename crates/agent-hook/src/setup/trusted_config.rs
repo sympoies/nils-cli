@@ -80,6 +80,23 @@ fn resolve_link(path: &Path) -> Result<PathBuf, HookError> {
     Ok(resolved)
 }
 
+pub(super) fn preserve_empty_targets(mut plan: super::Plan) -> super::Plan {
+    for file in &mut plan.files {
+        if file.original.is_some()
+            && file.candidate.is_none()
+            && fs::symlink_metadata(&file.path)
+                .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
+            file.candidate = Some(if file.path.extension().is_some_and(|ext| ext == "json") {
+                b"{}\n".to_vec()
+            } else {
+                Vec::new()
+            });
+        }
+    }
+    plan
+}
+
 pub(super) fn write_path(path: &Path) -> Result<PathBuf, HookError> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => resolve_link(path),

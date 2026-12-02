@@ -3,6 +3,7 @@ mod permission;
 mod trusted_config;
 pub use permission::dispatch_timeout_seconds;
 use permission::owned_json_handler;
+use trusted_config::read_optional_config;
 mod notification_entrypoint;
 
 use std::collections::BTreeSet;
@@ -354,6 +355,7 @@ fn build_plan(
         Product::Claude => build_json_plan(product, action, path, original, groups, loaded),
         Product::Dsh | Product::Hermes => unreachable!("unsupported returned before plan"),
     }
+    .map(trusted_config::preserve_empty_targets)
 }
 
 fn build_codex_plan(
@@ -1816,8 +1818,6 @@ fn exact_runtime_handler_command(command: &str, product: Product, filename: &str
         Product::Dsh | Product::Hermes => false,
     }
 }
-
-use trusted_config::read_optional_config;
 
 fn file_mode(path: &Path) -> Result<Option<u32>, HookError> {
     match fs::metadata(path) {
