@@ -2557,33 +2557,26 @@ async fn usage_handler(State(state): State<Arc<ServeState>>) -> Response {
     }))
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UsageV1Query {
-    refresh: Option<String>,
-}
-
-/// `GET /usage/v1[?refresh=1]`; the cached provider snapshot lives in `usage.rs`.
+/// `GET /usage/v1`; the cached provider snapshot lives in `usage.rs`.
 async fn usage_v1_handler(
     State(state): State<Arc<ServeState>>,
     headers: HeaderMap,
-    query: Result<Query<UsageV1Query>, QueryRejection>,
+    query: Result<Query<crate::usage::UsageV1Query>, QueryRejection>,
 ) -> Response {
     if let Some(response) = deny_unauthorized(&state, &headers) {
         return response;
     }
-    let force = match query.as_ref().map(|Query(query)| query.refresh.as_deref()) {
-        Ok(None | Some("0")) => false,
-        Ok(Some("1")) => true,
-        _ => {
+    let options = match query.ok().and_then(|Query(query)| query.options()) {
+        Some(options) => options,
+        None => {
             return status_json(
                 StatusCode::BAD_REQUEST,
                 "invalid-query",
-                "the only query parameter is refresh=0 or refresh=1",
+                "use refresh=0 or refresh=1 and providers=codex,claude (allowed values: codex, claude)",
             );
         }
     };
-    let usage = state.provider_usage.snapshot(force).await;
+    let usage = state.provider_usage.snapshot(options).await;
     envelope_ok(json!({ "machine": state.machine, "usage": usage }))
 }
 

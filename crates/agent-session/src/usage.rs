@@ -22,6 +22,46 @@ use nils_common::provider_usage::ProviderUsageReason;
 use serde_json::{Map, Number, Value, json};
 use tokio::sync::watch;
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UsageV1Query {
+    refresh: Option<String>,
+    providers: Option<String>,
+}
+
+pub(crate) struct UsageOptions {
+    force: bool,
+    codex: bool,
+    claude: bool,
+}
+
+impl UsageV1Query {
+    pub(crate) fn options(self) -> Option<UsageOptions> {
+        let force = match self.refresh.as_deref() {
+            None | Some("0") => false,
+            Some("1") => true,
+            _ => return None,
+        };
+        let (mut codex, mut claude) = (false, false);
+        if let Some(providers) = self.providers {
+            for provider in providers.split(',') {
+                match provider {
+                    "codex" => codex = true,
+                    "claude" => claude = true,
+                    _ => return None,
+                }
+            }
+        } else {
+            (codex, claude) = (true, true);
+        }
+        Some(UsageOptions {
+            force,
+            codex,
+            claude,
+        })
+    }
+}
+
 pub(crate) const USAGE_SCHEMA_VERSION: &str = "agent-session.provider-usage.v1";
 /// The reset result keeps the schema id its console consumer already checks.
 pub(crate) const RESET_SCHEMA_VERSION: &str = "agent-console.codex-rate-limit-reset.v1";
@@ -1187,15 +1227,28 @@ impl UsageService {
     }
 
     /// `data.usage` for `GET /usage/v1`: Codex accounts, then Claude.
-    pub(crate) async fn snapshot(&self, force: bool) -> Value {
-        if let Some(codex) = &self.codex_usage_only {
-            let (codex, claude) = tokio::join!(
-                codex.read(force, REFRESH_WAIT),
-                self.claude.read(force, REFRESH_WAIT)
-            );
-            return usage_json(&codex, &claude);
-        }
-        self.snapshot_with(force, force, REFRESH_WAIT).await
+    pub(crate) async fn snapshot(&self, options: UsageOptions) -> Value {
+        let (codex, claude) = tokio::join!(
+            async {
+                if options.codex {
+                    self.codex_usage_only
+                        .as_ref()
+                        .unwrap_or(&self.codex)
+                        .read(options.force, REFRESH_WAIT)
+                        .await
+                } else {
+                    Vec::new()
+                }
+            },
+            async {
+                if options.claude {
+                    self.claude.read(options.force, REFRESH_WAIT).await
+                } else {
+                    Vec::new()
+                }
+            },
+        );
+        usage_json(&codex, &claude)
     }
 
     async fn snapshot_with(&self, force_codex: bool, force_claude: bool, wait: Duration) -> Value {
