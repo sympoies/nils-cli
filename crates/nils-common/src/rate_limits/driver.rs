@@ -64,6 +64,7 @@ pub struct RunOptions {
     pub debug: bool,
     pub cached: bool,
     pub no_refresh_auth: bool,
+    pub usage_only: bool,
     pub json: bool,
     pub one_line: bool,
     pub all: bool,

@@ -45,8 +45,10 @@ synthetic fixtures under `tests/fixtures/usage-v1/` pin that projection.
   non-empty token of at most 64 ASCII letters, digits, dots, underscores, or hyphens, preferring
   `raw_usage.plan_type` and otherwise using the matching account's public broker plan when available.
   This optional enrichment waits at most one second; a broker failure or timeout leaves completed usage
-  available with missing plans unknown. `reset_credits` is only a non-negative integer count; absence
-  means unknown, not zero.
+  available with missing plans unknown. `reset_credits` contains a non-negative integer count; absence
+  means unknown, not zero. Set `AGENT_SESSION_CODEX_USAGE_ONLY=1` on the daemon to pass `--usage-only`
+  for `GET /usage/v1` refreshes. In this mode credits are `{"status":"not_queried"}` with no count.
+  The reset endpoint continues to use a full refresh for its response.
 
   Window labels must be `Weekly` or a provider duration such as `5h`, from which `key` and
   `window_minutes` are derived. An account the helper reports as failed is `ok: false` with a fixed

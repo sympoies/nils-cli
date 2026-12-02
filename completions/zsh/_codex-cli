@@ -516,6 +516,7 @@ _arguments "${_arguments_options[@]}" : \
 '--debug[Debug output]' \
 '--cached[Cached mode (no network)]' \
 '--no-refresh-auth[Disable refresh-on-401 behavior even when CODEX_AUTO_REFRESH_ENABLED=true]' \
+'--usage-only[Query usage windows without requesting reset credits]' \
 '(--format)--json[Hidden alias for \`--format json\` (kept for backwards compatibility)]' \
 '--one-line[Output a one-line summary]' \
 '--all[Query all secrets under CODEX_SECRET_DIR]' \

@@ -53,7 +53,10 @@ pub struct RateLimitWindow {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ResetCredits {
-    pub available_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<&'static str>,
 }
 
 /// One target's result in single, `--all`, and `--async` JSON output.

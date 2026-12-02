@@ -218,6 +218,7 @@ struct Entry {
     error: Option<&'static str>,
     reason: Option<ProviderUsageReason>,
     reset_credits: Option<u64>,
+    reset_credits_not_queried: bool,
     /// The account's shared provider cooldown, as Unix seconds.
     backoff_until: Option<i64>,
 }
@@ -236,6 +237,7 @@ impl Entry {
             error: None,
             reason: None,
             reset_credits: None,
+            reset_credits_not_queried: false,
             backoff_until: None,
         }
     }
@@ -290,7 +292,7 @@ impl Entry {
             "note": self.note,
             "error": self.error,
             "reason_code": self.reason.map(ProviderUsageReason::as_str),
-            "reset_credits": self.reset_credits.map(|count| json!({ "available_count": count })),
+            "reset_credits": if self.reset_credits_not_queried { Some(json!({"status":"not_queried"})) } else { self.reset_credits.map(|count| json!({ "available_count": count })) },
         });
         if let Some(until) = self.backoff_until {
             value["backoff_until"] = json!(until);
@@ -641,6 +643,10 @@ fn codex_entry(result: &Value, updated_at: i64) -> Option<Entry> {
         .get("reset_credits")
         .and_then(|credits| credits.get("available_count"))
         .and_then(Value::as_u64);
+    entry.reset_credits_not_queried = result
+        .pointer("/reset_credits/status")
+        .and_then(Value::as_str)
+        == Some("not_queried");
     Some(entry)
 }
 
@@ -666,14 +672,12 @@ fn parse_codex(output: &HelperOutput, now: i64) -> Refresh {
     Refresh::Completed(entries)
 }
 
-fn refresh_codex() -> Refresh {
-    match run_helper(
-        "codex-cli",
-        CODEX_DIAG_ARGS,
-        &[],
-        HELPER_TIMEOUT,
-        HELPER_OUTPUT_LIMIT,
-    ) {
+fn refresh_codex(usage_only: bool) -> Refresh {
+    let mut args = CODEX_DIAG_ARGS.to_vec();
+    if usage_only {
+        args.push("--usage-only");
+    }
+    match run_helper("codex-cli", &args, &[], HELPER_TIMEOUT, HELPER_OUTPUT_LIMIT) {
         Ok(output) => {
             let mut refresh = parse_codex(&output, now_epoch());
             if let Refresh::Completed(entries) = &mut refresh
@@ -855,6 +859,7 @@ impl SlotState {
 /// served as stale last-good while at most one background refresh runs.
 struct Slot {
     provider: Provider,
+    usage_only: bool,
     refresh_interval: Duration,
     state: Mutex<SlotState>,
     completed: watch::Sender<u64>,
@@ -862,8 +867,17 @@ struct Slot {
 
 impl Slot {
     fn new(provider: Provider, refresh_interval: Duration) -> Arc<Self> {
+        Self::with_usage_only(provider, refresh_interval, false)
+    }
+
+    fn with_usage_only(
+        provider: Provider,
+        refresh_interval: Duration,
+        usage_only: bool,
+    ) -> Arc<Self> {
         Arc::new(Self {
             provider,
+            usage_only,
             refresh_interval,
             state: Mutex::new(SlotState::default()),
             completed: watch::channel(0).0,
@@ -948,7 +962,7 @@ impl Slot {
                 // A parser panic must still complete the refresh; otherwise the
                 // slot would stay marked as refreshing forever.
                 let refresh = std::panic::catch_unwind(|| match slot.provider {
-                    Provider::Codex => refresh_codex(),
+                    Provider::Codex => refresh_codex(slot.usage_only),
                     Provider::Claude => refresh_claude(),
                 })
                 .unwrap_or(Refresh::Failed(ProviderUsageReason::ServiceUnavailable));
@@ -1075,6 +1089,7 @@ struct ClaudeOutcome {
 
 pub(crate) struct UsageService {
     codex: Arc<Slot>,
+    codex_usage_only: Option<Arc<Slot>>,
     claude: Arc<Slot>,
     reset_accounts: Vec<String>,
     claude_reset_accounts: Vec<String>,
@@ -1160,6 +1175,9 @@ impl UsageService {
         let refresh_interval = Duration::from_secs(refresh_seconds);
         Self {
             codex: Slot::new(Provider::Codex, refresh_interval),
+            codex_usage_only: (std::env::var("AGENT_SESSION_CODEX_USAGE_ONLY").as_deref()
+                == Ok("1"))
+            .then(|| Slot::with_usage_only(Provider::Codex, refresh_interval, true)),
             claude: Slot::new(Provider::Claude, refresh_interval),
             reset_accounts: reset_allowlist(RESET_ACCOUNTS_ENV),
             claude_reset_accounts: reset_allowlist(CLAUDE_RESET_ACCOUNTS_ENV),
@@ -1170,6 +1188,13 @@ impl UsageService {
 
     /// `data.usage` for `GET /usage/v1`: Codex accounts, then Claude.
     pub(crate) async fn snapshot(&self, force: bool) -> Value {
+        if let Some(codex) = &self.codex_usage_only {
+            let (codex, claude) = tokio::join!(
+                codex.read(force, REFRESH_WAIT),
+                self.claude.read(force, REFRESH_WAIT)
+            );
+            return usage_json(&codex, &claude);
+        }
         self.snapshot_with(force, force, REFRESH_WAIT).await
     }
 
@@ -1215,6 +1240,9 @@ impl UsageService {
         )
         .await?;
         let replayed = refresh.is_none();
+        if !replayed && let Some(slot) = &self.codex_usage_only {
+            slot.invalidate();
+        }
         let wait = RESET_RESPONSE_BUDGET
             .saturating_sub(started.elapsed())
             .min(REFRESH_WAIT);
