@@ -35,6 +35,26 @@ input, including the optional initial prompt after binding and readiness.
 Keep interactive `--conversation <id>` as an operator-facing identity parity
 check after the managed writer has exited. [Headless mode](https://antigravity.google/docs/cli/headless).
 
+## Console session surfaces
+
+Expose a server-derived `terminal` capability on each managed session summary
+and detail record with values `"attachable"` and `"none"`. An ACP-managed agy
+session reports `terminal: "none"`. Consumers can hide the terminal view and
+key bar and use the conversation view for normalized history, guarded send,
+and turn state. [Serve session observation](serve-observation-v1.md).
+
+For a session with `terminal: "none"`, the authorized
+`GET /sessions/{id}/attach` path returns `409 session-terminal-unavailable`
+in the existing error envelope before the WebSocket upgrade or pane lookup.
+The capability describes whether the runtime offers a terminal surface.
+Attach still verifies the current runtime and terminal liveness for
+`"attachable"` sessions. [Serve terminal transport](serve-terminal-v1.md#terminal-input-and-attach).
+
+A tmux-hosted ACP bridge is a possible later follow-up outside the initial
+slices. It could render output for operators and reuse the attach route.
+Advertise `"attachable"` only when the bridge is bound to the managed runtime.
+Any future bridge input would use the same guarded ACP writer.
+
 ## Restricted launch, guarded send, and mailbox wake
 
 Admit only a verified read-only profile initially. Require a sandbox plus
@@ -88,6 +108,15 @@ turn and supplies its outcome. Cancellation, refusal, exhaustion, and errors
 keep their outcome distinct from normal completion. Quiet output, an
 individual tool result, and subprocess exit supply no completion proof.
 [ACP prompt turn](https://agentclientprotocol.com/protocol/v1/prompt-turn).
+
+Record a bound ACP `session/request_permission` as `attention_requested` before
+sending the restricted-policy response. The public turn view projects
+`phase: "needs_input"`, `current_turn.attention.kind: "approval"`, and the
+pending count. Keep request IDs and tool details private. Clear attention only
+on a correlated resolution or terminal event for that turn. While permission
+is pending, guarded send returns `agent-blocked` and mailbox wake defers.
+The initial Console shows pending permission status. The restricted
+controller resolves requests by rejection or cancellation.
 
 Google documents `SessionStart` and `Stop` hooks. `PostInvocation` is scoped
 to a model invocation. A correlated `Stop` with `fullyIdle: true` can establish
@@ -159,12 +188,13 @@ predicate with the activity slice.
 
 | Slice | Size | Fake-provider assertion | Manual smoke on real agy |
 | --- | --- | --- | --- |
-| Launch and identity | M | Managed start binds only a valid ACP ID to the right incarnation and refuses an unavailable or unverified restricted profile. | Start and stop a disposable restricted session and verify managed identity and teardown. |
+| Launch and identity | M | Managed start binds only a valid ACP ID to the right incarnation and refuses an unavailable or unverified restricted profile. Session metadata reports `terminal: "none"` and attach returns `409 session-terminal-unavailable` before upgrade. | Start a disposable restricted session, verify identity, capability and attach refusal, then stop it. |
 | Guarded send | M | An admitted prompt is submitted once. Busy, attention, identity drift, and post-write timeout preserve existing guard and claim semantics. | Send a harmless prompt and verify the attempt receipt and guard response during a turn. |
 | Mailbox wake | M | One eligible generation wakes the exact idle recipient without message text. Busy defers and ambiguous submission retains its claim. | Deliver synthetic mail, observe a wake, then verify the recipient can read its inbox under the restricted profile. |
-| Idle and completion | M | Correlate ready, working, attention, and terminal events. Stale or missing evidence, transport loss, and background activity never authorize an early send. | Observe working and then idle for a disposable turn and check the permission and cancellation projections. |
+| Idle and completion | M | Correlate ready, working, approval-pending and terminal events. Pending approval projects `needs_input`, refuses send, and defers wake. Stale or missing evidence, transport loss, and background activity never authorize an early send. | Observe working and idle with `activity status`, and pending permission in the activity stream during a disposable turn. |
 | Transcript read | L | Synthetic agy rows yield the existing frames and paging. Wrong identity, unsafe paths, partial or replaced files, and privacy canaries exercise the existing reader boundary. | Render a synthetic two-turn conversation through the existing history reader and inspect diagnostic categories for privacy. |
 | Resume | M | Load the exact conversation once after the old runtime stops. Reject a live writer, missing capability, and identity mismatch. Replayed updates do not create a new turn. | Stop and resume the disposable session, verify continuity and explicit-ID parity, then stop the new writer. |
+| Optional tmux-hosted ACP bridge | Deferred | Outside the initial slices. A future bridge would verify the live attachment binding and keep ACP as the sole writer. | Future follow-up. |
 
 Automated tests use a fake stdio provider, synthetic conversation rows, and
 isolated state. Each implementation PR records the real CLI version, the
