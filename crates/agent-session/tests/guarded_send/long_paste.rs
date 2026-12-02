@@ -548,18 +548,36 @@ fn unkeyed_wake_capture_loss_is_visible_until_composer_is_empty() {
 fn submitted_unkeyed_send_supersedes_older_keyed_stranded_signal() {
     let text = "synthetic mailbox wake";
     let fixture = Fixture::new("claude");
+    let tmux = fixture.root().join("tmux");
+    fs::copy(&tmux, fixture.root().join("tmux-fast")).unwrap();
+    fs::write(&tmux, r#"#!/bin/sh
+root=${0%/*}
+if [ "$1" = capture-pane ]; then
+    [ ! -e "$root/capture-fails" ] || exit 1
+    IFS= read -r composer < "$root/composer" || :
+    printf '────────────────────────────\n❯ %s\n────────────────────────────\n  status\n' "$composer"
+    for arg in "$@"; do
+        if [ "$arg" = display-message ]; then printf '%s 1\n' "$((${#composer} + 2))"; fi
+    done
+    exit 0
+fi
+exec "$root/tmux-fast" "$@"
+"#).unwrap();
     fs::write(fixture.root().join("fail-capture-after-paste"), "").unwrap();
-    assert_eq!(fixture.send_text(Some(text), GUARDS).code, 1);
+    let first = fixture.send_text(Some(text), GUARDS);
+    assert_eq!(first.code, 1, "{}", first.stdout_text());
+    assert_eq!(
+        first.stdout_json()["error"]["details"]["pasted"],
+        true,
+        "{}",
+        first.stdout_text()
+    );
     fs::remove_file(fixture.root().join("capture-fails")).unwrap();
     fs::remove_file(fixture.root().join("fail-capture-after-paste")).unwrap();
     fs::write(fixture.root().join("composer"), "").unwrap();
     let sent = fixture.send_text(Some(text), &["--require-idle", "--require-empty-composer"]);
     assert_eq!(sent.code, 0, "{}", sent.stdout_text());
     fs::write(fixture.root().join("composer"), "new owner draft").unwrap();
-    let tmux_model = fixture.root().join("tmux-model");
-    let script = fs::read_to_string(&tmux_model).unwrap();
-    let marker = "if command == 'has-session':";
-    assert!(script.contains(marker));
-    fs::write(&tmux_model, script.replace(marker, "if command == 'list-windows': print('modeled-guarded\\t0'); sys.exit(0)\nif command == 'has-session':")).unwrap();
+    fs::write(&tmux, include_str!("stranded-patrol-tmux.sh")).unwrap();
     assert_ne!(list_row(&fixture, text)["unsubmitted_attempt"], true);
 }
