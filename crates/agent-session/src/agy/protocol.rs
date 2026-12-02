@@ -120,7 +120,7 @@ pub(super) async fn handshake(
         .filter(|id| valid_conversation_id(id))
         .ok_or_else(invalid_frame)?;
     if let Some(model) = model {
-        let initial = model_option(&session).ok_or_else(model_unverified)?;
+        let initial = select_option(&session, "model").ok_or_else(model_unverified)?;
         if initial["currentValue"].as_str() != Some(model) {
             if !initial["options"].as_array().is_some_and(|options| {
                 options
@@ -137,7 +137,7 @@ pub(super) async fn handshake(
                 json!({ "sessionId": conversation, "configId": "model", "value": model }),
             )
             .await?;
-            if model_option(&applied).and_then(|option| option["currentValue"].as_str())
+            if select_option(&applied, "model").and_then(|option| option["currentValue"].as_str())
                 != Some(model)
             {
                 return Err(model_unverified());
@@ -170,11 +170,13 @@ pub(super) struct Session {
     pub(super) mode: &'static str,
 }
 
-fn model_option(session: &Value) -> Option<&Value> {
-    session["configOptions"]
+fn select_option<'a>(state: &'a Value, id: &str) -> Option<&'a Value> {
+    let mut matches = state["configOptions"]
         .as_array()?
         .iter()
-        .find(|option| option["id"] == "model" && option["type"] == "select")
+        .filter(|option| option["id"].as_str() == Some(id));
+    let option = matches.next().filter(|option| option["type"] == "select")?;
+    matches.next().is_none().then_some(option)
 }
 
 /// agy 1.5.22 sends an empty ACK and separately reports currentModeId.
@@ -233,6 +235,24 @@ fn current_mode<'a>(message: &'a Value, conversation: &str) -> Result<Option<&'a
         .ok_or_else(mode_unverified)
 }
 
+fn configured_mode<'a>(
+    message: &'a Value,
+    conversation: &str,
+) -> Result<Option<&'a str>, CliError> {
+    let params = &message["params"];
+    let update = &params["update"];
+    if message["method"] != "session/update" || update["sessionUpdate"] != "config_option_update" {
+        return Ok(None);
+    }
+    if params["sessionId"].as_str() != Some(conversation) {
+        return Err(mode_unverified());
+    }
+    select_option(update, "mode")
+        .and_then(|option| option["currentValue"].as_str())
+        .map(Some)
+        .ok_or_else(mode_unverified)
+}
+
 async fn write_request(
     input: &mut (impl AsyncWrite + Unpin),
     id: u64,
@@ -279,7 +299,9 @@ pub(super) async fn drain(
 ) -> Result<(), CliError> {
     loop {
         let message = provider_frame(output).await?;
-        if current_mode(&message, conversation)?.is_some_and(|current| current != mode) {
+        if current_mode(&message, conversation)?.is_some_and(|current| current != mode)
+            || configured_mode(&message, conversation)?.is_some_and(|current| current != mode)
+        {
             return Err(mode_unverified());
         }
         handle_provider_message(input, &message).await?;
@@ -372,3 +394,6 @@ pub(super) fn prepare_pane() {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

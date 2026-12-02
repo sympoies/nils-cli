@@ -36,9 +36,11 @@ fn managed_launch_reconnects_to_one_bridge_and_fences_oversized_provider_frames(
     executable(
         &tmux.0,
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = new-session ] && [ -f {inject} ]; then mkdir -p {config}; fi\nexec {tmux} -S {socket} -f /dev/null \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = new-session ]; then\n  if [ -f {inject} ]; then mkdir -p {config}; fi\n  if [ -f {replace} ]; then printf '\n# fixture binary changed\n' >> {provider}; fi\nfi\nexec {tmux} -S {socket} -f /dev/null \"$@\"\n",
             inject = shell_words::quote(root.join("inject-config").to_str().unwrap()),
             config = shell_words::quote(root.join(".agents").to_str().unwrap()),
+            replace = shell_words::quote(root.join("replace-provider").to_str().unwrap()),
+            provider = shell_words::quote(provider.to_str().unwrap()),
             tmux = shell_words::quote(tmux_bin.to_str().unwrap()),
             socket = shell_words::quote(tmux_socket.to_str().unwrap()),
         ),
@@ -97,6 +99,8 @@ exec cat
     let _tmux = EnvGuard::remove(&lock, "TMUX");
     let _origin = EnvGuard::remove(&lock, "AGENT_SESSION_ID");
 
+    let caller_workspace = root.join("caller-workspace");
+    std::os::unix::fs::symlink(&root, &caller_workspace).unwrap();
     let start = |id| {
         let cli = cli::Cli::try_parse_from([
             "agent-session",
@@ -106,7 +110,7 @@ exec cat
             "--id",
             id,
             "--cwd",
-            root.to_str().unwrap(),
+            caller_workspace.to_str().unwrap(),
             "--tmux-bin",
             tmux.0.to_str().unwrap(),
             "--agent-bin",
@@ -118,8 +122,14 @@ exec cat
         };
         crate::start_session(&context, *args, crate::StartFailureDisposition::ReturnError)
     };
-    let view = start("agy-fixture").unwrap().result;
-    let view = serde_json::to_value(view).unwrap();
+    let started = start("agy-fixture");
+    assert_eq!(
+        started.as_ref().err().map(CliError::code),
+        None,
+        "the caller's symlinked cwd must resolve to the managed workspace"
+    );
+    let view = serde_json::to_value(started.unwrap().result).unwrap();
+    assert_eq!(view["cwd"], root.to_str().unwrap());
     assert_eq!(view["startup"]["state"], "ready");
     assert_eq!(view["terminal"], "attachable");
     assert_eq!(view["terminal_input"], "read_only");
@@ -177,7 +187,7 @@ exec cat
         &crate::managed_tmux_pane_target(&record.tmux_session),
     )
     .unwrap();
-    assert!(capture.contains("agy ACP ready (read-only)"));
+    assert!(capture.contains("agy ACP ready (read-only), mode plan"));
     assert!(!capture.contains("private-stderr-marker"));
     assert!(!capture.contains("private-acp-marker"));
     assert!(!capture.contains("private-attach-input"));
@@ -226,7 +236,20 @@ exec cat
     let failed = crate::load_session_record(&context, "agy-no-mode").unwrap();
     assert!(failed.provider_resume.is_none());
 
+    fs::remove_file(root.join("missing-mode")).unwrap();
     let launches = fs::read_to_string(root.join("provider-pids")).unwrap();
+    fs::write(root.join("replace-provider"), b"").unwrap();
+    let error = match start("agy-replaced-provider") {
+        Ok(_) => panic!("a changed executable must be refused before ACP spawn"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), "agy-restricted-policy-unverified");
+    assert_eq!(
+        fs::read_to_string(root.join("provider-pids")).unwrap(),
+        launches
+    );
+    fs::remove_file(root.join("replace-provider")).unwrap();
+
     fs::write(root.join("inject-config"), b"").unwrap();
     let error = match start("agy-late-config") {
         Ok(_) => panic!("configuration introduced during the held launch must be refused"),
@@ -315,6 +338,30 @@ fn assert_serve_read_only(url: &reqwest::Url, incarnation: &serde_json::Value) {
     assert_eq!(
         send.json::<serde_json::Value>().unwrap()["error"]["code"],
         "session-terminal-input-read-only"
+    );
+
+    let send = client
+        .post(url.join("sessions/agy-fixture/send").unwrap())
+        .bearer_auth(BEARER)
+        .json(&json!({"text":"fixture prompt","keys":["enter"]}))
+        .send()
+        .unwrap();
+    assert_eq!(send.status().as_u16(), 409);
+    assert_eq!(
+        send.json::<serde_json::Value>().unwrap()["error"]["code"],
+        "agy-send-unsupported"
+    );
+
+    let interrupt = client
+        .post(url.join("sessions/agy-fixture/interrupt").unwrap())
+        .bearer_auth(BEARER)
+        .json(&json!({"expected_session_incarnation":incarnation}))
+        .send()
+        .unwrap();
+    assert_eq!(interrupt.status().as_u16(), 409);
+    assert_eq!(
+        interrupt.json::<serde_json::Value>().unwrap()["error"]["code"],
+        "agy-interrupt-unsupported"
     );
 
     use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};

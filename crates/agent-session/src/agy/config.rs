@@ -32,23 +32,28 @@ pub(super) fn verify(context: &CliContext, cwd: &Path, home: &Path) -> Result<()
 }
 
 fn verify_workspace(context: &CliContext, cwd: &Path) -> Result<(), CliError> {
-    let cwd = cwd.canonicalize().map_err(|_| unverified())?;
-    let state = crate::runtime_environment::worktree_lifecycle_state_home(context)
-        .map_err(|_| unverified())?;
-    let repo_root =
-        crate::resolve_worktree_lifecycle_root(&state, &cwd).map_err(|_| unverified())?;
-    let root = repo_root.as_deref().unwrap_or(&cwd);
+    if cwd.canonicalize().map_err(|_| unverified())? != cwd {
+        return Err(unverified());
+    }
     for directory in cwd.ancestors() {
         for name in WORKSPACE_CUSTOMIZATIONS {
             require_absent(&directory.join(name))?;
         }
-        if directory == root {
-            break;
+        if let Some(marker) = optional_metadata(&directory.join(".git"))? {
+            if !(marker.is_dir() || marker.is_file()) {
+                return Err(unverified());
+            }
+            let state = crate::runtime_environment::worktree_lifecycle_state_home(context)
+                .map_err(|_| unverified())?;
+            let root =
+                crate::resolve_worktree_lifecycle_root(&state, cwd).map_err(|_| unverified())?;
+            if root.as_deref() != Some(directory) {
+                return Err(unverified());
+            }
+            return require_absent(&directory.join(".gemini/config.json"));
         }
     }
-    // A repository discovery file can redirect the provider to a different
-    // .agents directory, where the checks above would not see its extensions.
-    require_absent(&root.join(".gemini/config.json"))
+    require_absent(&cwd.join(".gemini/config.json"))
 }
 
 fn verify_home(home: &Path) -> Result<(), CliError> {

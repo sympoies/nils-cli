@@ -129,6 +129,18 @@ pub(super) fn resume_unsupported() -> CliError {
     )
 }
 
+pub(super) fn resolve_workspace(
+    agent: AgentKind,
+    requested: Option<&Path>,
+) -> Result<PathBuf, CliError> {
+    let cwd = crate::resolve_cwd(requested)?;
+    if agent == AgentKind::Agy {
+        cwd.canonicalize().map_err(|_| config::unverified())
+    } else {
+        Ok(cwd)
+    }
+}
+
 pub(super) fn configure_runtime(
     context: &CliContext,
     record: &mut SessionRecord,
@@ -302,7 +314,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
             processes: control::Processes { bridge, child: child_identity },
         };
         let listener = control::Listener::bind(&socket)?;
-        println!("agy ACP ready (read-only)");
+        println!("agy ACP ready (read-only), mode {}", session.mode);
         tokio::select! {
             biased;
             result = protocol::drain(&mut input, &mut output, &status.conversation_id, session.mode) => result,

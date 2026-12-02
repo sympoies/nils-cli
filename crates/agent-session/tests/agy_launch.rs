@@ -25,7 +25,7 @@ impl Scenario {
         );
         executable(
             &agent,
-            "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'agy 9.0.0'; exit 0; }\nprintf ran > provider-ran\nexit 98\n",
+            "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'agy 1.5.23'; exit 0; }\nprintf ran > provider-ran\nexit 98\n",
         );
         Self {
             fixture,
@@ -218,4 +218,59 @@ fn restricted_launch_refuses_preapprovals_and_unverified_settings() {
     ] {
         assert_inherited_config_refused("home/.gemini/antigravity-cli/settings.json", settings);
     }
+}
+
+#[test]
+fn restricted_launch_withholds_input_resume_and_provider_overrides() {
+    let f = Scenario::new();
+    for (extra, code) in [
+        (["--prompt", "fixture prompt"], "agy-send-unsupported"),
+        (
+            ["--resume", "f9bff36a-8b35-4a34-8be3-706623580c78"],
+            "agy-resume-unsupported",
+        ),
+        (
+            ["--agent-arg", "--add-dir"],
+            "agy-launch-overrides-unsupported",
+        ),
+    ] {
+        let mut args = vec![
+            "start",
+            "--agent",
+            "agy",
+            "--agent-bin",
+            f.agent.to_str().unwrap(),
+            "--format",
+            "json",
+        ];
+        args.extend(extra);
+        assert_eq!(error_code(&f.command(&args)), code);
+    }
+    assert!(!f.fixture.temp_dir().join("provider-ran").exists());
+}
+
+#[test]
+fn restricted_launch_refuses_nonrepository_ancestor_configuration() {
+    let f = Scenario::new();
+    let root = f.fixture.temp_dir();
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::create_dir(root.join(".agents")).unwrap();
+    executable(
+        &f.agent,
+        "#!/bin/sh\nprintf invoked > \"$HOME/provider-ran\"\nprintf 'agy 1.5.22\\n'\n",
+    );
+    let output = f.command(&[
+        "start",
+        "--agent",
+        "agy",
+        "--agent-bin",
+        f.agent.to_str().unwrap(),
+        "--cwd",
+        nested.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(error_code(&output), "agy-restricted-config-unverified");
+    assert!(!root.join("home/provider-ran").exists());
 }

@@ -97,10 +97,13 @@ The bridge discards local pane input without echo or forwarding to ACP.
 ## Restricted launch and guarded input
 
 The launch slice admits agy 1.5.22 with fixed `acp --sandbox` arguments in the
-managed session cwd and the provider's default home directories. The bridge
+canonical caller cwd and the provider's default home directories. The launcher's
+`HOME` selects the provider home. The launcher canonicalizes and verifies that
+directory and pins it for the bridge and its child. The bridge
 reapplies and verifies the restricted ACP mode and selects `AGENT_SESSION_AGY_MODEL`
-through the session's model option when configured. It selects the provider's
-`reject_once` option on permission requests and supplies no client filesystem,
+through the session's model option when configured. The pane reports the
+verified mode. A mode change in either ACP update shape fences bridge control.
+It selects the provider's `reject_once` option on permission requests and supplies no client filesystem,
 terminal or MCP capabilities. The sandbox flag has no runtime readback.
 See [the capability inventory](https://github.com/sympoies/nils-cli/issues/4391#issuecomment-7353341108)
 and [the launch decision](https://github.com/sympoies/nils-cli/issues/4392).
@@ -109,8 +112,8 @@ The launcher checks inherited settings before the version probe and again in
 the held bridge before ACP starts. An unverified configuration returns
 `agy-restricted-config-unverified`. The checked surfaces for agy 1.5.22 are
 
-- Workspace directories from the selected cwd to the Git root, or just the cwd
-  outside a checkout. The launch refuses `.agents`, `.agent`, `_agents`, and
+- Workspace directories from the canonical caller cwd through the nearest Git
+  root, or through the filesystem root outside a checkout. The launch refuses `.agents`, `.agent`, `_agents`, and
   `_agent`, plus the repository's `.gemini/config.json` discovery redirect.
   [Customization discovery](https://antigravity.google/docs/customization-discovery?tab=cli)
 - Personal hooks and MCP configuration at `~/.gemini/config/hooks.json` and

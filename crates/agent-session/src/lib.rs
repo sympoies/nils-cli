@@ -1547,7 +1547,7 @@ fn start_session_inner_unjournaled(
         ));
     }
     validate_agent_args(args.agent, &args.agent_args)?;
-    let cwd = resolve_cwd(args.cwd.as_deref())?;
+    let cwd = agy::resolve_workspace(args.agent, args.cwd.as_deref())?;
     let _worktree_lifecycle = acquire_worktree_lifecycle(context, &cwd)?;
     let prompt = read_prompt(&args.prompt, args.prompt_file.as_deref(), args.prompt_stdin)?;
     let launch_kind = LaunchKind::for_restore(provider_plan.is_some());

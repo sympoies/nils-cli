@@ -13,8 +13,10 @@
 
 ### Evidence
 
-- Use a fake ACP child to exercise policy, peer and incarnation refusals, serve
-  reconnect, bounded frames and verified teardown.
+- Fake ACP tests passed for restricted launch, peer and incarnation refusals,
+  serve reconnect, bounded frames and verified teardown. The full workspace run
+  on the first reviewed head passed 11,685 tests.
+- The disposable real agy 1.5.22 smoke is pending in the PR Test plan.
 
 ### Links
 
