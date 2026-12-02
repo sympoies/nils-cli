@@ -1,4 +1,4 @@
-//! The repository handoff policy is read only from the cached provider base.
+//! The repository handoff policy is read only from the verified provider base.
 use std::process::Command;
 use std::time::Duration;
 
@@ -23,6 +23,7 @@ pub(super) fn trusted_supervisor_policy(
     provider: Provider,
     provider_host: &str,
     provider_base_sha: &str,
+    head: &str,
     base_ref: &str,
     remote: &str,
 ) -> Result<(Vec<String>, Duration), ForgeError> {
@@ -61,13 +62,29 @@ pub(super) fn trusted_supervisor_policy(
             &toplevel,
             &["merge-base", "--is-ancestor", provider_base_sha, &cached],
         );
-        return Err(if provider_base_is_ancestor {
-            diagnostics::provider_base_behind_cache(remote, base_ref, provider_base_sha)
-        } else {
-            diagnostics::base_ref_stale(remote, base_ref, provider_base_sha)
-        });
+        if !provider_base_is_ancestor {
+            return Err(diagnostics::base_ref_stale(
+                remote,
+                base_ref,
+                provider_base_sha,
+            ));
+        }
+        let merge_base = Command::new("git")
+            .args(["merge-base", &cached, head])
+            .current_dir(&toplevel)
+            .output()
+            .map_err(|_| diagnostics::checkout_unavailable())?;
+        if !merge_base.status.success()
+            || String::from_utf8_lossy(&merge_base.stdout).trim() != provider_base_sha
+        {
+            return Err(diagnostics::provider_base_behind_cache(
+                remote,
+                base_ref,
+                provider_base_sha,
+            ));
+        }
     }
-    let config = ForgeConfig::load_from_git_ref(&workdir, &toplevel, &git_ref);
+    let config = ForgeConfig::load_from_git_ref(&workdir, &toplevel, provider_base_sha);
     if config
         .warnings
         .iter()

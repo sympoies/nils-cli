@@ -366,7 +366,8 @@ GitHub's trusted provider ledger; other providers fail closed when assigned.
   digest or `role:<attested-role>` in `[review_handoff].supervisors` at the exact
   provider base. The selected
   remote must match provider host/repository and its base-tracking ref must
-  resolve to that base SHA; invalid explicit `stale_after` refuses takeover.
+  resolve to that base SHA, or the base must be the merge-base of the cached
+  branch tip and exact PR head; invalid explicit `stale_after` refuses takeover.
   The list is
   empty by default and is never read from global configuration or the PR head.
   The supervisor must also prove at operation time that every matching
@@ -401,8 +402,8 @@ GitHub's trusted provider ledger; other providers fail closed when assigned.
   Policy prerequisites: `checkout_unavailable`, `remote_unavailable`,
   `remote_repository_mismatch` (pass `--remote`), `base_ref_missing` and
   `base_ref_stale` (`git fetch <remote> <base>`), `provider_base_behind_cache`
-  (the provider base predates the cached branch tip; update the pull request
-  branch onto the base), and `policy_config_invalid`. An empty supervisor list
+  (the provider base predates the cached branch tip and the merge-base proof
+  is unavailable or differs; fetch the PR head or update the pull request branch), and `policy_config_invalid`. An empty supervisor list
   is a `review_writer_conflict` that names the missing `[review_handoff].supervisors`.
 - Lifecycle prerequisites: `session_board_unavailable`, `session_board_incomplete`,
   `coordinator_not_on_board`, `coordinator_source_ambiguous`,

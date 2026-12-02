@@ -6,6 +6,9 @@ use nils_common::session_binary::NAME;
 use super::*;
 use pretty_assertions::assert_eq;
 
+#[path = "retired_coordinator/advanced_base.rs"]
+mod advanced_base;
+
 fn coordinator_board(stub: StubEnv, state: &str, reason: &str) -> StubEnv {
     let now = jiff::Timestamp::now().to_string();
     let last_activity = (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(3)).to_string();

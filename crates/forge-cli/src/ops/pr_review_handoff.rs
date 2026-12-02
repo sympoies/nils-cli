@@ -471,6 +471,7 @@ pub(crate) fn ensure_handoff_append(
                 context.provider,
                 &context.host,
                 &next.base_sha,
+                &next.assigned_head,
                 &next.base_ref,
                 remote,
             )?;
@@ -1415,6 +1416,7 @@ pub fn run(
                     ctx.provider,
                     &ctx.host,
                     &base,
+                    head,
                     &view.base,
                     &global.remote,
                 )?;
