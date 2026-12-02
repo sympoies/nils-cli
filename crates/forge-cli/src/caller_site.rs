@@ -20,3 +20,17 @@ pub(crate) fn apply(flag: Option<&str>) -> Result<(), ForgeError> {
     caller_site::set(label);
     Ok(())
 }
+
+/// Capture the command path from clap's parsed subcommands.
+pub(crate) fn parsed_cli(matches: &clap::ArgMatches) -> Result<crate::cli::Cli, clap::Error> {
+    use clap::FromArgMatches;
+    let cli = crate::cli::Cli::from_arg_matches(matches)?;
+    let mut current = matches;
+    let mut path = Vec::new();
+    while let Some((name, subcommand)) = current.subcommand() {
+        path.push(name);
+        current = subcommand;
+    }
+    caller_site::set_command((!path.is_empty()).then(|| path.join(" ")));
+    Ok(cli)
+}

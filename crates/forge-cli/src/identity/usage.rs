@@ -1,4 +1,4 @@
-//! `identity usage`: read-only audited usage grouped by principal and caller label.
+//! `identity usage`: read-only audited usage grouped by principal, caller label, and command.
 use crate::cli::{BINARY, IdentityUsageArgs};
 use crate::envelope::emit_success;
 use crate::error::ForgeError;
@@ -32,17 +32,18 @@ pub(super) fn run(args: IdentityUsageArgs, format: OutputFormat) -> Result<i32, 
         format,
         |u| {
             println!("window {} .. {}", u.since, u.until);
-            println!("principal\tcaller_site\tcalls\trefused");
+            println!("principal\tcaller_site\tcommand\tcalls\trefused");
             for g in &u.groups {
                 println!(
-                    "{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}",
                     g.principal.as_deref().unwrap_or(UNSET),
                     g.caller_site.as_deref().unwrap_or(UNSET),
+                    g.command.as_deref().unwrap_or("(unknown)"),
                     g.calls,
                     g.refused
                 );
             }
-            println!("total\t\t{}\t{}", u.calls, u.refused);
+            println!("total\t\t\t{}\t{}", u.calls, u.refused);
             if u.unparsed_records > 0 {
                 println!("unparsed records: {}", u.unparsed_records);
             }

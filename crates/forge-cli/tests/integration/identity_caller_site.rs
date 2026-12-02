@@ -111,6 +111,7 @@ fn assert_labelled(f: &Fixture, label: Option<&str>) {
     assert!(!records.is_empty());
     for record in records {
         assert_eq!(record["principal"], "one");
+        assert_eq!(record["command"], "issue view");
         assert_eq!(
             record["caller_site"],
             label.map_or(Value::Null, Value::from)
