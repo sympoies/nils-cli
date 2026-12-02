@@ -60,6 +60,7 @@ struct Scope {
     key: ProviderPromptDiscoveryKey,
     history_id: String,
     source: HistorySource,
+    prompt_root: PathBuf,
     sources: Vec<HistorySource>,
     session_dir: fs::File,
     cache_path: PathBuf,
@@ -135,14 +136,15 @@ impl Scope {
             return None;
         }
         let profile = crate::session_agent_profile(record);
-        let root = history_root_for_record(record)?;
+        let prompt_root = history_root_for_record(record)?;
         let sources = profiles.history_sources();
         let source = sources
             .iter()
             .find(|source| {
                 source.provider == key.provider
                     && source.agent_profile.as_deref() == profile
-                    && source.root == root
+                    && (source.root == prompt_root
+                        || (key.provider == "claude" && same_path(&source.root, &prompt_root)))
             })?
             .clone();
         let directory = crate::session_dir(context, &record.id);
@@ -167,6 +169,7 @@ impl Scope {
             ),
             key,
             source,
+            prompt_root,
             sources,
             session_dir,
             cache_path: directory.join(CACHE_FILE),
@@ -175,7 +178,7 @@ impl Scope {
 
     fn registry(&self, selection: &Selection) -> ProviderPromptDiscoveryRegistry {
         let key = self.key.clone();
-        let root = self.source.root.clone();
+        let root = self.prompt_root.clone();
         let path = selection.prompt_path.clone();
         ProviderPromptDiscoveryRegistry {
             resolver: Arc::new(move |record| {
@@ -246,7 +249,7 @@ impl Scope {
     fn matches(&self, selection: &Selection, inputs: &Inputs) -> bool {
         if selection.layout != inputs.layout
             || !self.path_in_source(&selection.history_path)
-            || !same_file_path(&selection.history_path, &selection.prompt_path)
+            || !same_path(&selection.history_path, &selection.prompt_path)
         {
             return false;
         }
@@ -269,12 +272,19 @@ impl Scope {
             // match or an unproven change needs complete discovery.
             Instant::now() < deadline
                 && previous.is_none_or(|old| current.grew_from(*old))
-                && nils_provider_resume::read_codex_resumable_session_meta(path)
-                    .is_some_and(|meta| meta.session_id != self.key.provider_session_id)
+                && nils_provider_resume::codex_rollout_excludes_session(
+                    path,
+                    &self.key.provider_session_id,
+                )
         })
     }
 
     fn inputs(&self) -> Option<Inputs> {
+        // A runtime account may use a projects link into the History tree.
+        // Recheck both root names so retargeting either one invalidates reuse.
+        if !same_path(&self.source.root, &self.prompt_root) {
+            return None;
+        }
         let mut stamp = Stamp {
             digest: Sha256::new(),
             remaining: MAX_STAMP_ENTRIES,
@@ -292,6 +302,7 @@ impl Scope {
         ] {
             stamp.add(value.as_bytes());
         }
+        stamp.add(self.prompt_root.as_os_str().as_encoded_bytes());
         for env in [
             "AGENT_SESSION_CODEX_RESUME_SCAN_MAX_ENTRIES",
             "AGENT_SESSION_CODEX_CAPTURE_MAX_ENTRIES",
@@ -369,13 +380,13 @@ impl Scope {
     }
 }
 
-fn same_file_path(history_path: &Path, prompt_path: &Path) -> bool {
-    if history_path == prompt_path {
+fn same_path(left: &Path, right: &Path) -> bool {
+    if left == right {
         return true;
     }
-    fs::canonicalize(history_path)
+    fs::canonicalize(left)
         .ok()
-        .zip(fs::canonicalize(prompt_path).ok())
+        .zip(fs::canonicalize(right).ok())
         .is_some_and(|(left, right)| left == right)
 }
 
@@ -440,33 +451,32 @@ impl Stamp {
         for entry in self.entries(dir)? {
             let kind = entry.file_type().ok()?;
             let path = entry.path();
+            let extension = path.extension().and_then(|ext| ext.to_str());
+            let claude_match = claude_id.is_some_and(|id| {
+                extension.is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+                    && path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .is_some_and(|stem| stem.eq_ignore_ascii_case(id))
+            });
+            // The live Claude lookup treats a matching symlink or other
+            // non-regular entry as an unresolved candidate.
+            if claude_match && !kind.is_file() {
+                return None;
+            }
             if kind.is_dir() && depth > 0 {
                 if !entry.metadata().ok()?.is_dir() {
                     return None;
                 }
                 self.provider_dir(&path, depth - 1, claude_id)?;
             } else if kind.is_file()
-                && path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| {
-                        if claude_id.is_some() {
-                            ext.eq_ignore_ascii_case("jsonl")
-                        } else {
-                            ext == "jsonl"
-                        }
-                    })
-                && claude_id.is_none_or(|id| {
-                    path.file_stem()
-                        .and_then(|stem| stem.to_str())
-                        .is_some_and(|stem| stem.eq_ignore_ascii_case(id))
-                })
+                && (claude_match || (claude_id.is_none() && extension == Some("jsonl")))
             {
                 let metadata = entry.metadata().ok()?;
                 if !metadata.is_file() {
                     return None;
                 }
-                if claude_id.is_some() {
+                if claude_match {
                     self.add(path.as_os_str().as_encoded_bytes());
                     self.metadata(&metadata);
                 } else {

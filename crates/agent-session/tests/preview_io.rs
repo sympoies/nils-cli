@@ -172,11 +172,18 @@ fn preview_history_io_stays_bounded_during_unrelated_activity() {
         let unrelated = "unrelated content ".repeat(30);
         for index in 0..FILES {
             let id = format!("22222222-2222-4222-8222-{index:012}");
-            fs::write(
-                histories.join(format!("{id}.jsonl")),
-                transcript(provider, &id, &unrelated, 16),
-            )
-            .unwrap();
+            let mut contents = transcript(provider, &id, &unrelated, 16);
+            if provider == "codex" && matches!(index, 1 | 2) {
+                let (header, rows) = contents.split_once('\n').unwrap();
+                let mut metadata: Value = serde_json::from_str(header).unwrap();
+                metadata["payload"]["source"] = if index == 1 {
+                    json!("exec")
+                } else {
+                    json!({"subagent": {}})
+                };
+                contents = format!("{metadata}\n{rows}");
+            }
+            fs::write(histories.join(format!("{id}.jsonl")), contents).unwrap();
         }
         let target_record = root.join("state/sessions/target");
         let other_record = root.join("state/sessions/other");
@@ -229,6 +236,34 @@ fn preview_history_io_stays_bounded_during_unrelated_activity() {
             assert_eq!(actual, expected, "{provider} {stage}");
             check_budget(&mut over_budget, provider, stage, cold, warm);
             eprintln!("{provider} {stage} transcript I/O {warm:?}");
+        }
+        if provider == "codex" {
+            for index in [1, 2] {
+                let id = format!("22222222-2222-4222-8222-{index:012}");
+                let mut file = OpenOptions::new()
+                    .append(true)
+                    .open(histories.join(format!("{id}.jsonl")))
+                    .unwrap();
+                writeln!(
+                    file,
+                    "{}",
+                    transcript(provider, &id, "later prompt", 1)
+                        .lines()
+                        .last()
+                        .unwrap()
+                )
+                .unwrap();
+            }
+            let (data, warm) = preview(&root, &counter);
+            assert_eq!(data, expected);
+            check_budget(
+                &mut over_budget,
+                provider,
+                "exec and subagent appends",
+                cold,
+                warm,
+            );
+            eprintln!("{provider} exec and subagent appends transcript I/O {warm:?}");
         }
 
         let new_folder = if provider == "codex" {
@@ -324,32 +359,82 @@ fn preview_history_io_stays_bounded_during_unrelated_activity() {
                 cold,
                 warm,
             );
-            // A noncanonical rollout whose header has changed may now match
-            // the target, even though it still has the same path and inode.
-            fs::write(
-                histories.join(format!("{OTHER}.jsonl")),
-                transcript(provider, TARGET, &unrelated, 32),
-            )
-            .unwrap();
+            // A same-size rewrite can change only the header's session ID.
+            let other = histories.join(format!("{OTHER}.jsonl"));
+            let contents = fs::read_to_string(&other).unwrap();
+            let changed = contents.replacen(OTHER, TARGET, 1);
+            assert_eq!(contents.len(), changed.len());
+            fs::write(&other, changed).unwrap();
             let (data, fallback) = preview(&root, &counter);
             assert_eq!(data["last_prompt_state"], "unavailable");
             assert_full_scan(fallback, provider, "changed header now matches target");
         } else {
-            let account = root.join("outside-account");
-            let account_project = account.join("projects/project");
+            preview(&root, &counter);
+            let (_, warm) = preview(&root, &counter);
+            check_budget(
+                &mut over_budget,
+                provider,
+                "before candidate symlink",
+                cold,
+                warm,
+            );
+            symlink(&target, &second).unwrap();
+            let (data, fallback) = preview(&root, &counter);
+            assert_eq!(data["last_prompt_state"], "unavailable");
+            assert_eq!(data["latest"], expected["latest"]);
+            assert_full_scan(fallback, provider, "new candidate symlink");
+            fs::remove_file(&second).unwrap();
+
+            let account = root.join("linked-account");
+            fs::create_dir(&account).unwrap();
+            let account_link = account.join("projects");
+            symlink(histories.parent().unwrap(), &account_link).unwrap();
+            let mut updated = record(provider, "target", TARGET);
+            updated["claude_account_binding"] = json!({
+                "schema_version": "agent-session.claude-account-binding.v1",
+                "selected_account": "fixture-account",
+                "revision": 1,
+                "state": "bound",
+                "applied_runtime_id": "launch-target",
+                "config_dir": account,
+                "updated_at": "2026-01-01T00:00:00Z",
+            });
+            fs::write(
+                target_record.join("session.json"),
+                serde_json::to_vec(&updated).unwrap(),
+            )
+            .unwrap();
+            preview(&root, &counter);
+            for stage in ["linked account", "linked account with unrelated append"] {
+                if stage == "linked account with unrelated append" {
+                    let mut file = OpenOptions::new()
+                        .append(true)
+                        .open(histories.join(format!("{OTHER}.jsonl")))
+                        .unwrap();
+                    write!(
+                        file,
+                        "{}",
+                        transcript(provider, OTHER, "still unrelated", 1)
+                    )
+                    .unwrap();
+                }
+                let (data, warm) = preview(&root, &counter);
+                assert_eq!(data, expected);
+                check_budget(&mut over_budget, provider, stage, cold, warm);
+                eprintln!("{provider} {stage} transcript I/O {warm:?}");
+            }
+
+            // Retarget the account link without changing the managed binding.
+            let outside = root.join("outside-projects");
+            let account_project = outside.join("project");
             fs::create_dir_all(&account_project).unwrap();
             fs::write(
                 account_project.join(format!("{TARGET}.jsonl")),
                 transcript(provider, TARGET, "account prompt", 8),
             )
             .unwrap();
-            let mut updated = record(provider, "target", TARGET);
-            updated["runtime"]["agent_profile_provider_config_dir"] = json!(account);
-            fs::write(
-                target_record.join("session.json"),
-                serde_json::to_vec(&updated).unwrap(),
-            )
-            .unwrap();
+            fs::remove_file(&account_link).unwrap();
+            symlink(&outside, &account_link).unwrap();
             for _ in 0..2 {
                 let (data, metrics) = preview(&root, &counter);
                 assert_current(&data, "account prompt");
