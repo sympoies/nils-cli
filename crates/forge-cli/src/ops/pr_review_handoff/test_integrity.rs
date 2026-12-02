@@ -97,7 +97,7 @@ fn comparison<R: BackendRunner>(
     {
         return Err(incomplete());
     }
-    subject.file_declaration = declaration_file::load(runner, ctx, &subject)?;
+    subject.file_declaration = declaration_file::load(runner, ctx, number, &subject)?;
     let (patch, findings) = if let Some(declaration) = provenance::parse(&subject.body)? {
         provenance::comparison(runner, ctx, number, &subject, &declaration)?
     } else {

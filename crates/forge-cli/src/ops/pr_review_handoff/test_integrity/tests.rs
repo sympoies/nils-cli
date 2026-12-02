@@ -625,13 +625,7 @@ fn committed_declaration_file_covers_findings() {
     let body = "## Test changes\nDeclaration file: declarations.txt";
     let content =
         "- tests/sample.rs | assertion-change | Replacement retains the supported contract.";
-    let make_runner = || {
-        let metadata = subject(HEAD, BASE, body);
-        let mut runner = ComparisonRunner::new(&assertion_patch(), [metadata.clone(), metadata]);
-        let mut file = serde_json::json!({"filename":"declarations.txt"});
-        runner.images.add(&mut file, "", content);
-        runner
-    };
+    let make_runner = || file_runner(&assertion_patch(), body, Some(content));
     let (subject, patch, _) = comparison(&make_runner(), &context(), 7, HEAD).unwrap();
     let confirmation = format!(
         "Test changes confirmed: {} (forge-cli {})",
@@ -664,10 +658,11 @@ fn committed_declaration_file_covers_findings() {
 fn file_runner(patch: &str, body: &str, contents: Option<&str>) -> ComparisonRunner {
     let metadata = subject(HEAD, BASE, body);
     let mut runner = ComparisonRunner::new(patch, [metadata.clone(), metadata]);
+    let mut file = serde_json::json!({"filename":"declarations.txt", "status":"added", "sha":HEAD, "additions":1, "deletions":0, "patch":"@@ -0,0 +1,1 @@\n+declaration"});
     if let Some(contents) = contents {
-        let mut file = serde_json::json!({"filename":"declarations.txt"});
         runner.images.add(&mut file, "", contents);
     }
+    runner.files.push(file);
     runner
 }
 
@@ -770,4 +765,151 @@ fn file_and_body_rows_combine_and_large_file_is_supported() {
         &report,
     )
     .unwrap();
+}
+
+#[test]
+fn inherited_declaration_file_does_not_cover_new_findings() {
+    let body = "## Test changes\nDeclaration file: declarations.txt";
+    let contents =
+        "- tests/sample.rs | assertion-change | Replacement retains the supported contract.";
+    let mut runner = file_runner(&assertion_patch(), body, Some(contents));
+    runner.files.pop();
+    assert!(
+        comparison(&runner, &context(), 7, HEAD).is_err(),
+        "an unchanged base file must not supply declarations"
+    );
+}
+
+#[test]
+fn declaration_file_requires_a_changed_matching_blob() {
+    let body = "## Test changes\nDeclaration file: declarations.txt";
+    let contents =
+        "- tests/sample.rs | assertion-change | Replacement retains the supported contract.";
+    for status in ["removed", "renamed", "changed"] {
+        let mut runner = file_runner(&assertion_patch(), body, Some(contents));
+        let file = runner.files.last_mut().unwrap();
+        file["status"] = serde_json::json!(status);
+        if status == "renamed" {
+            file["previous_filename"] = serde_json::json!("old.txt");
+        }
+        assert!(
+            comparison(&runner, &context(), 7, HEAD).is_err(),
+            "{status}"
+        );
+    }
+    let mut runner = file_runner(&assertion_patch(), body, Some(contents));
+    runner.files.last_mut().unwrap()["sha"] = serde_json::json!(BASE);
+    assert_eq!(
+        comparison(&runner, &context(), 7, HEAD).unwrap_err().kind(),
+        "test_changes_declaration_file_unavailable"
+    );
+    let mut runner = file_runner(&assertion_patch(), body, Some(contents));
+    runner.files.last_mut().unwrap()["status"] = serde_json::json!("modified");
+    assert!(comparison(&runner, &context(), 7, HEAD).is_ok());
+}
+
+#[test]
+fn declaration_file_errors_identify_the_bad_line_and_reject_invalid_references() {
+    let body = "## Test changes\nDeclaration file: declarations.txt";
+    let bad = "\n# heading\n";
+    let err = comparison(
+        &file_runner(&assertion_patch(), body, Some(bad)),
+        &context(),
+        7,
+        HEAD,
+    )
+    .unwrap_err();
+    let detail = match err {
+        ForgeError::Validation {
+            detail: Some(detail),
+            ..
+        } => detail,
+        _ => panic!("expected validation error"),
+    };
+    assert!(
+        detail.contains("declarations.txt")
+            && detail.contains("line 2")
+            && detail.contains("# heading"),
+        "{detail}"
+    );
+    for body in [
+        "## Test changes\nDeclaration file: dir\\file",
+        "## Test changes\nDeclaration file: declarations.txt\nDeclaration file: other.txt",
+    ] {
+        assert_eq!(
+            comparison(
+                &file_runner(&assertion_patch(), body, Some(bad)),
+                &context(),
+                7,
+                HEAD
+            )
+            .unwrap_err()
+            .kind(),
+            "test_changes_invalid_declaration_file"
+        );
+    }
+    assert_eq!(
+        validate_for_check(
+            &file_runner(&assertion_patch(), body, Some(bad)),
+            &context(),
+            7,
+            HEAD,
+            body
+        )
+        .unwrap_err()
+        .kind(),
+        "test_changes_invalid_declaration_file"
+    );
+}
+
+#[test]
+fn declaration_file_preserves_provider_failures() {
+    struct Failing<'a> {
+        inner: &'a ComparisonRunner,
+        kind: &'static str,
+    }
+    impl BackendRunner for Failing<'_> {
+        fn run(&self, call: &BackendCall) -> Result<crate::backend::BackendSuccess, ForgeError> {
+            if call
+                .plan_argv()
+                .iter()
+                .any(|arg| arg.contains("/contents/declarations.txt?"))
+            {
+                return Err(ForgeError::unavailable(
+                    "test",
+                    self.kind,
+                    "provider failure",
+                    None,
+                ));
+            }
+            self.inner.run(call)
+        }
+    }
+    let body = "## Test changes\nDeclaration file: declarations.txt";
+    for kind in [
+        "backend_rate_limited",
+        "backend_output_limit",
+        "backend_timeout",
+        "backend_error",
+    ] {
+        let runner = file_runner(
+            &assertion_patch(),
+            body,
+            Some("- x | y | A long enough reason"),
+        );
+        assert_eq!(
+            comparison(
+                &Failing {
+                    inner: &runner,
+                    kind
+                },
+                &context(),
+                7,
+                HEAD
+            )
+            .unwrap_err()
+            .kind(),
+            kind
+        );
+    }
 }

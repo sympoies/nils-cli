@@ -131,7 +131,8 @@ same declaration rows and reference it in the section:
 Declaration file: docs/test-change-declarations.txt
 ```
 
-The path is repository-relative and is read from the exact reviewed head. Body
+The path is repository-relative, must be added or modified in this PR, and is
+read from the exact reviewed head. Body
 rows and file rows combine. Missing files, paths outside the repository, and
 malformed file rows fail admission. The confirmation digest includes the file
 contents, so rerun the preview and obtain a new confirmation after a change.

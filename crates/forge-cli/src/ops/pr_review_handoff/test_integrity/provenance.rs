@@ -56,10 +56,10 @@ fn read<R: BackendRunner, T: DeserializeOwned>(
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-struct ChangedFile {
-    filename: String,
-    status: String,
-    sha: String,
+pub(super) struct ChangedFile {
+    pub(super) filename: String,
+    pub(super) status: String,
+    pub(super) sha: String,
     additions: usize,
     deletions: usize,
     #[serde(default)]
@@ -133,7 +133,7 @@ fn upstream<R: BackendRunner>(
 
 /// PR-files pagination is bounded by the provider's 3,000-file ceiling. Exact
 /// page sizes, unique paths and changed_files must agree before any omission.
-fn files<R: BackendRunner>(
+pub(super) fn files<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     number: u64,
