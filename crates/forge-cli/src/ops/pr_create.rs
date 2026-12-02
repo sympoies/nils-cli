@@ -1575,6 +1575,46 @@ mod tests {
     }
 
     #[test]
+    fn body_file_preflights_test_changes_and_provenance() {
+        use std::io::Write as _;
+        let json = r#"{"repository":"owner/repo","commit":"0123456789012345678901234567890123456789","mappings":[{"destination":"vendor/","source":""}],"adaptations":[]}"#;
+        let sections = [
+            ("## Test changes\nTests were updated.\n".to_string(), "## Test changes\nNone.\n".to_string()),
+            ("## Test changes\nThis change updates the tests for the new behavior.\n".to_string(), "## Test changes\n- tests/example.rs | assertion-change | The replacement covers this behavior.\n".to_string()),
+            (format!("## Provenance import\n```json\n{json}\n```\nExtra prose here.\n"), format!("## Provenance import\n```json\n{json}\n```\n")),
+        ];
+        let global = GlobalFlags {
+            format: None,
+            remote: "origin".into(),
+            provider: None,
+            host: None,
+            repo: None,
+            store_root: None,
+            dry_run: true,
+        };
+        for (invalid, corrected) in sections {
+            for (section, rejected) in [(invalid, true), (corrected, false)] {
+                let mut file = tempfile::NamedTempFile::new().unwrap();
+                write!(
+                    file,
+                    "## Summary\n\nExample.\n\n## Test plan\n\nVerified.\n\n{section}"
+                )
+                .unwrap();
+                let mut create = args("demo: ok", PrKindFlag::Feature, None);
+                create.body_file = Some(file.path().to_string_lossy().into_owned());
+                let result = run_with(
+                    &StubRunner,
+                    &global,
+                    create,
+                    OutputFormat::Json,
+                    &passthrough_env(),
+                );
+                assert_eq!(result.is_err(), rejected, "{result:?}");
+            }
+        }
+    }
+
+    #[test]
     fn run_with_dry_run_returns_plan_envelope() {
         let runner = StubRunner;
         let env = passthrough_env();

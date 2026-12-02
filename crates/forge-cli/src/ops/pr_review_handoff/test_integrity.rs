@@ -332,6 +332,12 @@ pub(crate) fn validate_declarations(body: &str) -> Result<(), ForgeError> {
     validate_with(body, None)
 }
 
+pub(crate) fn validate_body_sections(body: &str) -> Result<(), ForgeError> {
+    validate_declarations(body)?;
+    provenance::parse(body)?;
+    Ok(())
+}
+
 /// Upper bound on how many rejected body lines the diagnostic echoes.
 const MAX_QUOTED_REJECTED_LINES: usize = 5;
 /// Upper bound on the echoed length of a single rejected body line.
@@ -388,7 +394,7 @@ fn validate_with(body: &str, expected: Option<String>) -> Result<(), ForgeError>
     }
     let quoted = quoted.join("\n");
     let mut detail = format!(
-        "Rejected line(s) in the ## Test changes section of the PR body read from the provider during this call (edit the PR body, then rerun):\n{quoted}\nAccepted: an empty section or the standalone line `None.` declares no findings (neither covers an actual finding); otherwise only rows `- path | kind | reason` or `- allow <path> | <kind> | <reason>` (exact entries, no globs) with a reason of at least 12 characters."
+        "Rejected line(s) in the ## Test changes section of the PR body (edit the PR body, then rerun):\n{quoted}\nAccepted: an empty section or the standalone line `None.` declares no findings (neither covers an actual finding); otherwise only rows `- path | kind | reason` or `- allow <path> | <kind> | <reason>` (exact entries, no globs) with a reason of at least 12 characters. Example: `- tests/example.rs | assertion-change | The replacement covers this behavior.`"
     );
     if let Some(expected) = expected {
         detail.push_str(&format!(

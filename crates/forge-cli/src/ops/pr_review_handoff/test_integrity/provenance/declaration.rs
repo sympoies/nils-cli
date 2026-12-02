@@ -44,6 +44,44 @@ fn prefix(path: &str) -> bool {
 /// Headings in examples cannot activate the mode. The section itself may use
 /// one JSON code fence; duplicate sections and trailing prose fail closed.
 pub(crate) fn parse(body: &str) -> Result<Option<Declaration>, ForgeError> {
+    let Some(section) = section(body)? else {
+        return Ok(None);
+    };
+    parse_section(&section)
+        .map(Some)
+        .map_err(|_| diagnostic(&section))
+}
+
+fn diagnostic(section: &[&str]) -> ForgeError {
+    let mut fence_count = 0;
+    let mut trailing = None;
+    for line in section {
+        if line.trim().starts_with("```") {
+            fence_count += 1;
+        } else if fence_count >= 2 && !line.trim().is_empty() {
+            trailing = Some(line.trim());
+            break;
+        }
+    }
+    let line = trailing
+        .or_else(|| {
+            section
+                .iter()
+                .copied()
+                .find(|line| !line.trim().is_empty() && !line.trim().starts_with("```"))
+        })
+        .unwrap_or("(empty section)");
+    refusal(
+        "provenance_import_invalid",
+        "invalid ## Provenance import declaration",
+        &format!(
+            "Offending line: {}\nUse one JSON declaration without trailing prose. Example:\n```json\n{{\"repository\":\"owner/repo\",\"commit\":\"0123456789012345678901234567890123456789\",\"mappings\":[{{\"destination\":\"vendor/\",\"source\":\"\"}}],\"adaptations\":[]}}\n```",
+            super::super::quoted_line(line)
+        ),
+    )
+}
+
+fn section(body: &str) -> Result<Option<Vec<&str>>, ForgeError> {
     let mut active = false;
     let mut found = false;
     let mut fence = None;
@@ -54,7 +92,7 @@ pub(crate) fn parse(body: &str) -> Result<Option<Declaration>, ForgeError> {
             active = trimmed == "## Provenance import";
             if active {
                 if found {
-                    return Err(invalid());
+                    return Err(diagnostic(&[line]));
                 }
                 found = true;
             }
@@ -72,9 +110,10 @@ pub(crate) fn parse(body: &str) -> Result<Option<Declaration>, ForgeError> {
             }
         }
     }
-    if !found {
-        return Ok(None);
-    }
+    Ok(found.then_some(lines))
+}
+
+fn parse_section(lines: &[&str]) -> Result<Declaration, ForgeError> {
     let section = lines.join("\n");
     let mut text = section.trim();
     if let Some(rest) = text
@@ -120,5 +159,5 @@ pub(crate) fn parse(body: &str) -> Result<Option<Declaration>, ForgeError> {
     if unique.len() != d.adaptations.len() || additions.len() != d.additions.len() {
         return Err(invalid());
     }
-    Ok(Some(d))
+    Ok(d)
 }

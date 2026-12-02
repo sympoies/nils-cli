@@ -154,6 +154,36 @@ impl BackendRunner for ImportFixture {
 }
 
 #[test]
+fn provenance_author_preflight_and_preview_agree_on_the_same_head() {
+    let mut fixture = ImportFixture::new(1);
+    let declaration = fixture
+        .body
+        .strip_prefix("## Provenance import\n")
+        .unwrap()
+        .trim();
+    let corrected = format!("## Provenance import\n```json\n{declaration}\n```\n");
+    for (body, accepted) in [
+        (format!("{corrected}Extra prose here.\n"), false),
+        (corrected, true),
+    ] {
+        fixture.body = body;
+        assert_eq!(validate_body_sections(&fixture.body).is_ok(), accepted);
+        assert_eq!(
+            preview(
+                &fixture,
+                &fixture.ctx(),
+                7,
+                HEAD,
+                nils_common::cli_contract::OutputFormat::Json,
+                false
+            )
+            .is_ok(),
+            accepted
+        );
+    }
+}
+
+#[test]
 fn complete_large_identical_import_is_admitted_only_after_independent_confirmation() {
     let fixture = ImportFixture::new(625);
     assert!(

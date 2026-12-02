@@ -499,6 +499,9 @@ See [maintainer redaction](forge-publication-admin-v1.md#comment-redact) for the
   - title length ≤ 70 chars, no trailing whitespace;
   - body MUST contain non-empty configured H2 sections (defaulting to
     `## Summary` and `## Test plan`);
+  - `## Test changes` and `## Provenance import`, when present, MUST pass
+    the same declaration parsers used by review handoff. The same preflight
+    applies to `pr deliver` and replacement bodies in `pr edit`;
   - working tree MUST be clean (`git status --porcelain` empty);
   - resolved local head branch MUST be pushed and remote-tracked.
 - Output schema: `cli.forge-cli.pr.create.v1`,
