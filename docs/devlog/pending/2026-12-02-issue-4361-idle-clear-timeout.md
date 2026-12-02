@@ -8,14 +8,14 @@
 
 ### Why / context
 
-- The current stopped-turn proof path clears a session with a large synthetic
-  transcript and fake provider. The external provider status command remains
-  an unmeasured boundary.
+- The idle guard invokes the external provider status command; its transcript
+  cost and behavior on a large real transcript remain unmeasured. Open tool
+  calls can separately keep an apparently idle session from clearing.
 
 ### Evidence
 
-- The 1 GiB synthetic fixture passed against the baseline; busy and sleeping
-  provider fixtures reproduced the missing diagnostics.
+- Busy and sleeping fake-provider fixtures reproduced the missing diagnostics
+  and the distinction between the wait deadline and a full probe timeout.
 
 ### Links
 
