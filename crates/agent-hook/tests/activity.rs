@@ -174,13 +174,158 @@ version = "2026.07.20.1"
 [[rules]]
 id = "session.activity"
 products = ["claude"]
-events = ["PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure"]
+events = ["PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "PermissionDenied"]
 priority = 10
 mode = "enforce"
 failure_posture = "closed"
 override_class = "locked"
 capability = { id = "agent-session.activity.v1", reason_code = "activity-recorded" }
 "#;
+
+#[test]
+fn oversized_claude_result_still_records_the_finished_call() {
+    let fixture = Fixture::new(TOOL_CALL_POLICY);
+    let fake = fixture.root.join("agent-session-fake");
+    let input = fixture.root.join("activity.json");
+    fs::write(
+        &fake,
+        "#!/bin/sh\nif [ \"$2\" = hook ]; then exit 0; fi\ndd of=\"$CAPTURE_STDIN\" status=none\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let payload = serde_json::json!({
+        "hook_event_name": "PostToolUse", "session_id": "session-1", "prompt_id": "turn-1",
+        "tool_name": "Bash", "tool_use_id": "call-1", "tool_input": {"command": "true"},
+        "tool_response": "x".repeat(1024 * 1024),
+    })
+    .to_string();
+    let result = fixture.run_with_env(
+        &["dispatch", "--product", "claude", "--format", "json"],
+        Some(&payload),
+        &[
+            ("AGENT_SESSION_BIN", fake.to_str().unwrap()),
+            ("AGENT_SESSION_ID", "managed-session"),
+            ("AGENT_SESSION_RUNTIME_ID", "managed-runtime"),
+            ("CAPTURE_STDIN", input.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(result.code, 0, "{}", result.stderr_text());
+    let event: serde_json::Value = serde_json::from_slice(&fs::read(input).unwrap()).unwrap();
+    assert_eq!(event["tool_call"]["phase"], "finished");
+}
+
+#[test]
+fn oversized_claude_failure_still_records_the_finished_call() {
+    let fixture = Fixture::new(TOOL_CALL_POLICY);
+    let fake = fixture.root.join("agent-session-fake");
+    let input = fixture.root.join("activity.json");
+    fs::write(
+        &fake,
+        "#!/bin/sh\nif [ \"$2\" = hook ]; then exit 0; fi\ndd of=\"$CAPTURE_STDIN\" status=none\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let payload = serde_json::json!({"hook_event_name":"PostToolUseFailure", "session_id":"session-1", "prompt_id":"turn-1", "tool_name":"Bash", "tool_use_id":"call-1", "tool_input":{"command":"true"}, "error":"x".repeat(1024 * 1024)}).to_string();
+    let result = fixture.run_with_env(
+        &["dispatch", "--product", "claude", "--format", "json"],
+        Some(&payload),
+        &[
+            ("AGENT_SESSION_BIN", fake.to_str().unwrap()),
+            ("AGENT_SESSION_ID", "managed-session"),
+            ("AGENT_SESSION_RUNTIME_ID", "managed-runtime"),
+            ("CAPTURE_STDIN", input.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(result.code, 0, "{}", result.stderr_text());
+    let event: serde_json::Value = serde_json::from_slice(&fs::read(input).unwrap()).unwrap();
+    assert_eq!(event["tool_call"]["phase"], "finished");
+}
+
+#[test]
+fn oversized_result_does_not_bypass_the_metadata_limit() {
+    let fixture = Fixture::new(TOOL_CALL_POLICY);
+    let payload = serde_json::json!({"hook_event_name":"PostToolUse", "tool_name":"Bash", "tool_use_id":"call-1", "tool_input":{"command":"x".repeat(1024 * 1024 + 100)}, "tool_response":"small"}).to_string();
+    let result = fixture.run(
+        &["dispatch", "--product", "claude", "--format", "json"],
+        Some(&payload),
+    );
+    assert_eq!(result.code, 65);
+    assert_eq!(
+        result.stdout_json()["error"]["code"],
+        "provider-input-too-large"
+    );
+}
+
+#[test]
+fn oversized_result_accepts_supported_event_sources() {
+    let fixture = Fixture::new(TOOL_CALL_POLICY);
+    let fake = fixture.root.join("agent-session-fake");
+    let input = fixture.root.join("activity.json");
+    fs::write(
+        &fake,
+        "#!/bin/sh\nif [ \"$2\" = hook ]; then exit 0; fi\ndd of=\"$CAPTURE_STDIN\" status=none\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    for explicit in [true, false] {
+        let mut payload = serde_json::json!({"session_id":"session-1", "prompt_id":"turn-1", "tool_name":"Bash", "tool_use_id":"call-1", "tool_input":{"command":"true"}, "tool_response":"x".repeat(1024 * 1024)});
+        if !explicit {
+            payload["event"] = serde_json::json!("PostToolUse");
+        }
+        let mut args = vec!["dispatch", "--product", "claude", "--format", "json"];
+        if explicit {
+            args.extend(["--event", "PostToolUse"]);
+        }
+        let result = fixture.run_with_env(
+            &args,
+            Some(&payload.to_string()),
+            &[
+                ("AGENT_SESSION_BIN", fake.to_str().unwrap()),
+                ("AGENT_SESSION_ID", "managed-session"),
+                ("AGENT_SESSION_RUNTIME_ID", "managed-runtime"),
+                ("CAPTURE_STDIN", input.to_str().unwrap()),
+            ],
+        );
+        assert_eq!(
+            result.code,
+            0,
+            "explicit={explicit}: {}",
+            result.stderr_text()
+        );
+        let event: serde_json::Value = serde_json::from_slice(&fs::read(&input).unwrap()).unwrap();
+        assert_eq!(event["tool_call"]["phase"], "finished");
+    }
+}
+
+#[test]
+fn blocked_claude_call_records_its_finish() {
+    let policy = format!(
+        "{TOOL_CALL_POLICY}\n[[rules]]\nid = \"guard.block\"\nproducts = [\"claude\"]\nevents = [\"PreToolUse\"]\nmatcher = \"Bash\"\npriority = 20\nmode = \"enforce\"\nfailure_posture = \"closed\"\noverride_class = \"locked\"\ncapability = {{ id = \"decision.block.v1\", reason_code = \"blocked\", message = \"blocked\" }}\n"
+    );
+    let fixture = Fixture::new(&policy);
+    let fake = fixture.root.join("agent-session-fake");
+    let input = fixture.root.join("activity.json");
+    fs::write(
+        &fake,
+        "#!/bin/sh\nif [ \"$2\" = hook ]; then exit 0; fi\ndd of=\"$CAPTURE_STDIN\" status=none\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let payload = r#"{"hook_event_name":"PreToolUse","session_id":"session-1","prompt_id":"turn-1","tool_name":"Bash","tool_use_id":"call-1","tool_input":{"command":"true"}}"#;
+    let result = fixture.run_with_env(
+        &["dispatch", "--product", "claude", "--format", "json"],
+        Some(payload),
+        &[
+            ("AGENT_SESSION_BIN", fake.to_str().unwrap()),
+            ("AGENT_SESSION_ID", "managed-session"),
+            ("AGENT_SESSION_RUNTIME_ID", "managed-runtime"),
+            ("CAPTURE_STDIN", input.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(result.code, 1, "{}", result.stderr_text());
+    let event: serde_json::Value = serde_json::from_slice(&fs::read(input).unwrap()).unwrap();
+    assert_eq!(event["tool_call"]["phase"], "finished");
+}
 
 #[test]
 fn claude_tool_call_evidence_correlates_without_leaking_content() {
@@ -233,6 +378,7 @@ fn claude_tool_call_evidence_correlates_without_leaking_content() {
         Some("toolu-secret"),
         "private-command",
     );
+    let denied = dispatch("PermissionDenied", Some("toolu-secret"), "private-command");
 
     assert_eq!(started["kind"], "progress");
     assert_eq!(started["tool_call"]["phase"], "started");
@@ -249,7 +395,7 @@ fn claude_tool_call_evidence_correlates_without_leaking_content() {
         other["tool_call"]["input_digest"],
         started["tool_call"]["input_digest"]
     );
-    for result in [&finished, &failed] {
+    for result in [&finished, &failed, &denied] {
         assert_eq!(result["tool_call"]["phase"], "finished");
         assert_eq!(
             result["tool_call"]["call_id"],

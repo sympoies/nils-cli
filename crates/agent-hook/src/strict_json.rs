@@ -5,7 +5,7 @@ pub(crate) fn from_slice(input: &[u8]) -> serde_json::Result<Value> {
     serde_json::from_slice::<StrictValue>(input).map(|value| value.0)
 }
 
-struct StrictValue(Value);
+pub(crate) struct StrictValue(pub(crate) Value);
 
 impl<'de> Deserialize<'de> for StrictValue {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>

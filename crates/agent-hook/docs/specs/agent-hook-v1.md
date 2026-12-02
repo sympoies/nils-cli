@@ -39,7 +39,7 @@ The CLI resolves only absolute XDG roots and rejects relative roots.
 | user config | `${XDG_CONFIG_HOME:-$HOME/.config}/agent-hook/config.toml` | 64 KiB, regular file, no symlink |
 | policy bundle | config-selected absolute path, normally below `${XDG_DATA_HOME:-$HOME/.local/share}/agent-hook/policies/` | 1 MiB, regular file, no symlink |
 | runtime state | `${XDG_STATE_HOME:-$HOME/.local/state}/agent-hook/` | directories `0700`, secret files `0600` |
-| provider payload | standard input | 1 MiB |
+| provider payload | standard input | 1 MiB of metadata; oversized Claude tool results are replaced by a bounded summary |
 | workspace-lease request | standard input | 256 KiB, strict duplicate-free JSON |
 | workspace-lease state | state-owned per-worktree JSON | 512 KiB, `0600`, keyed private identity |
 | workspace-recovery request | standard input | 64 KiB, strict duplicate-free JSON |

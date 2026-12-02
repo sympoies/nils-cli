@@ -57,6 +57,12 @@ impl OpenToolCalls {
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    pub(super) fn close_turn(&mut self, turn: &str) -> bool {
+        let before = self.0.len();
+        self.0.retain(|call| call.turn_id != turn);
+        self.0.len() != before
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

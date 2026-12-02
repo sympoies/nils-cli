@@ -28,10 +28,27 @@ pub(super) fn settle_claude_completion(
     ) else {
         return;
     };
+    if !document.open_tool_calls.is_empty()
+        && !super::shadow::turn_end_closure_recorded(context, record, document.state.revision)
+    {
+        return;
+    }
     let mut completion = pending.event.clone();
     completion.kind = TurnEventKind::TurnCompleted;
     completion.completion_candidate = false;
     completion.completion_candidate_reason = None;
+    if let Some(turn) = document
+        .state
+        .current_turn
+        .as_ref()
+        .and_then(|turn| turn.provider_turn_id.as_deref())
+        && document.open_tool_calls.close_turn(turn)
+        && let Some(current) = document.state.current_turn.as_mut()
+    {
+        current
+            .extra
+            .insert("tool_calls_closed".into(), json!("closed-at-turn-end"));
+    }
     reduce(document, &completion, &observed_at);
     document.state.diagnostic = None;
 }
