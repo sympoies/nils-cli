@@ -154,6 +154,27 @@ impl BackendRunner for ImportFixture {
 }
 
 #[test]
+fn invalid_provenance_semantics_do_not_claim_trailing_prose() {
+    let body = "## Provenance import\n{\n  \"repository\": \"owner/repo\",\n  \"commit\": \"short\",\n  \"mappings\": [{\"destination\": \"vendor/\", \"source\": \"\"}],\n  \"adaptations\": []\n}\n";
+    let error = validate_body_sections(body).unwrap_err().to_string();
+    assert!(error.contains("full commit SHA"), "{error}");
+    assert!(
+        error.contains("\\\"commit\\\": \\\"short\\\"") || error.contains("\"commit\": \"short\""),
+        "{error}"
+    );
+    assert!(error.contains("test-change-admission-v1.md"), "{error}");
+    assert!(!error.contains("Trailing line"), "{error}");
+}
+
+#[test]
+fn overlapping_mappings_report_the_conflicting_destination() {
+    let body = "## Provenance import\n{\n\"repository\":\"owner/repo\",\n\"commit\":\"0123456789012345678901234567890123456789\",\n\"mappings\":[\n{\"destination\":\"vendor/\",\"source\":\"\"},\n{\"destination\":\"vendor/nested/\",\"source\":\"\"}\n],\n\"adaptations\":[]\n}";
+    let error = validate_body_sections(body).unwrap_err().to_string();
+    assert!(error.contains("must not overlap"), "{error}");
+    assert!(error.contains("vendor/nested/"), "{error}");
+}
+
+#[test]
 fn provenance_author_preflight_and_preview_agree_on_the_same_head() {
     let mut fixture = ImportFixture::new(1);
     let declaration = fixture

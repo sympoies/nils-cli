@@ -403,7 +403,9 @@ fn validate_with(body: &str, expected: Option<String>) -> Result<(), ForgeError>
     }
     Err(error(
         "test_changes_undeclared",
-        "invalid ## Test changes declaration; use - path | kind | reason with a reason of at least 12 characters",
+        format!(
+            "invalid ## Test changes declaration; use - path | kind | reason with a reason of at least 12 characters\n{detail}"
+        ),
         Some(detail),
     ))
 }

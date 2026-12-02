@@ -924,6 +924,19 @@ fn emit_dry_run(
     review_policy: Option<&crate::config::ReviewConvergencePolicy>,
 ) -> i32 {
     let payload = build_dry_run_payload(ctx, args, workdir, global, review_policy, git_remote_url);
+    if matches!(format, OutputFormat::Text) {
+        for verdict in &payload.local_preflight {
+            if verdict.rule == "body_test_changes"
+                && !verdict.ok
+                && let Some(message) = &verdict.message
+            {
+                eprintln!(
+                    "error: {}: {message}",
+                    verdict.code.as_deref().unwrap_or("body_test_changes")
+                );
+            }
+        }
+    }
     let envelope = Envelope::success(schema_version_for(BINARY, SCHEMA, SCHEMA_VERSION), payload);
     write_envelope(&envelope, format);
     nils_common::cli_contract::exit::SUCCESS

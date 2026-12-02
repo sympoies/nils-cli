@@ -59,11 +59,17 @@ fn emitted_declaration_for_added_and_modified_tests_is_accepted() {
 #[test]
 fn author_preflight_and_preview_agree_for_the_same_comparison() {
     let patch = added_and_modified_tests();
-    for body in [
-        "## Test changes\nTests were updated.",
-        "## Test changes\nThis change updates the tests for the new behavior.",
-        "## Test changes\nNone.",
-        "## Test changes\n- tests/old.rs | assertion-change | The replacement covers this behavior.",
+    for (body, accepted) in [
+        ("## Test changes\nTests were updated.", false),
+        (
+            "## Test changes\nThis change updates the tests for the new behavior.",
+            false,
+        ),
+        ("## Test changes\nNone.", true),
+        (
+            "## Test changes\n- tests/old.rs | assertion-change | The replacement covers this behavior.",
+            true,
+        ),
     ] {
         let runner = ComparisonRunner::new(
             &patch,
@@ -78,7 +84,8 @@ fn author_preflight_and_preview_agree_for_the_same_comparison() {
             nils_common::cli_contract::OutputFormat::Json,
             false,
         );
-        assert_eq!(preflight.is_ok(), review.is_ok(), "{body}");
+        assert_eq!(preflight.is_ok(), accepted, "{body}");
+        assert_eq!(review.is_ok(), accepted, "{body}");
     }
 }
 
