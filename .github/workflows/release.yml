@@ -260,6 +260,9 @@ jobs:
           files: dist/**/*.tar.gz*
 
   publish_crates:
+    concurrency:
+      group: crates-io-publication
+      cancel-in-progress: false
     name: Publish crates.io packages
     needs: release
     if: ${{ !cancelled() && needs.release.result == 'success' }}
@@ -281,10 +284,10 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           PUBLISH_INTERVAL_DAYS: ${{ vars.CRATES_IO_PUBLISH_INTERVAL_DAYS || '7' }}
-        run: python3 scripts/release-crates-publish.py --days "$PUBLISH_INTERVAL_DAYS" --publish
+        run: python3 scripts/release-crates-publish.py --days "$PUBLISH_INTERVAL_DAYS" --version "$GITHUB_REF_NAME" --publish
       - name: Summarize setup failure
         if: failure()
-        run: echo 'crates.io publication failed; retry the release job.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'crates.io publication failed; rerun the Publish crates.io packages job.' >> "$GITHUB_STEP_SUMMARY"
 
   fold_release_devlog:
     name: Fold release devlog

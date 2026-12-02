@@ -12,7 +12,7 @@
 
 ### Evidence
 
-- TODO
+- Fake-registry publication and release workflow contract tests passed.
 
 ### Links
 

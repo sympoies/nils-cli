@@ -286,3 +286,8 @@ fi
 
 echo
 echo "PASS: release-workflow-contract.test.sh"
+
+for workflow in .github/workflows/release.yml .github/workflows/publish-crates.yml; do
+  assert_contains "$workflow" 'group: crates-io-publication' "publication jobs share a concurrency group"
+  assert_contains "$workflow" 'cancel-in-progress: false' "publication jobs do not cancel in-progress publication"
+done

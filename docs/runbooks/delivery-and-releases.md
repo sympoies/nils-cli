@@ -226,8 +226,10 @@ a hosted job publishes workspace crates in the audited order when the latest
 crates.io publication is at least seven days old. Set the repository variable
 `CRATES_IO_PUBLISH_INTERVAL_DAYS` to change the interval. A partial publication
 can be retried; existing versions are skipped. The job summary reports skips and
-retryable failures without failing the release. For an out-of-cycle publication,
-use the manual [`publish-crates.yml`](../../.github/workflows/publish-crates.yml) flow.
+retryable failures without failing the release. Rerun the **Publish crates.io
+packages** job after resolving a failure. The registry token must be authorized
+to publish existing crates and create crates that are not yet on crates.io.
+For an out-of-cycle publication, use the manual [`publish-crates.yml`](../../.github/workflows/publish-crates.yml) flow.
 
 After a release, upgrade hosts that run reviewers to the new forge-cli version
 before starting new reviews.

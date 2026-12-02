@@ -20,6 +20,9 @@ class Registry(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         parts = self.path.strip('/').split('/')
         name = parts[3]
+        if state.get('failure'):
+            self.send_error(503)
+            return
         if len(parts) == 4 and name in state.get('dates', {}):
             body = {'crate': {'updated_at': state['dates'][name]}}
         elif len(parts) == 5 and name in state.get('existing', set()):
@@ -58,15 +61,15 @@ else:
                PUBLISH_CRATES_API_BASE=f'http://127.0.0.1:{server.server_port}/api/v1',
                RELEASE_CRATES_ORDER_FILE=str(order), GITHUB_STEP_SUMMARY=str(tmp / 'summary'))
     env.pop('CARGO_REGISTRY_TOKEN', None)
-    def run(days, existing=(), dry=False):
+    def run(days, existing=(), dry=False, version='1.2.3', failure=False):
         state.clear()
         state.update(dates={} if days is None else {'crate-a': (now - datetime.timedelta(days=days)).isoformat()},
-                     existing=set(existing), marker=tmp)
+                     existing=set(existing), marker=tmp, failure=failure)
         for name in ('crate-a', 'crate-b'):
             (tmp / name).unlink(missing_ok=True)
         log.write_text('')
         (tmp / 'summary').write_text('')
-        result = subprocess.run(['python3', 'scripts/release-crates-publish.py', '--days', '7', '--dry-run' if dry else '--publish'], cwd=root, env=env, text=True, capture_output=True)
+        result = subprocess.run(['python3', 'scripts/release-crates-publish.py', '--days', '7', '--version', version, '--dry-run' if dry else '--publish'], cwd=root, env=env, text=True, capture_output=True)
         return result, log.read_text(), (tmp / 'summary').read_text()
     # Dry-run invokes the actual publisher without credentials; use it for the ordered cases.
     result, calls, summary = run(8)
@@ -80,5 +83,11 @@ else:
     assert result.returncode == 0 and '-p crate-a' in calls and '-p crate-b' in calls, result.stderr
     result, calls, summary = run(3, existing=('crate-a',))
     assert result.returncode == 0 and '-p crate-a' not in calls and '-p crate-b' in calls, (result.stderr, calls)
+    result, calls, summary = run(7, dry=True)
+    assert result.returncode == 0 and '-p crate-a' in calls, result.stderr
+    result, calls, summary = run(8, version='1.2.4')
+    assert result.returncode != 0 and not calls and 'failed' in summary, (result.stderr, calls, summary)
+    result, calls, summary = run(8, failure=True)
+    assert result.returncode != 0 and not calls and 'failed' in summary, (result.stderr, calls, summary)
     server.shutdown()
 print('PASS: release-crates-publish.test.sh')

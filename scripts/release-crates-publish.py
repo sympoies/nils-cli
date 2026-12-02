@@ -15,6 +15,7 @@ import urllib.request
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--days', type=int, required=True)
+    parser.add_argument('--version', required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--dry-run', action='store_true')
     mode.add_argument('--publish', action='store_true')
@@ -28,6 +29,9 @@ def main():
         raise ValueError('publish order is empty')
     metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--format-version', '1', '--no-deps']))
     versions = {pkg['name']: pkg['version'] for pkg in metadata['packages']}
+    expected = args.version.removeprefix('v')
+    if not expected or any(versions[name] != expected for name in crates):
+        raise ValueError('release tag does not match every publishable crate version')
     base = os.environ.get('PUBLISH_CRATES_API_BASE', 'https://crates.io/api/v1').rstrip('/')
     def get(path):
         request = urllib.request.Request(base + path, headers={'User-Agent': 'nils-cli-release/1.0', 'Accept': 'application/json'})
@@ -65,7 +69,7 @@ if __name__ == '__main__':
     try:
         message = main()
     except Exception as error:
-        message = f'crates.io publication failed; retry the release job: {error}'
+        message = f'crates.io publication failed; rerun the Publish crates.io packages job: {error}'
         print(message, file=sys.stderr)
         status = 1
     else:
