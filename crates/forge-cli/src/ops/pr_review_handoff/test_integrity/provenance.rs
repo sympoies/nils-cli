@@ -12,7 +12,7 @@ use super::{
 
 mod declaration;
 mod ordinary;
-mod residual;
+pub(super) mod residual;
 pub(super) use declaration::parse;
 use declaration::{Declaration, valid_path};
 pub(super) use ordinary::comparison as ordinary_comparison;

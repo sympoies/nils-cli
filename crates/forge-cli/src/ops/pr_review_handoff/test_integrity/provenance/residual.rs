@@ -25,7 +25,7 @@ struct Blob {
     content: String,
 }
 
-fn bytes<R: BackendRunner>(
+pub(in crate::ops::pr_review_handoff::test_integrity) fn bytes<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     path: &str,

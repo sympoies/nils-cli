@@ -8,6 +8,7 @@ use crate::ops::review_state::sha256_digest;
 use crate::provider::ProviderContext;
 use serde::Deserialize;
 
+mod declaration_file;
 mod detector_version;
 pub(crate) mod diff;
 mod provenance;
@@ -22,6 +23,8 @@ struct Subject {
     body: String,
     #[serde(default)]
     changed_files: Option<usize>,
+    #[serde(skip)]
+    file_declaration: Option<String>,
 }
 
 fn error(kind: &'static str, message: impl Into<String>, detail: Option<String>) -> ForgeError {
@@ -86,7 +89,7 @@ fn comparison<R: BackendRunner>(
         serde_json::from_str(&runner.run(&subject_call).map_err(|_| incomplete())?.stdout)
             .map_err(|_| incomplete())
     };
-    let subject = read_subject()?;
+    let mut subject = read_subject()?;
     if subject.head != head
         || !super::valid_sha(head)
         || !super::valid_sha(&subject.base)
@@ -94,12 +97,15 @@ fn comparison<R: BackendRunner>(
     {
         return Err(incomplete());
     }
+    subject.file_declaration = declaration_file::load(runner, ctx, &subject)?;
     let (patch, findings) = if let Some(declaration) = provenance::parse(&subject.body)? {
         provenance::comparison(runner, ctx, number, &subject, &declaration)?
     } else {
         provenance::ordinary_comparison(runner, ctx, number, &subject)?
     };
-    if read_subject()? != subject {
+    let mut fresh = read_subject()?;
+    fresh.file_declaration = subject.file_declaration.clone();
+    if fresh != subject {
         return Err(error(
             "test_changes_incomplete",
             "PR head, base, author or declaration changed during test-change admission",
@@ -116,6 +122,10 @@ fn digest(subject: &Subject, patch: &str) -> String {
         subject.head,
         declarations(&subject.body)
     );
+    if let Some(contents) = &subject.file_declaration {
+        input.push('\n');
+        input.push_str(contents);
+    }
     if let Some(evidence) = test_only_evidence(&subject.body) {
         input.push_str("\n## Test-only evidence\n");
         input.push_str(&evidence);
@@ -142,14 +152,15 @@ pub(super) fn preview<R: BackendRunner>(
             |p| println!("{}", p["declaration"].as_str().unwrap()),
         ));
     }
-    validate_with_findings(&subject.body, &findings)?;
+    validate_subject(&subject, &findings)?;
     let digest = digest(&subject, &patch);
     let confirmation = format!(
         "Test changes confirmed: {digest} (forge-cli {})",
         env!("CARGO_PKG_VERSION")
     );
     let reproduce = test_only_evidence(&subject.body).is_some();
-    let warnings = row_warnings(&findings, &declared_rows(&declarations(&subject.body)));
+    let combined = combined_declarations(&subject);
+    let warnings = row_warnings(&findings, &declared_rows(&combined));
     let payload = serde_json::json!({"warnings": warnings, "number": number, "head_sha": head, "base_sha": subject.base, "findings": findings, "digest": digest, "confirmation": confirmation, "provenance_import": provenance::summary(&patch)});
     Ok(crate::envelope::emit_success(
         super::schema(),
@@ -191,11 +202,15 @@ pub(super) fn validate_for_check<R: BackendRunner>(
     head: &str,
     body: &str,
 ) -> Result<(), ForgeError> {
-    if validate_declarations(body).is_ok() {
+    if validate_declarations(body).is_ok()
+        && !declarations(body)
+            .lines()
+            .any(|line| line.trim().starts_with("Declaration file:"))
+    {
         return Ok(());
     }
     let (subject, _, findings) = comparison(runner, ctx, number, head)?;
-    validate_with_findings(&subject.body, &findings)
+    validate_subject(&subject, &findings)
 }
 
 /// Runs only after ordinary designated-review identity, interval and PASS checks.
@@ -208,8 +223,8 @@ pub(super) fn ensure<R: BackendRunner>(
     report: &str,
 ) -> Result<(), ForgeError> {
     let (subject, patch, findings) = comparison(runner, ctx, number, head)?;
-    validate_with_findings(&subject.body, &findings)?;
-    let declarations = declarations(&subject.body);
+    validate_subject(&subject, &findings)?;
+    let declarations = combined_declarations(&subject);
     let rows = declared_rows(&declarations);
     let reproduce = test_only_evidence(&subject.body).is_some();
     if findings.is_empty() && provenance::summary(&patch).is_none() && !reproduce {
@@ -324,6 +339,26 @@ fn expected_declaration(findings: &[diff::Finding]) -> String {
     }
 }
 
+fn combined_declarations(subject: &Subject) -> String {
+    let mut body = declarations(&subject.body)
+        .lines()
+        .filter(|line| !line.trim().starts_with("Declaration file:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if let Some(contents) = &subject.file_declaration {
+        body.push('\n');
+        body.push_str(contents);
+    }
+    body
+}
+
+fn validate_subject(subject: &Subject, findings: &[diff::Finding]) -> Result<(), ForgeError> {
+    validate_with_findings(
+        &format!("## Test changes\n{}", combined_declarations(subject)),
+        findings,
+    )
+}
+
 fn validate_with_findings(body: &str, findings: &[diff::Finding]) -> Result<(), ForgeError> {
     validate_with(body, Some(expected_declaration(findings)))
 }
@@ -370,7 +405,11 @@ fn validate_with(body: &str, expected: Option<String>) -> Result<(), ForgeError>
     let offending: Vec<&str> = declaration
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty() && declared_rows(line).is_empty())
+        .filter(|line| {
+            !line.is_empty()
+                && !line.starts_with("Declaration file:")
+                && declared_rows(line).is_empty()
+        })
         .collect();
     if offending.is_empty() {
         return Ok(());

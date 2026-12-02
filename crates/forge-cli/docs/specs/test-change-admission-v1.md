@@ -122,6 +122,20 @@ Malformed and mismatched declarations report the exact detected rows with placeh
 - src/api.rs | deleted-test:rejects_old_token | The remaining token test retains the obsolete case's contract.
 ```
 
+For declarations too large for the PR body, commit a UTF-8 file containing the
+same declaration rows and reference it in the section:
+
+```markdown
+## Test changes
+
+Declaration file: docs/test-change-declarations.txt
+```
+
+The path is repository-relative and is read from the exact reviewed head. Body
+rows and file rows combine. Missing files, paths outside the repository, and
+malformed file rows fail admission. The confirmation digest includes the file
+contents, so rerun the preview and obtain a new confirmation after a change.
+
 The per-PR allowlist uses the same exact file/kind format with `allow`
 before the path. Use it for intentional removals, quarantines, or false positives:
 
@@ -135,7 +149,7 @@ There is no file/kind pair or declaration row count cap. Globs and repository-wi
 exemptions are not accepted.
 An empty section or a standalone `None.` as its only nonblank line declares no
 findings; neither covers an actual finding. Otherwise, nonblank declarations
-must use the list form `- path | kind | reason`; preview and check reject
+must use the list form `- path | kind | reason` or the declaration file reference; preview and check reject
 malformed or mixed declarations before review ledger admission.
 Rows inside fenced examples do not count. An allowlisted finding still requires
 reviewer confirmation. Missing declarations fail with `test_changes_undeclared`.
