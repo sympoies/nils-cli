@@ -786,6 +786,7 @@ pub fn run_with<R: BackendRunner>(
     let verified_subject = verified_subject.or(coverage_subject);
     let body = append_validation_summary(body, verified_subject.as_ref())?;
     let body = supersede::append_link(body, supersedes);
+    test_change_gate::validate_body(kind, &body)?;
     let draft = !args.no_draft;
 
     // 4. Materialize body into a temp file for argv handoff. The temp file
@@ -959,6 +960,7 @@ fn compute_with_subject_inner<R: BackendRunner>(
     let verified_subject = verified_subject.or(coverage_subject);
     let body = append_validation_summary(body, verified_subject.as_ref())?;
     let body = supersede::append_link(body, supersedes);
+    test_change_gate::validate_body(kind, &body)?;
     let draft = !args.no_draft;
     let body_tempfile = write_body_tempfile(&body)?;
     let body_path = body_tempfile.path().to_path_buf();
@@ -1571,6 +1573,58 @@ mod tests {
                 require: false,
                 ..TestFirstPolicy::default()
             },
+        }
+    }
+
+    #[test]
+    fn supersedes_link_preserves_final_strict_sections() {
+        for body in [
+            "## Test changes\nNone.\n",
+            "## Provenance import\n{\"repository\":\"owner/repo\",\"commit\":\"0123456789012345678901234567890123456789\",\"mappings\":[{\"destination\":\"vendor/\",\"source\":\"\"}],\"adaptations\":[]}\n",
+        ] {
+            let final_body = supersede::append_link(body.to_string(), Some(77));
+            test_change_gate::validate_body(PrKind::Feature, &final_body).unwrap();
+            assert!(final_body.contains("## Supersedes\n\nSupersedes #77."));
+        }
+    }
+
+    #[test]
+    fn body_file_preflights_test_changes_and_provenance() {
+        use std::io::Write as _;
+        let json = r#"{"repository":"owner/repo","commit":"0123456789012345678901234567890123456789","mappings":[{"destination":"vendor/","source":""}],"adaptations":[]}"#;
+        let sections = [
+            ("## Test changes\nTests were updated.\n".to_string(), "## Test changes\nNone.\n".to_string()),
+            ("## Test changes\nThis change updates the tests for the new behavior.\n".to_string(), "## Test changes\n- tests/example.rs | assertion-change | The replacement covers this behavior.\n".to_string()),
+            (format!("## Provenance import\n```json\n{json}\n```\nExtra prose here.\n"), format!("## Provenance import\n```json\n{json}\n```\n")),
+        ];
+        let global = GlobalFlags {
+            format: None,
+            remote: "origin".into(),
+            provider: None,
+            host: None,
+            repo: None,
+            store_root: None,
+            dry_run: true,
+        };
+        for (invalid, corrected) in sections {
+            for (section, rejected) in [(invalid, true), (corrected, false)] {
+                let mut file = tempfile::NamedTempFile::new().unwrap();
+                write!(
+                    file,
+                    "## Summary\n\nExample.\n\n## Test plan\n\nVerified.\n\n{section}"
+                )
+                .unwrap();
+                let mut create = args("demo: ok", PrKindFlag::Feature, None);
+                create.body_file = Some(file.path().to_string_lossy().into_owned());
+                let result = run_with(
+                    &StubRunner,
+                    &global,
+                    create,
+                    OutputFormat::Json,
+                    &passthrough_env(),
+                );
+                assert_eq!(result.is_err(), rejected, "{result:?}");
+            }
         }
     }
 
@@ -2507,7 +2561,7 @@ mod tests {
             store_root: None,
             dry_run: false,
         };
-        let body = "## Summary\n\nSupersede a lost review.\n\n## Test plan\n\nRecord reused.\n";
+        let body = "## Summary\n\nSupersede a lost review.\n\n## Test plan\n\nRecord reused.\n\n## Test changes\n\nNone.\n";
         let mut create = args("fix: supersede", PrKindFlag::Bug, Some(body));
         create.head = Some("fix/new".into());
         create.test_first_evidence = Some(fixture.evidence.clone());
@@ -2522,7 +2576,9 @@ mod tests {
         merge_default_branch(&fixture.repo);
         let (outcome, body) = run_supersede(&fixture, &fixture.old_head);
         assert_eq!(outcome.expect("merge-only supersede"), 0);
-        assert!(body.expect("created").contains("Supersedes #77"));
+        let body = body.expect("created");
+        assert!(body.contains("Supersedes #77"));
+        test_change_gate::validate_body(PrKind::Bug, &body).unwrap();
     }
 
     #[test]

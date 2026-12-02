@@ -56,6 +56,39 @@ fn emitted_declaration_for_added_and_modified_tests_is_accepted() {
     .unwrap();
 }
 
+#[test]
+fn author_preflight_and_preview_agree_for_the_same_comparison() {
+    let patch = added_and_modified_tests();
+    for (body, accepted) in [
+        ("## Test changes\nTests were updated.", false),
+        (
+            "## Test changes\nThis change updates the tests for the new behavior.",
+            false,
+        ),
+        ("## Test changes\nNone.", true),
+        (
+            "## Test changes\n- tests/old.rs | assertion-change | The replacement covers this behavior.",
+            true,
+        ),
+    ] {
+        let runner = ComparisonRunner::new(
+            &patch,
+            [subject(HEAD, BASE, body), subject(HEAD, BASE, body)],
+        );
+        let preflight = validate_body_sections(body);
+        let review = preview(
+            &runner,
+            &context(),
+            7,
+            HEAD,
+            nils_common::cli_contract::OutputFormat::Json,
+            false,
+        );
+        assert_eq!(preflight.is_ok(), accepted, "{body}");
+        assert_eq!(review.is_ok(), accepted, "{body}");
+    }
+}
+
 /// Each validation reads the live body, and the error quotes what it read
 /// instead of the expected declaration.
 #[test]
@@ -72,7 +105,7 @@ fn a_rejected_body_names_the_offending_line_and_the_next_read_sees_the_edit() {
     assert_eq!(error.kind(), "test_changes_undeclared");
     let detail = detail(error);
     assert!(detail.contains("See the linked issue."), "{detail}");
-    assert!(detail.contains("read from the provider"), "{detail}");
+    assert!(detail.contains("PR body"), "{detail}");
 
     let fixed = "## Test changes\n\nNone.";
     admit(
