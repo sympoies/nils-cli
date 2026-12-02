@@ -1,21 +1,59 @@
-//! Reuse a complete preview's transcript selection while its discovery inputs
-//! are unchanged. Prompt and message rows still come from the normal readers.
+//! Reuse a complete preview's transcript selection while discovery can still
+//! prove the same owner. The normal readers continue to produce the rows.
 use super::*;
 use crate::provider_prompt::history_root_for_record;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Component;
 
 const CACHE_FILE: &str = "preview-source.json";
-const MAX_CACHE_BYTES: u64 = 16 * 1024;
+const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_STAMP_ENTRIES: usize = 10_000;
 
 #[derive(Deserialize, Serialize)]
 struct Selection {
-    stamp: [u8; 32],
-    path: PathBuf,
+    layout: [u8; 32],
+    history_path: PathBuf,
+    prompt_path: PathBuf,
+    codex_files: BTreeMap<PathBuf, FileGeneration>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+struct FileGeneration {
+    device: u64,
+    inode: u64,
+    len: u64,
+    modified: [i64; 2],
+    changed: [i64; 2],
+    access: [u32; 3],
+}
+
+impl FileGeneration {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            len: metadata.len(),
+            modified: [metadata.mtime(), metadata.mtime_nsec()],
+            changed: [metadata.ctime(), metadata.ctime_nsec()],
+            access: [metadata.mode(), metadata.uid(), metadata.gid()],
+        }
+    }
+
+    fn grew_from(self, previous: Self) -> bool {
+        self.device == previous.device
+            && self.inode == previous.inode
+            && self.access == previous.access
+            && self.len > previous.len
+    }
+}
+
+struct Inputs {
+    layout: [u8; 32],
+    codex_files: BTreeMap<PathBuf, FileGeneration>,
 }
 
 struct Scope {
@@ -23,7 +61,6 @@ struct Scope {
     history_id: String,
     source: HistorySource,
     sources: Vec<HistorySource>,
-    sessions: PathBuf,
     session_dir: fs::File,
     cache_path: PathBuf,
 }
@@ -35,37 +72,23 @@ pub(super) fn collect(
     profiles: &AgentLaunchProfiles,
 ) -> Result<PreviewsResult, CliError> {
     let scope = Scope::new(context, record, profiles);
-    let stamp = scope.as_ref().and_then(Scope::stamp);
-    let cache = scope.as_ref().zip(stamp.as_ref());
-    if let Some((scope, stamp)) = cache
-        && let Some(path) = scope.load(stamp)
+    let inputs = scope.as_ref().and_then(Scope::inputs);
+    let observation = scope.as_ref().zip(inputs.as_ref());
+    if let Some((scope, inputs)) = observation
+        && let Some(selection) = scope.load()
+        && scope.matches(&selection, inputs)
     {
         let catalog = history_catalog(context, profiles);
-        if catalog.seed_preview_session(&scope.history_id, &scope.source, &path) {
-            let key = scope.key.clone();
-            let root = scope.source.root.clone();
-            let resolver_path = path.clone();
-            let registry = ProviderPromptDiscoveryRegistry {
-                resolver: Arc::new(move |record| {
-                    if ProviderPromptDiscoveryKey::from_record(record).as_ref() == Some(&key)
-                        && history_root_for_record(record).as_ref() == Some(&root)
-                    {
-                        return ProviderPromptSource::for_history(
-                            &key.provider,
-                            &key.provider_session_id,
-                            resolver_path.clone(),
-                        );
-                    }
-                    ProviderPromptTail::resolve_source(record)
-                }),
-                ..ProviderPromptDiscoveryRegistry::default()
-            };
+        if catalog.seed_preview_session(&scope.history_id, &scope.source, &selection.history_path) {
+            let registry = scope.registry(&selection);
             let (result, prompt_path) = collect_with(context, args, record, &catalog, &registry)?;
-            // Discard the entire preview if discovery inputs changed while
-            // the normal readers were using the cached path.
+            // Discard the entire preview if ownership became uncertain while
+            // the normal readers were using the cached paths.
             if selection_usable(&result)
-                && prompt_path.as_ref() == Some(&path)
-                && scope.stamp().as_ref() == Some(stamp)
+                && prompt_path.as_ref() == Some(&selection.prompt_path)
+                && scope
+                    .inputs()
+                    .is_some_and(|after| scope.matches(&selection, &after))
             {
                 return Ok(result);
             }
@@ -75,14 +98,23 @@ pub(super) fn collect(
     let catalog = history_catalog(context, profiles);
     let registry = ProviderPromptDiscoveryRegistry::default();
     let (result, prompt_path) = collect_with(context, args, record, &catalog, &registry)?;
-    if let Some((scope, stamp)) = cache
+    if let Some((scope, inputs)) = observation
         && selection_usable(&result)
-        && let Some(path) = prompt_path
-        && scope.path_in_source(&path)
-        && catalog.preview_path(&scope.history_id).as_ref() == Some(&path)
-        && scope.stamp().as_ref() == Some(stamp)
+        && let Some(prompt_path) = prompt_path
+        && let Some(history_path) = catalog.preview_path(&scope.history_id)
     {
-        scope.save(*stamp, path);
+        let mut selection = Selection {
+            layout: inputs.layout,
+            history_path,
+            prompt_path,
+            codex_files: inputs.codex_files.clone(),
+        };
+        if let Some(after) = scope.inputs()
+            && scope.matches(&selection, &after)
+        {
+            selection.codex_files = after.codex_files;
+            scope.save(&selection);
+        }
     }
     Ok(result)
 }
@@ -99,6 +131,9 @@ impl Scope {
         profiles: &AgentLaunchProfiles,
     ) -> Option<Self> {
         let key = ProviderPromptDiscoveryKey::from_record(record)?;
+        if key.provider == "claude" && !key.provider_session_id.is_ascii() {
+            return None;
+        }
         let profile = crate::session_agent_profile(record);
         let root = history_root_for_record(record)?;
         let sources = profiles.history_sources();
@@ -111,8 +146,7 @@ impl Scope {
             })?
             .clone();
         let directory = crate::session_dir(context, &record.id);
-        let sessions = directory.parent()?.to_path_buf();
-        for path in [&context.state_dir, &sessions] {
+        for path in [&context.state_dir, directory.parent()?] {
             if !owned_directory(&fs::symlink_metadata(path).ok()?) {
                 return None;
             }
@@ -134,10 +168,30 @@ impl Scope {
             key,
             source,
             sources,
-            sessions,
             session_dir,
             cache_path: directory.join(CACHE_FILE),
         })
+    }
+
+    fn registry(&self, selection: &Selection) -> ProviderPromptDiscoveryRegistry {
+        let key = self.key.clone();
+        let root = self.source.root.clone();
+        let path = selection.prompt_path.clone();
+        ProviderPromptDiscoveryRegistry {
+            resolver: Arc::new(move |record| {
+                if ProviderPromptDiscoveryKey::from_record(record).as_ref() == Some(&key)
+                    && history_root_for_record(record).as_ref() == Some(&root)
+                {
+                    return ProviderPromptSource::for_history(
+                        &key.provider,
+                        &key.provider_session_id,
+                        path.clone(),
+                    );
+                }
+                ProviderPromptTail::resolve_source(record)
+            }),
+            ..ProviderPromptDiscoveryRegistry::default()
+        }
     }
 
     fn path_in_source(&self, path: &Path) -> bool {
@@ -151,7 +205,7 @@ impl Scope {
             && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
     }
 
-    fn load(&self, stamp: &[u8; 32]) -> Option<PathBuf> {
+    fn load(&self) -> Option<Selection> {
         let file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -170,15 +224,14 @@ impl Scope {
         file.take(MAX_CACHE_BYTES + 1)
             .read_to_end(&mut bytes)
             .ok()?;
-        let selection = serde_json::from_slice::<Selection>(&bytes).ok()?;
-        (bytes.len() as u64 <= MAX_CACHE_BYTES
-            && &selection.stamp == stamp
-            && self.path_in_source(&selection.path))
-        .then_some(selection.path)
+        if bytes.len() as u64 > MAX_CACHE_BYTES {
+            return None;
+        }
+        serde_json::from_slice(&bytes).ok()
     }
 
-    fn save(&self, stamp: [u8; 32], path: PathBuf) {
-        if let Ok(bytes) = serde_json::to_vec(&Selection { stamp, path })
+    fn save(&self, selection: &Selection) {
+        if let Ok(bytes) = serde_json::to_vec(selection)
             && bytes.len() as u64 <= MAX_CACHE_BYTES
         {
             let _ = crate::write_private_file_at(
@@ -190,15 +243,47 @@ impl Scope {
         }
     }
 
-    fn stamp(&self) -> Option<[u8; 32]> {
+    fn matches(&self, selection: &Selection, inputs: &Inputs) -> bool {
+        if selection.layout != inputs.layout
+            || !self.path_in_source(&selection.history_path)
+            || !same_file_path(&selection.history_path, &selection.prompt_path)
+        {
+            return false;
+        }
+        if self.key.provider == "codex"
+            && selection
+                .codex_files
+                .get(&selection.history_path)
+                .is_none_or(|old| inputs.codex_files.get(&selection.history_path) != Some(old))
+        {
+            return false;
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        inputs.codex_files.iter().all(|(path, current)| {
+            let previous = selection.codex_files.get(path);
+            if previous == Some(current) {
+                return true;
+            }
+            // Codex discovers IDs from headers even for noncanonical filenames.
+            // Inspect only a newly seen or growing file's header. A possible
+            // match or an unproven change needs complete discovery.
+            Instant::now() < deadline
+                && previous.is_none_or(|old| current.grew_from(*old))
+                && nils_provider_resume::read_codex_resumable_session_meta(path)
+                    .is_some_and(|meta| meta.session_id != self.key.provider_session_id)
+        })
+    }
+
+    fn inputs(&self) -> Option<Inputs> {
         let mut stamp = Stamp {
             digest: Sha256::new(),
             remaining: MAX_STAMP_ENTRIES,
             deadline: Instant::now() + Duration::from_secs(2),
+            codex_files: BTreeMap::new(),
         };
         for value in [
             env!("CARGO_PKG_VERSION"),
-            "preview-source-v1",
+            "preview-source-v2",
             &self.key.session_id,
             &self.key.launch_id,
             &self.key.tmux_session,
@@ -217,7 +302,22 @@ impl Scope {
             let value = std::env::var_os(env);
             stamp.add(value.as_deref().unwrap_or_default().as_encoded_bytes());
         }
-        for source in &self.sources {
+
+        // Another managed session cannot name a different physical transcript
+        // for this session's ID. Its registry file is irrelevant to selection.
+        let session = self.cache_path.parent()?;
+        stamp.session_documents(session)?;
+        if self.key.provider == "claude" {
+            // Additions and removals affect the managed catalog's entry budget.
+            // Updates inside other sessions do not change this directory.
+            stamp.metadata(&fs::symlink_metadata(session.parent()?).ok()?);
+        }
+        let roots = self
+            .sources
+            .iter()
+            .map(|source| canonical_root(&source.root))
+            .collect::<Option<Vec<_>>>()?;
+        for (source, root) in self.sources.iter().zip(&roots) {
             stamp.add(source.provider.as_bytes());
             stamp.add(
                 source
@@ -226,23 +326,67 @@ impl Scope {
                     .unwrap_or_default()
                     .as_bytes(),
             );
-            let depth = if source.provider == "codex" {
-                nils_provider_resume::CODEX_RESUME_SCAN_MAX_DEPTH
-            } else {
-                2
+            stamp.add(source.root.as_os_str().as_encoded_bytes());
+            let Some(root) = root else {
+                stamp.add(b"missing");
+                continue;
             };
-            stamp.provider_root(&source.root, depth)?;
+            stamp.add(root.as_os_str().as_encoded_bytes());
+            if source.provider != self.key.provider {
+                // The full catalog reserves physical paths in scan order,
+                // even if an earlier provider cannot parse the file.
+                if self.sources.iter().zip(&roots).any(|(candidate, other)| {
+                    candidate.provider == self.key.provider
+                        && other
+                            .as_ref()
+                            .is_some_and(|other| root.starts_with(other) || other.starts_with(root))
+                }) {
+                    return None;
+                }
+                continue;
+            }
+            let transcript_id =
+                (source.provider == "claude").then_some(self.key.provider_session_id.as_str());
+            let depth = if transcript_id.is_some() {
+                2
+            } else {
+                nils_provider_resume::CODEX_RESUME_SCAN_MAX_DEPTH
+            };
+            let initial_entries = stamp.remaining;
+            stamp.provider_dir(&source.root, depth, transcript_id)?;
+            if source == &self.source
+                && source.provider == "codex"
+                && initial_entries - stamp.remaining
+                    > nils_provider_resume::CodexResumeScanBudget::from_env().max_entries
+            {
+                return None;
+            }
         }
-        if self
-            .sources
-            .iter()
-            .any(|source| source.provider == "claude")
-        {
-            stamp.managed_claude_inputs(&self.sessions)?;
-        } else {
-            stamp.session_documents(self.cache_path.parent()?)?;
-        }
-        (Instant::now() < stamp.deadline).then(|| stamp.digest.finalize().into())
+        (Instant::now() < stamp.deadline).then(|| Inputs {
+            layout: stamp.digest.finalize().into(),
+            codex_files: stamp.codex_files,
+        })
+    }
+}
+
+fn same_file_path(history_path: &Path, prompt_path: &Path) -> bool {
+    if history_path == prompt_path {
+        return true;
+    }
+    fs::canonicalize(history_path)
+        .ok()
+        .zip(fs::canonicalize(prompt_path).ok())
+        .is_some_and(|(left, right)| left == right)
+}
+
+fn canonical_root(root: &Path) -> Option<Option<PathBuf>> {
+    if !root.is_absolute() {
+        return None;
+    }
+    match fs::canonicalize(root) {
+        Ok(physical) if physical.is_dir() => Some(Some(physical)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Some(None),
+        _ => None,
     }
 }
 
@@ -257,6 +401,7 @@ struct Stamp {
     digest: Sha256,
     remaining: usize,
     deadline: Instant,
+    codex_files: BTreeMap<PathBuf, FileGeneration>,
 }
 
 impl Stamp {
@@ -287,58 +432,48 @@ impl Stamp {
             }
             entries.push(entry.ok()?);
         }
-        entries.sort_unstable_by_key(fs::DirEntry::file_name);
+        entries.sort_by_cached_key(fs::DirEntry::file_name);
         Some(entries)
     }
 
-    fn provider_root(&mut self, root: &Path, depth: usize) -> Option<()> {
-        if !root.is_absolute() {
-            return None;
-        }
-        self.add(root.as_os_str().as_encoded_bytes());
-        match fs::metadata(root) {
-            Ok(metadata) if metadata.is_dir() => self.provider_dir(root, &metadata, depth),
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                self.add(b"missing");
-                Some(())
-            }
-            _ => None,
-        }
-    }
-
-    fn provider_dir(&mut self, dir: &Path, metadata: &fs::Metadata, depth: usize) -> Option<()> {
-        self.metadata(metadata);
+    fn provider_dir(&mut self, dir: &Path, depth: usize, claude_id: Option<&str>) -> Option<()> {
         for entry in self.entries(dir)? {
             let kind = entry.file_type().ok()?;
             let path = entry.path();
             if kind.is_dir() && depth > 0 {
-                let metadata = entry.metadata().ok()?;
-                if !metadata.is_dir() {
+                if !entry.metadata().ok()?.is_dir() {
                     return None;
                 }
-                self.add(path.as_os_str().as_encoded_bytes());
-                self.provider_dir(&path, &metadata, depth - 1)?;
-            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
+                self.provider_dir(&path, depth - 1, claude_id)?;
+            } else if kind.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        if claude_id.is_some() {
+                            ext.eq_ignore_ascii_case("jsonl")
+                        } else {
+                            ext == "jsonl"
+                        }
+                    })
+                && claude_id.is_none_or(|id| {
+                    path.file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .is_some_and(|stem| stem.eq_ignore_ascii_case(id))
+                })
+            {
                 let metadata = entry.metadata().ok()?;
                 if !metadata.is_file() {
                     return None;
                 }
-                self.add(path.as_os_str().as_encoded_bytes());
-                self.metadata(&metadata);
+                if claude_id.is_some() {
+                    self.add(path.as_os_str().as_encoded_bytes());
+                    self.metadata(&metadata);
+                } else {
+                    self.codex_files
+                        .insert(path, FileGeneration::from_metadata(&metadata));
+                }
             }
-        }
-        Some(())
-    }
-
-    fn managed_claude_inputs(&mut self, sessions: &Path) -> Option<()> {
-        self.metadata(&fs::metadata(sessions).ok()?);
-        for entry in self.entries(sessions)? {
-            if !entry.file_type().ok()?.is_dir() {
-                continue;
-            }
-            let dir = entry.path();
-            self.add(dir.as_os_str().as_encoded_bytes());
-            self.session_documents(&dir)?;
         }
         Some(())
     }
@@ -347,7 +482,9 @@ impl Stamp {
         for name in ["session.json", crate::SESSION_RESUME_FILE] {
             self.add(name.as_bytes());
             match fs::symlink_metadata(dir.join(name)) {
-                Ok(metadata) if metadata.is_file() => self.metadata(&metadata),
+                Ok(metadata) if metadata.is_file() && metadata.len() <= 1024 * 1024 => {
+                    self.metadata(&metadata);
+                }
                 Err(error) if error.kind() == ErrorKind::NotFound => self.add(b"missing"),
                 _ => return None,
             }
