@@ -54,6 +54,7 @@ pub(crate) enum AgentState {
 pub(crate) enum Unavailable {
     BinaryMissing,
     Timeout,
+    WaitDeadline,
     Failed,
     Malformed,
     NoProviderSession,
@@ -67,6 +68,7 @@ impl Unavailable {
         match self {
             Self::BinaryMissing => "binary_missing",
             Self::Timeout => "timeout",
+            Self::WaitDeadline => "wait_deadline",
             Self::Failed => "failed",
             Self::Malformed => "malformed",
             Self::NoProviderSession => "no_provider_session",
@@ -233,9 +235,17 @@ pub(crate) fn fresh_state_for(
             .min(FETCH_TIMEOUT)
     });
     if timeout.is_zero() {
-        return Err(Unavailable::Timeout);
+        return Err(Unavailable::WaitDeadline);
     }
-    fetch(&bin, config_dir.as_deref(), timeout)?.state(provider_session_id)
+    fetch(&bin, config_dir.as_deref(), timeout)
+        .map_err(|reason| {
+            if reason == Unavailable::Timeout && timeout < FETCH_TIMEOUT {
+                Unavailable::WaitDeadline
+            } else {
+                reason
+            }
+        })?
+        .state(provider_session_id)
 }
 
 fn target_for(record: &SessionRecord) -> Result<(&str, PathBuf, Option<PathBuf>), Unavailable> {

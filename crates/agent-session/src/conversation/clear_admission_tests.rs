@@ -234,6 +234,10 @@ async fn check_clear(
     } else {
         let result = result.unwrap();
         assert_eq!(result.new_provider_session_id, "new-conversation");
+        assert_eq!(
+            serde_json::to_value(&result.receipt).unwrap()["idle_diagnostic"],
+            serde_json::Value::Null
+        );
         if let Some((registry, before)) = registry.zip(registry_before) {
             assert_eq!(fs::read(registry).unwrap(), before);
         }
@@ -835,6 +839,160 @@ fn wait_idle_absorbs_only_states_that_settle_by_themselves() {
     for state in ["stopped", "permission-prompt", "needs-input"] {
         assert!(!waitable(&mismatch(state)), "{state} must refuse at once");
     }
+}
+
+#[test]
+fn idle_timeout_reports_last_refusal() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "busy");
+    let timeout = operation(
+        &context,
+        ConversationArgs {
+            id: record.id.clone(),
+            expect_idle: true,
+            timeout: 1,
+            tmux_bin: Some(tmux),
+            format: crate::OutputFormat::Json,
+        },
+        Operation::Clear(ClearOptions {
+            wait_idle: Some(1),
+            ..Default::default()
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(timeout.code(), "conversation-idle-timeout");
+    assert_eq!(
+        timeout.details().unwrap()["last_refusal_code"],
+        "session-state-mismatch"
+    );
+    assert_eq!(
+        timeout.details().unwrap()["state"],
+        "completion-evidence-pending"
+    );
+}
+
+#[test]
+fn idle_timeout_explains_a_refusal_without_state() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (_, record, _) = tests::fixture(&tmp, AgentKind::Claude);
+    let refusal = CliError::runtime("send-guard-observation-timeout", "timed out", None);
+    let timeout = idle_timeout_with_refusal(&record, &refusal);
+    assert_eq!(
+        timeout.details().unwrap()["last_refusal_code"],
+        "send-guard-observation-timeout"
+    );
+    assert_eq!(timeout.details().unwrap()["state"], serde_json::Value::Null);
+    assert_eq!(
+        timeout.details().unwrap()["state_reason"],
+        "refusal-has-no-state"
+    );
+}
+
+#[test]
+fn idle_timeout_reports_a_timed_out_claude_probe() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
+    fs::write(tmp.path().join("fake-claude"), "#!/bin/sh\nsleep 4\n").unwrap();
+    let timeout = operation(
+        &context,
+        ConversationArgs {
+            id: record.id.clone(),
+            expect_idle: true,
+            timeout: 1,
+            tmux_bin: Some(tmux),
+            format: crate::OutputFormat::Json,
+        },
+        Operation::Clear(ClearOptions {
+            wait_idle: Some(3),
+            ..Default::default()
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(timeout.code(), "conversation-idle-timeout");
+    assert_eq!(
+        timeout.details().unwrap()["last_refusal_code"],
+        "session-status-unknown"
+    );
+    assert_eq!(timeout.details().unwrap()["probe"], "claude-agents");
+    assert_eq!(timeout.details().unwrap()["outcome"], "timeout");
+    assert_eq!(
+        timeout.details().unwrap()["receipt"]["idle_diagnostic"]["probe"],
+        "claude-agents"
+    );
+    assert_eq!(
+        timeout.details().unwrap()["receipt"]["idle_diagnostic"]["outcome"],
+        "timeout"
+    );
+    let path = timeout.details().unwrap()["receipt_path"].as_str().unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(receipt["idle_diagnostic"]["probe"], "claude-agents");
+    assert_eq!(receipt["idle_diagnostic"]["outcome"], "timeout");
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("submissions")).unwrap_or_default(),
+        ""
+    );
+}
+
+#[test]
+fn idle_wait_deadline_keeps_the_last_busy_refusal() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
+    activity::shadow::sample_claude_idle(&context, &record);
+    fs::write(
+        tmp.path().join("claude-agents.json"),
+        json!([{"sessionId": "old-conversation", "status": "busy"}]).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("fake-claude"),
+        "#!/bin/sh\nsleep 0.2\nexec cat \"${0%/*}/claude-agents.json\"\n",
+    )
+    .unwrap();
+    let timeout = operation(
+        &context,
+        ConversationArgs {
+            id: record.id.clone(),
+            expect_idle: true,
+            timeout: 1,
+            tmux_bin: Some(tmux),
+            format: crate::OutputFormat::Json,
+        },
+        Operation::Clear(ClearOptions {
+            wait_idle: Some(3),
+            ..Default::default()
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(timeout.code(), "conversation-idle-timeout");
+    assert_eq!(
+        timeout.details().unwrap()["last_refusal_code"],
+        "session-state-mismatch"
+    );
+    assert_eq!(timeout.details().unwrap()["state"], "working");
+    assert_eq!(timeout.details().unwrap()["probe"], serde_json::Value::Null);
+}
+
+#[test]
+fn native_claude_probe_distinguishes_timeout_from_invalid_output() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (_, record, _, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
+    fs::write(tmp.path().join("fake-claude"), "#!/bin/sh\nsleep 4\n").unwrap();
+    let timeout = crate::delete_recovery::require_claude_native_idle(&record, None).unwrap_err();
+    assert_eq!(timeout.code(), "session-status-unknown");
+    assert_eq!(timeout.details().unwrap()["probe"], "claude-agents");
+    assert_eq!(timeout.details().unwrap()["outcome"], "timeout");
+    fs::write(
+        tmp.path().join("fake-claude"),
+        "#!/bin/sh\nprintf invalid\n",
+    )
+    .unwrap();
+    let invalid = crate::delete_recovery::require_claude_native_idle(&record, None).unwrap_err();
+    assert_eq!(invalid.code(), "session-status-unknown");
+    assert_eq!(invalid.details().unwrap()["probe"], serde_json::Value::Null);
 }
 
 #[test]
