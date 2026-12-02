@@ -234,6 +234,10 @@ async fn check_clear(
     } else {
         let result = result.unwrap();
         assert_eq!(result.new_provider_session_id, "new-conversation");
+        assert_eq!(
+            serde_json::to_value(&result.receipt).unwrap()["idle_diagnostic"],
+            serde_json::Value::Null
+        );
         if let Some((registry, before)) = registry.zip(registry_before) {
             assert_eq!(fs::read(registry).unwrap(), before);
         }
@@ -809,6 +813,116 @@ async fn clear_wait_idle_samples_idle_itself_after_a_claude_stop() {
 }
 
 #[tokio::test]
+async fn clear_wait_idle_records_closure_of_an_interrupted_tool() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
+    let runtime = &record.runtime.as_ref().unwrap().launch_id;
+    for (id, kind, call, candidate) in [
+        (
+            "tool-start",
+            "progress",
+            Some(
+                json!({"phase":"started", "call_id":format!("local:v1:{}", "a".repeat(64)), "input_digest":format!("local:v1:{}", "b".repeat(64))}),
+            ),
+            false,
+        ),
+        ("tool-stop", "stop_observed", None, true),
+    ] {
+        let event: activity::TurnEvent = serde_json::from_value(json!({
+            "schema_version": activity::TURN_EVENT_VERSION, "event_id": id,
+            "runtime_id": runtime, "provider": "claude", "provider_session_id": "old-conversation",
+            "provider_turn_id": "turn-1", "kind": kind, "tool_call": call,
+            "completion_candidate": candidate,
+            "completion_candidate_reason": candidate.then_some("candidate"),
+            "confidence": "observed", "source_kind": "provider_hook"
+        }))
+        .unwrap();
+        activity::ingest_event(&context, &record.id, event).unwrap();
+    }
+    let args = [
+        "agent-session",
+        "clear",
+        &record.id,
+        "--state-dir",
+        context.state_dir.to_str().unwrap(),
+        "--tmux-bin",
+        tmux.to_str().unwrap(),
+        "--wait-idle",
+        "5",
+        "--timeout",
+        "1",
+        "--format",
+        "json",
+    ]
+    .map(str::to_owned);
+    let result = tokio::task::spawn_blocking(move || crate::run_with_args(args))
+        .await
+        .unwrap();
+    assert_eq!(result, 1); // The fixture never confirms a new conversation.
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("submissions")).unwrap(),
+        "/clear\n"
+    );
+    let shadow: serde_json::Value = serde_json::from_slice(
+        &fs::read(session_dir(&context, &record.id).join("activity.shadow.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        shadow["observation"]["tool_calls_closed"],
+        "closed-at-turn-end"
+    );
+}
+
+#[test]
+fn idle_sampler_does_not_record_closure_for_background_stop() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, _tmux, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
+    let runtime = &record.runtime.as_ref().unwrap().launch_id;
+    for (id, kind, call, reason) in [
+        (
+            "background-start",
+            "progress",
+            Some(
+                json!({"phase":"started", "call_id":format!("local:v1:{}", "a".repeat(64)), "input_digest":format!("local:v1:{}", "b".repeat(64))}),
+            ),
+            None,
+        ),
+        (
+            "background-stop",
+            "stop_observed",
+            None,
+            Some("background_tasks_present"),
+        ),
+    ] {
+        let event: activity::TurnEvent = serde_json::from_value(json!({
+            "schema_version": activity::TURN_EVENT_VERSION, "event_id": id,
+            "runtime_id": runtime, "provider": "claude", "provider_session_id": "old-conversation",
+            "provider_turn_id": "turn-1", "kind": kind, "tool_call": call,
+            "completion_candidate": false, "completion_candidate_reason": reason,
+            "confidence": "observed", "source_kind": "provider_hook"
+        }))
+        .unwrap();
+        activity::ingest_event(&context, &record.id, event).unwrap();
+    }
+    activity::shadow::sample_claude_idle(&context, &record);
+    let dir = session_dir(&context, &record.id);
+    let shadow: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("activity.shadow.json")).unwrap()).unwrap();
+    assert_eq!(
+        shadow["observation"]["tool_calls_closed"],
+        serde_json::Value::Null
+    );
+    let snapshot: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("activity.json")).unwrap()).unwrap();
+    assert_eq!(
+        snapshot["open_tool_calls"].as_array().map(Vec::len),
+        Some(1)
+    );
+}
+
+#[tokio::test]
 async fn clear_wait_idle_times_out_while_the_provider_reports_busy() {
     let (result, submissions) = clear_after_a_claude_stop("busy", "2").await;
     assert_eq!(result, 1);
@@ -835,6 +949,160 @@ fn wait_idle_absorbs_only_states_that_settle_by_themselves() {
     for state in ["stopped", "permission-prompt", "needs-input"] {
         assert!(!waitable(&mismatch(state)), "{state} must refuse at once");
     }
+}
+
+#[test]
+fn idle_timeout_reports_last_refusal() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "busy");
+    let timeout = operation(
+        &context,
+        ConversationArgs {
+            id: record.id.clone(),
+            expect_idle: true,
+            timeout: 1,
+            tmux_bin: Some(tmux),
+            format: crate::OutputFormat::Json,
+        },
+        Operation::Clear(ClearOptions {
+            wait_idle: Some(1),
+            ..Default::default()
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(timeout.code(), "conversation-idle-timeout");
+    assert_eq!(
+        timeout.details().unwrap()["last_refusal_code"],
+        "session-state-mismatch"
+    );
+    assert_eq!(
+        timeout.details().unwrap()["state"],
+        "completion-evidence-pending"
+    );
+}
+
+#[test]
+fn idle_timeout_explains_a_refusal_without_state() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (_, record, _) = tests::fixture(&tmp, AgentKind::Claude);
+    let refusal = CliError::runtime("send-guard-observation-timeout", "timed out", None);
+    let timeout = idle_timeout_with_refusal(&record, &refusal);
+    assert_eq!(
+        timeout.details().unwrap()["last_refusal_code"],
+        "send-guard-observation-timeout"
+    );
+    assert_eq!(timeout.details().unwrap()["state"], serde_json::Value::Null);
+    assert_eq!(
+        timeout.details().unwrap()["state_reason"],
+        "refusal-has-no-state"
+    );
+}
+
+#[test]
+fn idle_timeout_reports_a_timed_out_claude_probe() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
+    fs::write(tmp.path().join("fake-claude"), "#!/bin/sh\nsleep 4\n").unwrap();
+    let timeout = operation(
+        &context,
+        ConversationArgs {
+            id: record.id.clone(),
+            expect_idle: true,
+            timeout: 1,
+            tmux_bin: Some(tmux),
+            format: crate::OutputFormat::Json,
+        },
+        Operation::Clear(ClearOptions {
+            wait_idle: Some(3),
+            ..Default::default()
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(timeout.code(), "conversation-idle-timeout");
+    assert_eq!(
+        timeout.details().unwrap()["last_refusal_code"],
+        "session-status-unknown"
+    );
+    assert_eq!(timeout.details().unwrap()["probe"], "claude-agents");
+    assert_eq!(timeout.details().unwrap()["outcome"], "timeout");
+    assert_eq!(
+        timeout.details().unwrap()["receipt"]["idle_diagnostic"]["probe"],
+        "claude-agents"
+    );
+    assert_eq!(
+        timeout.details().unwrap()["receipt"]["idle_diagnostic"]["outcome"],
+        "timeout"
+    );
+    let path = timeout.details().unwrap()["receipt_path"].as_str().unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(receipt["idle_diagnostic"]["probe"], "claude-agents");
+    assert_eq!(receipt["idle_diagnostic"]["outcome"], "timeout");
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("submissions")).unwrap_or_default(),
+        ""
+    );
+}
+
+#[test]
+fn idle_wait_deadline_keeps_the_last_busy_refusal() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
+    activity::shadow::sample_claude_idle(&context, &record);
+    fs::write(
+        tmp.path().join("claude-agents.json"),
+        json!([{"sessionId": "old-conversation", "status": "busy"}]).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("fake-claude"),
+        "#!/bin/sh\nsleep 0.2\nexec cat \"${0%/*}/claude-agents.json\"\n",
+    )
+    .unwrap();
+    let timeout = operation(
+        &context,
+        ConversationArgs {
+            id: record.id.clone(),
+            expect_idle: true,
+            timeout: 1,
+            tmux_bin: Some(tmux),
+            format: crate::OutputFormat::Json,
+        },
+        Operation::Clear(ClearOptions {
+            wait_idle: Some(3),
+            ..Default::default()
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(timeout.code(), "conversation-idle-timeout");
+    assert_eq!(
+        timeout.details().unwrap()["last_refusal_code"],
+        "session-state-mismatch"
+    );
+    assert_eq!(timeout.details().unwrap()["state"], "working");
+    assert_eq!(timeout.details().unwrap()["probe"], serde_json::Value::Null);
+}
+
+#[test]
+fn native_claude_probe_distinguishes_timeout_from_invalid_output() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (_, record, _, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
+    fs::write(tmp.path().join("fake-claude"), "#!/bin/sh\nsleep 4\n").unwrap();
+    let timeout = crate::delete_recovery::require_claude_native_idle(&record, None).unwrap_err();
+    assert_eq!(timeout.code(), "session-status-unknown");
+    assert_eq!(timeout.details().unwrap()["probe"], "claude-agents");
+    assert_eq!(timeout.details().unwrap()["outcome"], "timeout");
+    fs::write(
+        tmp.path().join("fake-claude"),
+        "#!/bin/sh\nprintf invalid\n",
+    )
+    .unwrap();
+    let invalid = crate::delete_recovery::require_claude_native_idle(&record, None).unwrap_err();
+    assert_eq!(invalid.code(), "session-status-unknown");
+    assert_eq!(invalid.details().unwrap()["probe"], serde_json::Value::Null);
 }
 
 #[test]

@@ -201,11 +201,11 @@ samples only while a client polls.
 - A reported approval or question returns `agent-blocked`. Pending provider
   event ingestion returns `send-provider-event-pending`.
 - Claude clear refuses with `session-state-mismatch` and
-  `provider-tool-pending` while a tool call remains open. A denied or
-  interrupted call can leave a stale marker; a later turn that starts a
-  tracked tool call drops it, while a tool-free turn does not. See
-  [#4369](https://github.com/sympoies/nils-cli/issues/4369) for the turn-end
-  closure work.
+  `provider-tool-pending` while a tool call remains open. A verified turn end
+  closes open tool calls, so a stale marker no longer blocks clear after the
+  turn ends ([#4369](https://github.com/sympoies/nils-cli/issues/4369)).
+  `--wait-idle` retries this refusal and returns `conversation-idle-timeout`
+  if the call never closes before the deadline.
 - Either new option permits unread messages without consuming them.
   Without those options, unread messages still return `session-mailbox-not-empty`
   unless `--allow-unread-mail` is set. An unreadable registry returns
@@ -271,6 +271,11 @@ turn.
 
 The idle-wait bound is separate from `--timeout`, which bounds native clear
 confirmation. `conversation-idle-timeout` means no clear was submitted.
+Its details include `last_refusal_code` and `state`; when no state is available,
+`state_reason` explains whether the refusal lacked one or the deadline expired
+before a refusal was recorded. A Claude status probe timeout also includes
+`probe: "claude-agents"` and `outcome: "timeout"`. These diagnostic fields are
+also recorded in the clear receipt's `idle_diagnostic` object.
 `conversation-clear-unconfirmed` means no new identity was verified before
 the confirmation deadline. The command does not send the prompt or repeat the
 native clear in that case. Inspect the provider and use `agent-session rebind`
@@ -852,9 +857,19 @@ bounded name over `[A-Za-z0-9_.:-]`, omitted otherwise). The tool input, its
 description and the raw call id never leave the hook. Missing or malformed
 optional fields yield no `tool_call` and never fail the event.
 
-The reducer keeps the open calls of the current turn (calls with a `started`
-and no `finished` yet, at most 64, scoped by the projected turn id) and applies
-these rules:
+The reducer keeps open calls (calls with a `started` and no `finished` yet, at
+most 64, scoped by the projected turn id) and applies these rules:
+
+A guard-refused `PreToolUse` records a finish in the same dispatch. For a
+qualifying Stop, a later revision-bound native idle observation records
+`closed-at-turn-end` and closes every call still recorded, including calls left
+by earlier turns. Calls stay recorded without both: an interrupt, StopFailure
+or idle_prompt completion alone, a Stop with background tasks or an active Stop
+hook, and a busy or waiting native status. An
+oversized Claude `PostToolUse` or `PostToolUseFailure` result replaces its
+`tool_response` or `error` with `[oversized tool result]` before dispatch; the
+remaining metadata is limited to 1 MiB. A valid oversized result that formerly
+returned exit 65 can return 0 and finish its call.
 
 | Evidence | Rule |
 | --- | --- |

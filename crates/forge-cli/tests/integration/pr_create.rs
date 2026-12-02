@@ -361,6 +361,43 @@ fn pr_create_rejects_title_over_70_chars_with_data_exit() {
 }
 
 #[test]
+fn malformed_test_changes_report_the_line_and_example_in_text() {
+    let tempdir = make_git_repo("github.com", "sympoies/nils-cli");
+    let repo = tempdir.path().join("repo");
+    let body = tempdir.path().join("body.md");
+    fs::write(
+        &body,
+        "## Summary\nExample\n\n## Test plan\nTests\n\n## Test changes\nTests were updated.\n",
+    )
+    .unwrap();
+    let stub = StubEnv::new();
+    let out = run_forge_cli_in(
+        &stub,
+        &[
+            "--provider",
+            "github",
+            "pr",
+            "create",
+            "--head",
+            "feat/sample",
+            "--base",
+            "main",
+            "--title",
+            "Update",
+            "--kind",
+            "feature",
+            "--body-file",
+            body.to_str().unwrap(),
+        ],
+        Some(&repo),
+    );
+    assert_eq!(out.code, 65);
+    assert!(out.stderr.contains("## Test changes"), "{}", out.stderr);
+    assert!(out.stderr.contains("Tests were updated."), "{}", out.stderr);
+    assert!(out.stderr.contains("Example:"), "{}", out.stderr);
+}
+
+#[test]
 fn pr_create_rejects_body_and_body_file_conflict_with_usage_exit() {
     let tempdir = make_git_repo("github.com", "sympoies/nils-cli");
     let repo_path = tempdir.path().join("repo");

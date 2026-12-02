@@ -444,6 +444,7 @@ fn transition(
         let deadline = options
             .wait_idle
             .map(|seconds| Instant::now() + Duration::from_secs(seconds));
+        let mut last_refusal = None;
         loop {
             let result = (|| {
                 let _record_lock = match deadline {
@@ -464,9 +465,16 @@ fn transition(
                         .expect("wait requested")
                         .saturating_duration_since(Instant::now());
                     if remaining.is_zero() {
-                        return Err(idle_timeout(expected));
+                        return Err(idle_timeout_with_refusal(expected, &err));
                     }
+                    last_refusal = Some(err);
                     thread::sleep(remaining.min(Duration::from_millis(100)));
+                }
+                Err(err) if err.code() == "conversation-idle-timeout" && last_refusal.is_some() => {
+                    return Err(idle_timeout_with_refusal(
+                        expected,
+                        last_refusal.as_ref().unwrap(),
+                    ));
                 }
                 result => {
                     result?;
@@ -750,8 +758,15 @@ fn admit_clear(
                 activity::pending::claude_unsettled(context, current),
                 Some(Some(activity::pending::ClaudeUnsettled::CompletionEvidence))
             )
+            && activity::shadow::sample_claude_idle(context, current)
         {
-            activity::shadow::sample_claude_idle(context, current);
+            return Err(CliError::runtime(
+                "session-status-unknown",
+                "Claude idle probe timed out",
+                Some(
+                    json!({"id": current.id, "state": "unknown", "probe": "claude-agents", "outcome": "timeout"}),
+                ),
+            ));
         }
         crate::delete_recovery::check_claude_idle_and_composer(
             context,
@@ -839,10 +854,30 @@ fn waitable(err: &CliError) -> bool {
 }
 
 fn idle_timeout(record: &SessionRecord) -> CliError {
-    error(
+    CliError::runtime(
         "conversation-idle-timeout",
         "session did not become verifiably idle before the wait expired",
-        record,
+        Some(
+            json!({"id": record.id, "last_refusal_code": null, "state": null,
+            "state_reason": "deadline-expired-during-admission"}),
+        ),
+    )
+}
+
+fn idle_timeout_with_refusal(record: &SessionRecord, refusal: &CliError) -> CliError {
+    let state = refusal
+        .details()
+        .and_then(|details| details.get("state"))
+        .and_then(serde_json::Value::as_str);
+    CliError::runtime(
+        "conversation-idle-timeout",
+        "session did not become verifiably idle before the wait expired",
+        Some(
+            json!({"id": record.id, "last_refusal_code": refusal.code(), "state": state,
+            "probe": refusal.details().and_then(|d| d.get("probe")),
+            "outcome": refusal.details().and_then(|d| d.get("outcome")),
+            "state_reason": if state.is_none() { Some("refusal-has-no-state") } else { None }}),
+        ),
     )
 }
 

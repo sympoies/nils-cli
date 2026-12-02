@@ -57,6 +57,12 @@ impl OpenToolCalls {
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    pub(super) fn close_at_turn_end(&mut self) -> bool {
+        let closed = !self.0.is_empty();
+        self.0.clear();
+        closed
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

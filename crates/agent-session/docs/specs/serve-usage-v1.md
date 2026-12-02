@@ -13,7 +13,12 @@ server bearer, like every other authenticated route. Their response shapes
 match what a console edge already parses from the helpers they replace; the
 synthetic fixtures under `tests/fixtures/usage-v1/` pin that projection.
 
-**Usage.** `GET /usage/v1` returns the ordinary serve envelope with
+**Usage.** The optional `providers` query parameter selects a comma-separated subset of
+`codex,claude`, for example `?providers=codex&refresh=1`. Only selected slots are
+read and refreshed. Without it, both providers are returned in the usual order.
+Empty or unknown names return `400 invalid-query` with the allowed values.
+
+`GET /usage/v1` returns the ordinary serve envelope with
 `data.machine` and `data.usage`:
 
 ```json

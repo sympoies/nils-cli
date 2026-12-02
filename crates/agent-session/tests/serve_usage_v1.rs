@@ -342,6 +342,47 @@ fn usage_v1_requires_the_operator_bearer() {
 }
 
 #[test]
+fn usage_v1_filters_providers_without_refreshing_excluded_slots() {
+    for (selected, excluded) in [("codex", "claude"), ("claude", "codex")] {
+        let (tmp, stubs) = setup();
+        let serve = Serve::spawn(
+            tmp.path(),
+            &stubs,
+            &[("AGENT_SESSION_USAGE_V1_REFRESH_SECONDS", "1")],
+        );
+        let all = serve.usage("/usage/v1");
+        let entries = all["data"]["usage"]["providers"].as_array().unwrap();
+        assert!(entries.iter().any(|entry| entry["provider"] == selected));
+        assert!(entries.iter().any(|entry| entry["provider"] == excluded));
+        thread::sleep(Duration::from_millis(1200));
+        let filtered = serve.usage(&format!("/usage/v1?providers={selected}"));
+        let entries = filtered["data"]["usage"]["providers"].as_array().unwrap();
+        assert!(!entries.is_empty());
+        assert!(entries.iter().all(|entry| entry["provider"] == selected));
+        stubs.wait_for_calls(&format!("{selected}-cli"), "diag", 2);
+        assert_eq!(stubs.calls(&format!("{excluded}-cli"), "diag").len(), 1);
+        serve.usage(&format!("/usage/v1?providers={selected}&refresh=1"));
+        assert_eq!(stubs.calls(&format!("{excluded}-cli"), "diag").len(), 1);
+    }
+}
+
+#[test]
+fn usage_v1_rejects_invalid_provider_filters() {
+    let (tmp, stubs) = setup();
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+    for value in ["", "other", "codex,", ",claude"] {
+        let (status, body) = serve.get(&format!("/usage/v1?providers={value}"), Some(TOKEN));
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"]["code"], "invalid-query");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("codex") && message.contains("claude"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn usage_v1_projects_provider_clis_into_the_edge_contract() {
     let (tmp, stubs) = setup();
     let serve = Serve::spawn(tmp.path(), &stubs, &[]);
@@ -379,7 +420,8 @@ fn usage_v1_opt_in_forwards_usage_only_and_preserves_credit_status() {
             ("AGENT_SESSION_CODEX_RESET_ACCOUNTS", "alpha"),
         ],
     );
-    let body = serve.usage("/usage/v1");
+    let body = serve.usage("/usage/v1?providers=codex");
+    assert!(stubs.calls("claude-cli", "diag").is_empty());
     assert_eq!(
         body["data"]["usage"]["providers"][0]["reset_credits"],
         json!({"status": "not_queried"})
@@ -388,6 +430,12 @@ fn usage_v1_opt_in_forwards_usage_only_and_preserves_credit_status() {
         stubs.calls("codex-cli", "diag"),
         vec!["diag rate-limits --all --format json --no-refresh-auth --usage-only"]
     );
+    let all = serve.usage("/usage/v1");
+    assert_eq!(
+        all["data"]["usage"]["providers"][0],
+        body["data"]["usage"]["providers"][0]
+    );
+    assert_eq!(stubs.calls("codex-cli", "diag").len(), 1);
     stubs.answer("codex-diag", &diag_with_alpha_credits(1), 0);
     let (status, text) = serve.post(
         "/codex/reset/v1",

@@ -634,7 +634,8 @@ without extensions and v2 with category/provenance; it rejects version/field
 mismatches. Existing authenticated submission/relay/ingress routes are retained.
 Extended outbox records use `agent-session.federation-journal.v3`, retaining
 body-free category/provenance data. New source timestamp metadata uses journal
-v4; existing v1/v2/v3 remain readable. See [Mail audit v1](mail-audit-v1.md)
+v4; existing v2/v3 remain readable, and a v1 journal is refused with
+`federation-journal-retired-shape`. See [Mail audit v1](mail-audit-v1.md)
 for read-only owner projections and timestamp compatibility.
 
 Old tolerant projection readers can still read additive JSON; old stored

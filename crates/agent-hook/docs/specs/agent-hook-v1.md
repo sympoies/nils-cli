@@ -39,7 +39,7 @@ The CLI resolves only absolute XDG roots and rejects relative roots.
 | user config | `${XDG_CONFIG_HOME:-$HOME/.config}/agent-hook/config.toml` | 64 KiB, regular file, no symlink |
 | policy bundle | config-selected absolute path, normally below `${XDG_DATA_HOME:-$HOME/.local/share}/agent-hook/policies/` | 1 MiB, regular file, no symlink |
 | runtime state | `${XDG_STATE_HOME:-$HOME/.local/state}/agent-hook/` | directories `0700`, secret files `0600` |
-| provider payload | standard input | 1 MiB |
+| provider payload | standard input | 1 MiB of metadata; oversized Claude tool results are replaced by a bounded summary |
 | workspace-lease request | standard input | 256 KiB, strict duplicate-free JSON |
 | workspace-lease state | state-owned per-worktree JSON | 512 KiB, `0600`, keyed private identity |
 | workspace-recovery request | standard input | 64 KiB, strict duplicate-free JSON |
@@ -47,6 +47,11 @@ The CLI resolves only absolute XDG roots and rejects relative roots.
 | trace | state-owned JSONL | 256 entries, 256 KiB, redacted metadata only |
 | rule inventory | one policy bundle | 512 rules, unique IDs |
 | reason metadata | one aggregate decision | 64 reasons, 256 bytes per code/message |
+
+For Claude `PostToolUse` and `PostToolUseFailure`, an oversized `tool_response`
+or `error` is replaced with `[oversized tool result]` before dispatch. The
+remaining metadata stays within 1 MiB. A valid result that previously returned
+exit 65 solely for its size can now complete dispatch with exit 0.
 
 Unknown fields are rejected in every persisted/input schema. Service response
 envelopes are the compatibility exception: consumers accept additive envelope,

@@ -461,6 +461,7 @@ fn append_audit(record: &impl Serialize) -> Result<()> {
         serde_json::to_value(record).map_err(|_| Error::new("identity_audit_unavailable"))?;
     if let Some(object) = value.as_object_mut() {
         object.insert("caller_site".into(), caller_site::current().into());
+        object.insert("command".into(), caller_site::command().into());
     }
     let mut bytes =
         serde_json::to_vec(&value).map_err(|_| Error::new("identity_audit_unavailable"))?;

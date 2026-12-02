@@ -59,6 +59,7 @@ pub(super) struct Receipt {
     prompt_sent: Option<bool>,
     outcome: &'static str,
     error_code: Option<String>,
+    idle_diagnostic: Option<serde_json::Value>,
     started_at: String,
     clear_submitted_at: Option<String>,
     clear_confirmed_at: Option<String>,
@@ -106,6 +107,7 @@ impl Attempt {
                 prompt_sent: Some(false),
                 outcome: "admitting",
                 error_code: None,
+                idle_diagnostic: None,
                 started_at: Timestamp::now().to_string(),
                 clear_submitted_at: None,
                 clear_confirmed_at: None,
@@ -220,6 +222,18 @@ impl Attempt {
             Err(_) => self.receipt.outcome,
         };
         self.receipt.error_code = result.as_ref().err().map(|err| err.code().to_owned());
+        if let Err(err) = &result
+            && err.code() == "conversation-idle-timeout"
+            && let Some(details) = err.details()
+        {
+            self.receipt.idle_diagnostic = Some(json!({
+                "last_refusal_code": details.get("last_refusal_code"),
+                "state": details.get("state"),
+                "state_reason": details.get("state_reason"),
+                "probe": details.get("probe"),
+                "outcome": details.get("outcome"),
+            }));
+        }
         let path = crate::display_path(&self.path);
         if let Err(mut err) = self.write() {
             let details = err.details_mut().get_or_insert_with(|| json!({}));

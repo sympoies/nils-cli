@@ -24,6 +24,9 @@ on:
 
 jobs:
   publish:
+    concurrency:
+      group: crates-io-publication
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:
       contents: read

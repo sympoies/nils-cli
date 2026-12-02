@@ -9,6 +9,16 @@ pub const CALLER_SITE_ENV: &str = "FORGE_CALLER_SITE";
 pub const MAX_LEN: usize = 64;
 
 static CURRENT: Mutex<Option<String>> = Mutex::new(None);
+static COMMAND: Mutex<Option<String>> = Mutex::new(None);
+
+/// Set the parsed command path for subsequent audit records.
+pub fn set_command(command: Option<String>) {
+    *COMMAND.lock().unwrap_or_else(|e| e.into_inner()) = command;
+}
+
+pub(super) fn command() -> Option<String> {
+    COMMAND.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 /// True for a non-empty token of at most [`MAX_LEN`] bytes drawn from `[a-z0-9._:-]`.
 pub fn valid(label: &str) -> bool {

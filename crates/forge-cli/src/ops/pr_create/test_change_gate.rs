@@ -5,7 +5,7 @@ use std::process::Command;
 use crate::config::{ForgeConfig, TestFirstPolicy};
 use crate::error::ForgeError;
 use crate::ops::pr_review_handoff::test_integrity::{
-    declarations, diff, test_only_evidence, validate_declarations,
+    declarations, diff, test_only_evidence, validate_body_sections,
 };
 use crate::provider::{Provider, ProviderContext};
 use crate::validations::PrKind;
@@ -131,10 +131,7 @@ fn dedicated_test_path(path: &str) -> bool {
 }
 
 pub(crate) fn validate_body(kind: PrKind, body: &str) -> Result<(), ForgeError> {
-    if kind != PrKind::Test {
-        return Ok(());
-    }
-    if declarations(body).trim().is_empty() {
+    if kind == PrKind::Test && declarations(body).trim().is_empty() {
         return Err(ForgeError::validation(
             super::schema_err(),
             "test_changes_undeclared",
@@ -142,7 +139,7 @@ pub(crate) fn validate_body(kind: PrKind, body: &str) -> Result<(), ForgeError> 
             None,
         ));
     }
-    validate_declarations(body)
+    validate_body_sections(body)
 }
 
 fn comparison_diff(

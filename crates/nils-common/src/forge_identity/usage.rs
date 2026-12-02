@@ -1,4 +1,4 @@
-//! Read-only summary of identity audit records grouped by principal and caller label.
+//! Read-only summary of identity audit records grouped by principal, caller label, and command.
 //!
 //! One `authorized` record is one provider call that identity policy allowed. Any record
 //! that is neither `authorized` nor an `execution_*` follow-up is a refusal. Execution
@@ -11,11 +11,12 @@ use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 
-/// Usage of one principal and caller label. `None` is an unset label or principal.
+/// Usage of one principal, caller label, and command. `None` denotes an unset or unknown value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Group {
     pub principal: Option<String>,
     pub caller_site: Option<String>,
+    pub command: Option<String>,
     pub calls: u64,
     pub refused: u64,
 }
@@ -38,8 +39,10 @@ pub fn summarize(since: Timestamp, until: Timestamp) -> Result<Usage> {
     summarize_dir(&state.join("forge-cli"), since, until)
 }
 
+type GroupKey = (Option<String>, Option<String>, Option<String>);
+
 fn summarize_dir(dir: &Path, since: Timestamp, until: Timestamp) -> Result<Usage> {
-    let mut groups: BTreeMap<(Option<String>, Option<String>), (u64, u64)> = BTreeMap::new();
+    let mut groups: BTreeMap<GroupKey, (u64, u64)> = BTreeMap::new();
     let mut unparsed = 0;
     let names = std::iter::once(audit_log::ACTIVE_NAME.to_owned()).chain(
         (1..=audit_log::LIMITS.kept_rotated).map(|i| format!("{}.{i}", audit_log::ACTIVE_NAME)),
@@ -71,7 +74,7 @@ fn summarize_dir(dir: &Path, since: Timestamp, until: Timestamp) -> Result<Usage
             }
             let text = |key: &str| record[key].as_str().map(str::to_owned);
             let counts = groups
-                .entry((text("principal"), text("caller_site")))
+                .entry((text("principal"), text("caller_site"), text("command")))
                 .or_default();
             match record["outcome"].as_str() {
                 Some("authorized") => counts.0 += 1,
@@ -82,12 +85,15 @@ fn summarize_dir(dir: &Path, since: Timestamp, until: Timestamp) -> Result<Usage
     }
     let groups: Vec<Group> = groups
         .into_iter()
-        .map(|((principal, caller_site), (calls, refused))| Group {
-            principal,
-            caller_site,
-            calls,
-            refused,
-        })
+        .map(
+            |((principal, caller_site, command), (calls, refused))| Group {
+                principal,
+                caller_site,
+                command,
+                calls,
+                refused,
+            },
+        )
         .filter(|g| g.calls + g.refused > 0)
         .collect();
     Ok(Usage {
@@ -115,6 +121,7 @@ mod tests {
         Group {
             principal: p.map(Into::into),
             caller_site: c.map(Into::into),
+            command: None,
             calls,
             refused,
         }

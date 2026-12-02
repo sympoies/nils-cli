@@ -40,7 +40,7 @@ validations_catalog:
     error_kind: body_missing_test_plan
     exit: DATA
   body_test_changes:
-    rule: "test-kind creation and delivery require a non-empty ## Test changes section using standard declaration rows or None. when there are no findings"
+    rule: "create, deliver and body edits validate Test changes and Provenance import with the review declaration parsers; test-kind creation and delivery additionally require non-empty Test changes"
     error_kind: test_changes_undeclared
     exit: DATA
   title_length:
@@ -525,7 +525,7 @@ operations:
       - no_agent_attribution # title + body
       - body_summary
       - body_test_plan
-      - body_test_changes # test kind only
+      - body_test_changes
       - label_catalog # only when --strict-labels is set
       - worktree_clean
       - head_pushed
@@ -624,6 +624,7 @@ operations:
       - no_agent_attribution # title when --title; body when --body / --body-file
       - body_summary   # when --body or --body-file supplied
       - body_test_plan # when --body or --body-file supplied
+      - body_test_changes # when --body or --body-file supplied
     backends:
       github: { program: gh,   argv: [pr, edit,   "{id}"] }
       gitlab: { program: glab, argv: [mr, update, "{id}"] }
