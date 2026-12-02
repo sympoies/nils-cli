@@ -92,7 +92,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
             return Ok(1);
         }
     };
-    let mut matched: Option<(String, MatchMode)> = None;
+    let mut matched: Option<(String, MatchMode, Option<String>)> = None;
 
     for entry in entries.flatten() {
         let path = entry.path();
@@ -127,7 +127,11 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
             } else {
                 MatchMode::Identity
             };
-            matched = Some((file_name(&path), mode));
+            matched = Some((
+                file_name(&path),
+                mode,
+                auth::email_from_auth_file(&path).ok().flatten(),
+            ));
             break;
         }
 
@@ -150,12 +154,16 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
             }
         };
         if candidate_hash == auth_hash {
-            matched = Some((file_name(&path), MatchMode::Exact));
+            matched = Some((
+                file_name(&path),
+                MatchMode::Exact,
+                auth::email_from_auth_file(&path).ok().flatten(),
+            ));
             break;
         }
     }
 
-    if let Some((secret_name, mode)) = matched {
+    if let Some((secret_name, mode, email)) = matched {
         if output_json {
             let match_mode = match mode {
                 MatchMode::Exact => "exact",
@@ -168,6 +176,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
                     matched: true,
                     matched_secret: Some(secret_name),
                     match_mode: Some(match_mode.to_string()),
+                    email,
                 },
             )?;
         } else {

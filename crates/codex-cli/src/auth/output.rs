@@ -108,6 +108,8 @@ pub struct AuthCurrentResult {
     pub matched_secret: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub match_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

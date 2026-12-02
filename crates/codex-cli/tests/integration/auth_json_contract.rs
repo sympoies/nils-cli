@@ -114,6 +114,33 @@ fn auth_json_contract_current_success_includes_stable_fields() {
     assert_eq!(payload["ok"], true);
     assert_eq!(payload["result"]["matched"], true);
     assert_eq!(payload["result"]["matched_secret"], "alpha.json");
+    assert_eq!(payload["result"]["email"], "alpha@example.com");
+    assert!(!stdout(&output).contains(&token(PAYLOAD_ALPHA)));
+    assert!(!stdout(&output).contains("refresh_a"));
+}
+
+#[test]
+fn auth_current_omits_unknown_email() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    fs::create_dir_all(&secrets).expect("secrets dir");
+    let auth_file = dir.path().join("auth.json");
+    let content = r#"{"tokens":{"access_token":"fake-access","refresh_token":"fake-refresh"}}"#;
+    fs::write(&auth_file, content).expect("write auth");
+    fs::write(secrets.join("account.json"), content).expect("write secret");
+    let output = run(
+        &["auth", "current", "--format", "json"],
+        &[
+            ("CODEX_AUTH_FILE", &auth_file),
+            ("CODEX_SECRET_DIR", &secrets),
+        ],
+    );
+    assert_eq!(output.code, 0);
+    let raw = stdout(&output);
+    let payload: Value = serde_json::from_str(&raw).expect("json");
+    assert!(payload["result"].get("email").is_none());
+    assert!(!raw.contains("fake-access"));
+    assert!(!raw.contains("fake-refresh"));
 }
 
 #[test]
