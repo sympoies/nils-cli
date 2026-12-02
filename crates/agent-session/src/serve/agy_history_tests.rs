@@ -15,6 +15,7 @@ struct Fixture {
     root: PathBuf,
     registry: PathBuf,
     app: Router,
+    catalog: Arc<HistoryCatalog>,
 }
 
 impl Fixture {
@@ -30,12 +31,14 @@ impl Fixture {
             provider_history::star_root(&registry),
         )
         .with_session_state_dir(registry.clone());
-        Arc::get_mut(&mut state).unwrap().history_catalog = Arc::new(catalog);
+        let catalog = Arc::new(catalog);
+        Arc::get_mut(&mut state).unwrap().history_catalog = Arc::clone(&catalog);
         let fixture = Self {
             temp,
             root,
             registry,
             app: super::super::router(state),
+            catalog,
         };
         fixture.bind("managed-agy", ID);
         fixture.bind("other-agy", OTHER);
@@ -202,6 +205,12 @@ async fn agy_transcript_refuses_wrong_identity() {
 
     let path = fixture.registry.join("sessions/managed-agy/session.json");
     let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let original = record.clone();
+    record["provider_resume"]["session_id"] = json!(OTHER);
+    fs::write(&path, record.to_string()).unwrap();
+    assert_eq!(fixture.messages(ID, "").await.0, StatusCode::NOT_FOUND);
+
+    record = original;
     record["id"] = json!("wrong-registry-id");
     fs::write(path, record.to_string()).unwrap();
     assert_eq!(fixture.messages(ID, "").await.0, StatusCode::NOT_FOUND);
@@ -215,6 +224,12 @@ async fn agy_transcript_refuses_unsafe_path() {
     let outside = fixture.temp.path().join("outside.jsonl");
     fs::rename(&file, &outside).unwrap();
     symlink(&outside, &file).unwrap();
+    let (status, response) = fixture.messages(ID, "").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!response.to_string().contains("outside-canary"));
+    fs::remove_file(&file).unwrap();
+
+    fs::hard_link(&outside, &file).unwrap();
     let (status, response) = fixture.messages(ID, "").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!response.to_string().contains("outside-canary"));
@@ -278,7 +293,11 @@ async fn agy_transcript_refuses_replaced_and_truncated_cursors() {
         StatusCode::BAD_REQUEST
     );
     fs::rename(&path, path.with_extension("previous")).unwrap();
-    fs::write(&path, pair()).unwrap();
+    fs::write(
+        &path,
+        format!("{}{}\n", pair(), assistant("longer replacement")),
+    )
+    .unwrap();
     assert_eq!(
         fixture.messages(ID, &forward).await.0,
         StatusCode::BAD_REQUEST
@@ -349,4 +368,162 @@ async fn agy_transcript_privacy_canaries_stay_outside_the_projection() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(!denied.to_string().contains("visible"));
     assert!(!denied.to_string().contains("private-"));
+}
+
+#[tokio::test]
+async fn agy_transcript_refuses_unrecognized_prompt_shapes() {
+    let fixture = Fixture::new();
+    let rows = [
+        "<UNKNOWN_BLOCK>private-unknown</UNKNOWN_BLOCK><USER_REQUEST>visible</USER_REQUEST>",
+        "<ENVELOPE><USER_REQUEST>private-nested</USER_REQUEST></ENVELOPE>",
+        "private-preamble\n<USER_REQUEST>visible</USER_REQUEST>",
+        "<USER_REQUEST>private-truncated</USER_REQUEST>private-trailer",
+        "<USER_REQUEST><ADDITIONAL_METADATA>private-inside</ADDITIONAL_METADATA></USER_REQUEST>",
+    ];
+    let contents = rows
+        .iter()
+        .map(|text| format!("{}\n", row("USER_INPUT", "USER_EXPLICIT", text)))
+        .collect::<String>();
+    fixture.write(ID, &contents);
+    for query in ["parts=v1", "direction=latest&parts=v1"] {
+        let page = fixture.page(ID, query).await;
+        let messages = page["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), rows.len());
+        for message in messages {
+            assert_eq!(message["role"], "notice");
+            assert_eq!(message["parts"][0]["kind"], "notice");
+        }
+        assert!(!page.to_string().contains("private-"));
+    }
+}
+
+#[tokio::test]
+async fn agy_transcript_requires_canonical_identity_and_acp_capture() {
+    for (id, capture_method) in [
+        (ID.to_ascii_uppercase(), "agy-acp-session-new"),
+        (ID.to_string(), "unverified"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.bind("managed-agy", &id);
+        let path = fixture.registry.join("sessions/managed-agy/session.json");
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["provider_resume"]["capture_method"] = json!(capture_method);
+        fs::write(path, record.to_string()).unwrap();
+        fixture.write(&id, &pair());
+        assert_eq!(fixture.messages(&id, "").await.0, StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn agy_transcript_refuses_a_modified_cursor_proof() {
+    let fixture = Fixture::new();
+    fixture.write(ID, &pair());
+    let page = fixture.page(ID, "limit=1").await;
+    let mut cursor = page["next_cursor"].as_str().unwrap().to_string();
+    assert_eq!(
+        fixture.page(ID, &format!("cursor={cursor}")).await["messages"][0]["role"],
+        "assistant"
+    );
+    let last = cursor.pop().unwrap();
+    cursor.push(if last == '0' { '1' } else { '0' });
+    assert_eq!(
+        fixture.messages(ID, &format!("cursor={cursor}")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[test]
+fn agy_transcript_refuses_a_file_replaced_during_the_read() {
+    let fixture = Fixture::new();
+    let file = fixture.write(ID, &pair());
+    let history = provider_history::stable_history_id("agy", None, ID);
+    provider_history::after_read_for_test(move || {
+        fs::rename(&file, file.with_extension("previous")).unwrap();
+        fs::write(file, pair()).unwrap();
+    });
+    assert!(matches!(
+        fixture
+            .catalog
+            .messages(&history, None, 2, HistoryMessageDirection::Forward),
+        Err(HistoryError::Io)
+    ));
+}
+
+#[test]
+fn agy_transcript_refuses_a_launch_replaced_during_the_read() {
+    let fixture = Fixture::new();
+    fixture.write(ID, &pair());
+    let path = fixture.registry.join("sessions/managed-agy/session.json");
+    let history = provider_history::stable_history_id("agy", None, ID);
+    provider_history::after_read_for_test(move || {
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["runtime"]["launch_id"] = json!("replacement-fixture-launch");
+        fs::write(path, record.to_string()).unwrap();
+    });
+    assert!(matches!(
+        fixture
+            .catalog
+            .messages(&history, None, 2, HistoryMessageDirection::Forward),
+        Err(HistoryError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn agy_transcript_applies_row_and_text_limits_in_both_directions() {
+    let fixture = Fixture::new();
+    let cap = crate::provider_prompt::row_classes::HISTORY_TEXT_CHARS;
+    let visible = "x".repeat(cap + 1);
+    let oversized = format!("private-{}", "y".repeat(1 << 20));
+    fixture.write(
+        ID,
+        &format!("{}\n{}\n", assistant(&visible), assistant(&oversized)),
+    );
+    for query in ["", "direction=latest"] {
+        let page = fixture.page(ID, query).await;
+        let messages = page["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["text"].as_str().unwrap().chars().count(), cap);
+    }
+}
+
+#[tokio::test]
+async fn agy_transcript_bounds_a_forward_scan_without_a_line_boundary() {
+    let fixture = Fixture::new();
+    fixture.write(
+        ID,
+        &format!("{}\n{}", assistant(&"x".repeat(17 << 20)), pair()),
+    );
+    let (status, body) = fixture.messages(ID, "").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["error"]["code"], "history-read-failed");
+}
+
+#[tokio::test]
+async fn agy_transcript_continuation_places_mailbox_events_once() {
+    let fixture = Fixture::new();
+    fixture.write(ID, &pair());
+    let history = provider_history::stable_history_id("agy", None, ID);
+    let ledger = fixture
+        .registry
+        .join(format!("history/mailbox-reads/{history}.jsonl"));
+    fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+    let anchor = format!("{}\n", user("first question")).len();
+    let event = json!({
+        "op": "create",
+        "message_id": "11111111-1111-4111-8111-111111111111",
+        "sender": {"kind":"session", "machine":"machine-a", "session_id":"sender-1"},
+        "category": "handoff",
+        "body": "fixture mailbox read\n",
+        "anchor": anchor,
+        "created_at_ms": 1_793_000_000_000_i64,
+        "acknowledged": false,
+    });
+    fs::write(ledger, format!("{event}\n")).unwrap();
+    let first = fixture.page(ID, "limit=1").await;
+    assert_eq!(first["messages"][0]["role"], "user");
+    assert_eq!(first["messages"][1]["role"], "notice");
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let second = fixture.page(ID, &format!("limit=1&cursor={cursor}")).await;
+    assert_eq!(second["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(second["messages"][0]["role"], "assistant");
 }

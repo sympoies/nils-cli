@@ -14,6 +14,7 @@
 
 - Synthetic HTTP history tests exercise paging, identity, path, incomplete
   rows, replacement, truncation and privacy.
+- The disposable real-agy transcript smoke is pending post-merge acceptance.
 
 ### Links
 

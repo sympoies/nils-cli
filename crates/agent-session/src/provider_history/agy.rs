@@ -167,6 +167,12 @@ impl HistoryCatalog {
             let offset = value.parse().map_err(|_| HistoryError::Io)?;
             *value = snapshot.cursor(offset)?;
         }
+        #[cfg(test)]
+        AFTER_READ.with(|slot| {
+            if let Some(replace) = slot.take() {
+                replace();
+            }
+        });
         let (mut current, current_len) =
             open_transcript(home, &relative).map_err(|_| HistoryError::Io)?;
         let current_generation = incremental_file_generation(&current, current_len)?;
@@ -386,33 +392,48 @@ pub(super) fn project(
     })
 }
 
+const USER_METADATA_BLOCKS: [(&str, &str); 2] = [
+    ("<ADDITIONAL_METADATA>", "</ADDITIONAL_METADATA>"),
+    ("<USER_SETTINGS_CHANGE>", "</USER_SETTINGS_CHANGE>"),
+];
+
 fn user_text(content: &str) -> Option<&str> {
     const OPEN: &str = "<USER_REQUEST>";
     const CLOSE: &str = "</USER_REQUEST>";
-    const METADATA: [(&str, &str); 2] = [
-        ("<ADDITIONAL_METADATA>", "</ADDITIONAL_METADATA>"),
-        ("<USER_SETTINGS_CHANGE>", "</USER_SETTINGS_CHANGE>"),
-    ];
 
-    let original = content.trim_start();
-    let mut remainder = original;
+    let body = after_user_metadata(content)?.strip_prefix(OPEN)?;
+    let (request, suffix) = body.split_once(CLOSE)?;
+    if !after_user_metadata(suffix)?.is_empty()
+        || request.contains(OPEN)
+        || USER_METADATA_BLOCKS
+            .iter()
+            .any(|(opening, closing)| request.contains(opening) || request.contains(closing))
+    {
+        return None;
+    }
+    Some(request)
+}
+
+fn after_user_metadata(content: &str) -> Option<&str> {
+    let mut remainder = content.trim_start();
     // A request-looking string inside a metadata block is still metadata.
-    while let Some((body, closing)) = METADATA
+    while let Some((body, closing)) = USER_METADATA_BLOCKS
         .iter()
         .find_map(|(opening, closing)| remainder.strip_prefix(opening).map(|body| (body, closing)))
     {
         remainder = body.split_once(closing)?.1.trim_start();
     }
-    let text = if let Some(body) = remainder.strip_prefix(OPEN) {
-        body.split_once(CLOSE)?.0
-    } else if remainder == original {
-        content
-    } else {
-        return None;
+    Some(remainder)
+}
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {
+        std::cell::RefCell::new(None)
     };
-    // A malformed wrapper must not expose the provider's adjacent blocks.
-    (!METADATA
-        .iter()
-        .any(|(opening, closing)| text.contains(opening) || text.contains(closing)))
-    .then_some(text)
+}
+
+#[cfg(test)]
+pub(crate) fn after_read_for_test(action: impl FnOnce() + 'static) {
+    AFTER_READ.with(|slot| assert!(slot.replace(Some(Box::new(action))).is_none()));
 }
