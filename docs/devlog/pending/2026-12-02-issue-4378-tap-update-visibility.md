@@ -12,7 +12,8 @@
 
 ### Evidence
 
-- Synthetic workflow fixtures cover cancelled and successful tap runs.
+- Synthetic workflow fixtures cover cancelled and successful tap runs. The
+  baseline failure was reproduced after implementation.
 
 ### Links
 

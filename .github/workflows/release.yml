@@ -448,17 +448,17 @@ jobs:
                 }));
               }
               if (run.status !== "completed") {
-                core.warning(`Tap update still pending after 30 minutes: ${created.html_url}. Check the run and re-run failed jobs if needed.`);
+                core.warning(`Tap update still pending after 30 minutes: ${created.html_url}. Re-run failed jobs only if the current formula is not newer than this release.`);
               } else if (run.conclusion !== "success") {
                 const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
                   owner: "sympoies", repo: "homebrew-tap", run_id: created.id, per_page: 100,
                 });
                 const failed = jobs.filter((job) => ["failure", "cancelled", "timed_out", "action_required"].includes(job.conclusion));
                 const names = failed.map((job) => `${job.name} (${job.conclusion})`).join(", ") || "inspect jobs in the run";
-                core.warning(`Tap update ${run.conclusion}: ${created.html_url}. Failed jobs: ${names}. Re-run the failed jobs from the tap run.`);
+                core.warning(`Tap update ${run.conclusion}: ${created.html_url}. Failed jobs: ${names}. Re-run failed jobs only if the current formula is not newer than this release.`);
               } else {
                 core.info(`Tap update succeeded for ${tag}: ${created.html_url}`);
               }
             } catch (error) {
-              core.warning(`Could not verify tap update ${created.html_url}: ${error.message}. Inspect the run and re-run failed jobs if needed.`);
+              core.warning(`Could not verify tap update ${created.html_url}: ${error.message}. Inspect the run. Re-run failed jobs only if the current formula is not newer than this release.`);
             }
