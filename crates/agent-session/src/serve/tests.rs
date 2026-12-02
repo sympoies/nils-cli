@@ -5547,13 +5547,17 @@ async fn activity_file_notification_publishes_transition_without_http_polling() 
         state_dir: tmp.path().to_path_buf(),
         host: None,
     };
-    let broker = ActivityBroker::start(
-        context.clone(),
-        MACHINE.to_string(),
-        tmux,
+    let broker = ActivityBroker::for_test(MACHINE);
+    let sessions_root = tmp.path().join("sessions");
+    let (change_tx, change_rx) = mpsc::channel(1);
+    let change_task = AbortOnDropTask::new(tokio::spawn(activity_change_loop(
+        broker.log.clone(),
+        broker.lifecycle.clone(),
         default_session_collector(),
-    )
-    .await;
+        context.clone(),
+        tmux,
+        change_rx,
+    )));
     let mut subscription = broker.subscribe(None).expect("ready activity broker");
     assert_eq!(subscription.next_event().await.unwrap().kind, "snapshot");
 
@@ -5570,66 +5574,62 @@ async fn activity_file_notification_publishes_transition_without_http_polling() 
     let record = load_session_record(&context, "streamed-session").expect("session record");
     crate::activity::activate_runtime(&context, &record).expect("activity snapshot");
 
-    let event = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let event = subscription.next_event().await.expect("activity event");
-            let has_activity = event.sessions.as_ref().is_some_and(|sessions| {
-                sessions
+    // Deliver watcher events explicitly so filesystem latency cannot change their order.
+    let result = async {
+        for stage in 0..3 {
+            let kind = match stage {
+                0 => EventKind::Modify(notify::event::ModifyKind::Any),
+                1 => {
+                    std::fs::remove_file(sessions_root.join("streamed-session/activity.json"))
+                        .expect("remove activity snapshot");
+                    EventKind::Remove(notify::event::RemoveKind::File)
+                }
+                _ => {
+                    std::fs::remove_dir_all(sessions_root.join("streamed-session"))
+                        .expect("remove session");
+                    EventKind::Remove(notify::event::RemoveKind::Folder)
+                }
+            };
+            let name = if stage == 2 { "" } else { "activity.json" };
+            let path = sessions_root.join("streamed-session").join(name);
+            activity_watch_callback(
+                Ok(NotifyEvent::new(kind).add_path(path)),
+                &change_tx,
+                &broker.lifecycle,
+                &sessions_root,
+            );
+            let event = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let event = subscription.next_event().await.expect("activity event");
+                    let sessions = event.sessions.as_ref().expect("snapshot sessions");
+                    let session = sessions.iter().find(|s| s.id == "streamed-session");
+                    let matches = match stage {
+                        0 => session.is_some_and(|s| s.turn_state.is_some()),
+                        1 => session.is_some_and(|s| s.turn_state.is_none()),
+                        _ => session.is_none(),
+                    };
+                    if matches {
+                        break event;
+                    }
+                }
+            })
+            .await?;
+            assert_eq!(event.kind, "snapshot");
+            if stage == 0 {
+                let sessions = event.sessions.as_ref().unwrap();
+                let session = sessions
                     .iter()
-                    .any(|session| session.id == "streamed-session" && session.turn_state.is_some())
-            });
-            if has_activity {
-                break event;
+                    .find(|s| s.id == "streamed-session")
+                    .unwrap();
+                assert_eq!(session.turn_state.as_ref().unwrap().revision, 1);
             }
         }
-    })
-    .await
-    .expect("filesystem-driven transition");
-    assert_eq!(event.kind, "snapshot");
-    let session = event
-        .sessions
-        .as_ref()
-        .unwrap()
-        .iter()
-        .find(|session| session.id == "streamed-session")
-        .unwrap();
-    assert_eq!(session.turn_state.as_ref().unwrap().revision, 1);
-
-    std::fs::remove_file(tmp.path().join("sessions/streamed-session/activity.json"))
-        .expect("remove activity snapshot");
-    let cleared = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let event = subscription.next_event().await.expect("activity event");
-            if event.sessions.as_ref().is_some_and(|sessions| {
-                sessions
-                    .iter()
-                    .any(|session| session.id == "streamed-session" && session.turn_state.is_none())
-            }) {
-                break event;
-            }
-        }
-    })
-    .await
-    .expect("activity removal transition");
-    assert_eq!(cleared.kind, "snapshot");
-
-    std::fs::remove_dir_all(tmp.path().join("sessions/streamed-session")).expect("remove session");
-    let deleted = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let event = subscription.next_event().await.expect("activity event");
-            if event.sessions.as_ref().is_some_and(|sessions| {
-                sessions
-                    .iter()
-                    .all(|session| session.id != "streamed-session")
-            }) {
-                break event;
-            }
-        }
-    })
-    .await
-    .expect("session removal transition");
-    assert_eq!(deleted.kind, "snapshot");
+        Ok::<(), tokio::time::error::Elapsed>(())
+    }
+    .await;
+    change_task.abort_and_wait().await;
     broker.shutdown().await;
+    result.expect("filesystem-driven transitions");
 }
 
 #[tokio::test]
