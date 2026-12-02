@@ -15,6 +15,12 @@ fn trusted_file(metadata: &fs::Metadata, uid: u32) -> bool {
         && metadata.len() <= LIMIT
 }
 
+fn trusted_directory(metadata: &fs::Metadata, uid: u32) -> bool {
+    metadata.is_dir()
+        && metadata.permissions().mode() & 0o022 == 0
+        && (metadata.uid() == 0 || metadata.uid() == uid)
+}
+
 fn untrusted() -> HookError {
     HookError::data(
         "provider-config-untrusted",
@@ -63,10 +69,7 @@ fn resolve_link(path: &Path) -> Result<PathBuf, HookError> {
             target_parts.append(&mut pending);
             pending = target_parts;
         } else if !pending.is_empty() {
-            if !metadata.is_dir()
-                || metadata.permissions().mode() & 0o022 != 0
-                || (metadata.uid() != 0 && metadata.uid() != unsafe { libc::geteuid() })
-            {
+            if !trusted_directory(&metadata, unsafe { libc::geteuid() }) {
                 return Err(untrusted());
             }
         } else if !trusted_file(&metadata, unsafe { libc::geteuid() }) {
@@ -131,6 +134,20 @@ pub(super) fn read_optional_config(path: &Path) -> Result<Option<Vec<u8>>, HookE
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn foreign_owned_directory_is_untrusted() {
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let metadata = directory.path().metadata().unwrap();
+        assert!(trusted_directory(&metadata, metadata.uid()));
+        assert!(!trusted_directory(
+            &metadata,
+            metadata.uid().wrapping_add(1)
+        ));
+    }
+
     #[test]
     fn foreign_owned_target_is_untrusted() {
         let file = tempfile::NamedTempFile::new().unwrap();

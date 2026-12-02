@@ -181,8 +181,8 @@ fn doctor_rejects_unsafe_symlink_targets() {
     );
     assert_eq!(fs::read(unsafe_dir.join("target.json")).unwrap(), bytes);
     fs::remove_file(&link).unwrap();
-    let intermediate = fixture.root.join("intermediate");
-    symlink(unsafe_dir.join("target.json"), &intermediate).unwrap();
+    let intermediate = unsafe_dir.join("intermediate");
+    symlink(&target, &intermediate).unwrap();
     symlink(&intermediate, &link).unwrap();
     assert_eq!(
         run().stdout_json()["error"]["code"],
@@ -341,6 +341,35 @@ fn foreign_owned_symlink_target_is_refused() {
     assert_eq!(metadata.uid(), 0);
     assert_eq!(metadata.mode() & 0o022, 0);
     symlink(target, account.join("settings.json")).unwrap();
+    let result = fixture.run_with_env(
+        &["doctor", "--product", "claude", "--format", "json"],
+        None,
+        &[("CLAUDE_CONFIG_DIR", account.to_str().unwrap())],
+    );
+    assert_eq!(
+        result.stdout_json()["error"]["code"],
+        "provider-config-untrusted"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn foreign_owned_intermediate_link_is_refused() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let fixture = Fixture::new_with_trusted_parents(POLICY);
+    let account = fixture.root.join("account");
+    fs::create_dir_all(&account).unwrap();
+    let target = fixture.root.join("settings.json");
+    fs::write(&target, "{}\n").unwrap();
+    Fixture::set_private(&target);
+    assert_eq!(fs::symlink_metadata("/proc/self").unwrap().uid(), 0);
+    symlink(
+        "/proc/self/cwd/settings.json",
+        account.join("settings.json"),
+    )
+    .unwrap();
     let result = fixture.run_with_env(
         &["doctor", "--product", "claude", "--format", "json"],
         None,
