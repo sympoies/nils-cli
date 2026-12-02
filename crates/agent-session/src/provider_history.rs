@@ -1,7 +1,10 @@
 #[cfg(test)]
 use history_images::normalize_message;
+mod agy;
 mod catalog_scan;
 use catalog_scan::scan_catalog;
+#[cfg(test)]
+use exact_lookup::{enrich_latest_prompt_previews, enrich_latest_prompt_previews_with};
 mod exact_lookup;
 pub(crate) mod history_images;
 use exact_lookup::inspect_history_file;
@@ -147,6 +150,8 @@ pub(crate) struct HistorySession {
     pub(crate) transcript_path: PathBuf,
     #[serde(skip)]
     incremental_catalog_stamp: String,
+    #[serde(skip)]
+    agy_session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -454,6 +459,7 @@ impl HistoryCatalog {
                             .and_then(|archive| archive.session_id.clone()),
                         archived_title_state: archive.and_then(|archive| archive.title_state),
                         transcript_path: source.root.clone(),
+                        agy_session_id: None,
                         incremental_catalog_stamp: item.revision,
                     });
                 }
@@ -1425,66 +1431,6 @@ fn first_prompt(
         return Some(truncate_chars(prompt.text.trim(), MAX_PREVIEW_CHARS));
     }
     None
-}
-
-fn enrich_latest_prompt_previews(
-    sessions: &mut [HistorySession],
-    cache: &mut HashMap<PathBuf, LatestPromptCacheEntry>,
-) {
-    enrich_latest_prompt_previews_with(sessions, cache, |source, budget| {
-        read_last_prompt(source, budget)
-            .map(|prompt| truncate_chars(prompt.text.trim(), MAX_PREVIEW_CHARS))
-    });
-}
-
-fn enrich_latest_prompt_previews_with<F>(
-    sessions: &mut [HistorySession],
-    cache: &mut HashMap<PathBuf, LatestPromptCacheEntry>,
-    mut read_preview: F,
-) where
-    F: FnMut(&ProviderPromptSource, usize) -> Option<String>,
-{
-    if cache.len() > LATEST_PREVIEW_CACHE_MAX_ENTRIES {
-        cache.clear();
-    }
-
-    let budget =
-        LATEST_PREVIEW_SESSION_MAX_BYTES.min(LATEST_PREVIEW_PAGE_MAX_BYTES / sessions.len().max(1));
-    if budget == 0 {
-        return;
-    }
-    for session in sessions.iter_mut() {
-        let Ok(metadata) = fs::metadata(&session.transcript_path) else {
-            continue;
-        };
-        let len = metadata.len();
-        let modified = metadata.modified().ok();
-        if let Some(entry) = cache.get(&session.transcript_path)
-            && entry.len == len
-            && entry.modified == modified
-            && (entry.preview.is_some()
-                || entry.scanned_bytes >= usize::try_from(len).unwrap_or(usize::MAX).min(budget))
-        {
-            session.last_user_prompt_preview = entry.preview.clone();
-            continue;
-        }
-        let preview = ProviderPromptSource::for_history(
-            &session.provider,
-            session.provider_session_id.clone(),
-            session.transcript_path.clone(),
-        )
-        .and_then(|source| read_preview(&source, budget));
-        session.last_user_prompt_preview = preview.clone();
-        cache.insert(
-            session.transcript_path.clone(),
-            LatestPromptCacheEntry {
-                len,
-                modified,
-                scanned_bytes: usize::try_from(len).unwrap_or(usize::MAX).min(budget),
-                preview,
-            },
-        );
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2519,6 +2465,7 @@ mod tests {
             archived_session_id: None,
             archived_title_state: None,
             transcript_path: PathBuf::new(),
+            agy_session_id: None,
             incremental_catalog_stamp: String::new(),
         }
     }
@@ -4521,6 +4468,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
                 archived_session_id: None,
                 archived_title_state: None,
                 transcript_path: PathBuf::new(),
+                agy_session_id: None,
                 incremental_catalog_stamp: String::new(),
             }],
             incremental_segments: BTreeMap::new(),

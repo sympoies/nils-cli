@@ -133,3 +133,7 @@ mod mailbox_read_events_route_tests;
 #[cfg(test)]
 #[path = "history_row_classes_tests.rs"]
 mod history_row_classes_tests;
+
+#[cfg(test)]
+#[path = "agy_history_tests.rs"]
+mod agy_history_tests;

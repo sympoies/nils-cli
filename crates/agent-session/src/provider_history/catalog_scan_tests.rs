@@ -104,7 +104,7 @@ fn managed_probes_share_entry_and_deadline_limits() {
         (0, Instant::now() - Duration::from_secs(1)),
     ] {
         let mut truncated = false;
-        let sessions = managed_claude_sessions(
+        let sessions = managed_sessions(
             &sources,
             Some(tmp.path()),
             deadline,
@@ -165,7 +165,7 @@ fn managed_priority_rejects_linked_or_unbounded_registry_inputs_and_transcripts(
             _ => unreachable!(),
         }
         let mut truncated = false;
-        let sessions = managed_claude_sessions(
+        let sessions = managed_sessions(
             &[src],
             Some(tmp.path()),
             Instant::now() + SCAN_MAX_DURATION,

@@ -1,4 +1,4 @@
-//! Registry-bound Claude transcripts get the first share of the existing scan budget.
+//! Registry-bound transcripts get the first share of the existing scan budget.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -15,7 +15,7 @@ pub(super) fn scan_catalog(
     let archives = read_archives(archives_root, deadline, &mut truncated);
     let stars = read_stars(stars_root, deadline, &mut truncated);
     let mut visited = 0usize;
-    let preferred = managed_claude_sessions(
+    let preferred = managed_sessions(
         sources,
         session_state_dir,
         deadline,
@@ -36,6 +36,13 @@ pub(super) fn scan_catalog(
     // Inspect all registry-bound transcripts before directory-generation stamps
     // or the broad scan can spend the shared deadline on an older source.
     for mut session in preferred {
+        if session.agy_session_id.is_some() {
+            overlay_saved_metadata(&mut session, &archives, &stars);
+            if seen.insert(session.id.clone()) {
+                sessions.push(session);
+            }
+            continue;
+        }
         let physical = fs::canonicalize(&session.transcript_path)
             .unwrap_or_else(|_| session.transcript_path.clone());
         if !seen_transcripts.insert(physical) {
@@ -156,6 +163,7 @@ pub(super) fn scan_catalog(
                 archived_session_id: None,
                 archived_title_state: None,
                 transcript_path: source.root.clone(),
+                agy_session_id: None,
                 incremental_catalog_stamp: item.revision,
             });
         }
@@ -200,7 +208,7 @@ fn overlay_saved_metadata(
 // This pass shares SCAN_MAX_ENTRIES and the catalog deadline with discovery.
 // It reads only bounded registry documents and named transcripts; it never
 // enumerates the old transcript filenames in each project.
-fn managed_claude_sessions(
+fn managed_sessions(
     sources: &[HistorySource],
     state_dir: Option<&Path>,
     deadline: Instant,
@@ -208,9 +216,6 @@ fn managed_claude_sessions(
     truncated: &mut bool,
 ) -> Vec<HistorySession> {
     let mut sessions = Vec::new();
-    if !sources.iter().any(|source| source.provider == "claude") {
-        return sessions;
-    }
     let Some(state_dir) = state_dir else {
         return sessions;
     };
@@ -222,21 +227,13 @@ fn managed_claude_sessions(
         if !scan_step(visited, deadline, truncated) {
             break;
         }
-        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
-        }
-        let directory = entry.path();
-        // Use the same record reader (including identity-bound resume sidecars)
-        // as the managed registry. Refuse links and oversized documents first.
-        if !bounded_registry_document(&directory.join("session.json"), false)
-            || !bounded_registry_document(&directory.join(crate::SESSION_RESUME_FILE), true)
-        {
-            continue;
-        }
-        let Ok(record) = crate::read_session_record(&directory.join("session.json")) else {
+        let name = entry.file_name();
+        let Some(id) = name.to_str() else { continue };
+        let Some(record) = managed_record(&entry.path(), id) else {
             continue;
         };
-        if entry.file_name().to_str() != Some(record.id.as_str()) {
+        if let Some(session) = agy::catalog_session(&record) {
+            sessions.push(session);
             continue;
         }
         let Some(resume) = record.provider_resume.as_ref() else {
@@ -291,6 +288,20 @@ fn managed_claude_sessions(
         }
     }
     sessions
+}
+
+// Use the registry reader and its identity-bound resume sidecars. Skip links
+// and oversized registry documents before deserialization.
+pub(super) fn managed_record(directory: &Path, id: &str) -> Option<crate::SessionRecord> {
+    let path = directory.join("session.json");
+    if !fs::symlink_metadata(directory).is_ok_and(|meta| meta.is_dir())
+        || !bounded_registry_document(&path, false)
+        || !bounded_registry_document(&directory.join(crate::SESSION_RESUME_FILE), true)
+    {
+        return None;
+    }
+    let record = crate::read_session_record(&path).ok()?;
+    (record.id == id).then_some(record)
 }
 
 fn bounded_registry_document(path: &Path, optional: bool) -> bool {

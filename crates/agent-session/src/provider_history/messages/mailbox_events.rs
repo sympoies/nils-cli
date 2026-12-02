@@ -13,8 +13,8 @@ pub(crate) struct EventPage {
     pub(crate) older_cursor: Option<String>,
 }
 
-fn offset(cursor: &Option<String>) -> Option<u64> {
-    cursor.as_deref().and_then(|cursor| cursor.parse().ok())
+fn offset(cursor: &str) -> Option<u64> {
+    cursor.parse().ok().or_else(|| agy::cursor_offset(cursor))
 }
 
 impl HistoryCatalog {
@@ -27,11 +27,20 @@ impl HistoryCatalog {
         include_parts: bool,
     ) -> Result<EventPage, HistoryError> {
         let page = self.messages_with_parts(history_id, cursor, limit, direction, include_parts)?;
-        let requested = cursor.and_then(|cursor| cursor.parse::<u64>().ok());
+        let requested = cursor.and_then(offset);
         let (lo, hi) = match direction {
-            HistoryMessageDirection::Forward => (requested.unwrap_or(0), offset(&page.next_cursor)),
-            HistoryMessageDirection::Latest => (offset(&page.older_cursor).unwrap_or(0), None),
-            HistoryMessageDirection::Older => (offset(&page.older_cursor).unwrap_or(0), requested),
+            HistoryMessageDirection::Forward => (
+                requested.unwrap_or(0),
+                page.next_cursor.as_deref().and_then(offset),
+            ),
+            HistoryMessageDirection::Latest => (
+                page.older_cursor.as_deref().and_then(offset).unwrap_or(0),
+                None,
+            ),
+            HistoryMessageDirection::Older => (
+                page.older_cursor.as_deref().and_then(offset).unwrap_or(0),
+                requested,
+            ),
         };
         let mut messages = page
             .messages
