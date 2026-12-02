@@ -201,7 +201,8 @@ samples only while a client polls.
 - A reported approval or question returns `agent-blocked`. Pending provider
   event ingestion returns `send-provider-event-pending`.
 - Claude clear refuses with `session-state-mismatch` and
-  `provider-tool-pending` while a tool call remains open. A verified turn end
+  `provider-tool-pending` if idle admission passes while a tool call remains
+  open in the activity snapshot. A verified turn end
   closes open tool calls, so a stale marker no longer blocks clear after the
   turn ends ([#4369](https://github.com/sympoies/nils-cli/issues/4369)).
   `--wait-idle` retries this refusal and returns `conversation-idle-timeout`

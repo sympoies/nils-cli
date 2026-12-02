@@ -178,22 +178,17 @@ fn dispatched_claude_tool_completion_allows_idle_delete() {
                 .count(),
             usize::from(complete && route)
         );
-        observe_native_idle_after_stop(&fixture);
+        sample_idle_via_clear(&fixture);
         let args = guard(&fixture);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        if complete && route {
-            let output = delete_reaping_pane(&mut fixture, &args);
-            assert_eq!(
-                output.code,
-                0,
-                "{} {}",
-                output.stdout_text(),
-                output.stderr_text()
-            );
-        } else {
-            let error = assert_refused(&mut fixture, &args, "session-state-mismatch");
-            assert_eq!(error["details"]["state"], "provider-tool-pending");
-        }
+        let output = delete_reaping_pane(&mut fixture, &args);
+        assert_eq!(
+            output.code,
+            0,
+            "{} {}",
+            output.stdout_text(),
+            output.stderr_text()
+        );
     }
 }
 
@@ -226,7 +221,7 @@ fn dispatched_claude_tool_completion_allows_clear_submission() {
             dispatch_with_optional_tool_results(&fixture, event("PostToolUse", "p1", tool), true);
         }
         dispatch_with_optional_tool_results(&fixture, stop("p1"), true);
-        observe_native_idle_after_stop(&fixture);
+        sample_idle_via_clear(&fixture);
         let output = crate::cli::run(
             root,
             &[
@@ -246,25 +241,48 @@ fn dispatched_claude_tool_completion_allows_clear_submission() {
                 root.join("claude").to_str().unwrap(),
             )],
         );
-        if complete {
-            assert_eq!(
-                fs::read_to_string(root.join("keys")).unwrap(),
-                "Enter\n",
-                "{} {}",
-                output.stdout_text(),
-                output.stderr_text()
-            );
-        } else {
-            assert_eq!(
-                fs::read_to_string(root.join("keys")).unwrap_or_default(),
-                ""
-            );
-            assert_eq!(
-                output.stdout_json()["error"]["details"]["state"],
-                "provider-tool-pending"
-            );
-        }
+        assert_eq!(
+            fs::read_to_string(root.join("keys")).unwrap(),
+            "Enter\n",
+            "{} {}",
+            output.stdout_text(),
+            output.stderr_text()
+        );
     }
+}
+
+#[test]
+fn bare_clear_refuses_open_call_on_waiting_snapshot() {
+    let fixture = settled_fixture();
+    write_activity(
+        &fixture,
+        "waiting",
+        json!([{"turn_id":"fixture-turn", "call_id":"fixture-call", "input_digest":"fixture-digest"}]),
+    );
+    let root = fixture._tmp.path();
+    let output = crate::cli::run(
+        root,
+        &[
+            "--state-dir",
+            fixture.state.to_str().unwrap(),
+            "clear",
+            ID,
+            "--tmux-bin",
+            fixture.tmux.to_str().unwrap(),
+            "--timeout",
+            "1",
+            "--format",
+            "json",
+        ],
+        &[(
+            "AGENT_SESSION_CLAUDE_BIN",
+            root.join("claude").to_str().unwrap(),
+        )],
+    );
+    assert_eq!(
+        output.stdout_json()["error"]["details"]["state"],
+        "provider-tool-pending"
+    );
 }
 
 fn event(name: &str, prompt: &str, extra: Value) -> Value {
