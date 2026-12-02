@@ -50,24 +50,29 @@ if [ "$*" = "--version" ]; then echo 'agy 1.5.22'; exit 0; fi
 printf '%s\n' "$@" > provider-argv
 printf '%s\n' "$$" >> provider-pids
 echo 'private-stderr-marker' >&2
+has_fields() {
+    for field do
+        case "$line" in *"$field"*) ;; *) return 1;; esac
+    done
+}
 IFS= read -r line || exit 11
-case "$line" in *'"method":"initialize"'*'"clientCapabilities":{}'*) ;; *'"clientCapabilities":{}'*'"method":"initialize"'*) ;; *) exit 12;; esac
+has_fields '"method":"initialize"' '"clientCapabilities":{}' || exit 12
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake-agy","version":"fixture-version"}}}'
 IFS= read -r line || exit 13
-case "$line" in *'"method":"session/new"'*'"mcpServers":[]'*) ;; *) exit 14;; esac
+has_fields '"method":"session/new"' '"mcpServers":[]' || exit 14
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"f9bff36a-8b35-4a34-8be3-706623580c78","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]},"configOptions":[{"id":"model","type":"select","currentValue":"fixture-default","options":[{"value":"fixture-configured"}]}]}}'
 IFS= read -r line || exit 17
-case "$line" in *'"method":"session/set_config_option"'*'"configId":"model"'*'"value":"fixture-configured"'*) ;; *) exit 18;; esac
+has_fields '"method":"session/set_config_option"' '"configId":"model"' '"value":"fixture-configured"' || exit 18
 printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"fixture-configured"}]}}'
 IFS= read -r line || exit 19
-case "$line" in *'"method":"session/set_mode"'*'"modeId":"plan"'*) ;; *) exit 20;; esac
+has_fields '"method":"session/set_mode"' '"modeId":"plan"' || exit 20
 printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'
 if [ -f missing-mode ]; then exec cat; fi
 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"f9bff36a-8b35-4a34-8be3-706623580c78","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}'
 for request in 21 22 23; do
     printf '%s\n' '{"jsonrpc":"2.0","method":"session/request_permission","id":'"$request"',"params":{"private":"private-acp-marker","options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"reject"}]}}'
     IFS= read -r line || exit 15
-    case "$line" in *'"id":'"$request"*'"optionId":"reject"'*'"outcome":"selected"'*) ;; *) exit 16;; esac
+    has_fields '"id":'"$request" '"optionId":"reject"' '"outcome":"selected"' || exit 16
 done
 touch permission-refused
 while [ ! -f overflow ]; do sleep 0.05; done
