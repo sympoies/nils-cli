@@ -117,6 +117,21 @@ async fn serve_rows(app: &Router, history: &str, direction: &str, parts: bool) -
 async fn history_rows_equal_the_serve_route_for_receipt_and_header_only_rows() {
     let temp = tempfile::tempdir().unwrap();
     let (catalog, history) = receipt_bound_catalog(temp.path());
+    let root = temp.path().join("provider");
+    let state_dir = temp.path().join("state");
+    let source = HistorySource {
+        provider: "claude".into(),
+        agent_profile: None,
+        root,
+    };
+    let seeded = HistoryCatalog::new(
+        vec![source.clone()],
+        provider_history::archive_root(&state_dir),
+        provider_history::star_root(&state_dir),
+    )
+    .with_session_state_dir(state_dir);
+    let path = catalog.preview_path(&history).unwrap();
+    assert!(seeded.seed_preview_session(&history, &source, &path));
     let mut state =
         super::super::tests::state(temp.path(), Some(TOKEN), PathBuf::from("/unused-tmux"));
     Arc::get_mut(&mut state).unwrap().history_catalog = catalog.clone();
@@ -125,6 +140,10 @@ async fn history_rows_equal_the_serve_route_for_receipt_and_header_only_rows() {
         let (start, latest) = history_rows(&catalog, &history, 50, parts).unwrap();
         assert_eq!(start, serve_rows(&app, &history, "forward", parts).await);
         assert_eq!(latest, serve_rows(&app, &history, "latest", parts).await);
+        assert_eq!(
+            serde_json::to_vec(&(&start, &latest)).unwrap(),
+            serde_json::to_vec(&history_rows(&seeded, &history, 50, parts).unwrap()).unwrap(),
+        );
         let roles = start
             .iter()
             .map(|row| (row["role"].as_str().unwrap(), row["text"].as_str().unwrap()))
@@ -211,6 +230,8 @@ async fn cli_last_prompt_equals_the_serve_list_projection() {
     .unwrap();
     let tmux = fake_tmux(temp.path(), &state_dir, id);
     let _codex_home = EnvGuard::set(&lock, "CODEX_HOME", codex_home.to_str().unwrap());
+    let claude_home = temp.path().join("claude-home");
+    let _claude_home = EnvGuard::set(&lock, "CLAUDE_CONFIG_DIR", claude_home.to_str().unwrap());
     let _tmux = EnvGuard::set(&lock, "AGENT_SESSION_TMUX_BIN", tmux.to_str().unwrap());
     let _profiles = EnvGuard::remove(&lock, "AGENT_SESSION_LAUNCH_PROFILES");
 
@@ -309,4 +330,129 @@ fn cli_previews_read_does_not_write_unrelated_session_records() {
     };
     collect(&context, &args).unwrap();
     assert_eq!(fs::read(&unrelated).unwrap(), before);
+}
+
+#[test]
+fn previews_follow_changed_provider_files() {
+    let lock = GlobalStateLock::new();
+    let _profiles = EnvGuard::remove(&lock, "AGENT_SESSION_LAUNCH_PROFILES");
+    let provider_id = "preview-source";
+
+    for change in ["replacement", "truncation", "rotation", "new-file"] {
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let codex_home = temp.path().join("codex");
+        let claude_home = temp.path().join("claude");
+        let history = codex_home.join("sessions");
+        fs::create_dir_all(&history).unwrap();
+        fs::create_dir_all(claude_home.join("projects")).unwrap();
+        let source = history.join("second.jsonl");
+        let header = |id: &str| {
+            json!({"type":"session_meta","payload":{"id":id,"cwd":"/work/example",
+                "source":"cli","timestamp":"2026-01-01T00:00:00Z"}})
+        };
+        let transcript = |id: &str, prompt: &str| {
+            let event =
+                json!({"type":"event_msg","payload":{"type":"user_message","message":prompt}});
+            let row = json!({"type":"response_item","payload":{"type":"message","role":"user",
+                "content":[{"type":"input_text","text":prompt}]}});
+            format!("{}\n{event}\n{row}\n", header(id))
+        };
+        let initial = transcript(provider_id, "first prompt");
+        fs::write(
+            &source,
+            format!("{initial}{}", transcript(provider_id, "last prompt")),
+        )
+        .unwrap();
+        let id = "previews-changes";
+        let dir = state_dir.join("sessions").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let record = json!({"schema_version":"agent-session.session.v1","id":id,"agent":"codex",
+            "mode":"interactive","cwd":"/work/example","tmux_session":"hs-previews",
+            "created_at":"2000-01-01T00:00:00Z","updated_at":"2000-01-01T00:00:00Z",
+            "runtime":{"kind":"tmux","tmux_session":"hs-previews","generation":1,
+                "started_at":"2000-01-01T00:00:00Z","launch_id":format!("launch-{id}")},
+            "provider_resume":{"provider":"codex","session_id":provider_id,
+                "captured_at":"2026-01-01T00:00:00Z","capture_method":"synthetic",
+                "resume_args":["resume",provider_id]}});
+        fs::write(
+            dir.join("session.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        let tmux = fake_tmux(temp.path(), &state_dir, id);
+        let _codex = EnvGuard::set(&lock, "CODEX_HOME", codex_home.to_str().unwrap());
+        let _claude = EnvGuard::set(&lock, "CLAUDE_CONFIG_DIR", claude_home.to_str().unwrap());
+        let _tmux = EnvGuard::set(&lock, "AGENT_SESSION_TMUX_BIN", tmux.to_str().unwrap());
+        let context = CliContext {
+            state_dir,
+            host: None,
+        };
+        let args = cli::PreviewsArgs {
+            id: id.into(),
+            rows: 1,
+            parts: Some(cli::HistoryParts::V1),
+            format: OutputFormat::Json,
+        };
+        let preview = || collect(&context, &args).unwrap();
+        for _ in 0..2 {
+            let result = preview();
+            assert_eq!(result.latest[0]["text"], "last prompt");
+            assert_eq!(result.previews.last_prompt.unwrap().text, "last prompt");
+        }
+
+        let expected = match change {
+            "replacement" => {
+                let other = history.join("replacement");
+                fs::write(&other, transcript("foreign-session", "foreign content")).unwrap();
+                fs::rename(other, &source).unwrap();
+                None
+            }
+            "truncation" => {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&source)
+                    .unwrap()
+                    .set_len(initial.len() as u64)
+                    .unwrap();
+                Some("first prompt")
+            }
+            "rotation" => {
+                fs::rename(&source, history.join("second.old")).unwrap();
+                fs::write(
+                    history.join("rotated.jsonl"),
+                    transcript(provider_id, "rotated prompt"),
+                )
+                .unwrap();
+                Some("rotated prompt")
+            }
+            "new-file" => {
+                fs::write(
+                    history.join("first.jsonl"),
+                    transcript(provider_id, "new segment"),
+                )
+                .unwrap();
+                Some("new segment")
+            }
+            _ => unreachable!(),
+        };
+        let result = preview();
+        let latest = result.latest.first().and_then(|row| row["text"].as_str());
+        assert_eq!(latest, expected, "{change}");
+        let prompt = result
+            .previews
+            .last_prompt
+            .as_ref()
+            .map(|prompt| prompt.text.as_str());
+        if matches!(change, "new-file" | "replacement") {
+            assert_eq!(prompt, None, "{change}");
+        } else {
+            assert_eq!(prompt, expected, "{change}");
+        }
+        assert_eq!(
+            result.history_error,
+            expected.is_none().then_some("history-not-found")
+        );
+    }
 }
