@@ -106,9 +106,15 @@ plan digest when drift, compatibility, or dual ownership is present. Setup
 parses and renders all files before mutation, locks by a stable provider-path
 identity independent of `--state-dir`, re-reads every reviewed byte state,
 writes atomically, and restores all prior bytes and file-presence states on any
-partial or post-replacement failure. Symlinks, non-regular files, unsafe
-permissions, concurrent drift, and malformed provider roots fail without
-mutation. JSON provider configuration is decoded with recursive duplicate-key
+partial or post-replacement failure.
+
+A symlinked provider config is accepted
+only when every link is owned by the effective user, its final target is an
+owned regular file within the size limit and not group- or world-writable,
+and every traversed parent directory is controlled by the user or root and
+not group- or world-writable. Setup writes the target without replacing the
+link. Unsafe links, non-regular files, unsafe permissions, concurrent drift,
+and malformed provider roots fail without mutation. JSON provider configuration is decoded with recursive duplicate-key
 rejection before every plan, apply, repair, or remove path.
 
 Setup resolves provider configuration roots from `CODEX_HOME` for Codex and

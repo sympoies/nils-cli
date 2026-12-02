@@ -1,5 +1,6 @@
 mod config_path;
 mod permission;
+mod trusted_config;
 pub use permission::dispatch_timeout_seconds;
 use permission::owned_json_handler;
 mod notification_entrypoint;
@@ -8,7 +9,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -1816,35 +1817,10 @@ fn exact_runtime_handler_command(command: &str, product: Product, filename: &str
     }
 }
 
-fn read_optional_config(path: &Path) -> Result<Option<Vec<u8>>, HookError> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => {
-            return Err(HookError::runtime(
-                "provider-config-unavailable",
-                "provider config metadata is unavailable",
-            ));
-        }
-    };
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o022 != 0
-        || metadata.len() > 1024 * 1024
-    {
-        return Err(HookError::data(
-            "provider-config-untrusted",
-            "provider config type, owner, mode, or size is untrusted",
-        ));
-    }
-    fs::read(path).map(Some).map_err(|_| {
-        HookError::runtime("provider-config-read-failed", "provider config read failed")
-    })
-}
+use trusted_config::read_optional_config;
 
 fn file_mode(path: &Path) -> Result<Option<u32>, HookError> {
-    match fs::symlink_metadata(path) {
+    match fs::metadata(path) {
         Ok(metadata) => Ok(Some(metadata.permissions().mode() & 0o777)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(HookError::runtime(
@@ -1856,7 +1832,8 @@ fn file_mode(path: &Path) -> Result<Option<u32>, HookError> {
 
 fn apply_plan(layout: &Layout, plan: &Plan) -> Result<(), HookError> {
     let _state_lock = setup_lock(layout)?;
-    let _provider_lock = provider_lock(&plan.primary_path)?;
+    let lock_path = trusted_config::write_path(&plan.primary_path)?;
+    let _provider_lock = provider_lock(&lock_path)?;
     for file in &plan.files {
         let current = read_optional_config(&file.path)?;
         if current != file.original {
@@ -1906,6 +1883,8 @@ fn write_file_state(
     contents: Option<&[u8]>,
     original_mode: Option<u32>,
 ) -> Result<(), HookError> {
+    let resolved = trusted_config::write_path(path)?;
+    let path = resolved.as_path();
     if let Some(contents) = contents {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|_| {
