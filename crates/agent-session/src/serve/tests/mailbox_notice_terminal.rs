@@ -163,6 +163,10 @@ mod configuration_fallback {
     include!("mailbox_notice_fallback.rs");
 }
 
+mod stop_completion {
+    include!("mailbox_notice_stop.rs");
+}
+
 #[tokio::test]
 async fn mailbox_notice_supported_terminal_preserves_operator_draft_before_claim() {
     let lock = GlobalStateLock::new();

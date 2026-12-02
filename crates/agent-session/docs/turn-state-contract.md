@@ -742,10 +742,14 @@ callback to active parent work; a late background callback must not resurrect a
 genuinely waiting parent turn. Positive progress never clears pending attention.
 
 Completion candidates use Claude `Stop` with explicit `stop_hook_active: false`
-and an empty `background_tasks` array. Missing/malformed fields, active Stop
-hooks and background tasks remain non-final.
+and an empty `background_tasks` array. A Stop with explicit
+`stop_hook_active: false` and a nonempty `background_tasks` array can also
+complete after structured idle. It must be the latest accepted journal event
+for the exact open turn and bound provider conversation, with no pending
+journal transaction, attention, or open tool calls. Missing or malformed
+fields and active Stop hooks remain non-final.
 
-A candidate completes only with a fresh `claude-agents.v1`
+A Stop on either path completes only with a fresh `claude-agents.v1`
 `claude_agents_idle` observation in the same runtime launch, generation and
 accepted activity revision. Fresh means the provider fetch must start after
 the accepted Stop; a cache hit retains its original fetch timestamp.

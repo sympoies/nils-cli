@@ -19,6 +19,7 @@ use super::{
 pub(crate) mod claude_agents;
 mod claude_outcome;
 mod guarded_idle;
+pub(super) use guarded_idle::exact_stop;
 pub(crate) use guarded_idle::{StoppedIdle, sample_claude_idle, stopped_claude_idle};
 
 pub(crate) const SHADOW_FILE: &str = "activity.shadow.json";

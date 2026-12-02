@@ -96,7 +96,7 @@ pub(crate) fn stopped_claude_idle(
     .then_some(proof)
 }
 
-fn exact_stop(state: &TurnState, document: &ActivityDocument) -> bool {
+pub(in crate::activity) fn exact_stop(state: &TurnState, document: &ActivityDocument) -> bool {
     let Some(turn) = state.current_turn.as_ref() else {
         return false;
     };

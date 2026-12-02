@@ -603,8 +603,9 @@ backwards/future sample, busy, attention, newer work or changed binding refuses.
 The ephemeral proof never transfers to another attempt or releases a consumed
 key. Post-claim refusals require the per-attempt read-back above before any recovery.
 
-This recovery authorizes only the guarded send. It leaves the uncertain turn
-outcome, stored activity and completion history unchanged. Identity, pending
+If the observation meets the [Claude Stop completion rules](../turn-state-contract.md#claude-structured-state-source),
+the turn projects as completed and ordinary waiting-state admission applies.
+An ephemeral admission leaves the uncertain turn outcome in place. Identity, pending
 ingress, composer ownership, native notice authorization and idempotency guards
 still apply. A human draft is preserved by the notice route. Ordinary sends
 retain their separately configured saved-draft admission behavior.

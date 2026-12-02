@@ -134,6 +134,12 @@ elif command != 'delete-buffer': sys.exit(1)
         provision_ready_coordination_fixture(&state.context, &beta);
         crate::activity::activate_runtime(&state.context, &beta).expect("activate");
         let runtime = &beta.runtime.as_ref().expect("runtime").launch_id;
+        let provider_session_id = if agent == AgentKind::Claude {
+            activity::projected_provider_identifier(runtime, agent, "session", "provider-beta")
+                .expect("projected Claude session")
+        } else {
+            "provider-beta".to_owned()
+        };
         let kinds: &[&str] = if agent == AgentKind::Claude {
             &["stop_observed"]
         } else {
@@ -144,7 +150,7 @@ elif command != 'delete-buffer': sys.exit(1)
                 "schema_version": crate::activity::TURN_EVENT_VERSION,
                 "event_id": format!("draft-fixture-{kind}"),
                 "runtime_id": runtime, "provider": agent.as_str(),
-                "provider_session_id": "provider-beta", "provider_turn_id": "fixture-turn",
+                "provider_session_id": provider_session_id, "provider_turn_id": "fixture-turn",
                 "kind": kind, "confidence": "authoritative"
             }))
             .expect("event");
