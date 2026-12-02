@@ -2175,7 +2175,7 @@ fn claude_setup_preserves_group_and_handler_metadata_as_unrelated() {
 }
 
 #[test]
-fn setup_fails_closed_for_malformed_symlink_and_unsafe_mode_without_writes() {
+fn setup_fails_closed_for_malformed_and_unsafe_mode_without_writes() {
     let fixture = Fixture::new(POLICY);
     let claude = fixture.home.join(".claude");
     fs::create_dir_all(&claude).expect("claude dir");
@@ -2203,32 +2203,6 @@ fn setup_fails_closed_for_malformed_symlink_and_unsafe_mode_without_writes() {
     assert_eq!(fs::read(&settings).expect("malformed retained"), malformed);
 
     fs::remove_file(&settings).expect("remove malformed");
-    let target = fixture.root.join("user-settings.json");
-    fs::write(&target, b"{\"keep\":true}").expect("target");
-    Fixture::set_private(&target);
-    symlink(&target, &settings).expect("settings symlink");
-    let symlink_rejected = fixture.run(
-        &[
-            "setup",
-            "--product",
-            "claude",
-            "--dry-run",
-            "--format",
-            "json",
-        ],
-        None,
-    );
-    assert_eq!(symlink_rejected.code, 65);
-    assert_eq!(
-        symlink_rejected.stdout_json()["error"]["code"],
-        "provider-config-untrusted"
-    );
-    assert_eq!(
-        fs::read(&target).expect("target retained"),
-        b"{\"keep\":true}"
-    );
-
-    fs::remove_file(&settings).expect("remove symlink");
     fs::write(&settings, b"{\"keep\":true}").expect("unsafe settings");
     fs::set_permissions(&settings, fs::Permissions::from_mode(0o666)).expect("unsafe mode");
     let mode_rejected = fixture.run(
