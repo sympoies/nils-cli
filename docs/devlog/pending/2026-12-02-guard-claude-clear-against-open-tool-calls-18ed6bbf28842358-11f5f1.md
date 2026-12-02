@@ -3,12 +3,13 @@
 
 ### Result
 
-- Plain Claude clear refuses an open provider tool call using the same
+- Plain Claude clear now refuses an open provider tool call using the same
   predicate as idle deletion.
 
 ### Why / context
 
-- A stopped turn can retain a genuinely unfinished tool call.
+- A stopped turn can retain an unfinished or stale tool-call marker; this
+  guard also refuses stale markers until they are cleared.
 
 ### Evidence
 

@@ -200,6 +200,12 @@ samples only while a client polls.
 
 - A reported approval or question returns `agent-blocked`. Pending provider
   event ingestion returns `send-provider-event-pending`.
+- Claude clear refuses with `session-state-mismatch` and
+  `provider-tool-pending` while a tool call remains open. A denied or
+  interrupted call can leave a stale marker; a later turn that starts a
+  tracked tool call drops it, while a tool-free turn does not. See
+  [#4369](https://github.com/sympoies/nils-cli/issues/4369) for the turn-end
+  closure work.
 - Either new option permits unread messages without consuming them.
   Without those options, unread messages still return `session-mailbox-not-empty`
   unless `--allow-unread-mail` is set. An unreadable registry returns
