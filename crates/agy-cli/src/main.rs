@@ -1,5 +1,8 @@
 use std::io::Write;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+use nils_common::bounded_process::{ProcessOutputError, output_with_limits};
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use nils_common::cli_contract::{Envelope, EnvelopeError, OutputFormat, emit_parse_error};
@@ -55,6 +58,11 @@ enum Shell {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).is_none() {
+        Cli::command().print_help().expect("print help");
+        println!();
+        return;
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(err) => {
@@ -77,7 +85,12 @@ fn main() {
                 .unwrap_or("invalid arguments")
                 .trim_start_matches("error: ")
                 .trim();
-            std::process::exit(emit_parse_error("agy-cli", format, "parse-error", message));
+            let code = if err.kind() == clap::error::ErrorKind::InvalidSubcommand {
+                "unknown-subcommand"
+            } else {
+                "parse-error"
+            };
+            std::process::exit(emit_parse_error("agy-cli", format, code, message));
         }
     };
     let (name, format, result) = match cli.command {
@@ -113,12 +126,26 @@ fn main() {
     match result {
         Ok(value) => {
             if format.is_json() {
-                println!(
-                    "{}",
-                    serde_json::to_string(&Envelope::success(schema, value)).unwrap()
-                );
+                let unknown_usage = name == "usage"
+                    && value
+                        .get("unknown_windows")
+                        .is_some_and(|v| v.is_null() || v.as_u64().is_some_and(|n| n > 0));
+                let unknown_models = name == "models"
+                    && value["unparsed_lines"]
+                        .as_array()
+                        .is_some_and(|lines| !lines.is_empty());
+                let mut envelope = Envelope::success(schema, value);
+                if unknown_usage {
+                    envelope = envelope.with_warning("Some usage windows are unknown.");
+                }
+                if unknown_models {
+                    envelope = envelope.with_warning(
+                        "The model list is unknown because the output was not recognized.",
+                    );
+                }
+                println!("{}", serde_json::to_string(&envelope).unwrap());
             } else {
-                println!("{}", serde_json::to_string_pretty(&value).unwrap());
+                print_text(name, &value);
             }
         }
         Err((code, message, status)) => {
@@ -142,14 +169,20 @@ fn main() {
 type ResultValue = Result<Value, (&'static str, &'static str, i32)>;
 fn invoke(args: &[&str]) -> Result<Output, (&'static str, &'static str, i32)> {
     let bin = std::env::var_os("AGY_CLI_BIN").unwrap_or_else(|| "agy".into());
-    Command::new(bin).args(args).output().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
+    let mut command = Command::new(bin);
+    command.args(args).stdin(Stdio::null());
+    output_with_limits(&mut command, Duration::from_secs(3), 64 * 1024).map_err(|e| match e {
+        ProcessOutputError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
             ("not-installed", "agy is not installed", 69)
-        } else {
-            ("provider-failed", "could not start agy", 1)
+        }
+        ProcessOutputError::Io(_) => ("provider-failed", "could not start agy", 1),
+        ProcessOutputError::Timeout => ("upstream-timeout", "agy exceeded the deadline", 1),
+        ProcessOutputError::OutputLimit => {
+            ("output-too-large", "agy output exceeded the limit", 65)
         }
     })
 }
+
 fn checked(args: &[&str]) -> Result<Output, (&'static str, &'static str, i32)> {
     let output = invoke(args)?;
     if output.status.success() {
@@ -167,6 +200,9 @@ fn parse_usage(output: &Output) -> Result<Value, (&'static str, &'static str, i3
         .map_err(|_| ("invalid-output", "agy returned malformed usage JSON", 65))?;
     if !value.is_object() {
         return Err(("invalid-output", "agy usage must return a JSON object", 65));
+    }
+    if value.get("error").is_some_and(|error| !error.is_null()) {
+        return Err(("invalid-output", "agy usage returned an error object", 65));
     }
     Ok(value)
 }
@@ -215,18 +251,29 @@ fn models() -> ResultValue {
         }
         raw.push(line);
     }
+    let models = if models.is_empty() && !raw.is_empty() {
+        Value::Null
+    } else {
+        json!(models)
+    };
     Ok(json!({"models": models, "unparsed_lines": raw}))
 }
 fn usage() -> ResultValue {
     let mut raw = parse_usage(&checked(&["usage", "--json"])?)?;
     let mut windows = Vec::new();
+    let mut unknown = 0_u64;
     if let Some(items) = raw.get("windows").and_then(Value::as_array) {
         for item in items {
             let (Some(label), Some(used), Some(remaining)) = (
                 item.get("label").and_then(Value::as_str),
-                item.get("used_percent").and_then(Value::as_i64),
-                item.get("remaining_percent").and_then(Value::as_i64),
+                item.get("used_percent")
+                    .and_then(Value::as_f64)
+                    .filter(|x| (0.0..=100.0).contains(x)),
+                item.get("remaining_percent")
+                    .and_then(Value::as_f64)
+                    .filter(|x| (0.0..=100.0).contains(x)),
             ) else {
+                unknown += 1;
                 continue;
             };
             let reset = item
@@ -238,8 +285,8 @@ fn usage() -> ResultValue {
             windows.push(RateLimitWindow {
                 label: label.into(),
                 window_minutes: item.get("window_minutes").and_then(Value::as_i64),
-                used_percent: used,
-                remaining_percent: remaining,
+                used_percent: nils_common::rate_limits::schema::percent_i64(used),
+                remaining_percent: nils_common::rate_limits::schema::percent_i64(remaining),
                 reset_at_epoch: reset,
                 kind: None,
                 model: None,
@@ -262,19 +309,46 @@ fn usage() -> ResultValue {
         target_file: String::new(),
     };
     let mut result = RateLimitResult::ok(identity, "agy", summary, windows);
+    let windows_known = raw.get("windows").is_some_and(Value::is_array);
+    if !windows_known || (unknown > 0 && result.windows.as_ref().is_some_and(Vec::is_empty)) {
+        result.windows = None;
+    }
     result.raw_usage = Some(raw);
-    Ok(serde_json::to_value(result).unwrap())
+    let mut value = serde_json::to_value(result).unwrap();
+    value["unknown_windows"] = if windows_known {
+        json!(unknown)
+    } else {
+        Value::Null
+    };
+    Ok(value)
 }
 fn redact(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for (key, value) in map {
-                let key = key.to_ascii_lowercase();
-                if key.contains("token")
-                    || key.contains("secret")
-                    || key.contains("password")
-                    || key.contains("api_key")
-                {
+                let key: String = key
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .flat_map(char::to_lowercase)
+                    .collect();
+                if matches!(
+                    key.as_str(),
+                    "token"
+                        | "accesstoken"
+                        | "refreshtoken"
+                        | "idtoken"
+                        | "bearertoken"
+                        | "oauthtoken"
+                        | "apikey"
+                        | "authorization"
+                        | "cookie"
+                        | "setcookie"
+                        | "credential"
+                        | "credentials"
+                        | "clientsecret"
+                        | "password"
+                        | "secret"
+                ) {
                     *value = Value::String("[REDACTED]".into());
                 } else {
                     redact(value);
@@ -287,5 +361,93 @@ fn redact(value: &mut Value) {
             }
         }
         _ => {}
+    }
+}
+
+fn print_text(name: &str, value: &Value) {
+    match name {
+        "auth.status" => {
+            println!(
+                "Installed: {}",
+                if value["installed"] == true {
+                    "yes"
+                } else {
+                    "no"
+                }
+            );
+            println!(
+                "Version: {}",
+                value["version"].as_str().unwrap_or("unknown")
+            );
+            println!(
+                "Logged in: {}",
+                match value["logged_in"].as_bool() {
+                    Some(true) => "yes",
+                    Some(false) => "no",
+                    None => "unknown",
+                }
+            );
+            println!("Email: {}", value["email"].as_str().unwrap_or("unknown"));
+        }
+        "models" => {
+            if value["models"].is_null() {
+                println!("Model list: unknown");
+            } else if value["unparsed_lines"]
+                .as_array()
+                .is_some_and(|lines| !lines.is_empty())
+            {
+                println!("Some model lines were not recognized.");
+            }
+            if value["models"].as_array().is_some_and(Vec::is_empty)
+                && value["unparsed_lines"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+            {
+                println!("No models reported.");
+            }
+            for item in value["models"].as_array().into_iter().flatten() {
+                println!(
+                    "{}: {}",
+                    item["id"].as_str().unwrap_or("unknown"),
+                    item["display_name"].as_str().unwrap_or("unknown")
+                );
+            }
+            for line in value["unparsed_lines"].as_array().into_iter().flatten() {
+                println!("{}", line.as_str().unwrap_or(""));
+            }
+        }
+        "usage" => {
+            if let Some(windows) = value["windows"].as_array() {
+                if windows.is_empty() {
+                    println!("No usage windows reported.");
+                }
+                for window in windows {
+                    println!(
+                        "{}: {}% remaining",
+                        window["label"].as_str().unwrap_or("unknown"),
+                        window["remaining_percent"]
+                    );
+                }
+            }
+            if value["unknown_windows"].is_null()
+                || value["unknown_windows"].as_u64().is_some_and(|n| n > 0)
+            {
+                println!("Some usage windows are unknown.");
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn redaction_keeps_usage_counts_and_masks_nested_credentials() {
+        let mut value = json!({"token_usage":{"input_tokens":12}, "API-Key":"secret", "nested":[{"Cookie":"secret"}]});
+        redact(&mut value);
+        assert_eq!(value["token_usage"]["input_tokens"], 12);
+        assert_eq!(value["API-Key"], "[REDACTED]");
+        assert_eq!(value["nested"][0]["Cookie"], "[REDACTED]");
     }
 }
