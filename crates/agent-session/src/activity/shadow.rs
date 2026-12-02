@@ -828,7 +828,7 @@ mod tests {
             shell_words::quote(counter.to_str().unwrap()),
             shell_words::quote("Conversation interrupted\n› \n"),
         )).unwrap();
-        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+        nils_test_support::make_executable_and_warm(&tmux);
         let path = session_dir(&context, &record.id).join(SHADOW_FILE);
         let collect = || {
             annotate_for_view(
