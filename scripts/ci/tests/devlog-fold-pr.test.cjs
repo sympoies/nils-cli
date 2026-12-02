@@ -732,6 +732,8 @@ async function queueFixture({ mergeGroupHead = { oid: "e".repeat(40) } } = {}) {
       const attempts = { number: candidate.number, base: { sha: active.base, ref: "main" },
         head: { sha: active.head, ref: receipt.branch } };
       const probe = workflow_id === "agent-session-tempdir-probe.yml";
+      if (probe && state.omitProbe?.(state.runs)) return { data: [] };
+      if (probe && state.wrongProbeBase) attempts.base.sha = "f".repeat(40);
       return { data: [{ id: probe ? 25 : 24, head_sha, event, path: `.github/workflows/${workflow_id}`,
         head_repository: { full_name: f.fullName }, pull_requests: [attempts],
         status: "completed", conclusion: probe ? "success" : (state.runConclusion ?? "success"), run_attempt: 1,
@@ -743,7 +745,8 @@ async function queueFixture({ mergeGroupHead = { oid: "e".repeat(40) } } = {}) {
       return { data: checkNames.filter(name => (name === "agent-session tempdir probe") === (run_id === 25) &&
         !(name === "test" && state.omitJob?.(state.runs))).map(name => ({ name, head_sha: (state.active ?? receipt).head, status: "completed",
         conclusion: name === state.failedCheck ? "failure" : "success",
-        ...(name === "test" && state.jobState ? state.jobState(state.runs) : {}) })) };
+        ...(name === "test" && state.jobState ? state.jobState(state.runs) : {}),
+        ...(run_id === 25 && state.probeState ? state.probeState(state.runs) : {}) })) };
     },
   };
   const paginate = f.github.paginate;
@@ -756,7 +759,11 @@ async function queueFixture({ mergeGroupHead = { oid: "e".repeat(40) } } = {}) {
     ] : paginate(method, args);
   const run = () => admitReleaseFold({ ...options, clock: () => state.now ?? 0, pause: async ms => {
     state.now = (state.now ?? 0) + ms;
-    if (!state.queued) return;
+    if (!state.queued) {
+      assert.ok((state.waits = (state.waits ?? 0) + 1) <= 40, "required-check wait exceeded poll limit");
+      assert.deepEqual(state.mutations, [], "must not enqueue while checks are pending");
+      return;
+    }
     state.merged = !state.evicted;
     if (state.merged && state.active) {
       state.main = state.active.mergedSha;
@@ -1014,4 +1021,30 @@ test("failed workflow with a missing required job fails immediately", async () =
   f.state.runConclusion = "failure";
   await assert.rejects(f.run(), /test.*failure/);
   assert.equal(f.state.now ?? 0, 0);
+});
+
+
+test("failed probe refuses admission", async () => {
+  const f = await queueFixture();
+  f.state.failedCheck = "agent-session tempdir probe";
+  await assert.rejects(f.run(), /agent-session tempdir probe.*failure/);
+  assert.deepEqual(f.state.mutations, []);
+});
+
+for (const pending of ["unregistered", "in progress"]) {
+  test(`${pending} probe delays admission until it passes`, async () => {
+    const f = await queueFixture();
+    if (pending === "unregistered") f.state.omitProbe = runs => runs === 1;
+    else f.state.probeState = runs => runs === 1 ? { status: "in_progress", conclusion: null } : {};
+    await f.run();
+    assert.ok(f.state.waits >= 1);
+    assert.equal(f.state.mutations.length, 1);
+  });
+}
+
+test("probe run with wrong base refuses admission", async () => {
+  const f = await queueFixture();
+  f.state.wrongProbeBase = true;
+  await assert.rejects(f.run(), /CI provenance does not match/);
+  assert.deepEqual(f.state.mutations, []);
 });
