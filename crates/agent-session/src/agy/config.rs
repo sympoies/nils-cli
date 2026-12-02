@@ -121,11 +121,15 @@ fn require_owned_directory(path: &Path) -> Result<(), CliError> {
 }
 
 #[derive(Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+#[serde(default, deny_unknown_fields)]
 struct RestrictedSettings {
     #[serde(rename = "$schema")]
     _schema: String,
+    // These names belong to vendor settings input. The settings type never
+    // serializes an agent-session envelope.
+    #[serde(rename(deserialize = "agentMode"))]
     agent_mode: String,
+    #[serde(rename(deserialize = "toolPermission"))]
     tool_permission: String,
     permissions: PermissionRules,
 }
