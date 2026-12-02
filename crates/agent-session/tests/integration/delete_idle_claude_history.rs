@@ -8,9 +8,11 @@ use super::{
 use crate::coordination::capability;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Write,
+    os::unix::fs::PermissionsExt,
     process::{Command, Stdio},
 };
 
@@ -46,6 +48,207 @@ fn hook(fixture: &Fixture, payload: Value) {
         "{payload}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn dispatch(fixture: &Fixture, payload: Value, completed_route: bool) {
+    let root = fixture._tmp.path();
+    let policy = root.join("hook-policy.toml");
+    let config = root.join("hook-config.toml");
+    let result_rule = if completed_route {
+        r#"
+[[rules]]
+id = "session.tool-result"
+products = ["claude"]
+events = ["PostToolUse", "PostToolUseFailure"]
+matcher = "Bash|Write|Edit|NotebookEdit|MultiEdit"
+priority = 10
+mode = "enforce"
+failure_posture = "closed"
+override_class = "locked"
+capability = { id = "agent-session.activity.v1", reason_code = "activity-recorded" }
+"#
+    } else {
+        ""
+    };
+    let contents = format!(
+        r#"schema_version = "agent-hook.policy.v1"
+bundle_id = "runtime-kit"
+version = "2026.07.20.1"
+[[rules]]
+id = "session.activity"
+products = ["claude"]
+events = ["UserPromptSubmit", "Stop"]
+priority = 10
+mode = "enforce"
+failure_posture = "closed"
+override_class = "locked"
+capability = {{ id = "agent-session.activity.v1", reason_code = "activity-recorded" }}
+[[rules]]
+id = "session.tool-start"
+products = ["claude"]
+events = ["PreToolUse"]
+matcher = "Bash"
+priority = 10
+mode = "enforce"
+failure_posture = "closed"
+override_class = "locked"
+capability = {{ id = "agent-session.activity.v1", reason_code = "activity-recorded" }}
+{result_rule}
+"#
+    );
+    fs::write(&policy, &contents).unwrap();
+    let digest: String = Sha256::digest(contents.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    fs::write(&config, format!("schema_version = \"agent-hook.config.v1\"\n[policy]\npath = {}\ndigest = \"sha256:{digest}\"\n", json!(policy))).unwrap();
+    for path in [&policy, &config] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let binary = nils_test_support::bin::required_sibling("agent-hook", "nils-agent-hook");
+    let mut command = Command::new(binary);
+    nils_test_support::cmd::strip_ambient_managed_session_env(&mut command);
+    let mut child = command
+        .args([
+            "--config",
+            config.to_str().unwrap(),
+            "dispatch",
+            "--product",
+            "claude",
+        ])
+        .current_dir(root)
+        .env(
+            "AGENT_SESSION_BIN",
+            nils_test_support::bin::resolve("agent-session"),
+        )
+        .env("AGENT_SESSION_STATE_DIR", &fixture.state)
+        .env("AGENT_SESSION_ID", ID)
+        .env("AGENT_SESSION_RUNTIME_ID", incarnation(fixture))
+        .env(
+            "AGENT_SESSION_CAPABILITY_FILE",
+            capability(&fixture.state, ID),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.to_string().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{payload}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn dispatched_claude_tool_completion_allows_idle_delete() {
+    for (complete, route) in [(true, false), (true, true), (false, true)] {
+        let mut fixture = settled_fixture();
+        let tool = json!({"tool_name":"Bash", "tool_use_id":"t1", "tool_input":{"command":"true"}});
+        dispatch(&fixture, event("UserPromptSubmit", "p1", json!({})), route);
+        dispatch(&fixture, event("PreToolUse", "p1", tool.clone()), route);
+        if complete {
+            dispatch(&fixture, event("PostToolUse", "p1", tool), route);
+        }
+        dispatch(&fixture, stop("p1"), route);
+        let journal = fs::read_to_string(fixture.session.join("activity.journal.jsonl")).unwrap();
+        let entries: Vec<Value> = journal
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e["event"]["tool_call"]["phase"] == "finished")
+                .count(),
+            usize::from(complete && route)
+        );
+        observe_native_idle_after_stop(&fixture);
+        let args = guard(&fixture);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        if complete && route {
+            let output = delete_reaping_pane(&mut fixture, &args);
+            assert_eq!(
+                output.code,
+                0,
+                "{} {}",
+                output.stdout_text(),
+                output.stderr_text()
+            );
+        } else {
+            let error = assert_refused(&mut fixture, &args, "session-state-mismatch");
+            assert_eq!(error["details"]["state"], "provider-tool-pending");
+        }
+    }
+}
+
+#[test]
+fn dispatched_claude_tool_completion_allows_clear_submission() {
+    for complete in [true, false] {
+        let fixture = settled_fixture();
+        let root = fixture._tmp.path();
+        let script = fs::read_to_string(&fixture.tmux).unwrap().replace(
+            "\n *) exit 42 ;;",
+            r#"
+ load-buffer) cat "$4" > buffer ;;
+ paste-buffer) printf '────────────────────\n❯ ' > composer; cat buffer >> composer; printf '\n────────────────────\n' >> composer ;;
+ send-keys) printf '%s\n' "$4" >> keys ;;
+ *) exit 42 ;;"#,
+        );
+        fs::write(&fixture.tmux, script).unwrap();
+        let tool = json!({"tool_name":"Bash", "tool_use_id":"t1", "tool_input":{"command":"true"}});
+        dispatch(&fixture, event("UserPromptSubmit", "p1", json!({})), true);
+        dispatch(&fixture, event("PreToolUse", "p1", tool.clone()), true);
+        if complete {
+            dispatch(&fixture, event("PostToolUse", "p1", tool), true);
+        }
+        dispatch(&fixture, stop("p1"), true);
+        observe_native_idle_after_stop(&fixture);
+        let output = crate::cli::run(
+            root,
+            &[
+                "--state-dir",
+                fixture.state.to_str().unwrap(),
+                "clear",
+                ID,
+                "--tmux-bin",
+                fixture.tmux.to_str().unwrap(),
+                "--timeout",
+                "1",
+                "--format",
+                "json",
+            ],
+            &[(
+                "AGENT_SESSION_CLAUDE_BIN",
+                root.join("claude").to_str().unwrap(),
+            )],
+        );
+        if complete {
+            assert_eq!(
+                fs::read_to_string(root.join("keys")).unwrap(),
+                "Enter\n",
+                "{} {}",
+                output.stdout_text(),
+                output.stderr_text()
+            );
+        } else {
+            assert_eq!(
+                fs::read_to_string(root.join("keys")).unwrap_or_default(),
+                ""
+            );
+            assert_eq!(
+                output.stdout_json()["error"]["details"]["state"],
+                "provider-tool-pending"
+            );
+        }
+    }
 }
 
 fn event(name: &str, prompt: &str, extra: Value) -> Value {
