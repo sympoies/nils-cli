@@ -183,6 +183,7 @@ the extension. A session with lineage and work looks like this:
 | Progress | `turn_state.current_turn.attention` | object or null | `CurrentTurn.attention`, projected to `kind`, `requested_at`, optional nonnegative integer `pending_count`, and optional `certainty` (`exact` or `conservative`). Older inputs omit the new fields. |
 | Progress | `turn_state.last_turn` | object or null | `TurnState.last_turn`, projected to `outcome` and an optional allowlisted `provider_failure_kind` (`authentication`, `provider_capacity`, or `usage_exhausted`). |
 | Progress | `auth_incident` | optional object | Typed provider authentication incident and notification receipts, bound to the current runtime directly or through a carried `auto_settle` schedule; see the [turn-state contract](../turn-state-contract.md#provider-authentication-incidents). Absent before an incident is observed. |
+| Progress | `auth_recovery` | optional object | Claude generation recovery outcome: `account`, `generation`, `state` (`re_verified`, `deferred_until_idle`, `restarted`, or `still_failing`), `provider_verified`, and optional `reason`. |
 | Progress | `auth_detection_health` | optional string | `structured`, `degraded_terminal_fallback`, `degraded_source_unavailable`, `degraded_store_unavailable`, or `degraded_queue_capacity`; absent before observation. Unrecognized values are omitted. |
 | Progress | `turn_state.source.confidence` | string | `TurnState.source.confidence`: `authoritative`, `observed`, or `inferred`. |
 | Lifecycle | `state` | string | New derivation: `live`, `stopped`, or `closed`. See [Lifecycle states](#lifecycle-states). |
@@ -877,9 +878,12 @@ JSON uses the `cli.agent-session.board.v1` envelope:
 }
 ```
 
-`data.mode` is `local` or `relay`. `data.board` is always an
-`agent-session.board-view.v1` object. Text output prints the mode, then one
-line per unavailable machine, then one line per record with state, machine,
+`data.mode` is `local` or `relay`, or `federated` for a `--service` query,
+which does not go through [Mode selection](#mode-selection). `data.board` is
+always an `agent-session.board-view.v1` object.
+
+Text output prints the mode, then one line per unavailable machine, then one
+line per `auth_recovery_summary` entry, then one line per record with state, machine,
 session ID, repo name, turn phase, age of `last_progress_at` (or of
 `phase_changed_at` when absent), and title. The caller's own session (same
 `session_id` and `session_incarnation`) ends with `(this session)`; any other
@@ -916,7 +920,7 @@ type within v1.
 
 | Code | HTTP | Where |
 | --- | --- | --- |
-| `board-disabled` | 404 | Daemon board and relay routes when the board is disabled |
+| `board-disabled` | 404 | Daemon board and relay routes when the board is disabled; the service board route answers `board-relay-unavailable` instead |
 | `board-query-invalid` | 400 | Aggregator query, relay route, CLI filter validation |
 | `board-cursor-invalid` | 400 | Closed-ledger read with a malformed cursor |
 | `board-cursor-expired` | 410 | Closed-ledger read; triggers [Full resync](#full-resync) |
@@ -926,6 +930,8 @@ type within v1.
 | `board-relay-unauthorized` | 502 | Aggregator rejected the relay credential |
 | `ownership-unknown` | 422 | Relay route; the aggregator cannot attribute the calling session |
 | `machine-forbidden` | 422 | Relay route; the aggregator does not permit a board view from this machine |
+| `board-service-unauthorized` | 401 | Service board route; local service admission failed |
+| `board-service-denied` | 403 | Service board route; the aggregator refused the grant |
 
 Relay capability failures reuse `coordination-unauthorized` and
 `session-incarnation-conflict`; an aggregator `session-incarnation-conflict`
