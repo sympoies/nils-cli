@@ -121,6 +121,8 @@ impl NotificationCandidate {
         let key = super::receipt_key(&self.target_session_id, &self.target_incarnation);
         if let Some(receipt) = locked.registry.notifications.get_mut(&key)
             && receipt.generation == self.generation
+            && receipt.last_reason_detail.as_deref()
+                != Some(crate::send_guard::COMPLETION_EVIDENCE_STALLED)
         {
             receipt.last_reason_detail = Some(reason.to_owned());
             locked.save()?;

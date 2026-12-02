@@ -206,7 +206,9 @@ fn queue_retryable(error: &CliError) -> bool {
     };
     match error.code() {
         "send-session-not-idle" | "send-completion-evidence-missing" => {
-            details["stage"] == "admission" && details["safe_to_retry"] == true
+            details["stage"] == "admission"
+                && details["safe_to_retry"] == true
+                && !crate::send_guard::completion_evidence_stalled(error)
         }
         // The native bridge reports this only before consuming the key or releasing text.
         "notice-native-unavailable" => details["reason"] == "authorization-composer-not-empty",

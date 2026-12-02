@@ -234,6 +234,9 @@ fn preclaim_refusal(error: &CliError, claude_native: bool) -> super::mailbox_dis
     if let Some(reason) = codex_app_server::guarded::IdleReason::from_error(error) {
         return Refusal::ProviderNotReady(reason.notification_detail());
     }
+    if crate::send_guard::completion_evidence_stalled(error) {
+        return provider_not_ready(crate::send_guard::COMPLETION_EVIDENCE_STALLED);
+    }
     if !claude_native {
         return provider_not_ready("notice-attempt-not-admitted");
     }

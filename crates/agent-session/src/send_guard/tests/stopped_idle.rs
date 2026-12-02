@@ -38,12 +38,7 @@ impl Fixture {
         "last_provider_event_turn_id":"turn-one", "last_provider_event_at":"2000-01-01T00:00:00Z",
         "last_event_at":"2000-01-01T00:00:00Z"
     })).unwrap()).unwrap();
-        fs::write(dir.join("activity.shadow.json"), serde_json::to_vec(&json!({
-        "schema_version":"agent-session.activity-shadow.v1", "runtime_id":"runtime-one",
-        "runtime_generation":1, "activity_revision":3,
-        "observation":{"observer_version":"claude-agents.v1", "rule_id":"claude_agents_idle",
-            "projection":"waiting", "observed_at":"2000-01-01T00:00:01Z", "disagrees":true}
-    })).unwrap()).unwrap();
+        write_cached_idle(&dir.join("activity.shadow.json"), "2000-01-01T00:00:01Z");
         let args = GuardArgs {
             require_idle: true,
             ..GuardArgs::default()
@@ -76,6 +71,16 @@ impl Fixture {
         change(&mut value);
         fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
     }
+}
+
+fn write_cached_idle(path: &Path, observed_at: &str) {
+    let document = json!({
+        "schema_version":"agent-session.activity-shadow.v1", "runtime_id":"runtime-one",
+        "runtime_generation":1, "activity_revision":3,
+        "observation":{"observer_version":"claude-agents.v1", "rule_id":"claude_agents_idle",
+            "projection":"waiting", "observed_at":observed_at, "disagrees":true}
+    });
+    fs::write(path, serde_json::to_vec(&document).unwrap()).unwrap();
 }
 
 fn at(seconds: u8) -> jiff::Timestamp {
@@ -273,6 +278,58 @@ fn exact_stop_without_cached_sample_is_admitted_by_one_live_idle_sample() {
         serde_json::from_slice(&fs::read(fixture.path("activity.shadow.json")).unwrap()).unwrap();
     assert_eq!(stored["observation"]["rule_id"], "claude_agents_idle");
     assert_eq!(stored["activity_revision"], 3);
+}
+
+#[test]
+fn stopped_wake_refreshes_expired_cached_idle_at_admission() {
+    let lock = nils_test_support::GlobalStateLock::new();
+    let stubs = tempfile::tempdir().unwrap();
+    let (fixture, calls) = stop_without_completion(stubs.path(), &listing("idle"));
+    let _bin = nils_test_support::EnvGuard::set(
+        &lock,
+        "AGENT_SESSION_CLAUDE_BIN",
+        stubs.path().join("claude").to_str().unwrap(),
+    );
+    let stale = jiff::Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_secs(60))
+        .unwrap();
+    write_cached_idle(&fixture.path("activity.shadow.json"), &stale.to_string());
+
+    let admission = fixture.admission();
+    assert_eq!(
+        admission
+            .idle_at("admission", jiff::Timestamp::now())
+            .map_err(|error| error.code().to_owned()),
+        Ok(())
+    );
+    admission.idle_at("submit", jiff::Timestamp::now()).unwrap();
+    assert_eq!(call_count(&calls), 1);
+}
+
+#[test]
+fn stopped_wake_reports_stalled_completion_after_the_quiet_window() {
+    let lock = nils_test_support::GlobalStateLock::new();
+    let stubs = tempfile::tempdir().unwrap();
+    let (fixture, calls) = stop_without_completion(stubs.path(), "exit 1");
+    let _bin = nils_test_support::EnvGuard::set(
+        &lock,
+        "AGENT_SESSION_CLAUDE_BIN",
+        stubs.path().join("claude").to_str().unwrap(),
+    );
+    // The second wake reads the freshly cached unavailable observation.
+    // That observation must not hide an already stalled Stop.
+    let admission = fixture.admission();
+    for _ in 0..2 {
+        let error = admission
+            .idle_at("admission", jiff::Timestamp::now())
+            .unwrap_err();
+        assert_eq!(error.code(), "send-completion-evidence-missing");
+        assert_eq!(
+            error.details().unwrap()["reason"],
+            "completion-evidence-stalled"
+        );
+    }
+    assert_eq!(call_count(&calls), 1);
 }
 
 #[test]

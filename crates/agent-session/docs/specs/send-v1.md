@@ -589,8 +589,9 @@ admission from its structured provider observer: `claude-agents.v1`, rule
 Stop, at the exact runtime launch, generation and activity revision. The
 observation must be less than 30 seconds old and cannot be future-dated. The
 stored provider-hook turn must still match that Stop, with observed confidence
-and no pending attention or intervening accepted event. Every preclaim admission
-recheck requires fresh evidence. Busy, blocked, unavailable, stale or mismatched
+and no pending attention, open tool call, or intervening accepted event. When
+the stored idle observation is missing or expired, preclaim admission requests
+a bounded provider sample. Busy, blocked, unavailable, stale or mismatched
 observations cannot authorize admission; neither elapsed time nor an empty
 composer alone proves idle. Codex keeps its existing native idle observation.
 
@@ -613,7 +614,10 @@ Without sufficient evidence, unknown stopped activity returns the typed
 idempotency key only when `error.details.safe_to_retry` is explicitly `true`:
 this indicates admission refused before a claim or pane input. Guard refusals
 at `claimed` or `submit` report `false`; missing retry metadata never authorizes
-replay. The notice queue retries safe busy or missing-completion refusals.
+replay. After Claude's five-minute completion evidence window, the refusal
+includes `error.details.reason: completion-evidence-stalled`. The notice queue
+returns that refusal to the caller. It retries safe busy and transient
+missing-completion refusals.
 Later idle evidence never releases a consumed key or retries an uncertain
 submission. Use per-attempt read-back for an outcome after claim creation.
 

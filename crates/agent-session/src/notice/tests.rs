@@ -137,4 +137,11 @@ fn queue_retries_only_an_explicitly_safe_preclaim_admission() {
         Some("admission"),
         Some(true)
     )));
+    assert!(!queue_retryable(&CliError::runtime(
+        "send-completion-evidence-missing",
+        "completion evidence stalled",
+        Some(
+            serde_json::json!({"stage":"admission", "safe_to_retry":true, "reason":"completion-evidence-stalled"})
+        ),
+    )));
 }
