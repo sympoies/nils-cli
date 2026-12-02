@@ -219,7 +219,9 @@ Only then can release builds start. Coverage uses the full-workspace 85% floor,
 with an LCOV report required; source-PR checks and ordinary merge-group checks
 cannot substitute for this gate. Releases build native Linux x86_64/aarch64 and macOS aarch64
 archives, audit third-party notices, upload assets, publish the GitHub Release,
-and confirm that a tap update workflow actually started.
+and wait up to 30 minutes for the matching tap update run. A failed or pending
+tap run emits a warning with its link; release publication does not wait on
+runner capacity indefinitely.
 
 After the GitHub Release,
 a hosted job publishes workspace crates in the audited order when the latest
@@ -396,7 +398,11 @@ a new release commit/tag. For infrastructure-only failures, the authorized
 broker may rerun the existing tag; full validation must succeed before builds.
 If publication or tap dispatch fails after successful builds, inspect the
 existing release/run first and use the broker's recovery flow to avoid
-publishing a conflicting release. Never bypass a failed validation gate.
+publishing a conflicting release. For a failed tap update, open the tap run
+linked in the **Dispatch Homebrew tap update** job warning, inspect the named
+failed or cancelled job, and use **Re-run failed jobs** after resolving the
+problem. Confirm the formula version after the rerun. Never bypass a failed
+validation gate.
 
 ## Time limits
 

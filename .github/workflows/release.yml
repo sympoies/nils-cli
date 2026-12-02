@@ -409,7 +409,8 @@ jobs:
                 readError = error;
                 break;
               }
-              created = runs.find((run) => Date.parse(run.created_at) >= notBefore);
+              created = runs.find((run) =>
+                Date.parse(run.created_at) >= notBefore && run.display_title === `Update nils-cli ${version}`);
               if (created) break;
               await new Promise((resolve) => setTimeout(resolve, 10_000));
             }
@@ -437,3 +438,27 @@ jobs:
             }
 
             core.info(`Confirmed tap run ${created.id} for ${tag}: ${created.html_url}`);
+            const completionDeadline = Date.now() + 30 * 60_000;
+            try {
+              let run = created;
+              while (run.status !== "completed" && Date.now() < completionDeadline) {
+                await new Promise((resolve) => setTimeout(resolve, 30_000));
+                ({ data: run } = await github.rest.actions.getWorkflowRun({
+                  owner: "sympoies", repo: "homebrew-tap", run_id: created.id,
+                }));
+              }
+              if (run.status !== "completed") {
+                core.warning(`Tap update still pending after 30 minutes: ${created.html_url}. Check the run and re-run failed jobs if needed.`);
+              } else if (run.conclusion !== "success") {
+                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                  owner: "sympoies", repo: "homebrew-tap", run_id: created.id, per_page: 100,
+                });
+                const failed = jobs.filter((job) => ["failure", "cancelled", "timed_out", "action_required"].includes(job.conclusion));
+                const names = failed.map((job) => `${job.name} (${job.conclusion})`).join(", ") || "inspect jobs in the run";
+                core.warning(`Tap update ${run.conclusion}: ${created.html_url}. Failed jobs: ${names}. Re-run the failed jobs from the tap run.`);
+              } else {
+                core.info(`Tap update succeeded for ${tag}: ${created.html_url}`);
+              }
+            } catch (error) {
+              core.warning(`Could not verify tap update ${created.html_url}: ${error.message}. Inspect the run and re-run failed jobs if needed.`);
+            }

@@ -252,6 +252,7 @@ run bash scripts/ci/tests/local-fast-checks.test.sh
 run bash scripts/ci/tests/detect-docs-only.test.sh
 run bash scripts/ci/tests/detect-release-only.test.sh
 run node_scoped node scripts/ci/tests/release-ci-gate.test.cjs
+run node_scoped node scripts/ci/tests/release-tap-update.test.cjs
 run node_scoped node scripts/ci/tests/full-validation-gate.test.cjs
 run node_scoped node scripts/ci/tests/macos-runner-capacity.test.cjs
 run node_scoped node scripts/ci/tests/nightly-tracker.test.cjs
