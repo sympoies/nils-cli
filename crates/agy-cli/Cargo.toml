@@ -1,0 +1,21 @@
+[package]
+name = "nils-agy-cli"
+version = "1.46.7"
+edition.workspace = true
+license.workspace = true
+description = "CLI crate for nils-agy-cli in the nils-cli workspace."
+repository = "https://github.com/sympoies/nils-cli"
+
+[[bin]]
+name = "agy-cli"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+clap_complete = { workspace = true }
+jiff = { workspace = true }
+nils-common = { version = "1.46.7", path = "../nils-common" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
