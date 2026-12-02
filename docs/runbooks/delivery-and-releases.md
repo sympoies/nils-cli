@@ -219,8 +219,15 @@ Only then can release builds start. Coverage uses the full-workspace 85% floor,
 with an LCOV report required; source-PR checks and ordinary merge-group checks
 cannot substitute for this gate. Releases build native Linux x86_64/aarch64 and macOS aarch64
 archives, audit third-party notices, upload assets, publish the GitHub Release,
-and confirm that a tap update workflow actually started. Crates.io publication
-is a separate authorized [`publish-crates.yml`](../../.github/workflows/publish-crates.yml) flow.
+and confirm that a tap update workflow actually started.
+
+After the GitHub Release,
+a hosted job publishes workspace crates in the audited order when the latest
+crates.io publication is at least seven days old. Set the repository variable
+`CRATES_IO_PUBLISH_INTERVAL_DAYS` to change the interval. A partial publication
+can be retried; existing versions are skipped. The job summary reports skips and
+retryable failures without failing the release. For an out-of-cycle publication,
+use the manual [`publish-crates.yml`](../../.github/workflows/publish-crates.yml) flow.
 
 After a release, upgrade hosts that run reviewers to the new forge-cli version
 before starting new reviews.
