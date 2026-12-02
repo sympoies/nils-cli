@@ -870,6 +870,54 @@ async fn clear_wait_idle_records_closure_of_an_interrupted_tool() {
     );
 }
 
+#[test]
+fn idle_sampler_does_not_record_closure_for_background_stop() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, _tmux, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
+    let runtime = &record.runtime.as_ref().unwrap().launch_id;
+    for (id, kind, call, reason) in [
+        (
+            "background-start",
+            "progress",
+            Some(
+                json!({"phase":"started", "call_id":format!("local:v1:{}", "a".repeat(64)), "input_digest":format!("local:v1:{}", "b".repeat(64))}),
+            ),
+            None,
+        ),
+        (
+            "background-stop",
+            "stop_observed",
+            None,
+            Some("background_tasks_present"),
+        ),
+    ] {
+        let event: activity::TurnEvent = serde_json::from_value(json!({
+            "schema_version": activity::TURN_EVENT_VERSION, "event_id": id,
+            "runtime_id": runtime, "provider": "claude", "provider_session_id": "old-conversation",
+            "provider_turn_id": "turn-1", "kind": kind, "tool_call": call,
+            "completion_candidate": false, "completion_candidate_reason": reason,
+            "confidence": "observed", "source_kind": "provider_hook"
+        }))
+        .unwrap();
+        activity::ingest_event(&context, &record.id, event).unwrap();
+    }
+    activity::shadow::sample_claude_idle(&context, &record);
+    let dir = session_dir(&context, &record.id);
+    let shadow: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("activity.shadow.json")).unwrap()).unwrap();
+    assert_eq!(
+        shadow["observation"]["tool_calls_closed"],
+        serde_json::Value::Null
+    );
+    let snapshot: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("activity.json")).unwrap()).unwrap();
+    assert_eq!(
+        snapshot["open_tool_calls"].as_array().map(Vec::len),
+        Some(1)
+    );
+}
+
 #[tokio::test]
 async fn clear_wait_idle_times_out_while_the_provider_reports_busy() {
     let (result, submissions) = clear_after_a_claude_stop("busy", "2").await;

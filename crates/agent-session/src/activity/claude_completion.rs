@@ -37,12 +37,7 @@ pub(super) fn settle_claude_completion(
     completion.kind = TurnEventKind::TurnCompleted;
     completion.completion_candidate = false;
     completion.completion_candidate_reason = None;
-    if let Some(turn) = document
-        .state
-        .current_turn
-        .as_ref()
-        .and_then(|turn| turn.provider_turn_id.as_deref())
-        && document.open_tool_calls.close_turn(turn)
+    if document.open_tool_calls.close_at_turn_end()
         && let Some(current) = document.state.current_turn.as_mut()
     {
         current

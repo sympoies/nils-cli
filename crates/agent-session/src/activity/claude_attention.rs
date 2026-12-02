@@ -58,10 +58,10 @@ impl OpenToolCalls {
         self.0.is_empty()
     }
 
-    pub(super) fn close_turn(&mut self, turn: &str) -> bool {
-        let before = self.0.len();
-        self.0.retain(|call| call.turn_id != turn);
-        self.0.len() != before
+    pub(super) fn close_at_turn_end(&mut self) -> bool {
+        let closed = !self.0.is_empty();
+        self.0.clear();
+        closed
     }
 }
 

@@ -48,6 +48,11 @@ The CLI resolves only absolute XDG roots and rejects relative roots.
 | rule inventory | one policy bundle | 512 rules, unique IDs |
 | reason metadata | one aggregate decision | 64 reasons, 256 bytes per code/message |
 
+For Claude `PostToolUse` and `PostToolUseFailure`, an oversized `tool_response`
+or `error` is replaced with `[oversized tool result]` before dispatch. The
+remaining metadata stays within 1 MiB. A valid result that previously returned
+exit 65 solely for its size can now complete dispatch with exit 0.
+
 Unknown fields are rejected in every persisted/input schema. Service response
 envelopes are the compatibility exception: consumers accept additive envelope,
 error, and command-result metadata within the same schema version while still

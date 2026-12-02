@@ -89,7 +89,6 @@ fn observe_native_idle_after_stop(fixture: &Fixture) {
                 "observed_at": jiff::Timestamp::now().to_string(),
                 "projection": "waiting",
                 "disagrees": false,
-                "tool_calls_closed": "closed-at-turn-end",
             },
         })
         .to_string(),
@@ -103,6 +102,47 @@ fn settled_fixture() -> Fixture {
     unread::seed_mailbox(&fixture, &runtime);
     write_activity(&fixture, "waiting", json!([]));
     fixture
+}
+
+fn clear_waiting(fixture: &Fixture) -> nils_test_support::cmd::CmdOutput {
+    let root = fixture._tmp.path();
+    let claude = root.join("claude");
+    crate::cli::run(
+        root,
+        &[
+            "--state-dir",
+            fixture.state.to_str().unwrap(),
+            "clear",
+            ID,
+            "--tmux-bin",
+            fixture.tmux.to_str().unwrap(),
+            "--wait-idle",
+            "3",
+            "--timeout",
+            "1",
+            "--format",
+            "json",
+        ],
+        &[("AGENT_SESSION_CLAUDE_BIN", claude.to_str().unwrap())],
+    )
+}
+
+fn sample_idle_via_clear(fixture: &Fixture) {
+    let composer = fixture._tmp.path().join("composer");
+    fs::write(
+        &composer,
+        "────────────────────\n❯ draft\n────────────────────\n",
+    )
+    .unwrap();
+    let output = clear_waiting(fixture);
+    assert_eq!(
+        output.stdout_json()["error"]["code"],
+        "send-composer-not-empty",
+        "{} {}",
+        output.stdout_text(),
+        output.stderr_text()
+    );
+    fs::write(composer, super::EMPTY_COMPOSER).unwrap();
 }
 
 fn dispatch(fixture: &Fixture, payload: Value, block: bool) {
@@ -275,7 +315,7 @@ fn idle_delete_retires_a_denied_call_after_verified_stop() {
         ),
     );
     hook(&fixture, stop("p1"));
-    observe_native_idle_after_stop(&fixture);
+    sample_idle_via_clear(&fixture);
     let guard = guard(&fixture);
     let guard: Vec<&str> = guard.iter().map(String::as_str).collect();
     let output = delete_reaping_pane(&mut fixture, &guard);
@@ -304,13 +344,6 @@ fn idle_delete_requires_recorded_closure_for_open_call() {
     );
     hook(&fixture, stop("p1"));
     observe_native_idle_after_stop(&fixture);
-    let shadow_path = fixture.session.join("activity.shadow.json");
-    let mut shadow: Value = serde_json::from_slice(&fs::read(&shadow_path).unwrap()).unwrap();
-    shadow["observation"]
-        .as_object_mut()
-        .unwrap()
-        .remove("tool_calls_closed");
-    fs::write(shadow_path, shadow.to_string()).unwrap();
     let guard = guard(&fixture);
     let guard: Vec<&str> = guard.iter().map(String::as_str).collect();
     let error = assert_refused(&mut fixture, &guard, "session-state-mismatch");
@@ -334,6 +367,16 @@ fn dispatcher_terminal_calls_allow_idle_delete() {
             event("PreToolUse", "p1", call.clone()),
             case == "blocked",
         );
+        if case == "blocked" {
+            let activity: Value =
+                serde_json::from_slice(&fs::read(fixture.session.join("activity.json")).unwrap())
+                    .unwrap();
+            assert_eq!(
+                activity["open_tool_calls"].as_array().map_or(0, Vec::len),
+                0,
+                "guard refusal must close the call before Stop"
+            );
+        }
         match case {
             "denied" => dispatch(&fixture, event("PermissionDenied", "p1", call), false),
             "oversized" => {
@@ -349,7 +392,20 @@ fn dispatcher_terminal_calls_allow_idle_delete() {
             _ => {}
         }
         dispatch(&fixture, stop("p1"), false);
-        observe_native_idle_after_stop(&fixture);
+        sample_idle_via_clear(&fixture);
+        let shadow: Value = serde_json::from_slice(
+            &fs::read(fixture.session.join("activity.shadow.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            shadow["observation"]["tool_calls_closed"],
+            if case == "interrupted" {
+                json!("closed-at-turn-end")
+            } else {
+                Value::Null
+            },
+            "{case}"
+        );
         let guard = guard(&fixture);
         let guard: Vec<&str> = guard.iter().map(String::as_str).collect();
         let output = delete_reaping_pane(&mut fixture, &guard);
@@ -357,6 +413,50 @@ fn dispatcher_terminal_calls_allow_idle_delete() {
             output.code,
             0,
             "{case}: {} {}",
+            output.stdout_text(),
+            output.stderr_text()
+        );
+    }
+}
+
+#[test]
+fn dispatcher_verified_stop_closes_calls_from_interrupted_prior_turns() {
+    for third_turn in [false, true] {
+        let mut fixture = settled_fixture();
+        dispatch(&fixture, event("UserPromptSubmit", "p1", json!({})), false);
+        dispatch(
+            &fixture,
+            event(
+                "PreToolUse",
+                "p1",
+                json!({"tool_name":"Bash", "tool_use_id":"t1", "tool_input":{"command":"true"}}),
+            ),
+            false,
+        );
+        dispatch(&fixture, event("UserPromptSubmit", "p2", json!({})), false);
+        dispatch(&fixture, stop("p2"), false);
+        sample_idle_via_clear(&fixture);
+        if third_turn {
+            dispatch(&fixture, event("UserPromptSubmit", "p3", json!({})), false);
+            let activity: Value =
+                serde_json::from_slice(&fs::read(fixture.session.join("activity.json")).unwrap())
+                    .unwrap();
+            assert_eq!(
+                activity["open_tool_calls"].as_array().map_or(0, Vec::len),
+                0
+            );
+            // Evict the fixture's cached sample so the third turn gets a fresh observation.
+            fs::remove_file(fixture.session.join("activity.shadow.json")).unwrap();
+            dispatch(&fixture, stop("p3"), false);
+            sample_idle_via_clear(&fixture);
+        }
+        let guard = guard(&fixture);
+        let guard: Vec<&str> = guard.iter().map(String::as_str).collect();
+        let output = delete_reaping_pane(&mut fixture, &guard);
+        assert_eq!(
+            output.code,
+            0,
+            "third_turn={third_turn}: {} {}",
             output.stdout_text(),
             output.stderr_text()
         );
@@ -378,17 +478,81 @@ fn dispatcher_running_call_still_refuses_idle_delete() {
         ),
         false,
     );
-    dispatch(&fixture, stop("p1"), false);
-    observe_native_idle_after_stop(&fixture);
     fs::write(
         fixture._tmp.path().join("claude-agents.json"),
         r#"[{"sessionId":"resume-session-id","status":"busy"}]"#,
     )
     .unwrap();
+    dispatch(
+        &fixture,
+        event(
+            "Stop",
+            "p1",
+            json!({"stop_hook_active":false, "background_tasks":[{"id":"task-1"}]}),
+        ),
+        false,
+    );
+    let activity: Value =
+        serde_json::from_slice(&fs::read(fixture.session.join("activity.json")).unwrap()).unwrap();
+    assert_eq!(
+        activity["open_tool_calls"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let clear = clear_waiting(&fixture);
+    assert_eq!(
+        clear.stdout_json()["error"]["code"],
+        "conversation-idle-timeout",
+        "{}",
+        clear.stdout_text()
+    );
+    let activity: Value =
+        serde_json::from_slice(&fs::read(fixture.session.join("activity.json")).unwrap()).unwrap();
+    assert_eq!(
+        activity["open_tool_calls"].as_array().map(Vec::len),
+        Some(1)
+    );
     let guard = guard(&fixture);
     let guard: Vec<&str> = guard.iter().map(String::as_str).collect();
     let error = assert_refused(&mut fixture, &guard, "session-state-mismatch");
-    assert_eq!(error["details"]["state"], "working");
+    assert_eq!(error["details"]["state"], "provider-tool-pending");
+}
+
+#[test]
+fn dispatcher_guard_refusal_allows_waiting_clear() {
+    let fixture = settled_fixture();
+    let tmux = fs::read_to_string(&fixture.tmux).unwrap().replace(
+        " *) exit 42 ;;",
+        " load-buffer) cat \"$4\" > buffer ;;\n paste-buffer) cat buffer >> composer ;;\n send-keys) cat buffer >> submissions; printf '\\n' >> submissions ;;\n *) exit 42 ;;",
+    );
+    fs::write(&fixture.tmux, tmux).unwrap();
+    dispatch(&fixture, event("UserPromptSubmit", "p1", json!({})), false);
+    dispatch(
+        &fixture,
+        event(
+            "PreToolUse",
+            "p1",
+            json!({"tool_name":"Bash", "tool_use_id":"t1", "tool_input":{"command":"true"}}),
+        ),
+        true,
+    );
+    let activity: Value =
+        serde_json::from_slice(&fs::read(fixture.session.join("activity.json")).unwrap()).unwrap();
+    assert_eq!(
+        activity["open_tool_calls"].as_array().map_or(0, Vec::len),
+        0
+    );
+    dispatch(&fixture, stop("p1"), false);
+    let clear = clear_waiting(&fixture);
+    assert_eq!(
+        clear.stdout_json()["error"]["code"],
+        "conversation-clear-unconfirmed",
+        "{}",
+        clear.stdout_text()
+    );
+    assert_eq!(
+        fs::read_to_string(fixture._tmp.path().join("submissions")).unwrap(),
+        "/clear\n"
+    );
 }
 
 #[test]

@@ -854,8 +854,10 @@ A guard-refused `PreToolUse` records a finish in the same dispatch. For a
 qualifying Stop, a later revision-bound native idle observation records
 `closed-at-turn-end` before projecting the stopped turn's remaining calls as
 closed. A busy native observation continues to refuse idle admission. An
-oversized tool result is reduced to a bounded summary before dispatch, so its
-call can still finish.
+oversized Claude `PostToolUse` or `PostToolUseFailure` result replaces its
+`tool_response` or `error` with `[oversized tool result]` before dispatch; the
+remaining metadata is limited to 1 MiB. A valid oversized result that formerly
+returned exit 65 can return 0 and finish its call.
 
 | Evidence | Rule |
 | --- | --- |
