@@ -3,18 +3,18 @@
 
 ### Result
 
-- Fold admission waits for pending required jobs and reports terminal failures
-  or timeout.
+- Fold admission reads required jobs from their publishing workflows and waits
+  for pending jobs with bounded backoff.
 
 ### Why / context
 
-- A completed CI run can expose required jobs before every job reaches a
-  terminal state.
+- The required tempdir probe belongs to a separate workflow, so reading only
+  CI jobs could never find it.
 
 ### Evidence
 
-- Synthetic provider admission tests cover pending success, failure, and
-  timeout.
+- Synthetic provider admission tests cover two workflows, pending success,
+  failure, and timeout.
 
 ### Links
 

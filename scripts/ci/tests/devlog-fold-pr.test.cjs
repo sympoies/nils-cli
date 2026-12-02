@@ -664,7 +664,7 @@ async function queueFixture({ mergeGroupHead = { oid: "e".repeat(40) } } = {}) {
   const f = fixture();
   const { options, receipt, events } = await production(f);
   const candidate = await publishReleaseFold(options);
-  const checkNames = ["test", "test_containment", "cargo-deny (advisories + bans)"];
+  const checkNames = ["test", "test_containment", "cargo-deny (advisories + bans)", "agent-session tempdir probe"];
   const state = { reads: 0, runs: 0, queued: false, merged: false, mutations: [] };
   const entry = { id: "QUEUE", state: "QUEUED", headCommit: mergeGroupHead,
     pullRequest: { id: candidate.node_id, headRefOid: receipt.head } };
@@ -724,22 +724,24 @@ async function queueFixture({ mergeGroupHead = { oid: "e".repeat(40) } } = {}) {
   f.github.rest.git.getRef = args => args.ref === "heads/main" && state.main
     ? { data: { object: { sha: state.main } } } : getRef(args);
   f.github.rest.actions = {
-    listWorkflowRuns: async ({ event, head_sha }) => {
+    listWorkflowRuns: async ({ event, head_sha, workflow_id }) => {
       assert.equal(event, "pull_request");
       const active = state.active ?? receipt;
       assert.equal(head_sha, active.head);
-      state.runs++;
+      if (workflow_id === "ci.yml") state.runs++;
       const attempts = { number: candidate.number, base: { sha: active.base, ref: "main" },
         head: { sha: active.head, ref: receipt.branch } };
-      return { data: [{ id: 24, head_sha, event, path: ".github/workflows/ci.yml",
+      const probe = workflow_id === "agent-session-tempdir-probe.yml";
+      return { data: [{ id: probe ? 25 : 24, head_sha, event, path: `.github/workflows/${workflow_id}`,
         head_repository: { full_name: f.fullName }, pull_requests: [attempts],
-        status: "completed", conclusion: "success", run_attempt: 1,
+        status: "completed", conclusion: probe ? "success" : (state.runConclusion ?? "success"), run_attempt: 1,
         html_url: "https://github.com/example/project/actions/runs/24" }] };
     },
     listJobsForWorkflowRunAttempt: async ({ run_id, attempt_number }) => {
-      assert.equal(run_id, 24);
+      assert.ok([24, 25].includes(run_id));
       assert.equal(attempt_number, 1);
-      return { data: checkNames.map(name => ({ name, head_sha: (state.active ?? receipt).head, status: "completed",
+      return { data: checkNames.filter(name => (name === "agent-session tempdir probe") === (run_id === 25) &&
+        !(name === "test" && state.omitJob?.(state.runs))).map(name => ({ name, head_sha: (state.active ?? receipt).head, status: "completed",
         conclusion: name === state.failedCheck ? "failure" : "success",
         ...(name === "test" && state.jobState ? state.jobState(state.runs) : {}) })) };
     },
@@ -964,7 +966,6 @@ test("merged provider state does not pass readback when the fragment still exist
   assert.equal(f.events.at(-1).stage, "merge-receipt");
 });
 
-
 test("pending required job waits before admission", async () => {
   const f = await queueFixture();
   f.state.jobState = runs => runs === 1 ? { status: "in_progress", conclusion: null } : {};
@@ -985,4 +986,32 @@ test("pending required job reports its name on timeout", async () => {
   f.state.jobState = () => ({ status: "in_progress", conclusion: null });
   await assert.rejects(f.run(), /timeout.*test/i);
   assert.deepEqual(f.state.mutations, []);
+  assert.equal(f.state.now, 30 * 60_000);
+  assert.ok(f.state.runs < 40);
+});
+
+test("required context from a second workflow admits after success", async () => {
+  const f = await queueFixture();
+  await f.run();
+  assert.equal(f.state.mutations.length, 1);
+});
+
+test("missing required job waits for registration and times out at the deadline", async () => {
+  const f = await queueFixture();
+  f.state.omitJob = runs => runs === 1;
+  await f.run();
+  assert.equal(f.state.mutations.length, 1);
+  const g = await queueFixture();
+  g.state.omitJob = () => true;
+  await assert.rejects(g.run(), /timeout.*test/i);
+  assert.equal(g.state.now, 30 * 60_000);
+  assert.ok(g.state.runs < 40);
+});
+
+test("failed workflow with a missing required job fails immediately", async () => {
+  const f = await queueFixture();
+  f.state.omitJob = () => true;
+  f.state.runConclusion = "failure";
+  await assert.rejects(f.run(), /test.*failure/);
+  assert.equal(f.state.now ?? 0, 0);
 });
