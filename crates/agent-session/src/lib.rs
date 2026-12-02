@@ -1556,11 +1556,7 @@ fn start_session_inner_unjournaled(
         .unwrap_or_else(|| initial_provider_resume_plan(args.agent))?;
     let launch_started_at = SystemTime::now();
     let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
-    let agent_bin = agy::resolve_launch_binary(
-        args.agent,
-        resolve_agent_bin(args.agent, args.agent_bin.as_deref()),
-        &cwd,
-    )?;
+    let agent_bin = resolve_agent_bin(args.agent, args.agent_bin.as_deref());
     let mut created = create_record_with_lineage(
         RecordRequest {
             context,

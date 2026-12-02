@@ -161,9 +161,17 @@ pub(super) fn remove_socket(
 ) -> Result<(), CliError> {
     check_socket_location(context, record, path)?;
     match check_socket(path) {
-        Ok(_) => fs::remove_file(path).map_err(|_| unavailable()),
-        Err(error) if error.code() == "agy-bridge-unavailable" => Ok(()),
-        Err(error) => Err(error),
+        Ok(_) => fs::remove_file(path).map_err(|_| unavailable())?,
+        Err(error) if error.code() == "agy-bridge-unavailable" => {}
+        Err(error) => return Err(error),
+    }
+    let pending = path.with_extension("tmp");
+    match pending.symlink_metadata() {
+        Ok(metadata) if metadata.file_type().is_socket() && metadata.uid() == owner() => {
+            fs::remove_file(&pending).map_err(|_| unavailable())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(invalid_peer()),
     }
 }
 
@@ -356,16 +364,22 @@ pub(super) struct Listener {
 
 impl Listener {
     pub(super) fn bind(path: &Path) -> Result<Self, CliError> {
-        let listener = UnixListener::bind(path).map_err(|_| unavailable())?;
-        let metadata = path.symlink_metadata().map_err(|_| unavailable())?;
-        let this = Self {
+        // Publish the listening inode only after its permissions are ready.
+        // The incarnation lease serializes bind and rename for this path.
+        let pending = path.with_extension("tmp");
+        let listener = UnixListener::bind(&pending).map_err(|_| unavailable())?;
+        let metadata = pending.symlink_metadata().map_err(|_| unavailable())?;
+        let mut this = Self {
             listener,
-            path: path.to_path_buf(),
+            path: pending,
             device: metadata.dev(),
             inode: metadata.ino(),
         };
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|_| invalid_peer())?;
-        check_socket(path)?;
+        fs::set_permissions(&this.path, fs::Permissions::from_mode(0o600))
+            .map_err(|_| invalid_peer())?;
+        check_socket(&this.path)?;
+        fs::rename(&this.path, path).map_err(|_| unavailable())?;
+        this.path = path.to_path_buf();
         Ok(this)
     }
 

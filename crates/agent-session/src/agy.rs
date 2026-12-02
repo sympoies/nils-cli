@@ -37,24 +37,15 @@ fn policy_unverified() -> CliError {
 
 /// Inventory #4391 and the N3 decision in #4392 pin the behavior of 1.5.22.
 /// The selected executable comes from the normal local provider resolution.
-pub(super) fn resolve_launch_binary(
-    agent: AgentKind,
-    path: PathBuf,
-    cwd: &Path,
-) -> Result<PathBuf, CliError> {
-    if agent != AgentKind::Agy {
-        return Ok(path);
-    }
+fn verified_binary_path(path: &Path) -> Result<PathBuf, CliError> {
     let path = if path.components().count() == 1 {
         path.to_str()
             .and_then(nils_common::process::find_in_path)
             .ok_or_else(policy_unverified)?
     } else {
-        path
+        path.to_path_buf()
     };
-    let path = path.canonicalize().map_err(|_| policy_unverified())?;
-    verify_version(&path, cwd)?;
-    Ok(path)
+    path.canonicalize().map_err(|_| policy_unverified())
 }
 
 fn provider_home() -> Result<PathBuf, CliError> {
@@ -144,12 +135,18 @@ pub(super) fn configure_runtime(
     if !is_ours(record) {
         return Ok(());
     }
-    let binary = record
+    let agent_bin = record
         .agent_bin
         .as_deref()
         .map(Path::new)
         .ok_or_else(policy_unverified)?;
-    let binary = binary_identity(binary)?;
+    let agent_bin = verified_binary_path(agent_bin)?;
+    let binary = binary_identity(&agent_bin)?;
+    verify_version(&agent_bin, Path::new(&record.cwd))?;
+    if binary_identity(&agent_bin)? != binary {
+        return Err(policy_unverified());
+    }
+    record.agent_bin = Some(crate::display_path(&agent_bin));
     let dir = crate::codex_app_server::private_runtime_dir(&context.state_dir)
         .map_err(|_| control::invalid_peer())?;
     let path = dir.join(control::socket_name(context, record)?);
