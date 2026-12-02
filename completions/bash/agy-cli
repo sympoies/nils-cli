@@ -17,49 +17,49 @@ _agy__cli() {
                 cmd="agy__cli"
                 ;;
             agy__cli,auth)
-                cmd="agy__cli__subcmd__auth"
+                cmd="agy__cli__auth"
                 ;;
             agy__cli,completion)
-                cmd="agy__cli__subcmd__completion"
+                cmd="agy__cli__completion"
                 ;;
             agy__cli,help)
-                cmd="agy__cli__subcmd__help"
+                cmd="agy__cli__help"
                 ;;
             agy__cli,models)
-                cmd="agy__cli__subcmd__models"
+                cmd="agy__cli__models"
                 ;;
             agy__cli,usage)
-                cmd="agy__cli__subcmd__usage"
+                cmd="agy__cli__usage"
                 ;;
-            agy__cli__subcmd__auth,help)
-                cmd="agy__cli__subcmd__auth__subcmd__help"
+            agy__cli__auth,help)
+                cmd="agy__cli__auth__help"
                 ;;
-            agy__cli__subcmd__auth,status)
-                cmd="agy__cli__subcmd__auth__subcmd__status"
+            agy__cli__auth,status)
+                cmd="agy__cli__auth__status"
                 ;;
-            agy__cli__subcmd__auth__subcmd__help,help)
-                cmd="agy__cli__subcmd__auth__subcmd__help__subcmd__help"
+            agy__cli__auth__help,help)
+                cmd="agy__cli__auth__help__help"
                 ;;
-            agy__cli__subcmd__auth__subcmd__help,status)
-                cmd="agy__cli__subcmd__auth__subcmd__help__subcmd__status"
+            agy__cli__auth__help,status)
+                cmd="agy__cli__auth__help__status"
                 ;;
-            agy__cli__subcmd__help,auth)
-                cmd="agy__cli__subcmd__help__subcmd__auth"
+            agy__cli__help,auth)
+                cmd="agy__cli__help__auth"
                 ;;
-            agy__cli__subcmd__help,completion)
-                cmd="agy__cli__subcmd__help__subcmd__completion"
+            agy__cli__help,completion)
+                cmd="agy__cli__help__completion"
                 ;;
-            agy__cli__subcmd__help,help)
-                cmd="agy__cli__subcmd__help__subcmd__help"
+            agy__cli__help,help)
+                cmd="agy__cli__help__help"
                 ;;
-            agy__cli__subcmd__help,models)
-                cmd="agy__cli__subcmd__help__subcmd__models"
+            agy__cli__help,models)
+                cmd="agy__cli__help__models"
                 ;;
-            agy__cli__subcmd__help,usage)
-                cmd="agy__cli__subcmd__help__subcmd__usage"
+            agy__cli__help,usage)
+                cmd="agy__cli__help__usage"
                 ;;
-            agy__cli__subcmd__help__subcmd__auth,status)
-                cmd="agy__cli__subcmd__help__subcmd__auth__subcmd__status"
+            agy__cli__help__auth,status)
+                cmd="agy__cli__help__auth__status"
                 ;;
             *)
                 ;;
@@ -81,7 +81,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__auth)
+        agy__cli__auth)
             opts="-h --help status help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -95,7 +95,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__auth__subcmd__help)
+        agy__cli__auth__help)
             opts="status help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -109,7 +109,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__auth__subcmd__help__subcmd__help)
+        agy__cli__auth__help__help)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -123,7 +123,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__auth__subcmd__help__subcmd__status)
+        agy__cli__auth__help__status)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -137,7 +137,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__auth__subcmd__status)
+        agy__cli__auth__status)
             opts="-h --format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -155,7 +155,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__completion)
+        agy__cli__completion)
             opts="-h --help bash zsh"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -169,7 +169,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__help)
+        agy__cli__help)
             opts="auth models usage completion help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -183,7 +183,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__help__subcmd__auth)
+        agy__cli__help__auth)
             opts="status"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -197,7 +197,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__help__subcmd__auth__subcmd__status)
+        agy__cli__help__auth__status)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -211,7 +211,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__help__subcmd__completion)
+        agy__cli__help__completion)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -225,7 +225,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__help__subcmd__help)
+        agy__cli__help__help)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -239,7 +239,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__help__subcmd__models)
+        agy__cli__help__models)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -253,7 +253,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__help__subcmd__usage)
+        agy__cli__help__usage)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -267,7 +267,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__models)
+        agy__cli__models)
             opts="-h --format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -285,7 +285,7 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        agy__subcmd__cli__subcmd__usage)
+        agy__cli__usage)
             opts="-h --format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

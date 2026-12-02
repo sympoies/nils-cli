@@ -97,3 +97,25 @@ fn token_file_is_never_opened() {
     let (_, value) = run(&dir, &["auth", "status"], "{}", false);
     assert_eq!(value["data"]["logged_in"], true);
 }
+
+#[test]
+fn bash_completion_offers_nested_format_flag() {
+    let dir = setup();
+    let output = Command::new("/bin/bash")
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("AGY_WRAPPER", env!("CARGO_BIN_EXE_agy-cli"))
+        .args([
+            "-c",
+            r#"eval "$("$AGY_WRAPPER" completion bash)"; COMP_WORDS=(agy-cli auth status --f); COMP_CWORD=3; _agy__cli agy-cli --f status; printf '%s\n' "${COMPREPLY[@]}""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .any(|line| line == "--format")
+    );
+}

@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::process::{Command, Output};
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -90,12 +91,21 @@ fn main() {
                 Shell::Bash => clap_complete::Shell::Bash,
                 Shell::Zsh => clap_complete::Shell::Zsh,
             };
-            clap_complete::generate(
-                shell,
-                &mut Cli::command(),
-                "agy-cli",
-                &mut std::io::stdout(),
-            );
+            if matches!(shell, clap_complete::Shell::Bash) {
+                let mut output = Vec::new();
+                clap_complete::generate(shell, &mut Cli::command(), "agy-cli", &mut output);
+                let script = String::from_utf8(output).expect("completion is UTF-8");
+                std::io::stdout()
+                    .write_all(script.replace("__subcmd__", "__").as_bytes())
+                    .expect("write completion");
+            } else {
+                clap_complete::generate(
+                    shell,
+                    &mut Cli::command(),
+                    "agy-cli",
+                    &mut std::io::stdout(),
+                );
+            }
             return;
         }
     };
