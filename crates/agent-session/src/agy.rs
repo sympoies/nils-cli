@@ -1,5 +1,6 @@
 //! Managed ACP launch for agy. This slice owns launch and identity only.
 
+mod config;
 mod control;
 mod protocol;
 #[cfg(test)]
@@ -79,8 +80,8 @@ fn binary_identity(path: &Path) -> Result<serde_json::Value, CliError> {
     ]))
 }
 
-fn verify_version(path: &Path, cwd: &Path) -> Result<(), CliError> {
-    let mut command = child_command(path, cwd, &provider_home()?);
+fn verify_version(path: &Path, cwd: &Path, home: &Path) -> Result<(), CliError> {
+    let mut command = child_command(path, cwd, home);
     command.arg("--version");
     let output =
         crate::run_output_with_timeout_and_strict_cap(command, Duration::from_secs(3), 1024)
@@ -135,6 +136,11 @@ pub(super) fn configure_runtime(
     if !is_ours(record) {
         return Ok(());
     }
+    let cwd = Path::new(&record.cwd);
+    let home = provider_home()?
+        .canonicalize()
+        .map_err(|_| config::unverified())?;
+    config::verify(context, cwd, &home)?;
     let agent_bin = record
         .agent_bin
         .as_deref()
@@ -142,7 +148,7 @@ pub(super) fn configure_runtime(
         .ok_or_else(policy_unverified)?;
     let agent_bin = verified_binary_path(agent_bin)?;
     let binary = binary_identity(&agent_bin)?;
-    verify_version(&agent_bin, Path::new(&record.cwd))?;
+    verify_version(&agent_bin, cwd, &home)?;
     if binary_identity(&agent_bin)? != binary {
         return Err(policy_unverified());
     }
@@ -160,9 +166,7 @@ pub(super) fn configure_runtime(
     runtime.extra.insert(SOCKET_KEY.into(), json!(path));
     runtime.extra.insert(PROFILE_KEY.into(), json!(PROFILE_ID));
     runtime.extra.insert(BINARY_KEY.into(), binary);
-    runtime
-        .extra
-        .insert(HOME_KEY.into(), json!(provider_home()?));
+    runtime.extra.insert(HOME_KEY.into(), json!(home));
     if let Some(model) = crate::non_empty_env("AGENT_SESSION_AGY_MODEL") {
         if model.len() > 128 || model.chars().any(char::is_control) {
             return Err(protocol::model_unverified());
@@ -263,7 +267,9 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         .map(Path::new)
         .filter(|path| path.is_absolute())
         .ok_or_else(policy_unverified)?;
-    let mut provider = child_command(path, Path::new(&record.cwd), home);
+    let cwd = Path::new(&record.cwd);
+    config::verify(context, cwd, home)?;
+    let mut provider = child_command(path, cwd, home);
     provider.args(["acp", "--sandbox"]);
     let mut child = tokio::process::Command::from(provider)
         .current_dir(&record.cwd)
@@ -322,6 +328,7 @@ fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliEr
     let code = crate::coordination::read_private_file(&path, 128).ok()?;
     match code.as_slice() {
         b"agy-restricted-policy-unverified" => Some(policy_unverified()),
+        b"agy-restricted-config-unverified" => Some(config::unverified()),
         b"agy-restricted-mode-unverified" => Some(protocol::mode_unverified()),
         b"agy-model-unverified" => Some(protocol::model_unverified()),
         b"agy-runtime-binding-invalid" => Some(control::invalid_binding()),

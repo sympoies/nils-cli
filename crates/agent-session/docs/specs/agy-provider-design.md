@@ -105,6 +105,28 @@ terminal or MCP capabilities. The sandbox flag has no runtime readback.
 See [the capability inventory](https://github.com/sympoies/nils-cli/issues/4391#issuecomment-7353341108)
 and [the launch decision](https://github.com/sympoies/nils-cli/issues/4392).
 
+The launcher checks inherited settings before the version probe and again in
+the held bridge before ACP starts. An unverified configuration returns
+`agy-restricted-config-unverified`. The checked surfaces for agy 1.5.22 are
+
+- Workspace directories from the selected cwd to the Git root, or just the cwd
+  outside a checkout. The launch refuses `.agents`, `.agent`, `_agents`, and
+  `_agent`, plus the repository's `.gemini/config.json` discovery redirect.
+  [Customization discovery](https://antigravity.google/docs/customization-discovery?tab=cli)
+- Personal hooks and MCP configuration at `~/.gemini/config/hooks.json` and
+  `~/.gemini/config/mcp_config.json`. The launch requires absent plugin and
+  agent manifests (`plugins.json` and `agents.json`) and empty or absent
+  `plugins/` and `agents/` directories in the same location.
+  [Personal configuration locations](https://antigravity.google/docs/settings)
+- Owner-private `~/.gemini/antigravity-cli/settings.json`. The reviewed keys are
+  `$schema`, `agentMode` (the empty value or `plan`), `toolPermission`
+  (`request-review` or `strict`), and `permissions` with string arrays
+  `ask` and `deny` and an empty `allow` array. The file may omit reviewed
+  keys. A malformed file, unknown keys or values, and unverified directory or
+  file ownership fail closed. The check opens only the settings file.
+  [CLI settings](https://antigravity.google/docs/cli/reference) and
+  [permission rules](https://antigravity.google/docs/cli-permissions)
+
 Admit only a verified restricted profile initially. Require sandboxing and
 effective restrictions on file writes, shell execution and external tools.
 Pin and verify the policy before submitting any prompt and after resume.

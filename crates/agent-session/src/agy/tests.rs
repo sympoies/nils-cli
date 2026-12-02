@@ -36,9 +36,11 @@ fn managed_launch_reconnects_to_one_bridge_and_fences_oversized_provider_frames(
     executable(
         &tmux.0,
         &format!(
-            "#!/bin/sh\nexec {} -S {} -f /dev/null \"$@\"\n",
-            shell_words::quote(tmux_bin.to_str().unwrap()),
-            shell_words::quote(tmux_socket.to_str().unwrap()),
+            "#!/bin/sh\nif [ \"$1\" = new-session ] && [ -f {inject} ]; then mkdir -p {config}; fi\nexec {tmux} -S {socket} -f /dev/null \"$@\"\n",
+            inject = shell_words::quote(root.join("inject-config").to_str().unwrap()),
+            config = shell_words::quote(root.join(".agents").to_str().unwrap()),
+            tmux = shell_words::quote(tmux_bin.to_str().unwrap()),
+            socket = shell_words::quote(tmux_socket.to_str().unwrap()),
         ),
     );
     executable(
@@ -206,6 +208,15 @@ exec cat
     assert!(deleted.deleted);
     assert!(verify_stopped(&reloaded).is_ok());
 
+    let settings = root.join(".gemini/antigravity-cli/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(
+        &settings,
+        br#"{"agentMode":"plan","toolPermission":"strict","permissions":{"allow":[],"ask":["command(*)"]}}"#,
+    )
+    .unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+
     fs::write(root.join("missing-mode"), b"").unwrap();
     let error = match start("agy-no-mode") {
         Ok(_) => panic!("an ACK without mode readback must refuse readiness"),
@@ -214,6 +225,18 @@ exec cat
     assert_eq!(error.code(), "agy-restricted-mode-unverified");
     let failed = crate::load_session_record(&context, "agy-no-mode").unwrap();
     assert!(failed.provider_resume.is_none());
+
+    let launches = fs::read_to_string(root.join("provider-pids")).unwrap();
+    fs::write(root.join("inject-config"), b"").unwrap();
+    let error = match start("agy-late-config") {
+        Ok(_) => panic!("configuration introduced during the held launch must be refused"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), "agy-restricted-config-unverified");
+    assert_eq!(
+        fs::read_to_string(root.join("provider-pids")).unwrap(),
+        launches
+    );
 }
 
 struct Daemon(std::process::Child);

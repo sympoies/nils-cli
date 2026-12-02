@@ -149,3 +149,73 @@ fn delete_cannot_abandon_an_unproved_agy_runtime() {
     assert_eq!(error_code(&output), "agy-teardown-unproved");
     assert!(record.is_file());
 }
+
+fn assert_inherited_config_refused(path: &str, contents: &str) {
+    let f = Scenario::new();
+    let root = f.fixture.temp_dir();
+    let config = root.join(path);
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, contents).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    executable(
+        &f.agent,
+        "#!/bin/sh\nprintf invoked > provider-ran\nprintf 'agy 1.5.22\\n'\n",
+    );
+    let output = f.command(&[
+        "start",
+        "--agent",
+        "agy",
+        "--agent-bin",
+        f.agent.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        error_code(&output),
+        "agy-restricted-config-unverified",
+        "inherited configuration at {path} must be refused"
+    );
+    assert!(
+        !root.join("provider-ran").exists(),
+        "the version probe must also be withheld"
+    );
+    let envelope = String::from_utf8_lossy(&output.stdout);
+    assert!(!envelope.contains("synthetic-config-canary"));
+    assert!(!envelope.contains(root.to_str().unwrap()));
+}
+
+#[test]
+fn restricted_launch_refuses_workspace_and_home_extensions() {
+    for path in [
+        ".agents/settings.json",
+        "_agent/hooks.json",
+        ".gemini/config.json",
+        "home/.gemini/config/hooks.json",
+        "home/.gemini/config/mcp_config.json",
+        "home/.gemini/config/plugins/example/plugin.json",
+        "home/.gemini/config/plugins.json",
+    ] {
+        assert_inherited_config_refused(path, "{}");
+    }
+}
+
+#[test]
+fn restricted_launch_refuses_preapprovals_and_unverified_settings() {
+    for settings in [
+        r#"{"permissions":{"allow":["write_file(synthetic-config-canary)"]}}"#,
+        r#"{"toolPermission":"always-proceed"}"#,
+        r#"{"toolPermission":"proceed-in-sandbox"}"#,
+        r#"{"agentMode":"accept-edits"}"#,
+        r#"{"agentMode":"auto"}"#,
+        r#"{"toolPermission":null}"#,
+        r#"{"hooks":{}}"#,
+        r#"{"mcpServers":{}}"#,
+        r#"{"plugins":{}}"#,
+        r#"{"unknown":"synthetic-config-canary"}"#,
+        r#"{"permissions": {"allow": [], "allow": []}}"#,
+        r#"{"permissions": {"allow": 1}}"#,
+        r#"{"permissions": "#,
+    ] {
+        assert_inherited_config_refused("home/.gemini/antigravity-cli/settings.json", settings);
+    }
+}
