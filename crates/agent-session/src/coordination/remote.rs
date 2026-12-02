@@ -29,7 +29,6 @@ const REFUSAL_JOURNAL_VERSION: &str = "agent-session.federation-journal.v5";
 const AUDIT_JOURNAL_VERSION: &str = "agent-session.federation-journal.v4";
 const SUPPRESSION_JOURNAL_VERSION: &str = "agent-session.federation-journal.v6";
 const LABEL_JOURNAL_VERSION: &str = "agent-session.federation-journal.v7";
-const LEGACY_JOURNAL_VERSION: &str = "agent-session.federation-journal.v1";
 const JOURNAL_FILE: &str = "federation-journal.json";
 const MAX_QUOTA_TEXT_BYTES: usize = 128;
 // Three bounded strings may each expand sixfold through JSON escaping. The
@@ -353,7 +352,7 @@ struct Retained {
 mod reply_obligation;
 
 #[path = "remote_journal_version.rs"]
-mod journal_version;
+pub(super) mod journal_version;
 
 #[path = "remote_receipt.rs"]
 mod receipt;
@@ -448,16 +447,12 @@ fn read_journal(context: &CliContext) -> Result<Journal, CliError> {
     match super::read_private_file(&path, MAX_JOURNAL_BYTES) {
         Ok(bytes) => {
             let journal: Journal = serde_json::from_slice(&bytes).map_err(|_| journal_error())?;
-            let supported = match journal.schema_version.as_str() {
-                JOURNAL_VERSION
-                | EXTENDED_JOURNAL_VERSION
-                | AUDIT_JOURNAL_VERSION
-                | REFUSAL_JOURNAL_VERSION
-                | SUPPRESSION_JOURNAL_VERSION => true,
-                LABEL_JOURNAL_VERSION => true,
-                LEGACY_JOURNAL_VERSION => journal.retained.is_empty(),
-                _ => false,
-            };
+            if journal.schema_version == super::retired_shape::JOURNAL_V1 {
+                return Err(super::retired_shape::retired_journal_error(
+                    super::retired_shape::JOURNAL_V1,
+                ));
+            }
+            let supported = journal_version::supported(&journal.schema_version);
             if !supported
                 || journal.remote_outbox.len() > MAX_PENDING
                 || journal.remote_outbox.len() + journal.retained.len() > MAX_RETAINED_IDS
@@ -2347,7 +2342,7 @@ mod tests {
         .expect("capability");
         refresh_recipient_heartbeat(&context);
         let mut locked = lock_registry(&context).expect("registry");
-        locked.registry.schema_version = super::super::LEGACY_REGISTRY_VERSION.into();
+        locked.registry.schema_version = super::super::REGISTRY_VERSION.into();
         super::super::ensure_fingerprint_key(&mut locked.registry);
         locked.registry.brokers.insert(
             "recipient".into(),
@@ -2905,7 +2900,7 @@ mod tests {
                 .expect("pre-remote")
                 .registry
                 .schema_version,
-            super::super::LEGACY_REGISTRY_VERSION
+            super::super::REGISTRY_VERSION
         );
         let message = envelope();
         let id = message.message_id.clone();
@@ -2916,7 +2911,7 @@ mod tests {
         let mut locked = lock_registry(&context).expect("reloaded");
         assert_eq!(
             locked.registry.schema_version,
-            super::super::LEGACY_REGISTRY_VERSION
+            super::super::REGISTRY_VERSION
         );
         assert_eq!(locked.registry.messages.len(), 1);
         assert_eq!(
@@ -2989,7 +2984,7 @@ mod tests {
         assert!(locked.registry.messages.is_empty());
         assert_eq!(
             locked.registry.schema_version,
-            super::super::LEGACY_REGISTRY_VERSION
+            super::super::REGISTRY_VERSION
         );
     }
     #[test]
@@ -3274,13 +3269,40 @@ mod tests {
             refusal_details: None,
         }
     }
-    fn write_v1_journal(context: &CliContext, outbox: &[Outbox]) {
+    fn write_journal_as(context: &CliContext, version: &str, outbox: &[Outbox]) {
         write_atomic(
             &context.state_dir.join("coordination").join(JOURNAL_FILE),
-            &serde_json::to_vec(&json!({"schema_version":"agent-session.federation-journal.v1","remote_outbox":outbox})).unwrap(),
+            &serde_json::to_vec(&json!({"schema_version":version,"remote_outbox":outbox})).unwrap(),
             SECRET_FILE_MODE,
         )
         .unwrap();
+    }
+    #[test]
+    fn a_retired_v1_journal_is_refused_by_name_and_left_untouched() {
+        let (_temp, context) = fixture();
+        write_journal_as(&context, "agent-session.federation-journal.v1", &[]);
+        let path = context.state_dir.join("coordination").join(JOURNAL_FILE);
+        let before = fs::read(&path).unwrap();
+        let result = submit(
+            &context,
+            &config(),
+            "recipient",
+            TOKEN,
+            reply_args(&context, "retired-shape-key"),
+        );
+        assert_eq!(
+            result.as_ref().err().map(CliError::code),
+            Some("federation-journal-retired-shape")
+        );
+        assert_eq!(
+            result.unwrap_err().details().unwrap()["shape"],
+            "agent-session.federation-journal.v1"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "no data may be rewritten or lost"
+        );
     }
     /// Receives a remote parent so a reply can be submitted without discovery.
     fn reply_args(context: &CliContext, key: &str) -> Submit {
@@ -3308,7 +3330,7 @@ mod tests {
         let delivered: Vec<_> = (0..256)
             .map(|n| own_outbox(&format!("delivered-key-{n:04}"), "delivered"))
             .collect();
-        write_v1_journal(&context, &delivered);
+        write_journal_as(&context, JOURNAL_VERSION, &delivered);
         let sent = submit(
             &context,
             &config(),

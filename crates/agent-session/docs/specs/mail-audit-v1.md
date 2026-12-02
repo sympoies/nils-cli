@@ -244,7 +244,10 @@ scans; they must not treat a partial/failed scan as a clean host.
 
 ## Retention and compatibility
 
-Readers accept registry v1 through v7 and federation journal v1 through v7.
+Readers accept registry v1 and v3 through v7 and federation journal v2 through v7. A retired
+registry v2 or journal v1 is reported as an unsupported source; the coordination commands refuse
+it with `coordination-registry-retired-shape` or `federation-journal-retired-shape`, naming the
+shape, and leave the file untouched.
 Journal v5 retains quota refusal details; v6 retains destination suppression
 receipts. Registry v3 fences older writers that would erase suppression decisions;
 registry v4 is the fence written by the first worker delegation (see

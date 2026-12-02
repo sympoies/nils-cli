@@ -198,7 +198,7 @@ mod tests {
     fn registry_generation_drift_excludes_supported_versions_and_foreign_families() {
         let supported = [
             "agent-session.coordination-registry.v1",
-            "agent-session.coordination-registry.v2",
+            "agent-session.coordination-registry.v3",
         ];
         assert!(!registry_generation_drift(
             "agent-session.coordination-registry.v1",

@@ -33,9 +33,7 @@ pub(super) fn load(path: &Path) -> Result<Option<Arc<Registry>>, CliError> {
     let bytes = read_opened_private_file(&mut file, metadata.len(), MAX_REGISTRY_BYTES)
         .map_err(|_| store_unavailable())?;
     let registry: Registry = serde_json::from_slice(&bytes).map_err(|_| store_corrupt())?;
-    if !delegation::registry_version_supported(&registry.schema_version) {
-        return Err(store_corrupt());
-    }
+    retired_shape::require_supported(&registry.schema_version)?;
     let registry = Arc::new(registry);
     // An atomic replacement during this read can unlink the opened inode.
     // Its bytes can serve this request, while only a stable stamp is reusable.

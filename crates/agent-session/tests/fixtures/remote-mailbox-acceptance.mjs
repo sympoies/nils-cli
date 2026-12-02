@@ -36,7 +36,7 @@ function seed(host) {
   host.capabilityFile=join(sessionRoot,'coordination',`capability-${hash(host.incarnation)}`);
   privateWrite(host.capabilityFile,host.capability);
   writeHeartbeat(join(sessionRoot,'coordination','heartbeat'),`${host.incarnation}:${now()}\n`);
-  privateWrite(join(host.root,'coordination','registry.json'),{schema_version:'agent-session.coordination-registry.v2',fingerprint_epoch:1,fingerprint_key:randomUUID()+randomUUID(),brokers:{[host.session]:{session_id:host.session,incarnation:host.incarnation,coordination_mode:'advisory',capability_digest:hash(host.capability),generation:1,state:'ready',heartbeat_at:'2030-01-01T00:00:00Z',heartbeat_epoch:now()}},claims:[],operations:[],messages:[],receipts:{},notifications:{}});
+  privateWrite(join(host.root,'coordination','registry.json'),{schema_version:'agent-session.coordination-registry.v1',fingerprint_epoch:1,fingerprint_key:randomUUID()+randomUUID(),brokers:{[host.session]:{session_id:host.session,incarnation:host.incarnation,coordination_mode:'advisory',capability_digest:hash(host.capability),generation:1,state:'ready',heartbeat_at:'2030-01-01T00:00:00Z',heartbeat_epoch:now()}},claims:[],operations:[],messages:[],receipts:{},notifications:{}});
 }
 const address = h => ({machine:h.machine,session_id:h.session,session_incarnation:h.incarnation});
 async function waitFor(fn, label, milliseconds=90000) {
@@ -118,8 +118,8 @@ try {
   await Promise.all(hosts.map(h=>start(h)));
   const heartbeat=setInterval(()=>hosts.forEach(h=>writeHeartbeat(join(h.root,'sessions',h.session,'coordination','heartbeat'),`${h.incarnation}:${now()}\n`)),1000);heartbeat.unref();
   const [alpha,beta,gamma]=hosts;
-  assert.equal(JSON.parse(readFileSync(join(alpha.root,'coordination','registry.json'),'utf8')).schema_version,'agent-session.coordination-registry.v2');
-  assert.equal((await cli(alpha,['peers','--session',alpha.session])).peers.length,3);checks.push('v2-read-before-federation');
+  assert.equal(JSON.parse(readFileSync(join(alpha.root,'coordination','registry.json'),'utf8')).schema_version,'agent-session.coordination-registry.v1');
+  assert.equal((await cli(alpha,['peers','--session',alpha.session])).peers.length,3);checks.push('v1-read-before-federation');
   const wrongRecipient=await cli(alpha,['send','--from',alpha.session,'--to-machine',beta.machine,'--to',beta.session+'-wrong','--body-file',bodyFile('wrong-recipient','no-op'),'--idempotency-key','wrong-recipient-key'],65);
   assert.equal(wrongRecipient.error.code,'remote-recipient-not-discovered');
   assert.match(wrongRecipient.error.message,/exact --to session ID and --to-machine/);

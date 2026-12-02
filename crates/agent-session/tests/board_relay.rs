@@ -277,7 +277,7 @@ impl Fixture {
         private_file(&capability_file, CAPABILITY.as_bytes());
         private_dir(&state_dir.join("coordination"));
         let registry = json!({
-            "schema_version": "agent-session.coordination-registry.v2",
+            "schema_version": "agent-session.coordination-registry.v1",
             "fingerprint_epoch": 1,
             "fingerprint_key": "fixture-private-fingerprint-key-material-0000000001",
             "brokers": {SESSION: {

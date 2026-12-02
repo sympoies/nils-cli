@@ -43,7 +43,7 @@ function seed(host) {
   host.capabilityFile = join(sessionRoot, 'coordination', `capability-${hash(host.incarnation)}`);
   privateWrite(host.capabilityFile, host.capability);
   writeHeartbeat(join(sessionRoot, 'coordination', 'heartbeat'), `${host.incarnation}:${now()}\n`);
-  privateWrite(join(host.root, 'coordination', 'registry.json'), { schema_version: 'agent-session.coordination-registry.v2', fingerprint_epoch: 1, fingerprint_key: randomUUID() + randomUUID(), brokers: { [host.session]: { session_id: host.session, incarnation: host.incarnation, coordination_mode: 'advisory', capability_digest: hash(host.capability), generation: 1, state: 'ready', heartbeat_at: '2030-01-01T00:00:00Z', heartbeat_epoch: now() } }, claims: [], operations: [], messages: [], receipts: {}, notifications: {} });
+  privateWrite(join(host.root, 'coordination', 'registry.json'), { schema_version: 'agent-session.coordination-registry.v1', fingerprint_epoch: 1, fingerprint_key: randomUUID() + randomUUID(), brokers: { [host.session]: { session_id: host.session, incarnation: host.incarnation, coordination_mode: 'advisory', capability_digest: hash(host.capability), generation: 1, state: 'ready', heartbeat_at: '2030-01-01T00:00:00Z', heartbeat_epoch: now() } }, claims: [], operations: [], messages: [], receipts: {}, notifications: {} });
 }
 async function waitFor(fn, label, ms = 25000) {
   const until = Date.now() + ms;
