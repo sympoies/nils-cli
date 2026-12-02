@@ -177,9 +177,12 @@ pub(crate) fn open_claude_tools(
     record: &crate::SessionRecord,
 ) -> Option<bool> {
     let path = session_dir(context, &record.id).join(super::ACTIVITY_FILE);
-    let document = super::read_document(&path).ok()?;
-    super::activity_matches_runtime(&document, record)
-        .then_some(!document.open_tool_calls.is_empty())
+    let mut document = super::read_document(&path).ok()?;
+    if !super::activity_matches_runtime(&document, record) {
+        return None;
+    }
+    super::claude_completion::settle_claude_completion(context, record, &mut document);
+    Some(!document.open_tool_calls.is_empty())
 }
 
 fn lock_error(err: io::Error) -> CliError {

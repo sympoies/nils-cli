@@ -851,9 +851,19 @@ bounded name over `[A-Za-z0-9_.:-]`, omitted otherwise). The tool input, its
 description and the raw call id never leave the hook. Missing or malformed
 optional fields yield no `tool_call` and never fail the event.
 
-The reducer keeps the open calls of the current turn (calls with a `started`
-and no `finished` yet, at most 64, scoped by the projected turn id) and applies
-these rules:
+The reducer keeps open calls (calls with a `started` and no `finished` yet, at
+most 64, scoped by the projected turn id) and applies these rules:
+
+A guard-refused `PreToolUse` records a finish in the same dispatch. For a
+qualifying Stop, a later revision-bound native idle observation records
+`closed-at-turn-end` and closes every call still recorded, including calls left
+by earlier turns. Calls stay recorded without both: an interrupt, StopFailure
+or idle_prompt completion alone, a Stop with background tasks or an active Stop
+hook, and a busy or waiting native status. An
+oversized Claude `PostToolUse` or `PostToolUseFailure` result replaces its
+`tool_response` or `error` with `[oversized tool result]` before dispatch; the
+remaining metadata is limited to 1 MiB. A valid oversized result that formerly
+returned exit 65 can return 0 and finish its call.
 
 | Evidence | Rule |
 | --- | --- |
