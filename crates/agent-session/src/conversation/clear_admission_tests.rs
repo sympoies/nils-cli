@@ -798,6 +798,82 @@ async fn clear_after_a_claude_stop(status: &str, wait: &str) -> (i32, String) {
 }
 
 #[tokio::test]
+async fn clear_wait_idle_with_large_claude_transcript() {
+    use std::io::Write;
+
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, mut record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
+    let config = tmp.path().join("claude-config");
+    let project = config.join("projects/synthetic");
+    fs::create_dir_all(&project).unwrap();
+    let transcript = project.join("old-conversation.jsonl");
+    let mut file = fs::File::create(&transcript).unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"sessionId": "old-conversation", "cwd": record.cwd})
+    )
+    .unwrap();
+    let line = format!(
+        "{}\n",
+        json!({"sessionId": "old-conversation", "type": "assistant", "message": {"content": "x".repeat(4096)}})
+    );
+    let block = line.repeat(256);
+    for _ in 0..1024 {
+        file.write_all(block.as_bytes()).unwrap();
+    }
+    writeln!(
+        file,
+        "{}",
+        json!({"sessionId": "old-conversation", "type": "assistant"})
+    )
+    .unwrap();
+    record.runtime.as_mut().unwrap().extra.insert(
+        crate::AGENT_PROFILE_PROVIDER_CONFIG_DIR_RUNTIME_KEY.into(),
+        json!(config),
+    );
+    write_session_record(&context, &record).unwrap();
+    let observer_context = context.clone();
+    let observer_record = record.clone();
+    let submissions_path = tmp.path().join("submissions");
+    let observer = thread::spawn(move || {
+        for _ in 0..500 {
+            if fs::read_to_string(&submissions_path).is_ok_and(|s| s == "/clear\n") {
+                observe_native(&observer_context, &observer_record, "new-conversation").unwrap();
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("clear was not submitted");
+    });
+    let result = tokio::task::spawn_blocking(move || {
+        operation(
+            &context,
+            ConversationArgs {
+                id: record.id.clone(),
+                expect_idle: true,
+                timeout: 2,
+                tmux_bin: Some(tmux),
+                format: crate::OutputFormat::Json,
+            },
+            Operation::Clear(ClearOptions {
+                wait_idle: Some(5),
+                ..Default::default()
+            }),
+        )
+    })
+    .await
+    .unwrap();
+    observer.join().unwrap();
+    assert_eq!(result.unwrap().new_provider_session_id, "new-conversation");
+    assert_eq!(
+        fs::metadata(transcript).unwrap().len() / (1024 * 1024 * 1024),
+        1
+    );
+}
+
+#[tokio::test]
 async fn clear_wait_idle_samples_idle_itself_after_a_claude_stop() {
     // No serve poller and no hand-written proof: the clear takes its own sample,
     // waits out the missing proof instead of refusing, and submits exactly once.
@@ -835,6 +911,100 @@ fn wait_idle_absorbs_only_states_that_settle_by_themselves() {
     for state in ["stopped", "permission-prompt", "needs-input"] {
         assert!(!waitable(&mismatch(state)), "{state} must refuse at once");
     }
+}
+
+#[test]
+fn idle_timeout_reports_last_refusal() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "busy");
+    let timeout = operation(
+        &context,
+        ConversationArgs {
+            id: record.id.clone(),
+            expect_idle: true,
+            timeout: 1,
+            tmux_bin: Some(tmux),
+            format: crate::OutputFormat::Json,
+        },
+        Operation::Clear(ClearOptions {
+            wait_idle: Some(1),
+            ..Default::default()
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(timeout.code(), "conversation-idle-timeout");
+    assert_eq!(
+        timeout.details().unwrap()["last_refusal_code"],
+        "session-state-mismatch"
+    );
+    assert_eq!(
+        timeout.details().unwrap()["state"],
+        "completion-evidence-pending"
+    );
+}
+
+#[test]
+fn idle_timeout_explains_a_refusal_without_state() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (_, record, _) = tests::fixture(&tmp, AgentKind::Claude);
+    let refusal = CliError::runtime("send-guard-observation-timeout", "timed out", None);
+    let timeout = idle_timeout_with_refusal(&record, &refusal);
+    assert_eq!(
+        timeout.details().unwrap()["last_refusal_code"],
+        "send-guard-observation-timeout"
+    );
+    assert_eq!(timeout.details().unwrap()["state"], serde_json::Value::Null);
+    assert_eq!(
+        timeout.details().unwrap()["state_reason"],
+        "refusal-has-no-state"
+    );
+}
+
+#[test]
+fn idle_timeout_reports_a_timed_out_claude_probe() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
+    fs::write(tmp.path().join("fake-claude"), "#!/bin/sh\nsleep 4\n").unwrap();
+    let timeout = operation(
+        &context,
+        ConversationArgs {
+            id: record.id.clone(),
+            expect_idle: true,
+            timeout: 1,
+            tmux_bin: Some(tmux),
+            format: crate::OutputFormat::Json,
+        },
+        Operation::Clear(ClearOptions {
+            wait_idle: Some(3),
+            ..Default::default()
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(timeout.code(), "conversation-idle-timeout");
+    assert_eq!(
+        timeout.details().unwrap()["last_refusal_code"],
+        "session-status-unknown"
+    );
+    assert_eq!(timeout.details().unwrap()["probe"], "claude-agents");
+    assert_eq!(timeout.details().unwrap()["outcome"], "timeout");
+    assert_eq!(
+        timeout.details().unwrap()["receipt"]["idle_diagnostic"]["probe"],
+        "claude-agents"
+    );
+    assert_eq!(
+        timeout.details().unwrap()["receipt"]["idle_diagnostic"]["outcome"],
+        "timeout"
+    );
+    let path = timeout.details().unwrap()["receipt_path"].as_str().unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(receipt["idle_diagnostic"]["probe"], "claude-agents");
+    assert_eq!(receipt["idle_diagnostic"]["outcome"], "timeout");
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("submissions")).unwrap_or_default(),
+        ""
+    );
 }
 
 #[test]

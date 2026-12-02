@@ -265,6 +265,11 @@ turn.
 
 The idle-wait bound is separate from `--timeout`, which bounds native clear
 confirmation. `conversation-idle-timeout` means no clear was submitted.
+Its details include `last_refusal_code` and `state`; when no state is available,
+`state_reason` explains whether the refusal lacked one or the deadline expired
+before a refusal was recorded. A Claude status probe timeout also includes
+`probe: "claude-agents"` and `outcome: "timeout"`. These diagnostic fields are
+also recorded in the clear receipt's `idle_diagnostic` object.
 `conversation-clear-unconfirmed` means no new identity was verified before
 the confirmation deadline. The command does not send the prompt or repeat the
 native clear in that case. Inspect the provider and use `agent-session rebind`
