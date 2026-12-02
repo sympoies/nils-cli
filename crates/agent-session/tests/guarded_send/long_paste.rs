@@ -269,11 +269,15 @@ fn long_paste_keyed_recovery_reports_and_submits_only_the_original_input() {
 fn long_paste_recovery_uses_the_guarded_terminal_budget() {
     let text = long_text(60);
     let fixture = retain_attempt("codex", &text);
-    // Each capture stays within its command timeout. Together the repeated
-    // captures needed to prove every wrap take more than five seconds.
-    fs::write(fixture.root().join("slow-cleanup-capture"), "400").unwrap();
-
+    let before = fixture.calls().len();
     let output = attempt(&fixture, "recover", &text);
+    assert!(
+        fixture.calls()[before..]
+            .iter()
+            .filter(|call| call[0] == "capture-pane")
+            .count()
+            > 3
+    );
     assert_eq!(output.code, 0, "{}", output.stdout_text());
     assert_eq!(output.stdout_json()["data"]["recovery_enter_sent"], true);
     assert_submitted_once(&fixture, &text);

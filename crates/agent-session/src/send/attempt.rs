@@ -469,7 +469,7 @@ fn recover_retained(
         )
     };
     // Recovery uses the same terminal cursor proof as guarded send.
-    let deadline = Instant::now() + super::guarded_hold_budget(observed, true);
+    let deadline = recovery_deadline(observed, Instant::now());
     let lock =
         crate::acquire_session_record_lock_timed(context, &observed.id, Duration::from_secs(2))?;
     let mut manual_input = ManualInputSection::new(lock);
@@ -558,3 +558,12 @@ fn recover_retained(
     record.updated_at = Timestamp::now().to_string();
     write_session_record(context, &record)
 }
+
+// Accept the start instant separately so the recovery budget can be tested without sleeping.
+fn recovery_deadline(record: &SessionRecord, start: Instant) -> Instant {
+    start + super::guarded_hold_budget(record, true)
+}
+
+#[cfg(test)]
+#[path = "attempt_budget_tests.rs"]
+mod budget_tests;
