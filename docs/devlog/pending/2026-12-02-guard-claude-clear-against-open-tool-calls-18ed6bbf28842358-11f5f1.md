@@ -13,8 +13,8 @@
 
 ### Evidence
 
-- Dispatcher-based clear and delete regression tests exercise completed and
-  open calls.
+- Dispatcher-based clear and delete tests cover verified turn-end closure;
+  a synthetic waiting snapshot covers bare-clear refusal of an open call.
 
 ### Links
 
