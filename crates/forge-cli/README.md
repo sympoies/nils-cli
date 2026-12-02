@@ -56,7 +56,8 @@ grouped by caller and principal. See the
 
 `forge-cli identity usage [--since <WHEN>] [--until <WHEN>]` is a read-only summary
 of that audit trail: authorized provider calls and refusals grouped by principal and
-caller label (an unset label shows as `(unset)` in text and `null` in JSON). `WHEN`
+caller label and command (an unset label shows as `(unset)` and an unknown command
+as `(unknown)` in text; both are `null` in JSON). `WHEN`
 is an RFC 3339 timestamp or an age such as `30m`, `24h` or `7d`; the window is
 `[since, until)` and defaults to the last 24 hours.
 

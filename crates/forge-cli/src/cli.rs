@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use clap::builder::{PossibleValue, TypedValueParser};
-use clap::{ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use nils_common::cli_contract::{OutputFormat, emit_parse_error, exit, schema_version_for};
 
@@ -2156,7 +2156,7 @@ pub(crate) fn parse_or_exit(args: Vec<OsString>) -> Result<Cli, i32> {
         .and_then(|matches| {
             let explicit =
                 matches.value_source("remote") == Some(clap::parser::ValueSource::CommandLine);
-            let mut cli = Cli::from_arg_matches(&matches)?;
+            let mut cli = crate::caller_site::parsed_cli(&matches)?;
             cli.remote_explicit = explicit;
             Ok(cli)
         });

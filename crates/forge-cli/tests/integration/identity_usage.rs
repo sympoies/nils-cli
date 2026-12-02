@@ -6,7 +6,7 @@ use std::fs;
 use std::process::{Command, Output};
 
 fn record(ts: &str, principal: Option<&str>, site: Option<&str>, outcome: &str) -> String {
-    json!({"schema_version":"forge.identity.audit.v1","timestamp":ts,"principal":principal,"caller_site":site,"outcome":outcome}).to_string()
+    json!({"schema_version":"forge.identity.audit.v1","timestamp":ts,"principal":principal,"caller_site":site,"command":if ts.ends_with("00:10:00Z") { "pr merge" } else { "issue view" },"outcome":outcome}).to_string()
 }
 
 fn fixture() -> tempfile::TempDir {
@@ -38,7 +38,8 @@ fn fixture() -> tempfile::TempDir {
             Some("sync"),
             "authorized",
         ),
-        record("2026-01-02T00:20:00Z", Some("one"), None, "authorized"),
+        r#"{"timestamp":"2026-01-02T00:20:00Z","principal":"one","outcome":"authorized"}"#
+            .to_owned(),
         record(
             "2026-01-02T00:30:00Z",
             Some("two"),
@@ -102,9 +103,10 @@ fn json_groups_by_principal_and_label_within_the_window() {
             "refused": 1,
             "unparsed_records": 0,
             "groups": [
-                {"principal":"one","caller_site":null,"calls":1,"refused":0},
-                {"principal":"one","caller_site":"sync","calls":2,"refused":0},
-                {"principal":"two","caller_site":"triage","calls":1,"refused":1},
+                {"principal":"one","caller_site":null,"command":null,"calls":1,"refused":0},
+                {"principal":"one","caller_site":"sync","command":"issue view","calls":1,"refused":0},
+                {"principal":"one","caller_site":"sync","command":"pr merge","calls":1,"refused":0},
+                {"principal":"two","caller_site":"triage","command":"issue view","calls":1,"refused":1},
             ]
         })
     );
@@ -123,11 +125,12 @@ fn text_marks_unset_labels_and_prints_totals() {
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
         "window 2026-01-02T00:00:00Z .. 2026-01-03T00:00:00Z\n\
-         principal\tcaller_site\tcalls\trefused\n\
-         one\t(unset)\t1\t0\n\
-         one\tsync\t2\t0\n\
-         two\ttriage\t1\t1\n\
-         total\t\t4\t1\n"
+         principal\tcaller_site\tcommand\tcalls\trefused\n\
+         one\t(unset)\t(unknown)\t1\t0\n\
+         one\tsync\tissue view\t1\t0\n\
+         one\tsync\tpr merge\t1\t0\n\
+         two\ttriage\tissue view\t1\t1\n\
+         total\t\t\t4\t1\n"
     );
 }
 

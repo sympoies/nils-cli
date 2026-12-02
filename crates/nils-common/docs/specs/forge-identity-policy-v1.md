@@ -562,6 +562,9 @@ credentials, or provider response bodies are retained. Audit inability refuses
 before execution; `identity_audit_failed_after_execution` explicitly denotes
 partial success if an execution completed before a subsequent append failed.
 
+Every record carries `command`, the parsed forge-cli subcommand path (for example,
+`pr review-handoff inspect`), without arguments or option values.
+
 Every record also carries `caller_site`, an optional caller label that names the
 background job or site that asked for the provider call, so usage can be grouped
 by caller and principal. `forge-cli` takes it from the global `--caller-site
@@ -573,7 +576,7 @@ provider call, or any audit write. With no label the field is an explicit `null`
 never a guess. The label is not part of any cache key.
 
 `forge-cli identity usage` reads the active audit file and its rotated copies and
-groups records in the window `[since, until)` by `principal` and `caller_site`. It
+groups records in the window `[since, until)` by `principal`, `caller_site`, and `command`. It
 never writes an audit record. Per group, `calls` counts `authorized` records (each is
 one allowed provider call) and `refused` counts every other record except the
 `execution_succeeded` and `execution_failed` follow-ups of an already counted call.
@@ -581,7 +584,8 @@ one allowed provider call) and `refused` counts every other record except the
 `since` and `until` bounds accept an RFC 3339 timestamp or an age (`30m`, `24h`, `7d`,
 counted back from now); an invalid bound or `since >= until` is refused with the
 `usage_window_invalid` validation error (exit 65). Records written before the label
-existed have no `caller_site` key and group as unset. Because rotation keeps at most
+existed have no `caller_site` key and group as unset. Records without `command`
+group as unknown (`null` in JSON and `(unknown)` in text). Because rotation keeps at most
 five files, a window older than the oldest retained record is silently incomplete.
 
 The audit file is size-bounded. Before an append would push the active
