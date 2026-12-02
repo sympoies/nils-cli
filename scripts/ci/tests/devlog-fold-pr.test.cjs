@@ -740,7 +740,8 @@ async function queueFixture({ mergeGroupHead = { oid: "e".repeat(40) } } = {}) {
       assert.equal(run_id, 24);
       assert.equal(attempt_number, 1);
       return { data: checkNames.map(name => ({ name, head_sha: (state.active ?? receipt).head, status: "completed",
-        conclusion: name === state.failedCheck ? "failure" : "success" })) };
+        conclusion: name === state.failedCheck ? "failure" : "success",
+        ...(name === "test" && state.jobState ? state.jobState(state.runs) : {}) })) };
     },
   };
   const paginate = f.github.paginate;
@@ -751,7 +752,8 @@ async function queueFixture({ mergeGroupHead = { oid: "e".repeat(40) } } = {}) {
       } },
       { type: "merge_queue", parameters: { merge_method: state.mergeMethod ?? "SQUASH" } },
     ] : paginate(method, args);
-  const run = () => admitReleaseFold({ ...options, pause: async () => {
+  const run = () => admitReleaseFold({ ...options, clock: () => state.now ?? 0, pause: async ms => {
+    state.now = (state.now ?? 0) + ms;
     if (!state.queued) return;
     state.merged = !state.evicted;
     if (state.merged && state.active) {
@@ -960,4 +962,27 @@ test("merged provider state does not pass readback when the fragment still exist
   await assert.rejects(f.run(), /captured fragment still exists/);
   assert.deepEqual(f.state.mutations, []);
   assert.equal(f.events.at(-1).stage, "merge-receipt");
+});
+
+
+test("pending required job waits before admission", async () => {
+  const f = await queueFixture();
+  f.state.jobState = runs => runs === 1 ? { status: "in_progress", conclusion: null } : {};
+  await assert.doesNotReject(f.run());
+  assert.equal(f.state.mutations.length, 1);
+  assert.ok(f.state.runs >= 3);
+});
+
+test("pending required job that fails refuses admission with its conclusion", async () => {
+  const f = await queueFixture();
+  f.state.jobState = runs => runs === 1 ? { status: "queued", conclusion: null } : { conclusion: "failure" };
+  await assert.rejects(f.run(), /test.*failure/);
+  assert.deepEqual(f.state.mutations, []);
+});
+
+test("pending required job reports its name on timeout", async () => {
+  const f = await queueFixture();
+  f.state.jobState = () => ({ status: "in_progress", conclusion: null });
+  await assert.rejects(f.run(), /timeout.*test/i);
+  assert.deepEqual(f.state.mutations, []);
 });
