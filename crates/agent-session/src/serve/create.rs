@@ -86,6 +86,13 @@ pub(super) async fn create_handler_inner(
             Some(json!({ "agent": body.agent })),
         ));
     }
+    if agent == AgentKind::Agy && body.agent_profile.is_some() {
+        return envelope_err(CliError::usage(
+            "agy-launch-overrides-unsupported",
+            "agy launch uses the verified restricted provider profile",
+            None,
+        ));
+    }
     let resuming = body.resume.is_some();
     if !resuming && let Some(account) = body.account.take() {
         if body.codex_account.is_some() || body.claude_account.is_some() {

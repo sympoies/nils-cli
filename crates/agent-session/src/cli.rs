@@ -169,6 +169,12 @@ pub enum Command {
     /// Internal metadata-only bridge for a managed Codex remote TUI.
     #[command(name = "codex-app-server-proxy", hide = true)]
     CodexAppServerProxy(CodexAppServerProxyArgs),
+    /// Internal ACP bridge bound to a managed agy launch.
+    #[command(hide = true)]
+    AgyAcpBridge {
+        #[arg(long)]
+        id: String,
+    },
     /// Delete session state and kill the tmux session if it is still alive.
     Delete(DeleteArgs),
     /// Manage the per-session `TMPDIR` directories under `AGENT_HOME/tmp`.
@@ -197,26 +203,8 @@ pub struct AutoResumeArgs {
     pub format: OutputFormat,
 }
 
-#[derive(Debug, Args)]
-pub struct ReadinessArgs {
-    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-    pub format: OutputFormat,
-}
-
-#[derive(Debug, Args)]
-pub struct CodexAppServerProxyArgs {
-    /// Managed session id whose runtime owns this bridge.
-    #[arg(long)]
-    pub id: String,
-
-    /// Private app-server Unix socket.
-    #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath)]
-    pub upstream: PathBuf,
-
-    /// Private Unix socket exposed only to the visible TUI.
-    #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath)]
-    pub listen: PathBuf,
-}
+mod provider_runtime;
+pub use provider_runtime::{CodexAppServerProxyArgs, ReadinessArgs};
 
 #[derive(Debug, Args)]
 pub struct StartArgs {
@@ -282,7 +270,7 @@ pub struct StartArgs {
     /// Agent to run; not used when reconciling a Console operation.
     #[arg(
         long,
-        value_enum,
+        value_parser = start_agent_value_parser(),
         required = false,
         required_unless_present = "reconcile",
         default_value_if("reconcile", "true", "codex")
@@ -1885,6 +1873,8 @@ pub struct CompletionArgs {
 pub enum AgentKind {
     Codex,
     Claude,
+    #[value(skip)]
+    Agy,
     /// Retained for reading existing session records; no new launch accepts it.
     #[value(skip)]
     Dsh,
@@ -1895,6 +1885,7 @@ impl AgentKind {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Agy => "agy",
             Self::Dsh => "dsh",
         }
     }
@@ -1905,10 +1896,16 @@ impl AgentKind {
         match name {
             "codex" => Some(Self::Codex),
             "claude" => Some(Self::Claude),
+            "agy" => Some(Self::Agy),
             "dsh" => Some(Self::Dsh),
             _ => None,
         }
     }
+}
+
+fn start_agent_value_parser() -> impl TypedValueParser<Value = AgentKind> {
+    PossibleValuesParser::new(["codex", "claude", "agy"])
+        .map(|value: String| AgentKind::from_name(&value).expect("validated start agent"))
 }
 
 fn activity_provider_value_parser() -> impl TypedValueParser<Value = AgentKind> {

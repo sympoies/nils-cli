@@ -1574,7 +1574,7 @@ fn resolve_provider_prompt_source_from_roots(
             ProviderKind::Claude,
             claude_source::resolve(claude_root?, &resume.session_id)?,
         ),
-        AgentKind::Dsh => return None,
+        AgentKind::Agy | AgentKind::Dsh => return None,
     };
     Some(ProviderPromptSource {
         provider,

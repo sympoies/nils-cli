@@ -1,0 +1,374 @@
+use std::io;
+use std::os::fd::AsRawFd;
+
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::CliError;
+
+use super::CONTROL_TIMEOUT;
+
+const ACP_VERSION: u64 = 1;
+const FRAME_LIMIT: u64 = 64 * 1024;
+
+pub(super) fn provider_unavailable() -> CliError {
+    CliError::runtime(
+        "agy-acp-provider-unavailable",
+        "agy ACP provider exited or failed to respond",
+        None,
+    )
+}
+
+pub(super) fn invalid_frame() -> CliError {
+    CliError::data(
+        "agy-acp-invalid-frame",
+        "agy ACP returned invalid or oversized control evidence",
+        None,
+    )
+}
+
+pub(super) fn identity_unverified() -> CliError {
+    CliError::data(
+        "agy-acp-identity-unverified",
+        "agy ACP protocol version could not be verified",
+        None,
+    )
+}
+
+pub(super) fn permission_unverified() -> CliError {
+    CliError::data(
+        "agy-acp-permission-unverified",
+        "agy did not supply a reject-once permission choice",
+        None,
+    )
+}
+
+pub(super) fn valid_conversation_id(id: &str) -> bool {
+    // agy 1.5.22 uses the same canonical UUID in ACP and the durable
+    // conversation names observed in #4391.
+    uuid::Uuid::parse_str(id).is_ok_and(|uuid| !uuid.is_nil() && uuid.to_string() == id)
+}
+
+pub(super) fn model_unverified() -> CliError {
+    CliError::data(
+        "agy-model-unverified",
+        "agy did not confirm the configured model option",
+        None,
+    )
+}
+
+pub(super) fn mode_unverified() -> CliError {
+    CliError::data(
+        "agy-restricted-mode-unverified",
+        "agy did not confirm the restricted session mode",
+        None,
+    )
+}
+
+pub(super) async fn read_frame<T: DeserializeOwned>(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    limit: u64,
+) -> io::Result<T> {
+    let mut bytes = Vec::new();
+    let count = reader.take(limit + 1).read_until(b'\n', &mut bytes).await?;
+    if count == 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    if count as u64 > limit || bytes.last() != Some(&b'\n') {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+pub(super) async fn write_frame(
+    writer: &mut (impl AsyncWrite + Unpin),
+    message: &impl Serialize,
+) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(message).map_err(|_| io::ErrorKind::InvalidData)?;
+    bytes.push(b'\n');
+    writer.write_all(&bytes).await
+}
+
+pub(super) async fn handshake(
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncBufRead + Unpin),
+    cwd: &str,
+    model: Option<&str>,
+) -> Result<Session, CliError> {
+    let initialize = request(
+        input,
+        output,
+        1,
+        "initialize",
+        json!({ "protocolVersion": ACP_VERSION, "clientCapabilities": {} }),
+    )
+    .await?;
+    if initialize["protocolVersion"].as_u64() != Some(ACP_VERSION) {
+        return Err(identity_unverified());
+    }
+    let session = request(
+        input,
+        output,
+        2,
+        "session/new",
+        json!({ "cwd": cwd, "mcpServers": [] }),
+    )
+    .await?;
+    let conversation = session["sessionId"]
+        .as_str()
+        .filter(|id| valid_conversation_id(id))
+        .ok_or_else(invalid_frame)?;
+    if let Some(model) = model {
+        let initial = model_option(&session).ok_or_else(model_unverified)?;
+        if initial["currentValue"].as_str() != Some(model) {
+            if !initial["options"].as_array().is_some_and(|options| {
+                options
+                    .iter()
+                    .any(|option| option["value"].as_str() == Some(model))
+            }) {
+                return Err(model_unverified());
+            }
+            let applied = request(
+                input,
+                output,
+                3,
+                "session/set_config_option",
+                json!({ "sessionId": conversation, "configId": "model", "value": model }),
+            )
+            .await?;
+            if model_option(&applied).and_then(|option| option["currentValue"].as_str())
+                != Some(model)
+            {
+                return Err(model_unverified());
+            }
+        }
+    }
+    let modes = session["modes"]["availableModes"]
+        .as_array()
+        .ok_or_else(mode_unverified)?;
+    let mut mode = "default";
+    if modes.iter().any(|mode| mode["id"] == "plan")
+        && select_restricted_mode(input, output, conversation, "plan").await?
+    {
+        mode = "plan";
+    }
+    if mode == "default"
+        && (!modes.iter().any(|mode| mode["id"] == "default")
+            || !select_restricted_mode(input, output, conversation, "default").await?)
+    {
+        return Err(mode_unverified());
+    }
+    Ok(Session {
+        id: conversation.into(),
+        mode,
+    })
+}
+
+pub(super) struct Session {
+    pub(super) id: String,
+    pub(super) mode: &'static str,
+}
+
+fn model_option(session: &Value) -> Option<&Value> {
+    session["configOptions"]
+        .as_array()?
+        .iter()
+        .find(|option| option["id"] == "model" && option["type"] == "select")
+}
+
+/// agy 1.5.22 sends an empty ACK and separately reports currentModeId.
+/// Require both observations for this exact session before publishing readiness.
+async fn select_restricted_mode(
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncBufRead + Unpin),
+    conversation: &str,
+    mode: &str,
+) -> Result<bool, CliError> {
+    let id = if mode == "plan" { 4 } else { 5 };
+    write_request(
+        input,
+        id,
+        "session/set_mode",
+        json!({ "sessionId": conversation, "modeId": mode }),
+    )
+    .await?;
+    tokio::time::timeout(CONTROL_TIMEOUT, async {
+        let mut acknowledged = false;
+        let mut confirmed = false;
+        while !(acknowledged && confirmed) {
+            let message = provider_frame(output).await?;
+            if message.get("method").is_some() {
+                if let Some(current) = current_mode(&message, conversation)? {
+                    confirmed = current == mode;
+                }
+                handle_provider_message(input, &message).await?;
+            } else if message["id"].as_u64() == Some(id) {
+                if message["error"].is_object() {
+                    return Ok(false);
+                }
+                acknowledged = message["result"].is_object();
+            } else {
+                return Err(mode_unverified());
+            }
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(|_| mode_unverified())?
+}
+
+fn current_mode<'a>(message: &'a Value, conversation: &str) -> Result<Option<&'a str>, CliError> {
+    let params = &message["params"];
+    let update = &params["update"];
+    if message["method"] != "session/update" || update["sessionUpdate"] != "current_mode_update" {
+        return Ok(None);
+    }
+    if params["sessionId"].as_str() != Some(conversation) {
+        return Err(mode_unverified());
+    }
+    update["currentModeId"]
+        .as_str()
+        .map(Some)
+        .ok_or_else(mode_unverified)
+}
+
+async fn write_request(
+    input: &mut (impl AsyncWrite + Unpin),
+    id: u64,
+    method: &str,
+    params: Value,
+) -> Result<(), CliError> {
+    write_frame(
+        input,
+        &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+    )
+    .await
+    .map_err(|_| provider_unavailable())
+}
+
+async fn request(
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncBufRead + Unpin),
+    id: u64,
+    method: &str,
+    params: Value,
+) -> Result<Value, CliError> {
+    write_request(input, id, method, params).await?;
+    loop {
+        let mut message = provider_frame(output).await?;
+        if message.get("method").is_some() {
+            handle_provider_message(input, &message).await?;
+        } else if message["id"].as_u64() == Some(id) && message.get("error").is_none() {
+            return message
+                .as_object_mut()
+                .and_then(|message| message.remove("result"))
+                .filter(Value::is_object)
+                .ok_or_else(invalid_frame);
+        } else {
+            return Err(invalid_frame());
+        }
+    }
+}
+
+pub(super) async fn drain(
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncBufRead + Unpin),
+    conversation: &str,
+    mode: &str,
+) -> Result<(), CliError> {
+    loop {
+        let message = provider_frame(output).await?;
+        if current_mode(&message, conversation)?.is_some_and(|current| current != mode) {
+            return Err(mode_unverified());
+        }
+        handle_provider_message(input, &message).await?;
+        // A flood of immediately-ready reads must still give the control
+        // socket and provider-exit branch a chance to run.
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn provider_frame(output: &mut (impl AsyncBufRead + Unpin)) -> Result<Value, CliError> {
+    let message: Value = read_frame(output, FRAME_LIMIT).await.map_err(|error| {
+        if error.kind() == io::ErrorKind::UnexpectedEof {
+            provider_unavailable()
+        } else {
+            invalid_frame()
+        }
+    })?;
+    if message["jsonrpc"] != "2.0" {
+        return Err(invalid_frame());
+    }
+    Ok(message)
+}
+
+async fn handle_provider_message(
+    input: &mut (impl AsyncWrite + Unpin),
+    message: &Value,
+) -> Result<(), CliError> {
+    let method = message["method"].as_str().ok_or_else(invalid_frame)?;
+    let Some(id) = message.get("id") else {
+        // Notifications are optional display data in this slice. Drain them
+        // without retaining payloads or putting them on the terminal.
+        return Ok(());
+    };
+    if !(id.is_i64() || id.is_u64() || id.is_string()) {
+        return Err(invalid_frame());
+    }
+    let permission = method == "session/request_permission";
+    let rejected = permission
+        .then(|| reject_once_option(&message["params"]["options"]))
+        .flatten();
+    let response = match (permission, rejected) {
+        (true, Some(option)) => json!({
+            "result": { "outcome": { "outcome": "selected", "optionId": option } }
+        }),
+        (true, None) => json!({ "result": { "outcome": { "outcome": "cancelled" } } }),
+        (false, _) => json!({ "error": { "code": -32601, "message": "Method not available" } }),
+    };
+    let mut response = response;
+    response["jsonrpc"] = json!("2.0");
+    response["id"] = id.clone();
+    tokio::time::timeout(CONTROL_TIMEOUT, write_frame(input, &response))
+        .await
+        .map_err(|_| provider_unavailable())?
+        .map_err(|_| provider_unavailable())?;
+    if permission && rejected.is_none() {
+        return Err(permission_unverified());
+    }
+    Ok(())
+}
+
+fn reject_once_option(options: &Value) -> Option<&str> {
+    let options = options.as_array()?;
+    let mut reject = options
+        .iter()
+        .filter(|option| option["kind"] == "reject_once");
+    let id = reject.next()?.get("optionId")?.as_str()?;
+    if id.is_empty()
+        || reject.next().is_some()
+        || options
+            .iter()
+            .filter(|option| option["optionId"].as_str() == Some(id))
+            .count()
+            != 1
+    {
+        return None;
+    }
+    Some(id)
+}
+
+pub(super) fn prepare_pane() {
+    let fd = std::io::stdin().as_raw_fd();
+    // SAFETY: termios is initialized by tcgetattr on success, and the
+    // stack allocation remains valid for both calls.
+    unsafe {
+        let mut settings = std::mem::MaybeUninit::<libc::termios>::uninit();
+        if libc::tcgetattr(fd, settings.as_mut_ptr()) == 0 {
+            let mut settings = settings.assume_init();
+            settings.c_lflag &= !(libc::ECHO | libc::ECHONL | libc::ISIG);
+            libc::tcsetattr(fd, libc::TCSANOW, &settings);
+        }
+    }
+}

@@ -7,7 +7,9 @@ mod activity_ingress;
 mod activity_setup;
 use activity_setup::forward_activity_setup_to_agent_hook;
 mod agent_bin;
+mod agy;
 mod attachment_filename;
+mod terminal_attach;
 use attachment_filename::{attachment_candidate_path, sanitize_attachment_filename};
 mod auth_incident;
 #[doc(hidden)]
@@ -379,31 +381,6 @@ fn run_one_shot(context: &CliContext, args: cli::RunArgs) -> i32 {
             render_single_success(RUN_COMMAND, view.format, &view.result, render_started_text)
         }
         Err(err) => render_error(RUN_COMMAND, format, err),
-    }
-}
-
-fn run_attach(context: &CliContext, args: cli::AttachArgs) -> i32 {
-    match load_session_record(context, &args.id) {
-        Ok(record) => {
-            let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
-            let status = ProcessCommand::new(&tmux_bin)
-                .arg("attach-session")
-                .arg("-t")
-                .arg(&record.tmux_session)
-                .status();
-            match status {
-                Ok(status) if status.success() => exit::SUCCESS,
-                Ok(status) => {
-                    eprintln!("error: tmux attach failed with status {status}");
-                    exit::RUNTIME
-                }
-                Err(err) => {
-                    eprintln!("error: failed to run {}: {err}", tmux_bin.display());
-                    exit::RUNTIME
-                }
-            }
-        }
-        Err(err) => render_error("attach", OutputFormat::Text, err),
     }
 }
 
@@ -1239,6 +1216,8 @@ pub struct SessionView {
     cwd: String,
     tmux_session: String,
     pub status: String,
+    #[serde(flatten)]
+    terminal_access: agy::TerminalAccess,
     #[serde(skip_serializing_if = "Option::is_none")]
     boot_recovery: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1535,6 +1514,7 @@ fn start_session_inner(
     failure_disposition: StartFailureDisposition,
     claude_account: Option<InitialClaudeAccount>,
 ) -> Result<StartView, CliError> {
+    agy::admit_start(&args)?;
     if args.resume.is_some() {
         return start_resume::start(context, args);
     }
@@ -1576,7 +1556,11 @@ fn start_session_inner_unjournaled(
         .unwrap_or_else(|| initial_provider_resume_plan(args.agent))?;
     let launch_started_at = SystemTime::now();
     let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
-    let agent_bin = resolve_agent_bin(args.agent, args.agent_bin.as_deref());
+    let agent_bin = agy::resolve_launch_binary(
+        args.agent,
+        resolve_agent_bin(args.agent, args.agent_bin.as_deref()),
+        &cwd,
+    )?;
     let mut created = create_record_with_lineage(
         RecordRequest {
             context,
@@ -1643,6 +1627,11 @@ fn start_session_inner_unjournaled(
     ) {
         cleanup_created_record(context, &created);
         return Err(err);
+    }
+
+    if let Err(error) = agy::configure_runtime(context, &mut created.record) {
+        cleanup_created_record(context, &created);
+        return Err(error);
     }
 
     let create_bootstrap = match codex_app_server::begin_create_bootstrap(&created.record) {
@@ -2680,6 +2669,7 @@ fn resolve_provider_resume_source(
     let provider = match agent {
         AgentKind::Codex => ResumeProvider::Codex,
         AgentKind::Claude => ResumeProvider::Claude,
+        AgentKind::Agy => return Err(agy::resume_unsupported()),
         AgentKind::Dsh => {
             return Err(CliError::usage(
                 "unsupported-provider-resume-agent",
@@ -2808,7 +2798,7 @@ pub(crate) fn resolve_provider_transcript_path_from_roots(
             );
             budget.truncated
         }
-        AgentKind::Dsh => return None,
+        AgentKind::Agy | AgentKind::Dsh => return None,
     };
     if truncated || matches.len() != 1 {
         return None;
@@ -3150,7 +3140,7 @@ fn start_run_tmux(
         AgentKind::Claude => {
             parts.push("-p".to_string());
         }
-        AgentKind::Dsh => {
+        AgentKind::Agy | AgentKind::Dsh => {
             return Err(CliError::usage(
                 "unsupported-run-agent",
                 "dsh does not support one-shot run mode",
@@ -3815,6 +3805,7 @@ fn send_input_serialized_with_title_guard(
     let mut manual_input = ManualInputSection::new(record_lock);
     let mut current = load_session_record(context, &expected.id)?;
     ensure_same_session_identity(expected, &current)?;
+    agy::ensure_terminal_writable(&current)?;
     // Title persistence completes before this best-effort Claude prompt-bar
     // projection. A newer title may win while this caller is waiting to regain
     // the session lock, so suppress the stale side effect instead of sending an
@@ -5928,6 +5919,7 @@ fn session_view_from_parts(
         provider_continuity: provider_continuity::projection(record, &status),
         runtime_exit: lifecycle::recovery::projection(context, record, &status),
         boot_recovery: runtime_environment::boot_recovery::projection(record),
+        terminal_access: agy::TerminalAccess::for_record(record),
         status,
         resumable,
         resume_blocked_reason,
@@ -5936,12 +5928,14 @@ fn session_view_from_parts(
             .provider_resume
             .as_ref()
             .map(ProviderResumeView::from),
-        attach_command: local_attach_command(&record.tmux_session),
+        attach_command: agy::read_only_command(record, local_attach_command(&record.tmux_session)),
         ssh_attach_command: context
             .host
             .as_deref()
             .filter(|host| !host.trim().is_empty())
-            .map(|host| ssh_attach_command(host, &record.tmux_session)),
+            .map(|host| {
+                agy::read_only_command(record, ssh_attach_command(host, &record.tmux_session))
+            }),
         prompt_file: record.prompt_file.clone(),
         log_file: record.log_file.clone(),
         created_at: record.created_at.clone(),
@@ -9895,7 +9889,7 @@ pub(crate) fn canonical_provider_resume_args(
             "--no-alt-screen".to_string(),
         ]),
         AgentKind::Claude => Some(vec!["--resume".to_string(), session_id.to_string()]),
-        AgentKind::Dsh => None,
+        AgentKind::Agy | AgentKind::Dsh => None,
     }
 }
 
@@ -9940,7 +9934,7 @@ fn validate_stored_agent_args(record: &SessionRecord, agent: AgentKind) -> Resul
             .agent_args
             .iter()
             .find_map(|arg| reserved_claude_resume_arg(arg)),
-        AgentKind::Dsh => None,
+        AgentKind::Agy | AgentKind::Dsh => None,
     };
     if let Some(flag) = flag {
         return Err(CliError::data(

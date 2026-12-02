@@ -494,7 +494,7 @@ pub(crate) fn writer_guard(
     let provider = match agent {
         AgentKind::Codex => Provider::Codex,
         AgentKind::Claude => Provider::Claude,
-        AgentKind::Dsh => return Ok(None),
+        AgentKind::Agy | AgentKind::Dsh => return Ok(None),
     };
     let control = lock(context)?;
     deny_reserved(&read_moves(context)?, provider, thread)?;

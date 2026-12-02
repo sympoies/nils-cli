@@ -3558,7 +3558,7 @@ pub(crate) fn doctor(
                     Vec::new(),
                 ),
             },
-            AgentKind::Dsh => (
+            AgentKind::Agy | AgentKind::Dsh => (
                 false,
                 None,
                 None,
@@ -3597,7 +3597,7 @@ pub(crate) fn doctor(
                     "Claude settings hooks compose additively and execute with the user's permissions",
                     "Refresh activity setup --agent claude before upgrade: PermissionRequest requires a 600s hook; answers support reviewed Claude Code 2.1.317 only",
                 ),
-                AgentKind::Dsh => (
+                AgentKind::Agy | AgentKind::Dsh => (
                     "unverified",
                     "profile-launched dsh panes report pre_llm_call as observed start and post_llm_call as authoritative completion through the DSH bridge hook (activity hook --agent dsh); external dsh workers take turn evidence only from their plugin-owned liveness sidecar",
                     "no provider attention correlation exists for dsh panes or external workers",
@@ -3640,7 +3640,7 @@ pub(crate) fn doctor(
                 },
                 "hook",
             ),
-            AgentKind::Dsh => ("unverified", "bridge hook or external runtime"),
+            AgentKind::Agy | AgentKind::Dsh => ("unverified", "bridge hook or external runtime"),
         };
         let mut guidance = if matches!(classification, "unavailable" | "unverified") {
             format!(
@@ -3872,7 +3872,7 @@ fn audited_floor(agent: AgentKind) -> (u64, u64, u64) {
         AgentKind::Claude => (2, 1, 206),
         // No provider activity pipeline exists for dsh; the config-path gate
         // refuses `--agent dsh` before any floor comparison can run.
-        AgentKind::Dsh => (u64::MAX, 0, 0),
+        AgentKind::Agy | AgentKind::Dsh => (u64::MAX, 0, 0),
     }
 }
 
@@ -3944,7 +3944,7 @@ fn provider_specs(agent: AgentKind) -> Vec<ProviderSpec> {
         // agent-session installs no dsh hooks: profile panes receive the
         // dsh-runtime-kit bridge hook from their launcher, and external workers
         // report through their liveness sidecar.
-        AgentKind::Claude | AgentKind::Dsh => Vec::new(),
+        AgentKind::Claude | AgentKind::Agy | AgentKind::Dsh => Vec::new(),
     }
 }
 

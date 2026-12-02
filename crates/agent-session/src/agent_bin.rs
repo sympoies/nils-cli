@@ -11,6 +11,7 @@ pub(crate) fn resolve_agent_bin(agent: AgentKind, explicit: Option<&Path>) -> Pa
     let env_key = match agent {
         AgentKind::Codex => "AGENT_SESSION_CODEX_BIN",
         AgentKind::Claude => "AGENT_SESSION_CLAUDE_BIN",
+        AgentKind::Agy => "AGENT_SESSION_AGY_BIN",
         // A dsh pane always launches its profile's agent_bin; the resolved
         // name is only ever used in typed-refusal diagnostics.
         AgentKind::Dsh => "AGENT_SESSION_DSH_BIN",

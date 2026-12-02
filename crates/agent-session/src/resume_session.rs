@@ -48,6 +48,9 @@ pub(super) fn resume_session_with_kind(
     tmux_bin: &Path,
     kind: provider_continuity::Kind,
 ) -> Result<ResumeSessionOutcome, CliError> {
+    if crate::agy::is_ours(&record) {
+        return Err(crate::agy::resume_unsupported());
+    }
     if session_model::is_retired_dsh_session(&record) {
         return Err(session_model::retired_dsh_session_error(&record));
     }

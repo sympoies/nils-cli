@@ -1,0 +1,481 @@
+//! Managed ACP launch for agy. This slice owns launch and identity only.
+
+mod control;
+mod protocol;
+#[cfg(test)]
+mod tests;
+
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::json;
+
+use crate::{AgentKind, CliContext, CliError, ProviderResume, SessionRecord, SpecialKey, cli};
+
+const SOCKET_KEY: &str = "agy_acp_socket";
+const MODEL_KEY: &str = "agy_acp_model";
+const HOME_KEY: &str = "agy_acp_home";
+const BINARY_KEY: &str = "agy_acp_binary";
+const PROFILE_ID: &str = "agy-1.5.22-restricted";
+const PINNED_VERSION: &str = "1.5.22";
+const PROFILE_KEY: &str = "agy_acp_profile";
+const PROCESS_KEY: &str = "agy_acp_processes";
+const START_TIMEOUT: Duration = Duration::from_secs(10);
+const CONTROL_TIMEOUT: Duration = Duration::from_millis(500);
+
+fn policy_unverified() -> CliError {
+    CliError::data(
+        "agy-restricted-policy-unverified",
+        "agy restricted launch requires an executable at the verified version 1.5.22",
+        None,
+    )
+}
+
+/// Inventory #4391 and the N3 decision in #4392 pin the behavior of 1.5.22.
+/// The selected executable comes from the normal local provider resolution.
+pub(super) fn resolve_launch_binary(
+    agent: AgentKind,
+    path: PathBuf,
+    cwd: &Path,
+) -> Result<PathBuf, CliError> {
+    if agent != AgentKind::Agy {
+        return Ok(path);
+    }
+    let path = if path.components().count() == 1 {
+        path.to_str()
+            .and_then(nils_common::process::find_in_path)
+            .ok_or_else(policy_unverified)?
+    } else {
+        path
+    };
+    let path = path.canonicalize().map_err(|_| policy_unverified())?;
+    verify_version(&path, cwd)?;
+    Ok(path)
+}
+
+fn provider_home() -> Result<PathBuf, CliError> {
+    nils_common::fs::home_dir()
+        .filter(|home| home.is_absolute())
+        .ok_or_else(policy_unverified)
+}
+
+fn child_command(path: &Path, cwd: &Path, home: &Path) -> Command {
+    // agy owns authentication under its default home. Do not pass inherited
+    // app-data, gemini-dir, permission, plugin or credential environment.
+    let mut command = Command::new(path);
+    command.env_clear().env("HOME", home).current_dir(cwd);
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    command
+}
+
+fn binary_identity(path: &Path) -> Result<serde_json::Value, CliError> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| policy_unverified())?;
+    if !metadata.is_file() || metadata.mode() & 0o111 == 0 {
+        return Err(policy_unverified());
+    }
+    Ok(json!([
+        metadata.dev(),
+        metadata.ino(),
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec()
+    ]))
+}
+
+fn verify_version(path: &Path, cwd: &Path) -> Result<(), CliError> {
+    let mut command = child_command(path, cwd, &provider_home()?);
+    command.arg("--version");
+    let output =
+        crate::run_output_with_timeout_and_strict_cap(command, Duration::from_secs(3), 1024)
+            .map_err(|_| policy_unverified())?;
+    let version = std::str::from_utf8(&output.stdout)
+        .map_err(|_| policy_unverified())?
+        .trim();
+    if output.status.success() && version.strip_prefix("agy ").unwrap_or(version) == PINNED_VERSION
+    {
+        Ok(())
+    } else {
+        Err(policy_unverified())
+    }
+}
+
+pub(super) fn is_ours(record: &SessionRecord) -> bool {
+    record.agent == AgentKind::Agy.as_str()
+}
+
+pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
+    if args.agent != AgentKind::Agy {
+        return Ok(());
+    }
+    if args.resume.is_some() {
+        return Err(resume_unsupported());
+    }
+    if args.prompt.is_some() || args.prompt_file.is_some() || args.prompt_stdin {
+        return Err(send_unsupported());
+    }
+    if !args.agent_args.is_empty() || !args.launch_env.is_empty() {
+        return Err(CliError::usage(
+            "agy-launch-overrides-unsupported",
+            "agy launch uses the verified restricted provider profile",
+            None,
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn resume_unsupported() -> CliError {
+    CliError::data(
+        "agy-resume-unsupported",
+        "agy exact-conversation resume has not been verified",
+        None,
+    )
+}
+
+pub(super) fn configure_runtime(
+    context: &CliContext,
+    record: &mut SessionRecord,
+) -> Result<(), CliError> {
+    if !is_ours(record) {
+        return Ok(());
+    }
+    let binary = record
+        .agent_bin
+        .as_deref()
+        .map(Path::new)
+        .ok_or_else(policy_unverified)?;
+    let binary = binary_identity(binary)?;
+    let dir = crate::codex_app_server::private_runtime_dir(&context.state_dir)
+        .map_err(|_| control::invalid_peer())?;
+    let path = dir.join(control::socket_name(context, record)?);
+    if path.as_os_str().len() > crate::codex_app_server::UNIX_SOCKET_PATH_BUDGET {
+        return Err(control::unavailable());
+    }
+    let runtime = record
+        .runtime
+        .as_mut()
+        .ok_or_else(control::invalid_binding)?;
+    runtime.extra.insert(SOCKET_KEY.into(), json!(path));
+    runtime.extra.insert(PROFILE_KEY.into(), json!(PROFILE_ID));
+    runtime.extra.insert(BINARY_KEY.into(), binary);
+    runtime
+        .extra
+        .insert(HOME_KEY.into(), json!(provider_home()?));
+    if let Some(model) = crate::non_empty_env("AGENT_SESSION_AGY_MODEL") {
+        if model.len() > 128 || model.chars().any(char::is_control) {
+            return Err(protocol::model_unverified());
+        }
+        runtime.extra.insert(MODEL_KEY.into(), json!(model));
+    }
+    Ok(())
+}
+
+pub(super) fn add_bridge_command(
+    command: &mut Command,
+    state: &Path,
+    record: &SessionRecord,
+) -> Result<(), CliError> {
+    command
+        .arg(crate::current_runtime_helper()?)
+        .arg("--state-dir")
+        .arg(state)
+        .arg("agy-acp-bridge")
+        .arg("--id")
+        .arg(&record.id);
+    Ok(())
+}
+
+fn runtime_socket(record: &SessionRecord) -> Result<PathBuf, CliError> {
+    crate::runtime_extra_string(record, SOCKET_KEY)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(control::invalid_binding)
+}
+
+pub(super) fn run_bridge(context: &CliContext, id: &str) -> i32 {
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| control::unavailable())
+        .and_then(|runtime| runtime.block_on(bridge(context, id)));
+    match result {
+        Ok(()) => crate::exit::SUCCESS,
+        Err(error) => {
+            if let Ok(record) = crate::load_session_record(context, id)
+                && is_ours(&record)
+                && crate::non_empty_env("AGENT_SESSION_RUNTIME_ID").as_deref()
+                    == record
+                        .runtime
+                        .as_ref()
+                        .map(|runtime| runtime.launch_id.as_str())
+                && let Ok(path) = refusal_path(context, &record)
+            {
+                let _ = crate::write_private_file(&path, error.code().as_bytes());
+            }
+            crate::render_error("agy-acp-bridge", crate::OutputFormat::Text, error)
+        }
+    }
+}
+
+async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
+    let record = crate::load_session_record(context, id)?;
+    let socket = runtime_socket(&record)?;
+    let binding = control::Binding::from_record(&record)?;
+    if !is_ours(&record)
+        || binding.profile != PROFILE_ID
+        || crate::non_empty_env("AGENT_SESSION_ID").as_deref() != Some(id)
+        || crate::non_empty_env("AGENT_SESSION_RUNTIME_ID").as_deref() != Some(&binding.launch_id)
+        || !crate::launch_gate_path(&context.state_dir, &record).is_file()
+        || std::env::current_dir().ok().as_deref() != Some(Path::new(&binding.cwd))
+    {
+        return Err(control::invalid_binding());
+    }
+    control::check_socket_location(context, &record, &socket)?;
+    let bridge_pid = std::process::id() as libc::pid_t;
+    let bridge = control::capture_process(&record, bridge_pid)?;
+
+    // A second invocation in the same incarnation must not start another
+    // child, even while the first child is still negotiating ACP.
+    let _incarnation_lease = crate::coordination::lock_private_store(
+        context,
+        &format!("{}.lock", control::socket_name(context, &record)?),
+    )?;
+    if socket.symlink_metadata().is_ok() {
+        return Err(control::invalid_binding());
+    }
+    protocol::prepare_pane();
+    let path = record
+        .agent_bin
+        .as_deref()
+        .map(Path::new)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(policy_unverified)?;
+    let expected = record
+        .runtime
+        .as_ref()
+        .and_then(|rt| rt.extra.get(BINARY_KEY));
+    if expected != Some(&binary_identity(path)?) {
+        return Err(policy_unverified());
+    }
+    let home = crate::runtime_extra_string(&record, HOME_KEY)
+        .map(Path::new)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(policy_unverified)?;
+    let mut provider = child_command(path, Path::new(&record.cwd), home);
+    provider.args(["acp", "--sandbox"]);
+    let mut child = tokio::process::Command::from(provider)
+        .current_dir(&record.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| protocol::provider_unavailable())?;
+    let result = async {
+        let child_pid = child.id().ok_or_else(protocol::provider_unavailable)? as libc::pid_t;
+        let child_identity = control::capture_process(&record, child_pid)?;
+        let mut input = child.stdin.take().ok_or_else(protocol::provider_unavailable)?;
+        let mut output = tokio::io::BufReader::new(
+            child.stdout.take().ok_or_else(protocol::provider_unavailable)?,
+        );
+        let session = tokio::time::timeout(
+            START_TIMEOUT / 2,
+            protocol::handshake(
+                &mut input, &mut output, &binding.cwd,
+                crate::runtime_extra_string(&record, MODEL_KEY),
+            ),
+        )
+        .await
+        .map_err(|_| protocol::provider_unavailable())??;
+        let _conversation = crate::start_resume::conversation_lock(context, AgentKind::Agy, &session.id)?;
+        let status = control::BridgeStatus {
+            binding,
+            conversation_id: session.id,
+            processes: control::Processes { bridge, child: child_identity },
+        };
+        let listener = control::Listener::bind(&socket)?;
+        println!("agy ACP ready (read-only)");
+        tokio::select! {
+            biased;
+            result = protocol::drain(&mut input, &mut output, &status.conversation_id, session.mode) => result,
+            _ = child.wait() => Err(protocol::provider_unavailable()),
+            result = listener.serve(context, &record.id, &status) => result,
+        }
+    }
+    .await;
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(CONTROL_TIMEOUT, child.wait()).await;
+    result
+}
+
+fn refusal_path(context: &CliContext, record: &SessionRecord) -> Result<PathBuf, CliError> {
+    let name = control::socket_name(context, record)?;
+    Ok(crate::session_dir(context, &record.id)
+        .join("coordination")
+        .join(format!("{name}.error")))
+}
+
+fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliError> {
+    let path = refusal_path(context, record).ok()?;
+    let code = crate::coordination::read_private_file(&path, 128).ok()?;
+    match code.as_slice() {
+        b"agy-restricted-policy-unverified" => Some(policy_unverified()),
+        b"agy-restricted-mode-unverified" => Some(protocol::mode_unverified()),
+        b"agy-model-unverified" => Some(protocol::model_unverified()),
+        b"agy-runtime-binding-invalid" => Some(control::invalid_binding()),
+        b"agy-bridge-peer-unverified" => Some(control::invalid_peer()),
+        b"agy-acp-provider-unavailable" => Some(protocol::provider_unavailable()),
+        b"agy-acp-invalid-frame" => Some(protocol::invalid_frame()),
+        b"agy-acp-identity-unverified" => Some(protocol::identity_unverified()),
+        b"agy-acp-permission-unverified" => Some(protocol::permission_unverified()),
+        _ => None,
+    }
+}
+
+pub(super) fn wait_ready(context: &CliContext, record: &mut SessionRecord) -> Result<(), CliError> {
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        match control::inspect(context, record) {
+            Ok(status) => {
+                let runtime = record
+                    .runtime
+                    .as_mut()
+                    .ok_or_else(control::invalid_binding)?;
+                runtime
+                    .extra
+                    .insert(PROCESS_KEY.into(), json!(status.processes));
+                record.provider_resume = Some(ProviderResume {
+                    provider: AgentKind::Agy.as_str().into(),
+                    session_id: status.conversation_id,
+                    captured_at: jiff::Timestamp::now().to_string(),
+                    capture_method: "agy-acp-session-new".into(),
+                    resume_args: Vec::new(),
+                    extra: Default::default(),
+                });
+                return Ok(());
+            }
+            Err(error) if error.code() == "agy-bridge-unavailable" && Instant::now() < deadline => {
+                if let Some(error) = startup_refusal(context, record) {
+                    return Err(error);
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub(super) fn check_attach(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
+    if is_ours(record) {
+        if record.provider_resume.is_none() {
+            // Check the peer first if a socket is present, including during a
+            // partially published launch.
+            let socket = runtime_socket(record)?;
+            control::check_socket(&socket)?;
+            return Err(control::invalid_binding());
+        }
+        control::inspect(context, record)?;
+    }
+    Ok(())
+}
+
+pub(super) fn cleanup_runtime_socket(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<(), CliError> {
+    if is_ours(record)
+        && let Ok(socket) = runtime_socket(record)
+    {
+        control::remove_socket(context, record, &socket)?;
+    }
+    Ok(())
+}
+
+pub(super) use control::verify_stopped;
+
+pub(super) fn require_verified_teardown(record: &SessionRecord) -> Result<(), CliError> {
+    if is_ours(record) {
+        return Err(CliError::data(
+            "agy-teardown-unproved",
+            "agy teardown requires verified stop of the bridge and provider child",
+            None,
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_terminal_writable(record: &SessionRecord) -> Result<(), CliError> {
+    if is_ours(record) {
+        return Err(CliError::data(
+            "session-terminal-input-read-only",
+            "agy terminal input is read-only",
+            None,
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn send_unsupported() -> CliError {
+    CliError::data(
+        "agy-send-unsupported",
+        "agy prompt submission has not been verified",
+        None,
+    )
+}
+
+pub(super) fn refuse_send(
+    record: &SessionRecord,
+    text: Option<&str>,
+    keys: &[SpecialKey],
+) -> Result<(), CliError> {
+    if !is_ours(record) {
+        return Ok(());
+    }
+    match (text, keys) {
+        (Some(text), [SpecialKey::Enter]) if text.starts_with('/') => Err(CliError::data(
+            "send-native-command-unsupported",
+            "agy terminal commands are unsupported",
+            None,
+        )),
+        (Some(_), [SpecialKey::Enter]) => Err(send_unsupported()),
+        _ => ensure_terminal_writable(record),
+    }
+}
+
+#[derive(Debug, Default, Serialize)]
+pub(super) struct TerminalAccess {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    terminal: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    terminal_input: Option<&'static str>,
+}
+
+impl TerminalAccess {
+    pub(super) fn for_record(record: &SessionRecord) -> Self {
+        if is_ours(record) {
+            Self {
+                terminal: Some("attachable"),
+                terminal_input: Some("read_only"),
+            }
+        } else {
+            Self::default()
+        }
+    }
+}
+
+pub(super) fn local_attach_flags(record: &SessionRecord) -> &'static [&'static str] {
+    if is_ours(record) { &["-r"] } else { &[] }
+}
+
+pub(super) fn read_only_command(record: &SessionRecord, command: String) -> String {
+    if is_ours(record) {
+        command.replacen("tmux attach -t", "tmux attach -r -t", 1)
+    } else {
+        command
+    }
+}

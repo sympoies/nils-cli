@@ -35,6 +35,13 @@ pub(super) async fn handler(
         Ok(record) => record,
         Err(response) => return response,
     };
+    if crate::agy::is_ours(&record) {
+        return status_json(
+            StatusCode::CONFLICT,
+            "agy-interrupt-unsupported",
+            "agy ACP cancellation has not been verified",
+        );
+    }
     if !codex_app_server::runtime_is_supported(&record) {
         return refusal(Error::Unsupported);
     }

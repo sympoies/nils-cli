@@ -31,7 +31,7 @@ shell-words = { workspace = true }
 toml_edit = "0.25"
 uuid = { version = "1", features = ["v4", "v7"] }
 # `serve` daemon (control plane + WebSocket PTY attach).
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["process"] }
 axum = { workspace = true }
 futures-util = { workspace = true }
 tokio-tungstenite = "0.29"

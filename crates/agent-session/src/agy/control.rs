@@ -1,0 +1,450 @@
+use std::fs;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tokio::io::BufReader;
+use tokio::net::{UnixListener, UnixStream};
+
+use crate::{CliContext, CliError, SessionRecord, SessionTerminationFailure, TmuxProcessIdentity};
+
+use super::{CONTROL_TIMEOUT, PROCESS_KEY, PROFILE_KEY, protocol, runtime_socket};
+
+const CONTROL_LIMIT: u64 = 8 * 1024;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Binding {
+    pub(super) launch_id: String,
+    pub(super) generation: u64,
+    pub(super) cwd: String,
+    pub(super) profile: String,
+}
+
+impl Binding {
+    pub(super) fn from_record(record: &SessionRecord) -> Result<Self, CliError> {
+        let runtime = record.runtime.as_ref().ok_or_else(invalid_binding)?;
+        if runtime.launch_id.is_empty()
+            || runtime.generation == 0
+            || runtime.tmux_session != record.tmux_session
+            || !Path::new(&record.cwd).is_absolute()
+        {
+            return Err(invalid_binding());
+        }
+        let profile =
+            crate::runtime_extra_string(record, PROFILE_KEY).ok_or_else(invalid_binding)?;
+        Ok(Self {
+            launch_id: runtime.launch_id.clone(),
+            generation: runtime.generation,
+            cwd: record.cwd.clone(),
+            profile: profile.into(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Processes {
+    pub(super) bridge: TmuxProcessIdentity,
+    pub(super) child: TmuxProcessIdentity,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BridgeStatus {
+    pub(super) binding: Binding,
+    pub(super) conversation_id: String,
+    pub(super) processes: Processes,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Inspect {
+        binding: Binding,
+        conversation_id: Option<String>,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
+enum Response {
+    Ready { status: BridgeStatus },
+    InvalidBinding,
+}
+
+pub(super) fn invalid_binding() -> CliError {
+    CliError::data(
+        "agy-runtime-binding-invalid",
+        "agy bridge does not match the managed runtime",
+        None,
+    )
+}
+
+pub(super) fn invalid_peer() -> CliError {
+    CliError::data(
+        "agy-bridge-peer-unverified",
+        "agy bridge peer could not be verified",
+        None,
+    )
+}
+
+pub(super) fn unavailable() -> CliError {
+    CliError::runtime("agy-bridge-unavailable", "agy bridge is unavailable", None)
+}
+
+fn owner() -> libc::uid_t {
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() }
+}
+
+fn verify_peer(stream: &UnixStream, expected_uid: libc::uid_t) -> Result<(), CliError> {
+    if stream
+        .peer_cred()
+        .ok()
+        .is_some_and(|peer| peer.uid() == expected_uid)
+    {
+        Ok(())
+    } else {
+        Err(invalid_peer())
+    }
+}
+
+pub(super) fn socket_name(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<String, CliError> {
+    let namespace = crate::codex_app_server::runtime_namespace(context, record)
+        .map_err(|_| invalid_binding())?;
+    Ok(format!("ag-{namespace}.sock"))
+}
+
+pub(super) fn check_socket_location(
+    context: &CliContext,
+    record: &SessionRecord,
+    path: &Path,
+) -> Result<(), CliError> {
+    let dir = path.parent().ok_or_else(invalid_binding)?;
+    let root = dir.parent().ok_or_else(invalid_binding)?;
+    if path.file_name().and_then(|name| name.to_str()) != Some(&socket_name(context, record)?)
+        || !dir.ends_with("agent-session")
+    {
+        return Err(invalid_binding());
+    }
+    for parent in [root, dir] {
+        crate::codex_app_server::validate_private_runtime_dir(parent)
+            .map_err(|_| invalid_peer())?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_socket(path: &Path) -> Result<fs::Metadata, CliError> {
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(unavailable()),
+        Err(_) => return Err(invalid_peer()),
+    };
+    if metadata.file_type().is_socket()
+        && metadata.uid() == owner()
+        && metadata.mode() & 0o777 == 0o600
+    {
+        Ok(metadata)
+    } else {
+        Err(invalid_peer())
+    }
+}
+
+pub(super) fn remove_socket(
+    context: &CliContext,
+    record: &SessionRecord,
+    path: &Path,
+) -> Result<(), CliError> {
+    check_socket_location(context, record, path)?;
+    match check_socket(path) {
+        Ok(_) => fs::remove_file(path).map_err(|_| unavailable()),
+        Err(error) if error.code() == "agy-bridge-unavailable" => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn check_process_group(
+    record: &SessionRecord,
+    pid: libc::pid_t,
+) -> Result<(), CliError> {
+    let identity = crate::persisted_tmux_runtime_identity(record)
+        .map_err(|_| invalid_binding())?
+        .ok_or_else(invalid_binding)?;
+    if pid > 1
+        && !crate::runtime_is_from_prior_boot(&identity)
+        && crate::process_group_id(pid).ok() == identity.process_group_id
+        && identity.process_group_id.is_some()
+        && crate::process_group_id(identity.pane_pid).ok() == identity.process_group_id
+    {
+        Ok(())
+    } else {
+        Err(invalid_binding())
+    }
+}
+
+/// Read the birth identity as well as the numeric PID so a replacement
+/// process cannot satisfy the binding or prevent verified teardown.
+fn process_identity(
+    pid: libc::pid_t,
+) -> Result<Option<TmuxProcessIdentity>, SessionTerminationFailure> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(crate::read_linux_process_identity(pid)?
+            .filter(|process| !process.zombie)
+            .map(|process| TmuxProcessIdentity {
+                pid,
+                start_time: process.start_time,
+            }))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(crate::delete_recovery::macos_orphans::process_info(pid)
+            .map_err(|_| SessionTerminationFailure::ProcessIdentityUnavailable)?
+            .map(|info| TmuxProcessIdentity {
+                pid,
+                start_time: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+            }))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        Err(SessionTerminationFailure::ProcessIdentityUnavailable)
+    }
+}
+
+pub(super) fn capture_process(
+    record: &SessionRecord,
+    pid: libc::pid_t,
+) -> Result<TmuxProcessIdentity, CliError> {
+    check_process_group(record, pid)?;
+    process_identity(pid)
+        .ok()
+        .flatten()
+        .ok_or_else(invalid_binding)
+}
+
+fn processes_match(record: &SessionRecord, processes: &Processes) -> bool {
+    [&processes.bridge, &processes.child]
+        .into_iter()
+        .all(|process| {
+            capture_process(record, process.pid).is_ok_and(|current| current == *process)
+        })
+}
+
+fn recorded_processes(
+    record: &SessionRecord,
+) -> Result<Option<Processes>, SessionTerminationFailure> {
+    record
+        .runtime
+        .as_ref()
+        .and_then(|rt| rt.extra.get(PROCESS_KEY))
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|_| SessionTerminationFailure::ProcessIdentityUnavailable)
+        })
+        .transpose()
+}
+
+pub(crate) fn verify_stopped(record: &SessionRecord) -> Result<(), SessionTerminationFailure> {
+    if !super::is_ours(record) || crate::recorded_runtime_is_from_prior_boot(record) {
+        return Ok(());
+    }
+    let Some(processes) = recorded_processes(record)? else {
+        return if record.provider_resume.is_some() {
+            Err(SessionTerminationFailure::ProcessIdentityUnavailable)
+        } else {
+            // Startup never published a conversation. The common runtime
+            // process boundary is the only eligible stop proof.
+            Ok(())
+        };
+    };
+    for process in [processes.bridge, processes.child] {
+        if process_identity(process.pid)?.is_some_and(|current| current == process) {
+            return Err(SessionTerminationFailure::ProcessStillRunning);
+        }
+    }
+    Ok(())
+}
+
+fn conversation(record: &SessionRecord) -> Result<Option<&str>, CliError> {
+    record
+        .provider_resume
+        .as_ref()
+        .map(|resume| {
+            if resume.provider == "agy" && protocol::valid_conversation_id(&resume.session_id) {
+                Ok(resume.session_id.as_str())
+            } else {
+                Err(invalid_binding())
+            }
+        })
+        .transpose()
+}
+
+pub(super) fn inspect(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<BridgeStatus, CliError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| unavailable())?;
+    runtime.block_on(async {
+        tokio::time::timeout(CONTROL_TIMEOUT, inspect_async(context, record))
+            .await
+            .map_err(|_| unavailable())?
+    })
+}
+
+async fn inspect_async(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<BridgeStatus, CliError> {
+    let path = runtime_socket(record)?;
+    let before = check_socket(&path)?;
+    check_socket_location(context, record, &path)?;
+    let binding = Binding::from_record(record)?;
+    let expected_conversation = conversation(record)?;
+    let stream = UnixStream::connect(&path)
+        .await
+        .map_err(|_| unavailable())?;
+    verify_peer(&stream, owner())?;
+    let after = check_socket(&path)?;
+    if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+        return Err(invalid_peer());
+    }
+    let peer_pid = stream.peer_cred().map_err(|_| invalid_peer())?.pid();
+    let mut stream = BufReader::new(stream);
+    protocol::write_frame(
+        stream.get_mut(),
+        &Request::Inspect {
+            binding: binding.clone(),
+            conversation_id: expected_conversation.map(String::from),
+        },
+    )
+    .await
+    .map_err(|_| unavailable())?;
+    let response: Response = protocol::read_frame(&mut stream, CONTROL_LIMIT)
+        .await
+        .map_err(|_| unavailable())?;
+    let Response::Ready { status } = response else {
+        return Err(invalid_binding());
+    };
+    if status.binding != binding
+        || !protocol::valid_conversation_id(&status.conversation_id)
+        || expected_conversation.is_some_and(|id| id != status.conversation_id)
+        || peer_pid.is_some_and(|pid| pid != status.processes.bridge.pid)
+        || status.processes.bridge.pid == status.processes.child.pid
+        || (expected_conversation.is_some()
+            && recorded_processes(record).ok().flatten().as_ref() != Some(&status.processes))
+        || !processes_match(record, &status.processes)
+    {
+        return Err(invalid_binding());
+    }
+    Ok(status)
+}
+
+pub(super) struct Listener {
+    listener: UnixListener,
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl Listener {
+    pub(super) fn bind(path: &Path) -> Result<Self, CliError> {
+        let listener = UnixListener::bind(path).map_err(|_| unavailable())?;
+        let metadata = path.symlink_metadata().map_err(|_| unavailable())?;
+        let this = Self {
+            listener,
+            path: path.to_path_buf(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        };
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|_| invalid_peer())?;
+        check_socket(path)?;
+        Ok(this)
+    }
+
+    pub(super) async fn serve(
+        &self,
+        context: &CliContext,
+        id: &str,
+        status: &BridgeStatus,
+    ) -> Result<(), CliError> {
+        loop {
+            let (stream, _) = self.listener.accept().await.map_err(|_| unavailable())?;
+            let _ = tokio::time::timeout(
+                CONTROL_TIMEOUT,
+                answer(context, id, status, stream, owner()),
+            )
+            .await;
+        }
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        if self.path.symlink_metadata().is_ok_and(|metadata| {
+            metadata.file_type().is_socket()
+                && metadata.uid() == owner()
+                && (metadata.dev(), metadata.ino()) == (self.device, self.inode)
+        }) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+async fn answer(
+    context: &CliContext,
+    id: &str,
+    status: &BridgeStatus,
+    stream: UnixStream,
+    expected_uid: libc::uid_t,
+) -> Result<(), CliError> {
+    verify_peer(&stream, expected_uid)?;
+    let mut stream = BufReader::new(stream);
+    let Request::Inspect {
+        binding,
+        conversation_id,
+    } = protocol::read_frame(&mut stream, CONTROL_LIMIT)
+        .await
+        .map_err(|_| invalid_binding())?;
+    let valid = crate::load_session_record(context, id).is_ok_and(|current| {
+        super::is_ours(&current)
+            && Binding::from_record(&current).is_ok_and(|current| current == status.binding)
+            && binding == status.binding
+            && conversation(&current).is_ok_and(|current| {
+                conversation_id.as_deref() == current
+                    && current.is_none_or(|id| id == status.conversation_id)
+            })
+            && processes_match(&current, &status.processes)
+    });
+    let response = if valid {
+        Response::Ready {
+            status: status.clone(),
+        }
+    } else {
+        Response::InvalidBinding
+    };
+    protocol::write_frame(stream.get_mut(), &response)
+        .await
+        .map_err(|_| unavailable())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[tokio::test]
+    async fn control_socket_authenticates_kernel_uid() {
+        let (stream, _) = UnixStream::pair().unwrap();
+        assert!(verify_peer(&stream, owner()).is_ok());
+        let error = verify_peer(&stream, owner().wrapping_add(1)).unwrap_err();
+        assert_eq!(error.code(), "agy-bridge-peer-unverified");
+    }
+}

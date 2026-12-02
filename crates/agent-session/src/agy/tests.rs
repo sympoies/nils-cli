@@ -1,0 +1,339 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+use clap::Parser;
+use futures_util::{SinkExt, StreamExt};
+use nils_test_support::{EnvGuard, GlobalStateLock};
+use pretty_assertions::{assert_eq, assert_ne};
+
+use super::*;
+
+struct Tmux(PathBuf);
+
+impl Drop for Tmux {
+    fn drop(&mut self) {
+        let _ = Command::new(&self.0).arg("kill-server").output();
+    }
+}
+
+fn executable(path: &Path, script: &str) {
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn managed_launch_reconnects_to_one_bridge_and_fences_oversized_provider_frames() {
+    let lock = GlobalStateLock::new();
+    let (dir, tmux_socket) = nils_test_support::short_socket_path("tmux.sock");
+    let root = dir.path().canonicalize().unwrap();
+    let context = CliContext {
+        state_dir: root.join("state"),
+        host: None,
+    };
+    let provider = root.join("fake-agy");
+    let tmux_bin = nils_common::process::find_in_path("tmux").unwrap();
+    let tmux = Tmux(root.join("tmux"));
+    executable(
+        &tmux.0,
+        &format!(
+            "#!/bin/sh\nexec {} -S {} -f /dev/null \"$@\"\n",
+            shell_words::quote(tmux_bin.to_str().unwrap()),
+            shell_words::quote(tmux_socket.to_str().unwrap()),
+        ),
+    );
+    executable(
+        &provider,
+        r#"#!/bin/sh
+if [ "$*" = "--version" ]; then echo 'agy 1.5.22'; exit 0; fi
+[ "$*" = "acp --sandbox" ] || exit 10
+[ -z "${AGY_APP_DATA_DIR:-}${GEMINI_DIR:-}${GEMINI_API_KEY:-}" ] || exit 23
+printf '%s\n' "$@" > provider-argv
+printf '%s\n' "$$" >> provider-pids
+echo 'private-stderr-marker' >&2
+IFS= read -r line || exit 11
+case "$line" in *'"method":"initialize"'*'"clientCapabilities":{}'*) ;; *'"clientCapabilities":{}'*'"method":"initialize"'*) ;; *) exit 12;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake-agy","version":"fixture-version"}}}'
+IFS= read -r line || exit 13
+case "$line" in *'"method":"session/new"'*'"mcpServers":[]'*) ;; *) exit 14;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"f9bff36a-8b35-4a34-8be3-706623580c78","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]},"configOptions":[{"id":"model","type":"select","currentValue":"fixture-default","options":[{"value":"fixture-configured"}]}]}}'
+IFS= read -r line || exit 17
+case "$line" in *'"method":"session/set_config_option"'*'"configId":"model"'*'"value":"fixture-configured"'*) ;; *) exit 18;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"fixture-configured"}]}}'
+IFS= read -r line || exit 19
+case "$line" in *'"method":"session/set_mode"'*'"modeId":"plan"'*) ;; *) exit 20;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'
+if [ -f missing-mode ]; then exec cat; fi
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"f9bff36a-8b35-4a34-8be3-706623580c78","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}'
+for request in 21 22 23; do
+    printf '%s\n' '{"jsonrpc":"2.0","method":"session/request_permission","id":'"$request"',"params":{"private":"private-acp-marker","options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"reject"}]}}'
+    IFS= read -r line || exit 15
+    case "$line" in *'"id":'"$request"*'"optionId":"reject"'*'"outcome":"selected"'*) ;; *) exit 16;; esac
+done
+touch permission-refused
+while [ ! -f overflow ]; do sleep 0.05; done
+# An overlong unterminated frame must fence the bridge without waiting for LF.
+dd if=/dev/zero bs=65536 count=2 2>/dev/null
+exec cat
+"#,
+    );
+    let _home = EnvGuard::set(&lock, "HOME", root.to_str().unwrap());
+    let _agent_home = EnvGuard::set(
+        &lock,
+        "AGENT_HOME",
+        root.join("agent-home").to_str().unwrap(),
+    );
+    let _xdg = EnvGuard::set(&lock, "XDG_RUNTIME_DIR", root.to_str().unwrap());
+    let _model = EnvGuard::set(&lock, "AGENT_SESSION_AGY_MODEL", "fixture-configured");
+    let _app_data = EnvGuard::set(&lock, "AGY_APP_DATA_DIR", "synthetic-override");
+    let _gemini_dir = EnvGuard::set(&lock, "GEMINI_DIR", "synthetic-override");
+    let _api_key = EnvGuard::set(&lock, "GEMINI_API_KEY", "synthetic-must-not-inherit");
+    let _tmux = EnvGuard::remove(&lock, "TMUX");
+    let _origin = EnvGuard::remove(&lock, "AGENT_SESSION_ID");
+
+    let start = |id| {
+        let cli = cli::Cli::try_parse_from([
+            "agent-session",
+            "start",
+            "--agent",
+            "agy",
+            "--id",
+            id,
+            "--cwd",
+            root.to_str().unwrap(),
+            "--tmux-bin",
+            tmux.0.to_str().unwrap(),
+            "--agent-bin",
+            provider.to_str().unwrap(),
+        ])
+        .unwrap();
+        let cli::Command::Start(args) = cli.command else {
+            panic!("start command")
+        };
+        crate::start_session(&context, *args, crate::StartFailureDisposition::ReturnError)
+    };
+    let view = start("agy-fixture").unwrap().result;
+    let view = serde_json::to_value(view).unwrap();
+    assert_eq!(view["startup"]["state"], "ready");
+    assert_eq!(view["terminal"], "attachable");
+    assert_eq!(view["terminal_input"], "read_only");
+    assert_eq!(view["resumable"], false);
+    assert_eq!(
+        view["provider_resume"]["session_id"],
+        "f9bff36a-8b35-4a34-8be3-706623580c78"
+    );
+    assert_ne!(
+        view["session_incarnation"],
+        view["provider_resume"]["session_id"]
+    );
+
+    let record = crate::load_session_record(&context, "agy-fixture").unwrap();
+    let socket = runtime_socket(&record).unwrap();
+    let first = control::inspect(&context, &record).unwrap();
+    let pid = first.processes.child.pid.to_string();
+    assert_eq!(
+        verify_stopped(&record).unwrap_err().reason(),
+        "process-still-running",
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("provider-pids"))
+            .unwrap()
+            .trim(),
+        pid
+    );
+    assert_ne!(first.processes.bridge.pid, first.processes.child.pid);
+    assert_eq!(
+        fs::read_to_string(root.join("provider-argv")).unwrap(),
+        "acp\n--sandbox\n"
+    );
+
+    for _ in 0..2 {
+        let (_daemon, url) = launch_serve(&context, &tmux, &root);
+        assert_serve_read_only(&url, &view["session_incarnation"]);
+        let reloaded = crate::load_session_record(&context, "agy-fixture").unwrap();
+        assert_eq!(control::inspect(&context, &reloaded).unwrap(), first);
+    }
+    let reloaded = crate::load_session_record(&context, "agy-fixture").unwrap();
+    assert_eq!(
+        ensure_terminal_writable(&reloaded).unwrap_err().code(),
+        "session-terminal-input-read-only"
+    );
+
+    let mut stale = reloaded.clone();
+    stale.runtime.as_mut().unwrap().generation += 1;
+    assert_eq!(
+        control::inspect(&context, &stale).unwrap_err().code(),
+        "agy-runtime-binding-invalid"
+    );
+
+    let capture = crate::capture_visible_pane(
+        &tmux.0,
+        &crate::managed_tmux_pane_target(&record.tmux_session),
+    )
+    .unwrap();
+    assert!(capture.contains("agy ACP ready (read-only)"));
+    assert!(!capture.contains("private-stderr-marker"));
+    assert!(!capture.contains("private-acp-marker"));
+    assert!(!capture.contains("private-attach-input"));
+    assert!(root.join("permission-refused").is_file());
+
+    fs::write(root.join("overflow"), b"").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while socket.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        !socket.exists(),
+        "oversized required frame must close control"
+    );
+    assert_eq!(
+        check_attach(&context, &reloaded).unwrap_err().code(),
+        "agy-bridge-unavailable"
+    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while crate::session_status(&context, &tmux.0, &reloaded) != "stopped" {
+        assert!(
+            Instant::now() < deadline,
+            "the held-launch wrapper did not stop"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let deleted = crate::delete_session(&context, "agy-fixture", tmux.0.clone()).unwrap();
+    assert!(deleted.deleted);
+    assert!(verify_stopped(&reloaded).is_ok());
+
+    fs::write(root.join("missing-mode"), b"").unwrap();
+    let error = match start("agy-no-mode") {
+        Ok(_) => panic!("an ACK without mode readback must refuse readiness"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), "agy-restricted-mode-unverified");
+    let failed = crate::load_session_record(&context, "agy-no-mode").unwrap();
+    assert!(failed.provider_resume.is_none());
+}
+
+struct Daemon(std::process::Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+const BEARER: &str = "synthetic-operator-token";
+
+fn launch_serve(context: &CliContext, tmux: &Tmux, root: &Path) -> (Daemon, reqwest::Url) {
+    let endpoint = context.state_dir.join("coordination/daemon-endpoint.json");
+    if endpoint.exists() {
+        fs::remove_file(endpoint).unwrap();
+    }
+    let mut daemon = Daemon(
+        Command::new(nils_test_support::bin::resolve("agent-session"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", root)
+            .env("AGENT_HOME", root.join("agent-home"))
+            .env("XDG_RUNTIME_DIR", root)
+            .env("AGENT_SESSION_TOKEN", BEARER)
+            .arg("--state-dir")
+            .arg(&context.state_dir)
+            .args(["serve", "--bind", "127.0.0.1:0", "--tmux-bin"])
+            .arg(&tmux.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok((url, _)) = crate::coordination::remote::daemon_endpoint(context) {
+            return (daemon, url);
+        }
+        assert!(daemon.0.try_wait().unwrap().is_none(), "serve exited");
+        assert!(
+            Instant::now() < deadline,
+            "serve did not publish its loopback endpoint"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn assert_serve_read_only(url: &reqwest::Url, incarnation: &serde_json::Value) {
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap();
+    let list: serde_json::Value = client
+        .get(url.join("sessions").unwrap())
+        .bearer_auth(BEARER)
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    let session = &list["data"]["sessions"][0];
+    assert_eq!(session["session_incarnation"], *incarnation);
+    assert_eq!(session["terminal"], "attachable");
+    assert_eq!(session["terminal_input"], "read_only");
+    let send = client
+        .post(url.join("sessions/agy-fixture/send").unwrap())
+        .bearer_auth(BEARER)
+        .json(&json!({"keys":["enter"]}))
+        .send()
+        .unwrap();
+    assert_eq!(send.status().as_u16(), 409);
+    assert_eq!(
+        send.json::<serde_json::Value>().unwrap()["error"]["code"],
+        "session-terminal-input-read-only"
+    );
+
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    let mut ws = url.join("sessions/agy-fixture/attach").unwrap();
+    ws.set_scheme("ws").unwrap();
+    let mut request = ws.as_str().into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("Authorization", format!("Bearer {BEARER}").parse().unwrap());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+                for input in [
+                    json!({"keys":["enter"]}),
+                    json!({"text":"private-attach-input"}),
+                ] {
+                    socket
+                        .send(Message::Text(input.to_string().into()))
+                        .await
+                        .unwrap();
+                    loop {
+                        let message = socket.next().await.expect("attach remains open").unwrap();
+                        assert!(
+                            !message.is_close(),
+                            "attach must continue streaming after refusal"
+                        );
+                        if let Message::Text(text) = message {
+                            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                            if value["type"] == "input_rejected" {
+                                assert_eq!(
+                                    value["schema_version"],
+                                    "agent-session.attach.event.v1"
+                                );
+                                assert_eq!(value["code"], "session-terminal-input-read-only");
+                                assert_eq!(value["retryable"], false);
+                                break;
+                            }
+                        }
+                    }
+                }
+                socket.close(None).await.unwrap();
+            })
+            .await
+            .expect("attach rejects both input frames within the deadline");
+        });
+}

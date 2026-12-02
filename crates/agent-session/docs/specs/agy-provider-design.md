@@ -86,7 +86,7 @@ authorized history view and submissions use guarded send.
 
 Terminal writes, including keys and pasted text on the attach connection,
 refuse with stable code `session-terminal-input-read-only`. The attach
-connection returns an `agent-session.attach.v1` error control frame and
+connection returns an `agent-session.attach.event.v1` error control frame and
 keeps the output stream open. Terminal-only send operations return the same
 code in the standard envelope, with HTTP 409 on HTTP requests. Provider slash
 commands that cannot be sent as prompts use `send-native-command-unsupported`.
@@ -95,6 +95,15 @@ The bridge discards local pane input without echo or forwarding to ACP.
 [Serve terminal transport](serve-terminal-v1.md#terminal-input-and-attach).
 
 ## Restricted launch and guarded input
+
+The launch slice admits agy 1.5.22 with fixed `acp --sandbox` arguments in the
+managed session cwd and the provider's default home directories. The bridge
+reapplies and verifies the restricted ACP mode and selects `AGENT_SESSION_AGY_MODEL`
+through the session's model option when configured. It selects the provider's
+`reject_once` option on permission requests and supplies no client filesystem,
+terminal or MCP capabilities. The sandbox flag has no runtime readback.
+See [the capability inventory](https://github.com/sympoies/nils-cli/issues/4391#issuecomment-7353341108)
+and [the launch decision](https://github.com/sympoies/nils-cli/issues/4392).
 
 Admit only a verified restricted profile initially. Require sandboxing and
 effective restrictions on file writes, shell execution and external tools.

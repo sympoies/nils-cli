@@ -110,9 +110,12 @@ pub(super) fn start_interactive_tmux(
         return run_tmux_new_session(command, agent_args, record);
     }
 
-    command.arg(agent_bin);
+    if agent != AgentKind::Agy {
+        command.arg(agent_bin);
+    }
 
     match agent {
+        AgentKind::Agy => agy::add_bridge_command(&mut command, state_dir, record)?,
         AgentKind::Codex => {
             command.arg("--cd").arg(&record.cwd).arg("--no-alt-screen");
         }
@@ -212,6 +215,22 @@ pub(super) fn observe(
     tmux: &Path,
     identity: &TmuxRuntimeIdentity,
 ) -> Result<(), CliError> {
+    if agy::is_ours(record) {
+        return match agy::wait_ready(context, record) {
+            Ok(()) => mark_ready_or_cleanup(context, record, tmux, identity),
+            Err(error) => {
+                let cleanup = recover_failed_tmux_launch_bounded(
+                    context,
+                    record,
+                    tmux,
+                    Some(identity),
+                    SessionTerminationOperation::FailedLaunch,
+                );
+                fail_projection(context, record, "runtime-exited-during-startup", cleanup)?;
+                Err(with_failed_launch_cleanup(error, cleanup))
+            }
+        };
+    }
     let timeout = Duration::from_millis(env_u64("AGENT_SESSION_CODEX_CAPTURE_TIMEOUT_MS", 5_000));
     let deadline = Instant::now() + timeout;
     loop {

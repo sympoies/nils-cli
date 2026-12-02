@@ -159,7 +159,7 @@ fn wait_for_exit(targets: &mut Vec<(ProcessSummary, AuditToken)>, timeout: Durat
     }
 }
 
-pub(super) fn process_info(pid: libc::pid_t) -> io::Result<Option<libc::proc_bsdinfo>> {
+pub(crate) fn process_info(pid: libc::pid_t) -> io::Result<Option<libc::proc_bsdinfo>> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     let read = unsafe {

@@ -459,6 +459,9 @@ pub(super) async fn submit_structured_prompt_handler_with_fence(
             Ok(record) => record,
             Err(response) => return response,
         };
+    if crate::agy::is_ours(&record) {
+        return envelope_err(crate::agy::send_unsupported());
+    }
     let Some(launch_id) = record
         .runtime
         .as_ref()
