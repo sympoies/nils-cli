@@ -63,6 +63,9 @@ or integrating a specific subsystem.
   single-writer rule and per-provider signal map; the broader runtime is a
   design, while the Claude permission answer subsection describes an
   implemented path.
+- [Antigravity CLI provider design](specs/agy-provider-design.md): proposed
+  ACP runtime, restricted admission, history and resume mapping, and staged
+  implementation checks.
 - [Mailbox read events v1](specs/mailbox-read-events-v1.md): display-only
   conversation events for mailbox reads and acknowledgements, identity,
   transcript-offset ordering and authorization.
