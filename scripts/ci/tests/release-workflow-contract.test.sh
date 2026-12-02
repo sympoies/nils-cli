@@ -142,7 +142,8 @@ assert_contains .github/workflows/release-cache.yml "cargo build --release --wor
 # runner, or toolchain step that differs between the two workflows makes every
 # release restore miss without failing anything.
 release_build_signature() {
-  rg --no-filename '^\s*(- runs_on:|target:|uses: dtolnay/rust-toolchain@|targets:|toolchain:)' "$1" |
+  awk '/^  (build|warm):$/ { in_job = 1; next } in_job && /^  [a-z_]+:$/ { exit } in_job { print }' "$1" |
+    rg --no-filename '^\s*(- runs_on:|target:|uses: dtolnay/rust-toolchain@|targets:|toolchain:)' |
     sed -E 's/^[[:space:]]*(- )?//'
 }
 if [[ "$(release_build_signature .github/workflows/release.yml)" != \
@@ -285,3 +286,8 @@ fi
 
 echo
 echo "PASS: release-workflow-contract.test.sh"
+
+for workflow in .github/workflows/release.yml .github/workflows/publish-crates.yml; do
+  assert_contains "$workflow" 'group: crates-io-publication' "publication jobs share a concurrency group"
+  assert_contains "$workflow" 'cancel-in-progress: false' "publication jobs do not cancel in-progress publication"
+done

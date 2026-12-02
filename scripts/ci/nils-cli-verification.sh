@@ -264,6 +264,7 @@ run python3 scripts/ci/tests/merge-plan-metadata.test.py
 run python3 scripts/ci/tests/merge-plan-policy.test.py
 run bash scripts/ci/tests/shared-helper-adoption-audit.test.sh
 run bash scripts/ci/tests/publish-order-audit.test.sh
+run bash scripts/ci/tests/release-crates-publish.test.sh
 run bash scripts/ci/tests/docs-hygiene-audit.test.sh
 run bash scripts/ci/tests/own-compat-audit.test.sh
 run bash scripts/ci/tests/workspace-test-stale-audit.test.sh
