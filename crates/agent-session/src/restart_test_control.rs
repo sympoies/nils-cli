@@ -27,13 +27,22 @@ struct State {
 }
 struct Clock {
     base: RealInstant,
+    fixture_tmux: bool,
     state: Mutex<State>,
 }
 static CLOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Clock>>>> = LazyLock::new(Default::default);
 thread_local! { static CURRENT: RefCell<Option<Arc<Clock>>> = const { RefCell::new(None) }; }
 
-pub(super) struct Fixture(PathBuf);
-pub(super) fn install(root: &Path) -> Fixture {
+pub(crate) struct Fixture(PathBuf);
+pub(crate) fn install(root: &Path) -> Fixture {
+    install_with_tmux(root, true)
+}
+
+pub(crate) fn install_events(root: &Path) -> Fixture {
+    install_with_tmux(root, false)
+}
+
+fn install_with_tmux(root: &Path, fixture_tmux: bool) -> Fixture {
     let state_dir = root.join("state");
     assert!(
         CLOCKS
@@ -43,6 +52,7 @@ pub(super) fn install(root: &Path) -> Fixture {
                 state_dir.clone(),
                 Arc::new(Clock {
                     base: RealInstant::now(),
+                    fixture_tmux,
                     state: Mutex::new(State::default()),
                 })
             )
@@ -171,16 +181,16 @@ pub(super) fn observations(context: &CliContext) -> Vec<Duration> {
         .clone()
 }
 
-pub(super) struct Hook(Arc<AtomicBool>);
+pub(crate) struct Hook(Arc<AtomicBool>);
 impl Hook {
-    pub(super) fn join(self) -> Result<(), &'static str> {
+    pub(crate) fn join(self) -> Result<(), &'static str> {
         self.0
             .load(Ordering::SeqCst)
             .then_some(())
             .ok_or("lifecycle event was not reached")
     }
 }
-pub(super) fn on(
+pub(crate) fn on(
     context: &CliContext,
     phase: Phase,
     old_launch: &str,
@@ -266,7 +276,12 @@ pub(crate) fn tmux_environment_value(
 /// process avoids racing a one-second shell capture against the stress load.
 pub(crate) fn capture(tmux: &Path) -> Option<Option<String>> {
     let root = tmux.parent()?;
-    if !CLOCKS.lock().unwrap().contains_key(&root.join("state")) {
+    if !CLOCKS
+        .lock()
+        .unwrap()
+        .get(&root.join("state"))
+        .is_some_and(|clock| clock.fixture_tmux)
+    {
         return None;
     }
     Some(
@@ -281,7 +296,12 @@ pub(crate) fn capture(tmux: &Path) -> Option<Option<String>> {
 /// three deadline-bound shells merely to read an already-materialized file.
 fn environment(tmux: &Path, name: &str) -> Option<Option<String>> {
     let root = tmux.parent()?;
-    if !CLOCKS.lock().unwrap().contains_key(&root.join("state")) {
+    if !CLOCKS
+        .lock()
+        .unwrap()
+        .get(&root.join("state"))
+        .is_some_and(|clock| clock.fixture_tmux)
+    {
         return None;
     }
     Some(if root.join("running").exists() {

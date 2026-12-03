@@ -490,7 +490,7 @@ fn transition(
             require_claude_recovery_idle(context, &current)?;
         }
     }
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     if clear && let Some(runtime) = &expected.runtime {
         crate::restart::test_control::fire(
             context,
