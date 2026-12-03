@@ -2464,25 +2464,25 @@ async fn wait_for_test_path(path: &Path) {
 }
 
 async fn wait_for_retitle_v3_operation(app: &Router, id: &str, operation_hash: &str) -> Value {
-    // Completion is observed from the operation response.
-    // Provider retries can take longer when the host is busy.
-    // The test runner bounds a stalled test independently.
-    // Keep polling until the operation reaches its terminal state.
-    loop {
-        let (status, body) = call(
-            app.clone(),
-            get_auth(
-                &format!("/sessions/{id}/retitle-v3/operations/{operation_hash}"),
-                Some(TOKEN),
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "body={body}");
-        if body["data"]["retitle"]["status"] == "terminal" {
-            return body;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let (status, body) = call(
+                app.clone(),
+                get_auth(
+                    &format!("/sessions/{id}/retitle-v3/operations/{operation_hash}"),
+                    Some(TOKEN),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "body={body}");
+            if body["data"]["retitle"]["status"] == "terminal" {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    })
+    .await
+    .expect("retitle v3 operation did not reach terminal state")
 }
 
 pub(super) fn state(state_dir: &Path, token: Option<&str>, tmux_bin: PathBuf) -> Arc<ServeState> {
