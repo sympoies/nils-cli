@@ -58,6 +58,13 @@ pub(super) fn provider_config_path(agent: AgentKind) -> Result<PathBuf, CliError
         AgentKind::Claude => {
             config_dir("CLAUDE_CONFIG_DIR", home.join(".claude")).join("settings.json")
         }
+        AgentKind::Agy => {
+            return Err(CliError::usage(
+                "unsupported-activity-agent",
+                "agy activity setup is unavailable",
+                None,
+            ));
+        }
         AgentKind::Dsh => {
             return Err(CliError::usage(
                 "unsupported-activity-agent",

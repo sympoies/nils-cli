@@ -13,6 +13,7 @@ members = [
   "crates/agent-memory",
   "crates/agent-hook",
   "crates/agent-session",
+  "crates/agy-cli",
   "crates/claude-cli",
   "crates/codex-cli",
   "crates/docker-tools",
@@ -51,7 +52,7 @@ resolver = "2"
 edition = "2024"
 license = "MIT"
 # Release and compatibility scripts read this version directly.
-version = "1.46.7"
+version = "1.46.9"
 
 [workspace.dependencies]
 anyhow = "1"

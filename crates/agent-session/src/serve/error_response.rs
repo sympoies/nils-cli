@@ -52,6 +52,8 @@ pub(crate) fn status_for(error: &CliError) -> StatusCode {
         | "title-revision-conflict"
         | "title-state-conflict"
         | "session-incarnation-conflict"
+        | "session-terminal-input-read-only"
+        | "agy-send-unsupported"
         | "maintenance-preview-stale"
         | "maintenance-session-busy"
         | "claim-conflict"

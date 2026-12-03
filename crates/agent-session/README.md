@@ -1,7 +1,7 @@
 # agent-session
 
-`agent-session` starts and manages tmux-backed Codex and Claude Code
-sessions for mobile handoff workflows. It is designed for personal automation
+`agent-session` starts and manages tmux-backed Codex, Claude Code and
+Antigravity CLI sessions for mobile handoff workflows. It is designed for personal automation
 such as a mobile control plane: a service can create the
 session with a full prompt, then return a short tmux attach command for the
 user to continue from a mobile terminal, glance at the pane, or steer it with
@@ -55,6 +55,7 @@ behavior. Run `agent-session <command> --help` for every flag.
 
 ```bash
 agent-session start --agent codex --cwd ~/Project/foo --prompt-file prompt.md
+agent-session start --agent agy --cwd ~/Project/foo
 agent-session start --agent claude --issue sympoies/nils-cli#2032   # child of this session; inherits its program
 agent-session list
 agent-session board --state live --since 3d --format json   # who else is working (session board v1)
@@ -69,6 +70,12 @@ agent-session logs <id>
 agent-session tmp sweep --format json   # reclaim per-session TMPDIR dirs (24 h grace)
 agent-session completion zsh
 ```
+
+Antigravity launches use agy 1.5.22 and a read-only pane. Set
+`AGENT_SESSION_AGY_MODEL` to a model offered by the provider to select it at
+launch. agy owns authentication in its default home. The launch slice exposes
+the managed incarnation and conversation identity, with prompt submission and
+resume gated on their own verification.
 
 Lineage and program/issue references are defined in
 [Session lineage and work v1](docs/specs/session-lineage-work-v1.md); the

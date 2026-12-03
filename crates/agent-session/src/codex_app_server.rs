@@ -441,79 +441,10 @@ fn parse_version_triplet(raw: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-fn runtime_namespace(context: &CliContext, record: &SessionRecord) -> Result<String, CliError> {
-    let launch_id = record
-        .runtime
-        .as_ref()
-        .map(|runtime| runtime.launch_id.as_str())
-        .filter(|launch_id| !launch_id.is_empty())
-        .ok_or_else(|| {
-            CliError::data(
-                "runtime-id-missing",
-                "session runtime is missing its launch metadata",
-                Some(json!({ "id": record.id })),
-            )
-        })?;
-    let mut digest = Sha256::new();
-    digest.update(context.state_dir.as_os_str().as_bytes());
-    digest.update([0]);
-    digest.update(record.id.as_bytes());
-    digest.update([0]);
-    digest.update(launch_id.as_bytes());
-    Ok(digest
-        .finalize()
-        .iter()
-        .take(RUNTIME_NAMESPACE_BYTES)
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
-}
-
-fn validate_private_runtime_dir(path: &Path) -> Result<(), CliError> {
-    let metadata = fs::symlink_metadata(path).map_err(|err| {
-        CliError::runtime(
-            "codex-app-server-runtime-dir-unavailable",
-            format!("Codex app-server runtime directory is unavailable: {err}"),
-            None,
-        )
-    })?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_dir()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o077 != 0
-    {
-        return Err(CliError::runtime(
-            "codex-app-server-runtime-dir-unsafe",
-            "Codex app-server requires an owned, non-symlinked 0700 runtime directory",
-            None,
-        ));
-    }
-    Ok(())
-}
-
-fn private_runtime_dir(state_dir: &Path) -> Result<PathBuf, CliError> {
-    let runtime_root = crate::codex_runtime_dir::runtime_root(state_dir)?;
-    validate_private_runtime_dir(&runtime_root)?;
-    let dir = runtime_root.join("agent-session");
-    match fs::create_dir(&dir) {
-        Ok(()) => fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|err| {
-            CliError::runtime(
-                "codex-app-server-runtime-dir-unavailable",
-                format!("failed to secure the Codex app-server runtime directory: {err}"),
-                None,
-            )
-        })?,
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(err) => {
-            return Err(CliError::runtime(
-                "codex-app-server-runtime-dir-unavailable",
-                format!("failed to create the Codex app-server runtime directory: {err}"),
-                None,
-            ));
-        }
-    }
-    validate_private_runtime_dir(&dir)?;
-    Ok(dir)
-}
+mod private_runtime;
+pub(crate) use private_runtime::{
+    private_runtime_dir, runtime_namespace, validate_private_runtime_dir,
+};
 
 fn allocate_socket_path(context: &CliContext, record: &SessionRecord) -> Result<PathBuf, CliError> {
     let dir = private_runtime_dir(&context.state_dir)?;

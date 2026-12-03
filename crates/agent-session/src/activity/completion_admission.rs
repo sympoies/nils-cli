@@ -20,7 +20,8 @@ pub(super) fn applies(document: &ActivityDocument, event: &TurnEvent) -> bool {
         return event.provider_turn_id.is_none()
             || current.provider_turn_id.is_none()
             || event.provider_turn_id == current.provider_turn_id
-            || reconciles_claude_idle(document, event, current);
+            || reconciles_claude_idle(document, event, current)
+            || completes_later_turn(document, event);
     }
     if let (Some(event_turn_id), Some(last_turn_id)) = (
         event.provider_turn_id.as_ref(),
@@ -169,4 +170,115 @@ fn completion_failure_extra(
         }
     }
     extra
+}
+
+// Track a previously unseen successor after the open turn or tracked successor
+// stops. Any other intervening provider turn evidence invalidates the chain.
+const LATER_TURN: &str = "later_turn_after_stop";
+const IGNORED: &str = "ignored_non_open_completions";
+
+pub(super) fn tracked_reduce(
+    path: &Path,
+    document: &mut ActivityDocument,
+    event: &TurnEvent,
+    at: &str,
+) -> bool {
+    let provider_event = event.provider == "claude"
+        && event.source_kind == SourceKind::ProviderHook
+        && event.provider_session_id.is_some()
+        && event.provider_session_id == document.provider_session_id;
+    if provider_event {
+        let turn = event.provider_turn_id.as_ref();
+        let open = document
+            .state
+            .current_turn
+            .as_ref()
+            .and_then(|current| current.provider_turn_id.as_ref());
+        let stopped_turn = document.last_provider_event_turn_id.as_deref();
+        let predecessor = stopped_turn.is_some()
+            && (open.map(String::as_str) == stopped_turn
+                || document.extra.get(LATER_TURN).and_then(Value::as_str) == stopped_turn);
+        let starts_later = matches!(
+            event.kind,
+            TurnEventKind::Progress | TurnEventKind::StopObserved
+        ) && turn.is_some()
+            && open.is_some()
+            && turn != open
+            && document.last_provider_event_kind == Some(TurnEventKind::StopObserved)
+            && predecessor
+            && stopped_turn != turn.map(String::as_str)
+            && document
+                .state
+                .last_turn
+                .as_ref()
+                .and_then(|last| last.provider_turn_id.as_ref())
+                != turn
+            && completion_receipts::retained_entries(path).is_some_and(|entries| {
+                !entries.iter().any(|entry| {
+                    entry.event.provider_turn_id.as_ref() == turn
+                        && entry.event.provider == event.provider
+                        && entry.event.provider_session_id == event.provider_session_id
+                        && entry.applied != Some(false)
+                })
+            });
+        if starts_later {
+            document.extra.insert(LATER_TURN.into(), json!(turn));
+        } else if document.extra.contains_key(LATER_TURN)
+            && document.extra.get(LATER_TURN).and_then(Value::as_str) != turn.map(String::as_str)
+        {
+            document.extra.remove(LATER_TURN);
+        }
+    }
+    let applied = reduce(document, event, at);
+    if matches!(
+        event.kind,
+        TurnEventKind::TurnStarted | TurnEventKind::TurnCompleted | TurnEventKind::TurnFailed
+    ) && applied
+    {
+        document.extra.remove(LATER_TURN);
+    }
+    applied
+}
+
+fn completes_later_turn(document: &ActivityDocument, event: &TurnEvent) -> bool {
+    event.kind == TurnEventKind::TurnCompleted
+        && event.provider == "claude"
+        && event.source_kind == SourceKind::ProviderHook
+        && event.confidence == Confidence::Observed
+        && event.provider_session_id.is_some()
+        && event.provider_session_id == document.provider_session_id
+        && event.provider_turn_id.as_deref().is_some_and(|turn| {
+            document.extra.get(LATER_TURN).and_then(Value::as_str) == Some(turn)
+        })
+        && document.pending_attention.is_empty()
+        && document.overflow_attention.is_none()
+        && document
+            .state
+            .current_turn
+            .as_ref()
+            .is_some_and(|turn| turn.attention.is_none())
+}
+
+pub(super) fn record_ignored(document: &mut ActivityDocument, event: &TurnEvent, applied: bool) {
+    if !applied
+        && event.kind == TurnEventKind::TurnCompleted
+        && event.provider_turn_id.is_some()
+        && document
+            .state
+            .current_turn
+            .as_ref()
+            .and_then(|turn| turn.provider_turn_id.as_ref())
+            != event.provider_turn_id.as_ref()
+    {
+        let count = document
+            .state
+            .extra
+            .get(IGNORED)
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        document
+            .state
+            .extra
+            .insert(IGNORED.into(), json!(count.saturating_add(1)));
+    }
 }

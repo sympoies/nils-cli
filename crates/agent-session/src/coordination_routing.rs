@@ -267,6 +267,7 @@ pub(crate) fn command_format(command: &Command) -> OutputFormat {
         },
         Command::Attach(_)
         | Command::Serve(_)
+        | Command::AgyAcpBridge { .. }
         | Command::CodexAppServerProxy(_)
         | Command::Completion(_) => OutputFormat::Text,
     }

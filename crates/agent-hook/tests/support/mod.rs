@@ -31,7 +31,15 @@ pub fn git_command(fixture: &Fixture) -> Command {
 
 impl Fixture {
     pub fn new(policy: &str) -> Self {
-        let temp = tempfile::TempDir::new().expect("tempdir");
+        Self::with_temp(policy, tempfile::TempDir::new().expect("tempdir"))
+    }
+
+    pub fn new_with_trusted_parents(policy: &str) -> Self {
+        let home = std::env::var_os("HOME").expect("HOME for private test fixture");
+        Self::with_temp(policy, tempfile::tempdir_in(home).expect("private tempdir"))
+    }
+
+    fn with_temp(policy: &str, temp: tempfile::TempDir) -> Self {
         let root = fs::canonicalize(temp.path()).expect("canonical tempdir");
         let home = root.join("home");
         let config_home = root.join("config");

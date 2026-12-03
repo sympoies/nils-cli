@@ -67,7 +67,7 @@ pub(super) fn catalog_session(record: &crate::SessionRecord) -> Option<HistorySe
         archived_session_id: None,
         archived_title_state: None,
         transcript_path: home.join(relative),
-        incremental_catalog_stamp: String::new(),
+        catalog_stamp: Default::default(),
         agy_session_id: Some(record.id.clone()),
     })
 }

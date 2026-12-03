@@ -1,0 +1,353 @@
+//! Synthetic provider responses; no real account or home is used.
+use serde_json::Value;
+use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use tempfile::TempDir;
+
+fn setup() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = dir.path().join("agy");
+    fs::write(&fake, r##"#!/bin/sh
+case "$FAKE_MODE" in
+  hang) /bin/sleep 10 ; exit 0 ;;
+  fail) exit 7 ;;
+  large) /usr/bin/head -c 70000 /dev/zero ; exit 0 ;;
+esac
+case "$1" in
+  --version) echo 1.5.22 ;;
+  models) if [ "$FAKE_LOGOUT" = 1 ]; then echo "Error: Please sign in to view models." >&2; exit 1; fi; printf '%s\n' "$FAKE_MODELS" ;;
+  usage) if [ "$FAKE_LOGOUT" = 1 ]; then echo 'Error: Please sign in to view usage. Launch the CLI without arguments to sign in.' >&2; exit 1; fi; printf '%s\n' "$FAKE_USAGE" ;;
+esac
+"##).unwrap();
+    fs::set_permissions(fake, fs::Permissions::from_mode(0o755)).unwrap();
+    dir
+}
+fn run(dir: &TempDir, args: &[&str], usage: &str, logout: bool) -> (i32, Value) {
+    let out = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("AGY_CLI_BIN", dir.path().join("agy"))
+        .env("FAKE_USAGE", usage)
+        .env("FAKE_LOGOUT", if logout { "1" } else { "0" })
+        .env("FAKE_MODELS", "example-model\tExample Model\nOther line")
+        .args(args)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap(),
+        serde_json::from_slice(&out.stdout).unwrap(),
+    )
+}
+#[test]
+fn auth_states_and_missing_binary() {
+    let dir = setup();
+    let (code, value) = run(
+        &dir,
+        &["auth", "status"],
+        r#"{"email":"test@example.invalid"}"#,
+        false,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(value["data"]["logged_in"], true);
+    assert_eq!(value["data"]["version"], "1.5.22");
+    assert_eq!(value["data"]["email"], "test@example.invalid");
+    let (_, value) = run(&dir, &["auth", "status"], "{}", true);
+    assert_eq!(value["data"]["logged_in"], false);
+    fs::remove_file(dir.path().join("agy")).unwrap();
+    let (_, value) = run(&dir, &["auth", "status"], "{}", false);
+    assert_eq!(value["data"]["installed"], false);
+}
+#[test]
+fn models_and_usage_keep_unknowns_and_normalize_known_fields() {
+    let dir = setup();
+    let (_, value) = run(&dir, &["models"], "{}", false);
+    assert_eq!(value["data"]["models"][0]["id"], "example-model");
+    assert_eq!(value["data"]["unparsed_lines"][0], "Other line");
+    let (_, value) = run(
+        &dir,
+        &["usage"],
+        r#"{"windows":[{"label":"Weekly","used_percent":20,"remaining_percent":80,"reset_at":"2026-12-03T00:00:00Z"}],"other":42,"access_token":"synthetic-secret"}"#,
+        false,
+    );
+    assert_eq!(value["data"]["windows"][0]["remaining_percent"], 80);
+    assert_eq!(value["data"]["raw_usage"]["other"], 42);
+    assert_eq!(value["data"]["raw_usage"]["access_token"], "[REDACTED]");
+    let (_, value) = run(&dir, &["usage"], "{}", false);
+    assert!(value["data"]["summary"]["weekly_remaining"].is_null());
+}
+#[test]
+fn errors_are_structured() {
+    let dir = setup();
+    let (code, value) = run(&dir, &["usage"], "bad", false);
+    assert_eq!(code, 65);
+    assert_eq!(value["error"]["code"], "invalid-output");
+    let (code, value) = run(&dir, &["models"], "{}", true);
+    assert_eq!(code, 1);
+    assert_eq!(value["error"]["code"], "logged-out");
+    let (code, value) = run(&dir, &["usage"], "{}", true);
+    assert_eq!(code, 1);
+    assert_eq!(value["error"]["code"], "logged-out");
+}
+#[test]
+fn token_file_is_never_opened() {
+    let dir = setup();
+    let token_dir = dir.path().join(".gemini/antigravity-cli");
+    fs::create_dir_all(&token_dir).unwrap();
+    // An agy file-backed credential path is a FIFO: a read blocks until a
+    // writer connects, and the deadline turns an attempted read into failure.
+    let fifo = token_dir.join("antigravity-oauth-token");
+    assert!(
+        Command::new("/usr/bin/mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    for args in [&["auth", "status"][..], &["models"][..], &["usage"][..]] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("AGY_CLI_BIN", dir.path().join("agy"))
+            .env("FAKE_USAGE", "{}")
+            .env("FAKE_MODELS", "example\tExample")
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                let _ = child.wait();
+                panic!("command blocked opening synthetic credential canary");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+#[test]
+fn bash_completion_offers_nested_format_flag() {
+    let dir = setup();
+    let output = Command::new("/bin/bash")
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("AGY_WRAPPER", env!("CARGO_BIN_EXE_agy-cli"))
+        .args([
+            "-c",
+            r#"eval "$("$AGY_WRAPPER" completion bash)"; COMP_WORDS=(agy-cli auth status --f); COMP_CWORD=3; _agy__cli agy-cli --f status; printf '%s\n' "${COMPREPLY[@]}""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .any(|line| line == "--format")
+    );
+}
+
+#[test]
+fn partial_usage_windows_are_unknown_and_numeric_fields_are_preserved() {
+    let dir = setup();
+    let (code, value) = run(
+        &dir,
+        &["usage"],
+        r#"{"windows":[{"label":"one","used_percent":20.5,"remaining_percent":79.5},{"label":"partial","used_percent":10}],"input_tokens":42,"token_limit":100,"apiKey":"synthetic-secret","authorization":"synthetic-secret","credential":"synthetic-secret"}"#,
+        false,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(value["data"]["windows"][0]["used_percent"], 21);
+    assert_eq!(value["data"]["windows"][0]["remaining_percent"], 80);
+    assert!(value["warnings"].as_array().is_some_and(|w| !w.is_empty()));
+    assert_eq!(value["data"]["raw_usage"]["input_tokens"], 42);
+    assert_eq!(value["data"]["raw_usage"]["token_limit"], 100);
+    assert_eq!(value["data"]["raw_usage"]["apiKey"], "[REDACTED]");
+    assert_eq!(value["data"]["raw_usage"]["authorization"], "[REDACTED]");
+    assert_eq!(value["data"]["raw_usage"]["credential"], "[REDACTED]");
+}
+
+#[test]
+fn command_help_and_unknown_subcommands_follow_contract() {
+    let dir = setup();
+    let base = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_agy-cli"));
+        c.env_clear().env("HOME", dir.path());
+        c
+    };
+    let output = base().output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8(output.stdout).unwrap().contains("Usage:"));
+    let output = base()
+        .args(["unknown", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(64));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["code"], "unknown-subcommand");
+}
+
+#[test]
+fn text_status_is_readable_and_not_json() {
+    let dir = setup();
+    let output = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("AGY_CLI_BIN", dir.path().join("agy"))
+        .env("FAKE_USAGE", "{}")
+        .args(["auth", "status"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Installed:"));
+    assert!(!text.starts_with('{'));
+}
+
+#[test]
+fn provider_output_is_bounded() {
+    let dir = setup();
+    let output = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("AGY_CLI_BIN", dir.path().join("agy"))
+        .env("FAKE_MODE", "large")
+        .args(["usage", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(65));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["code"], "output-too-large");
+}
+
+#[test]
+fn provider_timeout_is_bounded() {
+    let dir = setup();
+    let started = std::time::Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("AGY_CLI_BIN", dir.path().join("agy"))
+        .env("FAKE_MODE", "hang")
+        .args(["usage", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(8));
+    assert_eq!(output.status.code(), Some(1));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["code"], "upstream-timeout");
+}
+
+#[test]
+fn model_and_usage_errors_and_text_output_are_explicit() {
+    let dir = setup();
+    for command in ["models", "usage"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("AGY_CLI_BIN", dir.path().join("agy"))
+            .env("FAKE_MODE", "fail")
+            .args([command, "--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["error"]["code"], "provider-failed");
+        let output = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("AGY_CLI_BIN", dir.path().join("missing"))
+            .args([command, "--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(69));
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["error"]["code"], "not-installed");
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("AGY_CLI_BIN", dir.path().join("agy"))
+        .env("FAKE_MODELS", "example\tExample")
+        .arg("models")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        "example: Example"
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("AGY_CLI_BIN", dir.path().join("agy"))
+        .env(
+            "FAKE_USAGE",
+            r#"{"windows":[{"label":"Weekly","used_percent":20,"remaining_percent":80}]}"#,
+        )
+        .arg("usage")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("Weekly: 80% remaining")
+    );
+}
+
+#[test]
+fn invalid_or_missing_usage_windows_are_unknown() {
+    let dir = setup();
+    for usage in [
+        r#"{}"#,
+        r#"{"windows":[{"label":"bad","used_percent":-5,"remaining_percent":105}]}"#,
+    ] {
+        let (_, value) = run(&dir, &["usage"], usage, false);
+        assert!(value["data"]["windows"].is_null());
+        assert!(value["warnings"].as_array().is_some_and(|w| !w.is_empty()));
+    }
+}
+
+#[test]
+fn provider_error_object_does_not_claim_login() {
+    let dir = setup();
+    let (code, value) = run(
+        &dir,
+        &["auth", "status"],
+        r#"{"error":"session expired"}"#,
+        false,
+    );
+    assert_eq!(code, 65);
+    assert_eq!(value["error"]["code"], "invalid-output");
+}
+
+#[test]
+fn unrecognized_model_text_is_reported_as_unknown() {
+    let dir = setup();
+    let output = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("AGY_CLI_BIN", dir.path().join("agy"))
+        .env("FAKE_MODELS", "Unrecognized provider format")
+        .args(["models", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(value["data"]["models"].is_null());
+    assert!(
+        value["warnings"]
+            .as_array()
+            .is_some_and(|warnings| !warnings.is_empty())
+    );
+    assert_eq!(
+        value["data"]["unparsed_lines"][0],
+        "Unrecognized provider format"
+    );
+}

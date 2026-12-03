@@ -74,6 +74,7 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         let headings = BodyHeadings::from_config(&cfg);
         body_summary(body, &headings)?;
         body_test_plan(body, &headings)?;
+        crate::ops::pr_review_handoff::test_integrity::validate_body_sections(body)?;
         no_local_path(body, "body")?;
         no_agent_attribution(body, "body")?;
     }
@@ -468,6 +469,33 @@ mod tests {
         assert_eq!(code, exit::SUCCESS);
         let calls = runner.captured.borrow();
         assert_eq!(calls[0][1..3], ["mr", "update"]);
+    }
+
+    #[test]
+    fn body_file_rejects_invalid_sections_and_accepts_corrections() {
+        let json = r#"{"repository":"owner/repo","commit":"0123456789012345678901234567890123456789","mappings":[{"destination":"vendor/","source":""}],"adaptations":[]}"#;
+        for (section, offending, corrected) in [
+            ("## Test changes\nTests were updated.\n".to_string(), "Tests were updated.", "## Test changes\nNone.\n".to_string()),
+            ("## Test changes\nThis change updates the tests for the new behavior.\n".to_string(), "This change updates the tests", "## Test changes\n- tests/example.rs | assertion-change | The replacement covers this behavior.\n".to_string()),
+            (format!("## Provenance import\n```json\n{json}\n```\nExtra prose here.\n"), "Extra prose here.", format!("## Provenance import\n```json\n{json}\n```\n")),
+        ] {
+            for (content, rejected) in [(section, true), (corrected, false)] {
+                let mut tmp = tempfile::NamedTempFile::new().unwrap();
+                write!(tmp, "{VALID_BODY}\n{content}").unwrap();
+                let runner = ScriptedRunner::with_stdout(Vec::new());
+                let global = flags(Some(ProviderFlag::Github), true);
+                let mut a = args(11);
+                a.body_file = Some(tmp.path().to_str().unwrap().into());
+                let result = run_with(&runner, &global, a, OutputFormat::Json, |_| None);
+                if rejected {
+                    let error = format!("{:?}", result.unwrap_err());
+                    assert!(error.contains(offending), "{error}");
+                    assert!(error.contains("Example"), "{error}");
+                } else {
+                    assert!(result.is_ok(), "{result:?}");
+                }
+            }
+        }
     }
 
     #[test]
