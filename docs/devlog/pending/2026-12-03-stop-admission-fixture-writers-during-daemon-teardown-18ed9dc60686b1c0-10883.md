@@ -3,8 +3,8 @@
 
 ### Result
 
-- Admission daemon teardown drains bounded probes before stopping its fixture
-  process group.
+- Admission daemon teardown gives tmux probes time to finish, then terminates
+  the daemon group and any active fake tmux groups still holding writer leases.
 
 ### Why / context
 
@@ -13,8 +13,8 @@
 
 ### Evidence
 
-- A synchronized maintenance probe reproduced the original guard failure and
-  passed with graceful draining.
+- Synchronized regressions cover startup helpers, graceful draining after SIGINT,
+  and forced cleanup when the daemon ignores SIGINT.
 
 ### Links
 

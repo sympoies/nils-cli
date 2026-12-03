@@ -2,12 +2,13 @@
 use super::cli::{
     fake_agent, fake_tmux, tmux_calls, write_resumable_session_record_with_agent_bin,
 };
+use super::daemon_teardown::{Daemon, TmuxGroups};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::{
     fs,
     net::{TcpListener, TcpStream},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{Arc, Barrier},
@@ -132,16 +133,17 @@ impl Fixture {
         assert!(output.status.success(), "{output:?}");
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["data"]["admission"].clone()
     }
-    fn serve(&self) -> (Daemon, String) {
+    fn spawn_serve(&self) -> (Daemon, std::net::SocketAddr) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
         let root = self.dir.path();
+        let tmux = TmuxGroups::new(root, &self.tmux);
         let mut command = crate::serve_fixture::command(
             root,
             nils_test_support::bin::resolve("agent-session"),
             &root.join("state"),
-            &self.tmux,
+            &tmux.bin,
             |command| {
                 self.configure_runtime(command);
                 command
@@ -150,20 +152,17 @@ impl Fixture {
                     .stderr(Stdio::null());
             },
         );
-        let mut daemon = Daemon(command.process_group(0).spawn().unwrap(), None);
+        (Daemon::spawn(&mut command, tmux), addr)
+    }
+    fn serve(&self) -> (Daemon, String) {
+        let (daemon, addr) = self.spawn_serve();
         let deadline = Instant::now() + Duration::from_secs(15);
         while TcpStream::connect(addr).is_err() {
-            assert!(daemon.0.try_wait().unwrap().is_none(), "daemon exited");
+            assert!(!daemon.exited().unwrap(), "daemon exited");
             assert!(Instant::now() < deadline, "daemon did not bind");
             thread::sleep(Duration::from_millis(20));
         }
         (daemon, format!("http://{addr}/sessions"))
-    }
-}
-struct Daemon(Child, Option<std::sync::mpsc::Sender<()>>);
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        super::attested_create::stop_daemon(&mut self.0, self.1.take());
     }
 }
 #[test]
@@ -201,7 +200,7 @@ fn daemon_teardown_drains_separately_grouped_tmux_probe() {
         thread::sleep(Duration::from_millis(10));
     }
     let (started_tx, started_rx) = std::sync::mpsc::channel();
-    daemon.1 = Some(started_tx);
+    daemon.stop_sent = Some(started_tx);
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let completed_at_drop = completed.clone();
     let teardown = thread::spawn(move || {
@@ -209,11 +208,17 @@ fn daemon_teardown_drains_separately_grouped_tmux_probe() {
         done_tx.send(completed_at_drop.exists()).unwrap();
     });
     // Wait until the guard actually signals shutdown before holding the probe.
-    started_rx.recv().unwrap();
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("shutdown was not signaled");
     // Hold the actual probe beyond the old five-second teardown deadline.
     let early = done_rx.recv_timeout(Duration::from_secs(6)).ok();
     fs::write(&release, "release").unwrap();
-    let completed_before_drop = early.unwrap_or_else(|| done_rx.recv().unwrap());
+    let completed_before_drop = early.unwrap_or_else(|| {
+        done_rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("shutdown did not finish")
+    });
     teardown.join().unwrap();
     let _ = request.join().unwrap();
     assert!(
@@ -689,4 +694,62 @@ fn admission_corrupt_occupancy_refuses_without_exposing_local_paths() {
     }
     assert_eq!(f.starts(), 0);
     assert!(!f.dir.path().join("state/sessions/refused").exists());
+}
+
+#[test]
+fn review_probe_restart_helper_survival() {
+    let f = Fixture::new(Some(1));
+    let output = f.start("seed").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let real = f.dir.path().join("tmux-real-review");
+    fs::rename(&f.tmux, &real).unwrap();
+    let marker = f.dir.path().join("review-helper-pid");
+    let release = f.dir.path().join("review-helper-release");
+    let completed = f.dir.path().join("review-helper-completed");
+    fs::write(&f.tmux, format!(
+        "#!/bin/sh\nif [ \"$1\" = has-session ]; then echo $$ > {}; while [ ! -f {} ]; do sleep 0.01; done; echo completed > {}; fi\nexec {} \"$@\"\n",
+        shell_words::quote(marker.to_str().unwrap()),
+        shell_words::quote(release.to_str().unwrap()),
+        shell_words::quote(completed.to_str().unwrap()),
+        shell_words::quote(real.to_str().unwrap()),
+    )).unwrap();
+    fs::set_permissions(&f.tmux, fs::Permissions::from_mode(0o755)).unwrap();
+    // Startup can run liveness probes both before and after the listener binds.
+    let (daemon, _) = f.spawn_serve();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pid: libc::pid_t = loop {
+        if let Some(pid) = fs::read_to_string(&marker)
+            .ok()
+            .and_then(|pid| pid.trim().parse().ok())
+        {
+            break pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "real restart helper did not start"
+        );
+        thread::sleep(Duration::from_millis(2));
+    };
+    // SAFETY: the marker was written by this fixture's tmux helper.
+    let group = unsafe { libc::getpgid(pid) };
+    assert!(group > 0, "startup helper exited before shutdown");
+    let daemon_pid = daemon.id();
+    assert_ne!(group, daemon_pid);
+    drop(daemon);
+    fs::write(release, []).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !completed.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(2));
+    }
+    let survived = completed.exists();
+    if survived {
+        // SAFETY: stop the test-owned helper group if the regression occurs.
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
+    }
+    assert_eq!(
+        survived, false,
+        "real restart helper {pid} in group {group} survived daemon {daemon_pid} teardown and wrote after drop"
+    );
 }

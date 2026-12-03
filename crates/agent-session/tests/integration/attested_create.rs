@@ -1,7 +1,6 @@
 //! Destination-side Console attestation through the loopback serve API.
 use std::fs;
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,6 +12,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::daemon_teardown::{Daemon as ServeDaemon, TmuxGroups};
 use crate::{cli, serve_fixture};
 
 const MACHINE: &str = "fixture-destination";
@@ -24,7 +24,7 @@ const BINDING_HEADER: &str = "x-agent-session-console-create-binding";
 const MEDIA: &str = "application/vnd.agent-session.console-attested-create.v1";
 
 struct Daemon {
-    child: Child,
+    child: ServeDaemon,
     root: ScopedTempDir,
     client: Client,
     url: String,
@@ -35,6 +35,7 @@ impl Daemon {
         let root = ScopedTempDir::with_prefix("attested-create-");
         let state = root.path().join("state");
         let (tmux, log) = cli::fake_tmux(root.path());
+        let tmux = TmuxGroups::new(root.path(), &tmux);
         let provider = root.path().join("provider");
         cli::write_executable(
             &provider,
@@ -51,7 +52,7 @@ impl Daemon {
             root.path(),
             nils_test_support::bin::resolve("agent-session"),
             &state,
-            &tmux,
+            &tmux.bin,
             |command| {
                 command
                     .args(["--bind", "127.0.0.1:0", "--machine", MACHINE])
@@ -80,7 +81,7 @@ impl Daemon {
             command.env_remove("AGENT_SESSION_RELAY_INGRESS_TOKEN");
         }
         let mut daemon = Self {
-            child: command.process_group(0).spawn().unwrap(),
+            child: ServeDaemon::spawn(&mut command, tmux),
             root,
             client: Client::builder()
                 .no_proxy()
@@ -98,7 +99,7 @@ impl Daemon {
                 daemon.url = endpoint["url"].as_str().unwrap().to_owned();
                 return daemon;
             }
-            assert_eq!(daemon.child.try_wait().unwrap(), None);
+            assert!(!daemon.child.exited().unwrap(), "fixture daemon exited");
             assert!(
                 Instant::now() < deadline,
                 "fixture daemon endpoint unavailable"
@@ -201,55 +202,6 @@ impl Daemon {
             calls.iter().flatten().all(|arg| !arg.contains(TOKEN)),
             "credential reached tmux"
         );
-    }
-}
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        stop_daemon(&mut self.child, None);
-    }
-}
-
-pub(crate) fn stop_daemon(child: &mut Child, started: Option<std::sync::mpsc::Sender<()>>) {
-    let pid = child.id() as libc::pid_t;
-    // Let serve drain blocking tmux probes, which run in their own groups.
-    // SAFETY: pid identifies the daemon spawned by this fixture.
-    unsafe { libc::kill(pid, libc::SIGINT) };
-    if let Some(started) = started {
-        let _ = started.send(());
-    }
-    // Keep the daemon alive until its bounded blocking probes finish. Those
-    // probes own separate process groups and cannot be killed with the daemon.
-    loop {
-        // SAFETY: waitid writes the status of this fixture's child into a valid buffer.
-        // WNOWAIT reserves its PID until we have signaled the whole group.
-        let result = unsafe {
-            let mut status: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut status,
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-        if result == 0 {
-            break;
-        }
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ECHILD) {
-            return;
-        }
-        assert_eq!(error.raw_os_error(), Some(libc::EINTR), "waitid: {error}");
-    }
-
-    let group = -pid;
-    // SAFETY: spawn made the daemon the leader of its own process group.
-    unsafe { libc::kill(group, libc::SIGKILL) };
-    let _ = child.wait();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    // SAFETY: signal 0 checks whether a process remains in that group.
-    while unsafe { libc::kill(group, 0) } == 0 && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(2));
     }
 }
 

@@ -25,6 +25,8 @@ mod codex_resume_identity;
 mod coordination;
 #[path = "integration/coordination_server.rs"]
 mod coordination_server;
+#[path = "integration/daemon_teardown.rs"]
+mod daemon_teardown;
 #[path = "integration/delete_guards.rs"]
 mod delete_guards;
 #[path = "integration/diagnose.rs"]
