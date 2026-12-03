@@ -442,6 +442,7 @@ pub(super) fn inspect_history_file(
         archived_title_state: None,
         transcript_path: path.to_path_buf(),
         catalog_stamp: stamp,
+        agy_session_id: None,
     })
 }
 
@@ -487,3 +488,7 @@ mod deadline_tests {
 #[path = "launch_previews.rs"]
 mod launch_previews;
 use launch_previews::enrich_launch_previews;
+#[cfg(test)]
+pub(super) use launch_previews::{
+    enrich_latest_prompt_previews, enrich_latest_prompt_previews_with,
+};

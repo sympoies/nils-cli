@@ -7,7 +7,7 @@ use std::borrow::Cow;
 pub(crate) mod messages;
 
 #[path = "history_parts.rs"]
-mod history_parts;
+pub(super) mod history_parts;
 
 #[cfg(test)]
 #[path = "compact_tests.rs"]
@@ -442,6 +442,10 @@ pub(super) fn push_reverse_message(
     include_parts: bool,
     notices: &native_notices::Bindings,
 ) {
+    if session.agy_session_id.is_some() {
+        messages.extend(agy::project(session, raw_line, line_offset, include_parts));
+        return;
+    }
     let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
     if raw_line.is_empty() || raw_line.len() > MAX_IMAGE_RECORD_BYTES {
         return;
@@ -1156,8 +1160,12 @@ fn image_io_error(error: std::io::Error) -> ImageReadError {
 }
 
 pub(crate) fn open_beneath(root: &Path, relative: &Path) -> Result<fs::File, ImageReadError> {
-    use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
     let root = fs::canonicalize(root).map_err(image_io_error)?;
+    open_beneath_root(&root, relative)
+}
+
+pub(super) fn open_beneath_root(root: &Path, relative: &Path) -> Result<fs::File, ImageReadError> {
+    use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
     let mut directory = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
@@ -1330,6 +1338,14 @@ pub(super) fn read_messages_reverse_from_reader<R: Read + Seek>(
     let mut partial: Vec<Vec<u8>> = Vec::new();
     let mut partial_len = 0usize;
     let mut partial_oversized = false;
+    if session.agy_session_id.is_some() && before.is_none() {
+        reader
+            .seek(SeekFrom::Start(end - 1))
+            .map_err(|_| HistoryError::Io)?;
+        let mut byte = [0];
+        reader.read_exact(&mut byte).map_err(|_| HistoryError::Io)?;
+        partial_oversized = byte[0] != b'\n';
+    }
     let mut messages = Vec::new();
     let mut bound_reached = false;
     let mut oldest_offset = None;

@@ -141,6 +141,69 @@ fn cutoff_preview_scan(
     (first, last, complete)
 }
 
+pub(in crate::provider_history) fn enrich_latest_prompt_previews(
+    sessions: &mut [HistorySession],
+    cache: &mut HashMap<PathBuf, LatestPromptCacheEntry>,
+) {
+    enrich_latest_prompt_previews_with(sessions, cache, |source, budget| {
+        read_last_prompt(source, budget)
+            .map(|prompt| truncate_chars(prompt.text.trim(), MAX_PREVIEW_CHARS))
+    });
+}
+
+pub(in crate::provider_history) fn enrich_latest_prompt_previews_with<F>(
+    sessions: &mut [HistorySession],
+    cache: &mut HashMap<PathBuf, LatestPromptCacheEntry>,
+    mut read_preview: F,
+) where
+    F: FnMut(&ProviderPromptSource, usize) -> Option<String>,
+{
+    if cache.len() > LATEST_PREVIEW_CACHE_MAX_ENTRIES {
+        cache.clear();
+    }
+
+    let budget =
+        LATEST_PREVIEW_SESSION_MAX_BYTES.min(LATEST_PREVIEW_PAGE_MAX_BYTES / sessions.len().max(1));
+    if budget == 0 {
+        return;
+    }
+    for session in sessions
+        .iter_mut()
+        .filter(|session| session.agy_session_id.is_none())
+    {
+        let Ok(metadata) = fs::metadata(&session.transcript_path) else {
+            continue;
+        };
+        let len = metadata.len();
+        let modified = metadata.modified().ok();
+        if let Some(entry) = cache.get(&session.transcript_path)
+            && entry.len == len
+            && entry.modified == modified
+            && (entry.preview.is_some()
+                || entry.scanned_bytes >= usize::try_from(len).unwrap_or(usize::MAX).min(budget))
+        {
+            session.last_user_prompt_preview = entry.preview.clone();
+            continue;
+        }
+        let preview = ProviderPromptSource::for_history(
+            &session.provider,
+            session.provider_session_id.clone(),
+            session.transcript_path.clone(),
+        )
+        .and_then(|source| read_preview(&source, budget));
+        session.last_user_prompt_preview = preview.clone();
+        cache.insert(
+            session.transcript_path.clone(),
+            LatestPromptCacheEntry {
+                len,
+                modified,
+                scanned_bytes: usize::try_from(len).unwrap_or(usize::MAX).min(budget),
+                preview,
+            },
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
