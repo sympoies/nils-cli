@@ -150,7 +150,7 @@ impl Fixture {
                     .stderr(Stdio::null());
             },
         );
-        let mut daemon = Daemon(command.process_group(0).spawn().unwrap());
+        let mut daemon = Daemon(command.process_group(0).spawn().unwrap(), None);
         let deadline = Instant::now() + Duration::from_secs(15);
         while TcpStream::connect(addr).is_err() {
             assert!(daemon.0.try_wait().unwrap().is_none(), "daemon exited");
@@ -160,10 +160,10 @@ impl Fixture {
         (daemon, format!("http://{addr}/sessions"))
     }
 }
-struct Daemon(Child);
+struct Daemon(Child, Option<std::sync::mpsc::Sender<()>>);
 impl Drop for Daemon {
     fn drop(&mut self) {
-        super::attested_create::stop_daemon(&mut self.0);
+        super::attested_create::stop_daemon(&mut self.0, self.1.take());
     }
 }
 #[test]
@@ -171,7 +171,7 @@ fn daemon_teardown_drains_separately_grouped_tmux_probe() {
     let f = Fixture::new(Some(1));
     let output = f.start("running").output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    let (daemon, url) = f.serve();
+    let (mut daemon, url) = f.serve();
     let real = f.dir.path().join("tmux-real");
     fs::rename(&f.tmux, &real).unwrap();
     let started = f.dir.path().join("probe-started");
@@ -201,15 +201,17 @@ fn daemon_teardown_drains_separately_grouped_tmux_probe() {
         thread::sleep(Duration::from_millis(10));
     }
     let (started_tx, started_rx) = std::sync::mpsc::channel();
+    daemon.1 = Some(started_tx);
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let completed_at_drop = completed.clone();
     let teardown = thread::spawn(move || {
-        started_tx.send(()).unwrap();
         drop(daemon);
         done_tx.send(completed_at_drop.exists()).unwrap();
     });
+    // Wait until the guard actually signals shutdown before holding the probe.
     started_rx.recv().unwrap();
-    let early = done_rx.recv_timeout(Duration::from_millis(200)).ok();
+    // Hold the actual probe beyond the old five-second teardown deadline.
+    let early = done_rx.recv_timeout(Duration::from_secs(6)).ok();
     fs::write(&release, "release").unwrap();
     let completed_before_drop = early.unwrap_or_else(|| done_rx.recv().unwrap());
     teardown.join().unwrap();

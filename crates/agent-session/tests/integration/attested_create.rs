@@ -206,36 +206,40 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        stop_daemon(&mut self.child);
+        stop_daemon(&mut self.child, None);
     }
 }
 
-pub(crate) fn stop_daemon(child: &mut Child) {
+pub(crate) fn stop_daemon(child: &mut Child, started: Option<std::sync::mpsc::Sender<()>>) {
     let pid = child.id() as libc::pid_t;
     // Let serve drain blocking tmux probes, which run in their own groups.
     // SAFETY: pid identifies the daemon spawned by this fixture.
     unsafe { libc::kill(pid, libc::SIGINT) };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
+    if let Some(started) = started {
+        let _ = started.send(());
+    }
+    // Keep the daemon alive until its bounded blocking probes finish. Those
+    // probes own separate process groups and cannot be killed with the daemon.
+    loop {
         // SAFETY: waitid writes the status of this fixture's child into a valid buffer.
         // WNOWAIT reserves its PID until we have signaled the whole group.
-        let exited = unsafe {
+        let result = unsafe {
             let mut status: libc::siginfo_t = std::mem::zeroed();
-            let result = libc::waitid(
+            libc::waitid(
                 libc::P_PID,
                 pid as libc::id_t,
                 &mut status,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            );
-            if result < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
-                return;
-            }
-            result == 0 && status.si_pid() == pid
+                libc::WEXITED | libc::WNOWAIT,
+            )
         };
-        if exited {
+        if result == 0 {
             break;
         }
-        thread::sleep(Duration::from_millis(2));
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ECHILD) {
+            return;
+        }
+        assert_eq!(error.raw_os_error(), Some(libc::EINTR), "waitid: {error}");
     }
 
     let group = -pid;
