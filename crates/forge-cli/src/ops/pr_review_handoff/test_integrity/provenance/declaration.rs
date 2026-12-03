@@ -174,10 +174,15 @@ fn parse_section(lines: &[&str]) -> Result<Declaration, Problem> {
         };
         return Err(problem(
             "Mappings must contain valid directory prefixes.",
-            lines
-                .iter()
-                .copied()
-                .find(|line| line.contains(&format!("\"{value}\""))),
+            lines.iter().copied().find(|line| {
+                if value.is_empty() {
+                    line.split_once("\"destination\"")
+                        .and_then(|(_, tail)| tail.trim_start().strip_prefix(':'))
+                        .is_some_and(|tail| tail.trim_start().starts_with("\"\""))
+                } else {
+                    line.contains(&format!("\"{value}\""))
+                }
+            }),
         ));
     }
     if let Some(path) = d.adaptations.iter().find(|p| !valid_path(p)) {

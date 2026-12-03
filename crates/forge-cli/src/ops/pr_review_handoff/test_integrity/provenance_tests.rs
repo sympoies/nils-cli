@@ -167,6 +167,18 @@ fn invalid_provenance_semantics_do_not_claim_trailing_prose() {
 }
 
 #[test]
+fn empty_second_mapping_destination_reports_its_line() {
+    let body = "## Provenance import\n{\n\"repository\":\"owner/repo\",\n\"commit\":\"0123456789012345678901234567890123456789\",\n\"mappings\":[\n{\"destination\":\"vendor/\",\"source\":\"\"},\n{\"destination\":\"\",\"source\":\"other/\"}\n],\n\"adaptations\":[]\n}";
+    let error = validate_body_sections(body).unwrap_err().to_string();
+    assert_eq!(
+        error
+            .lines()
+            .find(|line| line.starts_with("Offending line:")),
+        Some("Offending line: {\"destination\":\"\",\"source\":\"other/\"}")
+    );
+}
+
+#[test]
 fn overlapping_mappings_report_the_conflicting_destination() {
     let body = "## Provenance import\n{\n\"repository\":\"owner/repo\",\n\"commit\":\"0123456789012345678901234567890123456789\",\n\"mappings\":[\n{\"destination\":\"vendor/\",\"source\":\"\"},\n{\"destination\":\"vendor/nested/\",\"source\":\"\"}\n],\n\"adaptations\":[]\n}";
     let error = validate_body_sections(body).unwrap_err().to_string();
