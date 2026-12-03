@@ -456,8 +456,7 @@ mod tests {
 
     #[tokio::test]
     async fn control_socket_authenticates_kernel_uid() {
-        let scratch = tempfile::tempdir().unwrap();
-        let socket = scratch.path().join("control.sock");
+        let (_socket_dir, socket) = nils_test_support::short_socket_path("control.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let _client = UnixStream::connect(&socket).await.unwrap();
         let (stream, _) = listener.accept().await.unwrap();
