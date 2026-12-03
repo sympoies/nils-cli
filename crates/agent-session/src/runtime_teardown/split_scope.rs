@@ -121,6 +121,19 @@ pub(crate) fn terminate_tmux_session_inner(
     initial_identity: Option<TmuxRuntimeIdentity>,
     options: TmuxTerminationOptions,
 ) -> Result<(), SessionTerminationFailure> {
+    terminate_tmux_process_boundary(context, record, tmux_bin, initial_identity, options)?;
+    crate::agy::verify_stopped(record)?;
+    crate::agy::cleanup_runtime_socket(context, record)
+        .map_err(|_| SessionTerminationFailure::VerificationFailed)
+}
+
+fn terminate_tmux_process_boundary(
+    context: &CliContext,
+    record: &mut SessionRecord,
+    tmux_bin: &Path,
+    initial_identity: Option<TmuxRuntimeIdentity>,
+    options: TmuxTerminationOptions,
+) -> Result<(), SessionTerminationFailure> {
     let TmuxTerminationOptions {
         timeouts: (kill_timeout, verify_timeout),
         terminate_process_group,

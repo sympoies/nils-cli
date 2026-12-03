@@ -120,7 +120,7 @@ pub(super) fn add_runtime_tmux_environment(
         let env_key = match agent {
             AgentKind::Codex => Some("CODEX_HOME"),
             AgentKind::Claude => Some("CLAUDE_CONFIG_DIR"),
-            AgentKind::Dsh => None,
+            AgentKind::Agy | AgentKind::Dsh => None,
         };
         if let Some(env_key) = env_key {
             let mut assignment = OsString::from(format!("{env_key}="));

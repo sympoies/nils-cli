@@ -817,9 +817,10 @@ notification-only waiting signal.
 | `stop_observed` | increment evidence revision and journal it; never changes to Waiting |
 | admitted server-operator reconciliation | close only the exact stop-observed open provider turn as `operator_reconciled`, enter authoritative `waiting`, and retain typed reconciliation provenance |
 | matching `turn_completed` | close current turn, clear attention, enter `waiting`; authoritative Codex notifications require the exact open turn id |
+| Claude completion for an unannounced later turn | after an open turn Stop, previously unseen same-conversation progress or Stop followed by completion closes the stale open turn only if no other turn emits conflicting provider evidence and no attention is pending; a stopped successor can itself have a successor |
 | Claude idle after qualifying exact current Stop with a changed prompt ID | close the stopped turn in the same bound runtime and provider conversation only with no newer accepted work, pending attention, or known old-turn ID |
 | matching `turn_failed` | close current turn with failed outcome, clear attention, enter `waiting` |
-| unapplied completion for another turn | journal receipt and retain accepted revision, source, phase, Stop diagnostic, and pending completion candidate |
+| unapplied completion for another turn | journal receipt, increment `turn_state.ignored_non_open_completions`, and retain accepted revision, source, phase, Stop diagnostic, and pending completion candidate |
 | duplicate exact-replay `event_id` | no state or revision change within the sliding active-runtime replay window (at least the last 4096 exact events); uncorrelated Claude progress instead uses the short semantic guard |
 | missing/prior runtime id | reject before host timestamp or reducer |
 | corrupt snapshot | expose safe `unknown`; list/serve/delete remain available |

@@ -193,7 +193,11 @@ fn older_completion_cannot_close_a_newer_progress_turn() {
         input(&created.record, TurnEventKind::TurnCompleted, "C", "late-C"),
     )
     .unwrap();
-    assert_eq!(late.turn_state, before);
+    let mut expected = before;
+    expected
+        .extra
+        .insert("ignored_non_open_completions".into(), json!(1));
+    assert_eq!(late.turn_state, expected);
 }
 
 #[test]
