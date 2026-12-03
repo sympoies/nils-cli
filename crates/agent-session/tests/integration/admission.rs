@@ -7,7 +7,7 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::{
     fs,
-    net::{TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener},
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -133,7 +133,7 @@ impl Fixture {
         assert!(output.status.success(), "{output:?}");
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["data"]["admission"].clone()
     }
-    fn spawn_serve(&self) -> (Daemon, std::net::SocketAddr) {
+    fn spawn_serve(&self) -> (Daemon, SocketAddr) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
@@ -156,10 +156,20 @@ impl Fixture {
     }
     fn serve(&self) -> (Daemon, String) {
         let (daemon, addr) = self.spawn_serve();
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(250))
+            .build()
+            .unwrap();
+        let health = format!("http://{addr}/healthz");
         let deadline = Instant::now() + Duration::from_secs(15);
-        while TcpStream::connect(addr).is_err() {
+        while !client
+            .get(&health)
+            .send()
+            .is_ok_and(|response| response.status().is_success())
+        {
             assert!(!daemon.exited().unwrap(), "daemon exited");
-            assert!(Instant::now() < deadline, "daemon did not bind");
+            assert!(Instant::now() < deadline, "daemon did not answer /healthz");
             thread::sleep(Duration::from_millis(20));
         }
         (daemon, format!("http://{addr}/sessions"))
@@ -170,7 +180,20 @@ fn daemon_teardown_drains_separately_grouped_tmux_probe() {
     let f = Fixture::new(Some(1));
     let output = f.start("running").output().unwrap();
     assert!(output.status.success(), "{output:?}");
+    // Hold a session lock across bind so boot recovery cannot complete
+    // synchronously and the startup temp sweep cannot take this probe.
+    let record_lock =
+        fs::File::open(f.dir.path().join("state/session-locks/running.lock")).unwrap();
+    record_lock.lock().unwrap();
     let (mut daemon, url) = f.serve();
+    assert_eq!(
+        f.dir
+            .path()
+            .join("state/coordination/daemon-endpoint.json")
+            .is_file(),
+        true,
+        "serve returned before boot recovery finished"
+    );
     let real = f.dir.path().join("tmux-real");
     fs::rename(&f.tmux, &real).unwrap();
     let started = f.dir.path().join("probe-started");
@@ -186,19 +209,30 @@ fn daemon_teardown_drains_separately_grouped_tmux_probe() {
     );
     fs::write(&f.tmux, script).unwrap();
     fs::set_permissions(&f.tmux, fs::Permissions::from_mode(0o755)).unwrap();
-    let cwd = f.dir.path().to_owned();
     let request = thread::spawn(move || {
-        reqwest::blocking::Client::new()
-            .post(url)
+        reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap()
+            .get(format!("{url}/running/glance"))
             .bearer_auth("fixture-token")
-            .json(&json!({"agent":"codex", "id":"other", "cwd":cwd}))
             .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .unwrap()
     });
     let deadline = Instant::now() + Duration::from_secs(10);
     while !started.exists() {
-        assert!(Instant::now() < deadline, "maintenance probe did not start");
+        assert!(
+            Instant::now() < deadline,
+            "HTTP liveness probe did not start"
+        );
         thread::sleep(Duration::from_millis(10));
     }
+    drop(record_lock);
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     daemon.stop_sent = Some(started_tx);
     let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -220,10 +254,13 @@ fn daemon_teardown_drains_separately_grouped_tmux_probe() {
             .expect("shutdown did not finish")
     });
     teardown.join().unwrap();
-    let _ = request.join().unwrap();
     assert!(
         completed_before_drop,
         "daemon returned before the probe completed"
+    );
+    assert_eq!(
+        request.join().unwrap()["data"]["glance"]["status"],
+        "running"
     );
 }
 fn envelope(output: &std::process::Output) -> Value {
