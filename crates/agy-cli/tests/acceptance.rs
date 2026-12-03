@@ -13,7 +13,7 @@ case "$FAKE_MODE" in
   large) /usr/bin/head -c 70000 /dev/zero ; exit 0 ;;
 esac
 case "$1" in
-  --version) echo 1.5.22 ;;
+  --version) printf '%s\n' "${FAKE_VERSION:-1.5.22}" ;;
   models) if [ "$FAKE_LOGOUT" = 1 ]; then echo "Error: Please sign in to view models." >&2; exit 1; fi; printf '%s\n' "$FAKE_MODELS" ;;
   usage) if [ "$FAKE_LOGOUT" = 1 ]; then echo 'Error: Please sign in to view usage. Launch the CLI without arguments to sign in.' >&2; exit 1; fi; printf '%s\n' "$FAKE_USAGE" ;;
 esac
@@ -349,5 +349,107 @@ fn unrecognized_model_text_is_reported_as_unknown() {
     assert_eq!(
         value["data"]["unparsed_lines"][0],
         "Unrecognized provider format"
+    );
+}
+
+#[test]
+fn named_credentials_are_masked_without_hiding_token_counts() {
+    let dir = setup();
+    let fields = [
+        "token",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "bearer_token",
+        "oauth_token",
+        "api_key",
+        "authorization",
+        "cookie",
+        "set_cookie",
+        "credential",
+        "credentials",
+        "client_secret",
+        "password",
+        "secret",
+        "session_token",
+        "auth_token",
+        "api_token",
+        "x-api-key",
+        "private_key",
+        "session_id",
+    ];
+    let mut input = serde_json::Map::new();
+    for field in fields {
+        input.insert(field.into(), Value::String("synthetic-secret".into()));
+    }
+    input.insert("input_tokens".into(), 42.into());
+    input.insert(
+        "token_usage".into(),
+        serde_json::json!({"output_tokens": 17}),
+    );
+    let (_, value) = run(&dir, &["usage"], &Value::Object(input).to_string(), false);
+    for field in fields {
+        assert_eq!(value["data"]["raw_usage"][field], "[REDACTED]", "{field}");
+    }
+    assert_eq!(value["data"]["raw_usage"]["input_tokens"], 42);
+    assert_eq!(
+        value["data"]["raw_usage"]["token_usage"]["output_tokens"],
+        17
+    );
+}
+
+#[test]
+fn bare_auth_shows_group_help() {
+    let output = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+        .arg("auth")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Usage: agy-cli auth"));
+    assert!(text.contains("status"));
+}
+
+#[test]
+fn empty_override_uses_path() {
+    let dir = setup();
+    let output = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+        .env_clear()
+        .env("PATH", dir.path())
+        .env("HOME", dir.path())
+        .env("AGY_CLI_BIN", "")
+        .env("FAKE_USAGE", "{}")
+        .args(["auth", "status", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["data"]["installed"], true);
+}
+
+#[test]
+fn multiline_version_is_invalid() {
+    let dir = setup();
+    let output = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("AGY_CLI_BIN", dir.path().join("agy"))
+        .env("FAKE_VERSION", "1.0\nextra")
+        .args(["auth", "status", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(65));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["code"], "invalid-output");
+}
+
+#[test]
+fn partial_model_list_warning_describes_unrecognized_lines() {
+    let dir = setup();
+    let (_, value) = run(&dir, &["models"], "{}", false);
+    assert_eq!(value["data"]["models"][0]["id"], "example-model");
+    assert_eq!(
+        value["warnings"][0],
+        "Some model lines were not recognized."
     );
 }

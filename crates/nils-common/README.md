@@ -43,6 +43,7 @@ Workspace-level keep/delete ownership decisions are tracked in
 - `env`: truthy parsing helpers, env-presence checks, `NO_COLOR` and prompt-segment color toggles, duration parsing, and trimmed non-empty
   env lookup.
 - `shell`: POSIX single-quote escaping (with selectable escape style) and ANSI stripping modes.
+- `bounded_process`: runs child processes with time and output limits. Consumers: `claude-cli` and `agy-cli`.
 - `process`: command execution wrappers (`run_output`/`run_checked`/`run_stdout_trimmed`/`run_status_*`), PATH lookup helpers, and headless
   browser-launch detection.
 - `git`: `git` command wrappers for repo probes, `rev-parse` helpers, staged-path listing, name-status-z parsing, lockfile detection, and

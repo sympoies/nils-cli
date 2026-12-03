@@ -63,6 +63,14 @@ fn main() {
         println!();
         return;
     }
+    if std::env::args_os().skip(1).collect::<Vec<_>>() == ["auth"] {
+        Cli::command()
+            .try_get_matches_from(["agy-cli", "auth", "--help"])
+            .unwrap_err()
+            .print()
+            .expect("print help");
+        return;
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(err) => {
@@ -139,9 +147,7 @@ fn main() {
                     envelope = envelope.with_warning("Some usage windows are unknown.");
                 }
                 if unknown_models {
-                    envelope = envelope.with_warning(
-                        "The model list is unknown because the output was not recognized.",
-                    );
+                    envelope = envelope.with_warning("Some model lines were not recognized.");
                 }
                 println!("{}", serde_json::to_string(&envelope).unwrap());
             } else {
@@ -168,7 +174,9 @@ fn main() {
 
 type ResultValue = Result<Value, (&'static str, &'static str, i32)>;
 fn invoke(args: &[&str]) -> Result<Output, (&'static str, &'static str, i32)> {
-    let bin = std::env::var_os("AGY_CLI_BIN").unwrap_or_else(|| "agy".into());
+    let bin = std::env::var_os("AGY_CLI_BIN")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "agy".into());
     let mut command = Command::new(bin);
     command.args(args).stdin(Stdio::null());
     output_with_limits(&mut command, Duration::from_secs(3), 64 * 1024).map_err(|e| match e {
@@ -221,7 +229,7 @@ fn auth() -> ResultValue {
     let version = std::str::from_utf8(&version.stdout)
         .map_err(|_| ("invalid-output", "agy returned an invalid version", 65))?
         .trim();
-    if version.is_empty() {
+    if version.is_empty() || version.lines().count() != 1 {
         return Err(("invalid-output", "agy returned an invalid version", 65));
     }
     match checked(&["usage", "--json"]) {
@@ -339,6 +347,12 @@ fn redact(value: &mut Value) {
                         | "idtoken"
                         | "bearertoken"
                         | "oauthtoken"
+                        | "sessiontoken"
+                        | "authtoken"
+                        | "apitoken"
+                        | "xapikey"
+                        | "privatekey"
+                        | "sessionid"
                         | "apikey"
                         | "authorization"
                         | "cookie"
