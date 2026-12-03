@@ -415,6 +415,11 @@ pub(super) fn inspect_history_file(
     );
     let first_user_prompt_preview =
         first_prompt(path, &source.provider, &provider_session_id, deadline);
+    let mut stamp = catalog_scan::IncrementalCatalogStamp::for_root(source.root.clone());
+    if include_stamp {
+        stamp.digest =
+            incremental_catalog_stamp(stamp.ancestors(path), catalog_stamps, deadline, truncated);
+    }
     Some(HistorySession {
         archived_title_mode: Default::default(),
         id,
@@ -436,11 +441,7 @@ pub(super) fn inspect_history_file(
         archived_session_id: None,
         archived_title_state: None,
         transcript_path: path.to_path_buf(),
-        incremental_catalog_stamp: if include_stamp {
-            incremental_catalog_stamp(path, catalog_stamps, deadline, truncated)
-        } else {
-            String::new()
-        },
+        catalog_stamp: stamp,
     })
 }
 
