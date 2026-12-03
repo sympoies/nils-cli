@@ -179,6 +179,31 @@ fn empty_second_mapping_destination_reports_its_line() {
 }
 
 #[test]
+fn empty_destination_reports_selected_mapping_across_json_layouts() {
+    for (mappings, expected) in [
+        (
+            "[{\"destination\":\"vendor/\",\"source\":\"\"},{\"destination\":\"\",\"source\":\"second/\"},\n{\"destination\":\"\",\"source\":\"third/\"}]",
+            "Offending line: \"mappings\":[{\"destination\":\"vendor/\",\"source\":\"\"},{\"destination\":\"\",\"source\":\"second/\"},",
+        ),
+        (
+            "[{\"destination\":\"vendor/\",\"source\":\"\"},\n{\"destination\":\n\"\",\"source\":\"second/\"}]",
+            "Offending line: \"\",\"source\":\"second/\"}] ,",
+        ),
+    ] {
+        let body = format!(
+            "## Provenance import\n{{\n\"repository\":\"owner/repo\",\n\"commit\":\"0123456789012345678901234567890123456789\",\n\"mappings\":{mappings} ,\n\"adaptations\":[]\n}}"
+        );
+        let error = validate_body_sections(&body).unwrap_err().to_string();
+        assert_eq!(
+            error
+                .lines()
+                .find(|line| line.starts_with("Offending line:")),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
 fn overlapping_mappings_report_the_conflicting_destination() {
     let body = "## Provenance import\n{\n\"repository\":\"owner/repo\",\n\"commit\":\"0123456789012345678901234567890123456789\",\n\"mappings\":[\n{\"destination\":\"vendor/\",\"source\":\"\"},\n{\"destination\":\"vendor/nested/\",\"source\":\"\"}\n],\n\"adaptations\":[]\n}";
     let error = validate_body_sections(body).unwrap_err().to_string();

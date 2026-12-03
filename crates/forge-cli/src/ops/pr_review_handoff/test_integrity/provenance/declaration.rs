@@ -45,6 +45,35 @@ fn prefix(path: &str) -> bool {
     path.strip_suffix('/').is_some_and(valid_path)
 }
 
+fn empty_destination_line(text: &str, index: usize) -> Option<&str> {
+    let (mappings, _) = text
+        .match_indices("\"mappings\"")
+        .find(|(offset, marker)| {
+            text[offset + marker.len()..]
+                .trim_start()
+                .strip_prefix(':')
+                .is_some_and(|tail| tail.trim_start().starts_with('['))
+        })?;
+    let array = mappings + text[mappings..].find('[')? + 1;
+    let mut offset = array;
+    for current in 0..=index {
+        offset += text[offset..].len() - text[offset..].trim_start().len();
+        let mut stream = serde_json::Deserializer::from_str(&text[offset..]).into_iter::<Mapping>();
+        stream.next()?.ok()?;
+        let end = offset + stream.byte_offset();
+        if current == index {
+            let field = offset + text[offset..end].find("\"destination\"")?;
+            let colon = field + text[field..end].find(':')? + 1;
+            let value = colon + text[colon..end].len() - text[colon..end].trim_start().len();
+            return text
+                .lines()
+                .nth(text[..value].bytes().filter(|b| *b == b'\n').count());
+        }
+        offset = end + text[end..].find(',')? + 1;
+    }
+    None
+}
+
 /// Headings in examples cannot activate the mode. The section itself may use
 /// one JSON code fence; duplicate sections and trailing prose fail closed.
 pub(crate) fn parse(body: &str) -> Result<Option<Declaration>, ForgeError> {
@@ -162,10 +191,11 @@ fn parse_section(lines: &[&str]) -> Result<Declaration, Problem> {
     if d.mappings.is_empty() {
         return Err(field("mappings", "At least one mapping is required."));
     }
-    if let Some(mapping) = d
+    if let Some((index, mapping)) = d
         .mappings
         .iter()
-        .find(|m| !prefix(&m.destination) || (!m.source.is_empty() && !prefix(&m.source)))
+        .enumerate()
+        .find(|(_, m)| !prefix(&m.destination) || (!m.source.is_empty() && !prefix(&m.source)))
     {
         let value = if !prefix(&mapping.destination) {
             &mapping.destination
@@ -174,15 +204,14 @@ fn parse_section(lines: &[&str]) -> Result<Declaration, Problem> {
         };
         return Err(problem(
             "Mappings must contain valid directory prefixes.",
-            lines.iter().copied().find(|line| {
-                if value.is_empty() {
-                    line.split_once("\"destination\"")
-                        .and_then(|(_, tail)| tail.trim_start().strip_prefix(':'))
-                        .is_some_and(|tail| tail.trim_start().starts_with("\"\""))
-                } else {
-                    line.contains(&format!("\"{value}\""))
-                }
-            }),
+            if value.is_empty() {
+                empty_destination_line(text, index)
+            } else {
+                lines
+                    .iter()
+                    .copied()
+                    .find(|line| line.contains(&format!("\"{value}\"")))
+            },
         ));
     }
     if let Some(path) = d.adaptations.iter().find(|p| !valid_path(p)) {
