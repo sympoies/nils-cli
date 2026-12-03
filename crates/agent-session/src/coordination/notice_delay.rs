@@ -17,11 +17,9 @@ pub(super) fn project(
     since: i64,
     now: i64,
 ) -> Option<NoticeDelay> {
-    let since = if receipt.notified_generation > 0 {
-        since.max(receipt.attempted_at_epoch)
-    } else {
-        since
-    };
+    if receipt.notified_generation > 0 && since <= receipt.attempted_queued_at_epoch {
+        return None;
+    }
     let age_seconds = now.saturating_sub(since);
     if receipt.state != "queued" || since <= 0 || age_seconds < DELAY_BOUND_SECONDS {
         return None;
@@ -40,6 +38,13 @@ pub(super) fn project(
 
 pub(super) fn for_session(registry: &Registry, session_id: &str, now: i64) -> Option<NoticeDelay> {
     let incarnation = &registry.brokers.get(session_id)?.incarnation;
+    let receipt = registry
+        .notifications
+        .values()
+        .filter(|receipt| {
+            receipt.target_session_id == session_id && receipt.target_incarnation == *incarnation
+        })
+        .max_by_key(|receipt| (receipt.generation, receipt.updated_at_epoch))?;
     let oldest = registry
         .messages
         .iter()
@@ -48,16 +53,11 @@ pub(super) fn for_session(registry: &Registry, session_id: &str, now: i64) -> Op
                 && message.recipient_incarnation == *incarnation
                 && message.state == "unread"
                 && message.expires_at_epoch > now
+                && (receipt.notified_generation == 0
+                    || message.created_at_epoch > receipt.attempted_queued_at_epoch)
         })
         .map(|message| message.created_at_epoch)
         .min()?;
-    let receipt = registry
-        .notifications
-        .values()
-        .filter(|receipt| {
-            receipt.target_session_id == session_id && receipt.target_incarnation == *incarnation
-        })
-        .max_by_key(|receipt| (receipt.generation, receipt.updated_at_epoch))?;
     project(receipt, oldest, now)
 }
 
@@ -65,6 +65,30 @@ pub(super) fn for_session(registry: &Registry, session_id: &str, now: i64) -> Op
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn unavailable_route_is_visible_after_submission() {
+        assert_eq!(
+            notification::safe_reason_detail("prompt-accepted", "notice-runtime-unavailable")
+                .as_deref(),
+            Some("notice-runtime-unavailable")
+        );
+    }
+
+    #[test]
+    fn already_notified_unread_message_does_not_age_a_new_notice() {
+        let receipt = notification::NotificationReceipt {
+            state: "queued".into(),
+            notified_generation: 1,
+            attempted_queued_at_epoch: 100,
+            attempted_at_epoch: 100,
+            queued_at_epoch: 4100,
+            ..Default::default()
+        };
+        assert!(project(&receipt, 100, 4100).is_none());
+        assert!(project(&receipt, 4100, 4100).is_none());
+        assert_eq!(project(&receipt, 4100, 4400).unwrap().age_seconds, 300);
+    }
 
     #[test]
     fn delayed_queue_has_bounded_actionable_diagnostic() {
@@ -86,6 +110,7 @@ mod tests {
         );
         let previously_notified = notification::NotificationReceipt {
             notified_generation: 1,
+            attempted_queued_at_epoch: 100,
             attempted_at_epoch: 250,
             ..receipt.clone()
         };

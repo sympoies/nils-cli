@@ -31,8 +31,8 @@ Both commands accept the options below.
 | `--format text\|json` | Output format, default `text`. |
 
 `exec` also accepts `--sudo-user U` with `--sudo` to select a sudo user and
-`--stdin-file FILE` to feed a local file to the command. Exec without a file
-uses closed input. Input and script files must be regular files. OpenSSH
+`--stdin-file FILE` to feed a local file to the command. Exec without a file forwards non-terminal stdin and uses closed input for a
+terminal. Input and script files must be regular files. OpenSSH
 always uses `BatchMode=yes` and runs without a pseudo-terminal. Each
 invocation attempts the operation once. SIGINT, SIGTERM, and SIGHUP stop
 the local SSH process group and preserve captured output.

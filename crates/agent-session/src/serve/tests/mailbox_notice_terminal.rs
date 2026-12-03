@@ -137,7 +137,7 @@ async fn mailbox_notice_unattached_claude_delivers_once() {
 }
 
 #[tokio::test]
-async fn mailbox_notice_uncertain_claude_capability_does_not_fall_back() {
+async fn mailbox_notice_unavailable_module_without_idle_evidence_does_not_wake() {
     let lock = GlobalStateLock::new();
     let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
     let fixture = WakeFixture::new(AgentKind::Claude).await;

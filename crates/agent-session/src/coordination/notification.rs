@@ -1101,7 +1101,10 @@ const KNOWN_REFUSAL_CODES: &[&str] = &[
 pub(crate) fn safe_reason_detail(reason: &str, detail: &str) -> Option<String> {
     if matches!(
         detail,
-        "notice-writers-disabled" | "notice-provider-unsupported" | "notice-receiver-not-attached"
+        "notice-writers-disabled"
+            | "notice-provider-unsupported"
+            | "notice-receiver-not-attached"
+            | "notice-runtime-unavailable"
     ) {
         return Some(detail.to_owned());
     }

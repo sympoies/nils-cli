@@ -2784,7 +2784,6 @@ fn ingest_event_with_lock(
             duplicate: true,
         });
     }
-
     let received_at = now();
     let semantic_key = semantic_event_key(&event);
     if semantic_event_is_duplicate(&document, &event, &semantic_key, &received_at) {
@@ -2810,8 +2809,9 @@ fn ingest_event_with_lock(
     }
     let applied = completion_receipts::allows_reconciliation(&journal_path, &document, &event) && {
         codex_completion::restore_progress_turn(&journal_path, &mut document, &event);
-        reduce(&mut document, &event, &received_at)
+        completion_admission::tracked_reduce(&journal_path, &mut document, &event, &received_at)
     };
+    completion_admission::record_ignored(&mut document, &event, applied);
     if applied {
         document.last_event_at = Some(received_at.clone());
     }

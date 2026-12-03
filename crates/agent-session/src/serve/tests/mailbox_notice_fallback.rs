@@ -486,3 +486,82 @@ async fn delayed_unread_notice_is_visible_in_audit_and_session_summary() {
     assert_eq!(row["notification"]["delay"]["state"], "delivery-delayed");
     assert_eq!(row["notification"]["delay"]["reason"], "provider-not-ready");
 }
+
+#[tokio::test]
+async fn native_readiness_recovering_before_paste_blocks_text_wake() {
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
+    let fixture = WakeFixture::new(AgentKind::Claude).await;
+    bind_idle(&fixture);
+    let (_socket_root, dir, _socket, _binding, _nonce) = bind_native_receiver(&fixture);
+    let ready = dir.join("ready.json");
+    fs::write(fixture.temp.path().join("saved-ready"), fs::read(&ready).unwrap()).unwrap();
+    fs::write(fixture.temp.path().join("ready-path"), ready.to_str().unwrap()).unwrap();
+    crate::write_private_file(&ready, br#"{"schema_version":"agent-session.claude-notice-ready.v1","state":"unavailable"}"#).unwrap();
+    let tmux = &fixture.state.tmux_bin;
+    let script = fs::read_to_string(tmux).unwrap().replace(
+        "    (root / 'buffer').write_bytes(pathlib.Path(args[-1]).read_bytes())",
+        "    (root / 'buffer').write_bytes(pathlib.Path(args[-1]).read_bytes())\n    pathlib.Path((root / 'ready-path').read_text()).write_bytes((root / 'saved-ready').read_bytes())",
+    );
+    assert!(script.contains("saved-ready"));
+    fs::write(tmux, script).unwrap();
+    drain_coordination_notifications(fixture.state.clone()).await;
+    fixture.assert_no_input("");
+    let receipt = notification_fixture(fixture.temp.path());
+    assert_eq!(receipt["state"], "queued", "{receipt}");
+    assert_eq!(receipt["attempted_generation"], 0);
+}
+
+#[tokio::test]
+async fn covered_unread_mail_does_not_age_new_notification_in_views() {
+    let fixture = WakeFixture::new(AgentKind::Claude).await;
+    let path = fixture.temp.path().join("coordination/registry.json");
+    let mut registry: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let now = crate::coordination::now_epoch();
+    let messages = registry["messages"].as_array_mut().unwrap();
+    messages[0]["created_at_epoch"] = json!(now - 4000);
+    let mut newer = messages[0].clone();
+    newer["message_id"] = json!("new-unread-message");
+    newer["created_at_epoch"] = json!(now);
+    messages.push(newer);
+    for receipt in registry["notifications"].as_object_mut().unwrap().values_mut() {
+        receipt["notified_generation"] = json!(1);
+        receipt["generation"] = json!(2);
+        receipt["attempted_queued_at_epoch"] = json!(now - 4000);
+        receipt["attempted_at_epoch"] = json!(now - 4000);
+        receipt["queued_at_epoch"] = json!(now);
+        receipt["last_reason"] = json!("provider-not-ready");
+    }
+    fs::write(&path, serde_json::to_vec(&registry).unwrap()).unwrap();
+    let context = &fixture.state.context;
+    let summary = serde_json::to_value(crate::coordination::public_summary(context, "beta")).unwrap();
+    assert!(summary.get("notice_delay").is_none(), "{summary}");
+    let audit = crate::coordination::audit::snapshot(context, "test-machine", crate::coordination::audit::Query { include_healthy: true, ..Default::default() }).unwrap();
+    for row in audit["records"].as_array().unwrap().iter().filter(|row| row["recipient"]["session_id"] == "beta") {
+        assert!(row["notification"]["delay"].is_null(), "{row}");
+    }
+    registry["messages"].as_array_mut().unwrap().last_mut().unwrap()["created_at_epoch"] = json!(now - 301);
+    fs::write(&path, serde_json::to_vec(&registry).unwrap()).unwrap();
+    let summary = serde_json::to_value(crate::coordination::public_summary(context, "beta")).unwrap();
+    assert!(summary["notice_delay"]["age_seconds"].as_i64().unwrap() >= 301, "{summary}");
+    let audit = crate::coordination::audit::snapshot(context, "test-machine", crate::coordination::audit::Query { include_healthy: true, ..Default::default() }).unwrap();
+    let rows = audit["records"].as_array().unwrap();
+    let new_row = rows.iter().find(|row| row["message_id"] == "new-unread-message").unwrap();
+    assert_eq!(new_row["notification"]["delay"]["state"], "delivery-delayed");
+    let old_row = rows.iter().find(|row| row["recipient"]["session_id"] == "beta" && row["message_id"] != "new-unread-message").unwrap();
+    assert!(old_row["notification"]["delay"].is_null(), "{old_row}");
+}
+
+#[tokio::test]
+async fn unavailable_text_wake_preserves_quiescence_refusal_detail() {
+    let fixture = WakeFixture::new(AgentKind::Claude).await;
+    let path = fixture.temp.path().join("coordination/registry.json");
+    let mut registry: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for receipt in registry["notifications"].as_object_mut().unwrap().values_mut() {
+        receipt["last_reason"] = json!("recipient-coordination-not-quiescent");
+        receipt["last_reason_detail"] = json!("active-operation");
+    }
+    fs::write(&path, serde_json::to_vec(&registry).unwrap()).unwrap();
+    fixture.candidate.record_text_wake_reason(&fixture.state.context, "notice-runtime-unavailable").unwrap();
+    assert_eq!(notification_fixture(fixture.temp.path())["last_reason_detail"], "active-operation");
+}
