@@ -21,6 +21,7 @@ nils-secrets
 nils-api-testing-core
 nils-cli-template
 nils-scrub
+nils-agy-cli
 nils-claude-cli
 nils-codex-cli
 nils-docker-tools
