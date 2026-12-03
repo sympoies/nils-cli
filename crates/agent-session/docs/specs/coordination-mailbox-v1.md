@@ -642,6 +642,11 @@ ambiguous source, unsafe candidate, or unavailable metadata leaves observation
 unavailable. As with deleted-source resume, a transcript with any other filename
 is not discovered, even when its metadata matches the conversation identity.
 
+When Claude native module readiness is unavailable, the mailbox can use its
+existing guarded text wake after proving idle and completion evidence. The
+identity, composer, quiescence, and rate-limit guards remain in force. A
+healthy native module continues to receive native notices.
+
 Busy app-server Codex without an authoritative steerable turn, attached or
 busy terminal runtimes, rate-limited, controller-unavailable, and
 provider-not-ready targets remain queued with a bounded safe reason. A

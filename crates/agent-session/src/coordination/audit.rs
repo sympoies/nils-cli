@@ -472,6 +472,8 @@ fn snapshot_at(
                 "updated_at":time(Some(n.updated_at_epoch)),"next_retry_at":time(Some(n.next_attempt_at_epoch)),
                 "reason_code":n.last_reason.as_deref().map(notification::safe_reason),
                 "reason_detail":notification::reason_detail(n),
+                "delay":(m.state == "unread" && m.expires_at_epoch > now)
+                    .then(|| super::notice_delay::project(n, m.created_at_epoch, now)).flatten(),
             }));
             let state = known(&m.state, &["unread", "read", "acknowledged", "expired"]);
             let unread = state == "unread" && m.expires_at_epoch > now;

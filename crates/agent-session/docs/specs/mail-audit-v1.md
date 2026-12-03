@@ -126,6 +126,12 @@ recipient-generation evidence, not proof that one message was read/executed.
 Notification timestamp zero/missing means `null`; the query never fabricates a
 migration time or rewrites the stored receipt.
 
+For a live unread message whose notification has remained queued for at least
+300 seconds, `notification.delay` reports `state: delivery-delayed`, a safe
+`reason`, `age_seconds` since the later of inbox arrival or the prior
+successful notification attempt, and a fixed `next_step`. It is `null` for other messages. This diagnostic does not stop
+retries or establish that the message was read.
+
 `reason_detail` is `null` unless the last reason recorded one. It is a closed
 set and carries no message or runtime content.
 

@@ -1,6 +1,8 @@
 //! Why a Claude launch did not attach the native notice module, and the typed
 //! refusal a notice reports for it. The record is diagnostic only: attachment is
 //! decided at launch and nothing here grants delivery.
+mod unavailable;
+
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -137,7 +139,7 @@ impl Diagnostic {
 }
 
 /// A known launch/configuration absence permits the mailbox's guarded text
-/// wake. An installed module with missing readiness remains uncertain.
+/// wake. Unavailable readiness permits only the same guarded wake.
 pub(crate) fn mailbox_text_reason(
     context: &CliContext,
     session: &SessionRecord,
@@ -157,7 +159,7 @@ pub(crate) fn mailbox_text_reason(
         });
     }
     let dir = runtime::module_dir(&context.state_dir, session).ok()?;
-    (!dir.try_exists().ok()?).then_some("notice-receiver-not-attached")
+    unavailable::text_reason(context, session, &dir)
 }
 
 /// The admission refusal for a Claude notice that has no attached native

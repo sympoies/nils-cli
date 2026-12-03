@@ -425,3 +425,64 @@ async fn assert_single_restart_wake(fixture: &WakeFixture) {
     assert_eq!(wake.lines().count(), 1);
     assert!(wake.ends_with(" message inbox --session beta --format json"));
 }
+
+#[tokio::test]
+async fn idle_claude_with_unavailable_native_module_gets_guarded_wake() {
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
+    let fixture = WakeFixture::new(AgentKind::Claude).await;
+    bind_idle(&fixture);
+    let record = load_session_record(&fixture.state.context, "beta").unwrap();
+    let dir = crate::send::claude_notice::runtime::module_dir(&fixture.state.context.state_dir, &record).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::write_private_file(&dir.join("ready.json"), b"{}").unwrap();
+    let boundary = session_dir(&fixture.state.context, "beta").join("idle-ready-boundary.json");
+    crate::write_private_file(&boundary, json!({"incarnation":fixture.candidate.target_incarnation,"generation":1,"token":"old","observation":{"binding":"binding","conversation":"provider-beta","position":1,"turn":"turn"},"state":"invalidated"}).to_string().as_bytes()).unwrap();
+    drain_coordination_notifications(fixture.state.clone()).await;
+    let receipt = notification_fixture(fixture.temp.path());
+    assert_eq!(receipt["state"], "prompt_submitted", "{receipt}");
+}
+
+#[tokio::test]
+async fn working_claude_with_unavailable_native_module_gets_no_wake() {
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
+    let fixture = WakeFixture::new(AgentKind::Claude).await;
+    bind_idle(&fixture);
+    let path = fixture.temp.path().join("sessions/beta/activity.json");
+    let mut activity: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    activity["state"]["phase"] = json!("working");
+    fs::write(path, serde_json::to_vec(&activity).unwrap()).unwrap();
+    let record = load_session_record(&fixture.state.context, "beta").unwrap();
+    let dir = crate::send::claude_notice::runtime::module_dir(&fixture.state.context.state_dir, &record).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::write_private_file(&dir.join("ready.json"), b"{}").unwrap();
+    drain_coordination_notifications(fixture.state.clone()).await;
+    fixture.assert_no_input("");
+    assert_eq!(notification_fixture(fixture.temp.path())["attempted_generation"], 0);
+}
+
+#[tokio::test]
+async fn delayed_unread_notice_is_visible_in_audit_and_session_summary() {
+    let fixture = WakeFixture::new(AgentKind::Claude).await;
+    let path = fixture.temp.path().join("coordination/registry.json");
+    let mut registry: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let now = crate::coordination::now_epoch();
+    for message in registry["messages"].as_array_mut().unwrap() {
+        message["created_at_epoch"] = json!(now - 301);
+    }
+    for receipt in registry["notifications"].as_object_mut().unwrap().values_mut() {
+        receipt["last_reason"] = json!("provider-not-ready");
+    }
+    fs::write(&path, serde_json::to_vec(&registry).unwrap()).unwrap();
+    let context = &fixture.state.context;
+    let summary = serde_json::to_value(crate::coordination::public_summary(context, "beta")).unwrap();
+    assert_eq!(summary["notice_delay"]["state"], "delivery-delayed");
+    assert!(summary["notice_delay"]["age_seconds"].as_i64().unwrap() >= 301);
+    let audit = crate::coordination::audit::snapshot(context, "test-machine", crate::coordination::audit::Query { include_healthy: true, ..Default::default() }).unwrap();
+    let row = audit["records"].as_array().unwrap().iter().find(|row| row["recipient"]["session_id"] == "beta").unwrap();
+    assert_eq!(row["notification"]["delay"]["state"], "delivery-delayed");
+    assert_eq!(row["notification"]["delay"]["reason"], "provider-not-ready");
+}

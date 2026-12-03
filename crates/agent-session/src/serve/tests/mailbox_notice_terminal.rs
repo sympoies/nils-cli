@@ -212,6 +212,7 @@ fn bind_native_receiver(fixture: &WakeFixture) -> (nils_test_support::tempdir::S
     }
     crate::write_private_file(&dir.join("hooks/register.js"), runtime::MODULE.as_bytes()).unwrap();
     assert!(runtime::readiness(&fixture.state.context, &record).is_some());
+    assert_eq!(crate::send::claude_notice::attach::mailbox_text_reason(&fixture.state.context, &record), None);
     (socket_root, dir, socket, binding, nonce)
 }
 
