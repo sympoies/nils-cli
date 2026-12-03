@@ -2443,7 +2443,7 @@ mod persistence;
 mod current_contract;
 
 #[test]
-fn inspect_long_reply_history_preserves_reads_and_reduces_latency() {
+fn inspect_long_reply_history_preserves_reads_and_bounded_overlap() {
     let seeded = records(handoff(None), Some(HEAD));
     let reviews: Vec<Value> = (1..=20)
         .map(|id| {
@@ -2471,14 +2471,31 @@ fn inspect_long_reply_history_preserves_reads_and_reduces_latency() {
     );
     let stub = fixture_with_unbound_native_and_comments(HEAD, &seeded, reviews, None, None);
     let script_path = stub.tempdir.path().join("gh");
-    let script = fs::read_to_string(&script_path).unwrap().replace(
-        "case \"$1 $2\" in",
-        "case \"$2\" in repos/acme/widgets/pulls/7/reviews/*) sleep 0.1 ;; esac\ncase \"$1 $2\" in",
+    let barrier = stub.tempdir.path().join("barrier");
+    fs::create_dir(&barrier).unwrap();
+    let hook = format!(
+        r#"
+case "$2" in
+  repos/acme/widgets/pulls/7/reviews/20|repos/acme/widgets/pulls/7/reviews/19|repos/acme/widgets/pulls/7/reviews/18|repos/acme/widgets/pulls/7/reviews/17)
+    touch "{barrier}/start-${{2##*/}}"
+    n=0
+    while [ ! -f "{barrier}/start-20" ] || [ ! -f "{barrier}/start-19" ] || [ ! -f "{barrier}/start-18" ] || [ ! -f "{barrier}/start-17" ]; do
+      n=$((n+1)); [ "$n" -lt 250 ] || exit 97; sleep 0.02
+    done ;;
+  repos/acme/widgets/pulls/7/reviews/2[0]/comments*|repos/acme/widgets/pulls/7/reviews/19/comments*|repos/acme/widgets/pulls/7/reviews/18/comments*|repos/acme/widgets/pulls/7/reviews/17/comments*)
+    id=${{2%/comments*}}; touch "{barrier}/end-${{id##*/}}" ;;
+  repos/acme/widgets/pulls/7/reviews/16)
+    if [ ! -f "{barrier}/end-20" ] || [ ! -f "{barrier}/end-19" ] || [ ! -f "{barrier}/end-18" ] || [ ! -f "{barrier}/end-17" ]; then touch "{barrier}/window-violation"; fi ;;
+esac
+case "$1 $2" in"#,
+        barrier = barrier.display()
     );
+    let script = fs::read_to_string(&script_path)
+        .unwrap()
+        .replace("case \"$1 $2\" in", &hook);
     fs::write(script_path, script).unwrap();
-    let started = std::time::Instant::now();
     let output = inspect_handoff(&stub);
-    let elapsed = started.elapsed();
+    assert!(!barrier.join("window-violation").exists());
     assert_eq!(output.code, expected.code);
     assert_eq!(output.stdout, expected.stdout);
     assert_eq!(output.stderr, expected.stderr);
@@ -2496,12 +2513,7 @@ fn inspect_long_reply_history_preserves_reads_and_reduces_latency() {
     after.sort();
     assert_eq!(before.len(), 45);
     assert_eq!(after.len(), 45);
-    println!("parallel elapsed: {elapsed:?}");
     assert_eq!(after, before);
-    assert!(
-        elapsed < std::time::Duration::from_millis(2500),
-        "inspect took {elapsed:?}"
-    );
 }
 
 #[test]
@@ -2559,5 +2571,79 @@ fn inspect_discards_error_after_decisive_review() {
         fs::read_to_string(stub.tempdir.path().join("calls.log"))
             .unwrap()
             .contains("api repos/acme/widgets/pulls/7/reviews/3")
+    );
+}
+
+#[test]
+fn inspect_concurrent_reads_keep_read_identity_and_audit_discarded_calls() {
+    let seeded = records(handoff(None), Some(HEAD));
+    let mut first = review(HEAD, "pass");
+    first["id"] = json!("REVIEW_4");
+    first["databaseId"] = json!(4);
+    first["url"] = json!("https://github.com/acme/widgets/pull/7#pullrequestreview-4");
+    first["body"] = json!("invalid report");
+    let mut later = first.clone();
+    later["id"] = json!("REVIEW_3");
+    later["databaseId"] = json!(3);
+    later["url"] = json!("https://github.com/acme/widgets/pull/7#pullrequestreview-3");
+    let stub = fixture(HEAD, &seeded, vec![first, later]);
+    let config = stub.tempdir.path().join("config/forge-cli");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("identity.toml"),
+        r#"version = 1
+[credentials.reader]
+kind = "env"
+name = "FIXTURE_READ_CREDENTIAL"
+[profiles.reader]
+expected_login = "reader"
+credential = "reader"
+commit_name = "Example"
+commit_email = "example@example.invalid"
+signing_fingerprint = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+operations = ["api_read"]
+[principals.contributor]
+profiles = ["reader"]
+[[rules]]
+id = "reader"
+principal = "contributor"
+repo = "github.com/acme/widgets"
+profile = "reader"
+"#,
+    )
+    .unwrap();
+    let script = fs::read_to_string(stub.tempdir.path().join("gh")).unwrap().replace(
+        "case \"$1 $2\" in", "[ \"$GH_TOKEN\" = fixture-read-credential ] || exit 98\ncase \"$1 $2\" in\n  \"api user\") echo '{\"login\":\"reader\"}'; exit 0 ;;",
+    );
+    let config_home = stub
+        .tempdir
+        .path()
+        .join("config")
+        .to_string_lossy()
+        .into_owned();
+    let stub = stub
+        .gh_stub(&script)
+        .env("XDG_CONFIG_HOME", config_home)
+        .env("FORGE_IDENTITY_PRINCIPAL", "contributor")
+        .env("FIXTURE_READ_CREDENTIAL", "fixture-read-credential");
+    let out = inspect_handoff(&stub);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let calls = fs::read_to_string(stub.tempdir.path().join("calls.log")).unwrap();
+    assert!(calls.contains("api repos/acme/widgets/pulls/7/reviews/3"));
+    let audit = fs::read_to_string(
+        stub.tempdir
+            .path()
+            .join("xdg-state/forge-cli/identity-audit.jsonl"),
+    )
+    .unwrap();
+    let records: Vec<Value> = audit
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(records.len() >= 7);
+    assert!(
+        records
+            .iter()
+            .all(|row| row["operation"] == "api_read" && row["profile_id"] == "reader")
     );
 }

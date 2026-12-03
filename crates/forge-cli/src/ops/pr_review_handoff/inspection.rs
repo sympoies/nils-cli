@@ -15,12 +15,15 @@ pub(super) fn published<R: BackendRunner + Sync>(
     let author = latest(chain)
         .map(|h| h.review_author.as_str())
         .unwrap_or_default();
+    let identity_scope = crate::identity::current_scope();
     let prefetch = |candidates: &[&pr_reviews::NativeReviewSummary]| {
         std::thread::scope(|scope| {
             let handles: Vec<_> = candidates
                 .iter()
                 .map(|candidate| {
+                    let identity_scope = identity_scope.clone();
                     scope.spawn(move || {
+                        let _scope = crate::identity::enter_scope(identity_scope);
                         inspect_reads::read_candidate(runner, ctx, number, candidate, author)
                     })
                 })
