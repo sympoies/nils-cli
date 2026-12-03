@@ -143,8 +143,7 @@ impl Scope {
             .find(|source| {
                 source.provider == key.provider
                     && source.agent_profile.as_deref() == profile
-                    && (source.root == prompt_root
-                        || (key.provider == "claude" && same_path(&source.root, &prompt_root)))
+                    && same_path(&source.root, &prompt_root)
             })?
             .clone();
         let directory = crate::session_dir(context, &record.id);
