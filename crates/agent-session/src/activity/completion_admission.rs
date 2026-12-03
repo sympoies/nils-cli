@@ -172,8 +172,8 @@ fn completion_failure_extra(
     extra
 }
 
-// Track a later Claude turn only when its first observed progress follows the
-// open turn's Stop. Any intervening foreign turn evidence invalidates it.
+// Track a previously unseen successor after the open turn or tracked successor
+// stops. Any other intervening provider turn evidence invalidates the chain.
 const LATER_TURN: &str = "later_turn_after_stop";
 const IGNORED: &str = "ignored_non_open_completions";
 
@@ -194,12 +194,24 @@ pub(super) fn tracked_reduce(
             .current_turn
             .as_ref()
             .and_then(|current| current.provider_turn_id.as_ref());
-        let starts_later = event.kind == TurnEventKind::Progress
-            && turn.is_some()
+        let stopped_turn = document.last_provider_event_turn_id.as_deref();
+        let predecessor = open.map(String::as_str) == stopped_turn
+            || document.extra.get(LATER_TURN).and_then(Value::as_str) == stopped_turn;
+        let starts_later = matches!(
+            event.kind,
+            TurnEventKind::Progress | TurnEventKind::StopObserved
+        ) && turn.is_some()
             && open.is_some()
             && turn != open
             && document.last_provider_event_kind == Some(TurnEventKind::StopObserved)
-            && document.last_provider_event_turn_id.as_ref() == open
+            && predecessor
+            && stopped_turn != turn.map(String::as_str)
+            && document
+                .state
+                .last_turn
+                .as_ref()
+                .and_then(|last| last.provider_turn_id.as_ref())
+                != turn
             && completion_receipts::retained_entries(path).is_some_and(|entries| {
                 !entries.iter().any(|entry| {
                     entry.event.provider_turn_id.as_ref() == turn

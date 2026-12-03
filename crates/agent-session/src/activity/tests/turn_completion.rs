@@ -451,6 +451,15 @@ fn claude_previously_seen_turn_cannot_close_stopped_open_turn() {
         "A",
         "stop-A",
     );
+    // Simulate the bounded journal rotating out B while last_turn retains it.
+    let journal = session_dir(&context, &created.record.id).join(ACTIVITY_JOURNAL_FILE);
+    let retained: Vec<_> = fs::read_to_string(&journal)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.contains("old-B"))
+        .map(str::to_owned)
+        .collect();
+    fs::write(&journal, format!("{}\n", retained.join("\n"))).unwrap();
     ingest_turn(
         &context,
         &created.record,
@@ -466,4 +475,121 @@ fn claude_previously_seen_turn_cannot_close_stopped_open_turn() {
         "late-completion-B",
     );
     assert_eq!(late.turn_state.phase, TurnPhase::Working);
+}
+
+#[test]
+fn claude_unannounced_turn_without_progress_completes_after_stop() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, created) = test_session_for_agent(&tmp, AgentKind::Claude);
+    activate_runtime(&context, &created.record).unwrap();
+    ingest_turn(
+        &context,
+        &created.record,
+        TurnEventKind::TurnStarted,
+        "A",
+        "start-A",
+    );
+    ingest_turn(
+        &context,
+        &created.record,
+        TurnEventKind::StopObserved,
+        "A",
+        "stop-A",
+    );
+    ingest_turn(
+        &context,
+        &created.record,
+        TurnEventKind::StopObserved,
+        "B",
+        "stop-B",
+    );
+    let completed = ingest_turn(
+        &context,
+        &created.record,
+        TurnEventKind::TurnCompleted,
+        "B",
+        "complete-B",
+    );
+    assert_eq!(completed.turn_state.phase, TurnPhase::Waiting);
+}
+
+#[test]
+fn claude_two_unannounced_turns_complete_after_stops() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, created) = test_session_for_agent(&tmp, AgentKind::Claude);
+    activate_runtime(&context, &created.record).unwrap();
+    for (kind, turn, key) in [
+        (TurnEventKind::TurnStarted, "A", "start-A"),
+        (TurnEventKind::StopObserved, "A", "stop-A"),
+        (TurnEventKind::Progress, "B", "progress-B"),
+        (TurnEventKind::StopObserved, "B", "stop-B"),
+        (TurnEventKind::Progress, "C", "progress-C"),
+        (TurnEventKind::StopObserved, "C", "stop-C"),
+    ] {
+        ingest_turn(&context, &created.record, kind, turn, key);
+    }
+    let completed = ingest_turn(
+        &context,
+        &created.record,
+        TurnEventKind::TurnCompleted,
+        "C",
+        "complete-C",
+    );
+    assert_eq!(completed.turn_state.phase, TurnPhase::Waiting);
+}
+
+#[test]
+fn claude_later_turn_cannot_bypass_attention_or_other_stop() {
+    for boundary in ["attention", "no-stop", "other-stop"] {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (context, created) = test_session_for_agent(&tmp, AgentKind::Claude);
+        activate_runtime(&context, &created.record).unwrap();
+        ingest_turn(
+            &context,
+            &created.record,
+            TurnEventKind::TurnStarted,
+            "A",
+            "start-A",
+        );
+        if boundary == "attention" {
+            let mut attention = event(TurnEventKind::AttentionRequested, "question");
+            attention.runtime_id = created.record.runtime.as_ref().unwrap().launch_id.clone();
+            attention.provider = "claude".into();
+            attention.provider_turn_id = Some("A".into());
+            attention.attention_id = Some("question".into());
+            attention.attention_kind = Some("clarification".into());
+            ingest_event(&context, &created.record.id, attention).unwrap();
+            ingest_turn(
+                &context,
+                &created.record,
+                TurnEventKind::StopObserved,
+                "A",
+                "stop-A",
+            );
+        } else if boundary == "other-stop" {
+            ingest_turn(
+                &context,
+                &created.record,
+                TurnEventKind::StopObserved,
+                "X",
+                "stop-X",
+            );
+        }
+        ingest_turn(
+            &context,
+            &created.record,
+            TurnEventKind::Progress,
+            "B",
+            "progress-B",
+        );
+        let result = ingest_turn(
+            &context,
+            &created.record,
+            TurnEventKind::TurnCompleted,
+            "B",
+            "complete-B",
+        );
+        assert_ne!(result.turn_state.phase, TurnPhase::Waiting, "{boundary}");
+        assert!(result.turn_state.current_turn.is_some(), "{boundary}");
+    }
 }
