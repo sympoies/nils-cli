@@ -1531,14 +1531,23 @@ impl From<ParsedPrompt> for LastPrompt {
 }
 
 fn resolve_provider_prompt_source(record: &SessionRecord) -> Option<ProviderPromptSource> {
-    resolve_provider_prompt_source_from_roots(
-        record,
-        crate::session_provider_config_dir(record)
+    let root = history_root_for_record(record)?;
+    let (codex, claude) = if record.agent == "codex" {
+        (Some(root.as_path()), None)
+    } else {
+        (None, Some(root.as_path()))
+    };
+    resolve_provider_prompt_source_from_roots(record, codex, claude)
+}
+
+pub(crate) fn history_root_for_record(record: &SessionRecord) -> Option<PathBuf> {
+    match AgentKind::from_name(&record.agent)? {
+        AgentKind::Codex => crate::session_provider_config_dir(record)
             .map(|dir| dir.join("sessions"))
-            .or_else(codex_sessions_root)
-            .as_deref(),
-        claude_projects_root_for_record(record, claude_projects_root()).as_deref(),
-    )
+            .or_else(codex_sessions_root),
+        AgentKind::Claude => claude_projects_root_for_record(record, claude_projects_root()),
+        AgentKind::Dsh => None,
+    }
 }
 
 fn claude_projects_root_for_record(

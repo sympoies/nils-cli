@@ -2,10 +2,14 @@
 //!
 //! The list `last_prompt` projection and the History START/LATEST rows come from the
 //! same functions the daemon uses, so the CLI read cannot drift from the Console data.
-//! The CLI read is local and read-only: it needs state access, not the daemon or its token.
+//! The CLI reads local state and maintains a disposable transcript-selection cache.
 use super::prompt_receipts::reply_delivery;
 use super::*;
+use crate::provider_prompt::SessionPreviews;
 use nils_common::cli_contract::{Envelope, OutputFormat};
+
+#[path = "serve_session_previews/discovery_cache.rs"]
+mod discovery_cache;
 
 const PREVIEW_WAIT: Duration = Duration::from_secs(15);
 const PREVIEW_POLL: Duration = Duration::from_millis(50);
@@ -44,7 +48,7 @@ pub(super) async fn enrich_for_list(
         &state.context,
         &state.provider_prompt_discovery,
         &mut sessions,
-        Some(&mut readiness),
+        &mut readiness,
     )
     .await;
     state.reply_observer.schedule(
@@ -63,27 +67,39 @@ pub(super) async fn enrich_for_list(
         .collect()
 }
 
-pub(super) async fn enrich_last_prompts(
+fn preview_eligible(agent: &str, status: &str) -> bool {
+    status != "stopped" && matches!(agent, "codex" | "claude")
+}
+
+async fn project_previews(
     context: &CliContext,
     registry: &ProviderPromptDiscoveryRegistry,
-    sessions: &mut [SessionView],
-) {
-    enrich(context, registry, sessions, None).await;
+    record: &SessionRecord,
+) -> Option<SessionPreviews> {
+    let projection = registry
+        .last_prompt_projection(record, Some(&context.state_dir))
+        .await?;
+    Some(SessionPreviews {
+        last_prompt_state: Some(projection.state),
+        last_prompt_continuity: projection.continuity,
+        last_prompt: projection.prompt,
+        last_message: projection.message,
+    })
 }
 
 async fn enrich(
     context: &CliContext,
     registry: &ProviderPromptDiscoveryRegistry,
     sessions: &mut [SessionView],
-    mut readiness: Option<&mut Readiness>,
+    readiness: &mut Readiness,
 ) {
     for session in sessions.iter_mut() {
-        if session.status == "stopped" || !matches!(session.agent.as_str(), "codex" | "claude") {
+        if !preview_eligible(&session.agent, &session.status) {
             continue;
         }
         let owned = context.clone();
         let id = session.id.clone();
-        let observe = readiness.is_some() && session.status == "running";
+        let observe = session.status == "running";
         let view_incarnation = session.session_incarnation.clone();
         let Ok(Ok((record, projection))) = tokio::task::spawn_blocking(move || {
             let record = load_session_record(&owned, &id)?;
@@ -101,7 +117,7 @@ async fn enrich(
         else {
             continue;
         };
-        if let Some((readiness, boundary)) = readiness.as_deref_mut().zip(projection) {
+        if let Some(boundary) = projection {
             session.capabilities.push(reply_delivery::CAPABILITY);
             readiness.candidates.push((
                 session.id.clone(),
@@ -114,16 +130,8 @@ async fn enrich(
                 readiness.boundaries.insert(session.id.clone(), boundary);
             }
         }
-        if let Some(projection) = registry
-            .last_prompt_projection(&record, Some(&context.state_dir))
-            .await
-        {
-            session.previews = crate::provider_prompt::SessionPreviews {
-                last_prompt_state: Some(projection.state),
-                last_prompt_continuity: projection.continuity,
-                last_prompt: projection.prompt,
-                last_message: projection.message,
-            };
+        if let Some(previews) = project_previews(context, registry, &record).await {
+            session.previews = previews;
         }
     }
 }
@@ -145,7 +153,7 @@ pub(super) fn history_catalog(
 struct PreviewsResult {
     id: String,
     #[serde(flatten)]
-    previews: crate::provider_prompt::SessionPreviews,
+    previews: SessionPreviews,
     #[serde(skip_serializing_if = "Option::is_none")]
     history_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -175,6 +183,16 @@ pub(crate) fn run_previews(context: &CliContext, args: cli::PreviewsArgs) -> i32
 fn collect(context: &CliContext, args: &cli::PreviewsArgs) -> Result<PreviewsResult, CliError> {
     let record = load_session_record(context, &args.id)?;
     let launch_profiles = AgentLaunchProfiles::from_environment()?;
+    discovery_cache::collect(context, args, &record, &launch_profiles)
+}
+
+fn collect_with(
+    context: &CliContext,
+    args: &cli::PreviewsArgs,
+    record: &SessionRecord,
+    catalog: &HistoryCatalog,
+    registry: &ProviderPromptDiscoveryRegistry,
+) -> Result<(PreviewsResult, Option<PathBuf>), CliError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -185,24 +203,14 @@ fn collect(context: &CliContext, args: &cli::PreviewsArgs) -> Result<PreviewsRes
                 None,
             )
         })?;
-    // One record, no all-session traversal: list reconciliation and resume backfill
-    // persist session.json, which a read-only command must not do.
-    let mut views = vec![crate::session_view(context, &record, None, None)];
-    let registry = ProviderPromptDiscoveryRegistry::default();
-    let deadline = Instant::now() + PREVIEW_WAIT;
-    runtime.block_on(async {
-        loop {
-            enrich_last_prompts(context, &registry, &mut views).await;
-            let pending = views
-                .iter()
-                .any(|view| view.previews.last_prompt_state == Some(LastPromptState::Pending));
-            if !pending || Instant::now() >= deadline {
-                break;
-            }
-            tokio::time::sleep(PREVIEW_POLL).await;
-        }
-    });
-    let previews = views.pop().map(|view| view.previews).unwrap_or_default();
+    // Only the runtime status and prompt projection feed preview output.
+    // Building a list view would also resolve history to compute context usage.
+    let status = crate::session_status(context, &crate::resolve_tmux_bin(None), record);
+    let (previews, prompt_path) = if preview_eligible(&record.agent, &status) {
+        runtime.block_on(collect_prompt(context, registry, record))
+    } else {
+        (SessionPreviews::default(), None)
+    };
     let mut result = PreviewsResult {
         id: record.id.clone(),
         previews,
@@ -212,15 +220,14 @@ fn collect(context: &CliContext, args: &cli::PreviewsArgs) -> Result<PreviewsRes
         latest: Vec::new(),
     };
     let Some(resume) = record.provider_resume.as_ref() else {
-        return Ok(result);
+        return Ok((result, prompt_path));
     };
     let history_id = provider_history::stable_history_id(
         &resume.provider,
-        crate::session_agent_profile(&record),
+        crate::session_agent_profile(record),
         &resume.session_id,
     );
-    let catalog = history_catalog(context, &launch_profiles);
-    match history_rows(&catalog, &history_id, args.rows, args.parts.is_some()) {
+    match history_rows(catalog, &history_id, args.rows, args.parts.is_some()) {
         Ok((start, latest)) => {
             result.start = start;
             result.latest = latest;
@@ -229,7 +236,49 @@ fn collect(context: &CliContext, args: &cli::PreviewsArgs) -> Result<PreviewsRes
         Err(_) => result.history_error = Some("history-read-failed"),
     }
     result.history_id = Some(history_id);
-    Ok(result)
+    Ok((result, prompt_path))
+}
+
+async fn collect_prompt(
+    context: &CliContext,
+    registry: &ProviderPromptDiscoveryRegistry,
+    record: &SessionRecord,
+) -> (SessionPreviews, Option<PathBuf>) {
+    let mut previews = SessionPreviews::default();
+    let mut projected_key = None;
+    let deadline = Instant::now() + PREVIEW_WAIT;
+    loop {
+        // Refresh the one record while the projection catches up, without
+        // invoking list reconciliation and its session record writes.
+        let owned = context.clone();
+        let id = record.id.clone();
+        if let Ok(Ok(current)) =
+            tokio::task::spawn_blocking(move || load_session_record(&owned, &id)).await
+            && let Some(projected) = project_previews(context, registry, &current).await
+        {
+            previews = projected;
+            projected_key = ProviderPromptDiscoveryKey::from_record(&current);
+        }
+        if previews.last_prompt_state != Some(LastPromptState::Pending)
+            || Instant::now() >= deadline
+        {
+            break;
+        }
+        tokio::time::sleep(PREVIEW_POLL).await;
+    }
+
+    let path = async {
+        let key = projected_key
+            .filter(|key| ProviderPromptDiscoveryKey::from_record(record).as_ref() == Some(key))?;
+        let slot = registry.entries.lock().await.get(&key).cloned()?;
+        slot.lock()
+            .await
+            .source
+            .as_ref()
+            .map(|source| source.path().to_owned())
+    }
+    .await;
+    (previews, path)
 }
 
 /// The History START (oldest forward page) and LATEST (newest page) rows, read through

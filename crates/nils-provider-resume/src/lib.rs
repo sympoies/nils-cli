@@ -492,6 +492,8 @@ pub struct CodexSessionMeta {
     pub created_at: SystemTime,
 }
 
+const RESUMABLE_CODEX_SOURCES: &[&str] = &["cli", "vscode"];
+
 /// Read the leading `session_meta` record from a Codex rollout file.
 ///
 /// Returns `None` unless the first line is a CLI-origin `session_meta` record
@@ -506,7 +508,7 @@ pub fn read_codex_session_meta(path: &Path) -> Option<CodexSessionMeta> {
 /// Unlike [`read_codex_session_meta`], this accepts both the `cli` and
 /// `vscode` scalar source labels used by resumable interactive histories.
 pub fn read_codex_resumable_session_meta(path: &Path) -> Option<CodexSessionMeta> {
-    read_codex_session_meta_from_sources(path, &["cli", "vscode"])
+    read_codex_session_meta_from_sources(path, RESUMABLE_CODEX_SOURCES)
 }
 
 /// Read resumable Codex metadata from an already opened file at its current position.
@@ -517,7 +519,32 @@ pub fn read_codex_resumable_session_meta(path: &Path) -> Option<CodexSessionMeta
 pub fn read_codex_resumable_session_meta_from_file(
     file: &mut fs::File,
 ) -> Option<CodexSessionMeta> {
-    read_codex_session_meta_from_file(file, &["cli", "vscode"])
+    read_codex_session_meta_from_file(file, RESUMABLE_CODEX_SOURCES)
+}
+
+/// Prove a rollout cannot supply this resumable session's transcript.
+///
+/// A valid exec or subagent header is ineligible, even if it uses the same ID.
+/// A malformed or unreadable header leaves the caller without proof.
+pub fn codex_rollout_excludes_session(path: &Path, session_id: &str) -> bool {
+    let Some(header) = fs::File::open(path)
+        .ok()
+        .and_then(|mut file| read_codex_session_header(&mut file))
+    else {
+        return false;
+    };
+    let Some(source) = header.pointer("/payload/source") else {
+        return false;
+    };
+    let Some(meta) = decode_codex_session_meta(&header) else {
+        return false;
+    };
+    match source.as_str() {
+        Some(source) if !source.trim().is_empty() => {
+            !RESUMABLE_CODEX_SOURCES.contains(&source) || meta.session_id != session_id
+        }
+        _ => source.get("subagent").is_some(),
+    }
 }
 
 fn read_codex_session_meta_from_sources(
@@ -532,6 +559,15 @@ fn read_codex_session_meta_from_file(
     file: &mut fs::File,
     accepted_sources: &[&str],
 ) -> Option<CodexSessionMeta> {
+    let header = read_codex_session_header(file)?;
+    let source = header.get("payload")?.get("source")?.as_str()?;
+    if !accepted_sources.contains(&source) {
+        return None;
+    }
+    decode_codex_session_meta(&header)
+}
+
+fn read_codex_session_header(file: &mut fs::File) -> Option<Value> {
     let mut reader = io::BufReader::new(file).take(CODEX_SESSION_META_MAX_LINE_BYTES + 1);
     let mut first_line = Vec::new();
     let read = reader.read_until(b'\n', &mut first_line).ok()?;
@@ -549,12 +585,12 @@ fn read_codex_session_meta_from_file(
     if value.get("type").and_then(Value::as_str)? != "session_meta" {
         return None;
     }
+    Some(value)
+}
+
+fn decode_codex_session_meta(value: &Value) -> Option<CodexSessionMeta> {
     let payload = value.get("payload")?;
     let cwd = payload.get("cwd").and_then(Value::as_str)?.to_string();
-    let source = payload.get("source").and_then(Value::as_str)?;
-    if !accepted_sources.contains(&source) {
-        return None;
-    }
     let session_id = payload
         .get("id")
         .or_else(|| payload.get("session_id"))
@@ -691,6 +727,8 @@ mod tests {
             let meta = read_codex_resumable_session_meta(&path).expect("resumable session meta");
             assert_eq!(meta.session_id, "codex-id");
             assert_eq!(meta.cwd, "/repo");
+            assert!(!codex_rollout_excludes_session(&path, "codex-id"));
+            assert!(codex_rollout_excludes_session(&path, "different-id"));
         }
 
         fs::write(
@@ -699,6 +737,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read_codex_resumable_session_meta(&path), None);
+        assert!(codex_rollout_excludes_session(&path, "exec-id"));
 
         fs::write(
             &path,
@@ -706,6 +745,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read_codex_resumable_session_meta(&path), None);
+        assert!(codex_rollout_excludes_session(&path, "subagent-id"));
     }
 
     #[test]
@@ -735,6 +775,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(read_codex_session_meta(&path), None);
+        assert!(!codex_rollout_excludes_session(&path, "different-id"));
     }
 
     #[test]

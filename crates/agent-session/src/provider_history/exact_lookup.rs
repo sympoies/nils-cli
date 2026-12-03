@@ -11,6 +11,60 @@ pub(super) struct PromptBindingsCache {
 }
 
 impl HistoryCatalog {
+    /// Cache a path only when the ordinary catalog finished discovery and
+    /// selected a real transcript for these preview pages.
+    pub(crate) fn preview_path(&self, id: &str) -> Option<PathBuf> {
+        let snapshot = self.snapshot();
+        if snapshot.truncated {
+            return None;
+        }
+        snapshot
+            .sessions
+            .iter()
+            .find(|session| {
+                session.id == id && matches!(session.provider.as_str(), "codex" | "claude")
+            })
+            .map(|session| session.transcript_path.clone())
+    }
+
+    /// Seed a request-local preview catalog after the caller has checked the
+    /// discovery inputs. Re-inspect the chosen transcript and read current
+    /// saved metadata before the usual page readers use it.
+    pub(crate) fn seed_preview_session(
+        &self,
+        id: &str,
+        source: &HistorySource,
+        path: &Path,
+    ) -> bool {
+        let deadline = Instant::now() + SCAN_MAX_DURATION;
+        let mut truncated = false;
+        let archives = read_archives(&self.archives_root, deadline, &mut truncated);
+        let stars = read_stars(&self.stars_root, deadline, &mut truncated);
+        let session = inspect_history_file(
+            source,
+            path,
+            deadline,
+            &mut IncrementalCatalogStampCache::default(),
+            &mut truncated,
+            false,
+        );
+        let Some(mut session) = session.filter(|session| session.id == id && !truncated) else {
+            return false;
+        };
+        catalog_scan::overlay_saved_metadata(&mut session, &archives, &stars);
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.refreshed_at = Some(Instant::now());
+        cache.snapshot = Some(Arc::new(CatalogSnapshot {
+            sessions: vec![session],
+            incremental_segments: BTreeMap::new(),
+            truncated: false,
+        }));
+        true
+    }
+
     pub(super) fn incremental_messages_from_snapshot(
         &self,
         mut snapshot: Arc<CatalogSnapshot>,

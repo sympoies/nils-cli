@@ -117,6 +117,35 @@ async fn serve_rows(app: &Router, history: &str, direction: &str, parts: bool) -
 async fn history_rows_equal_the_serve_route_for_receipt_and_header_only_rows() {
     let temp = tempfile::tempdir().unwrap();
     let (catalog, history) = receipt_bound_catalog(temp.path());
+    let root = temp.path().join("provider");
+    let state_dir = temp.path().join("state");
+    let source = HistorySource {
+        provider: "claude".into(),
+        agent_profile: None,
+        root,
+    };
+    let seeded = HistoryCatalog::new(
+        vec![source.clone()],
+        provider_history::archive_root(&state_dir),
+        provider_history::star_root(&state_dir),
+    )
+    .with_session_state_dir(state_dir);
+    let path = catalog.preview_path(&history).unwrap();
+    let foreign_id = "33333333-3333-4333-8333-333333333333";
+    let foreign_path = path.with_file_name(format!("{foreign_id}.jsonl"));
+    fs::write(
+        &foreign_path,
+        format!(
+            "{}\n",
+            json!({"type":"user","sessionId":foreign_id,"cwd":"/work/example",
+            "message":{"role":"user","content":"foreign content"}})
+        ),
+    )
+    .unwrap();
+    let foreign_history = provider_history::stable_history_id("claude", None, foreign_id);
+    assert!(seeded.seed_preview_session(&foreign_history, &source, &foreign_path));
+    assert!(!seeded.seed_preview_session(&history, &source, &foreign_path));
+    assert!(seeded.seed_preview_session(&history, &source, &path));
     let mut state =
         super::super::tests::state(temp.path(), Some(TOKEN), PathBuf::from("/unused-tmux"));
     Arc::get_mut(&mut state).unwrap().history_catalog = catalog.clone();
@@ -125,6 +154,10 @@ async fn history_rows_equal_the_serve_route_for_receipt_and_header_only_rows() {
         let (start, latest) = history_rows(&catalog, &history, 50, parts).unwrap();
         assert_eq!(start, serve_rows(&app, &history, "forward", parts).await);
         assert_eq!(latest, serve_rows(&app, &history, "latest", parts).await);
+        assert_eq!(
+            serde_json::to_vec(&(&start, &latest)).unwrap(),
+            serde_json::to_vec(&history_rows(&seeded, &history, 50, parts).unwrap()).unwrap(),
+        );
         let roles = start
             .iter()
             .map(|row| (row["role"].as_str().unwrap(), row["text"].as_str().unwrap()))
@@ -211,6 +244,8 @@ async fn cli_last_prompt_equals_the_serve_list_projection() {
     .unwrap();
     let tmux = fake_tmux(temp.path(), &state_dir, id);
     let _codex_home = EnvGuard::set(&lock, "CODEX_HOME", codex_home.to_str().unwrap());
+    let claude_home = temp.path().join("claude-home");
+    let _claude_home = EnvGuard::set(&lock, "CLAUDE_CONFIG_DIR", claude_home.to_str().unwrap());
     let _tmux = EnvGuard::set(&lock, "AGENT_SESSION_TMUX_BIN", tmux.to_str().unwrap());
     let _profiles = EnvGuard::remove(&lock, "AGENT_SESSION_LAUNCH_PROFILES");
 

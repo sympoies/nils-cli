@@ -177,7 +177,7 @@ pub(super) fn scan_catalog(
     }
 }
 
-fn overlay_saved_metadata(
+pub(super) fn overlay_saved_metadata(
     session: &mut HistorySession,
     archives: &BTreeMap<String, ArchivedSession>,
     stars: &BTreeMap<String, String>,
