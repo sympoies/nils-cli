@@ -593,3 +593,61 @@ fn claude_later_turn_cannot_bypass_attention_or_other_stop() {
         assert!(result.turn_state.current_turn.is_some(), "{boundary}");
     }
 }
+
+#[test]
+fn claude_turnless_stop_does_not_authorize_later_completion() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, created) = test_session_for_agent(&tmp, AgentKind::Claude);
+    activate_runtime(&context, &created.record).unwrap();
+    ingest_turn(
+        &context,
+        &created.record,
+        TurnEventKind::TurnStarted,
+        "A",
+        "start-A",
+    );
+    let mut stop = event(TurnEventKind::StopObserved, "turnless-stop");
+    stop.runtime_id = created.record.runtime.as_ref().unwrap().launch_id.clone();
+    stop.provider = "claude".into();
+    stop.provider_turn_id = None;
+    ingest_event(&context, &created.record.id, stop).unwrap();
+    ingest_turn(
+        &context,
+        &created.record,
+        TurnEventKind::Progress,
+        "B",
+        "progress-B",
+    );
+    let result = ingest_turn(
+        &context,
+        &created.record,
+        TurnEventKind::TurnCompleted,
+        "B",
+        "complete-B",
+    );
+    assert_eq!(result.turn_state.phase, TurnPhase::Working);
+}
+
+#[test]
+fn claude_retained_older_turn_cannot_close_stopped_open_turn() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, created) = test_session_for_agent(&tmp, AgentKind::Claude);
+    activate_runtime(&context, &created.record).unwrap();
+    for (kind, turn, key) in [
+        (TurnEventKind::TurnStarted, "Z", "start-Z"),
+        (TurnEventKind::TurnStarted, "Y", "start-Y"),
+        (TurnEventKind::TurnStarted, "A", "start-A"),
+        (TurnEventKind::StopObserved, "A", "stop-A"),
+        (TurnEventKind::Progress, "Z", "late-progress-Z"),
+    ] {
+        ingest_turn(&context, &created.record, kind, turn, key);
+    }
+    let result = ingest_turn(
+        &context,
+        &created.record,
+        TurnEventKind::TurnCompleted,
+        "Z",
+        "late-completion-Z",
+    );
+    assert_eq!(result.turn_state.phase, TurnPhase::Working);
+}

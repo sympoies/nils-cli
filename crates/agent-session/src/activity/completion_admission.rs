@@ -195,8 +195,9 @@ pub(super) fn tracked_reduce(
             .as_ref()
             .and_then(|current| current.provider_turn_id.as_ref());
         let stopped_turn = document.last_provider_event_turn_id.as_deref();
-        let predecessor = open.map(String::as_str) == stopped_turn
-            || document.extra.get(LATER_TURN).and_then(Value::as_str) == stopped_turn;
+        let predecessor = stopped_turn.is_some()
+            && (open.map(String::as_str) == stopped_turn
+                || document.extra.get(LATER_TURN).and_then(Value::as_str) == stopped_turn);
         let starts_later = matches!(
             event.kind,
             TurnEventKind::Progress | TurnEventKind::StopObserved
