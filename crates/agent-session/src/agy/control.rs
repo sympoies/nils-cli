@@ -456,7 +456,11 @@ mod tests {
 
     #[tokio::test]
     async fn control_socket_authenticates_kernel_uid() {
-        let (stream, _) = UnixStream::pair().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let socket = scratch.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let _client = UnixStream::connect(&socket).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
         assert!(verify_peer(&stream, owner()).is_ok());
         let error = verify_peer(&stream, owner().wrapping_add(1)).unwrap_err();
         assert_eq!(error.code(), "agy-bridge-peer-unverified");
