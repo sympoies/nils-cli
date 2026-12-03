@@ -385,9 +385,9 @@ fn cli_console_start_forwards_resume_account_and_ordinary_context_and_terminal_r
 /// dropping it stops the whole group and waits until none is left. Killing only
 /// the daemon orphans an in-flight helper that can recreate a file while the
 /// fixture directory is being removed.
-struct Daemon(Child);
+pub(crate) struct Daemon(pub(crate) Child);
 impl Daemon {
-    fn spawn(mut command: std::process::Command) -> Self {
+    pub(crate) fn spawn(mut command: std::process::Command) -> Self {
         command.process_group(0);
         Self(command.spawn().unwrap())
     }

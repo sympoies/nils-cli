@@ -2,6 +2,7 @@
 use super::cli::{
     fake_agent, fake_tmux, tmux_calls, write_resumable_session_record_with_agent_bin,
 };
+use super::start_resume::console::Daemon;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::{
@@ -137,7 +138,7 @@ impl Fixture {
         let addr = listener.local_addr().unwrap();
         drop(listener);
         let root = self.dir.path();
-        let child = crate::serve_fixture::command(
+        let command = crate::serve_fixture::command(
             root,
             nils_test_support::bin::resolve("agent-session"),
             &root.join("state"),
@@ -149,10 +150,8 @@ impl Fixture {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
             },
-        )
-        .spawn()
-        .unwrap();
-        let mut daemon = Daemon(child);
+        );
+        let mut daemon = Daemon::spawn(command);
         let deadline = Instant::now() + Duration::from_secs(15);
         while TcpStream::connect(addr).is_err() {
             assert!(daemon.0.try_wait().unwrap().is_none(), "daemon exited");
@@ -162,12 +161,27 @@ impl Fixture {
         (daemon, format!("http://{addr}/sessions"))
     }
 }
-struct Daemon(Child);
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+#[test]
+fn daemon_teardown_stops_in_flight_fixture_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("started");
+    let lock = dir.path().join("tmux.log.call-lock");
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg("(touch \"$1\"; sleep 1; touch \"$2\") & wait")
+        .arg("fixture")
+        .arg(&marker)
+        .arg(&lock);
+    let daemon = Daemon::spawn(command);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !marker.exists() {
+        assert!(Instant::now() < deadline, "fixture writer did not start");
+        thread::sleep(Duration::from_millis(10));
     }
+    drop(daemon);
+    thread::sleep(Duration::from_millis(1500));
+    assert!(!lock.exists());
 }
 fn envelope(output: &std::process::Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"))
