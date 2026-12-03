@@ -126,13 +126,21 @@ recipient-generation evidence, not proof that one message was read/executed.
 Notification timestamp zero/missing means `null`; the query never fabricates a
 migration time or rewrites the stored receipt.
 
+For a live unread message whose notification has remained queued for at least
+300 seconds, `notification.delay` reports `state: delivery-delayed`, a safe
+`reason`, the message's `age_seconds`, and a fixed `next_step`. Messages included
+in the last successful notice do not get a delay diagnostic. It is `null` for
+other messages. This diagnostic does not stop retries or establish that the
+message was read.
+
 `reason_detail` is `null` unless the last reason recorded one. It is a closed
 set and carries no message or runtime content.
 
-A configuration-only Claude text wake retains its route cause while queued,
+A guarded Claude text wake retains its route cause while queued,
 submitted, or unknown: `notice-writers-disabled` (writers disabled in the daemon), `notice-provider-unsupported` (the launch could not use the
 tested provider version), or `notice-receiver-not-attached` (the host rule disabled the module or no receiver was
-installed for that launch). A nonempty composer keeps the wake queued and the
+installed for that launch), or `notice-runtime-unavailable` (native readiness
+is unavailable). A nonempty composer keeps the wake queued and the
 draft intact; an unknown attempted generation is never resent.
 
 For `recipient-coordination-not-quiescent` it names the blocking condition:

@@ -285,10 +285,10 @@ activity/cause and non-idle recovery authorization.
 
 Resolve capability and caller purpose **before** release, then keep that
 attempt on its selected route. Notice-module failure after consumption must
-not become a terminal/plain wake. Preserve current #3527 behavior: known Claude
-launch/configuration absence can select the guarded one-line mailbox text
-route; an attached module whose readiness/authorization is uncertain remains
-on the native path and deferred while unconsumed. This is a supported current
+not become a terminal/plain wake. Known Claude launch/configuration absence or unavailable module readiness
+can select the guarded one-line mailbox text route. An attached module with
+healthy readiness remains on the native path; an unconsumed authorization
+timeout is deferred. This is a supported current
 route distinction, not an old-format reader or an after-failure retry path.
 Operator exact-envelope notices remain unsupported on the Claude terminal route.
 
