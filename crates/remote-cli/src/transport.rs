@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, IsTerminal};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -52,7 +52,14 @@ impl Capture {
 }
 
 pub(super) fn run(remote: &Remote, work: &Work<'_>) -> Result<Capture, Failure> {
-    let stdin = work.input().map(open_input).transpose()?;
+    let input = work.input().map(open_input).transpose()?;
+    let forward_stdin =
+        input.is_some() || (matches!(work, Work::Exec { .. }) && !io::stdin().is_terminal());
+    let stdin = match input {
+        Some(file) => Stdio::from(file),
+        None if forward_stdin => Stdio::inherit(),
+        None => Stdio::null(),
+    };
     // OpenSSH reserves 255 for transport errors. A per-run marker lets us
     // identify a remote command that actually returned that same status.
     let mut random = [0; 16];
@@ -71,13 +78,13 @@ pub(super) fn run(remote: &Remote, work: &Work<'_>) -> Result<Capture, Failure> 
         .args(["-T", "-o", "BatchMode=yes", "-o"])
         .arg(format!("ConnectTimeout={}", remote.connect_timeout))
         .arg("-o")
-        .arg(if stdin.is_some() {
+        .arg(if forward_stdin {
             "StdinNull=no"
         } else {
             "StdinNull=yes"
         })
         .args(["--", &remote.host, &command])
-        .stdin(stdin.map_or_else(Stdio::null, Stdio::from))
+        .stdin(stdin)
         .stdout(stdout.try_clone().map_err(|_| LOCAL_IO)?)
         .stderr(stderr.try_clone().map_err(|_| LOCAL_IO)?)
         .process_group(0)

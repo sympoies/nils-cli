@@ -6,7 +6,7 @@ set -eu
 [ "$4" = -o ]
 [ "$5" = "ConnectTimeout=${EXPECT_CONNECT_TIMEOUT:-6}" ]
 [ "$6" = -o ]
-[ "$7" = "StdinNull=${EXPECT_STDIN_NULL:-yes}" ]
+[ "$7" = "StdinNull=${EXPECT_STDIN_NULL:-no}" ]
 [ "$8" = -- ]
 [ "$9" = fixture.invalid ]
 shift 9
