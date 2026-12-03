@@ -3,8 +3,8 @@
 
 ### Result
 
-- Admission daemon teardown stops its fixture process group before removing
-  temporary state.
+- Admission daemon teardown drains bounded probes before stopping its fixture
+  process group.
 
 ### Why / context
 
@@ -13,8 +13,8 @@
 
 ### Evidence
 
-- The delayed writer regression failed before the fix and passed with the
-  shared daemon guard.
+- A synchronized maintenance probe reproduced the original guard failure and
+  passed with graceful draining.
 
 ### Links
 

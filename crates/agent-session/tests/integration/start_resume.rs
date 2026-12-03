@@ -518,7 +518,7 @@ fn held_conversation_lock_is_a_terminal_precreate_refusal() {
 }
 
 #[path = "start_resume_console.rs"]
-pub(crate) mod console;
+mod console;
 #[path = "start_resume/deleted_source.rs"]
 mod deleted_source;
 

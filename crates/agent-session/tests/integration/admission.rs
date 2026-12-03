@@ -2,13 +2,12 @@
 use super::cli::{
     fake_agent, fake_tmux, tmux_calls, write_resumable_session_record_with_agent_bin,
 };
-use super::start_resume::console::Daemon;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::{
     fs,
     net::{TcpListener, TcpStream},
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{Arc, Barrier},
@@ -138,7 +137,7 @@ impl Fixture {
         let addr = listener.local_addr().unwrap();
         drop(listener);
         let root = self.dir.path();
-        let command = crate::serve_fixture::command(
+        let mut command = crate::serve_fixture::command(
             root,
             nils_test_support::bin::resolve("agent-session"),
             &root.join("state"),
@@ -151,7 +150,7 @@ impl Fixture {
                     .stderr(Stdio::null());
             },
         );
-        let mut daemon = Daemon::spawn(command);
+        let mut daemon = Daemon(command.process_group(0).spawn().unwrap());
         let deadline = Instant::now() + Duration::from_secs(15);
         while TcpStream::connect(addr).is_err() {
             assert!(daemon.0.try_wait().unwrap().is_none(), "daemon exited");
@@ -161,27 +160,64 @@ impl Fixture {
         (daemon, format!("http://{addr}/sessions"))
     }
 }
+struct Daemon(Child);
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        super::attested_create::stop_daemon(&mut self.0);
+    }
+}
 #[test]
-fn daemon_teardown_stops_in_flight_fixture_writer() {
-    let dir = tempfile::tempdir().unwrap();
-    let marker = dir.path().join("started");
-    let lock = dir.path().join("tmux.log.call-lock");
-    let mut command = Command::new("sh");
-    command
-        .arg("-c")
-        .arg("(touch \"$1\"; sleep 1; touch \"$2\") & wait")
-        .arg("fixture")
-        .arg(&marker)
-        .arg(&lock);
-    let daemon = Daemon::spawn(command);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !marker.exists() {
-        assert!(Instant::now() < deadline, "fixture writer did not start");
+fn daemon_teardown_drains_separately_grouped_tmux_probe() {
+    let f = Fixture::new(Some(1));
+    let output = f.start("running").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let (daemon, url) = f.serve();
+    let real = f.dir.path().join("tmux-real");
+    fs::rename(&f.tmux, &real).unwrap();
+    let started = f.dir.path().join("probe-started");
+    let release = f.dir.path().join("probe-release");
+    let completed = f.dir.path().join("probe-completed");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = has-session ] && mkdir {} 2>/dev/null; then\n  touch {}\n  while [ ! -e {} ]; do sleep 0.01; done\n  touch {}\nfi\nexec {} \"$@\"\n",
+        shell_words::quote(&f.dir.path().join("probe-once").to_string_lossy()),
+        shell_words::quote(&started.to_string_lossy()),
+        shell_words::quote(&release.to_string_lossy()),
+        shell_words::quote(&completed.to_string_lossy()),
+        shell_words::quote(&real.to_string_lossy()),
+    );
+    fs::write(&f.tmux, script).unwrap();
+    fs::set_permissions(&f.tmux, fs::Permissions::from_mode(0o755)).unwrap();
+    let cwd = f.dir.path().to_owned();
+    let request = thread::spawn(move || {
+        reqwest::blocking::Client::new()
+            .post(url)
+            .bearer_auth("fixture-token")
+            .json(&json!({"agent":"codex", "id":"other", "cwd":cwd}))
+            .send()
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "maintenance probe did not start");
         thread::sleep(Duration::from_millis(10));
     }
-    drop(daemon);
-    thread::sleep(Duration::from_millis(1500));
-    assert!(!lock.exists());
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let completed_at_drop = completed.clone();
+    let teardown = thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        drop(daemon);
+        done_tx.send(completed_at_drop.exists()).unwrap();
+    });
+    started_rx.recv().unwrap();
+    let early = done_rx.recv_timeout(Duration::from_millis(200)).ok();
+    fs::write(&release, "release").unwrap();
+    let completed_before_drop = early.unwrap_or_else(|| done_rx.recv().unwrap());
+    teardown.join().unwrap();
+    let _ = request.join().unwrap();
+    assert!(
+        completed_before_drop,
+        "daemon returned before the probe completed"
+    );
 }
 fn envelope(output: &std::process::Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"))
