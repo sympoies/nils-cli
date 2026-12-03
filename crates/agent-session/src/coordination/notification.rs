@@ -44,6 +44,10 @@ pub(crate) struct NotificationReceipt {
     pub generation: u64,
     pub notified_generation: u64,
     pub attempted_generation: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attempted_message_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notified_message_ids: Vec<String>,
     pub queued_at_epoch: i64,
     /// The queue time the attempted generation's prompt carried; zero for an
     /// attempt made before prompts were dated.
@@ -207,6 +211,12 @@ pub(crate) fn claim_hook_reminder(
         target_incarnation,
         now,
     )?;
+    let covered = super::notice_delay::unread_message_ids(
+        registry,
+        target_session_id,
+        target_incarnation,
+        now,
+    );
     let receipt = registry
         .notifications
         .get_mut(&receipt_key(target_session_id, target_incarnation))?;
@@ -225,6 +235,8 @@ pub(crate) fn claim_hook_reminder(
     receipt.state = "prompt_submitted".to_string();
     receipt.attempted_generation = receipt.generation;
     receipt.notified_generation = receipt.generation;
+    receipt.attempted_message_ids = covered.clone();
+    receipt.notified_message_ids = covered;
     receipt.attempted_queued_at_epoch = receipt.queued_at_epoch;
     receipt.attempted_at_epoch = now;
     receipt.attempted_at = Some(attempted_at.to_string());
@@ -609,6 +621,12 @@ pub(super) fn transition_attempt_at(
     attempted_at: jiff::Timestamp,
 ) -> Option<NotificationCandidate> {
     normalize_registry(registry, now);
+    let covered = super::notice_delay::unread_message_ids(
+        registry,
+        &candidate.target_session_id,
+        &candidate.target_incarnation,
+        now,
+    );
     let receipt = registry.notifications.get_mut(&receipt_key(
         &candidate.target_session_id,
         &candidate.target_incarnation,
@@ -629,6 +647,7 @@ pub(super) fn transition_attempt_at(
     );
     receipt.state = "attempting".to_string();
     receipt.attempted_generation = receipt.generation;
+    receipt.attempted_message_ids = covered;
     receipt.attempted_queued_at_epoch = receipt.queued_at_epoch;
     receipt.attempted_at_epoch = now;
     receipt.attempted_at = Some(attempted_at.to_string());
@@ -661,6 +680,7 @@ fn transition_submitted(
     };
     receipt.routine_last_submitted_at_epoch = now;
     receipt.notified_generation = receipt.notified_generation.max(candidate.generation);
+    receipt.notified_message_ids = receipt.attempted_message_ids.clone();
     receipt.state = if receipt.generation > candidate.generation {
         "queued".to_string()
     } else {
@@ -1270,6 +1290,11 @@ mod tests {
             body_bytes: 0,
             body: String::new(),
         }
+    }
+
+    mod coverage {
+        use super::*;
+        include!("notification_coverage_tests.rs");
     }
 
     #[test]

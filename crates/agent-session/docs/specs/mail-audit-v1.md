@@ -128,10 +128,10 @@ migration time or rewrites the stored receipt.
 
 For a live unread message whose notification has remained queued for at least
 300 seconds, `notification.delay` reports `state: delivery-delayed`, a safe
-`reason`, `age_seconds` since the oldest unread message not covered by the
-last successful notice, and a fixed `next_step`. Messages at or before the
-covered timestamp do not get a delay diagnostic. It is `null` for other messages. This diagnostic does not stop
-retries or establish that the message was read.
+`reason`, the message's `age_seconds`, and a fixed `next_step`. Messages included
+in the last successful notice do not get a delay diagnostic. It is `null` for
+other messages. This diagnostic does not stop retries or establish that the
+message was read.
 
 `reason_detail` is `null` unless the last reason recorded one. It is a closed
 set and carries no message or runtime content.

@@ -520,12 +520,14 @@ async fn covered_unread_mail_does_not_age_new_notification_in_views() {
     let now = crate::coordination::now_epoch();
     let messages = registry["messages"].as_array_mut().unwrap();
     messages[0]["created_at_epoch"] = json!(now - 4000);
+    let registry_old_message_id = messages[0]["message_id"].clone();
     let mut newer = messages[0].clone();
     newer["message_id"] = json!("new-unread-message");
     newer["created_at_epoch"] = json!(now);
     messages.push(newer);
     for receipt in registry["notifications"].as_object_mut().unwrap().values_mut() {
         receipt["notified_generation"] = json!(1);
+        receipt["notified_message_ids"] = json!([registry_old_message_id]);
         receipt["generation"] = json!(2);
         receipt["attempted_queued_at_epoch"] = json!(now - 4000);
         receipt["attempted_at_epoch"] = json!(now - 4000);
