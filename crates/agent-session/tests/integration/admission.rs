@@ -735,15 +735,17 @@ fn review_probe_restart_helper_survival() {
     assert!(group > 0, "startup helper exited before shutdown");
     let daemon_pid = daemon.id();
     assert_ne!(group, daemon_pid);
+    let lease = daemon.helper_lease(group, pid);
     drop(daemon);
+    let stopped = lease.try_lock().is_ok();
     fs::write(release, []).unwrap();
     let deadline = Instant::now() + Duration::from_secs(1);
     while !completed.exists() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(2));
     }
     let survived = completed.exists();
-    if survived {
-        // SAFETY: stop the test-owned helper group if the regression occurs.
+    if !stopped {
+        // SAFETY: stop the still-live test-owned helper group on regression.
         unsafe {
             libc::kill(-group, libc::SIGKILL);
         }
@@ -751,5 +753,9 @@ fn review_probe_restart_helper_survival() {
     assert_eq!(
         survived, false,
         "real restart helper {pid} in group {group} survived daemon {daemon_pid} teardown and wrote after drop"
+    );
+    assert!(
+        stopped,
+        "startup helper still held its writer lease after drop"
     );
 }

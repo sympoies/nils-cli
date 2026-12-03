@@ -98,6 +98,10 @@ impl Daemon {
         self.child.id().try_into().unwrap()
     }
 
+    pub(super) fn helper_lease(&self, group: libc::pid_t, pid: libc::pid_t) -> File {
+        File::open(self.tmux.dir.path().join(format!("{group}.{pid}"))).unwrap()
+    }
+
     pub(super) fn exited(&self) -> io::Result<bool> {
         // Wait without reaping so the daemon retains its PID until we have
         // signaled its entire process group.
@@ -208,14 +212,7 @@ fn daemon_teardown_kills_groups_when_sigint_is_ignored() {
         assert!(Instant::now() < deadline, "fixture helper did not register");
         thread::sleep(POLL_INTERVAL);
     }
-    let lease = File::open(
-        daemon
-            .tmux
-            .dir
-            .path()
-            .join(format!("{helper_pid}.{helper_pid}")),
-    )
-    .unwrap();
+    let lease = daemon.helper_lease(helper_pid, helper_pid);
     let pid = daemon.id();
     let (done_tx, done_rx) = mpsc::channel();
     let teardown = thread::spawn(move || {
