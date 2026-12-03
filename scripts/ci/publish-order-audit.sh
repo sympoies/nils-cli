@@ -6,6 +6,7 @@
 #   - every publishable workspace member is listed exactly once
 #   - no listed entry is a non-member or a `publish = false` crate
 #   - no duplicate entries
+#   - no versioned workspace self dev-dependency
 #   - each crate's normal/build workspace dependencies appear earlier in the
 #     list, so `scripts/publish-crates.sh` never reaches a crate before a
 #     workspace dependency it needs has been published
@@ -135,6 +136,7 @@ fi
 python3 - "$metadata_path" "$order_file" <<'PY'
 import json
 import sys
+import tomllib
 
 metadata_path, order_path = sys.argv[1], sys.argv[2]
 
@@ -175,14 +177,37 @@ publishable = members - publish_false
 # a dependency is NOT a publish-order edge — treating it as one (by name alone)
 # would reject orders the publisher accepts. (A genuine path dev-only cycle is a
 # real publish blocker the topological check below should surface, not hide.)
+def versioned_dev_dependency(pkg, dep):
+    # Cargo metadata represents both path-only and explicit version = "*" as
+    # req "*". Inspect the manifest to distinguish those cases.
+    if dep.get("req") != "*" or not pkg.get("manifest_path"):
+        return dep.get("req") != "*"
+    with open(pkg["manifest_path"], "rb") as fp:
+        manifest = tomllib.load(fp)
+    section = manifest
+    if dep.get("target"):
+        section = manifest.get("target", {}).get(dep["target"], {})
+    entry = section.get("dev-dependencies", {}).get(dep.get("rename") or dep["name"], {})
+    if isinstance(entry, dict) and entry.get("workspace"):
+        with open(md["workspace_root"] + "/Cargo.toml", "rb") as fp:
+            workspace = tomllib.load(fp)
+        entry = workspace["workspace"]["dependencies"][dep.get("rename") or dep["name"]]
+    return isinstance(entry, str) or "version" in entry
+
 deps_of = {}
+self_deps = set()
 for p in ws_pkgs:
     edges = set()
     for d in p.get("dependencies", []):
         if not d.get("path"):
             continue
         dep_name = d["name"]
-        if dep_name in members and dep_name != p["name"]:
+        if dep_name not in members:
+            continue
+        if dep_name == p["name"]:
+            if d.get("kind") == "dev" and versioned_dev_dependency(p, d):
+                self_deps.add(dep_name)
+        else:
             edges.add(dep_name)
     deps_of[p["name"]] = edges
 
@@ -206,6 +231,10 @@ for name in order:
 # Publishable members missing from the order.
 for name in sorted(publishable - set(order)):
     errors.append(f"publishable workspace member missing from publish order: {name}")
+
+for name in order:
+    if name in self_deps:
+        errors.append(f"{name} has a versioned workspace self dev-dependency")
 
 # Topological validity: every normal/build workspace dependency must precede
 # its dependent in the order.
