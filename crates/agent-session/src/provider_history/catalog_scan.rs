@@ -2,6 +2,9 @@
 use super::*;
 use std::collections::BTreeSet;
 
+mod catalog_stamp;
+pub(super) use catalog_stamp::{IncrementalCatalogStamp, directory_identity};
+
 pub(super) fn scan_catalog(
     sources: &[HistorySource],
     dsh_sources: &[DshHistorySource],
@@ -41,8 +44,8 @@ pub(super) fn scan_catalog(
         if !seen_transcripts.insert(physical) {
             continue;
         }
-        session.incremental_catalog_stamp = incremental_catalog_stamp(
-            &session.transcript_path,
+        session.catalog_stamp.digest = incremental_catalog_stamp(
+            session.catalog_stamp.ancestors(&session.transcript_path),
             &mut catalog_stamps,
             deadline,
             &mut truncated,
@@ -156,7 +159,7 @@ pub(super) fn scan_catalog(
                 archived_session_id: None,
                 archived_title_state: None,
                 transcript_path: source.root.clone(),
-                incremental_catalog_stamp: item.revision,
+                catalog_stamp: Default::default(),
             });
         }
     }
@@ -177,7 +180,7 @@ pub(super) fn scan_catalog(
     }
 }
 
-fn overlay_saved_metadata(
+pub(super) fn overlay_saved_metadata(
     session: &mut HistorySession,
     archives: &BTreeMap<String, ArchivedSession>,
     stars: &BTreeMap<String, String>,

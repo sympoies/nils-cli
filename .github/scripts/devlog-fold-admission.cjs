@@ -104,29 +104,45 @@ async function currentRequiredChecks({ github, repo, number, receipt }) {
       checks.some(check => check.integration_id != null && check.integration_id !== 15368))
     throw new Error("Current required CI policy differs");
 
-  const runs = await github.paginate(github.rest.actions.listWorkflowRuns,
-    { ...repo, workflow_id: "ci.yml", event: "pull_request", head_sha: receipt.head, per_page: 100 });
-  const run = runs.filter(run => run.pull_requests.some(pr => pr.number === number))
-    .sort((a, b) => b.id - a.id)[0];
-  if (!run) return null;
-  const fullName = `${repo.owner}/${repo.repo}`;
-  const eventPR = run.pull_requests.find(pr => pr.number === number);
-  if (run.event !== "pull_request" || run.path !== ".github/workflows/ci.yml" ||
-      run.head_repository?.full_name !== fullName || run.head_sha !== receipt.head ||
-      eventPR.head.sha !== receipt.head || eventPR.head.ref !== receipt.branch ||
-      eventPR.base.sha !== receipt.base || eventPR.base.ref !== "main")
-    throw new Error("CI provenance does not match the exact fold PR, head and base");
-  if (run.status !== "completed") return null;
-  if (run.conclusion !== "success") throw new Error("Required PR CI failed");
-  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt,
-    { ...repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100 });
-  for (const { context } of checks) {
-    const matches = jobs.filter(job => job.name === context);
-    if (matches.length !== 1 || matches[0].head_sha !== receipt.head ||
-        matches[0].status !== "completed" || matches[0].conclusion !== "success")
-      throw new Error(`Current required check did not pass: ${context}`);
+  const pending = [];
+  let ci;
+  for (const workflow of ["ci.yml", "agent-session-tempdir-probe.yml"]) {
+    const contexts = checks.map(check => check.context).filter(context =>
+      (context === "agent-session tempdir probe") === (workflow !== "ci.yml"));
+    if (!contexts.length) continue;
+    const runs = await github.paginate(github.rest.actions.listWorkflowRuns,
+      { ...repo, workflow_id: workflow, event: "pull_request", head_sha: receipt.head, per_page: 100 });
+    const run = runs.filter(run => run.pull_requests.some(pr => pr.number === number))
+      .sort((a, b) => b.id - a.id)[0];
+    if (!run) { pending.push(...contexts); continue; }
+    const eventPR = run.pull_requests.find(pr => pr.number === number);
+    if (run.event !== "pull_request" || run.path !== `.github/workflows/${workflow}` ||
+        run.head_repository?.full_name !== `${repo.owner}/${repo.repo}` || run.head_sha !== receipt.head ||
+        eventPR.head.sha !== receipt.head || eventPR.head.ref !== receipt.branch ||
+        eventPR.base.sha !== receipt.base || eventPR.base.ref !== "main")
+      throw new Error("CI provenance does not match the exact fold PR, head and base");
+    const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt,
+      { ...repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100 });
+    for (const context of contexts) {
+      const matches = jobs.filter(job => job.name === context);
+      if (matches.length > 1 || (matches.length === 1 && matches[0].head_sha !== receipt.head))
+        throw new Error(`Invalid required check provenance: ${context}`);
+      const job = matches[0];
+      if (job?.status === "completed" && job.conclusion !== "success")
+        throw new Error(`Current required check did not pass: ${context} (${job.conclusion})`);
+      if (!job || job.status !== "completed") {
+        if (run.status === "completed" && run.conclusion !== "success")
+          throw new Error(`Current required check did not pass: ${context} (workflow ${run.conclusion})`);
+        pending.push(context);
+      }
+    }
+    if (run.status === "completed" && run.conclusion !== "success")
+      throw new Error(`Required PR CI failed: ${workflow} (${run.conclusion})`);
+    if (run.status !== "completed" && contexts.every(context => !pending.includes(context)))
+      pending.push(`${workflow} workflow`);
+    if (workflow === "ci.yml") ci = run.html_url;
   }
-  return run.html_url;
+  return { ci: pending.length ? null : ci, pending };
 }
 
 function matchesQueueEntry(entry, prId, head) {
@@ -179,16 +195,20 @@ async function admitExactFold({ github, writer, repo, candidate, receipt, app, r
 
   if (pr.state === "OPEN" && !pr.isInMergeQueue) {
     await note("required-checks");
-    while (!await currentRequiredChecks({ github, repo, number, receipt })) {
-      if (clock() >= admissionDeadline) throw new Error("Required PR CI did not finish within 30 minutes");
-      await pause(15_000);
+    let checks;
+    let delay = 15_000;
+    while (!(checks = await currentRequiredChecks({ github, repo, number, receipt })).ci) {
+      if (clock() >= admissionDeadline)
+        throw new Error(`Required check timeout after 30 minutes; pending: ${checks.pending.join(", ")}`);
+      await pause(Math.min(delay, admissionDeadline - clock()));
+      delay = Math.min(delay * 2, 60_000);
       pr = await readWithQueuePolicy();
       if (pr.state !== "OPEN" || pr.isInMergeQueue)
         throw new Error("PR queue state changed while waiting for required CI");
     }
     // Read fresh policy and CI a second time, then reread base, head and holds
     // immediately before asking GitHub to CAS the exact approved head.
-    const ci = await currentRequiredChecks({ github, repo, number, receipt });
+    const { ci } = await currentRequiredChecks({ github, repo, number, receipt });
     if (!ci) throw new Error("Required PR CI is no longer passing");
     await note("enqueue", { ci });
     await readProtectedSquashRules(github, repo);

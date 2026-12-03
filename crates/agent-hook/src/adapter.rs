@@ -253,8 +253,28 @@ pub fn normalize(
             "provider hook input root must be an object",
         )
     })?;
+    let event = provider_event(object, event_arg)?;
+    if !supported_event(product, &event) {
+        return Err(HookError::data(
+            "provider-event-unsupported",
+            "provider event is not supported by agent-hook v1",
+        ));
+    }
+
+    let matcher = matcher_input_field(product, &event)
+        .and_then(|field| object.get(field))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|value| value.len() <= 128);
+    finalize_normalized_request(product, event, matcher, input, object, stop_reentry(object))
+}
+
+pub(crate) fn provider_event(
+    object: &Map<String, Value>,
+    event_arg: Option<&str>,
+) -> Result<String, HookError> {
     let payload_event = string_at(object, &["hook_event_name", "event"]);
-    let event = match (event_arg, payload_event) {
+    Ok(match (event_arg, payload_event) {
         (Some(argument), Some(payload)) if argument != payload => {
             return Err(HookError::data(
                 "provider-event-mismatch",
@@ -269,20 +289,7 @@ pub fn normalize(
                 "provider event is missing",
             ));
         }
-    };
-    if !supported_event(product, &event) {
-        return Err(HookError::data(
-            "provider-event-unsupported",
-            "provider event is not supported by agent-hook v1",
-        ));
-    }
-
-    let matcher = matcher_input_field(product, &event)
-        .and_then(|field| object.get(field))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .filter(|value| value.len() <= 128);
-    finalize_normalized_request(product, event, matcher, input, object, stop_reentry(object))
+    })
 }
 
 fn normalize_dsh(

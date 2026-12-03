@@ -243,7 +243,7 @@ fn take_sample(context: &CliContext, record: &SessionRecord, tmux_bin: &Path, st
     {
         return;
     }
-    let observation = sample(record, tmux_bin, &state.phase);
+    let mut observation = sample(record, tmux_bin, &state.phase);
     let Ok(current) = crate::load_session_record(context, &record.id) else {
         return;
     };
@@ -260,6 +260,33 @@ fn take_sample(context: &CliContext, record: &SessionRecord, tmux_bin: &Path, st
             .is_none_or(|current| current.revision != state.revision)
     {
         return;
+    }
+    if observation.rule_id == "claude_agents_idle"
+        && let Ok(activity) = super::read_document(&dir.join(super::ACTIVITY_FILE))
+        && super::activity_matches_runtime(&activity, &current)
+        && activity.state.revision == state.revision
+        && !activity.open_tool_calls.is_empty()
+        && activity.pending_completion.as_ref().is_some_and(|pending| {
+            pending.event.completion_candidate
+                && pending.event.provider_turn_id.is_some()
+                && pending.event.provider_turn_id
+                    == activity
+                        .state
+                        .current_turn
+                        .as_ref()
+                        .and_then(|turn| turn.provider_turn_id.clone())
+                && observation
+                    .observed_at
+                    .parse::<Timestamp>()
+                    .ok()
+                    .zip(pending.received_at.parse::<Timestamp>().ok())
+                    .is_some_and(|(observed, stopped)| observed >= stopped)
+        })
+    {
+        observation.extra.insert(
+            "tool_calls_closed".into(),
+            serde_json::json!("closed-at-turn-end"),
+        );
     }
     let interrupt_since = is_interrupt_rule(&record.agent, &observation.rule_id).then(|| {
         previous
@@ -388,6 +415,20 @@ pub(super) fn completion_observed_at(
         return None;
     }
     Some(cached.observation.observed_at)
+}
+
+pub(super) fn turn_end_closure_recorded(
+    context: &CliContext,
+    record: &SessionRecord,
+    revision: u64,
+) -> bool {
+    read_current(&session_dir(context, &record.id).join(SHADOW_FILE), record).is_some_and(
+        |cached| {
+            cached.activity_revision == Some(revision)
+                && cached.observation.extra.get("tool_calls_closed")
+                    == Some(&serde_json::json!("closed-at-turn-end"))
+        },
+    )
 }
 
 fn valid_observation(observation: &ShadowObservationView) -> bool {

@@ -1,4 +1,5 @@
 mod adapter;
+mod blocked_activity;
 pub mod claude_failure;
 mod cli;
 mod completion;
@@ -26,6 +27,7 @@ mod handler_timeout;
 mod liveness;
 mod model;
 mod observe;
+mod oversized_result;
 mod path_binding;
 mod paths;
 mod permission;
@@ -511,7 +513,7 @@ fn run_dispatch(
     args: cli::DispatchArgs,
 ) -> i32 {
     let started = Instant::now();
-    let raw = match adapter::read_stdin() {
+    let raw = match oversized_result::read_stdin(args.product, args.event.as_deref()) {
         Ok(raw) => raw,
         Err(error) => {
             return fail_dispatch(
@@ -730,6 +732,15 @@ fn run_dispatch(
     }
     if !args.shadow && matches!(args.format, DispatchFormat::Provider) {
         permission::await_decision(&request, &raw, &mut decision);
+    }
+    if !args.shadow
+        && prepared.rules.iter().any(|rule| {
+            rule.mode.executes()
+                && !rule.recovery
+                && matches!(rule.rule.capability, Capability::SessionActivity { .. })
+        })
+    {
+        blocked_activity::record(&request, &raw, &decision);
     }
     complete_dispatch(args.format, started, &request, &decision)
 }

@@ -154,6 +154,57 @@ impl BackendRunner for ImportFixture {
 }
 
 #[test]
+fn invalid_provenance_semantics_do_not_claim_trailing_prose() {
+    let body = "## Provenance import\n{\n  \"repository\": \"owner/repo\",\n  \"commit\": \"short\",\n  \"mappings\": [{\"destination\": \"vendor/\", \"source\": \"\"}],\n  \"adaptations\": []\n}\n";
+    let error = validate_body_sections(body).unwrap_err().to_string();
+    assert!(error.contains("full commit SHA"), "{error}");
+    assert!(
+        error.contains("\\\"commit\\\": \\\"short\\\"") || error.contains("\"commit\": \"short\""),
+        "{error}"
+    );
+    assert!(error.contains("test-change-admission-v1.md"), "{error}");
+    assert!(!error.contains("Trailing line"), "{error}");
+}
+
+#[test]
+fn overlapping_mappings_report_the_conflicting_destination() {
+    let body = "## Provenance import\n{\n\"repository\":\"owner/repo\",\n\"commit\":\"0123456789012345678901234567890123456789\",\n\"mappings\":[\n{\"destination\":\"vendor/\",\"source\":\"\"},\n{\"destination\":\"vendor/nested/\",\"source\":\"\"}\n],\n\"adaptations\":[]\n}";
+    let error = validate_body_sections(body).unwrap_err().to_string();
+    assert!(error.contains("must not overlap"), "{error}");
+    assert!(error.contains("vendor/nested/"), "{error}");
+}
+
+#[test]
+fn provenance_author_preflight_and_preview_agree_on_the_same_head() {
+    let mut fixture = ImportFixture::new(1);
+    let declaration = fixture
+        .body
+        .strip_prefix("## Provenance import\n")
+        .unwrap()
+        .trim();
+    let corrected = format!("## Provenance import\n```json\n{declaration}\n```\n");
+    for (body, accepted) in [
+        (format!("{corrected}Extra prose here.\n"), false),
+        (corrected, true),
+    ] {
+        fixture.body = body;
+        assert_eq!(validate_body_sections(&fixture.body).is_ok(), accepted);
+        assert_eq!(
+            preview(
+                &fixture,
+                &fixture.ctx(),
+                7,
+                HEAD,
+                nils_common::cli_contract::OutputFormat::Json,
+                false
+            )
+            .is_ok(),
+            accepted
+        );
+    }
+}
+
+#[test]
 fn complete_large_identical_import_is_admitted_only_after_independent_confirmation() {
     let fixture = ImportFixture::new(625);
     assert!(

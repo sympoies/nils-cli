@@ -76,7 +76,7 @@ pub(super) fn gate<R: BackendRunner>(
 /// Record the supersession link in the new PR body.
 pub(super) fn append_link(body: String, supersedes: Option<u64>) -> String {
     match supersedes {
-        Some(old_pr) => format!("{body}\n\nSupersedes #{old_pr}.\n"),
+        Some(old_pr) => format!("{body}\n\n## Supersedes\n\nSupersedes #{old_pr}.\n"),
         None => body,
     }
 }

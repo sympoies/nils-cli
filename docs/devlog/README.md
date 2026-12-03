@@ -173,3 +173,5 @@ are optional: omit the whole section rather than leaving a placeholder in it.
 ## Pending
 
 <!-- devlog-pending-index -->
+
+- [2026-12-03-preview-transcript-discovery-4401](pending/2026-12-03-preview-transcript-discovery-4401.md)

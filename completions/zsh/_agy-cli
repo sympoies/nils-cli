@@ -1,0 +1,266 @@
+#compdef agy-cli
+
+autoload -U is-at-least
+
+_agy-cli() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_agy-cli_commands" \
+"*::: :->agy-cli" \
+&& ret=0
+    case $state in
+    (agy-cli)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:agy-cli-command-$line[1]:"
+        case $line[1] in
+            (auth)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_agy-cli__subcmd__auth_commands" \
+"*::: :->auth" \
+&& ret=0
+
+    case $state in
+    (auth)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:agy-cli-auth-command-$line[1]:"
+        case $line[1] in
+            (status)
+_arguments "${_arguments_options[@]}" : \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_agy-cli__subcmd__auth__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:agy-cli-auth-help-command-$line[1]:"
+        case $line[1] in
+            (status)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(models)
+_arguments "${_arguments_options[@]}" : \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(usage)
+_arguments "${_arguments_options[@]}" : \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(completion)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+':shell:(bash zsh)' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_agy-cli__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:agy-cli-help-command-$line[1]:"
+        case $line[1] in
+            (auth)
+_arguments "${_arguments_options[@]}" : \
+":: :_agy-cli__subcmd__help__subcmd__auth_commands" \
+"*::: :->auth" \
+&& ret=0
+
+    case $state in
+    (auth)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:agy-cli-help-auth-command-$line[1]:"
+        case $line[1] in
+            (status)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(models)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(usage)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(completion)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_agy-cli_commands] )) ||
+_agy-cli_commands() {
+    local commands; commands=(
+'auth:Report installation and login state' \
+'models:List models reported by agy' \
+'usage:Report account usage' \
+'completion:Generate shell completion' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'agy-cli commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth_commands] )) ||
+_agy-cli__subcmd__auth_commands() {
+    local commands; commands=(
+'status:' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'agy-cli auth commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__help_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__help_commands() {
+    local commands; commands=(
+'status:' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'agy-cli auth help commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__help__subcmd__help_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth help help commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__help__subcmd__status_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__help__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth help status commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__status_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth status commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__completion_commands] )) ||
+_agy-cli__subcmd__completion_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli completion commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help_commands] )) ||
+_agy-cli__subcmd__help_commands() {
+    local commands; commands=(
+'auth:Report installation and login state' \
+'models:List models reported by agy' \
+'usage:Report account usage' \
+'completion:Generate shell completion' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'agy-cli help commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__auth_commands] )) ||
+_agy-cli__subcmd__help__subcmd__auth_commands() {
+    local commands; commands=(
+'status:' \
+    )
+    _describe -t commands 'agy-cli help auth commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__auth__subcmd__status_commands] )) ||
+_agy-cli__subcmd__help__subcmd__auth__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli help auth status commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__completion_commands] )) ||
+_agy-cli__subcmd__help__subcmd__completion_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli help completion commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__help_commands] )) ||
+_agy-cli__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli help help commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__models_commands] )) ||
+_agy-cli__subcmd__help__subcmd__models_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli help models commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__usage_commands] )) ||
+_agy-cli__subcmd__help__subcmd__usage_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli help usage commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__models_commands] )) ||
+_agy-cli__subcmd__models_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli models commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__usage_commands] )) ||
+_agy-cli__subcmd__usage_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli usage commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_agy-cli" ]; then
+    _agy-cli "$@"
+else
+    compdef _agy-cli agy-cli
+fi

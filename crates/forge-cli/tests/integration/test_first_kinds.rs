@@ -948,7 +948,7 @@ fn test_first_tiers_delivery() {
         "repo",
         "https://github.com/example/project.git",
     );
-    let body = "## Summary\nAdd lookup.\n\n## Acceptance and verification\nLookup returns the item.\n\n## Test changes\nAdd a lookup interface test.\n\n## Test plan\nsh tests/lookup.sh";
+    let body = "## Summary\nAdd lookup.\n\n## Acceptance and verification\nLookup returns the item.\n\n## Test changes\nNone.\n\n## Test plan\nsh tests/lookup.sh";
     fs::write(
         repo.join(".forge-cli.toml"),
         "[test_first]\nrequire = true\n",

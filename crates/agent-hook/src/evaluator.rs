@@ -70,7 +70,7 @@ struct CoordinationHandlerOutcome {
 }
 
 #[derive(Debug)]
-struct ExecutionBudget {
+pub(crate) struct ExecutionBudget {
     children: usize,
     retained_output: usize,
 }
@@ -130,7 +130,7 @@ impl PreparedEvaluation<'_> {
 }
 
 impl ExecutionBudget {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             children: 0,
             retained_output: 0,
@@ -1575,7 +1575,7 @@ fn disposition(action: DecisionAction) -> &'static str {
     }
 }
 
-fn run_session_activity(
+pub(crate) fn run_session_activity(
     request: &NormalizedRequest,
     raw: &[u8],
     execution_budget: &mut ExecutionBudget,

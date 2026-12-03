@@ -218,7 +218,7 @@ const ADOPT_VIEW_MISSING_SECTIONS_JSON: &str = r###"{
 /// Build the canonical Sprint 2 git tempdir: clean worktree on `feat/sample`
 /// tracking `origin/feat/sample` at the same SHA, with the remote URL set to
 /// `https://<host>/<repo_slug>.git` so provider detection lands on GitHub.
-fn make_git_repo() -> TempDir {
+pub(super) fn make_git_repo() -> TempDir {
     let tempdir = TempDir::new().expect("tempdir");
     let repo = tempdir.path().join("repo");
     fs::create_dir_all(&repo).expect("repo dir");
@@ -352,7 +352,7 @@ fn git(repo: &Path, args: &[&str]) {
     }
 }
 
-fn write_full_chain_stub(stub: &StubEnv) -> PathBuf {
+pub(super) fn write_full_chain_stub(stub: &StubEnv) -> PathBuf {
     write_chain_stub(stub, FULL_PR_VIEW_JSON, MERGED_PR_VIEW_JSON, false)
 }
 

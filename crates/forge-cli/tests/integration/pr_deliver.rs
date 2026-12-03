@@ -16,6 +16,48 @@ use super::support::{
 const FORBIDDEN_STUB: &str = "#!/bin/sh\necho 'should not run during dry-run' >&2\nexit 99\n";
 
 #[test]
+fn malformed_declaration_is_rendered_in_live_deliver() {
+    let tempdir = super::pr_deliver_chain::make_git_repo();
+    let repo = tempdir.path().join("repo");
+    let stub = StubEnv::new();
+    let gh = super::pr_deliver_chain::write_full_chain_stub(&stub);
+    let stub = stub.env("FORGE_CLI_GH_BIN", gh.to_string_lossy());
+    for format in ["text", "json"] {
+        let out = run_forge_cli_in(
+            &stub,
+            &[
+                "--provider",
+                "github",
+                "--format",
+                format,
+                "pr",
+                "deliver",
+                "--kind",
+                "feature",
+                "--title",
+                "Update",
+                "--body",
+                "## Summary\nExample\n\n## Test plan\nTests\n\n## Test changes\nTests were updated.",
+                "--head",
+                "feat/sample",
+                "--base",
+                "main",
+                "--no-merge",
+            ],
+            Some(&repo),
+        );
+        assert_eq!(out.code, 65, "{out:?}");
+        let rendered = if format == "text" {
+            &out.stderr
+        } else {
+            &out.stdout
+        };
+        assert!(rendered.contains("Tests were updated."), "{rendered}");
+        assert!(rendered.contains("Example:"), "{rendered}");
+    }
+}
+
+#[test]
 fn pr_deliver_strict_labels_dry_run_rejects_missing_catalog_before_provider() {
     let stub = StubEnv::new().gh_gate_stub(FORBIDDEN_STUB);
     let out = run_forge_cli(
@@ -434,6 +476,68 @@ fn pr_deliver_dry_run_method_override_threads_through_merge_plan() {
         merge_plan.iter().any(|s| s == "--rebase"),
         "expected --rebase in merge plan, got {merge_plan:?}"
     );
+}
+
+#[test]
+fn deliver_dry_run_reports_malformed_declaration_for_feature() {
+    let stub = StubEnv::new().gh_gate_stub(FORBIDDEN_STUB);
+    let out = run_forge_cli(
+        &stub,
+        &[
+            "--provider",
+            "github",
+            "--dry-run",
+            "--format",
+            "json",
+            "pr",
+            "deliver",
+            "--kind",
+            "feature",
+            "--title",
+            "demo",
+            "--head",
+            "feat/demo",
+            "--body",
+            "## Summary\nExample\n\n## Test plan\nTests\n\n## Test changes\nTests were updated.",
+        ],
+    );
+    let env = parse_envelope(&out.stdout);
+    let verdict = env["data"]["local_preflight"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["rule"] == "body_test_changes")
+        .unwrap();
+    let message = verdict["message"].as_str().unwrap();
+    assert_eq!(verdict["ok"], false);
+    assert!(message.contains("Tests were updated."), "{message}");
+    assert!(message.contains("Example:"), "{message}");
+    let text = run_forge_cli(
+        &stub,
+        &[
+            "--provider",
+            "github",
+            "--dry-run",
+            "--format",
+            "text",
+            "pr",
+            "deliver",
+            "--kind",
+            "feature",
+            "--title",
+            "demo",
+            "--head",
+            "feat/demo",
+            "--body",
+            "## Summary\nExample\n\n## Test plan\nTests\n\n## Test changes\nTests were updated.",
+        ],
+    );
+    assert!(
+        text.stderr.contains("Tests were updated."),
+        "{}",
+        text.stderr
+    );
+    assert!(text.stderr.contains("Example:"), "{}", text.stderr);
 }
 
 #[test]

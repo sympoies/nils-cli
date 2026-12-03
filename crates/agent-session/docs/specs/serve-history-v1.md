@@ -258,8 +258,17 @@ routes.
 
 `agent-session previews <id> [--rows N] [--parts v1] [--format json]` prints one
 session's list `last_prompt` projection and its History START and LATEST rows
-without the daemon or a serve credential. It reads only local state, makes no
-writes, and returns nothing beyond what serve already projects.
+without the daemon or a serve credential. It reads local state and returns
+what serve already projects.
+
+The command may atomically update a private `preview-source.json` beside the
+managed session record. The cache holds transcript paths and discovery
+metadata. The normal readers still read prompts and History rows from the
+selected transcript. A change that could affect which transcript is selected
+causes full discovery. A Claude account may share the configured History tree
+through a `projects/` symlink. The cache checks that both paths still resolve
+to the same tree before and after reading. A runtime account with a separate
+tree uses full discovery.
 
 The command shares serve's code. The `last_prompt`, `last_message` and
 `last_prompt_state` fields come from the same enrichment that `GET /sessions`
