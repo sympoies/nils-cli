@@ -28,7 +28,7 @@ These tools are required for common command paths. Each row is anchored to at le
 | `grpcurl` | `api-grpc` unary backend (via `api-testing-core::grpc::runner`); overridable with `GRPCURL_BIN` | Required (for `api-grpc call` / suite gRPC cases) | `brew install grpcurl` |
 | `ffmpeg` | `screen-record` on Linux (X11 + Wayland portal capture, audio mux) | Required on Linux | `brew install ffmpeg` |
 | `codex` | `codex-cli auth login` and `codex-cli agent *` flows | Required for `codex-cli` runtime | Install from official Codex distribution |
-| `agy` | `agy-cli auth status`, `models`, and `usage` | Required for provider queries; authentication reports when it is unavailable | Install the Antigravity CLI |
+| `agy` | `agy-cli auth status`, `models`, and `usage` | Required for provider queries; authentication reports when it is unavailable. Override with `AGY_CLI_BIN` | Install the Antigravity CLI |
 | `claude` | `claude-cli agent *`, `auth *`, `agent resume`, and the native usage fallback; `diag rate-limits` and `auth reset-rate-limits` read its `--version` for the User-Agent | Required for those `claude-cli` flows; the version read falls back to a pinned default | Install from official Claude Code distribution |
 | `claude-cli` | `agent-session serve` Claude generation recovery | Required for automatic verification of a published credential through a live read-only usage request. If unavailable or unverified, the session stays quarantined | Install the matching nils-cli binary |
 | `semantic-commit` | `claude-cli agent commit` and `codex-cli agent commit` safe commit paths | Required for those agent commit flows | Install the matching nils-cli `semantic-commit` binary |

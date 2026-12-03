@@ -142,12 +142,17 @@ fn main() {
                     && value["unparsed_lines"]
                         .as_array()
                         .is_some_and(|lines| !lines.is_empty());
+                let unknown_all_models = value["models"].is_null();
                 let mut envelope = Envelope::success(schema, value);
                 if unknown_usage {
                     envelope = envelope.with_warning("Some usage windows are unknown.");
                 }
                 if unknown_models {
-                    envelope = envelope.with_warning("Some model lines were not recognized.");
+                    envelope = envelope.with_warning(if unknown_all_models {
+                        "The model list is unknown because the output was not recognized."
+                    } else {
+                        "Some model lines were not recognized."
+                    });
                 }
                 println!("{}", serde_json::to_string(&envelope).unwrap());
             } else {
@@ -339,30 +344,48 @@ fn redact(value: &mut Value) {
                     .filter(|c| c.is_ascii_alphanumeric())
                     .flat_map(char::to_lowercase)
                     .collect();
-                if matches!(
-                    key.as_str(),
-                    "token"
-                        | "accesstoken"
-                        | "refreshtoken"
-                        | "idtoken"
-                        | "bearertoken"
-                        | "oauthtoken"
-                        | "sessiontoken"
-                        | "authtoken"
-                        | "apitoken"
-                        | "xapikey"
-                        | "privatekey"
-                        | "sessionid"
-                        | "apikey"
-                        | "authorization"
-                        | "cookie"
-                        | "setcookie"
-                        | "credential"
-                        | "credentials"
-                        | "clientsecret"
-                        | "password"
-                        | "secret"
-                ) {
+                if (key == "tokens" && (value.is_array() || value.is_string()))
+                    || matches!(
+                        key.as_str(),
+                        "token"
+                            | "accesstoken"
+                            | "refreshtoken"
+                            | "idtoken"
+                            | "bearertoken"
+                            | "oauthtoken"
+                            | "csrftoken"
+                            | "devicetoken"
+                            | "securitytoken"
+                            | "githubtoken"
+                            | "personalaccesstoken"
+                            | "tokenvalue"
+                            | "accesstokenvalue"
+                            | "cachedtoken"
+                            | "googleapikey"
+                            | "geminiapikey"
+                            | "secretkey"
+                            | "secretaccesskey"
+                            | "clientsecretkey"
+                            | "appsecret"
+                            | "oauthclientsecret"
+                            | "userpassword"
+                            | "sessiontoken"
+                            | "authtoken"
+                            | "apitoken"
+                            | "xapikey"
+                            | "privatekey"
+                            | "sessionid"
+                            | "apikey"
+                            | "authorization"
+                            | "cookie"
+                            | "setcookie"
+                            | "credential"
+                            | "credentials"
+                            | "clientsecret"
+                            | "password"
+                            | "secret"
+                    )
+                {
                     *value = Value::String("[REDACTED]".into());
                 } else {
                     redact(value);

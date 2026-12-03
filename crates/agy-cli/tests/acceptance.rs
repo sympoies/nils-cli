@@ -341,6 +341,10 @@ fn unrecognized_model_text_is_reported_as_unknown() {
     assert!(output.status.success());
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(value["data"]["models"].is_null());
+    assert_eq!(
+        value["warnings"][0],
+        "The model list is unknown because the output was not recognized."
+    );
     assert!(
         value["warnings"]
             .as_array()
@@ -377,21 +381,40 @@ fn named_credentials_are_masked_without_hiding_token_counts() {
         "x-api-key",
         "private_key",
         "session_id",
+        "csrf_token",
+        "device_token",
+        "security_token",
+        "github_token",
+        "personal_access_token",
+        "token_value",
+        "access_token_value",
+        "cached_token",
+        "google_api_key",
+        "gemini_api_key",
+        "secret_key",
+        "secret_access_key",
+        "client_secret_key",
+        "app_secret",
+        "oauth_client_secret",
+        "user_password",
     ];
     let mut input = serde_json::Map::new();
     for field in fields {
         input.insert(field.into(), Value::String("synthetic-secret".into()));
     }
+    input.insert("tokens".into(), serde_json::json!(["synthetic-secret"]));
     input.insert("input_tokens".into(), 42.into());
     input.insert(
         "token_usage".into(),
-        serde_json::json!({"output_tokens": 17}),
+        serde_json::json!({"output_tokens": 17, "tokens": 9}),
     );
     let (_, value) = run(&dir, &["usage"], &Value::Object(input).to_string(), false);
     for field in fields {
         assert_eq!(value["data"]["raw_usage"][field], "[REDACTED]", "{field}");
     }
+    assert_eq!(value["data"]["raw_usage"]["tokens"], "[REDACTED]");
     assert_eq!(value["data"]["raw_usage"]["input_tokens"], 42);
+    assert_eq!(value["data"]["raw_usage"]["token_usage"]["tokens"], 9);
     assert_eq!(
         value["data"]["raw_usage"]["token_usage"]["output_tokens"],
         17
@@ -435,12 +458,14 @@ fn multiline_version_is_invalid() {
         .env("HOME", dir.path())
         .env("AGY_CLI_BIN", dir.path().join("agy"))
         .env("FAKE_VERSION", "1.0\nextra")
+        .env("FAKE_USAGE", "{}")
         .args(["auth", "status", "--format", "json"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(65));
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["error"]["code"], "invalid-output");
+    assert_eq!(value["error"]["message"], "agy returned an invalid version");
 }
 
 #[test]
