@@ -22,6 +22,9 @@ _agent__session() {
             agent__session,activity)
                 cmd="agent__session__activity"
                 ;;
+            agent__session,agy-acp-bridge)
+                cmd="agent__session__agy__acp__bridge"
+                ;;
             agent__session,attach)
                 cmd="agent__session__attach"
                 ;;
@@ -380,7 +383,7 @@ _agent__session() {
 
     case "${cmd}" in
         agent__session)
-            opts="-h -V --state-dir --host --help --version auth-alert rules start run auto-resume list previews board command attach logs diagnose input send attempt permission notice notice-store drafts glance prepare-shutdown resume resume-move restart clear rebind account refresh title activity work-context broker readiness delegation message metadata workspace lineage work serve codex-app-server-proxy delete tmp completion"
+            opts="-h -V --state-dir --host --help --version auth-alert rules start run auto-resume list previews board command attach logs diagnose input send attempt permission notice notice-store drafts glance prepare-shutdown resume resume-move restart clear rebind account refresh title activity work-context broker readiness delegation message metadata workspace lineage work serve codex-app-server-proxy agy-acp-bridge delete tmp completion"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -713,6 +716,35 @@ _agent__session() {
             case "${prev}" in
                 --format)
                     COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --state-dir)
+                    COMPREPLY=()
+                    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+                        compopt -o plusdirs
+                    fi
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agent__session__agy__acp__bridge)
+            opts="-h --id --state-dir --host --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --id)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --state-dir)
@@ -4848,7 +4880,7 @@ _agent__session() {
                     return 0
                     ;;
                 --agent)
-                    COMPREPLY=($(compgen -W "codex claude" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "codex claude agy" -- "${cur}"))
                     return 0
                     ;;
                 --cwd)
