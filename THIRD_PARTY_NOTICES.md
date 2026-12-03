@@ -3,7 +3,7 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `653d838271ae82989182e207838e70455f97d84330abc9af7e65a9a15da002b5`
+- Cargo.lock SHA256: `e0701ff06deef19a5480218607761c41a4327476687ca9c1a16643b5cb806168`
 - Third-party crates (`source != null`): 477
 
 ## Notice Extraction Policy
@@ -241,7 +241,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### aws-lc-rs 1.18.1
+### aws-lc-rs 1.19.0
 
 - License: `ISC AND (Apache-2.0 OR ISC)`
 - Source: `crates.io`
@@ -249,7 +249,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### aws-lc-sys 0.45.0
+### aws-lc-sys 0.47.0
 
 - License: `ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)`
 - Source: `crates.io`
@@ -477,7 +477,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE.txt`
 
-### clap 4.6.9
+### clap 4.6.10
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -486,7 +486,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### clap_builder 4.6.7
+### clap_builder 4.6.10
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
