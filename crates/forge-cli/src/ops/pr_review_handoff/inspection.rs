@@ -1,8 +1,9 @@
 //! Read-only publication projection using the check gate's semantic owner.
 
+use super::inspect_reads;
 use super::*;
 
-pub(super) fn published<R: BackendRunner>(
+pub(super) fn published<R: BackendRunner + Sync>(
     runner: &R,
     ctx: &ProviderContext,
     number: u64,
@@ -11,12 +12,38 @@ pub(super) fn published<R: BackendRunner>(
     chain: &review_state::ReviewStateChain,
     handoff_created_at: Option<&str>,
 ) -> Result<Option<PublishedApproval>, ForgeError> {
-    let admission = admit_published(runner, ctx, number, url, head, chain, handoff_created_at)
-        .and_then(|admission| {
-            admission
-                .require_policy(latest(chain).map(|h| h.approval_policy).unwrap_or_default())?;
-            Ok(admission)
-        });
+    let author = latest(chain)
+        .map(|h| h.review_author.as_str())
+        .unwrap_or_default();
+    let prefetch = |candidates: &[&pr_reviews::NativeReviewSummary]| {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = candidates
+                .iter()
+                .map(|candidate| {
+                    scope.spawn(move || {
+                        inspect_reads::read_candidate(runner, ctx, number, candidate, author)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("review reader panicked"))
+                .collect()
+        })
+    };
+    let admission = admit_published(
+        runner,
+        ctx,
+        number,
+        url,
+        head,
+        chain,
+        (handoff_created_at, Some(&prefetch)),
+    )
+    .and_then(|admission| {
+        admission.require_policy(latest(chain).map(|h| h.approval_policy).unwrap_or_default())?;
+        Ok(admission)
+    });
     match admission {
         Ok(admission) => Ok(admission.approval),
         // Inspection still exposes ownership while an ordinary admission is

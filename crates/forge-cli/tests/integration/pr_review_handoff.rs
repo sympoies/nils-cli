@@ -2441,3 +2441,123 @@ mod wrong_reviewer;
 mod persistence;
 
 mod current_contract;
+
+#[test]
+fn inspect_long_reply_history_preserves_reads_and_reduces_latency() {
+    let seeded = records(handoff(None), Some(HEAD));
+    let reviews: Vec<Value> = (1..=20)
+        .map(|id| {
+            let mut item = review(HEAD, "pass");
+            item["id"] = json!(format!("REVIEW_{id}"));
+            item["databaseId"] = json!(id);
+            item["url"] = json!(format!(
+                "https://github.com/acme/widgets/pull/7#pullrequestreview-{id}"
+            ));
+            item["body"] = json!("");
+            item
+        })
+        .collect();
+    let baseline =
+        fixture_with_unbound_native_and_comments(HEAD, &seeded, reviews.clone(), None, None);
+    let expected = inspect_handoff(&baseline);
+    assert_eq!(expected.code, 0, "{} {}", expected.stdout, expected.stderr);
+    // Output captured from the sequential implementation on the same fixture.
+    assert_eq!(
+        expected.stdout,
+        concat!(
+            r#"{"schema_version":"cli.forge-cli.pr.review-handoff.v1","ok":true,"data":{"provider":"github","number":7,"url":"https://github.com/acme/widgets/pull/7","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","handoff_digest":"sha256:6115bbf5791d7a5a2859060000d2e19fe33ea138f409133828b1a4780fa38135","state_tip_digest":"sha256:84bad1f9afd25ec2d46e035784ae301a376bd8ddd5223be3db15fba5e6693577","handoff":{"coordinator_digest":"sha256:c7a3ea68d5d5a78cd24d82f6d5fe5d327dc07659f3182bfa6189905a381c86ad","reviewer_digest":"sha256:8cc0ee22564f8406dd3e91959eaba19ff01318d76b73185abb37ce78a15987d8","review_author":"review-app[bot]","base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","assigned_head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","returned_reason":null,"assignment_generation":1,"surrendered":false,"base_ref":"main"},"status":"awaiting-designated-review","approval_policy":"source-pass"}}"#,
+            "\n"
+        )
+    );
+    let stub = fixture_with_unbound_native_and_comments(HEAD, &seeded, reviews, None, None);
+    let script_path = stub.tempdir.path().join("gh");
+    let script = fs::read_to_string(&script_path).unwrap().replace(
+        "case \"$1 $2\" in",
+        "case \"$2\" in repos/acme/widgets/pulls/7/reviews/*) sleep 0.1 ;; esac\ncase \"$1 $2\" in",
+    );
+    fs::write(script_path, script).unwrap();
+    let started = std::time::Instant::now();
+    let output = inspect_handoff(&stub);
+    let elapsed = started.elapsed();
+    assert_eq!(output.code, expected.code);
+    assert_eq!(output.stdout, expected.stdout);
+    assert_eq!(output.stderr, expected.stderr);
+    let mut before: Vec<_> = fs::read_to_string(baseline.tempdir.path().join("calls.log"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let mut after: Vec<_> = fs::read_to_string(stub.tempdir.path().join("calls.log"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    before.sort();
+    after.sort();
+    assert_eq!(before.len(), 45);
+    assert_eq!(after.len(), 45);
+    println!("parallel elapsed: {elapsed:?}");
+    assert_eq!(after, before);
+    assert!(
+        elapsed < std::time::Duration::from_millis(2500),
+        "inspect took {elapsed:?}"
+    );
+}
+
+#[test]
+fn inspect_detects_base_change_between_reads() {
+    let seeded = records(handoff(None), Some(HEAD));
+    let stub = fixture(HEAD, &seeded, vec![]);
+    let script_path = stub.tempdir.path().join("gh");
+    let counter = stub.tempdir.path().join("base-count");
+    let old = format!(r#"*) echo "${{PROVIDER_BASE:-{OLD}}}" ;;"#);
+    let new = format!(
+        r#"*) if [ -f "{}" ]; then echo "{HEAD}"; else touch "{}"; echo "{OLD}"; fi ;;"#,
+        counter.display(),
+        counter.display()
+    );
+    let script = fs::read_to_string(&script_path).unwrap();
+    assert!(script.contains(&old));
+    fs::write(script_path, script.replace(&old, &new)).unwrap();
+    let output = inspect_handoff(&stub);
+    assert_ne!(output.code, 0, "{}", output.stdout);
+    assert!(
+        output.stderr.contains("review_scope_changed")
+            || output.stdout.contains("review_scope_changed"),
+        "{} {}",
+        output.stdout,
+        output.stderr
+    );
+}
+
+#[test]
+fn inspect_discards_error_after_decisive_review() {
+    let seeded = records(handoff(None), Some(HEAD));
+    let mut decisive = review(HEAD, "pass");
+    decisive["id"] = json!("REVIEW_4");
+    decisive["databaseId"] = json!(4);
+    decisive["url"] = json!("https://github.com/acme/widgets/pull/7#pullrequestreview-4");
+    decisive["body"] = json!("invalid report");
+    let baseline = fixture(HEAD, &seeded, vec![decisive.clone()]);
+    let expected = inspect_handoff(&baseline);
+    let mut later = decisive.clone();
+    later["id"] = json!("REVIEW_3");
+    later["databaseId"] = json!(3);
+    later["url"] = json!("https://github.com/acme/widgets/pull/7#pullrequestreview-3");
+    let stub = fixture(HEAD, &seeded, vec![decisive, later]);
+    let path = stub.tempdir.path().join("gh");
+    let script = fs::read_to_string(&path).unwrap().replace(
+        "case \"$1 $2\" in",
+        "if [ \"$2\" = repos/acme/widgets/pulls/7/reviews/3 ]; then exit 99; fi\ncase \"$1 $2\" in",
+    );
+    fs::write(path, script).unwrap();
+    let actual = inspect_handoff(&stub);
+    assert_eq!(actual.code, expected.code);
+    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(actual.stderr, expected.stderr);
+    assert!(
+        fs::read_to_string(stub.tempdir.path().join("calls.log"))
+            .unwrap()
+            .contains("api repos/acme/widgets/pulls/7/reviews/3")
+    );
+}
