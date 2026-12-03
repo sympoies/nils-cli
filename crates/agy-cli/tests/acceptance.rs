@@ -397,6 +397,17 @@ fn named_credentials_are_masked_without_hiding_token_counts() {
         "app_secret",
         "oauth_client_secret",
         "user_password",
+        "bearer",
+        "proxy-authorization",
+        "passwd",
+        "passphrase",
+        "jwt",
+        "session_key",
+        "cookies",
+        "authorization_code",
+        "code_verifier",
+        "device_code",
+        "x-goog-api-key",
     ];
     let mut input = serde_json::Map::new();
     for field in fields {

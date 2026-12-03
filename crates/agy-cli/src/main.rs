@@ -345,45 +345,34 @@ fn redact(value: &mut Value) {
                     .flat_map(char::to_lowercase)
                     .collect();
                 if (key == "tokens" && (value.is_array() || value.is_string()))
+                    || [
+                        "token",
+                        "tokenvalue",
+                        "apikey",
+                        "secret",
+                        "secretkey",
+                        "password",
+                        "authorization",
+                        "cookie",
+                    ]
+                    .iter()
+                    .any(|suffix| key.ends_with(suffix))
                     || matches!(
                         key.as_str(),
-                        "token"
-                            | "accesstoken"
-                            | "refreshtoken"
-                            | "idtoken"
-                            | "bearertoken"
-                            | "oauthtoken"
-                            | "csrftoken"
-                            | "devicetoken"
-                            | "securitytoken"
-                            | "githubtoken"
-                            | "personalaccesstoken"
-                            | "tokenvalue"
-                            | "accesstokenvalue"
-                            | "cachedtoken"
-                            | "googleapikey"
-                            | "geminiapikey"
-                            | "secretkey"
-                            | "secretaccesskey"
-                            | "clientsecretkey"
-                            | "appsecret"
-                            | "oauthclientsecret"
-                            | "userpassword"
-                            | "sessiontoken"
-                            | "authtoken"
-                            | "apitoken"
-                            | "xapikey"
-                            | "privatekey"
+                        "privatekey"
                             | "sessionid"
-                            | "apikey"
-                            | "authorization"
-                            | "cookie"
-                            | "setcookie"
+                            | "secretaccesskey"
                             | "credential"
                             | "credentials"
-                            | "clientsecret"
-                            | "password"
-                            | "secret"
+                            | "bearer"
+                            | "passwd"
+                            | "passphrase"
+                            | "jwt"
+                            | "sessionkey"
+                            | "cookies"
+                            | "authorizationcode"
+                            | "codeverifier"
+                            | "devicecode"
                     )
                 {
                     *value = Value::String("[REDACTED]".into());
