@@ -2557,6 +2557,7 @@ fn state_with_dependencies(
         codex_controls: Arc::new(StdMutex::new(HashMap::new())),
         account_switches: AccountSwitchRegistry::default(),
         session_collector,
+        glance_cache: Default::default(),
         launch_profiles,
         history_catalog,
         retitle: Arc::new(crate::retitle::RetitleService::from_environment()),
@@ -4025,7 +4026,6 @@ async fn healthz_counts_protected_sessions() {
 async fn list_empty_reports_machine_and_open_on_reads() {
     let tmp = tempfile::TempDir::new().unwrap();
     let st = state(tmp.path(), Some(TOKEN), PathBuf::from("tmux"));
-    // No Authorization header: reads are open on loopback.
     let (status, body) = call(router(st.clone()), get("/sessions")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["schema_version"], "cli.agent-session.serve.v1");

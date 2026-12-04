@@ -86,11 +86,11 @@ use crate::{
     CliContext, CliError, ProviderResumeImportArgs, SCHEMA, SessionRecord, SessionRegistryFence,
     SessionTitleState, SessionTitleStateInput, SessionView, StartFailureDisposition,
     WorkdirSearchOptions, archive_session_with_expected_incarnation,
-    canonicalize_structured_title_pair, cleanup_session_delete_tombstones, glance_session,
-    load_session_record, non_empty_env, prepare_session_attachment, profile_unavailable,
-    repo_remote_url_from_cwd, resolve_tmux_bin, resume_session_by_id, search_workdirs,
-    send_auto_resume_input, send_input_serialized, session_clipboard_buffer, session_dir,
-    session_status, start_provider_resume_session, update_session_title_if_revision,
+    canonicalize_structured_title_pair, cleanup_session_delete_tombstones, load_session_record,
+    non_empty_env, prepare_session_attachment, profile_unavailable, repo_remote_url_from_cwd,
+    resolve_tmux_bin, resume_session_by_id, search_workdirs, send_auto_resume_input,
+    send_input_serialized, session_clipboard_buffer, session_dir, session_status,
+    start_provider_resume_session, update_session_title_if_revision,
 };
 use activity_stream::activity_notify_event_relevant;
 
@@ -220,7 +220,7 @@ const RESET_AT_EPOCH_KEYS: &[&str] = &[
 ];
 
 /// Shared daemon state handed to every request handler.
-type SessionCollector =
+pub(super) type SessionCollector =
     Arc<dyn Fn(&CliContext, &Path) -> Result<Vec<SessionView>, CliError> + Send + Sync>;
 
 struct ServeState {
@@ -242,6 +242,7 @@ struct ServeState {
     codex_controls: Arc<StdMutex<HashMap<String, CodexControlEntry>>>,
     account_switches: AccountSwitchRegistry,
     session_collector: SessionCollector,
+    glance_cache: Arc<crate::glance::ReadCache>,
     launch_profiles: AgentLaunchProfiles,
     history_catalog: Arc<HistoryCatalog>,
     retitle: Arc<crate::retitle::RetitleService>,
@@ -297,10 +298,7 @@ impl AccountSwitchRegistry {
     }
 }
 
-fn default_session_collector() -> SessionCollector {
-    Arc::new(|context, tmux_bin| crate::list_sessions_for_serve(context, Some(tmux_bin)))
-}
-
+use crate::session_views::serve_collector as default_session_collector;
 #[derive(Clone, Debug)]
 struct AgentLaunchProfiles {
     entries: Vec<AgentLaunchProfile>,
@@ -1155,6 +1153,7 @@ pub fn run_serve(
             codex_controls: Arc::new(StdMutex::new(HashMap::new())),
             account_switches: AccountSwitchRegistry::default(),
             session_collector,
+            glance_cache: Default::default(),
             launch_profiles,
             history_catalog,
             retitle: Arc::new(crate::retitle::RetitleService::from_environment()),
@@ -5438,7 +5437,8 @@ async fn glance_handler(
         tmux_bin: Some(state.tmux_bin.clone()),
         format: nils_common::cli_contract::OutputFormat::Json,
     };
-    match tokio::task::spawn_blocking(move || glance_session(&context, args)).await {
+    let cache = state.glance_cache.clone();
+    match tokio::task::spawn_blocking(move || crate::glance::cached(&context, args, &cache)).await {
         Ok(Ok(glance)) => envelope_ok(json!({ "machine": state.machine, "glance": glance })),
         Ok(Err(err)) => envelope_err(err),
         Err(_) => join_err(),

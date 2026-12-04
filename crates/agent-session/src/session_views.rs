@@ -1,18 +1,22 @@
 //! Session list traversal; CLI-only request-local usage discovery.
 use super::*;
 
+mod serve_cache;
+pub(super) use serve_cache::serve_collector;
+
 pub(super) fn list_sessions(
     context: &CliContext,
     tmux_bin: Option<&Path>,
 ) -> Result<Vec<SessionView>, CliError> {
-    list_sessions_with_shadow_sampling(context, tmux_bin, false, true)
+    list_sessions_with_shadow_sampling(context, tmux_bin, false, true, None)
 }
 
-pub(super) fn list_sessions_for_serve(
+fn list_sessions_for_serve_cached(
     context: &CliContext,
     tmux_bin: Option<&Path>,
+    cache: &serve_cache::InventoryCache,
 ) -> Result<Vec<SessionView>, CliError> {
-    list_sessions_with_shadow_sampling(context, tmux_bin, true, false)
+    list_sessions_with_shadow_sampling(context, tmux_bin, true, false, Some(cache))
 }
 
 fn list_sessions_with_shadow_sampling(
@@ -20,6 +24,7 @@ fn list_sessions_with_shadow_sampling(
     tmux_bin: Option<&Path>,
     schedule_shadow_sampling: bool,
     query_scoped_usage: bool,
+    cache: Option<&serve_cache::InventoryCache>,
 ) -> Result<Vec<SessionView>, CliError> {
     let mut records = Vec::new();
     let mut query = query_scoped_usage.then(context_usage::Query::default);
@@ -28,6 +33,7 @@ fn list_sessions_with_shadow_sampling(
         tmux_bin,
         schedule_shadow_sampling,
         query.as_mut(),
+        cache,
         &mut |view| {
             records.push(view?);
             Ok(())
@@ -52,7 +58,14 @@ pub(super) fn visit_session_views(
     schedule_shadow_sampling: bool,
     visit: &mut dyn FnMut(Result<SessionView, CliError>) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
-    visit_with_usage(context, tmux_bin, schedule_shadow_sampling, None, visit)
+    visit_with_usage(
+        context,
+        tmux_bin,
+        schedule_shadow_sampling,
+        None,
+        None,
+        visit,
+    )
 }
 
 fn visit_with_usage(
@@ -60,6 +73,7 @@ fn visit_with_usage(
     tmux_bin: Option<&Path>,
     schedule_shadow_sampling: bool,
     mut query: Option<&mut context_usage::Query>,
+    cache: Option<&serve_cache::InventoryCache>,
     visit: &mut dyn FnMut(Result<SessionView, CliError>) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     let sessions_root = context.state_dir.join("sessions");
@@ -69,7 +83,10 @@ fn visit_with_usage(
     let tmux_bin = tmux_bin
         .map(Path::to_path_buf)
         .unwrap_or_else(|| resolve_tmux_bin(None));
-    let tmux_snapshots = tmux_session_snapshots(&tmux_bin);
+    let tmux_snapshots = match cache {
+        Some(cache) => cache.snapshot(&tmux_bin),
+        None => tmux_session_snapshots(&tmux_bin),
+    };
     let coordination_registry = coordination::public_summary_registry_snapshot(context);
     for entry in fs::read_dir(&sessions_root).map_err(|err| {
         CliError::runtime(

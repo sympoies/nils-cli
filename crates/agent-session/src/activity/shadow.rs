@@ -1116,7 +1116,7 @@ mod tests {
         assert!(!path.exists(), "one-shot view launched detached sampling");
 
         let immediate =
-            crate::list_sessions_for_serve(&context, Some(&tmux)).expect("serve collection");
+            (crate::session_views::serve_collector())(&context, &tmux).expect("serve collection");
         assert_eq!(immediate.len(), 1);
         assert!(
             immediate[0]
@@ -1129,7 +1129,7 @@ mod tests {
         assert_eq!(sampled.observation.rule_id, "codex_prompt_visible");
         assert_eq!(sampled.runtime_id, "launch-a");
         let cached =
-            crate::list_sessions_for_serve(&context, Some(&tmux)).expect("cached collection");
+            (crate::session_views::serve_collector())(&context, &tmux).expect("cached collection");
         assert!(
             cached[0]
                 .turn_state

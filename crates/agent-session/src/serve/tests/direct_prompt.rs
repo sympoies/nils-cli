@@ -453,3 +453,20 @@ async fn direct_claude_owner_draft_beside_queued_hint_refuses() {
 
 #[path = "direct_prompt/collapsed_paste.rs"]
 mod collapsed_paste;
+
+#[tokio::test]
+async fn admission_observes_pane_change_after_read_cache_window() {
+    let fixture = DirectFixture::new("claude");
+    let (status, _) = call(
+        router(fixture.state.clone()),
+        get("/sessions/direct-reply/glance"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    fs::write(fixture.tmp.path().join("composer"), "owner draft").unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (status, result) = fixture.submit("prompt", fixture.body("prompt")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{result}");
+    assert_eq!(result["error"]["code"], "composer-not-empty");
+    assert_eq!(fixture.dispatched.load(Ordering::SeqCst), 0);
+}

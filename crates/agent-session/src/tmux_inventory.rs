@@ -15,6 +15,7 @@ struct TmuxSessionSnapshot {
     last_terminal_activity_at: Option<String>,
 }
 
+#[derive(Clone)]
 pub(super) struct TmuxSessionSnapshots {
     pub(super) started_at: Timestamp,
     sessions: BTreeMap<String, TmuxSessionSnapshot>,
