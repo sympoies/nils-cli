@@ -89,7 +89,10 @@ coverage of already-correct behavior. For example, add an assertion for a
 previously untested return value in an existing dedicated test file, or add a
 new test case in a dedicated test file. Include
 `## Test changes` in the body and use `None.` when the detector reports no
-findings. Record the focused run and ordinary validation in `## Test plan`.
+findings. For a declaration too large for the body, commit the rows and use a
+repository-relative `Declaration file: <path>` reference; see the
+[test-change admission guide](../../crates/forge-cli/docs/specs/test-change-admission-v1.md).
+Record the focused run and ordinary validation in `## Test plan`.
 
 Use a `fix/` branch and `--kind bug` when replacing a flaky fixed wait with
 synchronization or correcting an input fixture. Record the reproduction or
