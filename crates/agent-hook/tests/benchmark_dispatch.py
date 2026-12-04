@@ -51,6 +51,28 @@ if len(sys.argv) > 3 and sys.argv[3] == "compare":
                 assert "session-coordination-guard.py" in [
                     module[0] for module in row["modules"]
                 ]
+        for standalone, shared in zip(*runs):
+            if standalone["case"] in ("handler-failure", "handler-missing"):
+                continue
+            assert len({module[3] for module in standalone["modules"]}) == len(
+                standalone["modules"]
+            )
+            assert len({module[3] for module in shared["modules"]}) == 1
+    else:
+        # Uninstrumented output measures decisions without probe overhead;
+        # verify separately that the shared arm actually used one process.
+        subprocess.run(
+            [
+                sys.executable,
+                __file__,
+                str(binary),
+                str(kit),
+                "compare",
+                "--instrument",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
     sys.exit(0)
 batch = len(sys.argv) > 3 and sys.argv[3] == "batch"
 instrument = "--instrument" in sys.argv[3:]
@@ -74,7 +96,7 @@ finally:
         cpu = own.ru_utime + own.ru_stime + children.ru_utime + children.ru_stime
         if os.environ["FIXTURE_BATCH"] == "1":
             cpu -= start_own.ru_utime + start_own.ru_stime + start_children.ru_utime + start_children.ru_stime
-        f.write(json.dumps([Path(__file__).name, count, cpu]) + "\\n")
+        f.write(json.dumps([Path(__file__).name, count, cpu, os.getpid()]) + "\\n")
 """
 with tempfile.TemporaryDirectory(prefix="hook-bench-", dir="/tmp") as directory:
     root = Path(directory).resolve()
@@ -238,7 +260,7 @@ with tempfile.TemporaryDirectory(prefix="hook-bench-", dir="/tmp") as directory:
         helper_processes = len(helper_log.read_bytes()) if helper_log.exists() else 0
         observed_processes = None
         if instrument:
-            handler_processes = int(bool(rows)) if batch else len(rows)
+            handler_processes = len({row[3] for row in rows})
             observed_processes = (
                 handler_processes + sum(row[1] for row in rows) + helper_processes
             )
