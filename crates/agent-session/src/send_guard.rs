@@ -270,31 +270,36 @@ impl Admission<'_> {
                         && pasted_text.is_some_and(|text| text.contains('\n'))));
             let mut paste_landing = false;
             let input = if join_wrapped {
-                capture_notice_pane(self.tmux_bin, target, timeout).and_then(|(pane, cursor)| {
-                    reason = send_submit::exact_composer_observation(&self.record.agent, &pane)
-                        .err()
-                        .unwrap_or(send_submit::Unobserved::PasteNotVerified);
-                    let input = observation.pasted_composer_input(&pane, pasted_text, stage)?;
-                    if self.record.agent == "claude"
-                        && pasted_text.is_some_and(|expected| {
-                            send_submit::composer_holds("claude", &input, expected)
-                        })
-                    {
-                        reason = send_submit::Unobserved::CaptureFailed;
-                        let normal = capture_styled(self.tmux_bin, target, timeout)?;
-                        reason = send_submit::Unobserved::PasteNotVerified;
-                        if !send_submit::known_multiline_cursor_holds(
-                            "claude",
-                            &normal,
-                            cursor,
-                            pasted_text?,
-                        ) {
-                            return None;
+                capture_notice_pane(self.tmux_bin, target, timeout, self.args.notice_envelope)
+                    .and_then(|(pane, cursor)| {
+                        reason = send_submit::exact_composer_observation(&self.record.agent, &pane)
+                            .err()
+                            .unwrap_or(send_submit::Unobserved::PasteNotVerified);
+                        let input = observation.pasted_composer_input(&pane, pasted_text, stage)?;
+                        if self.record.agent == "claude"
+                            && pasted_text.is_some_and(|expected| {
+                                send_submit::composer_holds("claude", &input, expected)
+                            })
+                        {
+                            reason = send_submit::Unobserved::CaptureFailed;
+                            let normal = if self.args.notice_envelope {
+                                capture_styled(self.tmux_bin, target, timeout)?
+                            } else {
+                                pane.clone()
+                            };
+                            reason = send_submit::Unobserved::PasteNotVerified;
+                            if !send_submit::known_multiline_cursor_holds(
+                                "claude",
+                                &normal,
+                                cursor,
+                                pasted_text?,
+                            ) {
+                                return None;
+                            }
+                            observation.identity(stage).ok()?;
                         }
-                        observation.identity(stage).ok()?;
-                    }
-                    Some(input)
-                })
+                        Some(input)
+                    })
             } else {
                 let pane = capture_styled(self.tmux_bin, target, timeout);
                 if let Some(pane) = &pane {
@@ -694,15 +699,14 @@ fn capture_notice_pane(
     tmux_bin: &Path,
     target: &str,
     timeout: Duration,
+    join_wrapped: bool,
 ) -> Option<(String, (usize, usize))> {
     let mut command = std::process::Command::new(tmux_bin);
+    command.args(["capture-pane", "-p", "-e", "-N", "-T"]);
+    if join_wrapped {
+        command.arg("-J");
+    }
     command.args([
-        "capture-pane",
-        "-p",
-        "-e",
-        "-N",
-        "-T",
-        "-J",
         "-t",
         target,
         ";",

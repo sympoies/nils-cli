@@ -1,5 +1,6 @@
 //! Gate a multi-line paste inside the tmux server command queue.
 use crate::{CliError, run_output_with_timeout_and_strict_cap};
+use serde_json::json;
 use std::{path::Path, process::Command, time::Duration};
 
 pub(super) fn paste(
@@ -17,7 +18,9 @@ pub(super) fn paste(
         return Err(CliError::runtime(
             "send-multiline-target-unverifiable",
             "multi-line paste target cannot be verified",
-            None,
+            Some(
+                json!({"stage":"admission", "pasted":false, "submitted":false, "dispatched":false}),
+            ),
         ));
     }
     let command =
@@ -47,7 +50,9 @@ pub(super) fn paste(
         return Err(CliError::runtime(
             "send-bracketed-paste-unavailable",
             "enable bracketed paste or send one line",
-            None,
+            Some(
+                json!({"stage":"admission", "pasted":false, "submitted":false, "dispatched":false}),
+            ),
         ));
     }
     Err(CliError::runtime(

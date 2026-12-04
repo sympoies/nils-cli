@@ -293,8 +293,8 @@ A guarded single-row text-and-key send drops trailing line breaks before paste.
 Other guarded terminal sends refuse inner line breaks with `send-text-multiline`,
 except for Claude prompts admitted with an idle-ready boundary and an empty
 composer. That path checks bracketed-paste mode at the tmux paste, then verifies
-the complete composer rows and cursor before Enter. It refuses control characters
-and refuses rather than submitting if the paste or composer cannot be verified.
+the complete unwrapped composer rows and cursor in one observation before Enter.
+It refuses control characters and unprovable layouts without submitting.
 
 The guarded post-paste check uses the full visible text, rather than the
 unguarded submission classifier's prefix matching, ignoring only Claude's
