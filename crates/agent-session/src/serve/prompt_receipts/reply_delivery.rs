@@ -140,7 +140,7 @@ fn observe(context: &CliContext, tmux: &Path, id: &str, expected: &str, deadline
         return;
     }
     let store = Store::new(context, &record.id, expected, &lock);
-    match probe(context, &record, tmux, deadline) {
+    match probe(context, &record, tmux, deadline, &store) {
         Ok(observation) if Instant::now() < deadline => {
             let _ = store.observe(observation);
         }
@@ -155,6 +155,7 @@ fn probe(
     record: &SessionRecord,
     tmux: &Path,
     deadline: Instant,
+    store: &Store<'_>,
 ) -> Result<IdleObservation, CliError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero()
@@ -193,6 +194,7 @@ fn probe(
         record,
         identity(context, record).ok_or_else(stale_identity)?,
         admission.stopped_idle.borrow().is_some(),
+        store,
     )
 }
 
@@ -217,6 +219,7 @@ fn terminal_observation(
     record: &SessionRecord,
     identity: VerifiedIdentity,
     admitted_stop: bool,
+    store: &Store<'_>,
 ) -> Result<IdleObservation, CliError> {
     let state = activity::bound_claude_state(context, record).ok_or_else(unobservable)?;
     if !(state.phase == activity::TurnPhase::Waiting && state.current_turn.is_none()
@@ -246,12 +249,22 @@ fn terminal_observation(
             .ok_or_else(unobservable)?,
         _ => return Err(unobservable()),
     };
-    Ok(IdleObservation {
+    let mut observation = IdleObservation {
         binding: identity.binding,
         conversation: identity.conversation,
         position,
         turn: super::store::digest(&turn),
-    })
+    };
+    if state.current_turn.is_none()
+        && state
+            .last_turn
+            .as_ref()
+            .is_some_and(|last| last.started_at.is_none())
+        && let Some(position) = store.prior_position(&observation)?
+    {
+        observation.position = position;
+    }
+    Ok(observation)
 }
 
 pub(crate) fn check(
@@ -334,7 +347,7 @@ pub(crate) fn consume(
                 Ok(observation)
             }
             AdmittedInput::Terminal { stopped, .. } => {
-                terminal_observation(context, record, identity, stopped)
+                terminal_observation(context, record, identity, stopped, &store)
             }
         });
     match observed {

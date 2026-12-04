@@ -618,3 +618,27 @@ async fn idle_boundary_repair_keeps_a_spent_watermark_after_account_rebind() {
     assert_ne!(boundary(&app).await["token"], before["token"]);
     assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn claude_missing_completed_start_recovers_prior_boundary() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let (state, _launch, record) = claude_fixture(temp.path());
+    let _ = observe_claude(&state, &record).await;
+    let dir = crate::session_dir(&state.context, CLAUDE);
+    let activity_path = dir.join("activity.json");
+    let mut activity: Value = serde_json::from_slice(&fs::read(&activity_path).unwrap()).unwrap();
+    let started = activity["state"]["last_turn"]["started_at"]
+        .as_str()
+        .unwrap()
+        .parse::<jiff::Timestamp>()
+        .unwrap();
+    activity["state"]["last_turn"]["started_at"] = Value::Null;
+    fs::write(&activity_path, serde_json::to_vec(&activity).unwrap()).unwrap();
+    let path = dir.join("idle-ready-boundary.json");
+    let mut prior: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    prior["observation"]["position"] = json!(u64::try_from(started.as_nanosecond()).unwrap());
+    prior["state"] = json!("invalidated");
+    fs::write(&path, serde_json::to_vec(&prior).unwrap()).unwrap();
+    let available = observe_claude(&state, &record).await;
+    assert_ne!(available.token, prior["token"].as_str().unwrap());
+}

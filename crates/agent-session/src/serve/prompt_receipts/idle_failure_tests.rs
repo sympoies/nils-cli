@@ -184,6 +184,10 @@ fn idle_ready_boundary_requires_turn_progress_after_consumption() {
     assert_eq!(store.observe(rebound).unwrap(), None);
     let regressed = idle_observation("control-one", 0, "previous-turn");
     assert_eq!(store.observe(regressed).unwrap(), None);
+    let non_advancing = idle_observation("control-one", 1, "different-turn");
+    assert_eq!(store.observe(non_advancing).unwrap(), None);
+    let backwards_same_turn = idle_observation("control-one", 0, "turn-one");
+    assert_eq!(store.observe(backwards_same_turn).unwrap(), None);
 
     let completed = idle_observation("control-two", 2, "turn-two");
     let second = store.observe(completed.clone()).unwrap().unwrap();
