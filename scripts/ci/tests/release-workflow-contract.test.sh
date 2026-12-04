@@ -51,6 +51,25 @@ assert_contains .github/workflows/release.yml 'releaseId: Number(process.env.REL
 assert_not_contains .github/workflows/release.yml 'generate_release_notes: true' \
   "release body uses curated notes without generated replacement"
 
+release_job="$(awk '/^  release:$/ { inside = 1; next } inside && /^  [a-z_]+:$/ { exit } inside { print }' .github/workflows/release.yml)"
+verify_step="$(printf '%s\n' "$release_job" | awk '/^      - name: Verify published release notes$/ { inside = 1; next } inside && /^      - name:/ { exit } inside { print }')"
+assert_contains <(printf '%s\n' "$verify_step") 'RELEASE_ID: ${{ steps.publish.outputs.id }}' \
+  "verification is bound to the published release"
+assert_contains <(printf '%s\n' "$verify_step") "require('./.github/scripts/verify-release-notes.cjs')" \
+  "verification imports the read-back helper"
+assert_not_contains <(printf '%s\n' "$verify_step") 'if:' \
+  "verification is not conditional"
+assert_not_contains <(printf '%s\n' "$verify_step") 'continue-on-error:' \
+  "verification failures cannot be ignored"
+assert_contains <(printf '%s\n' "$verify_step") 'await verifyReleaseNotes({ github, context, releaseId: Number(process.env.RELEASE_ID) });' \
+  "verification invokes the helper using the published id"
+assert_contains <(printf '%s\n' "$verify_step") 'uses: actions/github-script@v9' \
+  "verification executes the script"
+if [[ "$release_job" != *'id: publish'*'name: Verify published release notes'* ]]; then
+  echo "FAIL: verification must follow publication in the release job" >&2
+  exit 1
+fi
+
 # Exercise preparation against synthetic release notes without touching a release.
 notes_fixture="$(mktemp -d)"
 trap 'rm -rf "$notes_fixture"' EXIT
@@ -61,7 +80,7 @@ printf '# Curated release\n\n## Upgrade notes\nNone.\n' > "$notes_fixture/docs/r
 const assert = require('node:assert/strict');
 const { verifyReleaseNotes } = require(process.argv[2]);
 const context = { ref: 'refs/tags/v9.8.7', repo: { owner: 'example', repo: 'example' } };
-let body = '# Curated release\n\n## Upgrade notes\nNone.';
+let body = '# Curated release   \n\n## Upgrade notes\nNone.';
 let writes = 0;
 let repairWorks = true;
 const github = { rest: { repos: {
@@ -71,7 +90,7 @@ const github = { rest: { repos: {
   },
   updateRelease: async (args) => {
     writes++;
-    assert.equal(args.body, '# Curated release\n\n## Upgrade notes\nNone.\n');
+    assert.deepEqual(args, { owner: 'example', repo: 'example', release_id: 42, body: '# Curated release\n\n## Upgrade notes\nNone.\n' });
     if (repairWorks) body = args.body;
   },
 } } };
