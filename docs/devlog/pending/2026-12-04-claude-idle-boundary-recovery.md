@@ -4,7 +4,7 @@
 ### Result
 
 - Preserve an observed Claude turn position when its completed projection omits
-  the start time.
+  the start time. Preserve the last known start across repeated Claude completions.
 
 ### Why / context
 
@@ -14,7 +14,8 @@
 ### Evidence
 
 - Regression coverage exercises a previously invalidated boundary and retains
-  existing turn-ordering guards.
+  existing turn-ordering guards; settled Stop replays verify that intervening
+  work rejects a stale token.
 
 ### Links
 
