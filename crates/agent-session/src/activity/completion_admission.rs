@@ -125,7 +125,16 @@ pub(super) fn close_turn(document: &mut ActivityDocument, event: &TurnEvent, at:
             .as_ref()
             .and_then(|turn| turn.provider_turn_id.clone())
             .or_else(|| event.provider_turn_id.clone()),
-        started_at: current.map(|turn| turn.started_at),
+        started_at: current.map(|turn| turn.started_at).or_else(|| {
+            (event.provider == AgentKind::Claude.as_str())
+                .then_some(document.state.last_turn.as_ref())
+                .flatten()
+                .filter(|last| {
+                    event.provider_turn_id.is_some()
+                        && last.provider_turn_id == event.provider_turn_id
+                })
+                .and_then(|last| last.started_at.clone())
+        }),
         completed_at: at.to_string(),
         outcome: if event.kind == TurnEventKind::TurnFailed {
             "failed".to_string()

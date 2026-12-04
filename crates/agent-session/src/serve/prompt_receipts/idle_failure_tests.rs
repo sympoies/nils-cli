@@ -184,6 +184,10 @@ fn idle_ready_boundary_requires_turn_progress_after_consumption() {
     assert_eq!(store.observe(rebound).unwrap(), None);
     let regressed = idle_observation("control-one", 0, "previous-turn");
     assert_eq!(store.observe(regressed).unwrap(), None);
+    let non_advancing = idle_observation("control-one", 1, "different-turn");
+    assert_eq!(store.observe(non_advancing).unwrap(), None);
+    let backwards_same_turn = idle_observation("control-one", 0, "turn-one");
+    assert_eq!(store.observe(backwards_same_turn).unwrap(), None);
 
     let completed = idle_observation("control-two", 2, "turn-two");
     let second = store.observe(completed.clone()).unwrap().unwrap();
@@ -308,4 +312,33 @@ fn idle_ready_boundary_refuses_to_replace_an_unreadable_record() {
     );
     assert!(projected(&context, id, incarnation, &observation.binding).is_err());
     assert_eq!(fs::read(path).unwrap(), b"null");
+}
+
+#[test]
+fn claude_prior_position_requires_matching_identity_turn_and_forward_time() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let context = boundary_context(&temp);
+    let lock = crate::acquire_session_record_lock(&context, "boundary-fixture").unwrap();
+    let store = idle_boundary::Store::new(&context, "boundary-fixture", "runtime-one", &lock);
+    let prior = idle_observation("control-one", 10, "turn-one");
+    store.observe(prior.clone()).unwrap().unwrap();
+    let mut completed = prior.clone();
+    completed.position = 20;
+    assert_eq!(store.prior_position(&completed).unwrap(), Some(10));
+    let mut different_binding = completed.clone();
+    different_binding.binding = store::digest(&"other-binding");
+    let mut different_conversation = completed.clone();
+    different_conversation.conversation = store::digest(&"other-conversation");
+    let mut different_turn = completed.clone();
+    different_turn.turn = store::digest(&"other-turn");
+    let mut backwards = completed;
+    backwards.position = 9;
+    for observation in [
+        different_binding,
+        different_conversation,
+        different_turn,
+        backwards,
+    ] {
+        assert_eq!(store.prior_position(&observation).unwrap(), None);
+    }
 }

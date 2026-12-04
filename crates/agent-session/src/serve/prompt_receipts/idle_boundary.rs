@@ -115,6 +115,22 @@ impl<'a> Store<'a> {
         Ok(Some(record.boundary()))
     }
 
+    /// Reuse a verified turn position when the provider omits its start time.
+    pub(crate) fn prior_position(
+        &self,
+        observation: &IdleObservation,
+    ) -> Result<Option<u64>, CliError> {
+        Ok(self
+            .read()?
+            .filter(|record| {
+                record.observation.binding == observation.binding
+                    && record.observation.conversation == observation.conversation
+                    && record.observation.turn == observation.turn
+                    && record.observation.position <= observation.position
+            })
+            .map(|record| record.observation.position))
+    }
+
     pub(crate) fn invalidate(&self) -> Result<(), CliError> {
         if let Some(record) = self.read()? {
             self.invalidate_record(&record)?;

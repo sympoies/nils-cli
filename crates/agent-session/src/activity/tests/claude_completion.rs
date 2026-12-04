@@ -346,3 +346,23 @@ fn qualifying_stop_requires_a_fresh_runtime_and_revision_bound_structured_idle()
         }
     }
 }
+
+#[test]
+fn repeated_claude_completion_preserves_same_turn_start() {
+    let mut document = document();
+    document.state.last_turn = Some(LastTurn {
+        provider_turn_id: Some("turn-one".into()),
+        started_at: Some("2026-01-01T00:00:00Z".into()),
+        completed_at: "2026-01-01T00:00:01Z".into(),
+        outcome: "completed".into(),
+        extra: Map::new(),
+    });
+    let mut completion = event(TurnEventKind::TurnCompleted, "idle-again");
+    completion.provider = "claude".into();
+    completion.provider_turn_id = Some("turn-one".into());
+    completion_admission::close_turn(&mut document, &completion, "2026-01-01T00:00:02Z");
+    assert_eq!(
+        document.state.last_turn.unwrap().started_at.as_deref(),
+        Some("2026-01-01T00:00:00Z")
+    );
+}
