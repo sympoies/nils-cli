@@ -289,10 +289,12 @@ returns for each, and runs in the normal test suite. A case is added only from
 a sanitized real capture or from a named edit of one. The corpus is not proof
 for provider builds it does not hold.
 
-A guarded text-and-key send drops trailing line breaks before it pastes, since a
-submitted prompt ignores them and a pasted break would add a composer row that
-cannot be read back exactly. A line break anywhere else is refused before paste
-with `send-text-multiline`.
+A guarded single-row text-and-key send drops trailing line breaks before paste.
+Other guarded terminal sends refuse inner line breaks with `send-text-multiline`,
+except for Claude prompts admitted with an idle-ready boundary and an empty
+composer. That path checks bracketed-paste mode at the tmux paste, then verifies
+the logical and physical composer rows and cursor in one observation before Enter.
+It refuses control characters and unprovable layouts without submitting.
 
 The guarded post-paste check uses the full visible text, rather than the
 unguarded submission classifier's prefix matching, ignoring only Claude's
@@ -571,7 +573,10 @@ included in refusal output. Use `--format json` to consume `error.code` and
 | `send-composer-not-empty` | A visible draft exists before paste. |
 | `send-composer-unobservable` | The composer cannot be read exactly. |
 | `send-composer-mismatch` | After paste, the composer differs from the submitted text. |
-| `send-text-multiline` | Guarded text with a line break other than a trailing one; refused before paste. |
+| `send-text-multiline` | Guarded multiline text is unsupported on this path or contains unsafe controls; refused before paste. |
+| `send-bracketed-paste-unavailable` | The pane has not enabled bracketed paste; enable it or send one line. |
+| `send-multiline-target-unverifiable` | The multiline paste target cannot be safely identified. |
+| `send-multiline-paste-unobservable` | The paste result is uncertain; inspect the composer before retrying. |
 | `send-guard-observation-timeout` | The bounded guard observation budget expired. |
 | `send-guard-unsupported` | The provider/runtime cannot perform a requested observation. |
 | `send-idempotency-key-used` | This stable session already contains the delivery claim. |

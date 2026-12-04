@@ -26,6 +26,14 @@ pub(crate) fn exact_composer_observation(agent: &str, pane: &str) -> Result<Stri
 /// logical cursor path before treating them as owned input.
 pub(crate) fn known_multiline_input(agent: &str, pane: &str, expected: &str) -> Option<String> {
     crate::notice::parse_notice(expected)?;
+    known_multiline_prompt_input(agent, pane, expected)
+}
+
+pub(crate) fn known_multiline_prompt_input(
+    agent: &str,
+    pane: &str,
+    expected: &str,
+) -> Option<String> {
     let visual = expected.replace("\r\n", "\n");
     if visual.contains('\r') {
         return None;
