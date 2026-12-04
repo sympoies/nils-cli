@@ -63,6 +63,14 @@ fn main() {
         println!();
         return;
     }
+    if std::env::args_os().skip(1).collect::<Vec<_>>() == ["auth"] {
+        Cli::command()
+            .try_get_matches_from(["agy-cli", "auth", "--help"])
+            .unwrap_err()
+            .print()
+            .expect("print help");
+        return;
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(err) => {
@@ -134,14 +142,17 @@ fn main() {
                     && value["unparsed_lines"]
                         .as_array()
                         .is_some_and(|lines| !lines.is_empty());
+                let unknown_all_models = value["models"].is_null();
                 let mut envelope = Envelope::success(schema, value);
                 if unknown_usage {
                     envelope = envelope.with_warning("Some usage windows are unknown.");
                 }
                 if unknown_models {
-                    envelope = envelope.with_warning(
-                        "The model list is unknown because the output was not recognized.",
-                    );
+                    envelope = envelope.with_warning(if unknown_all_models {
+                        "The model list is unknown because the output was not recognized."
+                    } else {
+                        "Some model lines were not recognized."
+                    });
                 }
                 println!("{}", serde_json::to_string(&envelope).unwrap());
             } else {
@@ -168,7 +179,9 @@ fn main() {
 
 type ResultValue = Result<Value, (&'static str, &'static str, i32)>;
 fn invoke(args: &[&str]) -> Result<Output, (&'static str, &'static str, i32)> {
-    let bin = std::env::var_os("AGY_CLI_BIN").unwrap_or_else(|| "agy".into());
+    let bin = std::env::var_os("AGY_CLI_BIN")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "agy".into());
     let mut command = Command::new(bin);
     command.args(args).stdin(Stdio::null());
     output_with_limits(&mut command, Duration::from_secs(3), 64 * 1024).map_err(|e| match e {
@@ -221,7 +234,7 @@ fn auth() -> ResultValue {
     let version = std::str::from_utf8(&version.stdout)
         .map_err(|_| ("invalid-output", "agy returned an invalid version", 65))?
         .trim();
-    if version.is_empty() {
+    if version.is_empty() || version.lines().count() != 1 {
         return Err(("invalid-output", "agy returned an invalid version", 65));
     }
     match checked(&["usage", "--json"]) {
@@ -331,24 +344,37 @@ fn redact(value: &mut Value) {
                     .filter(|c| c.is_ascii_alphanumeric())
                     .flat_map(char::to_lowercase)
                     .collect();
-                if matches!(
-                    key.as_str(),
-                    "token"
-                        | "accesstoken"
-                        | "refreshtoken"
-                        | "idtoken"
-                        | "bearertoken"
-                        | "oauthtoken"
-                        | "apikey"
-                        | "authorization"
-                        | "cookie"
-                        | "setcookie"
-                        | "credential"
-                        | "credentials"
-                        | "clientsecret"
-                        | "password"
-                        | "secret"
-                ) {
+                if (key == "tokens" && (value.is_array() || value.is_string()))
+                    || [
+                        "token",
+                        "tokenvalue",
+                        "apikey",
+                        "secret",
+                        "secretkey",
+                        "password",
+                        "authorization",
+                        "cookie",
+                    ]
+                    .iter()
+                    .any(|suffix| key.ends_with(suffix))
+                    || matches!(
+                        key.as_str(),
+                        "privatekey"
+                            | "sessionid"
+                            | "secretaccesskey"
+                            | "credential"
+                            | "credentials"
+                            | "bearer"
+                            | "passwd"
+                            | "passphrase"
+                            | "jwt"
+                            | "sessionkey"
+                            | "cookies"
+                            | "authorizationcode"
+                            | "codeverifier"
+                            | "devicecode"
+                    )
+                {
                     *value = Value::String("[REDACTED]".into());
                 } else {
                     redact(value);
