@@ -417,7 +417,7 @@ older run can overwrite a newer version. After resolving the problem, use
 | Job | Limit |
 | --- | --- |
 | Change detection | 60 minutes |
-| Linux CI validation (`ci.yml`) | 50 minutes |
+| Linux CI validation (`ci.yml`) | 130 minutes |
 | Linux full validation (`full-validation.yml`) | 56 minutes |
 | Linux containment | 25 minutes |
 | Dependency policy | 15 minutes |
@@ -427,8 +427,14 @@ older run can overwrite a newer version. After resolving the problem, use
 | Final full-validation gate | 5 minutes |
 | Release invocation authorization | 35 minutes |
 
-A release queue entry runs the Linux and the two macOS partition jobs in
-parallel before the required `test` job. In the [v1.40.8 version PR merge-group
+A merge-group entry runs the required `test` job beside the Linux and the two
+macOS partition jobs. Its last step waits until 120 minutes after the job start
+for the final full-validation gate, so a recovered hosted macOS runner retry
+adds no Linux time. The wait fails closed unless the gate succeeded for the exact
+run attempt and commit.
+
+Before that change, a release queue entry ran the Linux and the two macOS
+partition jobs in parallel before the required `test` job. In the [v1.40.8 version PR merge-group
 run](https://github.com/sympoies/nils-cli/actions/runs/41797597406), the entry
 took 31.4 minutes end to end. The Linux full-validation `test` job was the
 critical path at 28.5 minutes; the macOS partitions took 26.1 and 17.7 minutes,
