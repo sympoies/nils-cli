@@ -283,6 +283,14 @@ fn claude_fixture(root: &Path) -> (Arc<ServeState>, String, SessionRecord) {
     const CONVERSATION: &str = "fixture-provider-conversation";
     let launch = seed_claude_prompt_session(root, CLAUDE);
     let tmux = guard_tmux(root, CLAUDE);
+    let script = fs::read_to_string(&tmux).unwrap();
+    let old_capture =
+        "print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')";
+    let new_capture = "rows = text.split('\\n')\n    if (root / 'omit-paste-row').exists() and len(rows) > 1: rows.pop(1)\n    print('────────────────────────────\\n❯ ' + rows[0] + ''.join('\\n  ' + row for row in rows[1:]) + '\\n────────────────────────────')\n    if 'display-message' in args: print(str(2 + len(rows[-1])) + ' ' + str(len(rows)))";
+    assert!(script.contains(old_capture));
+    let script = script.replace(old_capture, new_capture);
+    let script = script.replace("if args[0] == 'paste-buffer':", "if args[0] == 'if-shell':\n    if (root / 'bracket-disabled').exists(): print('unavailable'); sys.exit(0)\n    (root / 'composer').write_bytes((root / 'buffer').read_bytes())\n    print('pasted'); sys.exit(0)\nif args[0] == 'paste-buffer':");
+    fs::write(&tmux, script).unwrap();
     let state = state_for_list(root, tmux, &[CLAUDE]);
     let context = &state.context;
     let mut record = load_session_record(context, CLAUDE).unwrap();
@@ -484,7 +492,7 @@ async fn idle_boundary_repair_refuses_late_terminal_ingress_before_paste() {
         &format!("{}:0.0", record.tmux_session),
         &prompt,
         crate::PANE_INPUT_COMMAND_TIMEOUT,
-        crate::PasteMode::Bracketed,
+        (crate::PasteMode::Bracketed, false),
         || {
             prompt_receipts::reply_delivery::consume(
                 ctx,
@@ -617,4 +625,108 @@ async fn idle_boundary_repair_keeps_a_spent_watermark_after_account_rebind() {
         .store(true, Ordering::SeqCst);
     assert_ne!(boundary(&app).await["token"], before["token"]);
     assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn idle_boundary_claude_multiline_submits_intact_once() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = temp.path();
+    let (state, launch, record) = claude_fixture(root);
+    let available = observe_claude(&state, &record).await;
+    let app = router(state);
+    let uri = format!("/sessions/{CLAUDE}/prompt/v2");
+    let mut body = request(&launch, "multiline", &json!(available.token));
+    body["text"] = json!("first line\nsecond line");
+    let (status, response) = call(app, post_json(&uri, Some(TOKEN), body)).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(
+        fs::read_to_string(root.join("submitted")).unwrap(),
+        "first line\nsecond line"
+    );
+    assert_eq!(fs::read_to_string(root.join("enter-count")).unwrap(), "1");
+}
+
+#[tokio::test]
+async fn idle_boundary_claude_multiline_unverified_never_submits() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = temp.path();
+    let (state, launch, record) = claude_fixture(root);
+    let available = observe_claude(&state, &record).await;
+    let app = router(state);
+    fs::write(root.join("omit-paste-row"), "").unwrap();
+    let uri = format!("/sessions/{CLAUDE}/prompt/v2");
+    let mut body = request(&launch, "unverified", &json!(available.token));
+    body["text"] = json!("first line\nsecond line");
+    let (status, response) = call(app, post_json(&uri, Some(TOKEN), body)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{response}");
+    assert!(!root.join("submitted").exists());
+    assert!(!root.join("enter-count").exists());
+}
+
+#[tokio::test]
+async fn idle_boundary_claude_multiline_requires_bracketed_paste() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = temp.path();
+    let (state, launch, record) = claude_fixture(root);
+    let available = observe_claude(&state, &record).await;
+    let app = router(state);
+    fs::write(root.join("bracket-disabled"), "").unwrap();
+    let uri = format!("/sessions/{CLAUDE}/prompt/v2");
+    let mut body = request(&launch, "no-bracket", &json!(available.token));
+    body["text"] = json!("first line\nsecond line");
+    let (status, response) = call(app, post_json(&uri, Some(TOKEN), body)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{response}");
+    assert!(!root.join("submitted").exists());
+    assert!(!root.join("enter-count").exists());
+    assert_eq!(fs::read_to_string(root.join("composer")).unwrap(), "");
+}
+
+#[tokio::test]
+async fn idle_boundary_claude_multiline_rejects_stale_or_busy() {
+    for busy in [false, true] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path();
+        let (state, launch, record) = claude_fixture(root);
+        let available = observe_claude(&state, &record).await;
+        if busy {
+            activity::ingest_event(
+                &state.context,
+                CLAUDE,
+                serde_json::from_value(json!({"schema_version":activity::TURN_EVENT_VERSION, "event_id":"next-start", "runtime_id":launch, "provider":"claude", "provider_session_id":"fixture-provider-conversation", "provider_turn_id":"next-turn", "kind":"turn_started", "confidence":"authoritative"})).unwrap(),
+            )
+            .unwrap();
+        }
+        let app = router(state);
+        let token = if busy {
+            json!(available.token)
+        } else {
+            json!("b03afb5f-e527-4671-8274-64349bb5ecde")
+        };
+        let mut body = request(&launch, "stale-or-busy", &token);
+        body["text"] = json!("first line\nsecond line");
+        let uri = format!("/sessions/{CLAUDE}/prompt/v2");
+        let (status, response) = call(app, post_json(&uri, Some(TOKEN), body)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{response}");
+        assert!(!root.join("submitted").exists());
+        assert!(!root.join("enter-count").exists());
+        assert!(!root.join("buffer").exists());
+    }
+}
+
+#[tokio::test]
+async fn idle_boundary_claude_multiline_refuses_embedded_controls_before_paste() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = temp.path();
+    let (state, launch, record) = claude_fixture(root);
+    let available = observe_claude(&state, &record).await;
+    let app = router(state);
+    let uri = format!("/sessions/{CLAUDE}/prompt/v2");
+    let mut body = request(&launch, "control", &json!(available.token));
+    body["text"] = json!("first\u{1b}[201~\nsecond");
+    let (status, response) = call(app, post_json(&uri, Some(TOKEN), body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+    assert_eq!(response["error"]["code"], "unsafe-prompt-control");
+    assert!(!root.join("buffer").exists());
+    assert!(!root.join("submitted").exists());
+    assert!(!root.join("enter-count").exists());
 }

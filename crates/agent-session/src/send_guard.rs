@@ -263,7 +263,11 @@ impl Admission<'_> {
                 observation.identity(stage)?;
             }
             let timeout = observation.timeout(stage)?;
-            let join_wrapped = self.args.notice_envelope && pasted_text.is_some();
+            let join_wrapped = pasted_text.is_some()
+                && (self.args.notice_envelope
+                    || (self.record.agent == "claude"
+                        && self.args.expected_idle_ready_boundary.is_some()
+                        && pasted_text.is_some_and(|text| text.contains('\n'))));
             let mut paste_landing = false;
             let input = if join_wrapped {
                 capture_notice_pane(self.tmux_bin, target, timeout).and_then(|(pane, cursor)| {

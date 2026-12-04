@@ -1,13 +1,10 @@
-//! Which guarded text the single-row composer check can verify after a paste.
+//! Which guarded text can be verified after a paste.
 use super::Admission;
 use crate::CliError;
 
 impl Admission<'_> {
-    /// The text a guarded text-and-key send may paste. Claude and Codex draw a
-    /// pasted line break as another composer row, which the exact single-row
-    /// check cannot read back, so a send that verifies its paste drops the
-    /// trailing line breaks (a submitted prompt ignores them) and refuses any
-    /// other line break before pasting instead of after it.
+    /// Preserve single-row behavior and admit multi-row Claude input only on
+    /// the idle-boundary path, where the full composer and cursor are checked.
     pub(crate) fn observable_text<'t>(&self, text: &'t str) -> Result<&'t str, CliError> {
         // Every notice envelope is multiline. Claude can collapse the paste
         // into an opaque block whose exact bytes and ownership are unproved.
@@ -25,7 +22,13 @@ impl Admission<'_> {
         }
         // A bare `\n`, `\r` or `\r\n` is a key press and never reaches this check.
         let trimmed = text.trim_end_matches(['\n', '\r']);
-        if trimmed.is_empty() || trimmed.contains(['\n', '\r']) {
+        if trimmed.is_empty()
+            || (trimmed.contains(['\n', '\r'])
+                && !(self.record.agent == "claude"
+                    && self.args.expected_idle_ready_boundary.is_some()
+                    && self.args.require_empty_composer
+                    && !text.chars().any(|c| c.is_control() && c != '\n')))
+        {
             return Err(self.refusal(
                 "send-text-multiline",
                 "multi-line text cannot be verified in the composer; send one line",
@@ -33,6 +36,10 @@ impl Admission<'_> {
                 "admission",
             ));
         }
-        Ok(trimmed)
+        Ok(if trimmed.contains('\n') {
+            text
+        } else {
+            trimmed
+        })
     }
 }

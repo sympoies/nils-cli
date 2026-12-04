@@ -45,9 +45,17 @@ impl Admission<'_> {
         {
             return self.codex_notice_input(text, stage);
         }
-        if self.args.notice_envelope
-            && let Some(input) = pasted
-                .and_then(|text| send_submit::known_multiline_input(&self.record.agent, pane, text))
+        if (self.args.notice_envelope
+            || (self.record.agent == "claude"
+                && self.args.expected_idle_ready_boundary.is_some()
+                && pasted.is_some_and(|text| text.contains('\n'))))
+            && let Some(input) = pasted.and_then(|text| {
+                if self.args.notice_envelope {
+                    send_submit::known_multiline_input(&self.record.agent, pane, text)
+                } else {
+                    send_submit::known_multiline_prompt_input(&self.record.agent, pane, text)
+                }
+            })
         {
             if self.record.agent == "codex"
                 && pasted.is_some_and(|text| send_submit::composer_holds("codex", &input, text))
