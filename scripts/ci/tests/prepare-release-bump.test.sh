@@ -403,6 +403,59 @@ test_release_flags_that_publish_are_rejected() {
   [[ -z "$(git -C "$repo" tag --list)" ]] || fail "a rejected flag must not create a tag"
 }
 
+test_dev_dependency_versions_and_publish_order() {
+  local tmp repo bin_dir
+  tmp="$(mktemp -d)"
+  repo="${tmp}/repo"
+  bin_dir="${tmp}/bin"
+  mkdir -p "$repo" "$bin_dir"
+  create_temp_repo "$repo" "v0.6.4"
+  create_mock_cargo "$bin_dir"
+  mkdir -p "$repo/crates/a/src" "$repo/crates/b/src" "$repo/release"
+  cat > "$repo/Cargo.toml" <<'EOF'
+[workspace]
+members = ["crates/a", "crates/b"]
+resolver = "2"
+[workspace.package]
+version = "0.6.4"
+EOF
+  cat > "$repo/crates/a/Cargo.toml" <<'EOF'
+[package]
+name = "a"
+version = "0.6.4"
+edition = "2021"
+[features]
+example = []
+[dependencies]
+b = { path = "../b" }
+[dev-dependencies]
+a = { path = ".", features = ["example"] }
+b = { path = "../b" }
+[target.'cfg(unix)'.dev-dependencies]
+b = { path = "../b" }
+[target.'cfg(windows)'.dev-dependencies]
+b = { version = "0.6.4", path = "../b" }
+EOF
+  cat > "$repo/crates/b/Cargo.toml" <<'EOF'
+[package]
+name = "b"
+version = "0.6.4"
+edition = "2021"
+EOF
+  touch "$repo/crates/a/src/lib.rs" "$repo/crates/b/src/lib.rs"
+  printf 'b\na\n' > "$repo/release/crates-io-publish-order.txt"
+  git -C "$repo" add .
+  git -C "$repo" commit -m fixture >/dev/null
+  (cd "$repo" && env -u RUSTC_WRAPPER PATH="${bin_dir}:$PATH" MOCK_LOG="${tmp}/mock.log" \
+    "$entrypoint" --version 0.6.5 --prepare-only) >"$tmp/output" 2>&1
+  assert_contains "$repo/crates/a/Cargo.toml" '^a = \{ path = "\.", features = \["example"\] \}$'
+  [[ "$(rg -c '^b = \{ path = "\.\./b" \}$' "$repo/crates/a/Cargo.toml")" == 2 ]] \
+    || fail "path-only dev dependencies must remain path-only"
+  [[ "$(rg -c '^b = \{ version = "0\.6\.5", path = "\.\./b" \}$' "$repo/crates/a/Cargo.toml")" == 2 ]] \
+    || fail "normal and already-versioned dependencies must be bumped"
+  (cd "$repo" && bash "${script_dir}/../publish-order-audit.sh" --strict)
+}
+
 test_usage_documents_preparation_only() {
   local tmp
   tmp="$(mktemp -d)"
@@ -424,6 +477,7 @@ run_all() {
     test_compatibility_fence_precedes_release_mutation
     test_release_flags_that_publish_are_rejected
     test_usage_documents_preparation_only
+    test_dev_dependency_versions_and_publish_order
   )
 
   # `test_full_checks...` drives the real toolchain: it probes the active
