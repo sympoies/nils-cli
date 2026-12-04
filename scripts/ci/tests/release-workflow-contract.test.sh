@@ -43,10 +43,54 @@ assert_contains .github/workflows/release.yml \
   'bash .github/scripts/validate-release-invocation.sh' \
   "release recovery uses the tested invocation validator"
 
+assert_contains .github/workflows/release.yml 'name: Verify published release notes' \
+  "release publication verifies the published notes"
+
+assert_contains .github/workflows/release.yml 'releaseId: Number(process.env.RELEASE_ID)' \
+  "release verification reads the published release id"
+assert_not_contains .github/workflows/release.yml 'generate_release_notes: true' \
+  "release body uses curated notes without generated replacement"
+
 # Exercise preparation against synthetic release notes without touching a release.
 notes_fixture="$(mktemp -d)"
 trap 'rm -rf "$notes_fixture"' EXIT
 mkdir -p "$notes_fixture/docs/releases"
+# Test the API read-back with synthetic notes and release responses.
+printf '# Curated release\n\n## Upgrade notes\nNone.\n' > "$notes_fixture/docs/releases/v9.8.7.md"
+(cd "$notes_fixture" && node - "$repo_root/.github/scripts/verify-release-notes.cjs" <<'NODE'
+const assert = require('node:assert/strict');
+const { verifyReleaseNotes } = require(process.argv[2]);
+const context = { ref: 'refs/tags/v9.8.7', repo: { owner: 'example', repo: 'example' } };
+let body = '# Curated release\n\n## Upgrade notes\nNone.';
+let writes = 0;
+let repairWorks = true;
+const github = { rest: { repos: {
+  getRelease: async (args) => {
+    assert.deepEqual(args, { owner: 'example', repo: 'example', release_id: 42 });
+    return { data: { body } };
+  },
+  updateRelease: async (args) => {
+    writes++;
+    assert.equal(args.body, '# Curated release\n\n## Upgrade notes\nNone.\n');
+    if (repairWorks) body = args.body;
+  },
+} } };
+(async () => {
+  await verifyReleaseNotes({ github, context, releaseId: 42 });
+  assert.equal(writes, 0);
+  body = '## What changed';
+  await verifyReleaseNotes({ github, context, releaseId: 42 });
+  assert.equal(writes, 1);
+  body = null;
+  repairWorks = false;
+  await assert.rejects(verifyReleaseNotes({ github, context, releaseId: 42 }), /missing curated heading/);
+  assert.equal(writes, 2);
+  require('node:fs').writeFileSync('docs/releases/v9.8.7.md', 'No heading');
+  await assert.rejects(verifyReleaseNotes({ github, context, releaseId: 42 }), /no heading/);
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+NODE
+)
+printf '' > "$notes_fixture/docs/releases/v9.8.7.md"
 notes_validator="$repo_root/scripts/ci/validate-release-notes.sh"
 assert_notes_rejected() {
   local output
@@ -74,8 +118,6 @@ assert_contains .github/workflows/release.yml 'bash scripts/ci/validate-release-
   "publication validates the tagged notes"
 assert_contains .github/workflows/release.yml 'body_path: docs/releases/${{ github.ref_name }}.md' \
   "publication uses curated notes from the release tag"
-assert_contains .github/workflows/release.yml 'generate_release_notes: true' \
-  "publication appends the generated changelog"
 
 validator=.github/scripts/validate-release-invocation.sh
 bash "$validator" push graysurf graysurf 1 refs/tags/v1.22.10

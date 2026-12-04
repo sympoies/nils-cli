@@ -256,8 +256,16 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           body_path: docs/releases/${{ github.ref_name }}.md
-          generate_release_notes: true
           files: dist/**/*.tar.gz*
+
+      - name: Verify published release notes
+        uses: actions/github-script@v9
+        env:
+          RELEASE_ID: ${{ steps.publish.outputs.id }}
+        with:
+          script: |
+            const { verifyReleaseNotes } = require('./.github/scripts/verify-release-notes.cjs');
+            await verifyReleaseNotes({ github, context, releaseId: Number(process.env.RELEASE_ID) });
 
   publish_crates:
     concurrency:
