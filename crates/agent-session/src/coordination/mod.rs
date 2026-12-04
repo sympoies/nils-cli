@@ -18,6 +18,7 @@ pub mod mailbox;
 mod mailbox_quota;
 mod mailbox_sender_relation;
 mod mailbox_wait;
+mod notice_delay;
 mod notification;
 mod quiescence_attempt;
 mod retired_shape;
@@ -1952,6 +1953,7 @@ pub(crate) fn public_summary_from_registry(
             })
             .count(),
         mailbox_quota_warning: mailbox::quota_warning(registry, session_id, now_epoch()),
+        notice_delay: notice_delay::for_session(registry, session_id, now_epoch()),
         coordination_conflict_severity: claims::conflict_severity_for_session(
             context, registry, session_id,
         ),
@@ -1972,22 +1974,7 @@ pub(crate) fn public_summary_from_registry(
         }),
     }
 }
-
-#[derive(Clone, Debug, Default, Serialize)]
-pub(crate) struct CoordinationSummary {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub work_context_state: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub claim_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub claim_expires_at: Option<String>,
-    pub unread_message_count: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mailbox_quota_warning: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub coordination_conflict_severity: Option<String>,
-    pub coordination_available: bool,
-}
+pub(crate) use notice_delay::CoordinationSummary;
 
 pub(crate) fn json_value<T: Serialize>(value: T) -> Result<Value, CliError> {
     serde_json::to_value(value).map_err(|_| {

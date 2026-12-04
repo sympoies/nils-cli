@@ -2441,3 +2441,209 @@ mod wrong_reviewer;
 mod persistence;
 
 mod current_contract;
+
+#[test]
+fn inspect_long_reply_history_preserves_reads_and_bounded_overlap() {
+    let seeded = records(handoff(None), Some(HEAD));
+    let reviews: Vec<Value> = (1..=20)
+        .map(|id| {
+            let mut item = review(HEAD, "pass");
+            item["id"] = json!(format!("REVIEW_{id}"));
+            item["databaseId"] = json!(id);
+            item["url"] = json!(format!(
+                "https://github.com/acme/widgets/pull/7#pullrequestreview-{id}"
+            ));
+            item["body"] = json!("");
+            item
+        })
+        .collect();
+    let baseline =
+        fixture_with_unbound_native_and_comments(HEAD, &seeded, reviews.clone(), None, None);
+    let expected = inspect_handoff(&baseline);
+    assert_eq!(expected.code, 0, "{} {}", expected.stdout, expected.stderr);
+    // Output captured from the sequential implementation on the same fixture.
+    assert_eq!(
+        expected.stdout,
+        concat!(
+            r#"{"schema_version":"cli.forge-cli.pr.review-handoff.v1","ok":true,"data":{"provider":"github","number":7,"url":"https://github.com/acme/widgets/pull/7","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","handoff_digest":"sha256:6115bbf5791d7a5a2859060000d2e19fe33ea138f409133828b1a4780fa38135","state_tip_digest":"sha256:84bad1f9afd25ec2d46e035784ae301a376bd8ddd5223be3db15fba5e6693577","handoff":{"coordinator_digest":"sha256:c7a3ea68d5d5a78cd24d82f6d5fe5d327dc07659f3182bfa6189905a381c86ad","reviewer_digest":"sha256:8cc0ee22564f8406dd3e91959eaba19ff01318d76b73185abb37ce78a15987d8","review_author":"review-app[bot]","base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","assigned_head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","returned_reason":null,"assignment_generation":1,"surrendered":false,"base_ref":"main"},"status":"awaiting-designated-review","approval_policy":"source-pass"}}"#,
+            "\n"
+        )
+    );
+    let stub = fixture_with_unbound_native_and_comments(HEAD, &seeded, reviews, None, None);
+    let script_path = stub.tempdir.path().join("gh");
+    let barrier = stub.tempdir.path().join("barrier");
+    fs::create_dir(&barrier).unwrap();
+    let hook = format!(
+        r#"
+case "$2" in
+  repos/acme/widgets/pulls/7/reviews/20|repos/acme/widgets/pulls/7/reviews/19|repos/acme/widgets/pulls/7/reviews/18|repos/acme/widgets/pulls/7/reviews/17)
+    touch "{barrier}/start-${{2##*/}}"
+    n=0
+    while [ ! -f "{barrier}/start-20" ] || [ ! -f "{barrier}/start-19" ] || [ ! -f "{barrier}/start-18" ] || [ ! -f "{barrier}/start-17" ]; do
+      n=$((n+1)); [ "$n" -lt 250 ] || exit 97; sleep 0.02
+    done ;;
+  repos/acme/widgets/pulls/7/reviews/2[0]/comments*|repos/acme/widgets/pulls/7/reviews/19/comments*|repos/acme/widgets/pulls/7/reviews/18/comments*|repos/acme/widgets/pulls/7/reviews/17/comments*)
+    id=${{2%/comments*}}; touch "{barrier}/end-${{id##*/}}" ;;
+  repos/acme/widgets/pulls/7/reviews/16)
+    if [ ! -f "{barrier}/end-20" ] || [ ! -f "{barrier}/end-19" ] || [ ! -f "{barrier}/end-18" ] || [ ! -f "{barrier}/end-17" ]; then touch "{barrier}/window-violation"; fi ;;
+esac
+case "$1 $2" in"#,
+        barrier = barrier.display()
+    );
+    let script = fs::read_to_string(&script_path)
+        .unwrap()
+        .replace("case \"$1 $2\" in", &hook);
+    fs::write(script_path, script).unwrap();
+    let output = inspect_handoff(&stub);
+    assert!(!barrier.join("window-violation").exists());
+    assert_eq!(output.code, expected.code);
+    assert_eq!(output.stdout, expected.stdout);
+    assert_eq!(output.stderr, expected.stderr);
+    let mut before: Vec<_> = fs::read_to_string(baseline.tempdir.path().join("calls.log"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let mut after: Vec<_> = fs::read_to_string(stub.tempdir.path().join("calls.log"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    before.sort();
+    after.sort();
+    assert_eq!(before.len(), 45);
+    assert_eq!(after.len(), 45);
+    assert_eq!(after, before);
+}
+
+#[test]
+fn inspect_detects_base_change_between_reads() {
+    let seeded = records(handoff(None), Some(HEAD));
+    let stub = fixture(HEAD, &seeded, vec![]);
+    let script_path = stub.tempdir.path().join("gh");
+    let counter = stub.tempdir.path().join("base-count");
+    let old = format!(r#"*) echo "${{PROVIDER_BASE:-{OLD}}}" ;;"#);
+    let new = format!(
+        r#"*) if [ -f "{}" ]; then echo "{HEAD}"; else touch "{}"; echo "{OLD}"; fi ;;"#,
+        counter.display(),
+        counter.display()
+    );
+    let script = fs::read_to_string(&script_path).unwrap();
+    assert!(script.contains(&old));
+    fs::write(script_path, script.replace(&old, &new)).unwrap();
+    let output = inspect_handoff(&stub);
+    assert_ne!(output.code, 0, "{}", output.stdout);
+    assert!(
+        output.stderr.contains("review_scope_changed")
+            || output.stdout.contains("review_scope_changed"),
+        "{} {}",
+        output.stdout,
+        output.stderr
+    );
+}
+
+#[test]
+fn inspect_discards_error_after_decisive_review() {
+    let seeded = records(handoff(None), Some(HEAD));
+    let mut decisive = review(HEAD, "pass");
+    decisive["id"] = json!("REVIEW_4");
+    decisive["databaseId"] = json!(4);
+    decisive["url"] = json!("https://github.com/acme/widgets/pull/7#pullrequestreview-4");
+    decisive["body"] = json!("invalid report");
+    let baseline = fixture(HEAD, &seeded, vec![decisive.clone()]);
+    let expected = inspect_handoff(&baseline);
+    let mut later = decisive.clone();
+    later["id"] = json!("REVIEW_3");
+    later["databaseId"] = json!(3);
+    later["url"] = json!("https://github.com/acme/widgets/pull/7#pullrequestreview-3");
+    let stub = fixture(HEAD, &seeded, vec![decisive, later]);
+    let path = stub.tempdir.path().join("gh");
+    let script = fs::read_to_string(&path).unwrap().replace(
+        "case \"$1 $2\" in",
+        "if [ \"$2\" = repos/acme/widgets/pulls/7/reviews/3 ]; then exit 99; fi\ncase \"$1 $2\" in",
+    );
+    fs::write(path, script).unwrap();
+    let actual = inspect_handoff(&stub);
+    assert_eq!(actual.code, expected.code);
+    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(actual.stderr, expected.stderr);
+    assert!(
+        fs::read_to_string(stub.tempdir.path().join("calls.log"))
+            .unwrap()
+            .contains("api repos/acme/widgets/pulls/7/reviews/3")
+    );
+}
+
+#[test]
+fn inspect_concurrent_reads_keep_read_identity_and_audit_discarded_calls() {
+    let seeded = records(handoff(None), Some(HEAD));
+    let mut first = review(HEAD, "pass");
+    first["id"] = json!("REVIEW_4");
+    first["databaseId"] = json!(4);
+    first["url"] = json!("https://github.com/acme/widgets/pull/7#pullrequestreview-4");
+    first["body"] = json!("invalid report");
+    let mut later = first.clone();
+    later["id"] = json!("REVIEW_3");
+    later["databaseId"] = json!(3);
+    later["url"] = json!("https://github.com/acme/widgets/pull/7#pullrequestreview-3");
+    let stub = fixture(HEAD, &seeded, vec![first, later]);
+    let config = stub.tempdir.path().join("config/forge-cli");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("identity.toml"),
+        r#"version = 1
+[credentials.reader]
+kind = "env"
+name = "FIXTURE_READ_CREDENTIAL"
+[profiles.reader]
+expected_login = "reader"
+credential = "reader"
+commit_name = "Example"
+commit_email = "example@example.invalid"
+signing_fingerprint = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+operations = ["api_read"]
+[principals.contributor]
+profiles = ["reader"]
+[[rules]]
+id = "reader"
+principal = "contributor"
+repo = "github.com/acme/widgets"
+profile = "reader"
+"#,
+    )
+    .unwrap();
+    let script = fs::read_to_string(stub.tempdir.path().join("gh")).unwrap().replace(
+        "case \"$1 $2\" in", "[ \"$GH_TOKEN\" = fixture-read-credential ] || exit 98\ncase \"$1 $2\" in\n  \"api user\") echo '{\"login\":\"reader\"}'; exit 0 ;;",
+    );
+    let config_home = stub
+        .tempdir
+        .path()
+        .join("config")
+        .to_string_lossy()
+        .into_owned();
+    let stub = stub
+        .gh_stub(&script)
+        .env("XDG_CONFIG_HOME", config_home)
+        .env("FORGE_IDENTITY_PRINCIPAL", "contributor")
+        .env("FIXTURE_READ_CREDENTIAL", "fixture-read-credential");
+    let out = inspect_handoff(&stub);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let calls = fs::read_to_string(stub.tempdir.path().join("calls.log")).unwrap();
+    assert!(calls.contains("api repos/acme/widgets/pulls/7/reviews/3"));
+    let audit = fs::read_to_string(
+        stub.tempdir
+            .path()
+            .join("xdg-state/forge-cli/identity-audit.jsonl"),
+    )
+    .unwrap();
+    let records: Vec<Value> = audit
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(records.len() >= 7);
+    assert!(
+        records
+            .iter()
+            .all(|row| row["operation"] == "api_read" && row["profile_id"] == "reader")
+    );
+}

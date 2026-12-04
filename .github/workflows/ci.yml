@@ -305,6 +305,12 @@ jobs:
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${uid}/bus" >> "$GITHUB_ENV"
           test -S "/run/user/${uid}/systemd/private"
 
+      - name: Audit crates.io publish order
+        if: needs.changes.outputs.docs_only != 'true'
+        run: |
+          bash scripts/ci/tests/publish-order-audit.test.sh
+          bash scripts/ci/publish-order-audit.sh --strict
+
       - name: Build repository devlog checker
         run: |
           cargo build --locked -p nils-devlog

@@ -236,6 +236,8 @@ List and glance may add only:
 - `claim_id`;
 - `claim_expires_at`;
 - `unread_message_count`;
+- `notice_delay` (when a live unread message has had a queued notification for
+  at least 300 seconds; includes a safe reason, age, and fixed next step);
 - `mailbox_quota_warning` (only near/at recipient quota; content-free counts,
   limits, status and fixed recipient recovery instructions);
 - `coordination_conflict_severity`;

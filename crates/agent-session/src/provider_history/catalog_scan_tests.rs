@@ -95,6 +95,34 @@ fn seeded_sessions_keep_source_identity_overlays_and_do_not_duplicate() {
 }
 
 #[test]
+fn preview_path_ignores_busy_ancestors_outside_provider_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let busy = tmp.path().join("busy");
+    let src = source(busy.join("projects"), None);
+    let transcript = src.root.join("repo").join(format!("{PROVIDER_ID}.jsonl"));
+    let state = tmp.path().join("state");
+    registry_record(&state);
+    for index in 0..=SCAN_MAX_ENTRIES {
+        fs::File::create(busy.join(format!("unrelated-{index}"))).unwrap();
+    }
+
+    let id = stable_history_id("claude", None, PROVIDER_ID);
+    let _clock = FrozenScanClock::new();
+    for managed in [false, true] {
+        let mut catalog =
+            HistoryCatalog::new(vec![src.clone()], archive_root(&state), star_root(&state));
+        if managed {
+            catalog = catalog.with_session_state_dir(state.clone());
+        }
+        assert_eq!(
+            catalog.preview_path(&id),
+            Some(transcript.clone()),
+            "managed={managed}"
+        );
+    }
+}
+
+#[test]
 fn managed_probes_share_entry_and_deadline_limits() {
     let tmp = tempfile::tempdir().unwrap();
     registry_record(tmp.path());
@@ -104,7 +132,7 @@ fn managed_probes_share_entry_and_deadline_limits() {
         (0, Instant::now() - Duration::from_secs(1)),
     ] {
         let mut truncated = false;
-        let sessions = managed_claude_sessions(
+        let sessions = managed_sessions(
             &sources,
             Some(tmp.path()),
             deadline,
@@ -165,7 +193,7 @@ fn managed_priority_rejects_linked_or_unbounded_registry_inputs_and_transcripts(
             _ => unreachable!(),
         }
         let mut truncated = false;
-        let sessions = managed_claude_sessions(
+        let sessions = managed_sessions(
             &[src],
             Some(tmp.path()),
             Instant::now() + SCAN_MAX_DURATION,

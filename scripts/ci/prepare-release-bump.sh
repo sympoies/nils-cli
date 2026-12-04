@@ -287,6 +287,7 @@ workspace_packages = {name for path in paths if (name := extract_package_name(pa
 
 for path in paths:
     text = path.read_text("utf-8")
+    own_package = extract_package_name(path)
     lines = text.splitlines()
     section = None
     out: list[str] = []
@@ -314,7 +315,10 @@ for path in paths:
             package_match = re.search(r'\bpackage\s*=\s*"([^"]+)"', body)
             package_name = package_match.group(1) if package_match else dep_key
 
-            if package_name in workspace_packages and re.search(r"\bpath\s*=", body):
+            is_dev = section == "dev-dependencies" or (section or "").endswith(".dev-dependencies")
+            if (package_name in workspace_packages and package_name != own_package
+                    and re.search(r"\bpath\s*=", body)
+                    and (not is_dev or re.search(r"\bversion\s*=", body))):
                 if re.search(r"\bversion\s*=", body):
                     new_body = re.sub(
                         r'(\bversion\s*=\s*)"[^"]+"',

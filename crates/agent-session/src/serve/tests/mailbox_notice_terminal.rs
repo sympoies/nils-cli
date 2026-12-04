@@ -137,7 +137,7 @@ async fn mailbox_notice_unattached_claude_delivers_once() {
 }
 
 #[tokio::test]
-async fn mailbox_notice_uncertain_claude_capability_does_not_fall_back() {
+async fn mailbox_notice_unavailable_module_without_idle_evidence_does_not_wake() {
     let lock = GlobalStateLock::new();
     let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
     let fixture = WakeFixture::new(AgentKind::Claude).await;
@@ -212,6 +212,7 @@ fn bind_native_receiver(fixture: &WakeFixture) -> (nils_test_support::tempdir::S
     }
     crate::write_private_file(&dir.join("hooks/register.js"), runtime::MODULE.as_bytes()).unwrap();
     assert!(runtime::readiness(&fixture.state.context, &record).is_some());
+    assert_eq!(crate::send::claude_notice::attach::mailbox_text_reason(&fixture.state.context, &record), None);
     (socket_root, dir, socket, binding, nonce)
 }
 

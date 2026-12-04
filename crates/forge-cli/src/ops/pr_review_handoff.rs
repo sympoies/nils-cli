@@ -17,6 +17,7 @@ use crate::rate_limit::default_runner;
 
 mod approval;
 mod diagnostics;
+mod inspect_reads;
 mod inspection;
 mod policy;
 mod surrender;
@@ -762,7 +763,15 @@ fn published_admission<R: BackendRunner>(
     chain: &review_state::ReviewStateChain,
     handoff_created_at: Option<&str>,
 ) -> Result<Admission, ForgeError> {
-    let admission = admit_published(runner, ctx, number, url, head, chain, handoff_created_at)?;
+    let admission = admit_published(
+        runner,
+        ctx,
+        number,
+        url,
+        head,
+        chain,
+        (handoff_created_at, None),
+    )?;
     admission.require_policy(latest(chain).map(|h| h.approval_policy).unwrap_or_default())?;
     if let Some(c) = &admission.sync_carry_over
         && recorded_carry_over(chain, head) != Some(c)
@@ -788,8 +797,9 @@ fn admit_published<R: BackendRunner>(
     url: &str,
     head: &str,
     chain: &review_state::ReviewStateChain,
-    handoff_created_at: Option<&str>,
+    reads: (Option<&str>, Option<&inspect_reads::Prefetch<'_>>),
 ) -> Result<Admission, ForgeError> {
+    let (handoff_created_at, prefetch) = reads;
     let Some(handoff) = assigned(chain)? else {
         return Ok(Admission::default());
     };
@@ -885,21 +895,18 @@ fn admit_published<R: BackendRunner>(
     });
     let mut passing = None;
     let mut passing_body = String::new();
-    for r in candidates {
-        let body = if r.summary_truncated
-            || r.author_type.as_deref() == Some("Bot")
-            || (r.state == "COMMENTED" && r.summary.trim().is_empty())
-        {
-            read_complete_report(runner, ctx, number, r, &handoff.review_author)?
+    let mut prefetched = std::collections::VecDeque::new();
+    for (index, r) in candidates.iter().copied().enumerate() {
+        let (body, only_replies) = if let Some(fetch) = prefetch {
+            if prefetched.is_empty() {
+                let end = (index + inspect_reads::WINDOW).min(candidates.len());
+                prefetched = fetch(&candidates[index..end]).into();
+            }
+            prefetched.pop_front().expect("one result per candidate")?
         } else {
-            r.summary.clone()
+            inspect_reads::read_candidate(runner, ctx, number, r, &handoff.review_author)?
         };
-        // REST thread replies, including resolve --note, create empty native
-        // COMMENTED reviews. They carry no report or replacement verdict.
-        if r.state == "COMMENTED"
-            && body.trim().is_empty()
-            && native_review_contains_only_replies(runner, ctx, number, r)?
-        {
+        if only_replies {
             continue;
         }
         if publication_is_known_other_interval(chain, &body) {
@@ -1273,7 +1280,7 @@ pub fn run(
                 &view.url,
                 head,
                 &chain,
-                state.handoff_created_at.as_deref(),
+                (state.handoff_created_at.as_deref(), None),
             )?;
             approval_policy = approval_policy.requiring(a.approval_policy);
             admission.require_policy(approval_policy)?;

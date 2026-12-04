@@ -1,7 +1,12 @@
 #[cfg(test)]
 use history_images::normalize_message;
+mod agy;
+#[cfg(test)]
+pub(crate) use agy::after_read_for_test;
 mod catalog_scan;
 use catalog_scan::scan_catalog;
+#[cfg(test)]
+use exact_lookup::{enrich_latest_prompt_previews, enrich_latest_prompt_previews_with};
 mod exact_lookup;
 pub(crate) mod history_images;
 use exact_lookup::inspect_history_file;
@@ -146,7 +151,9 @@ pub(crate) struct HistorySession {
     #[serde(skip)]
     pub(crate) transcript_path: PathBuf,
     #[serde(skip)]
-    incremental_catalog_stamp: String,
+    catalog_stamp: catalog_scan::IncrementalCatalogStamp,
+    #[serde(skip)]
+    agy_session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -454,7 +461,8 @@ impl HistoryCatalog {
                             .and_then(|archive| archive.session_id.clone()),
                         archived_title_state: archive.and_then(|archive| archive.title_state),
                         transcript_path: source.root.clone(),
-                        incremental_catalog_stamp: item.revision,
+                        catalog_stamp: Default::default(),
+                        agy_session_id: None,
                     });
                 }
             }
@@ -1427,66 +1435,6 @@ fn first_prompt(
     None
 }
 
-fn enrich_latest_prompt_previews(
-    sessions: &mut [HistorySession],
-    cache: &mut HashMap<PathBuf, LatestPromptCacheEntry>,
-) {
-    enrich_latest_prompt_previews_with(sessions, cache, |source, budget| {
-        read_last_prompt(source, budget)
-            .map(|prompt| truncate_chars(prompt.text.trim(), MAX_PREVIEW_CHARS))
-    });
-}
-
-fn enrich_latest_prompt_previews_with<F>(
-    sessions: &mut [HistorySession],
-    cache: &mut HashMap<PathBuf, LatestPromptCacheEntry>,
-    mut read_preview: F,
-) where
-    F: FnMut(&ProviderPromptSource, usize) -> Option<String>,
-{
-    if cache.len() > LATEST_PREVIEW_CACHE_MAX_ENTRIES {
-        cache.clear();
-    }
-
-    let budget =
-        LATEST_PREVIEW_SESSION_MAX_BYTES.min(LATEST_PREVIEW_PAGE_MAX_BYTES / sessions.len().max(1));
-    if budget == 0 {
-        return;
-    }
-    for session in sessions.iter_mut() {
-        let Ok(metadata) = fs::metadata(&session.transcript_path) else {
-            continue;
-        };
-        let len = metadata.len();
-        let modified = metadata.modified().ok();
-        if let Some(entry) = cache.get(&session.transcript_path)
-            && entry.len == len
-            && entry.modified == modified
-            && (entry.preview.is_some()
-                || entry.scanned_bytes >= usize::try_from(len).unwrap_or(usize::MAX).min(budget))
-        {
-            session.last_user_prompt_preview = entry.preview.clone();
-            continue;
-        }
-        let preview = ProviderPromptSource::for_history(
-            &session.provider,
-            session.provider_session_id.clone(),
-            session.transcript_path.clone(),
-        )
-        .and_then(|source| read_preview(&source, budget));
-        session.last_user_prompt_preview = preview.clone();
-        cache.insert(
-            session.transcript_path.clone(),
-            LatestPromptCacheEntry {
-                len,
-                modified,
-                scanned_bytes: usize::try_from(len).unwrap_or(usize::MAX).min(budget),
-                preview,
-            },
-        );
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoundedLine {
     Eof,
@@ -1719,9 +1667,9 @@ fn incremental_catalog_generation_changed(segments: &[HistorySession]) -> bool {
     let mut truncated = false;
     let mut cache = IncrementalCatalogStampCache::default();
     let changed = segments.iter().any(|session| {
-        session.incremental_catalog_stamp
+        session.catalog_stamp.digest
             != incremental_catalog_stamp(
-                &session.transcript_path,
+                session.catalog_stamp.ancestors(&session.transcript_path),
                 &mut cache,
                 deadline,
                 &mut truncated,
@@ -1730,14 +1678,14 @@ fn incremental_catalog_generation_changed(segments: &[HistorySession]) -> bool {
     changed || truncated
 }
 
-fn incremental_catalog_stamp(
-    path: &Path,
+fn incremental_catalog_stamp<'a>(
+    ancestors: impl Iterator<Item = &'a Path>,
     cache: &mut IncrementalCatalogStampCache,
     deadline: Instant,
     truncated: &mut bool,
 ) -> String {
     let mut stamp = String::new();
-    for ancestor in path.ancestors().skip(1).take(4) {
+    for ancestor in ancestors {
         let ancestor = ancestor.to_path_buf();
         let ancestor_stamp = if let Some(stamp) = cache.ancestors.get(&ancestor) {
             stamp.clone()
@@ -1780,7 +1728,7 @@ fn directory_generation_stamp(
     }
     if let Ok(metadata) = fs::metadata(directory) {
         stamp.push('|');
-        stamp.push_str(&metadata.len().to_string());
+        stamp.push_str(&catalog_scan::directory_identity(&metadata));
         if let Ok(modified) = metadata.modified()
             && let Ok(elapsed) = modified.duration_since(SystemTime::UNIX_EPOCH)
         {
@@ -2519,7 +2467,8 @@ mod tests {
             archived_session_id: None,
             archived_title_state: None,
             transcript_path: PathBuf::new(),
-            incremental_catalog_stamp: String::new(),
+            catalog_stamp: Default::default(),
+            agy_session_id: None,
         }
     }
 
@@ -3744,16 +3693,19 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
     #[test]
     fn incremental_catalog_stamps_enumerate_each_shared_ancestor_once_and_obey_deadline() {
         let tmp = tempfile::tempdir().unwrap();
-        let shared = tmp.path().join("sessions/2026/09/09");
+        let root = tmp.path().join("sessions");
+        let shared = root.join("2026/09/09");
         fs::create_dir_all(&shared).unwrap();
         for index in 0..64 {
             fs::write(shared.join(format!("rollout-{index}.jsonl")), "").unwrap();
         }
         let mut cache = IncrementalCatalogStampCache::default();
+        let scope = catalog_scan::IncrementalCatalogStamp::for_root(root);
         let mut truncated = false;
         for index in 0..64 {
+            let transcript = shared.join(format!("rollout-{index}.jsonl"));
             let _ = incremental_catalog_stamp(
-                &shared.join(format!("rollout-{index}.jsonl")),
+                scope.ancestors(&transcript),
                 &mut cache,
                 Instant::now() + SCAN_MAX_DURATION,
                 &mut truncated,
@@ -3766,8 +3718,9 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
 
         let mut expired_cache = IncrementalCatalogStampCache::default();
         let mut expired = false;
+        let transcript = shared.join("rollout-0.jsonl");
         let _ = incremental_catalog_stamp(
-            &shared.join("rollout-0.jsonl"),
+            scope.ancestors(&transcript),
             &mut expired_cache,
             Instant::now(),
             &mut expired,
@@ -4521,7 +4474,8 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
                 archived_session_id: None,
                 archived_title_state: None,
                 transcript_path: PathBuf::new(),
-                incremental_catalog_stamp: String::new(),
+                catalog_stamp: Default::default(),
+                agy_session_id: None,
             }],
             incremental_segments: BTreeMap::new(),
             truncated: false,
