@@ -3,8 +3,8 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `653d838271ae82989182e207838e70455f97d84330abc9af7e65a9a15da002b5`
-- Third-party crates (`source != null`): 477
+- Cargo.lock SHA256: `f3db307a8f915b50b12d56de1901c10b4327b2cdb6a8a46576fe1790f3d08113`
+- Third-party crates (`source != null`): 482
 
 ## Notice Extraction Policy
 
@@ -1492,7 +1492,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - Notice files: No explicit NOTICE file discovered.
 - License file reference: none declared
 
-### jiff 0.2.43
+### jiff 0.2.46
 
 - License: `Unlicense OR MIT`
 - Source: `crates.io`
@@ -1502,7 +1502,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `COPYING`
   - `UNLICENSE`
 
-### jiff-core 0.1.5
+### jiff 1.1.0
 
 - License: `Unlicense OR MIT`
 - Source: `crates.io`
@@ -1512,7 +1512,37 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `COPYING`
   - `UNLICENSE`
 
-### jiff-static 0.2.43
+### jiff-core 0.1.8
+
+- License: `Unlicense OR MIT`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE-MIT`
+  - `COPYING`
+  - `UNLICENSE`
+
+### jiff-core 1.1.0
+
+- License: `Unlicense OR MIT`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE-MIT`
+  - `COPYING`
+  - `UNLICENSE`
+
+### jiff-static 0.2.46
+
+- License: `Unlicense OR MIT`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE-MIT`
+  - `COPYING`
+  - `UNLICENSE`
+
+### jiff-static 1.1.0
 
 - License: `Unlicense OR MIT`
 - Source: `crates.io`
@@ -1532,7 +1562,27 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `COPYING`
   - `UNLICENSE`
 
+### jiff-tzdb 1.0.0
+
+- License: `Unlicense OR MIT`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE-MIT`
+  - `COPYING`
+  - `UNLICENSE`
+
 ### jiff-tzdb-platform 0.1.3
+
+- License: `Unlicense OR MIT`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE-MIT`
+  - `COPYING`
+  - `UNLICENSE`
+
+### jiff-tzdb-platform 1.0.0
 
 - License: `Unlicense OR MIT`
 - Source: `crates.io`
