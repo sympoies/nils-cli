@@ -216,6 +216,7 @@ def classify() -> bool:
     expected_changed: set[str] = set()
 
     for path, text in base_manifests.items():
+        own_package = package_name(text)
         section = None
         output: list[str] = []
         for line in text.splitlines():
@@ -234,7 +235,10 @@ def classify() -> bool:
                 body = dependency.group(3)
                 package = re.search(r'\bpackage\s*=\s*"([^"]+)"', body)
                 package = package.group(1) if package else key
-                if package in workspace_packages and re.search(r"\bpath\s*=", body):
+                is_dev = section == "dev-dependencies" or (section or "").endswith(".dev-dependencies")
+                if (package in workspace_packages and package != own_package
+                        and re.search(r"\bpath\s*=", body)
+                        and (not is_dev or re.search(r"\bversion\s*=", body))):
                     if re.search(r"\bversion\s*=", body):
                         body = re.sub(
                             r'(\bversion\s*=\s*)"[^"]+"',
