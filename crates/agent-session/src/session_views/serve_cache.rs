@@ -1,39 +1,35 @@
-//! Short-lived shared tmux inventory for daemon list reads.
+//! Serve session collection backed by the shared tmux snapshot.
 use super::*;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use crate::glance::ReadCache;
 
-const WINDOW: Duration = Duration::from_millis(250);
-
-#[derive(Default)]
-pub(super) struct InventoryCache {
-    snapshot: Mutex<Option<(Instant, PathBuf, TmuxSessionSnapshots)>>,
+pub(crate) fn serve_collector(cache: std::sync::Arc<ReadCache>) -> crate::serve::SessionCollector {
+    std::sync::Arc::new(move |context, tmux| {
+        list_sessions_with_shadow_sampling(
+            context,
+            Some(tmux),
+            true,
+            false,
+            InventorySource::Cached(&cache),
+        )
+    })
 }
 
-impl InventoryCache {
-    pub(super) fn snapshot(&self, tmux: &Path) -> Option<TmuxSessionSnapshots> {
-        let mut slot = self
-            .snapshot
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((started, path, snapshot)) = slot.as_ref()
-            && path == tmux
-            && started.elapsed() < WINDOW
-        {
-            return Some(snapshot.clone());
-        }
-        let started = Instant::now();
-        let snapshot = tmux_session_snapshots(tmux)?;
-        if started.elapsed() >= WINDOW {
-            *slot = None;
-            return None;
-        }
-        *slot = Some((started, tmux.to_path_buf(), snapshot.clone()));
-        Some(snapshot)
-    }
+#[cfg(test)]
+pub(crate) fn default_session_collector() -> crate::serve::SessionCollector {
+    serve_collector(Default::default())
 }
 
-pub(crate) fn serve_collector() -> crate::serve::SessionCollector {
-    let cache = InventoryCache::default();
-    Arc::new(move |context, tmux| list_sessions_for_serve_cached(context, Some(tmux), &cache))
+// Never journal disappearance from an inventory that predates the record
+// being projected. A request begun before a write can see the new file.
+pub(super) fn inventory_cannot_confirm_absence(
+    inventory: Option<&TmuxSessionSnapshots>,
+    record: &SessionRecord,
+) -> bool {
+    inventory.is_none_or(|inventory| {
+        !inventory.contains_key(&record.tmux_session)
+            && record
+                .updated_at
+                .parse::<jiff::Timestamp>()
+                .is_ok_and(|updated| updated >= inventory.started_at)
+    })
 }

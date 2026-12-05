@@ -1,0 +1,36 @@
+use super::*;
+use pretty_assertions::assert_eq;
+use std::sync::Barrier;
+use std::thread;
+
+#[test]
+fn write_fences_later_reader_from_an_in_flight_refresh() {
+    let cache = ReadCache::default();
+    let started = Barrier::new(2);
+    let release = Barrier::new(2);
+    let inventory = Reads::<(), &str>::default();
+
+    thread::scope(|threads| {
+        let first = threads.spawn(|| {
+            inventory.get(
+                (),
+                cache.generation.load(Ordering::Acquire),
+                || {
+                    started.wait();
+                    release.wait();
+                    Some("before")
+                },
+                true,
+            )
+        });
+        started.wait();
+        cache.invalidate();
+        let after_write = cache.generation.load(Ordering::Acquire);
+        let shared = &inventory;
+        let second = threads.spawn(move || shared.get((), after_write, || Some("after"), true));
+
+        release.wait();
+        assert_eq!(first.join().unwrap().as_deref(), Some(&"before"));
+        assert_eq!(second.join().unwrap().as_deref(), Some(&"after"));
+    });
+}

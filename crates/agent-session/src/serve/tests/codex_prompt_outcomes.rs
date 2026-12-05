@@ -185,6 +185,7 @@ async fn fixture(
         ),
     );
     fs::write(&tmux, script).unwrap();
+    observe_fixture_pane(&tmux, &record.tmux_session, 96);
     let st = state(root, Some(TOKEN), tmux);
     crate::activity::activate_runtime(&st.context, &record).unwrap();
     let (handle, commands, ready) = codex_app_server::starting_control_channel();

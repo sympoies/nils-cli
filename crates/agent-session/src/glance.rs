@@ -72,30 +72,39 @@ fn collect(
 ) -> Result<GlanceResult, CliError> {
     let mut record = load_session_record(context, &args.id)?;
     let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
-    let status = if recorded_runtime_is_from_prior_boot(&record) {
-        "stopped".to_string()
-    } else {
-        cache.map_or_else(
-            || live_status(&tmux_bin, &record.tmux_session),
-            |cache| cache.status(&tmux_bin, &record),
-        )
+    let prior_boot = recorded_runtime_is_from_prior_boot(&record);
+    let observed_at = jiff::Timestamp::now();
+    let observation = match cache {
+        Some(cache) if !prior_boot => Some(cache.glance(&tmux_bin, &record, args.tail)?),
+        _ => None,
     };
-    let (reconciled, status) = reconcile_startup_projection(context, record, status, None);
+    let status = if prior_boot {
+        "stopped".to_string()
+    } else if let Some(observation) = &observation {
+        observation.status().to_string()
+    } else {
+        live_status(&tmux_bin, &record.tmux_session)
+    };
+    let (reconciled, status) = reconcile_startup_projection(
+        context,
+        record,
+        status,
+        observation.as_ref().map(|_| &observed_at),
+    );
     record = reconciled;
     if status != "running" {
         record = backfill_provider_resume(context, record);
     }
-    let tail = if status == "running" {
-        match cache {
-            Some(cache) => cache.tail(&tmux_bin, &record, args.tail)?,
-            None => capture_pane_tail(&record, args.tail, &tmux_bin)?,
+    let (tail, last_terminal_activity_at) = match observation {
+        Some(observation) => observation.pane(),
+        None => {
+            let tail = if status == "running" {
+                capture_pane_tail(&record, args.tail, &tmux_bin)?
+            } else {
+                String::new()
+            };
+            (tail, last_terminal_activity_at(&tmux_bin, &record, &status))
         }
-    } else {
-        String::new()
-    };
-    let last_terminal_activity_at = match cache {
-        Some(cache) if status == "running" => cache.activity(&tmux_bin, &record),
-        _ => last_terminal_activity_at(&tmux_bin, &record, &status),
     };
     Ok(GlanceResult {
         auth_recovery: recovery::report::for_record(context, &record),

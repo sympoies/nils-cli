@@ -1,4 +1,6 @@
 //! Passive tmux inventory. Never use it as a pane identity or mutation guard.
+pub(crate) mod serve;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Output};

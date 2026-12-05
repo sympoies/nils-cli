@@ -255,7 +255,9 @@ pub(super) async fn create_handler_inner(
             initial_lineage,
             format: nils_common::cli_contract::OutputFormat::Json,
         };
+        let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
         return match tokio::task::spawn_blocking(move || {
+            let _mutation = mutation;
             let _journal_owner = crate::lifecycle::ServeGuard::enter("create");
             start_provider_resume_session(&context, args)
         })
@@ -397,7 +399,9 @@ pub(super) async fn create_handler_inner(
         no_inherit_work: false,
         format: nils_common::cli_contract::OutputFormat::Json,
     };
+    let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     match tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         let _journal_owner = crate::lifecycle::ServeGuard::enter("create");
         crate::start_session_with_claude_account(
             &context,

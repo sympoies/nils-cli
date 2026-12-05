@@ -1101,8 +1101,8 @@ mod tests {
         fs::write(
             &tmux,
             format!(
-                "#!/bin/sh\ncase \"$1\" in\n  list-windows) printf '%s\\t100\\n' {} ;;\n  display-message) printf 'Codex\\n' ;;\n  capture-pane) printf '› \\n' ;;\nesac\n",
-                shell_words::quote(&record.tmux_session),
+                "#!/bin/sh\ncase \"$1\" in\n  list-windows) printf '%s\\t100\\n' {session} ;;\n  list-panes) printf '%s|100|99|$1|100|%%1|123|0|0\\n' {session} ;;\n  display-message) printf 'Codex\\n' ;;\n  capture-pane) printf '› \\n' ;;\nesac\n",
+                session = shell_words::quote(&record.tmux_session),
             ),
         )
         .expect("fake tmux");
@@ -1115,8 +1115,8 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
         assert!(!path.exists(), "one-shot view launched detached sampling");
 
-        let immediate =
-            (crate::session_views::serve_collector())(&context, &tmux).expect("serve collection");
+        let immediate = (crate::session_views::default_session_collector())(&context, &tmux)
+            .expect("serve collection");
         assert_eq!(immediate.len(), 1);
         assert!(
             immediate[0]
@@ -1128,8 +1128,8 @@ mod tests {
         assert_eq!(sampled.observation.projection, "waiting");
         assert_eq!(sampled.observation.rule_id, "codex_prompt_visible");
         assert_eq!(sampled.runtime_id, "launch-a");
-        let cached =
-            (crate::session_views::serve_collector())(&context, &tmux).expect("cached collection");
+        let cached = (crate::session_views::default_session_collector())(&context, &tmux)
+            .expect("cached collection");
         assert!(
             cached[0]
                 .turn_state

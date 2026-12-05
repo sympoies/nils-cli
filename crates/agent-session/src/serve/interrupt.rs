@@ -51,6 +51,7 @@ pub(super) async fn handler(
     let Ok(thread_id) = codex_app_server::guarded::Client::attached_thread(&record) else {
         return refusal(Error::Unavailable);
     };
+    let _mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     match handle.interrupt(thread_id).await {
         Ok(outcome) => envelope_ok(json!({
             "machine": state.machine,

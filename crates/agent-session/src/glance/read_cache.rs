@@ -1,92 +1,129 @@
-//! Coalesce daemon glance probes without caching the rest of the projection.
+//! Share bounded daemon inventory and pane captures across readers.
 use super::*;
-use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use crate::tmux_inventory::serve::{self, Snapshot, WINDOW};
 
-const WINDOW: Duration = Duration::from_millis(250);
-const LIMIT: usize = 256;
-const MAX_TAIL_BYTES: usize = 64 * 1024;
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
+
+pub(super) mod pane;
+
+struct Flight<T> {
+    generation: u64,
+    started: Instant,
+    result: OnceLock<Option<Arc<T>>>,
+}
+
+struct Reads<K, T> {
+    entries: Mutex<HashMap<K, Arc<Flight<T>>>>,
+}
+
+impl<K, T> Default for Reads<K, T> {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl<K: Clone + Eq + Hash, T> Reads<K, T> {
+    fn get(
+        &self,
+        key: K,
+        generation: u64,
+        read: impl FnOnce() -> Option<T>,
+        retain_success: bool,
+    ) -> Option<Arc<T>> {
+        loop {
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            entries.retain(|_, flight| {
+                flight.result.get().is_none()
+                    || (flight.generation >= generation && flight.started.elapsed() < WINDOW)
+            });
+            if let Some(flight) = entries.get(&key).cloned() {
+                drop(entries);
+                let result = flight.result.wait();
+                if flight.generation >= generation {
+                    return result.clone();
+                }
+                continue;
+            }
+            let flight = Arc::new(Flight {
+                generation,
+                started: Instant::now(),
+                result: OnceLock::new(),
+            });
+            entries.insert(key.clone(), flight.clone());
+            drop(entries);
+
+            let value = read().map(Arc::new);
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if !retain_success || value.is_none() {
+                entries.remove(&key);
+            }
+            // Existing waiters still receive a slow result or a failure. A
+            // later request retries a failed flight and never reuses old data.
+            let _ = flight.result.set(value.clone());
+            return value;
+        }
+    }
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct GlanceTarget {
+    tmux: PathBuf,
+    session: String,
+    lines: usize,
+}
 
 #[derive(Default)]
 pub(crate) struct ReadCache {
-    entries: Mutex<HashMap<String, (Instant, Value)>>,
+    generation: AtomicU64,
+    inventory: Reads<PathBuf, Snapshot>,
+    glances: Reads<GlanceTarget, pane::Observation>,
 }
 
 impl ReadCache {
-    fn get<T: Clone>(
-        &self,
-        key: String,
-        read: impl FnOnce() -> T,
-        encode: impl Fn(&T) -> Value,
-        decode: impl Fn(&Value) -> Option<T>,
-    ) -> T {
-        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        entries.retain(|_, (at, _)| at.elapsed() < WINDOW);
-        if let Some(value) = entries.get(&key).and_then(|(_, value)| decode(value)) {
-            return value;
-        }
-        let at = Instant::now();
-        let value = read();
-        if at.elapsed() < WINDOW {
-            if entries.len() >= LIMIT {
-                entries.clear();
-            }
-            entries.insert(key, (at, encode(&value)));
-        }
-        value
+    pub(crate) fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
-    pub(super) fn status(&self, tmux: &Path, record: &SessionRecord) -> String {
-        self.get(
-            format!("status:{}", identity(record)),
-            || live_status(tmux, &record.tmux_session),
-            |v| json!(v),
-            |v| v.as_str().map(str::to_owned),
+    pub(crate) fn snapshot(&self, tmux: &Path) -> Option<Arc<Snapshot>> {
+        self.inventory.get(
+            tmux.to_owned(),
+            self.generation.load(Ordering::Acquire),
+            || serve::refresh(tmux),
+            true,
         )
     }
-    pub(super) fn tail(
+
+    pub(super) fn glance(
         &self,
         tmux: &Path,
         record: &SessionRecord,
         lines: usize,
-    ) -> Result<String, CliError> {
-        // Failures are not cached, so the next request retries the live probe.
-        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        entries.retain(|_, (at, _)| at.elapsed() < WINDOW);
-        let key = format!("tail:{}:{lines}", identity(record));
-        if let Some(value) = entries.get(&key).and_then(|(_, value)| value.as_str()) {
-            return Ok(value.to_owned());
+    ) -> Result<pane::Observation, CliError> {
+        // A pane can be replaced outside serve without advancing the write
+        // generation. Share only overlapping reads of the same target.
+        let probe = self.glances.get(
+            GlanceTarget {
+                tmux: tmux.to_owned(),
+                session: record.tmux_session.clone(),
+                lines,
+            },
+            self.generation.load(Ordering::Acquire),
+            || Some(pane::observe(tmux, &record.tmux_session, lines)),
+            false,
+        );
+        match probe.as_deref() {
+            Some(pane::Observation::CaptureFailed) => Err(pane::capture_error(record)),
+            Some(observation) => Ok(observation.clone()),
+            None => Ok(pane::Observation::Unavailable),
         }
-        let at = Instant::now();
-        let value = capture_pane_tail(record, lines, tmux)?;
-        if at.elapsed() < WINDOW && value.len() <= MAX_TAIL_BYTES {
-            if entries.len() >= LIMIT {
-                entries.clear();
-            }
-            entries.insert(key, (at, json!(value)));
-        }
-        Ok(value)
-    }
-    pub(super) fn activity(&self, tmux: &Path, record: &SessionRecord) -> Option<String> {
-        self.get(
-            format!("activity:{}", identity(record)),
-            || tmux_window_activity_at(tmux, &record.tmux_session),
-            |v| json!(v),
-            |v| serde_json::from_value(v.clone()).ok(),
-        )
     }
 }
 
-fn identity(record: &SessionRecord) -> String {
-    json!([
-        record.id,
-        record.tmux_session,
-        record.created_at,
-        record
-            .runtime
-            .as_ref()
-            .map(|runtime| (&runtime.launch_id, runtime.generation)),
-    ])
-    .to_string()
-}
+#[cfg(test)]
+mod tests;

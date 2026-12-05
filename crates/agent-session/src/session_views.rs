@@ -2,21 +2,40 @@
 use super::*;
 
 mod serve_cache;
+#[cfg(test)]
+pub(super) use serve_cache::default_session_collector;
 pub(super) use serve_cache::serve_collector;
 
 pub(super) fn list_sessions(
     context: &CliContext,
     tmux_bin: Option<&Path>,
 ) -> Result<Vec<SessionView>, CliError> {
-    list_sessions_with_shadow_sampling(context, tmux_bin, false, true, None)
+    list_sessions_with_shadow_sampling(context, tmux_bin, false, true, InventorySource::Main)
 }
 
-fn list_sessions_for_serve_cached(
+enum InventorySource<'a> {
+    Main,
+    Cached(&'a crate::glance::ReadCache),
+    LiveRetitle(&'a tmux_inventory::serve::Snapshot),
+}
+
+pub(super) fn list_sessions_for_live_retitle(
     context: &CliContext,
-    tmux_bin: Option<&Path>,
-    cache: &serve_cache::InventoryCache,
-) -> Result<Vec<SessionView>, CliError> {
-    list_sessions_with_shadow_sampling(context, tmux_bin, true, false, Some(cache))
+    tmux: &Path,
+) -> Result<Option<Vec<SessionView>>, CliError> {
+    let Some(snapshot) = tmux_inventory::serve::refresh(tmux)
+        .filter(tmux_inventory::serve::Snapshot::fresh_for_admission)
+    else {
+        return Ok(None);
+    };
+    list_sessions_with_shadow_sampling(
+        context,
+        Some(tmux),
+        true,
+        false,
+        InventorySource::LiveRetitle(&snapshot),
+    )
+    .map(Some)
 }
 
 fn list_sessions_with_shadow_sampling(
@@ -24,7 +43,7 @@ fn list_sessions_with_shadow_sampling(
     tmux_bin: Option<&Path>,
     schedule_shadow_sampling: bool,
     query_scoped_usage: bool,
-    cache: Option<&serve_cache::InventoryCache>,
+    source: InventorySource<'_>,
 ) -> Result<Vec<SessionView>, CliError> {
     let mut records = Vec::new();
     let mut query = query_scoped_usage.then(context_usage::Query::default);
@@ -33,7 +52,7 @@ fn list_sessions_with_shadow_sampling(
         tmux_bin,
         schedule_shadow_sampling,
         query.as_mut(),
-        cache,
+        source,
         &mut |view| {
             records.push(view?);
             Ok(())
@@ -63,7 +82,7 @@ pub(super) fn visit_session_views(
         tmux_bin,
         schedule_shadow_sampling,
         None,
-        None,
+        InventorySource::Main,
         visit,
     )
 }
@@ -73,7 +92,7 @@ fn visit_with_usage(
     tmux_bin: Option<&Path>,
     schedule_shadow_sampling: bool,
     mut query: Option<&mut context_usage::Query>,
-    cache: Option<&serve_cache::InventoryCache>,
+    source: InventorySource<'_>,
     visit: &mut dyn FnMut(Result<SessionView, CliError>) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     let sessions_root = context.state_dir.join("sessions");
@@ -83,9 +102,19 @@ fn visit_with_usage(
     let tmux_bin = tmux_bin
         .map(Path::to_path_buf)
         .unwrap_or_else(|| resolve_tmux_bin(None));
-    let tmux_snapshots = match cache {
-        Some(cache) => cache.snapshot(&tmux_bin),
-        None => tmux_session_snapshots(&tmux_bin),
+    let serve_snapshot = match source {
+        InventorySource::Main | InventorySource::LiveRetitle(_) => None,
+        InventorySource::Cached(cache) => cache.snapshot(&tmux_bin),
+    };
+    let main_snapshot = matches!(source, InventorySource::Main)
+        .then(|| tmux_session_snapshots(&tmux_bin))
+        .flatten();
+    let snapshots = match source {
+        InventorySource::Main => main_snapshot.as_ref(),
+        InventorySource::Cached(_) => serve_snapshot
+            .as_deref()
+            .map(|snapshot| &snapshot.inventory),
+        InventorySource::LiveRetitle(snapshot) => Some(&snapshot.inventory),
     };
     let coordination_registry = coordination::public_summary_registry_snapshot(context);
     for entry in fs::read_dir(&sessions_root).map_err(|err| {
@@ -128,20 +157,32 @@ fn visit_with_usage(
                         continue;
                     }
                 };
-                let (status, observed_last_terminal_activity_at) = session_list_runtime_snapshot(
-                    context,
-                    &tmux_bin,
-                    tmux_snapshots.as_ref(),
-                    &record,
-                );
+                if let InventorySource::LiveRetitle(snapshot) = source
+                    && match persisted_tmux_runtime_identity(&record) {
+                        Ok(Some(expected)) => snapshot
+                            .managed(&record.tmux_session)
+                            .is_none_or(|pane| !pane.matches_runtime(&expected)),
+                        Ok(None) => false,
+                        Err(_) => true,
+                    }
+                {
+                    continue;
+                }
+                let (status, observed_last_terminal_activity_at) =
+                    if matches!(source, InventorySource::Cached(_))
+                        && serve_cache::inventory_cannot_confirm_absence(snapshots, &record)
+                        && !recorded_runtime_is_from_prior_boot(&record)
+                    {
+                        ("unknown".to_string(), None)
+                    } else {
+                        session_list_runtime_snapshot(context, &tmux_bin, snapshots, &record)
+                    };
                 let observed_status = status.clone();
                 let (record, status) = reconcile_startup_projection(
                     context,
                     record,
                     status,
-                    tmux_snapshots
-                        .as_ref()
-                        .map(|snapshots| &snapshots.started_at),
+                    snapshots.map(|snapshots| &snapshots.started_at),
                 );
                 let last_terminal_activity_at = if status == observed_status {
                     observed_last_terminal_activity_at

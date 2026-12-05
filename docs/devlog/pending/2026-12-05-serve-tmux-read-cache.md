@@ -3,19 +3,23 @@
 
 ### Result
 
-- Serve shares short-lived tmux inventory and pane read results across
-  concurrent requests.
+- Serve shares a short-lived tmux inventory across list requests. Overlapping
+  glance requests share one bounded observation of the exact current pane.
+- Guarded writes advance the cache generation. Prompt admission and automatic
+  retitle continue to check current tmux identity and state.
 
 ### Why / context
 
-- Bounded refreshes reduce repeated process launches while guarded input
-  continues to probe live state.
+- Dashboard polling spawned tmux for each read. Coalescing reduces launches
+  while exact pane observations distinguish same-name replacements.
 
 ### Evidence
 
-- Synthetic concurrent requests reduced list invocations from 12 to 1 and
-  glance invocations from 36 to 3; admission freshness is covered by a pane
-  change test.
+- Twelve concurrent slow list requests across two sessions went from 36
+  synthetic tmux invocations to one. Twelve overlapping glance reads of one
+  pane share one invocation.
+- An isolated tmux server returned a replacement pane within the same second.
+  Glance response data matched the one-shot projection for the same state.
 
 ### Links
 
