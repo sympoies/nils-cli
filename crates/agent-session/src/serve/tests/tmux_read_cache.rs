@@ -109,11 +109,23 @@ esac
     .unwrap();
     fs::write(&calls, "").unwrap();
     let state = state(&context.state_dir, Some(TOKEN), tmux);
+    let capture_capacity = state.tmux_cache.hold_glance_capture_capacity().await;
     let mut tasks = tokio::task::JoinSet::new();
-    for _ in 0..12 {
+    let readers = 12;
+    for _ in 0..readers {
         let app = router(state.clone());
         tasks.spawn(async move { call(app, get("/sessions/first/glance")).await });
     }
+    // Keep capture pending until every request has joined the same batch.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while state.tmux_cache.pending_glance_batch_readers() != Some(readers) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("all glance requests should join one pending batch");
+    assert_eq!(fs::read_to_string(&calls).unwrap(), "");
+    drop(capture_capacity);
     while let Some(result) = tasks.join_next().await {
         let (status, body) = result.unwrap();
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -125,7 +137,7 @@ esac
     assert_eq!(
         fs::read_to_string(calls).unwrap().lines().count(),
         1,
-        "overlapping glance requests should share one exact pane observation",
+        "one pending batch should share one exact pane observation",
     );
 }
 

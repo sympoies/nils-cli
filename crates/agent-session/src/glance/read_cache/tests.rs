@@ -31,6 +31,14 @@ fn write_fences_later_reader_from_an_in_flight_refresh() {
 }
 
 impl ReadCache {
+    pub(crate) async fn hold_glance_capture_capacity(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.glances.hold_capture_capacity().await
+    }
+
+    pub(crate) fn pending_glance_batch_readers(&self) -> Option<usize> {
+        self.glances.pending_single_batch_readers()
+    }
+
     pub(crate) fn test_generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }

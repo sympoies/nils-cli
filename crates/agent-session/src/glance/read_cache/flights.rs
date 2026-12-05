@@ -134,3 +134,6 @@ fn contradicts_record(observed: &Observation, expected: Option<&TmuxRuntimeIdent
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests;
