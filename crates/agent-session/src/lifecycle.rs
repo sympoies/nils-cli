@@ -691,7 +691,9 @@ pub(crate) fn start_id(
         context,
         None,
         agent,
-        &jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string(),
+        &jiff::ZonedDateTime::now()
+            .strftime("%Y%m%d-%H%M%S")
+            .to_string(),
         title.map(crate::slugify).as_deref(),
     )
 }

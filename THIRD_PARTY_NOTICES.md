@@ -3,7 +3,7 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `f3db307a8f915b50b12d56de1901c10b4327b2cdb6a8a46576fe1790f3d08113`
+- Cargo.lock SHA256: `d493307159280326907f0b73e7254f871015da1c9b33daa1fea7572c79dc203f`
 - Third-party crates (`source != null`): 482
 
 ## Notice Extraction Policy
@@ -1502,7 +1502,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `COPYING`
   - `UNLICENSE`
 
-### jiff 1.1.0
+### jiff 1.0.3
 
 - License: `Unlicense OR MIT`
 - Source: `crates.io`
@@ -1542,7 +1542,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `COPYING`
   - `UNLICENSE`
 
-### jiff-static 1.1.0
+### jiff-static 1.0.3
 
 - License: `Unlicense OR MIT`
 - Source: `crates.io`

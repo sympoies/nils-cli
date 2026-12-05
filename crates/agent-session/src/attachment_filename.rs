@@ -1,7 +1,7 @@
 //! Original display names are separate from sanitized on-disk upload names.
 use crate::{CliError, ensure_private_dir};
 use axum::http::HeaderValue;
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn sanitize_download_filename(raw: &str) -> Option<String> {
@@ -85,7 +85,7 @@ pub(super) fn sanitize_attachment_filename(raw: &str) -> String {
 }
 
 pub(super) fn attachment_candidate_path(dir: &Path, filename: &str, attempt: usize) -> PathBuf {
-    let stamp = Zoned::now().strftime("%Y%m%d-%H%M%S").to_string();
+    let stamp = ZonedDateTime::now().strftime("%Y%m%d-%H%M%S").to_string();
     if attempt == 0 {
         dir.join(format!("{stamp}-{filename}"))
     } else {

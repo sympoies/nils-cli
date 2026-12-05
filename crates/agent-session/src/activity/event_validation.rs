@@ -1,5 +1,5 @@
 use super::*;
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 
 pub(super) fn validate_event(event: &TurnEvent, admission: EventAdmission) -> Result<(), CliError> {
     if let Some(reason) = event.completion_candidate_reason
@@ -160,7 +160,7 @@ pub(super) fn validate_event(event: &TurnEvent, admission: EventAdmission) -> Re
         })?;
         let skew = parsed
             .as_second()
-            .saturating_sub(Zoned::now().timestamp().as_second())
+            .saturating_sub(ZonedDateTime::now().timestamp().as_second())
             .unsigned_abs();
         if skew > 24 * 60 * 60 {
             return Err(CliError::data(

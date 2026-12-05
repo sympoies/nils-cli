@@ -3,7 +3,7 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `f3db307a8f915b50b12d56de1901c10b4327b2cdb6a8a46576fe1790f3d08113`
+- Cargo.lock SHA256: `d493307159280326907f0b73e7254f871015da1c9b33daa1fea7572c79dc203f`
 - Third-party crates (`source != null`): 482
 - Workspace crates (`source == null`, excluded below): 44
 
@@ -227,11 +227,11 @@ This file documents third-party Rust crate licenses used by this workspace.
 | jaq-json | 2.0.3 | MIT | crates.io |
 | jaq-std | 3.0.4 | MIT | crates.io |
 | jiff | 0.2.46 | Unlicense OR MIT | crates.io |
-| jiff | 1.1.0 | Unlicense OR MIT | crates.io |
+| jiff | 1.0.3 | Unlicense OR MIT | crates.io |
 | jiff-core | 0.1.8 | Unlicense OR MIT | crates.io |
 | jiff-core | 1.1.0 | Unlicense OR MIT | crates.io |
 | jiff-static | 0.2.46 | Unlicense OR MIT | crates.io |
-| jiff-static | 1.1.0 | Unlicense OR MIT | crates.io |
+| jiff-static | 1.0.3 | Unlicense OR MIT | crates.io |
 | jiff-tzdb | 0.1.6 | Unlicense OR MIT | crates.io |
 | jiff-tzdb | 1.0.0 | Unlicense OR MIT | crates.io |
 | jiff-tzdb-platform | 0.1.3 | Unlicense OR MIT | crates.io |

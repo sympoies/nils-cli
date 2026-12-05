@@ -165,7 +165,7 @@ pub(super) fn resume_session_with_kind(
     let mut startup_artifacts = StartupArtifactBackup::stage(context, &record)?;
     let agent_bin = restart::resume_agent_bin(durable_profile_context, &record, agent);
     let admission = admission::reserve(context, Some(tmux_bin), Some(&record.id))?;
-    let now = Zoned::now();
+    let now = ZonedDateTime::now();
     let next_generation = record
         .runtime
         .as_ref()

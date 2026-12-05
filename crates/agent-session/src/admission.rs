@@ -291,7 +291,7 @@ pub(super) fn create_record_with_lineage(
     move_lineage: Option<session_record::ResumeMoveLineage>,
     tmux_bin: Option<&Path>,
 ) -> Result<CreatedRecord, CliError> {
-    let now = Zoned::now();
+    let now = ZonedDateTime::now();
     let timestamp = now.strftime("%Y%m%d-%H%M%S").to_string();
     let iso = now.timestamp().to_string();
     let title_supplied = request.title.is_some();

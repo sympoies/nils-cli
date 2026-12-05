@@ -147,7 +147,7 @@ pub(crate) fn update(
         })?;
     }
     record.extra.insert("display_revision".into(), json!(next));
-    record.updated_at = jiff::Zoned::now().timestamp().to_string();
+    record.updated_at = jiff::ZonedDateTime::now().timestamp().to_string();
     write_session_record(context, record)?;
     Ok(record.clone())
 }

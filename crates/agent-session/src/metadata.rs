@@ -7,7 +7,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -256,7 +256,7 @@ fn attach_metadata(
         .attachments
         .insert(attachment.label.clone(), attachment.clone());
     state.receipts.insert(idempotency_digest, receipt);
-    record.updated_at = Zoned::now().timestamp().to_string();
+    record.updated_at = ZonedDateTime::now().timestamp().to_string();
     write_exact_record(context, &record)?;
     Ok(attach_result(&record.id, &attachment, false))
 }

@@ -1703,12 +1703,12 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.1.0"
+version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
+checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
 dependencies = [
  "jiff-core 1.1.0",
- "jiff-static 1.1.0",
+ "jiff-static 1.0.3",
  "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",
@@ -1749,9 +1749,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.1.0"
+version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
+checksum = "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8"
 dependencies = [
  "jiff-core 1.1.0",
  "proc-macro2",
@@ -2145,7 +2145,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "git2",
- "jiff 1.1.0",
+ "jiff 1.0.3",
  "libc",
  "nils-build-info",
  "nils-common",
@@ -2240,7 +2240,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "futures-util",
- "jiff 1.1.0",
+ "jiff 1.0.3",
  "libc",
  "nils-agent-hook",
  "nils-build-info",
@@ -2270,7 +2270,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "getrandom 0.4.3",
- "jiff 1.1.0",
+ "jiff 1.0.3",
  "libc",
  "nils-agent-out",
  "nils-build-info",
@@ -2294,7 +2294,7 @@ version = "1.46.9"
 dependencies = [
  "clap",
  "clap_complete",
- "jiff 1.1.0",
+ "jiff 1.0.3",
  "nils-common",
  "serde_json",
  "tempfile",
@@ -2485,7 +2485,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "clap",
- "jiff 1.1.0",
+ "jiff 1.0.3",
  "jsonwebtoken",
  "libc",
  "nils-common",
@@ -2507,7 +2507,7 @@ version = "1.46.9"
 dependencies = [
  "clap",
  "clap_complete",
- "jiff 1.1.0",
+ "jiff 1.0.3",
  "nils-build-info",
  "nils-common",
  "nils-test-support",
@@ -2560,7 +2560,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "graphql-tools",
- "jiff 1.1.0",
+ "jiff 1.0.3",
  "libc",
  "nils-agent-workflow-primitives",
  "nils-build-info",
@@ -2710,7 +2710,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "clap_complete",
- "jiff 1.1.0",
+ "jiff 1.0.3",
  "libc",
  "nils-build-info",
  "nils-common",
@@ -2745,7 +2745,7 @@ dependencies = [
 name = "nils-provider-resume"
 version = "1.46.9"
 dependencies = [
- "jiff 1.1.0",
+ "jiff 1.0.3",
  "nils-common",
  "pretty_assertions",
  "serde_json",
@@ -2759,7 +2759,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "getrandom 0.4.3",
- "jiff 1.1.0",
+ "jiff 1.0.3",
  "libc",
  "nils-build-info",
  "nils-common",
@@ -2777,7 +2777,7 @@ dependencies = [
  "axum",
  "clap",
  "clap_complete",
- "jiff 1.1.0",
+ "jiff 1.0.3",
  "nils-build-info",
  "nils-common",
  "pretty_assertions",
@@ -2865,7 +2865,7 @@ version = "1.46.9"
 dependencies = [
  "clap",
  "clap_complete",
- "jiff 1.1.0",
+ "jiff 1.0.3",
  "nils-build-info",
  "nils-common",
  "nils-test-support",

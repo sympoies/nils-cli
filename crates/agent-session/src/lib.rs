@@ -113,7 +113,7 @@ use std::{env, thread};
 
 use clap::Parser;
 use clap::error::ErrorKind;
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, ZonedDateTime};
 use nils_common::cli_contract::{
     Envelope, EnvelopeError, OutputFormat, emit_parse_error, exit, schema_version_for,
 };
@@ -926,7 +926,7 @@ fn failed_projection(
         occurred_at: Some(
             occurred_at
                 .map(ToOwned::to_owned)
-                .unwrap_or_else(|| Zoned::now().timestamp().to_string()),
+                .unwrap_or_else(|| ZonedDateTime::now().timestamp().to_string()),
         ),
         retry_safe: Some(retry_safe),
         runtime_fallback: None,
@@ -1074,7 +1074,7 @@ fn reconcile_owned_startup_projection(
     let previous = startup_projection(record);
     let previous_updated_at = record.updated_at.clone();
     store_startup_projection(record, &desired);
-    record.updated_at = Zoned::now().timestamp().to_string();
+    record.updated_at = ZonedDateTime::now().timestamp().to_string();
     if write_session_record(context, record).is_err() {
         if let Some(previous) = previous {
             store_startup_projection(record, &previous);
@@ -1096,7 +1096,7 @@ fn advance_owned_startup_stage(
     }
     let previous_updated_at = record.updated_at.clone();
     store_startup_projection(record, &starting_projection(&current.started_at, stage));
-    record.updated_at = Zoned::now().timestamp().to_string();
+    record.updated_at = ZonedDateTime::now().timestamp().to_string();
     if let Err(err) = write_session_record(context, record) {
         store_startup_projection(record, &current);
         record.updated_at = previous_updated_at;
@@ -1145,7 +1145,7 @@ fn reconcile_startup_projection(
         return (current, observed_status);
     }
     store_startup_projection(&mut current, &desired);
-    current.updated_at = Zoned::now().timestamp().to_string();
+    current.updated_at = ZonedDateTime::now().timestamp().to_string();
     if write_session_record(context, &current).is_err() {
         return (observed, observed_status);
     }
@@ -1701,7 +1701,7 @@ fn start_session_inner_unjournaled(
             let mut failed = failed_projection(&started_at, code, "tmux", None);
             store_startup_cleanup(&mut failed, cleanup);
             store_startup_projection(&mut created.record, &failed);
-            created.record.updated_at = Zoned::now().timestamp().to_string();
+            created.record.updated_at = ZonedDateTime::now().timestamp().to_string();
             if let Err(write_err) = write_session_record(context, &created.record) {
                 cleanup_created_record(context, &created);
                 return Err(write_err);
@@ -2083,7 +2083,7 @@ pub(crate) fn start_provider_resume_session_unjournaled(
     let provider_resume = ProviderResume {
         provider: args.agent.as_str().to_string(),
         session_id: args.provider_resume_id.clone(),
-        captured_at: Zoned::now().timestamp().to_string(),
+        captured_at: ZonedDateTime::now().timestamp().to_string(),
         capture_method: source.capture_method,
         resume_args,
         extra: BTreeMap::new(),
@@ -2537,7 +2537,7 @@ fn retain_stranded_failed_launch(
     let mut failed = failed_projection(&started_at, "terminal-runtime-create-failed", "tmux", None);
     store_startup_cleanup(&mut failed, cleanup);
     store_startup_projection(&mut created.record, &failed);
-    created.record.updated_at = Zoned::now().timestamp().to_string();
+    created.record.updated_at = ZonedDateTime::now().timestamp().to_string();
     let _ = write_session_record(context, &created.record);
 }
 
@@ -3572,7 +3572,7 @@ fn codex_provider_resume(record: &SessionRecord, session_id: &str) -> ProviderRe
     ProviderResume {
         provider: "codex".to_string(),
         session_id: session_id.to_string(),
-        captured_at: Zoned::now().timestamp().to_string(),
+        captured_at: ZonedDateTime::now().timestamp().to_string(),
         capture_method: "codex-session-meta".to_string(),
         resume_args: canonical_provider_resume_args(AgentKind::Codex, &record.cwd, session_id)
             .expect("codex resume args"),
@@ -4135,7 +4135,7 @@ fn update_session_title_if_revision(
                     Some(json!({ "actual_title_revision": record.title_revision })),
                 )
             })?;
-            record.updated_at = Zoned::now().timestamp().to_string();
+            record.updated_at = ZonedDateTime::now().timestamp().to_string();
             Ok((record.clone(), previous_title))
         },
     )?;
@@ -4995,7 +4995,7 @@ fn record_workdir_usage(context: &CliContext, cwd: &Path) {
     };
     usage
         .entries
-        .insert(display_path(cwd), Zoned::now().timestamp().to_string());
+        .insert(display_path(cwd), Timestamp::now().to_string());
     if let Ok(bytes) = serde_json::to_vec_pretty(&usage) {
         let _ = write_atomic(&path, &bytes, SECRET_FILE_MODE);
     }

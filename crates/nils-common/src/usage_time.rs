@@ -1,4 +1,4 @@
-use jiff::{Timestamp, ToSpan, Zoned};
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 
 pub fn epoch_seconds_from_f64(raw: f64) -> Option<i64> {
     raw.is_finite()
@@ -99,7 +99,7 @@ fn time_only_reset_epoch(
     body: &str,
     time_zone: &str,
     reference_epoch: i64,
-    reference: &Zoned,
+    reference: &ZonedDateTime,
 ) -> Option<i64> {
     let epoch = time_only_reset_epoch_for_date(body, time_zone, &reference.date().to_string())?;
     if epoch > reference_epoch {
@@ -124,7 +124,7 @@ fn time_only_reset_epoch_for_date(body: &str, time_zone: &str, date: &str) -> Op
 
 fn parse_zoned_epoch(input: &str, formats: &[&str]) -> Option<i64> {
     formats.iter().find_map(|format| {
-        Zoned::strptime(format, input)
+        ZonedDateTime::strptime(format, input)
             .ok()
             .map(|zoned| zoned.timestamp().as_second())
     })

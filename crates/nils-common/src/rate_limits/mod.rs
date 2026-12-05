@@ -32,7 +32,7 @@ pub(crate) mod test_support {
         let timestamp = jiff::Timestamp::from_second(epoch).ok()?;
         Some(
             timestamp
-                .to_zoned(jiff::tz::TimeZone::UTC)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
                 .strftime(format)
                 .to_string(),
         )
