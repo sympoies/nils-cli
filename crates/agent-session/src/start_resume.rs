@@ -14,6 +14,14 @@ pub struct StartView {
 
 pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
     let format = args.format;
+    if args.agent == AgentKind::Agy && args.resume.is_some() {
+        let command = if args.check_resume {
+            CHECK_COMMAND
+        } else {
+            START_COMMAND
+        };
+        return render_error(command, format, agy::resume_unsupported());
+    }
     if args.move_id.is_some() && args.via_console {
         if args.check_resume {
             return render_error(CHECK_COMMAND, format, refusal("resume-move-unavailable"));

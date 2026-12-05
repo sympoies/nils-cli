@@ -18,7 +18,8 @@ use std::process::{Command as ProcessCommand, Stdio};
 use std::time::Duration;
 #[cfg(not(all(test, target_os = "linux")))]
 use std::{convert::identity as admission_deadline, thread::sleep, time::Instant};
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[path = "restart_test_control.rs"]
 pub(crate) mod test_control;
 #[cfg(all(test, target_os = "linux"))]

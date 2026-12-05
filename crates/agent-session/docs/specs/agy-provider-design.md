@@ -86,7 +86,7 @@ authorized history view and submissions use guarded send.
 
 Terminal writes, including keys and pasted text on the attach connection,
 refuse with stable code `session-terminal-input-read-only`. The attach
-connection returns an `agent-session.attach.v1` error control frame and
+connection returns an `agent-session.attach.event.v1` error control frame and
 keeps the output stream open. Terminal-only send operations return the same
 code in the standard envelope, with HTTP 409 on HTTP requests. Provider slash
 commands that cannot be sent as prompts use `send-native-command-unsupported`.
@@ -95,6 +95,40 @@ The bridge discards local pane input without echo or forwarding to ACP.
 [Serve terminal transport](serve-terminal-v1.md#terminal-input-and-attach).
 
 ## Restricted launch and guarded input
+
+The launch slice admits agy 1.5.22 with fixed `acp --sandbox` arguments in the
+canonical caller cwd and the provider's default home directories. The launcher's
+`HOME` selects the provider home. The launcher canonicalizes and verifies that
+directory and pins it for the bridge and its child. The bridge
+reapplies and verifies the restricted ACP mode and selects `AGENT_SESSION_AGY_MODEL`
+through the session's model option when configured. The pane reports the
+verified mode. A mode change in either ACP update shape fences bridge control.
+It selects the provider's `reject_once` option on permission requests and supplies no client filesystem,
+terminal or MCP capabilities. The sandbox flag has no runtime readback.
+See [the capability inventory](https://github.com/sympoies/nils-cli/issues/4391#issuecomment-7353341108)
+and [the launch decision](https://github.com/sympoies/nils-cli/issues/4392).
+
+The launcher checks inherited settings before the version probe and again in
+the held bridge before ACP starts. An unverified configuration returns
+`agy-restricted-config-unverified`. The checked surfaces for agy 1.5.22 are
+
+- Workspace directories from the canonical caller cwd through the nearest Git
+  root, or through the filesystem root outside a checkout. The launch refuses `.agents`, `.agent`, `_agents`, and
+  `_agent`, plus the repository's `.gemini/config.json` discovery redirect.
+  [Customization discovery](https://antigravity.google/docs/customization-discovery?tab=cli)
+- Personal hooks and MCP configuration at `~/.gemini/config/hooks.json` and
+  `~/.gemini/config/mcp_config.json`. The launch requires absent plugin and
+  agent manifests (`plugins.json` and `agents.json`) and empty or absent
+  `plugins/` and `agents/` directories in the same location.
+  [Personal configuration locations](https://antigravity.google/docs/settings)
+- Owner-private `~/.gemini/antigravity-cli/settings.json`. The reviewed keys are
+  `$schema`, `agentMode` (the empty value or `plan`), `toolPermission`
+  (`request-review` or `strict`), and `permissions` with string arrays
+  `ask` and `deny` and an empty `allow` array. The file may omit reviewed
+  keys. A malformed file, unknown keys or values, and unverified directory or
+  file ownership fail closed. The check opens only the settings file.
+  [CLI settings](https://antigravity.google/docs/cli/reference) and
+  [permission rules](https://antigravity.google/docs/cli-permissions)
 
 Admit only a verified restricted profile initially. Require sandboxing and
 effective restrictions on file writes, shell execution and external tools.

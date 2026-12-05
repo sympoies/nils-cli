@@ -123,6 +123,8 @@ impl NotificationCandidate {
             && receipt.generation == self.generation
             && receipt.last_reason_detail.as_deref()
                 != Some(crate::send_guard::COMPLETION_EVIDENCE_STALLED)
+            && !(receipt.last_reason.as_deref() == Some("recipient-coordination-not-quiescent")
+                && receipt.last_reason_detail.is_some())
         {
             receipt.last_reason_detail = Some(reason.to_owned());
             locked.save()?;
@@ -136,8 +138,7 @@ impl NotificationCandidate {
             .is_some_and(|text| crate::notice::parse_notice(text).is_some())
     }
 
-    /// Select before attempting. Missing readiness on an installed module is
-    /// uncertainty, whereas an explicitly unattached receiver is unsupported.
+    /// Prepare the native notice only while its module readiness is available.
     pub(crate) fn prepare_notice(
         &mut self,
         context: &CliContext,

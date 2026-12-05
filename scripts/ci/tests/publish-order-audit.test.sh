@@ -162,6 +162,18 @@ printf 'crate-a\ncrate-b\n' >"$tmp_dir/order-dev-registry.txt"
 assert_passes "registry dev-dependency does not constrain order" \
   --order-file "$tmp_dir/order-dev-registry.txt" --metadata-file "$tmp_dir/meta-dev-registry.json"
 
+# A versioned self dev-dependency survives packaging and cannot be published first.
+cat >"$tmp_dir/meta-self.json" <<'JSON'
+{"workspace_members": ["self"], "packages": [
+  {"id": "self", "name": "crate-self", "publish": null,
+   "dependencies": [{"name": "crate-self", "kind": "dev", "path": "/self", "req": "^1.0"}]}
+]}
+JSON
+printf 'crate-self\n' >"$tmp_dir/order-self.txt"
+assert_fails "versioned self dev-dependency fails" 1 \
+  "crate-self has a versioned workspace self dev-dependency" \
+  --order-file "$tmp_dir/order-self.txt" --metadata-file "$tmp_dir/meta-self.json"
+
 # A publish=false crate must not appear in the order.
 cat >"$tmp_dir/meta-pubfalse.json" <<'JSON'
 {

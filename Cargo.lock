@@ -259,9 +259,9 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "aws-lc-rs"
-version = "1.18.1"
+version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b281d307588d634de920874890732659e2e7672f72b5e10e81badc1a8a83621e"
+checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
 dependencies = [
  "aws-lc-sys",
  "untrusted 0.7.1",
@@ -270,9 +270,9 @@ dependencies = [
 
 [[package]]
 name = "aws-lc-sys"
-version = "0.45.0"
+version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9bff6c3b54fad79a2e60b8102caf565819711497c1f5f092f49508e2f5c31b27"
+checksum = "8bfbe32ac36b3c428696ce315464181bc4029d689fd58e3f2a4e58c252242f52"
 dependencies = [
  "cc",
  "cmake",
@@ -530,9 +530,9 @@ dependencies = [
 
 [[package]]
 name = "clap"
-version = "4.6.9"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "844c5c0b65be192cb68d570cca1b21a6444431d24e39c084dc0336177015337c"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
  "clap_derive",
@@ -540,9 +540,9 @@ dependencies = [
 
 [[package]]
 name = "clap_builder"
-version = "4.6.7"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 dependencies = [
  "anstream",
  "anstyle",
@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "nils-agent-hook"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "nils-agent-memory"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "nils-agent-out"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "chrono",
  "clap",
@@ -2196,7 +2196,7 @@ dependencies = [
 
 [[package]]
 name = "nils-agent-runtime"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -2217,7 +2217,7 @@ dependencies = [
 
 [[package]]
 name = "nils-agent-scope-lock"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "nils-agent-session"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2265,7 +2265,7 @@ dependencies = [
 
 [[package]]
 name = "nils-agent-workflow-primitives"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2290,7 +2290,7 @@ dependencies = [
 
 [[package]]
 name = "nils-agy-cli"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2302,7 +2302,7 @@ dependencies = [
 
 [[package]]
 name = "nils-api-gql"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2317,7 +2317,7 @@ dependencies = [
 
 [[package]]
 name = "nils-api-grpc"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -2333,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "nils-api-rest"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -2349,7 +2349,7 @@ dependencies = [
 
 [[package]]
 name = "nils-api-test"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2365,7 +2365,7 @@ dependencies = [
 
 [[package]]
 name = "nils-api-testing-core"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2391,7 +2391,7 @@ dependencies = [
 
 [[package]]
 name = "nils-api-websocket"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2407,14 +2407,14 @@ dependencies = [
 
 [[package]]
 name = "nils-build-info"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "nils-claude-cli"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2437,7 +2437,7 @@ dependencies = [
 
 [[package]]
 name = "nils-cli-template"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "nils-build-info",
@@ -2452,7 +2452,7 @@ dependencies = [
 
 [[package]]
 name = "nils-codex-cli"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2480,7 +2480,7 @@ dependencies = [
 
 [[package]]
 name = "nils-common"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2503,7 +2503,7 @@ dependencies = [
 
 [[package]]
 name = "nils-devlog"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2518,7 +2518,7 @@ dependencies = [
 
 [[package]]
 name = "nils-docker-tools"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2532,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "nils-evidence"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2553,7 +2553,7 @@ dependencies = [
 
 [[package]]
 name = "nils-forge-cli"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2582,7 +2582,7 @@ dependencies = [
 
 [[package]]
 name = "nils-fzf-cli"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -2600,7 +2600,7 @@ dependencies = [
 
 [[package]]
 name = "nils-git-cli"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -2622,7 +2622,7 @@ dependencies = [
 
 [[package]]
 name = "nils-git-lock"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2638,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "nils-git-scope"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -2652,7 +2652,7 @@ dependencies = [
 
 [[package]]
 name = "nils-git-summary"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2669,7 +2669,7 @@ dependencies = [
 
 [[package]]
 name = "nils-github-app-cli"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2683,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "nils-image-processing"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "nils-macos-agent"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -2725,7 +2725,7 @@ dependencies = [
 
 [[package]]
 name = "nils-markdown"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -2743,7 +2743,7 @@ dependencies = [
 
 [[package]]
 name = "nils-provider-resume"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "jiff 1.0.3",
  "nils-common",
@@ -2754,7 +2754,7 @@ dependencies = [
 
 [[package]]
 name = "nils-remote-cli"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2772,7 +2772,7 @@ dependencies = [
 
 [[package]]
 name = "nils-research-cli"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "axum",
  "clap",
@@ -2790,7 +2790,7 @@ dependencies = [
 
 [[package]]
 name = "nils-screen-record"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "block2",
  "chrono",
@@ -2818,7 +2818,7 @@ dependencies = [
 
 [[package]]
 name = "nils-scrub"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "regex",
  "serde",
@@ -2827,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "nils-secrets"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2844,7 +2844,7 @@ dependencies = [
 
 [[package]]
 name = "nils-semantic-commit"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -2861,7 +2861,7 @@ dependencies = [
 
 [[package]]
 name = "nils-speech-test-cli"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2881,7 +2881,7 @@ dependencies = [
 
 [[package]]
 name = "nils-term"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "indicatif",
  "pretty_assertions",
@@ -2889,7 +2889,7 @@ dependencies = [
 
 [[package]]
 name = "nils-test-support"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -2901,7 +2901,7 @@ dependencies = [
 
 [[package]]
 name = "nils-web-evidence"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2917,7 +2917,7 @@ dependencies = [
 
 [[package]]
 name = "nils-zsh-kit"
-version = "1.46.9"
+version = "1.46.11"
 dependencies = [
  "chrono",
  "clap",

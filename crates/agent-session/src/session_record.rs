@@ -122,7 +122,7 @@ pub(crate) fn initial_provider_resume_plan(
                 move_lineage: None,
             }
         }
-        AgentKind::Codex | AgentKind::Dsh => InitialProviderPlan::default(),
+        AgentKind::Codex | AgentKind::Agy | AgentKind::Dsh => InitialProviderPlan::default(),
     };
     Ok(plan)
 }

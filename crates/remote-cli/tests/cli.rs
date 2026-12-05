@@ -1,5 +1,5 @@
-use std::fs::{self, File, Permissions};
-use std::io::Read;
+use std::fs::{self, Permissions};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -147,21 +147,25 @@ fn exec_preserves_argv_and_expands_only_the_remote_home_prefix() {
 }
 
 #[test]
-fn default_exec_leaves_caller_stdin_unread_and_explicit_file_is_forwarded() {
+fn exec_forwards_piped_stdin_and_explicit_file() {
     let fixture = Fixture::new();
     let input = fixture.file("stdin.txt", b"caller stdin\n");
-    let mut caller_stdin = File::open(&input).unwrap();
-    let output = fixture
+    let mut child = fixture
         .command()
         .args(["exec", "fixture.invalid", "--", "cat"])
-        .stdin(caller_stdin.try_clone().unwrap())
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
         .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"piped\0bytes\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert!(output.stdout.is_empty());
-    let mut remaining = Vec::new();
-    caller_stdin.read_to_end(&mut remaining).unwrap();
-    assert_eq!(remaining, b"caller stdin\n");
+    assert_eq!(output.stdout, b"piped\0bytes\n");
 
     let output = fixture
         .command()

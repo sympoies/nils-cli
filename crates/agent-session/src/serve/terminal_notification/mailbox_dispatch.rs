@@ -50,6 +50,10 @@ pub(in crate::serve) async fn dispatch_coordination_notification(
         update_notification_undeliverable(&state, &candidate, "provider-unsupported").await;
         return;
     }
+    if crate::agy::is_ours(&record) {
+        defer_provider_not_ready(&state, &candidate, "agy-wake-unsupported").await;
+        return;
+    }
     let native_idle =
         crate::send_guard::claude_mailbox::missing_startup_evidence(&state.context, &record);
     if native_idle

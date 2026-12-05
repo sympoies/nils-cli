@@ -12,7 +12,7 @@ history projection until its implementation slices merge.
 
 ### Provider session history
 
-`GET /history/sessions` returns a bounded, cursor-paged catalog of Codex and Claude provider
+`GET /history/sessions` returns a bounded, cursor-paged catalog of Codex, Claude and bound agy provider
 sessions. DSH launch profiles are retired, so serve does not configure a DSH history source. Optional `q`
 searches only metadata already present in the catalog snapshot: exact archived/managed title, bounded
 first-user-prompt preview when the provider scan supplies one, provider session id, provider,
@@ -131,6 +131,12 @@ can extend beyond a requested cursor to resolve that pair. See the
 Reverse reads retain the
 10,000-line and two-second message limits. The browser receives neither provider transcript paths nor raw
 provider JSONL records.
+
+For agy 1.5.22, history comes from the canonical JSONL file for the bound
+managed conversation. The list omits agy prompt previews. The messages route
+projects user requests and assistant replies and leaves incomplete lines out
+of every page. File offsets distinguish rows with repeated step indices.
+A replaced or truncated transcript invalidates its old cursors.
 
 Both history reads require the server bearer because conversation content is more sensitive than the live
 list projection.

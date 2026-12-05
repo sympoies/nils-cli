@@ -194,6 +194,10 @@ Ordinary Claude prompts and Codex composer policy retain their existing proof.
 
 ### Tested Claude Code range
 
+Native acceptance: PENDING for candidate `2.1.337`. Contract checks do not
+prove native delivery. Before this draft range change may merge, attach the
+exact-version native notice acceptance and complete reviewed merge gates.
+
 Native acceptance: PENDING for candidate `2.1.330`. Contract checks do not
 prove native delivery. Before this draft range change may merge, attach the
 exact-version native notice acceptance and complete reviewed merge gates.
@@ -208,7 +212,7 @@ reviewed merge gates.
 
 The module depends on the provider's static module-loader rules and on native
 API semantics, so the supported releases are a reviewed range, not a runtime
-probe: `2.1.296` through `2.1.330` inclusive. The launch strictly parses
+probe: `2.1.296` through `2.1.337` inclusive. The launch strictly parses
 `<major>.<minor>.<patch> (Claude Code)` from `--version` and compares
 numerically. An unreadable or unparseable version is unsupported. The probed
 version is recorded in the module bootstrap; the module and readiness compare
@@ -844,10 +848,10 @@ notice text. Supported terminal recipients use guarded notice delivery,
 including the existing native Claude module. This preserves the mailbox's
 single generation/incarnation claim across controller and hook paths.
 
-The mailbox sends nothing when the writer gate is off or the receiver lacks
-notice support. Unread mail remains available through explicit inbox reads.
-Missing readiness on an installed module is uncertain and defers; a failed or
-uncertain notice attempt never authorizes a plain fallback or a second attempt. Attempt receipts retain
+When the writer gate is off, the receiver is unattached, or module readiness
+is unavailable, Claude mailbox delivery can select the guarded single-line
+text wake described in the mailbox contract. A failed or uncertain native
+notice attempt never authorizes a plain fallback or a second attempt. Attempt receipts retain
 the exact envelope and `mailbox-notice.v1` format; positive observation can
 resolve an uncertain notice, while absence keeps it parked. Retired prompt formats are not recognized or replayed; retained attempt bytes
 are evidence only. No mailbox producer shells out

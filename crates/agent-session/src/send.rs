@@ -173,6 +173,10 @@ fn send_observing(
         &args.guards,
         ensure_same_session_identity(&observed, &record),
     )?;
+    preflight(
+        &args.guards,
+        crate::agy::refuse_send(&record, text.as_deref(), &args.keys),
+    )?;
     if let Some(label) = expected_label {
         label.check(&record)?;
     }

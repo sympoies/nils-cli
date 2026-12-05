@@ -3,7 +3,7 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `d493307159280326907f0b73e7254f871015da1c9b33daa1fea7572c79dc203f`
+- Cargo.lock SHA256: `1c161f3bb51e73adcb4d4d637ec3080cc7f5c4298af7afd2ed964bd7d2e6606b`
 - Third-party crates (`source != null`): 482
 - Workspace crates (`source == null`, excluded below): 44
 
@@ -81,8 +81,8 @@ This file documents third-party Rust crate licenses used by this workspace.
 | async-trait | 0.1.89 | MIT OR Apache-2.0 | crates.io |
 | atomic-waker | 1.1.2 | Apache-2.0 OR MIT | crates.io |
 | autocfg | 1.5.1 | Apache-2.0 OR MIT | crates.io |
-| aws-lc-rs | 1.18.1 | ISC AND (Apache-2.0 OR ISC) | crates.io |
-| aws-lc-sys | 0.45.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | crates.io |
+| aws-lc-rs | 1.19.0 | ISC AND (Apache-2.0 OR ISC) | crates.io |
+| aws-lc-sys | 0.47.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | crates.io |
 | axum | 0.8.9 | MIT | crates.io |
 | axum-core | 0.5.6 | MIT | crates.io |
 | base64 | 0.22.1 | MIT OR Apache-2.0 | crates.io |
@@ -108,8 +108,8 @@ This file documents third-party Rust crate licenses used by this workspace.
 | cfg_aliases | 0.2.1 | MIT | crates.io |
 | chacha20 | 0.10.1 | MIT OR Apache-2.0 | crates.io |
 | chrono | 0.4.45 | MIT OR Apache-2.0 | crates.io |
-| clap | 4.6.9 | MIT OR Apache-2.0 | crates.io |
-| clap_builder | 4.6.7 | MIT OR Apache-2.0 | crates.io |
+| clap | 4.6.10 | MIT OR Apache-2.0 | crates.io |
+| clap_builder | 4.6.10 | MIT OR Apache-2.0 | crates.io |
 | clap_complete | 4.6.12 | MIT OR Apache-2.0 | crates.io |
 | clap_derive | 4.6.9 | MIT OR Apache-2.0 | crates.io |
 | clap_lex | 1.1.0 | MIT OR Apache-2.0 | crates.io |
