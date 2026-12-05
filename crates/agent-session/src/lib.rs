@@ -3521,7 +3521,7 @@ fn capture_codex_resume_from_history(record: &SessionRecord) -> Option<ProviderR
         .created_at
         .parse::<Timestamp>()
         .ok()
-        .map(SystemTime::from)?;
+        .and_then(|timestamp| SystemTime::try_from(timestamp).ok())?;
     let latest = earliest.checked_add(Duration::from_secs(CODEX_RESUME_BACKFILL_MAX_AGE_SECS))?;
     let mut candidates = Vec::new();
     let mut budget = CodexResumeScanBudget::from_env();

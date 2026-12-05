@@ -179,8 +179,7 @@ fn persisted_fixture(root: &Path, record: &SessionRecord) -> CliContext {
 }
 
 fn history_fixture(root: &Path, record: &mut SessionRecord, id: &str) -> SystemTime {
-    let now = Timestamp::now();
-    let launch_started_at = SystemTime::from(now) - Duration::from_secs(1);
+    let launch_started_at = SystemTime::now() - Duration::from_secs(1);
     record.created_at = Timestamp::try_from(launch_started_at).unwrap().to_string();
     let profile = root.join("provider");
     let runtime = record.runtime.as_mut().unwrap();
