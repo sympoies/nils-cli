@@ -209,20 +209,23 @@ fn daemon_teardown_drains_separately_grouped_tmux_probe() {
     );
     fs::write(&f.tmux, script).unwrap();
     fs::set_permissions(&f.tmux, fs::Permissions::from_mode(0o755)).unwrap();
+    // Attach still owns a separately grouped live status probe long enough
+    // to cross the historical teardown deadline.
     let request = thread::spawn(move || {
         reqwest::blocking::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(20))
             .build()
             .unwrap()
-            .get(format!("{url}/running/glance"))
+            .get(format!("{url}/running/attach"))
             .bearer_auth("fixture-token")
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
             .send()
             .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json::<Value>()
-            .unwrap()
+            .status()
     });
     let deadline = Instant::now() + Duration::from_secs(10);
     while !started.exists() {
@@ -259,8 +262,8 @@ fn daemon_teardown_drains_separately_grouped_tmux_probe() {
         "daemon returned before the probe completed"
     );
     assert_eq!(
-        request.join().unwrap()["data"]["glance"]["status"],
-        "running"
+        request.join().unwrap(),
+        reqwest::StatusCode::SWITCHING_PROTOCOLS
     );
 }
 fn envelope(output: &std::process::Output) -> Value {
