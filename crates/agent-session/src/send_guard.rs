@@ -480,7 +480,7 @@ impl Admission<'_> {
         self.idle_at(stage, jiff::Timestamp::now())
     }
 
-    fn idle_at(&self, stage: &str, at: jiff::Timestamp) -> Result<(), CliError> {
+    pub(crate) fn idle_at(&self, stage: &str, at: jiff::Timestamp) -> Result<(), CliError> {
         if !self.args.require_idle {
             return Ok(());
         }

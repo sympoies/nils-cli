@@ -844,10 +844,10 @@ notice text. Supported terminal recipients use guarded notice delivery,
 including the existing native Claude module. This preserves the mailbox's
 single generation/incarnation claim across controller and hook paths.
 
-The mailbox sends nothing when the writer gate is off or the receiver lacks
-notice support. Unread mail remains available through explicit inbox reads.
-Missing readiness on an installed module is uncertain and defers; a failed or
-uncertain notice attempt never authorizes a plain fallback or a second attempt. Attempt receipts retain
+When the writer gate is off, the receiver is unattached, or module readiness
+is unavailable, Claude mailbox delivery can select the guarded single-line
+text wake described in the mailbox contract. A failed or uncertain native
+notice attempt never authorizes a plain fallback or a second attempt. Attempt receipts retain
 the exact envelope and `mailbox-notice.v1` format; positive observation can
 resolve an uncertain notice, while absence keeps it parked. Retired prompt formats are not recognized or replayed; retained attempt bytes
 are evidence only. No mailbox producer shells out

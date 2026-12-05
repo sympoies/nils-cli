@@ -54,6 +54,15 @@ impl HistoryCatalog {
                     .find(|session| session.id == history_id)
             })
             .ok_or(HistoryError::NotFound)?;
+        if session.agy_session_id.is_some() {
+            return self.agy_messages(
+                session,
+                cursor,
+                limit.clamp(1, 100),
+                direction,
+                include_parts,
+            );
+        }
         if session.provider == "dsh" {
             let source = self
                 .dsh_sources

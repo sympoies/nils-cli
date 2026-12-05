@@ -37,7 +37,7 @@ Completion obligations for those binaries are tracked in
 | Commit delivery | `semantic-commit` | Run validated commit workflows. |
 | Development log | `devlog` | Record durable outcomes in a repository development log, check its structural integrity, and search past decisions. |
 | Research | `research-cli` | Search with a selected model provider, read bounded public URLs, or prepare cited briefs through a shared CLI/HTTP engine. |
-| Provider lanes | `codex-cli`, `claude-cli` | Run provider-specific diagnostics, auth checks, and workflow adapters. |
+| Provider lanes | `codex-cli`, `claude-cli`, `agy-cli` (read-only) | Run provider-specific diagnostics, auth checks, and workflow adapters. |
 | Markdown rendering | `md-render` | Render `.md.tera` templates from JSON view data through the shared `nils-markdown` engine. |
 | Desktop, media, and local utilities | `docker-tools`, `macos-agent`, `screen-record`, `image-processing`, `speech-test-cli`, `fzf-cli`, `secrets`, `zsh-kit` | Operate containers, automate desktop tasks, capture or convert media, generate or replay speech fixtures, use interactive shell helpers, manage the encrypted environment store, or bootstrap an operator-supplied Zsh repository at runtime. |
 | Development-only/internal | `cli-template` | Validate packaging and new-crate patterns; excluded from user-facing completion obligations. |
@@ -122,6 +122,7 @@ Each crate is either a standalone CLI binary, a multi-binary crate, or a shared 
 
 ### Planning, delivery, and provider lanes
 
+- [crates/agy-cli](crates/agy-cli): Read-only companion to the Antigravity CLI (`auth status`, `models`, `usage`, `completion`).
 - [crates/claude-cli](crates/claude-cli): Provider-specific CLI lane for Claude workflows and usage/auth adapters.
 - [crates/codex-cli](crates/codex-cli): Provider-specific CLI for OpenAI/Codex workflows (auth, diagnostics, execution flows, Starship),
   with adapters over `nils-common::provider_runtime`.

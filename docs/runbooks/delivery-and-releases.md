@@ -89,7 +89,10 @@ coverage of already-correct behavior. For example, add an assertion for a
 previously untested return value in an existing dedicated test file, or add a
 new test case in a dedicated test file. Include
 `## Test changes` in the body and use `None.` when the detector reports no
-findings. Record the focused run and ordinary validation in `## Test plan`.
+findings. For a declaration too large for the body, commit the rows and use a
+repository-relative `Declaration file: <path>` reference; see the
+[test-change admission guide](../../crates/forge-cli/docs/specs/test-change-admission-v1.md).
+Record the focused run and ordinary validation in `## Test plan`.
 
 Use a `fix/` branch and `--kind bug` when replacing a flaky fixed wait with
 synchronization or correcting an input fixture. Record the reproduction or
@@ -219,7 +222,12 @@ Only then can release builds start. Coverage uses the full-workspace 85% floor,
 with an LCOV report required; source-PR checks and ordinary merge-group checks
 cannot substitute for this gate. Releases build native Linux x86_64/aarch64 and macOS aarch64
 archives, audit third-party notices, upload assets, publish the GitHub Release,
-and confirm that a tap update workflow actually started.
+and wait up to 30 minutes for the matching tap update run. A failed or pending
+tap run emits a warning with its link; release publication does not wait on
+runner capacity indefinitely.
+
+The release workflow run can remain active for up to approximately 33 minutes
+after dispatch while it finds and checks the tap run.
 
 After the GitHub Release,
 a hosted job publishes workspace crates in the audited order when the latest
@@ -398,12 +406,18 @@ If publication or tap dispatch fails after successful builds, inspect the
 existing release/run first and use the broker's recovery flow to avoid
 publishing a conflicting release. Never bypass a failed validation gate.
 
+For a failed tap update, open the tap run linked in the **Dispatch Homebrew tap update** job warning, inspect the named
+failed or cancelled job, and check the current tap formula version. Re-run
+failed jobs only if a newer release has not already updated the formula; an
+older run can overwrite a newer version. After resolving the problem, use
+**Re-run failed jobs** and confirm the formula version after the rerun.
+
 ## Time limits
 
 | Job | Limit |
 | --- | --- |
 | Change detection | 60 minutes |
-| Linux CI validation (`ci.yml`) | 50 minutes |
+| Linux CI validation (`ci.yml`) | 130 minutes |
 | Linux full validation (`full-validation.yml`) | 56 minutes |
 | Linux containment | 25 minutes |
 | Dependency policy | 15 minutes |
@@ -413,8 +427,14 @@ publishing a conflicting release. Never bypass a failed validation gate.
 | Final full-validation gate | 5 minutes |
 | Release invocation authorization | 35 minutes |
 
-A release queue entry runs the Linux and the two macOS partition jobs in
-parallel before the required `test` job. In the [v1.40.8 version PR merge-group
+A merge-group entry runs the required `test` job beside the Linux and the two
+macOS partition jobs. Its last step waits until 120 minutes after the job start
+for the final full-validation gate, so a recovered hosted macOS runner retry
+adds no Linux time. The wait fails closed unless the gate succeeded for the exact
+run attempt and commit.
+
+Before that change, a release queue entry ran the Linux and the two macOS
+partition jobs in parallel before the required `test` job. In the [v1.40.8 version PR merge-group
 run](https://github.com/sympoies/nils-cli/actions/runs/41797597406), the entry
 took 31.4 minutes end to end. The Linux full-validation `test` job was the
 critical path at 28.5 minutes; the macOS partitions took 26.1 and 17.7 minutes,

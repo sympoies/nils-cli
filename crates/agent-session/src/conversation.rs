@@ -490,7 +490,7 @@ fn transition(
             require_claude_recovery_idle(context, &current)?;
         }
     }
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     if clear && let Some(runtime) = &expected.runtime {
         crate::restart::test_control::fire(
             context,
@@ -724,6 +724,9 @@ fn admit_clear(
     )?;
     if !shared_claude_admission {
         require_idle(context, current)?;
+        if !codex {
+            crate::delete_recovery::idle::claude::require_no_open_tools(context, current)?;
+        }
     }
     let ingress = activity::pending::probe_lock(context, &current.id)?.ok_or_else(|| {
         error(

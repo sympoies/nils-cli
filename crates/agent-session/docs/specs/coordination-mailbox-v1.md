@@ -339,14 +339,15 @@ which joins wrapped rows. The multiline envelope uses the notice delivery guards
 Controller and hook delivery share the same generation claim. Supported
 terminal recipients use guarded notice delivery; Codex retains its start/steer
 semantics. For Claude, a disabled writer gate, a recorded unsupported provider
-version, or a launch without an attached receiver selects a single-line,
-body-free text wake. Its receipt detail names `notice-writers-disabled`,
-`notice-provider-unsupported`, or `notice-receiver-not-attached`. The guarded
+version, a launch without an attached receiver, or unavailable native readiness
+selects a single-line, body-free text wake. Its receipt detail names
+`notice-writers-disabled`, `notice-provider-unsupported`,
+`notice-receiver-not-attached`, or `notice-runtime-unavailable`. The guarded
 text path requires an idle recipient and an empty composer, preserves even a
 stale operator draft, and claims the generation immediately before pasting.
 
-The native notice route defers until an installed module is ready and
-authorizes its offer. Before the first turn of a replacement, an exact
+A ready native module must authorize its offer; unavailable readiness selects
+the guarded text wake. Before the first turn of a replacement, an exact
 `SessionStart` returns Claude to normal wake admission. A replacement still
 awaiting that hook can receive the single-line text wake when fresh native
 idle observations bracket an empty composer. This route uses the same detached

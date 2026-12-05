@@ -6783,7 +6783,7 @@ fn terminal_notification_waiting(
                     .is_some_and(|last_turn| last_turn.outcome == "completed")
                 && turn.current_turn.is_none()
         }),
-        AgentKind::Dsh => false,
+        AgentKind::Agy | AgentKind::Dsh => false,
     }
 }
 
@@ -7839,53 +7839,10 @@ async fn archive_handler_inner(
     }
 }
 
-async fn attach_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    ws: WebSocketUpgrade,
-) -> Response {
-    if let Some(resp) = deny_unauthorized(&state, &headers) {
-        return resp;
-    }
-    let context = state.context.clone();
-    let tmux = state.tmux_bin.clone();
-    let lookup = tokio::task::spawn_blocking({
-        let context = context.clone();
-        let id = id.clone();
-        let tmux = tmux.clone();
-        move || {
-            let record = load_session_record(&context, &id)?;
-            let status = session_status(&context, &tmux, &record);
-            Ok::<_, CliError>((record, status))
-        }
-    })
-    .await;
-    let (record, status) = match lookup {
-        Ok(Ok(result)) => result,
-        Ok(Err(err)) => return envelope_err(err),
-        Err(_) => return join_err(),
-    };
-    if status != "running" {
-        return envelope_err(attach_unavailable_error(&record, &status));
-    }
-    ws.on_upgrade(move |socket| attach_socket(socket, state, record))
-}
-
-fn attach_unavailable_error(record: &crate::SessionRecord, status: &str) -> CliError {
-    if status == "unknown" {
-        return CliError::runtime(
-            "session-status-unknown",
-            format!("session status could not be checked: {}", record.id),
-            Some(json!({ "id": record.id.clone() })),
-        );
-    }
-    CliError::data(
-        "session-not-running",
-        format!("session is not running: {}", record.id),
-        Some(json!({ "id": record.id.clone(), "status": status })),
-    )
-}
+mod attach_route;
+use attach_route::attach_handler;
+#[cfg(test)]
+use attach_route::attach_unavailable_error;
 
 // --- websocket attach ---------------------------------------------------------
 
@@ -9314,7 +9271,7 @@ fn provider_prompt_new_runtime_source_authorized(record: &crate::SessionRecord) 
         Some(AgentKind::Claude) => {
             resume.provider == "claude" && resume.capture_method == "claude-explicit-session-id"
         }
-        Some(AgentKind::Dsh) | None => false,
+        Some(AgentKind::Agy | AgentKind::Dsh) | None => false,
     }
 }
 
@@ -9333,7 +9290,7 @@ fn provider_prompt_pending_fresh_runtime(record: &crate::SessionRecord) -> bool 
                 && resume.capture_method == "claude-explicit-session-id"
                 && !resume.session_id.trim().is_empty()
         }),
-        Some(AgentKind::Dsh) | None => false,
+        Some(AgentKind::Agy | AgentKind::Dsh) | None => false,
     }
 }
 
@@ -9396,7 +9353,7 @@ fn terminal_input_rejected_frame(error: &CliError) -> String {
         "schema_version": ATTACH_EVENT_SCHEMA_VERSION,
         "type": "input_rejected",
         "code": error.code(),
-        "retryable": true,
+        "retryable": error.code() != "session-terminal-input-read-only",
     })
     .to_string()
 }
@@ -9408,6 +9365,7 @@ fn terminal_input_error_is_recoverable(error: &CliError) -> bool {
             | "codex-account-not-bound"
             | "codex-input-section-unavailable"
             | "codex-input-section-lease-failed"
+            | "session-terminal-input-read-only"
             | "session-record-lock-busy"
             | "session-record-lock-timeout"
     )

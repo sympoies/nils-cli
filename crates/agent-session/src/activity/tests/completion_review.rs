@@ -1,6 +1,18 @@
 use super::*;
 use pretty_assertions::{assert_eq, assert_ne};
 
+fn with_ignored(mut state: TurnState) -> TurnState {
+    let count = state
+        .extra
+        .get("ignored_non_open_completions")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    state
+        .extra
+        .insert("ignored_non_open_completions".into(), json!(count + 1));
+    state
+}
+
 fn claude_hook(
     context: &CliContext,
     record: &SessionRecord,
@@ -65,7 +77,8 @@ fn nonfinal_stop_does_not_reconcile(fields: Value, reentrant: bool) {
         json!({"notification_type": "idle_prompt"}),
     );
     assert_eq!(
-        idle.turn_state, stopped,
+        idle.turn_state,
+        with_ignored(stopped.clone()),
         "non-final Stop must not authorize changed-ID idle"
     );
 }
@@ -239,7 +252,8 @@ fn older_retained_idle_rejected_after_three_turns_but_unseen_compact_id_complete
         json!({"notification_type": "idle_prompt"}),
     );
     assert_eq!(
-        late.turn_state, stopped,
+        late.turn_state,
+        with_ignored(stopped.clone()),
         "X remains known in retained journal history"
     );
     let idle = claude_hook(
@@ -351,7 +365,8 @@ fn retained_completion_without_admission_bit_denies_changed_prompt_idle() {
         json!({"notification_type": "idle_prompt"}),
     );
     assert_eq!(
-        late.turn_state, stopped,
+        late.turn_state,
+        with_ignored(stopped.clone()),
         "retained terminal X is known despite missing admission bit"
     );
     // An explicitly rejected receipt still supplies no accepted old-turn proof.
