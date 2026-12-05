@@ -83,7 +83,7 @@ async fn assert_claude_completion_stream(
         }
     }
     let tmux = tmp.path().join("fake-tmux");
-    fs::write(&tmux, "#!/bin/sh\ncase \"$1\" in\n list-windows) printf 'hs-claude-completion-stream\\t100\\n' ;;\n *) exit 42 ;;\nesac\n").unwrap();
+    fs::write(&tmux, "#!/bin/sh\ncase \"$1\" in\n list-panes) printf 'hs-claude-completion-stream|100|99|$1|100|%%1|123|0|0\\n' ;;\n *) exit 42 ;;\nesac\n").unwrap();
     fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
     let collector = default_session_collector();
     let broker = ActivityBroker::for_test_with_session_collector(

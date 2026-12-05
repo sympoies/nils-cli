@@ -16,6 +16,7 @@ fn stopping_tmux(dir: &Path, id: &str, stop_after_submit: bool) -> PathBuf {
         );
     }
     fs::write(&bin, script).unwrap();
+    observe_fixture_pane(&bin, &format!("hs-claude-{id}"), 77);
     bin
 }
 

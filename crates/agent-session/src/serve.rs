@@ -86,11 +86,11 @@ use crate::{
     CliContext, CliError, ProviderResumeImportArgs, SCHEMA, SessionRecord, SessionRegistryFence,
     SessionTitleState, SessionTitleStateInput, SessionView, StartFailureDisposition,
     WorkdirSearchOptions, archive_session_with_expected_incarnation,
-    canonicalize_structured_title_pair, cleanup_session_delete_tombstones, glance_session,
-    load_session_record, non_empty_env, prepare_session_attachment, profile_unavailable,
-    repo_remote_url_from_cwd, resolve_tmux_bin, resume_session_by_id, search_workdirs,
-    send_auto_resume_input, send_input_serialized, session_clipboard_buffer, session_dir,
-    session_status, start_provider_resume_session, update_session_title_if_revision,
+    canonicalize_structured_title_pair, cleanup_session_delete_tombstones, load_session_record,
+    non_empty_env, prepare_session_attachment, profile_unavailable, repo_remote_url_from_cwd,
+    resolve_tmux_bin, resume_session_by_id, search_workdirs, send_auto_resume_input,
+    send_input_serialized, session_clipboard_buffer, session_dir, session_status,
+    start_provider_resume_session, update_session_title_if_revision,
 };
 use activity_stream::activity_notify_event_relevant;
 
@@ -100,6 +100,7 @@ mod retitle_poll;
 use retitle_poll::auto_retitle_loop;
 #[cfg(test)]
 use retitle_poll::{AutomaticRetitleTracker, automatic_retitle_candidate};
+mod tmux_cache;
 mod tmux_poll;
 use account_drain::{apply_pending_codex_accounts, repair_blocked_codex_accounts};
 use tmux_poll::{auth_incident_loop, discover_codex_controls};
@@ -220,7 +221,7 @@ const RESET_AT_EPOCH_KEYS: &[&str] = &[
 ];
 
 /// Shared daemon state handed to every request handler.
-type SessionCollector =
+pub(super) type SessionCollector =
     Arc<dyn Fn(&CliContext, &Path) -> Result<Vec<SessionView>, CliError> + Send + Sync>;
 
 struct ServeState {
@@ -242,6 +243,7 @@ struct ServeState {
     codex_controls: Arc<StdMutex<HashMap<String, CodexControlEntry>>>,
     account_switches: AccountSwitchRegistry,
     session_collector: SessionCollector,
+    tmux_cache: Arc<crate::glance::ReadCache>,
     launch_profiles: AgentLaunchProfiles,
     history_catalog: Arc<HistoryCatalog>,
     retitle: Arc<crate::retitle::RetitleService>,
@@ -297,10 +299,8 @@ impl AccountSwitchRegistry {
     }
 }
 
-fn default_session_collector() -> SessionCollector {
-    Arc::new(|context, tmux_bin| crate::list_sessions_for_serve(context, Some(tmux_bin)))
-}
-
+#[cfg(test)]
+use crate::session_views::default_session_collector;
 #[derive(Clone, Debug)]
 struct AgentLaunchProfiles {
     entries: Vec<AgentLaunchProfile>,
@@ -1123,7 +1123,8 @@ pub fn run_serve(
             );
             return exit::RUNTIME;
         }
-        let session_collector = default_session_collector();
+        let tmux_cache = Arc::new(crate::glance::ReadCache::default());
+        let session_collector = crate::session_views::serve_collector(tmux_cache.clone());
         let activity_broker = ActivityBroker::start(
             context.clone(),
             machine.clone(),
@@ -1155,6 +1156,7 @@ pub fn run_serve(
             codex_controls: Arc::new(StdMutex::new(HashMap::new())),
             account_switches: AccountSwitchRegistry::default(),
             session_collector,
+            tmux_cache,
             launch_profiles,
             history_catalog,
             retitle: Arc::new(crate::retitle::RetitleService::from_environment()),
@@ -1399,7 +1401,7 @@ fn router(state: Arc<ServeState>) -> Router {
             get(coordination_wait_handler),
         )
         .route("/sessions/{id}/buffer", get(buffer_handler))
-        .route("/sessions/{id}/send", post(send_handler))
+        .route("/sessions/{id}/send", post(tmux_cache::send_handler))
         .merge(structured_prompt::routes())
         .route("/sessions/{id}/prompt/v2", post(prompt_receipts::submit))
         .route(
@@ -4101,7 +4103,9 @@ async fn evaluate_retitle_v3(
     let local_catalog = state.history_catalog.clone();
     let local_id = id.clone();
     let local_operation = operation_hash.clone();
+    let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     match tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         crate::retitle_v3::complete_manual_locally(
             &local_context,
             &local_catalog,
@@ -4214,7 +4218,9 @@ async fn evaluate_retitle_v3(
             let id_for_commit = id.clone();
             let inference_for_commit = inference.clone();
             let provider_attempts = observed.providers.clone();
+            let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
             let committed = tokio::task::spawn_blocking(move || {
+                let _mutation = mutation;
                 crate::retitle_v3::commit_inference(
                     &context,
                     &catalog,
@@ -4513,7 +4519,9 @@ async fn execute_retitle_evaluation(
         elapsed: Duration::ZERO,
         started: Some(started),
     };
+    let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     let committed = tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         crate::retitle::commit(
             &context,
             &id_for_commit,
@@ -4969,7 +4977,9 @@ async fn history_resume_handler_inner(
     let catalog = state.history_catalog.clone();
     let profiles = state.launch_profiles.clone();
     let machine = state.machine.clone();
+    let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     let result = tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         let _journal_owner = crate::lifecycle::ServeGuard::enter("history-resume");
         let history = catalog.resolve_fresh(&id).map_err(history_resume_catalog_error)?;
         let expected_id = provider_history::stable_history_id(
@@ -5438,7 +5448,8 @@ async fn glance_handler(
         tmux_bin: Some(state.tmux_bin.clone()),
         format: nils_common::cli_contract::OutputFormat::Json,
     };
-    match tokio::task::spawn_blocking(move || glance_session(&context, args)).await {
+    let cache = state.tmux_cache.clone();
+    match tokio::task::spawn_blocking(move || crate::glance::cached(&context, args, &cache)).await {
         Ok(Ok(glance)) => envelope_ok(json!({ "machine": state.machine, "glance": glance })),
         Ok(Err(err)) => envelope_err(err),
         Err(_) => join_err(),
@@ -6439,50 +6450,6 @@ async fn claude_account_switch_handler(
     }
 }
 
-async fn send_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    Json(body): Json<SendBody>,
-) -> Response {
-    if let Some(resp) = deny_unauthorized(&state, &headers) {
-        return resp;
-    }
-    if body.keys.len() > MAX_SEND_KEYS {
-        return envelope_err(CliError::usage(
-            "too-many-keys",
-            format!("send accepts at most {MAX_SEND_KEYS} keys per request"),
-            Some(json!({ "limit": MAX_SEND_KEYS })),
-        ));
-    }
-    let mut keys = Vec::with_capacity(MAX_SEND_KEYS);
-    for name in &body.keys {
-        match SpecialKey::from_name(name) {
-            Some(key) => keys.push(key),
-            None => {
-                return envelope_err(CliError::usage(
-                    "invalid-key",
-                    format!("unknown key: {name}"),
-                    None,
-                ));
-            }
-        }
-    }
-    let context = state.context.clone();
-    let args = crate::send::unguarded_args(
-        id,
-        body.text,
-        keys,
-        body.allow_blocked,
-        state.tmux_bin.clone(),
-    );
-    match tokio::task::spawn_blocking(move || crate::send_to_session(&context, args)).await {
-        Ok(Ok(sent)) => envelope_ok(json!({ "machine": state.machine, "sent": sent })),
-        Ok(Err(err)) => envelope_err(err),
-        Err(_) => join_err(),
-    }
-}
-
 async fn structured_prompt_handler(
     State(state): State<Arc<ServeState>>,
     headers: HeaderMap,
@@ -7129,10 +7096,12 @@ async fn process_auto_resume_ids_with_usage(
     for (id, usage) in items {
         let context = state.context.clone();
         let tmux = state.tmux_bin.clone();
+        let cache = state.tmux_cache.clone();
         tasks.spawn_blocking(move || {
             let now_epoch = jiff::Timestamp::now().as_second();
             if let Err(err) =
                 auto_resume::tick(&context, &id, now_epoch, &usage, |record, record_lock| {
+                    let _mutation = tmux_cache::Mutation(cache.clone());
                     send_auto_resume_input(
                         &context,
                         record,
@@ -7224,7 +7193,9 @@ async fn resume_handler_inner(
     let context = state.context.clone();
     let tmux = state.tmux_bin.clone();
     let launch_profiles = state.launch_profiles.clone();
+    let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     match tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         let _journal_owner = crate::lifecycle::ServeGuard::enter("resume");
         validate_launch_profile_resume(&context, &id, &launch_profiles)?;
         resume_session_by_id(&context, &id, &tmux)
@@ -7361,7 +7332,9 @@ async fn maintenance_action_handler(
     let tmux = state.tmux_bin.clone();
     let launch_profiles = state.launch_profiles.clone();
     let action_id = id.clone();
+    let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     match tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         maintenance::execute_with_resume_guard(&context, &action_id, &tmux, request, |record| {
             validate_launch_profile_resume_record(record, &launch_profiles)
         })
@@ -7524,7 +7497,9 @@ async fn update_session_handler(
     };
     let context = state.context.clone();
     let tmux = state.tmux_bin.clone();
+    let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     match tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         update_session_title_if_revision(
             &context,
             &id,
@@ -7733,7 +7708,9 @@ async fn delete_handler_inner(
     let tmux = state.tmux_bin.clone();
     let delete_id = id.clone();
     let machine = state.machine.clone();
+    let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     match tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         let _journal_owner = crate::lifecycle::ServeGuard::enter("delete");
         crate::delete_session_guarding_children(
             &context,
@@ -7793,7 +7770,9 @@ async fn archive_handler_inner(
     let machine = state.machine.clone();
     let response_machine = machine.clone();
     let starred = body.starred;
+    let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     match tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         let _journal_owner = crate::lifecycle::ServeGuard::enter("archive");
         let children =
             crate::lineage::guard_children(&context, &machine, &id, body.orphan_children)?;

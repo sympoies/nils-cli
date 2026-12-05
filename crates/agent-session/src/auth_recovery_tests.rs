@@ -995,7 +995,7 @@ fn new_publication_without_provider_success_does_not_restart_or_clear_quarantine
     );
     assert_eq!(board["auth_recovery_summary"][0]["still_failing"], 1);
     assert!(!board.to_string().contains("synthetic-sensitive-canary"));
-    let glance = crate::glance_session(
+    let glance = crate::glance::glance_session(
         &context,
         crate::cli::GlanceArgs {
             id: ID.into(),

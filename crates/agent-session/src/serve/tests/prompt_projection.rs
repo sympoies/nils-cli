@@ -62,8 +62,10 @@ async fn sessions_list_reports_explicit_last_prompt_state_during_recovery() {
         serde_json::to_vec_pretty(&record).expect("session json"),
     )
     .expect("session record");
-    let tmux_calls = tmp.path().join("tmux.calls");
-    let tmux = failing_delete_tmux(tmp.path(), &state_dir, "prompt-list", 77, &tmux_calls);
+    let tmux = executable(
+        &tmp.path().join("tmux"),
+        "#!/bin/sh\n[ \"$1\" = list-panes ] || exit 1\nprintf 'hs-prompt-list|1|99|$1|100|%%1|77|0|0\\n'\n",
+    );
     let state = state(&state_dir, Some(TOKEN), tmux);
     let persisted =
         load_session_record(&state.context, "prompt-list").expect("persisted prompt-list session");

@@ -85,7 +85,7 @@ mod resume_session;
 mod session_record;
 mod session_views;
 use resume_session::{resume_session_by_id, resume_session_locked};
-use session_views::{list_sessions_for_serve, visit_session_views};
+use session_views::visit_session_views;
 mod tmux_inventory;
 use tmux_inventory::{TmuxSessionSnapshots, tmux_session_snapshots};
 mod host_name;

@@ -615,7 +615,30 @@ sys.exit(result.returncode)
         .unwrap()
         .local_addr()
         .unwrap();
-    let _server = Server::spawn(root, &state, &inner_tmux, |command| {
+    let identity = &record["delete_tmux_identity"];
+    let pane = format!(
+        "{}|1|99|{}|100|{}|{}|0|0",
+        record["tmux_session"].as_str().unwrap(),
+        identity["session_id"].as_str().unwrap(),
+        identity["pane_id"].as_str().unwrap(),
+        identity["pane_pid"],
+    );
+    let inventory_tmux = root.join("tmux-with-inventory");
+    let inner = shell_words::quote(inner_tmux.to_str().unwrap());
+    let pane = shell_words::quote(&pane);
+    super::cli::write_executable(
+        &inventory_tmux,
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = list-panes ]; then
+    printf '%s\n' {pane}
+    exit 0
+fi
+exec {inner} "$@"
+"#,
+        ),
+    );
+    let _server = Server::spawn(root, &state, &inventory_tmux, |command| {
         command
             .args(["--bind", &addr.to_string(), "--token", "synthetic-token"])
             .env("HOME", root)

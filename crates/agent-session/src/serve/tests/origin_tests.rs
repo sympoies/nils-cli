@@ -1,5 +1,7 @@
 #[path = "codex_startup.rs"]
 mod codex_startup;
+#[path = "tmux_read_cache.rs"]
+mod tmux_read_cache;
 use super::*;
 use pretty_assertions::{assert_eq, assert_ne};
 

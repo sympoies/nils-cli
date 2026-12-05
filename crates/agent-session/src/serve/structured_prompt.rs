@@ -38,6 +38,7 @@ pub(super) async fn submit_structured_prompt_locked(
         ));
     }
     let lock_context = state.context.clone();
+    let cache = state.tmux_cache.clone();
     let tmux_bin = state.tmux_bin.clone();
     let lock_id = id.to_string();
     let expected_launch_id = launch_id.to_string();
@@ -100,6 +101,7 @@ pub(super) async fn submit_structured_prompt_locked(
             };
             codex_quiet::precheck(&lock_context, &current, notification_fence.is_some())?;
             if direct_reply {
+                tmux_cache::admit(&cache, &tmux_bin, &current)?;
                 crate::send_guard::require_empty_composer(&lock_context, &current, &tmux_bin)?;
             }
             crate::codex_account::authorize_input_locked(&lock_context, &mut current)?;
@@ -166,6 +168,7 @@ pub(super) async fn submit_structured_prompt_locked(
         .as_ref()
         .filter(|resume| resume.provider == "codex")
         .map(|resume| resume.session_id.clone());
+    let _mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     let response = match handle
         .submit_prompt(text, client_message_id.as_deref(), input)
         .await
@@ -257,7 +260,11 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
         let text = text.to_string();
         let tmux_bin = state.tmux_bin.clone();
         let paste_marker = marker.clone();
+        let cache = state.tmux_cache.clone();
+        let record = record.clone();
         match tokio::task::spawn_blocking(move || {
+            tmux_cache::admit(&cache, &tmux_bin, &record)?;
+            let _mutation = tmux_cache::Mutation(cache);
             crate::deliver_claude_structured_prompt_locked(
                 &context,
                 &id,
