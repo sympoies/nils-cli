@@ -25,6 +25,7 @@ esac
     );
     let state = state(&context.state_dir, Some(TOKEN), tmux.clone());
     let before = state.tmux_cache.snapshot(&tmux).unwrap();
+    let generation = state.tmux_cache.test_generation();
     assert_eq!(
         before.inventory.last_activity("hs-first"),
         Some("1970-01-01T00:00:01Z")
@@ -47,9 +48,12 @@ esac
         temp.path().join("backspace").exists(),
         "Backspace reached tmux"
     );
-    assert!(
-        before.fresh_for_admission(),
-        "attach input should finish inside the read window"
+    // The command can outlast the TTL under load. Check the write fence
+    // independently, then verify the next snapshot observes the updated pane.
+    assert_eq!(
+        state.tmux_cache.test_generation(),
+        generation + 1,
+        "attach input must advance the inventory generation"
     );
     let after = state.tmux_cache.snapshot(&tmux).unwrap();
     assert_eq!(

@@ -29,3 +29,9 @@ fn write_fences_later_reader_from_an_in_flight_refresh() {
         assert_eq!(second.join().unwrap().as_deref(), Some(&"after"));
     });
 }
+
+impl ReadCache {
+    pub(crate) fn test_generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+}
