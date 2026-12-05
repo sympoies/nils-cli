@@ -166,20 +166,19 @@ async fn check_clear(
         .collect();
     let activity_before = activity::controller_state_for_record(&context, &record).unwrap();
 
+    let _fixture = crate::restart::test_control::install_events(tmp.path());
     let observer = refusal.is_none().then(|| {
-        let context = context.clone();
         let record = record.clone();
         let keys = tmp.path().join("keys");
-        thread::spawn(move || {
-            for _ in 0..150 {
-                if fs::read_to_string(&keys).is_ok_and(|keys| keys == "Enter\n") {
-                    observe_native(&context, &record, "new-conversation").unwrap();
-                    return;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            panic!("native slash command was not submitted");
-        })
+        crate::restart::test_control::on(
+            &context,
+            crate::restart::test_control::Phase::ClearSubmitted,
+            "",
+            move |context, _| {
+                assert_eq!(fs::read_to_string(keys).unwrap(), "Enter\n");
+                observe_native(context, &record, "new-conversation").unwrap();
+            },
+        )
     });
     let command_context = context.clone();
     let id = record.id.clone();

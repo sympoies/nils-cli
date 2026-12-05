@@ -89,10 +89,18 @@ pub(crate) fn acquire_sampled(
     acquire(context, record, tmux)
 }
 
-fn require_waiting(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
+pub(crate) fn require_no_open_tools(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<(), CliError> {
     if pending::open_claude_tools(context, record).ok_or_else(|| unknown(record))? {
         return Err(active(record, "provider-tool-pending"));
     }
+    Ok(())
+}
+
+fn require_waiting(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
+    require_no_open_tools(context, record)?;
     let state = bound_claude_state(context, record).ok_or_else(|| unknown(record))?;
     match state.phase {
         TurnPhase::Waiting

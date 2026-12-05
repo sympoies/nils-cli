@@ -327,6 +327,8 @@ impl BackendRunner for ComparisonRunner {
             ordinary_tests::page(&self.files, endpoint, &argv).to_string()
         } else if let Some(response) = self.images.response(endpoint) {
             response.to_string()
+        } else if endpoint.contains("/contents/") || endpoint.contains("/git/blobs/") {
+            return Err(error("test_changes_incomplete", "missing fixture", None));
         } else {
             let mut subject = self
                 .subjects
@@ -397,7 +399,7 @@ fn malformed_confirmation_line_is_unconfirmed_not_version_skew() {
 }
 
 #[test]
-fn confirmation_from_another_version_with_the_same_detector_is_accepted() {
+fn confirmation_from_previous_detector_requires_reconfirmation() {
     let patch = assertion_patch();
     let metadata = subject(HEAD, BASE, BODY);
     let current = confirmation(&patch, BASE, HEAD, BODY);
@@ -407,19 +409,10 @@ fn confirmation_from_another_version_with_the_same_detector_is_accepted() {
     );
     assert_ne!(current, other);
     assert_eq!(
-        admit(metadata.clone(), metadata.clone(), &patch, &other).map_err(|e| e.kind()),
-        Ok(())
-    );
-
-    let stale = confirmation(&patch.replace("value > 0", "value >= 0"), BASE, HEAD, BODY).replace(
-        &format!("(forge-cli {})", env!("CARGO_PKG_VERSION")),
-        "(forge-cli 1.46.0)",
-    );
-    assert_eq!(
-        admit(metadata.clone(), metadata, &patch, &stale)
+        admit(metadata.clone(), metadata, &patch, &other)
             .unwrap_err()
             .kind(),
-        "test_changes_unconfirmed"
+        "test_changes_version_mismatch"
     );
 }
 
@@ -625,4 +618,298 @@ fn declaration_reason_at_minimum_length_is_admitted() {
         &confirmation(&assertion_patch(), BASE, HEAD, body),
     )
     .unwrap();
+}
+
+#[test]
+fn committed_declaration_file_covers_findings() {
+    let body = "## Test changes\nDeclaration file: declarations.txt";
+    let content =
+        "- tests/sample.rs | assertion-change | Replacement retains the supported contract.";
+    let make_runner = || file_runner(&assertion_patch(), body, Some(content));
+    let (subject, patch, _) = comparison(&make_runner(), &context(), 7, HEAD).unwrap();
+    let confirmation = format!(
+        "Test changes confirmed: {} (forge-cli {})",
+        sha256_digest(
+            format!(
+                "{}\n{}\n{}\n{}\n{}",
+                subject.base,
+                subject.head,
+                patch,
+                declarations(body),
+                content
+            )
+            .as_bytes()
+        ),
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(
+        ensure(
+            &make_runner(),
+            &context(),
+            7,
+            HEAD,
+            "reviewer",
+            &confirmation
+        )
+        .is_ok()
+    );
+}
+
+fn file_runner(patch: &str, body: &str, contents: Option<&str>) -> ComparisonRunner {
+    let metadata = subject(HEAD, BASE, body);
+    let mut runner = ComparisonRunner::new(patch, [metadata.clone(), metadata]);
+    let mut file = serde_json::json!({"filename":"declarations.txt", "status":"added", "sha":HEAD, "additions":1, "deletions":0, "patch":"@@ -0,0 +1,1 @@\n+declaration"});
+    if let Some(contents) = contents {
+        runner.images.add(&mut file, "", contents);
+    }
+    runner.files.push(file);
+    runner
+}
+
+#[test]
+fn file_declarations_fail_closed_and_confirmation_tracks_contents() {
+    let body = "## Test changes\nDeclaration file: declarations.txt";
+    let original =
+        "- tests/sample.rs | assertion-change | Replacement retains the supported contract.";
+    let patch = assertion_patch();
+    let (subject, binding, findings) = comparison(
+        &file_runner(&patch, body, Some(original)),
+        &context(),
+        7,
+        HEAD,
+    )
+    .unwrap();
+    validate_subject(&subject, &findings).unwrap();
+    let report = format!(
+        "Test changes confirmed: {} (forge-cli {})",
+        digest(&subject, &binding),
+        env!("CARGO_PKG_VERSION")
+    );
+    let changed =
+        "- tests/sample.rs | assertion-change | Another concrete explanation for this change.";
+    assert_eq!(
+        ensure(
+            &file_runner(&patch, body, Some(changed)),
+            &context(),
+            7,
+            HEAD,
+            "reviewer",
+            &report
+        )
+        .unwrap_err()
+        .kind(),
+        "test_changes_unconfirmed"
+    );
+    for (body, contents, kind) in [
+        (body, None, "test_changes_declaration_file_unavailable"),
+        (
+            body,
+            Some("not a declaration row"),
+            "test_changes_invalid_declaration_file",
+        ),
+        (
+            "## Test changes\nDeclaration file: ../outside",
+            None,
+            "test_changes_invalid_declaration_file",
+        ),
+        (
+            "## Test changes\nDeclaration file: /outside",
+            None,
+            "test_changes_invalid_declaration_file",
+        ),
+    ] {
+        assert_eq!(
+            comparison(&file_runner(&patch, body, contents), &context(), 7, HEAD)
+                .unwrap_err()
+                .kind(),
+            kind
+        );
+    }
+}
+
+#[test]
+fn file_and_body_rows_combine_and_large_file_is_supported() {
+    let before = (0..500)
+        .map(|i| format!("#[test]\nfn contract_{i}() {{}}\n"))
+        .collect::<String>();
+    let patch = patch("src/lib.rs", &before, "");
+    let reason =
+        "A replacement test preserves the contract and verifies the same observable behavior. "
+            .repeat(2);
+    let rows = (1..500)
+        .map(|i| format!("- src/lib.rs | deleted-test:contract_{i} | {reason}\n"))
+        .collect::<String>();
+    assert!(rows.len() > 65_536);
+    let body = format!(
+        "## Test changes\nDeclaration file: declarations.txt\n- src/lib.rs | deleted-test:contract_0 | {reason}"
+    );
+    let (subject, binding, findings) = comparison(
+        &file_runner(&patch, &body, Some(&rows)),
+        &context(),
+        7,
+        HEAD,
+    )
+    .unwrap();
+    assert_eq!(findings.len(), 500);
+    let report = format!(
+        "Test changes confirmed: {} (forge-cli {})",
+        digest(&subject, &binding),
+        env!("CARGO_PKG_VERSION")
+    );
+    ensure(
+        &file_runner(&patch, &body, Some(&rows)),
+        &context(),
+        7,
+        HEAD,
+        "reviewer",
+        &report,
+    )
+    .unwrap();
+}
+
+#[test]
+fn inherited_declaration_file_does_not_cover_new_findings() {
+    let body = "## Test changes\nDeclaration file: declarations.txt";
+    let contents =
+        "- tests/sample.rs | assertion-change | Replacement retains the supported contract.";
+    let mut runner = file_runner(&assertion_patch(), body, Some(contents));
+    runner.files.pop();
+    assert!(
+        comparison(&runner, &context(), 7, HEAD).is_err(),
+        "an unchanged base file must not supply declarations"
+    );
+}
+
+#[test]
+fn declaration_file_requires_a_changed_matching_blob() {
+    let body = "## Test changes\nDeclaration file: declarations.txt";
+    let contents =
+        "- tests/sample.rs | assertion-change | Replacement retains the supported contract.";
+    for status in ["removed", "renamed", "changed"] {
+        let mut runner = file_runner(&assertion_patch(), body, Some(contents));
+        let file = runner.files.last_mut().unwrap();
+        file["status"] = serde_json::json!(status);
+        if status == "renamed" {
+            file["previous_filename"] = serde_json::json!("old.txt");
+        }
+        assert!(
+            comparison(&runner, &context(), 7, HEAD).is_err(),
+            "{status}"
+        );
+    }
+    let mut runner = file_runner(&assertion_patch(), body, Some(contents));
+    runner.files.last_mut().unwrap()["sha"] = serde_json::json!(BASE);
+    assert_eq!(
+        comparison(&runner, &context(), 7, HEAD).unwrap_err().kind(),
+        "test_changes_declaration_file_unavailable"
+    );
+    let mut runner = file_runner(&assertion_patch(), body, Some(contents));
+    runner.files.last_mut().unwrap()["status"] = serde_json::json!("modified");
+    assert!(comparison(&runner, &context(), 7, HEAD).is_ok());
+}
+
+#[test]
+fn declaration_file_errors_identify_the_bad_line_and_reject_invalid_references() {
+    let body = "## Test changes\nDeclaration file: declarations.txt";
+    let bad = "\n# heading\n";
+    let err = comparison(
+        &file_runner(&assertion_patch(), body, Some(bad)),
+        &context(),
+        7,
+        HEAD,
+    )
+    .unwrap_err();
+    let detail = match err {
+        ForgeError::Validation {
+            detail: Some(detail),
+            ..
+        } => detail,
+        _ => panic!("expected validation error"),
+    };
+    assert!(
+        detail.contains("declarations.txt")
+            && detail.contains("line 2")
+            && detail.contains("# heading"),
+        "{detail}"
+    );
+    for body in [
+        "## Test changes\nDeclaration file: dir\\file",
+        "## Test changes\nDeclaration file: declarations.txt\nDeclaration file: other.txt",
+    ] {
+        assert_eq!(
+            comparison(
+                &file_runner(&assertion_patch(), body, Some(bad)),
+                &context(),
+                7,
+                HEAD
+            )
+            .unwrap_err()
+            .kind(),
+            "test_changes_invalid_declaration_file"
+        );
+    }
+    assert_eq!(
+        validate_for_check(
+            &file_runner(&assertion_patch(), body, Some(bad)),
+            &context(),
+            7,
+            HEAD,
+            body
+        )
+        .unwrap_err()
+        .kind(),
+        "test_changes_invalid_declaration_file"
+    );
+}
+
+#[test]
+fn declaration_file_preserves_provider_failures() {
+    struct Failing<'a> {
+        inner: &'a ComparisonRunner,
+        kind: &'static str,
+    }
+    impl BackendRunner for Failing<'_> {
+        fn run(&self, call: &BackendCall) -> Result<crate::backend::BackendSuccess, ForgeError> {
+            if call
+                .plan_argv()
+                .iter()
+                .any(|arg| arg.contains("/contents/declarations.txt?"))
+            {
+                return Err(ForgeError::unavailable(
+                    "test",
+                    self.kind,
+                    "provider failure",
+                    None,
+                ));
+            }
+            self.inner.run(call)
+        }
+    }
+    let body = "## Test changes\nDeclaration file: declarations.txt";
+    for kind in [
+        "backend_rate_limited",
+        "backend_output_limit",
+        "backend_timeout",
+        "backend_error",
+    ] {
+        let runner = file_runner(
+            &assertion_patch(),
+            body,
+            Some("- x | y | A long enough reason"),
+        );
+        assert_eq!(
+            comparison(
+                &Failing {
+                    inner: &runner,
+                    kind
+                },
+                &context(),
+                7,
+                HEAD
+            )
+            .unwrap_err()
+            .kind(),
+            kind
+        );
+    }
 }

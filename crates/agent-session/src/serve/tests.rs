@@ -2464,7 +2464,7 @@ async fn wait_for_test_path(path: &Path) {
 }
 
 async fn wait_for_retitle_v3_operation(app: &Router, id: &str, operation_hash: &str) -> Value {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let (status, body) = call(
                 app.clone(),

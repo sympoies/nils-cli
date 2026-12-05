@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const gate = require('../../../.github/scripts/full-validation-gate.cjs');
-const { requireFullValidation, requireValidatedCommit } = gate;
+const { requireFullValidation, requireValidatedCommit, waitForValidatedCommit } = gate;
 const retryRun = require('./fixtures/queue-validation-retry-run.json');
 const nightlyRetryRun = require('./fixtures/nightly-validation-retry-run.json');
 const sha = 'a'.repeat(40);
@@ -108,6 +108,104 @@ for (const [description, gates] of [
     await assert.rejects(replayQueueGate([...otherJobs, ...gates]), /full validation/i);
   });
 }
+
+// A merge group runs Linux validation beside full validation, so the final gate may still be running.
+function waitFixture(snapshots) {
+  const { github, context, attempt } = replayContext(retryRun, retryJobs, 'merge_group');
+  const polls = [];
+  let clock = 0;
+  const jobs = [...snapshots];
+  github.paginate = async () => {
+    polls.push(clock);
+    return jobs.length > 1 ? jobs.shift() : jobs[0];
+  };
+  const sleep = async ms => { clock += ms; };
+  return { github, context, attempt, polls, sleep, now: () => clock };
+}
+const running = [...otherJobs, { ...retryGate, status: 'in_progress', conclusion: null }];
+
+test('the wait returns once a running final gate succeeds, polling at the interval', async () => {
+  const fixture = waitFixture([running, running, retryJobs]);
+  const commit = await waitForValidatedCommit({ ...fixture, intervalMs: 1000, deadlineMs: 10000 });
+  assert.equal(commit, retryRun.sha);
+  assert.deepEqual(fixture.polls, [0, 1000, 2000]);
+});
+
+test('the wait retries a transient API error but fails on persistent ones', async () => {
+  const flaky = waitFixture([retryJobs]);
+  const real = flaky.github.paginate;
+  let calls = 0;
+  flaky.github.paginate = async (...args) => { if (calls++ === 0) throw new Error('503'); return real(...args); };
+  assert.equal(await waitForValidatedCommit({ ...flaky, intervalMs: 1000, deadlineMs: 10000 }), retryRun.sha);
+  const down = waitFixture([retryJobs]);
+  down.github.paginate = async () => { throw new Error('503'); };
+  await assert.rejects(waitForValidatedCommit({ ...down, intervalMs: 1000, deadlineMs: 10000 }), /503/);
+});
+
+test('the deadline is absolute, so earlier work does not shorten the wait', async () => {
+  const fixture = waitFixture([running, running, retryJobs]);
+  const started = fixture.now();
+  const commit = await waitForValidatedCommit({ ...fixture, intervalMs: 1000, deadlineMs: started + 5000 });
+  assert.equal(commit, retryRun.sha);
+});
+
+test('the last poll lands on the deadline even when it is not a multiple of the interval', async () => {
+  const fixture = waitFixture([running, running, retryJobs]);
+  assert.equal(await waitForValidatedCommit({ ...fixture, intervalMs: 1000, deadlineMs: 1500 }), retryRun.sha);
+  assert.deepEqual(fixture.polls, [0, 1000, 1500]);
+});
+
+for (const minutes of [72, 100]) {
+  test(`a gate completing ${minutes} minutes after the job start passes within the 120 minute deadline`, async () => {
+    const fixture = waitFixture([running]);
+    const gateDone = minutes * 60000;
+    const real = fixture.github.paginate;
+    fixture.github.paginate = async (...args) => {
+      await real(...args);
+      return fixture.now() >= gateDone ? retryJobs : running;
+    };
+    const commit = await waitForValidatedCommit({ ...fixture, intervalMs: 60000, deadlineMs: 120 * 60000 });
+    assert.equal(commit, retryRun.sha);
+    assert.equal(fixture.now(), gateDone);
+  });
+}
+
+test('a gate still running at the 120 minute deadline fails closed', async () => {
+  const fixture = waitFixture([running]);
+  await assert.rejects(
+    waitForValidatedCommit({ ...fixture, intervalMs: 60000, deadlineMs: 120 * 60000 }),
+    /wait budget \(final gate: in_progress\)/,
+  );
+  assert.equal(fixture.now(), 120 * 60000);
+});
+
+test('the wait fails when the final gate completes unsuccessfully', async () => {
+  const failed = [...otherJobs, { ...retryGate, conclusion: 'failure' }];
+  const fixture = waitFixture([running, failed]);
+  await assert.rejects(
+    waitForValidatedCommit({ ...fixture, intervalMs: 1000, deadlineMs: 10000 }),
+    /final gate: completed\/failure/,
+  );
+  assert.deepEqual(fixture.polls, [0, 1000]);
+});
+
+for (const [description, snapshot] of [['running', running], ['absent', otherJobs]]) {
+  test(`the wait ends at its budget and rejects a ${description} final gate`, async () => {
+    const fixture = waitFixture([snapshot]);
+    await assert.rejects(
+      waitForValidatedCommit({ ...fixture, intervalMs: 1000, deadlineMs: 3000 }),
+      new RegExp(`wait budget \\(final gate: ${description === 'running' ? 'in_progress' : 'absent'}\\)`),
+    );
+    assert.deepEqual(fixture.polls, [0, 1000, 2000, 3000]);
+  });
+}
+
+test('the wait still checks run, attempt and commit of a finished gate', async () => {
+  const wrong = [...otherJobs, { ...retryGate, head_sha: 'b'.repeat(40) }];
+  const fixture = waitFixture([wrong]);
+  await assert.rejects(waitForValidatedCommit({ ...fixture, intervalMs: 1000, deadlineMs: 3000 }), /full validation/i);
+  assert.deepEqual(fixture.polls, [0]);
+});
 
 const ci = readFileSync(path.join(__dirname, '../../../.github/workflows/ci.yml'), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;

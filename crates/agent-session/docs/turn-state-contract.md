@@ -200,6 +200,15 @@ samples only while a client polls.
 
 - A reported approval or question returns `agent-blocked`. Pending provider
   event ingestion returns `send-provider-event-pending`.
+- Claude clear refuses with `session-state-mismatch` and
+  `provider-tool-pending` if idle admission passes while a tool call remains
+  open in the activity snapshot. A qualifying Stop followed by a native idle
+  sample closes open calls ([#4369](https://github.com/sympoies/nils-cli/issues/4369)).
+  An interrupt, StopFailure or idle_prompt alone leaves calls recorded, so a
+  stale marker can still block bare clear. A later turn with a qualifying Stop
+  and native idle sample closes it, even if that turn uses no tools.
+  `--wait-idle` retries this refusal and returns `conversation-idle-timeout`
+  if the call never closes before the deadline.
 - Either new option permits unread messages without consuming them.
   Without those options, unread messages still return `session-mailbox-not-empty`
   unless `--allow-unread-mail` is set. An unreadable registry returns

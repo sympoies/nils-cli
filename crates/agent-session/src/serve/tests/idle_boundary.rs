@@ -806,3 +806,157 @@ async fn idle_boundary_claude_multiline_soft_wrap_never_submits() {
     assert!(!root.join("submitted").exists());
     assert!(!root.join("enter-count").exists());
 }
+
+#[tokio::test]
+async fn claude_missing_completed_start_recovers_prior_boundary() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let (state, _launch, record) = claude_fixture(temp.path());
+    let _ = observe_claude(&state, &record).await;
+    let dir = crate::session_dir(&state.context, CLAUDE);
+    let activity_path = dir.join("activity.json");
+    let mut activity: Value = serde_json::from_slice(&fs::read(&activity_path).unwrap()).unwrap();
+    let started = activity["state"]["last_turn"]["started_at"]
+        .as_str()
+        .unwrap()
+        .parse::<jiff::Timestamp>()
+        .unwrap();
+    activity["state"]["last_turn"]["started_at"] = Value::Null;
+    fs::write(&activity_path, serde_json::to_vec(&activity).unwrap()).unwrap();
+    let path = dir.join("idle-ready-boundary.json");
+    let mut prior: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    prior["observation"]["position"] = json!(u64::try_from(started.as_nanosecond()).unwrap());
+    prior["state"] = json!("invalidated");
+    fs::write(&path, serde_json::to_vec(&prior).unwrap()).unwrap();
+    let available = observe_claude(&state, &record).await;
+    assert_ne!(available.token, prior["token"].as_str().unwrap());
+}
+
+#[tokio::test]
+async fn claude_prior_position_is_not_reused_for_known_or_open_start() {
+    for completed in [false, true] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let (state, launch, record) = claude_fixture(temp.path());
+        let available = observe_claude(&state, &record).await;
+        let events = if completed {
+            vec![("new-progress", "progress"), ("new-done", "turn_completed")]
+        } else {
+            vec![("new-progress", "progress")]
+        };
+        for (id, kind) in events {
+            activity::ingest_event(&state.context, CLAUDE, serde_json::from_value(json!({
+                "schema_version":activity::TURN_EVENT_VERSION, "event_id":id,
+                "runtime_id":launch, "provider":"claude", "provider_session_id":"fixture-provider-conversation",
+                "provider_turn_id":"fixture-private-turn", "kind":kind, "confidence":"authoritative"
+            })).unwrap()).unwrap();
+        }
+        if !completed {
+            let path = crate::session_dir(&state.context, CLAUDE).join("activity.json");
+            let mut activity: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            activity["state"]["last_turn"]["started_at"] = Value::Null;
+            fs::write(path, serde_json::to_vec(&activity).unwrap()).unwrap();
+        }
+        let lock = crate::acquire_session_record_lock(&state.context, CLAUDE).unwrap();
+        let guards = crate::send_guard::GuardArgs {
+            expect_runtime: Some(launch),
+            expected_idle_ready_boundary: Some(available.token),
+            require_idle: true,
+            require_empty_composer: true,
+            ..Default::default()
+        };
+        let result = prompt_receipts::reply_delivery::consume(
+            &state.context,
+            &record,
+            &guards,
+            &lock,
+            prompt_receipts::reply_delivery::AdmittedInput::Terminal {
+                tmux: &state.tmux_bin,
+                text: "inspect the workspace",
+                stopped: !completed,
+            },
+        );
+        assert_eq!(
+            result.unwrap_err().code(),
+            "stale-idle-ready-boundary",
+            "completed={completed}"
+        );
+    }
+}
+
+fn replay_hook(state: &Arc<ServeState>, launch: &str, event: &str, kind: &str) {
+    let mut value = json!({
+        "schema_version":activity::TURN_EVENT_VERSION, "event_id":event,
+        "runtime_id":launch, "provider":"claude",
+        "provider_session_id":"fixture-provider-conversation",
+        "provider_turn_id":"turn-b", "kind":kind, "confidence":"observed",
+        "source_kind":"provider_hook"
+    });
+    if kind == "stop_observed" {
+        value["completion_candidate"] = json!(true);
+    }
+    activity::ingest_event(
+        &state.context,
+        CLAUDE,
+        serde_json::from_value(value).unwrap(),
+    )
+    .unwrap();
+}
+
+fn replay_idle_sample(state: &Arc<ServeState>, record: &SessionRecord) {
+    let dir = crate::session_dir(&state.context, CLAUDE);
+    let activity: Value =
+        serde_json::from_slice(&fs::read(dir.join("activity.json")).unwrap()).unwrap();
+    let runtime = record.runtime.as_ref().unwrap();
+    let sidecar = json!({
+        "schema_version":"agent-session.activity-shadow.v1",
+        "runtime_id":runtime.launch_id, "runtime_generation":runtime.generation,
+        "activity_revision":activity["state"]["revision"],
+        "observation":{"observer_version":"claude-agents.v1", "rule_id":"claude_agents_idle",
+            "observed_at":jiff::Timestamp::now().to_string(), "projection":"waiting", "disagrees":true}
+    });
+    let path = dir.join("activity.shadow.json");
+    fs::write(&path, serde_json::to_vec(&sidecar).unwrap()).unwrap();
+    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+}
+
+async fn replay_same_turn_after_settled_stop(more_work: bool) {
+    let temp = tempfile::TempDir::new().unwrap();
+    let (state, launch, record) = claude_fixture(temp.path());
+    replay_hook(&state, &launch, "b-start", "turn_started");
+    replay_hook(&state, &launch, "b-stop", "stop_observed");
+    replay_idle_sample(&state, &record);
+    let token = observe_claude(&state, &record).await.token;
+    if more_work {
+        replay_hook(&state, &launch, "b-late-tool", "progress");
+        replay_hook(&state, &launch, "b-stop-2", "stop_observed");
+        replay_idle_sample(&state, &record);
+    }
+    replay_hook(&state, &launch, "b-idle", "turn_completed");
+    let app = router(state);
+    let uri = format!("/sessions/{CLAUDE}/prompt/v2");
+    let result = call(
+        app,
+        post_json(
+            &uri,
+            Some(TOKEN),
+            request(&launch, "replay-send", &json!(token)),
+        ),
+    )
+    .await;
+    if more_work {
+        assert_refused(&result, "stale-idle-ready-boundary");
+        assert!(!temp.path().join("submitted").exists());
+    } else {
+        assert_eq!(result.0, StatusCode::OK, "{}", result.1);
+        assert!(temp.path().join("submitted").exists());
+    }
+}
+
+#[tokio::test]
+async fn claude_settled_stop_plain_idle_accepts_boundary() {
+    replay_same_turn_after_settled_stop(false).await;
+}
+
+#[tokio::test]
+async fn claude_settled_stop_additional_work_rejects_boundary() {
+    replay_same_turn_after_settled_stop(true).await;
+}
