@@ -21,7 +21,7 @@ use std::process::Command as ProcessCommand;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, ZonedDateTime};
 use serde::Serialize;
 use serde_json::json;
 
@@ -355,7 +355,7 @@ fn send_observing(
     } else {
         None
     };
-    record.updated_at = Zoned::now().timestamp().to_string();
+    record.updated_at = ZonedDateTime::now().timestamp().to_string();
     write_session_record(context, &record)?;
     if let Some(report) = submission
         && report.outcome == send_submit::SubmitOutcome::Stuck
@@ -890,7 +890,7 @@ fn guarded(
         }
         (Err(error), None) => return Err(error),
     };
-    record.updated_at = Zoned::now().timestamp().to_string();
+    record.updated_at = ZonedDateTime::now().timestamp().to_string();
     write_session_record(context, &record)?;
     delivery.record_updated_at(&record);
     if let Some(report) = submission

@@ -272,7 +272,7 @@ pub(crate) fn deliver_claude_structured_prompt_locked(
     let _ = fs::remove_file(&staged);
     delivered?;
 
-    record.updated_at = Zoned::now().timestamp().to_string();
+    record.updated_at = ZonedDateTime::now().timestamp().to_string();
     write_session_record(context, &record)?;
     Ok(ClaudePromptDelivery {
         session_incarnation: expected_launch_id.to_string(),

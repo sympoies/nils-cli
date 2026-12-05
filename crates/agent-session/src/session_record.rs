@@ -1,7 +1,7 @@
 use crate::{
     AgentKind, CliError, ProviderResume, RuntimeInfo, SessionTitleState, cli, lineage, metadata,
 };
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -113,7 +113,7 @@ pub(crate) fn initial_provider_resume_plan(
                 provider_resume: Some(ProviderResume {
                     provider: agent.as_str().to_string(),
                     session_id: session_id.clone(),
-                    captured_at: Zoned::now().timestamp().to_string(),
+                    captured_at: ZonedDateTime::now().timestamp().to_string(),
                     capture_method: "claude-explicit-session-id".to_string(),
                     resume_args: vec!["--resume".to_string(), session_id.clone()],
                     extra: BTreeMap::new(),

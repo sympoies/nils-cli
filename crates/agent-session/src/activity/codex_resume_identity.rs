@@ -149,7 +149,7 @@ pub(super) fn provider_resume_from_user_prompt_hook(
                     return Ok(());
                 }
                 let mut promoted = existing.clone();
-                promoted.captured_at = Zoned::now().timestamp().to_string();
+                promoted.captured_at = ZonedDateTime::now().timestamp().to_string();
                 promoted.capture_method = "codex-user-prompt-submit-hook".to_string();
                 promoted.resume_args = resume_args;
                 record.provider_resume = Some(promoted);
@@ -172,7 +172,7 @@ pub(super) fn provider_resume_from_user_prompt_hook(
         record.provider_resume = Some(ProviderResume {
             provider: agent.as_str().to_string(),
             session_id: session_id.to_string(),
-            captured_at: Zoned::now().timestamp().to_string(),
+            captured_at: ZonedDateTime::now().timestamp().to_string(),
             capture_method: "codex-user-prompt-submit-hook".to_string(),
             resume_args,
             extra: BTreeMap::new(),

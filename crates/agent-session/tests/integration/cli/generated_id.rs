@@ -71,7 +71,7 @@ pub(super) fn lifecycle_review_generated_id_is_resolved_after_prompt_input() {
     for second in first_second..=jiff::Timestamp::now().as_second() + 1 {
         let timestamp = jiff::Timestamp::from_second(second)
             .unwrap()
-            .to_zoned(jiff::tz::TimeZone::system())
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
             .strftime("%Y%m%d-%H%M%S")
             .to_string();
         fs::create_dir_all(

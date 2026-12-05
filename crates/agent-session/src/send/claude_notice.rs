@@ -229,7 +229,7 @@ pub(super) fn deliver(
         if attempt.recovery.is_none() {
             super::prepare_guarded_input(context, &mut record, true, &mut prepared)?;
         }
-        record.updated_at = jiff::Zoned::now().timestamp().to_string();
+        record.updated_at = jiff::ZonedDateTime::now().timestamp().to_string();
         crate::write_session_record(context, &record)?;
         check("claimed")?;
         bridge::remaining(deadline).map_err(|_| runtime::unavailable())?;

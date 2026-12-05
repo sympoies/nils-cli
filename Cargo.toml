@@ -73,9 +73,9 @@ clap_complete = { version = "=4.6.12", features = ["unstable-dynamic"] }
 indexmap = { version = "2", features = ["serde"] }
 # Forward-standard datetime library: NEW crates and new date/time code use
 # `jiff` (not `chrono` / `time`). Existing chrono/time crates are grandfathered.
-# Already present in-tree transitively via the jaq stack, so this adds no build
-# cost. See docs/runbooks/new-cli-crate-development-standard.md.
-jiff = "0.2"
+# jaq-std 3.0.4 still requires jiff 0.2 for its date functions.
+# See docs/runbooks/new-cli-crate-development-standard.md.
+jiff = "1.0.3"
 pretty_assertions = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

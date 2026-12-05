@@ -89,9 +89,7 @@ fn age(
     let Some(created) = created else {
         return (None, Metric::unknown(missing));
     };
-    let observed: SystemTime = observed.into();
-    let time: SystemTime = created.into();
-    match observed.duration_since(time) {
+    match Duration::try_from(observed.duration_since(created)) {
         Ok(duration) => (Some(created.to_string()), Metric::known(duration.as_secs())),
         Err(_) => (None, Metric::unknown(Reason::InvalidTimestamp)),
     }
