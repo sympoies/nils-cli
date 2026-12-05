@@ -88,3 +88,18 @@ pub(super) fn state_with_dependencies(
         board_programs: Arc::new(crate::board::ProgramCache::from_environment()),
     })
 }
+
+pub(super) fn state_with_absent_tmux(dir: &Path, log: &Path) -> Arc<ServeState> {
+    let tmux = executable(
+        &dir.join("tmux"),
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> {}
+printf 'no server running on fixture socket\n' >&2
+exit 1
+"#,
+            shell_words::quote(&log.to_string_lossy()),
+        ),
+    );
+    state(dir, Some(TOKEN), tmux)
+}

@@ -7149,7 +7149,7 @@ async fn lifecycle_review_deleted_runtime_helper_returns_reachable_failure() {
     );
     let _capture_timeout = EnvGuard::set(&lock, "AGENT_SESSION_CODEX_CAPTURE_TIMEOUT_MS", "10");
     let log = tmp.path().join("tmux.log");
-    let st = state(tmp.path(), Some(TOKEN), logging_tmux(tmp.path(), &log));
+    let st = state_fixture::state_with_absent_tmux(tmp.path(), &log);
 
     let (create_status, create_body) = call(
         router(st.clone()),
@@ -7277,7 +7277,7 @@ async fn stale_proxy_helper_failure_is_durable_in_list_and_glance() {
         .to_string();
     let stopped_tmux = executable(
         &tmp.path().join("tmux-stopped"),
-        "#!/usr/bin/env sh\n[ \"$1\" = has-session ] && { printf '%s\\n' \"can't find session: fixture\" >&2; exit 1; }\nexit 0\n",
+        "#!/usr/bin/env sh\nprintf '%s\\n' \"can't find session: fixture\" >&2\nexit 1\n",
     );
     let st = state(tmp.path(), Some(TOKEN), stopped_tmux);
 
