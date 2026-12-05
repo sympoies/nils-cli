@@ -391,3 +391,6 @@ async fn list_does_not_record_an_exit_from_inventory_older_than_the_record() {
         json!([])
     );
 }
+
+#[path = "tmux_read_cache/delta.rs"]
+mod delta;

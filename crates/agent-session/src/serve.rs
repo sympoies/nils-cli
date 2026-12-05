@@ -100,6 +100,8 @@ mod retitle_poll;
 use retitle_poll::auto_retitle_loop;
 #[cfg(test)]
 use retitle_poll::{AutomaticRetitleTracker, automatic_retitle_candidate};
+mod attach_input;
+use attach_input::{AttachInput, handle_input};
 mod tmux_cache;
 mod tmux_poll;
 use account_drain::{apply_pending_codex_accounts, repair_blocked_codex_accounts};
@@ -5449,7 +5451,7 @@ async fn glance_handler(
         format: nils_common::cli_contract::OutputFormat::Json,
     };
     let cache = state.tmux_cache.clone();
-    match tokio::task::spawn_blocking(move || crate::glance::cached(&context, args, &cache)).await {
+    match crate::glance::cached(context, args, cache).await {
         Ok(Ok(glance)) => envelope_ok(json!({ "machine": state.machine, "glance": glance })),
         Ok(Err(err)) => envelope_err(err),
         Err(_) => join_err(),
@@ -9101,8 +9103,11 @@ async fn attach_socket_inner(
                             continue;
                         }
                         if let Err(err) = handle_input(
-                            &state.context,
-                            &state.tmux_bin,
+                            AttachInput {
+                                context: &state.context,
+                                tmux: &state.tmux_bin,
+                                cache: state.tmux_cache.clone(),
+                            },
                             &record,
                             &target,
                             text.as_str(),
@@ -9539,83 +9544,6 @@ async fn run_resize_window(
     })
     .await
     .map_err(|err| io::Error::other(format!("tmux resize task failed: {err}")))?
-}
-
-async fn handle_input(
-    context: &CliContext,
-    tmux: &Path,
-    record: &crate::SessionRecord,
-    target: &str,
-    frame: &str,
-    initial_repaint_pending: &mut bool,
-    resize_lock: &tokio::sync::Mutex<()>,
-) -> Result<(), CliError> {
-    let Ok(value) = serde_json::from_str::<Value>(frame) else {
-        return Ok(());
-    };
-
-    if let Some(resize) = value.get("resize") {
-        let cols = resize.get("cols").and_then(Value::as_u64);
-        let rows = resize.get("rows").and_then(Value::as_u64);
-        if let (Some(cols), Some(rows)) = (cols, rows) {
-            let force_repaint = std::mem::take(initial_repaint_pending);
-            // Concurrent attach clients share one tmux pane. Keep each resize
-            // sequence atomic; the last completed client resize wins.
-            let _guard = resize_lock.lock().await;
-            resize_pane(tmux, target, cols, rows, force_repaint).await;
-        }
-        return Ok(());
-    }
-
-    let mut text = value
-        .get("text")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let mut keys: Vec<SpecialKey> = value
-        .get("keys")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .filter_map(SpecialKey::from_name)
-                .collect()
-        })
-        .unwrap_or_default();
-    if let Some(key) = value
-        .get("key")
-        .and_then(Value::as_str)
-        .and_then(SpecialKey::from_name)
-    {
-        keys.push(key);
-    }
-    // Older clients classify modified arrows as text. An exact key frame must
-    // pass through tmux's key encoder, which honors the pane's keyboard mode;
-    // pasting its escape bytes prints them literally in enhanced TUIs.
-    // Embedded and bracketed-paste sequences remain literal text.
-    if text.as_deref() == Some("\u{1b}[1;2D") {
-        text = None;
-        keys.insert(0, SpecialKey::ShiftLeft);
-    }
-    if text.is_none() && keys.is_empty() {
-        return Ok(());
-    }
-
-    let context = context.clone();
-    let tmux = tmux.to_path_buf();
-    let record = record.clone();
-    let id = record.id.clone();
-    tokio::task::spawn_blocking(move || {
-        send_input_serialized(&context, &record, text.as_deref(), &keys, &tmux)
-    })
-    .await
-    .map_err(|_| {
-        CliError::runtime(
-            "attach-input-worker-failed",
-            "the terminal input worker failed",
-            Some(json!({ "id": id })),
-        )
-    })?
 }
 
 fn remote_session_token(headers: &HeaderMap) -> Result<String, CliError> {

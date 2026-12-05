@@ -41,8 +41,7 @@ async fn websocket_ignores_unknown_keys_and_delivers_named_keys() {
     for key in ["banana", "s"] {
         for frame in [json!({"key": key}), json!({"keys": [key]})] {
             handle_input(
-                &context,
-                &tmux,
+                state_fixture::attach_input(&context, &tmux),
                 &record,
                 target,
                 &frame.to_string(),
@@ -56,8 +55,7 @@ async fn websocket_ignores_unknown_keys_and_delivers_named_keys() {
     }
 
     handle_input(
-        &context,
-        &tmux,
+        state_fixture::attach_input(&context, &tmux),
         &record,
         target,
         r#"{"key":"backspace"}"#,

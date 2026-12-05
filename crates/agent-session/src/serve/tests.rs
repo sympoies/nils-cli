@@ -16219,8 +16219,7 @@ async fn handle_input_resizes_and_ignores_malformed_frames() {
     // Malformed JSON and an empty object must not touch tmux.
     let mut pending = false;
     handle_input(
-        &ctx,
-        &tmux,
+        state_fixture::attach_input(&ctx, &tmux),
         &record,
         target,
         "{ not json",
@@ -16230,8 +16229,7 @@ async fn handle_input_resizes_and_ignores_malformed_frames() {
     .await
     .unwrap();
     handle_input(
-        &ctx,
-        &tmux,
+        state_fixture::attach_input(&ctx, &tmux),
         &record,
         target,
         "{}",
@@ -16249,8 +16247,7 @@ async fn handle_input_resizes_and_ignores_malformed_frames() {
     // A non-initial resize frame maps to a single `tmux resize-window
     // -x <cols> -y <rows>` (no repaint nudge once the flag is spent).
     handle_input(
-        &ctx,
-        &tmux,
+        state_fixture::attach_input(&ctx, &tmux),
         &record,
         target,
         r#"{"resize":{"cols":123,"rows":45}}"#,
@@ -16321,8 +16318,7 @@ async fn incompatible_proxy_input_is_reported_before_auto_resume_mutation() {
 
     let mut repaint = false;
     let error = handle_input(
-        &context,
-        &tmux,
+        state_fixture::attach_input(&context, &tmux),
         &record,
         "hs-codex-old-proxy:0.0",
         r#"{"text":"\r"}"#,
@@ -16349,8 +16345,7 @@ async fn raw_terminal_carriage_return_is_delivered_as_enter_not_paste() {
     let mut repaint = false;
 
     handle_input(
-        &context,
-        &tmux,
+        state_fixture::attach_input(&context, &tmux),
         &record,
         "hs-codex-raw-enter:0.0",
         r#"{"text":"\r"}"#,
@@ -16379,8 +16374,7 @@ async fn attach_backspace_is_delivered_as_named_tmux_key() {
     let mut repaint = false;
 
     handle_input(
-        &context,
-        &tmux,
+        state_fixture::attach_input(&context, &tmux),
         &record,
         "hs-codex-backspace:0.0",
         r#"{"keys":["backspace"]}"#,
@@ -16418,8 +16412,7 @@ async fn attach_shift_left_sequence_is_a_key_but_embedded_sequences_are_text() {
         let record = test_record("shift-left", "hs-codex-shift-left");
         crate::write_session_record(&context, &record).unwrap();
         handle_input(
-            &context,
-            &tmux,
+            state_fixture::attach_input(&context, &tmux),
             &record,
             "hs-codex-shift-left:0.0",
             &frame.to_string(),
@@ -16456,8 +16449,7 @@ async fn first_resize_forces_a_repaint_nudge_then_plain_resizes() {
     // freshly rebuilt client grid (fixes stale layout on re-entry).
     let mut pending = true;
     handle_input(
-        &ctx,
-        &tmux,
+        state_fixture::attach_input(&ctx, &tmux),
         &record,
         target,
         r#"{"resize":{"cols":80,"rows":24}}"#,
@@ -16494,8 +16486,7 @@ async fn first_resize_forces_a_repaint_nudge_then_plain_resizes() {
     // Subsequent resizes are a single plain resize-window (no flicker).
     std::fs::write(&log, "").unwrap();
     handle_input(
-        &ctx,
-        &tmux,
+        state_fixture::attach_input(&ctx, &tmux),
         &record,
         target,
         r#"{"resize":{"cols":100,"rows":40}}"#,
@@ -16534,8 +16525,7 @@ async fn concurrent_first_resize_sequences_do_not_interleave() {
 
     let (first, second) = tokio::join!(
         handle_input(
-            &ctx,
-            &tmux,
+            state_fixture::attach_input(&ctx, &tmux),
             &record,
             target,
             r#"{"resize":{"cols":80,"rows":24}}"#,
@@ -16543,8 +16533,7 @@ async fn concurrent_first_resize_sequences_do_not_interleave() {
             &resize_lock,
         ),
         handle_input(
-            &ctx,
-            &tmux,
+            state_fixture::attach_input(&ctx, &tmux),
             &record,
             target,
             r#"{"resize":{"cols":100,"rows":40}}"#,

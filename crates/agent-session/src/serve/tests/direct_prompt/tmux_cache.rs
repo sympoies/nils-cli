@@ -190,3 +190,36 @@ async fn admission_observes_composer_change_within_read_cache_window() {
     );
     assert!(!observed.lines().any(|line| line.contains("send-keys")));
 }
+
+#[tokio::test]
+async fn live_admission_survives_warm_inventory_without_pane() {
+    let fixture = DirectFixture::new("claude");
+    let inventory = set_up_inventory(&fixture);
+    let healthy = fs::read(&inventory).unwrap();
+    fs::write(&inventory, "hs-other|1|99|$2|100|%2|124|0|0\n").unwrap();
+    let snapshot = fixture
+        .state
+        .tmux_cache
+        .snapshot(&fixture.state.tmux_bin)
+        .unwrap();
+    let record = load_session_record(&fixture.state.context, "direct-reply").unwrap();
+    assert!(snapshot.managed(&record.tmux_session).is_none());
+    fs::write(&inventory, healthy).unwrap();
+    assert!(snapshot.fresh_for_admission());
+
+    let (status, body) = fixture.submit("prompt", fixture.body("prompt")).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "matching live pane must admit input: {body}"
+    );
+    let calls = fs::read_to_string(fixture.tmp.path().join("transport-calls")).unwrap();
+    assert_eq!(
+        calls.lines().filter(|line| *line == "list-panes").count(),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.tmp.path().join("enter-count")).unwrap(),
+        "1"
+    );
+}

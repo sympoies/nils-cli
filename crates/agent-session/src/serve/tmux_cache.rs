@@ -46,15 +46,17 @@ pub(super) fn admit(
         .snapshot(tmux)
         .filter(|snapshot| Snapshot::fresh_for_admission(snapshot))
         .ok_or_else(unavailable)?;
-    let observed = snapshot
-        .managed(&record.tmux_session)
-        .ok_or_else(mismatch)?;
-    if !observed.matches_runtime(&expected) {
+    let cached = snapshot.managed(&record.tmux_session);
+    if cached.is_some_and(|identity| !identity.matches_runtime(&expected)) {
         return Err(mismatch());
     }
-    // Out-of-band renames, replacement, and server restarts do not bump the
-    // daemon's generation. Validate the exact target before admitting a write.
-    if live_identity(tmux, record).ok_or_else(unavailable)? != *observed {
+    // A newly visible pane can be absent in a successful warm inventory.
+    let live = live_identity(tmux, record).ok_or_else(unavailable)?;
+    let matches = match cached {
+        Some(identity) => identity == &live,
+        None => live.matches_runtime(&expected),
+    };
+    if !matches {
         return Err(mismatch());
     }
     Ok(())

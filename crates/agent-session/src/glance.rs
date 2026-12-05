@@ -4,6 +4,8 @@ use crate::auth_incident::recovery;
 
 mod read_cache;
 pub(super) use read_cache::ReadCache;
+mod serve;
+pub(super) use serve::cached;
 
 const GLANCE_COMMAND: &str = "glance";
 
@@ -54,43 +56,30 @@ pub(super) fn glance_session(
     context: &CliContext,
     args: cli::GlanceArgs,
 ) -> Result<GlanceResult, CliError> {
-    collect(context, args, None)
-}
-
-pub(super) fn cached(
-    context: &CliContext,
-    args: cli::GlanceArgs,
-    cache: &ReadCache,
-) -> Result<GlanceResult, CliError> {
-    collect(context, args, Some(cache))
+    let record = load_session_record(context, &args.id)?;
+    let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
+    let prior_boot = recorded_runtime_is_from_prior_boot(&record);
+    collect(context, record, &tmux_bin, args.tail, prior_boot, None)
 }
 
 fn collect(
     context: &CliContext,
-    args: cli::GlanceArgs,
-    cache: Option<&ReadCache>,
+    mut record: SessionRecord,
+    tmux_bin: &Path,
+    tail_lines: usize,
+    prior_boot: bool,
+    observed: Option<(jiff::Timestamp, read_cache::pane::Observation)>,
 ) -> Result<GlanceResult, CliError> {
-    let mut record = load_session_record(context, &args.id)?;
-    let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
-    let prior_boot = recorded_runtime_is_from_prior_boot(&record);
-    let observed_at = jiff::Timestamp::now();
-    let observation = match cache {
-        Some(cache) if !prior_boot => Some(cache.glance(&tmux_bin, &record, args.tail)?),
-        _ => None,
-    };
+    let (observed_at, observation) = observed.unzip();
     let status = if prior_boot {
         "stopped".to_string()
     } else if let Some(observation) = &observation {
         observation.status().to_string()
     } else {
-        live_status(&tmux_bin, &record.tmux_session)
+        live_status(tmux_bin, &record.tmux_session)
     };
-    let (reconciled, status) = reconcile_startup_projection(
-        context,
-        record,
-        status,
-        observation.as_ref().map(|_| &observed_at),
-    );
+    let (reconciled, status) =
+        reconcile_startup_projection(context, record, status, observed_at.as_ref());
     record = reconciled;
     if status != "running" {
         record = backfill_provider_resume(context, record);
@@ -99,11 +88,11 @@ fn collect(
         Some(observation) => observation.pane(),
         None => {
             let tail = if status == "running" {
-                capture_pane_tail(&record, args.tail, &tmux_bin)?
+                capture_pane_tail(&record, tail_lines, tmux_bin)?
             } else {
                 String::new()
             };
-            (tail, last_terminal_activity_at(&tmux_bin, &record, &status))
+            (tail, last_terminal_activity_at(tmux_bin, &record, &status))
         }
     };
     Ok(GlanceResult {

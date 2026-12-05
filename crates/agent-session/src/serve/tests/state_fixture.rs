@@ -103,3 +103,11 @@ exit 1
     );
     state(dir, Some(TOKEN), tmux)
 }
+
+pub(super) fn attach_input<'a>(context: &'a CliContext, tmux: &'a Path) -> AttachInput<'a> {
+    AttachInput {
+        context,
+        tmux,
+        cache: Arc::default(),
+    }
+}

@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+mod flights;
 pub(super) mod pane;
+
+use flights::GlanceFlights;
 
 struct Flight<T> {
     generation: u64,
@@ -29,13 +32,7 @@ impl<K, T> Default for Reads<K, T> {
 }
 
 impl<K: Clone + Eq + Hash, T> Reads<K, T> {
-    fn get(
-        &self,
-        key: K,
-        generation: u64,
-        read: impl FnOnce() -> Option<T>,
-        retain_success: bool,
-    ) -> Option<Arc<T>> {
+    fn get(&self, key: K, generation: u64, read: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
         loop {
             let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             entries.retain(|_, flight| {
@@ -60,7 +57,7 @@ impl<K: Clone + Eq + Hash, T> Reads<K, T> {
 
             let value = read().map(Arc::new);
             let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            if !retain_success || value.is_none() {
+            if value.is_none() {
                 entries.remove(&key);
             }
             // Existing waiters still receive a slow result or a failure. A
@@ -71,18 +68,11 @@ impl<K: Clone + Eq + Hash, T> Reads<K, T> {
     }
 }
 
-#[derive(Clone, Eq, Hash, PartialEq)]
-struct GlanceTarget {
-    tmux: PathBuf,
-    session: String,
-    lines: usize,
-}
-
 #[derive(Default)]
 pub(crate) struct ReadCache {
     generation: AtomicU64,
     inventory: Reads<PathBuf, Snapshot>,
-    glances: Reads<GlanceTarget, pane::Observation>,
+    glances: GlanceFlights,
 }
 
 impl ReadCache {
@@ -95,32 +85,22 @@ impl ReadCache {
             tmux.to_owned(),
             self.generation.load(Ordering::Acquire),
             || serve::refresh(tmux),
-            true,
         )
     }
 
-    pub(super) fn glance(
+    pub(super) async fn glance(
         &self,
         tmux: &Path,
         record: &SessionRecord,
         lines: usize,
     ) -> Result<pane::Observation, CliError> {
-        // A pane can be replaced outside serve without advancing the write
-        // generation. Share only overlapping reads of the same target.
-        let probe = self.glances.get(
-            GlanceTarget {
-                tmux: tmux.to_owned(),
-                session: record.tmux_session.clone(),
-                lines,
-            },
-            self.generation.load(Ordering::Acquire),
-            || Some(pane::observe(tmux, &record.tmux_session, lines)),
-            false,
-        );
-        match probe.as_deref() {
-            Some(pane::Observation::CaptureFailed) => Err(pane::capture_error(record)),
-            Some(observation) => Ok(observation.clone()),
-            None => Ok(pane::Observation::Unavailable),
+        let observed = self
+            .glances
+            .observe(tmux, record, lines, self.generation.load(Ordering::Acquire))
+            .await;
+        match observed {
+            pane::Observation::CaptureFailed => Err(pane::capture_error(record)),
+            observation => Ok(observation),
         }
     }
 }

@@ -4,9 +4,12 @@
 ### Result
 
 - Serve shares a short-lived tmux inventory across list requests. Overlapping
-  glance requests share one bounded observation of the exact current pane.
-- Guarded writes advance the cache generation. Prompt admission and automatic
-  retitle continue to check current tmux identity and state.
+  glance requests for one runtime can share a capture during a 15 ms intake
+  window. Requests after dispatch use a new batch. The daemon allows up to
+  four active glance probes across targets.
+- Guarded writes and attach input advance the cache generation. Prompt
+  admission checks the exact live identity when the inventory omits a pane.
+  Automatic retitle continues to check current tmux state.
 
 ### Why / context
 

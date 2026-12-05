@@ -7,6 +7,7 @@ const MAX_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone)]
 pub(in crate::glance) enum Observation {
     Running {
+        identity: PaneIdentity,
         tail: String,
         activity: Option<String>,
     },
@@ -26,7 +27,7 @@ impl Observation {
 
     pub(in crate::glance) fn pane(self) -> (String, Option<String>) {
         match self {
-            Self::Running { tail, activity } => (tail, activity),
+            Self::Running { tail, activity, .. } => (tail, activity),
             _ => (String::new(), None),
         }
     }
@@ -68,13 +69,14 @@ pub(super) fn observe(tmux: &Path, session: &str, lines: usize) -> Observation {
     let observed = raw.split_once('\n').and_then(|(header, pane)| {
         let (identity, activity) = header.rsplit_once('|')?;
         let fields: Vec<_> = identity.split('|').collect();
-        PaneIdentity::parse(fields.try_into().ok()?)?;
+        let identity = PaneIdentity::parse(fields.try_into().ok()?)?;
         let activity =
             parse_tmux_window_activity_seconds(activity).and_then(format_tmux_window_activity);
-        Some((pane, activity))
+        Some((identity, pane, activity))
     });
     match observed {
-        Some((pane, activity)) if output.status.success() => Observation::Running {
+        Some((identity, pane, activity)) if output.status.success() => Observation::Running {
+            identity,
             tail: tail_lines(&strip_trailing_blank_lines(pane), lines),
             activity,
         },
