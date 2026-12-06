@@ -294,6 +294,15 @@ async fn retitle_collection_observes_transition_during_warm_inventory() {
     assert_eq!(live[0].status, "running");
     let candidate = automatic_retitle_candidate(&live[0]).expect("live session is eligible");
     assert_eq!(candidate.request.expected.session_incarnation, launch);
+    // The collectors schedule a background shadow sample; let it finish before
+    // the fixture directory is removed so it cannot recreate it.
+    let shadow = session_dir(&context, "first").join("activity.shadow.json");
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while !shadow.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
