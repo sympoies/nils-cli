@@ -101,20 +101,17 @@ fn auth_failover_claude_preserves_conversation_retires_claims_and_never_replays(
     let watcher = on_relaunched_prompt(&context, tmp.path(), &launch_id(&record).unwrap());
     // The broker stamps during select, after this controller clock sample.
     let before_broker = jiff::Timestamp::now().as_second() - 1;
-    let fences = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let fenced = fences.clone();
-    let runtime_fence = crate::auth_incident::runtime_fence::install(move || {
-        fenced.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::new(())
+    // The daemon's own wiring, over a real read cache.
+    let cache = std::sync::Arc::new(crate::glance::ReadCache::default());
+    let generation = cache.generation();
+    crate::serve::tmux_poll::with_runtime_fence(cache.clone(), || {
+        crate::auth_incident::failover::tick(&context, &record, &tmux, before_broker).unwrap()
     });
-    crate::auth_incident::failover::tick(&context, &record, &tmux, before_broker).unwrap();
-    drop(runtime_fence);
     let receipt = failover_receipt(&context);
     assert_eq!(receipt["state"], "account_switched", "{receipt}");
-    assert_eq!(
-        fences.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "the stop and resume segment must hold the daemon cache guard"
+    assert!(
+        cache.generation() > generation,
+        "the stop and resume segment must advance the daemon read cache"
     );
     watcher.join().unwrap();
     assert!(receipt["proof"]["checked_at_epoch"].as_i64().unwrap() > before_broker);

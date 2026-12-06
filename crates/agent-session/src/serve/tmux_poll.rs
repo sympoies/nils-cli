@@ -22,6 +22,18 @@ pub(super) fn records(context: &CliContext) -> impl Iterator<Item = SessionRecor
         .filter_map(|id| crate::load_session_record(context, &id).ok())
 }
 
+/// Run one authentication observation so that any runtime stop or resume it
+/// performs advances the daemon read cache when the segment completes.
+pub(crate) fn with_runtime_fence<T>(
+    cache: Arc<crate::glance::ReadCache>,
+    observe: impl FnOnce() -> T,
+) -> T {
+    let _installed = auth_incident::runtime_fence::install(move || {
+        Box::new(super::tmux_cache::Mutation(cache.clone()))
+    });
+    observe()
+}
+
 pub(super) fn discover_codex_controls(context: &CliContext, tmux: &Path) -> Vec<SessionRecord> {
     let mut candidates = records(context)
         .filter(crate::codex_app_server::runtime_is_supported)
@@ -87,12 +99,9 @@ pub(super) async fn auth_incident_loop(state: Arc<ServeState>) {
             let machine = state.machine.clone();
             let cache = state.tmux_cache.clone();
             tasks.spawn_blocking(move || {
-                let _runtime_fence = auth_incident::runtime_fence::install(move || {
-                    Box::new(super::tmux_cache::Mutation(cache.clone()))
-                });
-                if let Err(error) =
+                if let Err(error) = with_runtime_fence(cache, || {
                     auth_incident::tick(&context, &record, &tmux, &machine, &mut terminal)
-                {
+                }) {
                     eprintln!(
                         "warning: provider authentication observation degraded: {}",
                         error.code()

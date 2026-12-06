@@ -414,3 +414,6 @@ mod retitle_loop;
 
 #[path = "tmux_read_cache/write_boundaries.rs"]
 mod write_boundaries;
+
+#[path = "write_guard_inventory.rs"]
+mod write_guard_inventory;

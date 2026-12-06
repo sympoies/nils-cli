@@ -117,19 +117,16 @@ fn auth_recovery_waits_for_publication_and_resumes_once_without_replaying_input(
     // force-stop requires a private cgroup, covered by lifecycle owner tests.
     fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
     let watcher = on_relaunched_prompt(&context, tmp.path(), &launch_id(&record).unwrap());
-    let fences = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let fenced = fences.clone();
-    let runtime_fence = crate::auth_incident::runtime_fence::install(move || {
-        fenced.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::new(())
+    // The daemon's own wiring, over a real read cache.
+    let cache = std::sync::Arc::new(crate::glance::ReadCache::default());
+    let generation = cache.generation();
+    crate::serve::tmux_poll::with_runtime_fence(cache.clone(), || {
+        tick(&context, &record, &tmux, 115)
     });
-    tick(&context, &record, &tmux, 115);
-    drop(runtime_fence);
     watcher.join().unwrap();
-    assert_eq!(
-        fences.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "the stop and resume segment must hold the daemon cache guard"
+    assert!(
+        cache.generation() > generation,
+        "the stop and resume segment must advance the daemon read cache"
     );
     let receipt = recovery_receipt(&context);
     assert_eq!(receipt["state"], "runtime_resumed", "{receipt}");

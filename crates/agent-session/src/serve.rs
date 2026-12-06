@@ -103,7 +103,7 @@ use retitle_poll::{AutomaticRetitleTracker, automatic_retitle_candidate};
 mod attach_input;
 use attach_input::{AttachInput, handle_input};
 mod tmux_cache;
-mod tmux_poll;
+pub(crate) mod tmux_poll;
 use account_drain::{apply_pending_codex_accounts, repair_blocked_codex_accounts};
 use tmux_poll::{auth_incident_loop, discover_codex_controls};
 #[path = "serve_claude_completion.rs"]
@@ -782,20 +782,14 @@ fn reject_retired_dsh_launch_profiles(profiles: &AgentLaunchProfiles) -> Result<
     Ok(())
 }
 
-fn valid_agent_profile_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 32
-        && id.bytes().enumerate().all(|(index, byte)| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || (index > 0 && byte == b'-')
-        })
-}
-
 fn invalid_agent_launch_profiles(message: &str) -> CliError {
     CliError::usage("invalid-agent-launch-profiles", message, None)
 }
 
 mod cleanup;
 use cleanup::bind_listener_and_start_delete_tombstone_cleanup;
+mod profile_id;
+use profile_id::valid_agent_profile_id;
 
 const SERVE_OWNER_LOCK: &str = "serve.lock";
 // Long enough for a supervised restart whose predecessor is still exiting.
@@ -1173,16 +1167,20 @@ pub fn run_serve(
             provider_usage: Arc::new(crate::usage::UsageService::from_environment()),
             board_programs: Arc::new(crate::board::ProgramCache::from_environment()),
         });
-        let listener =
-            match bind_listener_and_start_delete_tombstone_cleanup(context, bind, &state.tmux_bin)
-                .await
-            {
-                Ok(listener) => listener,
-                Err(err) => {
-                    eprintln!("error: failed to bind {bind}: {err}");
-                    return exit::RUNTIME;
-                }
-            };
+        let listener = match bind_listener_and_start_delete_tombstone_cleanup(
+            context,
+            bind,
+            &state.tmux_bin,
+            state.tmux_cache.clone(),
+        )
+        .await
+        {
+            Ok(listener) => listener,
+            Err(err) => {
+                eprintln!("error: failed to bind {bind}: {err}");
+                return exit::RUNTIME;
+            }
+        };
         eprintln!(
             "{} serve listening on http://{bind} (machine={})",
             crate::command_identity::executable(),
