@@ -1771,7 +1771,7 @@ fn start_session_inner_unjournaled(
     let _ = advance_owned_startup_stage(context, &mut created.record, "runtime");
     startup::observe(context, &mut created.record, &tmux_bin, &launch_identity)?;
     let mut prompt_delivery_observation = None;
-    if created.prompt_file.is_some() {
+    if created.prompt_file.is_some() && !agy::is_ours(&created.record) {
         if let Err(err) = created.validate_session_storage() {
             let cleanup = recover_failed_tmux_launch_bounded(
                 context,

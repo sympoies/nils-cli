@@ -1,10 +1,14 @@
-//! Managed ACP launch for agy. This slice owns launch and identity only.
+//! Managed ACP launch for agy: launch, identity, the initial prompt turn, its
+//! correlated activity and interrupt. Standalone send and wake stay withheld.
 
 mod config;
 mod control;
 mod protocol;
 #[cfg(test)]
 mod tests;
+mod turn;
+#[cfg(test)]
+mod turn_tests;
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -27,6 +31,10 @@ const PROFILE_KEY: &str = "agy_acp_profile";
 const PROCESS_KEY: &str = "agy_acp_processes";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const CONTROL_TIMEOUT: Duration = Duration::from_millis(500);
+/// Deadline for a dispatched cancellation to meet its terminal response.
+const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(6);
+/// An initial prompt is read whole from the session's private prompt file.
+const PROMPT_LIMIT: u64 = 256 * 1024;
 
 fn policy_unverified() -> CliError {
     CliError::data(
@@ -107,9 +115,6 @@ pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
     }
     if args.resume.is_some() {
         return Err(resume_unsupported());
-    }
-    if args.prompt.is_some() || args.prompt_file.is_some() || args.prompt_stdin {
-        return Err(send_unsupported());
     }
     if !args.agent_args.is_empty() || !args.launch_env.is_empty() {
         return Err(CliError::usage(
@@ -294,38 +299,94 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
     let result = async {
         let child_pid = child.id().ok_or_else(protocol::provider_unavailable)? as libc::pid_t;
         let child_identity = control::capture_process(&record, child_pid)?;
-        let mut input = child.stdin.take().ok_or_else(protocol::provider_unavailable)?;
+        let mut input = child
+            .stdin
+            .take()
+            .ok_or_else(protocol::provider_unavailable)?;
         let mut output = tokio::io::BufReader::new(
-            child.stdout.take().ok_or_else(protocol::provider_unavailable)?,
+            child
+                .stdout
+                .take()
+                .ok_or_else(protocol::provider_unavailable)?,
         );
         let session = tokio::time::timeout(
             START_TIMEOUT / 2,
             protocol::handshake(
-                &mut input, &mut output, &binding.cwd,
+                &mut input,
+                &mut output,
+                &binding.cwd,
                 crate::runtime_extra_string(&record, MODEL_KEY),
             ),
         )
         .await
         .map_err(|_| protocol::provider_unavailable())??;
-        let _conversation = crate::start_resume::conversation_lock(context, AgentKind::Agy, &session.id)?;
+        let _conversation =
+            crate::start_resume::conversation_lock(context, AgentKind::Agy, &session.id)?;
+        let prompt = initial_prompt(&record)?;
         let status = control::BridgeStatus {
             binding,
             conversation_id: session.id,
-            processes: control::Processes { bridge, child: child_identity },
+            processes: control::Processes {
+                bridge,
+                child: child_identity,
+            },
         };
+        let view = std::sync::Arc::new(std::sync::Mutex::new(turn::View::Idle));
+        let (commands, command_receiver) = tokio::sync::mpsc::channel(1);
+        let control = control::Control {
+            view: view.clone(),
+            commands,
+        };
+        let tracker = turn::Tracker::new(&status.conversation_id, view);
+        let runtime_id = status.binding.launch_id.clone();
+        let conversation = status.conversation_id.clone();
+        let mut turns = turn::Turns::new(
+            tracker,
+            command_receiver,
+            turn::projector(
+                context.clone(),
+                record.id.clone(),
+                runtime_id,
+                conversation,
+                control.view.clone(),
+            ),
+        );
+        let mut frames = protocol::spawn_reader(output);
         let listener = control::Listener::bind(&socket)?;
         println!("agy ACP ready (read-only), mode {}", session.mode);
         tokio::select! {
             biased;
-            result = protocol::drain(&mut input, &mut output, &status.conversation_id, session.mode) => result,
+            result = protocol::drain(
+                &mut input, &mut frames, &status.conversation_id, session.mode,
+                &mut turns, prompt.as_deref(),
+            ) => result,
             _ = child.wait() => Err(protocol::provider_unavailable()),
-            result = listener.serve(context, &record.id, &status) => result,
+            result = listener.serve(context, &record.id, &status, &control) => result,
         }
     }
     .await;
     let _ = child.start_kill();
     let _ = tokio::time::timeout(CONTROL_TIMEOUT, child.wait()).await;
     result
+}
+
+/// The optional initial prompt is the session's private prompt file. Its text
+/// stays out of the pane, logs and errors.
+fn initial_prompt(record: &SessionRecord) -> Result<Option<String>, CliError> {
+    let Some(path) = record.prompt_file.as_deref() else {
+        return Ok(None);
+    };
+    crate::coordination::read_private_file(Path::new(path), PROMPT_LIMIT)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .filter(|text| !text.trim().is_empty())
+        .map(Some)
+        .ok_or_else(protocol::prompt_unavailable)
+}
+
+/// Cancel the active turn of a managed agy session.
+pub(crate) fn interrupt(context: &CliContext, record: &SessionRecord) -> Result<Outcome, Refusal> {
+    control::interrupt(context, record)
 }
 
 fn refusal_path(context: &CliContext, record: &SessionRecord) -> Result<PathBuf, CliError> {
@@ -349,6 +410,7 @@ fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliEr
         b"agy-acp-invalid-frame" => Some(protocol::invalid_frame()),
         b"agy-acp-identity-unverified" => Some(protocol::identity_unverified()),
         b"agy-acp-permission-unverified" => Some(protocol::permission_unverified()),
+        b"agy-initial-prompt-unavailable" => Some(protocol::prompt_unavailable()),
         _ => None,
     }
 }
@@ -413,6 +475,7 @@ pub(super) fn cleanup_runtime_socket(
 }
 
 pub(super) use control::verify_stopped;
+pub(crate) use turn::{Outcome, Refusal};
 
 pub(super) fn require_verified_teardown(record: &SessionRecord) -> Result<(), CliError> {
     if is_ours(record) {

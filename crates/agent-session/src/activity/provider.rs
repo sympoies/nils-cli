@@ -195,6 +195,7 @@ pub(super) fn normalize_provider_hook(
         attention_kind: attention_kind.map(str::to_string),
         attention_correlation_ambiguous,
         attention_correlation_exact: exact_clarification || exact_elicitation,
+        agy_turn: None,
         tool_call: (agent == AgentKind::Claude && !exact_clarification)
             .then(|| raw.as_object())
             .flatten()
@@ -253,6 +254,7 @@ pub(super) fn normalize_provider_notification(
         attention_kind: None,
         attention_correlation_ambiguous: false,
         attention_correlation_exact: false,
+        agy_turn: None,
         tool_call: None,
         completion_candidate: false,
         completion_candidate_reason: None,
@@ -334,6 +336,7 @@ pub(crate) fn ingest_codex_app_server_completion(
             attention_kind: None,
             attention_correlation_ambiguous: false,
             attention_correlation_exact: false,
+            agy_turn: None,
             tool_call: None,
             completion_candidate: false,
             completion_candidate_reason: None,
@@ -373,6 +376,7 @@ pub(crate) fn ingest_codex_app_server_start(
             attention_kind: None,
             attention_correlation_ambiguous: false,
             attention_correlation_exact: false,
+            agy_turn: None,
             tool_call: None,
             completion_candidate: false,
             completion_candidate_reason: None,
@@ -382,4 +386,75 @@ pub(crate) fn ingest_codex_app_server_start(
         },
         EventAdmission::CodexProtocol,
     )
+}
+
+pub(super) fn arm_auto_resume_from_event(
+    context: &CliContext,
+    record: &SessionRecord,
+    event: &TurnEvent,
+    state: &TurnState,
+    received_at: &str,
+) -> Result<(), CliError> {
+    if event.kind == TurnEventKind::TurnCompleted
+        && event.confidence == Confidence::Authoritative
+        && matches!(event.source_kind, SourceKind::ProviderHook)
+        && event.provider == AgentKind::Codex.as_str()
+        && state.current_turn.is_none()
+        && state.last_turn.as_ref().is_some_and(|turn| {
+            turn.outcome == "completed"
+                && event
+                    .provider_turn_id
+                    .as_ref()
+                    .is_some_and(|turn_id| turn.provider_turn_id.as_ref() == Some(turn_id))
+        })
+    {
+        crate::auto_resume::complete_provider_capacity_recovery(
+            context,
+            &record.id,
+            state.revision,
+            received_at,
+        )?;
+        return Ok(());
+    }
+    if event.kind != TurnEventKind::TurnFailed
+        || event.confidence != Confidence::Authoritative
+        || !matches!(event.source_kind, SourceKind::ProviderHook)
+    {
+        return Ok(());
+    }
+    let blocked_turn_id = event
+        .provider_turn_id
+        .clone()
+        .unwrap_or_else(|| event.event_id.clone());
+    match event.failure_reason.as_deref() {
+        Some("usage_exhausted") => {
+            crate::auto_resume::arm_usage_exhaustion(
+                context,
+                &record.id,
+                blocked_turn_id,
+                state.revision,
+                received_at,
+            )?;
+        }
+        Some("provider_capacity")
+            if event.schema_version == CODEX_PROTOCOL_TURN_EVENT_VERSION
+                && event.provider == AgentKind::Codex.as_str() =>
+        {
+            crate::auto_resume::arm_provider_capacity(
+                context,
+                &record.id,
+                record
+                    .runtime
+                    .as_ref()
+                    .map(|runtime| runtime.launch_id.as_str())
+                    .unwrap_or(""),
+                &crate::codex_account::binding_snapshot(record),
+                blocked_turn_id,
+                state.revision,
+                received_at,
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
 }

@@ -299,7 +299,7 @@ Required fields:
 | `schema_version` | exactly `agent-session.turn-event.v1` |
 | `event_id` | opaque id used for idempotency |
 | `runtime_id` | exact active `AGENT_SESSION_RUNTIME_ID` |
-| `provider` | `codex`, `claude`, or `dsh` must match the session; `dsh` is admitted only for the profile-backed pane rule below |
+| `provider` | `codex`, `claude`, or `dsh` must match the session; `dsh` is admitted only for the profile-backed pane rule below; `agy` is admitted only with `agy_turn` from its bridge |
 | `kind` | `turn_started`, `attention_requested`, `attention_cleared`, `progress`, `stop_observed`, `turn_completed`, or `turn_failed` |
 | `confidence` | `authoritative`, `observed`, or `inferred` |
 
@@ -399,6 +399,41 @@ completion; DSH has no approval callbacks.
 The host receive time is canonical. Provider time is accepted only as inert
 metadata in v1 and never advances state ahead of host observation. Runtime id
 and provider mismatch are rejected before timestamping, journaling, or reducing.
+
+### agy bridge turn evidence
+
+The managed agy ACP bridge is the only producer of provider `agy` events, and
+an `agy` event is admitted only with the optional `agy_turn` object
+(`restricted_denial_count`, plus `stop_reason` on the terminal event). The
+bridge correlates one `session/prompt` request with its terminal response and
+reports `turn_started` at dispatch, `progress` as provider updates and
+restricted permission denials arrive, and `turn_completed` or `turn_failed`
+from the matching response only.
+
+- `current_turn.restricted_denial_count` counts rejected permission requests of
+  the open turn (saturating at 9999) and is retained as
+  `last_turn.restricted_denial_count`, with `last_turn.stop_reason`
+  (`end_turn`, `cancelled`, `refusal`, `max_tokens` or `max_turn_requests`).
+  A denied permission still ends with `end_turn`, so the count, not the stop
+  reason, shows that work was refused.
+- `cancelled` closes the turn with `last_turn.outcome: "interrupted"`; `refusal`,
+  `max_tokens` and `max_turn_requests` close it as `failed`.
+- A response with a tool call that has no terminal status, a response with an
+  unknown stop reason or JSON-RPC error, an update for another session, a
+  response for another request, and provider work or a permission request
+  outside a turn close admission for the bridge. The view then keeps
+  `working` (no completion is reported) and interrupt answers
+  `agy-interrupt-unavailable`. Transport loss reports nothing further. The
+  prompt response is the only idle evidence; richer background-work signals
+  stay withheld until the capability inventory resolves them.
+- The initial prompt (`start --agent agy --prompt`) is read once from the
+  session's private prompt file and sent as the first turn. Prompt text never
+  enters the pane, activity, logs or errors.
+
+Interrupt (`POST /sessions/{id}/interrupt`) sends ACP `session/cancel` for the
+active turn only and reports `interrupted`, `completed` or `failed` from the
+matching terminal response, or `no_active_turn` when idle. See the typed
+refusals in the [agy provider design](specs/agy-provider-design.md).
 
 For the existing Codex tmux/TUI integration, the provider appends one bounded
 JSON argument to this owned command:

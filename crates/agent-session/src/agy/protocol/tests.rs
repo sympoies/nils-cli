@@ -61,13 +61,22 @@ async fn either_provider_mode_update_can_fence_a_ready_bridge() {
                 "sessionId":"fixture-session","update":update
             }})
         );
-        let mut provider_output = BufReader::new(payload.as_bytes());
+        let mut frames = spawn_reader(BufReader::new(std::io::Cursor::new(payload.into_bytes())));
         let mut provider_input = Vec::new();
+        let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
+        let (_commands, receive) = mpsc::channel(1);
+        let mut turns = Turns::new(
+            crate::agy::turn::Tracker::new("fixture-session", view),
+            receive,
+            Box::new(|_| true),
+        );
         let error = drain(
             &mut provider_input,
-            &mut provider_output,
+            &mut frames,
             "fixture-session",
             "plan",
+            &mut turns,
+            None,
         )
         .await
         .unwrap_err();

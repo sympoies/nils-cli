@@ -2,6 +2,7 @@ use super::*;
 use jiff::ZonedDateTime;
 
 pub(super) fn validate_event(event: &TurnEvent, admission: EventAdmission) -> Result<(), CliError> {
+    agy_turn::validate(event)?;
     if let Some(reason) = event.completion_candidate_reason
         && (event.provider != "claude"
             || event.kind != TurnEventKind::StopObserved
@@ -61,7 +62,10 @@ pub(super) fn validate_event(event: &TurnEvent, admission: EventAdmission) -> Re
             ));
         }
     }
-    if !matches!(event.provider.as_str(), "codex" | "claude" | "dsh") {
+    // agy reports only through its bridge's correlated turn evidence.
+    if !(matches!(event.provider.as_str(), "codex" | "claude" | "dsh")
+        || (event.provider == "agy" && event.agy_turn.is_some()))
+    {
         return Err(CliError::data(
             "activity-provider-unsupported",
             "activity event provider must be codex, claude, or dsh",

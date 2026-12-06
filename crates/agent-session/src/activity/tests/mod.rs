@@ -24,6 +24,7 @@ fn event(kind: TurnEventKind, event_id: &str) -> TurnEvent {
         attention_kind: None,
         attention_correlation_ambiguous: false,
         attention_correlation_exact: false,
+        agy_turn: None,
         tool_call: None,
         confidence: Confidence::Observed,
         source_kind: SourceKind::ProviderHook,

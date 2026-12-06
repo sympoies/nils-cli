@@ -1,0 +1,147 @@
+//! Metadata-only agy turn evidence reported by the managed ACP bridge.
+//!
+//! The bridge correlates one `session/prompt` request with its terminal
+//! response and counts restricted permission denials for that request. Only
+//! the count and a fixed stop-reason vocabulary enter activity; prompts,
+//! responses, tool inputs and provider identifiers never do.
+
+use super::*;
+
+/// The largest denial count the view reports. Larger counts saturate.
+pub(crate) const MAX_RESTRICTED_DENIALS: u32 = 9_999;
+
+const STOP_REASONS: [&str; 5] = [
+    "end_turn",
+    "cancelled",
+    "refusal",
+    "max_tokens",
+    "max_turn_requests",
+];
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AgyTurn {
+    pub(crate) restricted_denial_count: u32,
+    /// Set on the terminal event only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stop_reason: Option<String>,
+}
+
+pub(super) fn validate(event: &TurnEvent) -> Result<(), CliError> {
+    let Some(turn) = event.agy_turn.as_ref() else {
+        return Ok(());
+    };
+    let terminal = matches!(
+        event.kind,
+        TurnEventKind::TurnCompleted | TurnEventKind::TurnFailed
+    );
+    let valid = event.provider == AgentKind::Agy.as_str()
+        && turn.restricted_denial_count <= MAX_RESTRICTED_DENIALS
+        && match turn.stop_reason.as_deref() {
+            Some(reason) => terminal && STOP_REASONS.contains(&reason),
+            None => true,
+        };
+    if valid {
+        Ok(())
+    } else {
+        Err(CliError::data(
+            "activity-agy-turn-invalid",
+            "agy turn evidence is only valid for agy with a bounded count and a fixed stop reason",
+            None,
+        ))
+    }
+}
+
+/// Mirror the denial count onto the open turn.
+pub(super) fn project(document: &mut ActivityDocument, event: &TurnEvent) {
+    if let (Some(turn), Some(current)) = (
+        event.agy_turn.as_ref(),
+        document.state.current_turn.as_mut(),
+    ) {
+        current.extra.insert(
+            "restricted_denial_count".into(),
+            json!(turn.restricted_denial_count),
+        );
+    }
+}
+
+/// Retain the count and stop reason on the closed turn. A cancelled prompt is
+/// an interrupted turn, distinct from a normal completion.
+pub(super) fn finish(document: &mut ActivityDocument, event: &TurnEvent) {
+    let (Some(turn), Some(last)) = (event.agy_turn.as_ref(), document.state.last_turn.as_mut())
+    else {
+        return;
+    };
+    last.extra.insert(
+        "restricted_denial_count".into(),
+        json!(turn.restricted_denial_count),
+    );
+    if let Some(reason) = turn.stop_reason.as_deref() {
+        last.extra.insert("stop_reason".into(), json!(reason));
+        if reason == "cancelled" {
+            last.outcome = "interrupted".to_string();
+        }
+    }
+}
+
+/// One bridge observation, correlated by prompt request and bridge sequence.
+#[derive(Clone)]
+pub(crate) struct Observation {
+    pub(crate) request: u64,
+    pub(crate) sequence: u64,
+    pub(crate) kind: TurnEventKind,
+    pub(crate) turn: AgyTurn,
+}
+
+/// Report one correlated bridge observation for the bound conversation.
+pub(crate) fn ingest(
+    context: &CliContext,
+    id: &str,
+    runtime_id: &str,
+    conversation: &str,
+    observation: Observation,
+) -> Result<(), CliError> {
+    let Observation {
+        request,
+        sequence,
+        kind,
+        turn,
+    } = observation;
+    let terminal = turn.stop_reason.as_deref();
+    let failure_reason = match (&kind, terminal) {
+        (TurnEventKind::TurnFailed, Some("max_tokens")) => Some("max_output_tokens"),
+        (TurnEventKind::TurnFailed, _) => Some("unknown"),
+        _ => None,
+    };
+    let confidence = if terminal.is_some() {
+        Confidence::Authoritative
+    } else {
+        Confidence::Observed
+    };
+    ingest_event_retry(
+        context,
+        id,
+        TurnEvent {
+            schema_version: TURN_EVENT_VERSION.to_string(),
+            event_id: format!("agy:{conversation}:{request}:{sequence}"),
+            runtime_id: runtime_id.to_string(),
+            provider: AgentKind::Agy.as_str().to_string(),
+            provider_session_id: Some(conversation.to_string()),
+            provider_turn_id: Some(format!("agy-{request}")),
+            kind,
+            completion_candidate: false,
+            completion_candidate_reason: None,
+            failure_reason: failure_reason.map(String::from),
+            attention_id: None,
+            attention_kind: None,
+            attention_correlation_ambiguous: false,
+            attention_correlation_exact: false,
+            agy_turn: Some(turn),
+            tool_call: None,
+            confidence,
+            source_kind: SourceKind::ProviderHook,
+            provider_time: None,
+        },
+    )
+    .map(|_| ())
+}

@@ -4,10 +4,12 @@ use std::os::fd::AsRawFd;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::mpsc;
 
 use crate::CliError;
 
 use super::CONTROL_TIMEOUT;
+use super::turn::Turns;
 
 const ACP_VERSION: u64 = 1;
 const FRAME_LIMIT: u64 = 64 * 1024;
@@ -16,6 +18,14 @@ pub(super) fn provider_unavailable() -> CliError {
     CliError::runtime(
         "agy-acp-provider-unavailable",
         "agy ACP provider exited or failed to respond",
+        None,
+    )
+}
+
+pub(super) fn prompt_unavailable() -> CliError {
+    CliError::data(
+        "agy-initial-prompt-unavailable",
+        "the agy initial prompt could not be read from the private session file",
         None,
     )
 }
@@ -291,20 +301,84 @@ async fn request(
     }
 }
 
+/// Read provider frames on their own task: a frame read is not cancel-safe, so
+/// the bridge loop selects on the channel instead of on the reader.
+pub(super) fn spawn_reader(
+    mut output: impl AsyncBufRead + Unpin + Send + 'static,
+) -> mpsc::Receiver<Result<Value, CliError>> {
+    let (frames, receive) = mpsc::channel(64);
+    tokio::spawn(async move {
+        loop {
+            let frame = provider_frame(&mut output).await;
+            let failed = frame.is_err();
+            if frames.send(frame).await.is_err() || failed {
+                break;
+            }
+        }
+    });
+    receive
+}
+
+pub(super) async fn write_prompt(
+    input: &mut (impl AsyncWrite + Unpin),
+    request: u64,
+    conversation: &str,
+    text: &str,
+) -> Result<(), CliError> {
+    write_request(
+        input,
+        request,
+        "session/prompt",
+        json!({ "sessionId": conversation, "prompt": [{ "type": "text", "text": text }] }),
+    )
+    .await
+}
+
+pub(super) async fn write_cancel(
+    input: &mut (impl AsyncWrite + Unpin),
+    conversation: &str,
+) -> Result<(), CliError> {
+    write_frame(
+        input,
+        &json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": conversation } }),
+    )
+    .await
+    .map_err(|_| provider_unavailable())
+}
+
 pub(super) async fn drain(
     input: &mut (impl AsyncWrite + Unpin),
-    output: &mut (impl AsyncBufRead + Unpin),
+    frames: &mut mpsc::Receiver<Result<Value, CliError>>,
     conversation: &str,
     mode: &str,
+    turns: &mut Turns<'_>,
+    initial_prompt: Option<&str>,
 ) -> Result<(), CliError> {
+    if let Some(text) = initial_prompt {
+        turns.prompt(input, conversation, text).await?;
+    }
     loop {
-        let message = provider_frame(output).await?;
-        if current_mode(&message, conversation)?.is_some_and(|current| current != mode)
-            || configured_mode(&message, conversation)?.is_some_and(|current| current != mode)
-        {
-            return Err(mode_unverified());
+        tokio::select! {
+            frame = frames.recv() => {
+                let message = frame.ok_or_else(provider_unavailable)??;
+                if current_mode(&message, conversation)?.is_some_and(|current| current != mode)
+                    || configured_mode(&message, conversation)?.is_some_and(|current| current != mode)
+                {
+                    return Err(mode_unverified());
+                }
+                let method = message["method"].as_str();
+                if method == Some("session/request_permission") && message.get("id").is_some() {
+                    turns.denied();
+                }
+                if message.get("method").is_some() {
+                    handle_provider_message(input, &message).await?;
+                }
+                turns.observe(&message);
+            }
+            Some(command) = turns.next_command() => {
+                turns.command(input, conversation, command).await?;
+            }
         }
-        handle_provider_message(input, &message).await?;
         // A flood of immediately-ready reads must still give the control
         // socket and provider-exit branch a chance to run.
         tokio::task::yield_now().await;

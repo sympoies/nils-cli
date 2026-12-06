@@ -1,0 +1,560 @@
+//! Correlation of one agy ACP prompt turn: work, restricted denials and the
+//! terminal response, plus the typed interrupt outcomes.
+//!
+//! The tracker is a pure state machine over decoded frames. It keeps no
+//! prompt, response or tool content, only counts and opaque tool-call keys.
+//! Anything it cannot attribute closes admission for the rest of the bridge:
+//! a response is never proof of idle by itself.
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::io::AsyncWrite;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::activity::TurnEventKind;
+use crate::activity::agy_turn::{AgyTurn, MAX_RESTRICTED_DENIALS, Observation};
+use crate::{CliContext, CliError};
+
+use super::protocol;
+
+/// Prompt request ids start above the handshake ids.
+pub(super) const FIRST_PROMPT_REQUEST: u64 = 100;
+/// Open tool calls tracked per turn. More means the evidence is not bounded.
+const OPEN_TOOL_LIMIT: usize = 64;
+/// Progress is projected at most this often, unless the denial count changes.
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(2);
+/// Updates that carry no work. Everything else counts as provider work.
+const METADATA_UPDATES: [&str; 5] = [
+    "usage_update",
+    "session_info_update",
+    "available_commands_update",
+    "current_mode_update",
+    "config_option_update",
+];
+
+/// What control sees without waiting on the bridge loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum View {
+    Idle,
+    Active,
+    /// Evidence was missing or unattributable. No turn is admitted.
+    Closed,
+}
+
+pub(super) type SharedView = Arc<Mutex<View>>;
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Outcome {
+    NoActiveTurn,
+    Interrupted,
+    Completed,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Refusal {
+    Busy,
+    TargetChanged,
+    Unsupported,
+    Unavailable,
+    OutcomeUnknown,
+}
+
+pub(super) type Reply = oneshot::Sender<Result<Outcome, Refusal>>;
+
+struct Active {
+    request: u64,
+    denials: u32,
+    open_tools: BTreeSet<String>,
+    interrupt: Option<Reply>,
+    last_progress: Instant,
+}
+
+pub(super) struct Tracker {
+    conversation: String,
+    next_request: u64,
+    sequence: u64,
+    active: Option<Active>,
+    closed: bool,
+    view: SharedView,
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+impl Tracker {
+    pub(super) fn new(conversation: &str, view: SharedView) -> Self {
+        let tracker = Self {
+            conversation: conversation.to_string(),
+            next_request: FIRST_PROMPT_REQUEST,
+            sequence: 0,
+            active: None,
+            closed: false,
+            view,
+        };
+        tracker.publish();
+        tracker
+    }
+
+    fn publish(&self) {
+        let view = if self.closed {
+            View::Closed
+        } else if self.active.is_some() {
+            View::Active
+        } else {
+            View::Idle
+        };
+        if let Ok(mut shared) = self.view.lock() {
+            // A closed bridge never reopens, including when projection closed it.
+            if *shared != View::Closed {
+                *shared = view;
+            }
+        }
+    }
+
+    /// Evidence is missing or unattributable. Admission stays closed and any
+    /// waiting interrupt learns that its outcome cannot be proved.
+    pub(super) fn close(&mut self) {
+        self.closed = true;
+        if let Some(reply) = self.active.take().and_then(|active| active.interrupt) {
+            let _ = reply.send(Err(Refusal::OutcomeUnknown));
+        }
+        self.publish();
+    }
+
+    fn observation(&mut self, kind: TurnEventKind, turn: AgyTurn) -> Observation {
+        self.sequence += 1;
+        Observation {
+            request: self.active.as_ref().map_or(0, |active| active.request),
+            sequence: self.sequence,
+            kind,
+            turn,
+        }
+    }
+
+    /// Open the turn for a prompt about to be written. The returned request id
+    /// is the correlation key of its terminal response.
+    pub(super) fn begin(&mut self) -> Option<(u64, Observation)> {
+        if self.closed || self.active.is_some() {
+            return None;
+        }
+        let request = self.next_request;
+        self.next_request += 1;
+        self.active = Some(Active {
+            request,
+            denials: 0,
+            open_tools: BTreeSet::new(),
+            interrupt: None,
+            last_progress: Instant::now(),
+        });
+        self.publish();
+        let observation = self.observation(
+            TurnEventKind::TurnStarted,
+            AgyTurn {
+                restricted_denial_count: 0,
+                stop_reason: None,
+            },
+        );
+        Some((request, observation))
+    }
+
+    /// The prompt could not be written. The provider state is unknown.
+    pub(super) fn begin_failed(&mut self) {
+        self.close();
+    }
+
+    /// Register the single interrupt waiter for the active turn.
+    pub(super) fn arm_interrupt(&mut self, reply: Reply) -> Option<u64> {
+        let Some(active) = self.active.as_mut() else {
+            let _ = reply.send(Ok(Outcome::NoActiveTurn));
+            return None;
+        };
+        if active.interrupt.is_some() {
+            let _ = reply.send(Err(Refusal::Busy));
+            return None;
+        }
+        active.interrupt = Some(reply);
+        Some(active.request)
+    }
+
+    pub(super) fn denied(&mut self) -> Option<Observation> {
+        let Some(active) = self.active.as_mut() else {
+            // A permission request outside a turn is work nobody started.
+            self.close();
+            return None;
+        };
+        active.denials = (active.denials + 1).min(MAX_RESTRICTED_DENIALS);
+        active.last_progress = Instant::now();
+        let turn = AgyTurn {
+            restricted_denial_count: active.denials,
+            stop_reason: None,
+        };
+        Some(self.observation(TurnEventKind::Progress, turn))
+    }
+
+    /// Decode one provider notification or response. Permission requests are
+    /// answered by the caller and reported through [`Self::denied`].
+    pub(super) fn observe(&mut self, message: &Value) -> Option<Observation> {
+        if self.closed {
+            return None;
+        }
+        if message.get("method").is_none() {
+            return self.response(message);
+        }
+        if message["method"] != "session/update" {
+            return None;
+        }
+        let params = &message["params"];
+        if text(params, "sessionId") != Some(&self.conversation) {
+            self.close();
+            return None;
+        }
+        let update = &params["update"];
+        let kind = text(update, "sessionUpdate")?;
+        if METADATA_UPDATES.contains(&kind) {
+            return None;
+        }
+        let Some(active) = self.active.as_mut() else {
+            // Provider work after the terminal response.
+            self.close();
+            return None;
+        };
+        if matches!(kind, "tool_call" | "tool_call_update") {
+            let Some(id) = text(update, "toolCallId") else {
+                self.close();
+                return None;
+            };
+            if matches!(text(update, "status"), Some("completed" | "failed")) {
+                active.open_tools.remove(id);
+            } else if active.open_tools.len() < OPEN_TOOL_LIMIT {
+                active.open_tools.insert(id.to_string());
+            } else {
+                self.close();
+                return None;
+            }
+        }
+        if active.last_progress.elapsed() < PROGRESS_INTERVAL {
+            return None;
+        }
+        active.last_progress = Instant::now();
+        let turn = AgyTurn {
+            restricted_denial_count: active.denials,
+            stop_reason: None,
+        };
+        Some(self.observation(TurnEventKind::Progress, turn))
+    }
+
+    fn response(&mut self, message: &Value) -> Option<Observation> {
+        let id = message.get("id").and_then(Value::as_u64);
+        if id.is_none() || id != self.active.as_ref().map(|active| active.request) {
+            self.close();
+            return None;
+        }
+        let active = self.active.as_ref()?;
+        if !active.open_tools.is_empty() {
+            // The response arrived while provider work has no terminal status.
+            self.close();
+            return None;
+        }
+        let stop = message["result"]["stopReason"].as_str();
+        let (kind, reason, outcome) = match (stop, message.get("error")) {
+            (Some("end_turn"), None) => {
+                (TurnEventKind::TurnCompleted, "end_turn", Outcome::Completed)
+            }
+            (Some("cancelled"), None) => (
+                TurnEventKind::TurnCompleted,
+                "cancelled",
+                Outcome::Interrupted,
+            ),
+            (Some(reason @ ("refusal" | "max_tokens" | "max_turn_requests")), None) => {
+                (TurnEventKind::TurnFailed, reason, Outcome::Failed)
+            }
+            // A JSON-RPC error or an unknown stop reason is not attributable.
+            _ => {
+                self.close();
+                return None;
+            }
+        };
+        let denials = active.denials;
+        let observation = self.observation(
+            kind,
+            AgyTurn {
+                restricted_denial_count: denials,
+                stop_reason: Some(reason.to_string()),
+            },
+        );
+        if let Some(reply) = self.active.take().and_then(|active| active.interrupt) {
+            let _ = reply.send(Ok(outcome));
+        }
+        self.publish();
+        Some(observation)
+    }
+}
+
+/// A request from control to the bridge loop, which alone writes to the child.
+pub(super) enum Command {
+    Interrupt(Reply),
+}
+
+pub(super) type Sink<'a> = Box<dyn FnMut(Observation) -> bool + 'a>;
+
+/// Observations waiting for activity. A full queue means projection is stuck.
+const PROJECTION_QUEUE: usize = 256;
+/// Activity is locked by the starting session right after readiness, so a
+/// projection retries until this deadline before giving up.
+const PROJECTION_DEADLINE: Duration = Duration::from_secs(30);
+const PROJECTION_RETRY: Duration = Duration::from_millis(100);
+
+/// Project observations to activity in order on a worker thread, so the bridge
+/// loop never waits on a session lock. A projection that cannot complete
+/// closes admission: idle can no longer be proved.
+pub(super) fn projector(
+    context: CliContext,
+    id: String,
+    runtime_id: String,
+    conversation: String,
+    view: SharedView,
+) -> Sink<'static> {
+    let (send, receive) = std::sync::mpsc::sync_channel::<Observation>(PROJECTION_QUEUE);
+    std::thread::spawn(move || {
+        for observation in receive {
+            let deadline = Instant::now() + PROJECTION_DEADLINE;
+            loop {
+                let reported = crate::activity::agy_turn::ingest(
+                    &context,
+                    &id,
+                    &runtime_id,
+                    &conversation,
+                    observation.clone(),
+                );
+                if reported.is_ok() {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    if let Ok(mut shared) = view.lock() {
+                        *shared = View::Closed;
+                    }
+                    return;
+                }
+                std::thread::sleep(PROJECTION_RETRY);
+            }
+        }
+    });
+    Box::new(move |observation| send.try_send(observation).is_ok())
+}
+
+/// The tracker plus what the bridge loop needs to drive it.
+pub(super) struct Turns<'a> {
+    tracker: Tracker,
+    commands: mpsc::Receiver<Command>,
+    sink: Sink<'a>,
+}
+
+impl<'a> Turns<'a> {
+    pub(super) fn new(tracker: Tracker, commands: mpsc::Receiver<Command>, sink: Sink<'a>) -> Self {
+        Self {
+            tracker,
+            commands,
+            sink,
+        }
+    }
+
+    pub(super) async fn next_command(&mut self) -> Option<Command> {
+        self.commands.recv().await
+    }
+
+    fn report(&mut self, observation: Option<Observation>) {
+        // Activity that cannot record the turn leaves no way to prove idle.
+        if observation.is_some_and(|observation| !(self.sink)(observation)) {
+            self.tracker.close();
+        }
+    }
+
+    pub(super) fn observe(&mut self, message: &Value) {
+        let observation = self.tracker.observe(message);
+        self.report(observation);
+    }
+
+    pub(super) fn denied(&mut self) {
+        let observation = self.tracker.denied();
+        self.report(observation);
+    }
+
+    /// Dispatch the initial prompt as one `session/prompt` for the session.
+    pub(super) async fn prompt(
+        &mut self,
+        input: &mut (impl AsyncWrite + Unpin),
+        conversation: &str,
+        text: &str,
+    ) -> Result<(), CliError> {
+        let Some((request, observation)) = self.tracker.begin() else {
+            return Err(protocol::provider_unavailable());
+        };
+        self.report(Some(observation));
+        let written = protocol::write_prompt(input, request, conversation, text).await;
+        if written.is_err() {
+            self.tracker.begin_failed();
+        }
+        written
+    }
+
+    pub(super) async fn command(
+        &mut self,
+        input: &mut (impl AsyncWrite + Unpin),
+        conversation: &str,
+        command: Command,
+    ) -> Result<(), CliError> {
+        let Command::Interrupt(reply) = command;
+        if self.tracker.arm_interrupt(reply).is_none() {
+            return Ok(());
+        }
+        let written = protocol::write_cancel(input, conversation).await;
+        if written.is_err() {
+            self.tracker.close();
+        }
+        written
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    const SESSION: &str = "fixture-session";
+
+    fn fixture() -> (Tracker, SharedView) {
+        let view = Arc::new(Mutex::new(View::Idle));
+        (Tracker::new(SESSION, view.clone()), view)
+    }
+
+    fn update(kind: &str, extra: Value) -> Value {
+        let mut update = json!({"sessionUpdate": kind});
+        update
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":update}})
+    }
+
+    fn response(id: u64, stop: &str) -> Value {
+        json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":stop}})
+    }
+
+    #[test]
+    fn terminal_response_is_correlated_by_request_and_keeps_the_count() {
+        let (mut tracker, view) = fixture();
+        let (request, _) = tracker.begin().unwrap();
+        assert_eq!(*view.lock().unwrap(), View::Active);
+        for expected in 1..=2 {
+            let seen = tracker.denied().unwrap();
+            assert_eq!(seen.turn.restricted_denial_count, expected);
+        }
+        let done = tracker.observe(&response(request, "end_turn")).unwrap();
+        assert_eq!(done.kind, TurnEventKind::TurnCompleted);
+        assert_eq!(done.turn.restricted_denial_count, 2);
+        assert_eq!(*view.lock().unwrap(), View::Idle);
+    }
+
+    #[test]
+    fn stop_reasons_are_distinguished_and_unknown_ones_close() {
+        for (stop, kind) in [
+            ("cancelled", TurnEventKind::TurnCompleted),
+            ("refusal", TurnEventKind::TurnFailed),
+            ("max_tokens", TurnEventKind::TurnFailed),
+        ] {
+            let (mut tracker, _) = fixture();
+            let (request, _) = tracker.begin().unwrap();
+            let done = tracker.observe(&response(request, stop)).unwrap();
+            assert_eq!(done.kind, kind, "{stop}");
+            assert_eq!(done.turn.stop_reason.as_deref(), Some(stop));
+        }
+        let (mut tracker, view) = fixture();
+        let (request, _) = tracker.begin().unwrap();
+        assert!(tracker.observe(&response(request, "novel")).is_none());
+        assert_eq!(*view.lock().unwrap(), View::Closed);
+    }
+
+    #[test]
+    fn missing_or_foreign_evidence_closes_admission() {
+        // A response for another request, an update for another session and a
+        // permission request with no turn are each unattributable.
+        let cases: [fn(&mut Tracker, u64); 3] = [
+            |tracker, request| {
+                tracker.observe(&response(request + 1, "end_turn"));
+            },
+            |tracker, _| {
+                tracker.observe(&json!({"jsonrpc":"2.0","method":"session/update",
+                    "params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk"}}}));
+            },
+            |tracker, request| {
+                tracker.observe(&response(request, "end_turn"));
+                tracker.denied();
+            },
+        ];
+        for case in cases {
+            let (mut tracker, view) = fixture();
+            let (request, _) = tracker.begin().unwrap();
+            case(&mut tracker, request);
+            assert_eq!(*view.lock().unwrap(), View::Closed);
+            assert!(tracker.begin().is_none());
+        }
+    }
+
+    #[test]
+    fn open_tool_work_or_late_work_keeps_admission_closed() {
+        let (mut tracker, view) = fixture();
+        let (request, _) = tracker.begin().unwrap();
+        tracker.observe(&update(
+            "tool_call",
+            json!({"toolCallId":"t1","status":"in_progress"}),
+        ));
+        assert!(tracker.observe(&response(request, "end_turn")).is_none());
+        assert_eq!(*view.lock().unwrap(), View::Closed);
+
+        let (mut tracker, view) = fixture();
+        let (request, _) = tracker.begin().unwrap();
+        tracker.observe(&update(
+            "tool_call",
+            json!({"toolCallId":"t1","status":"in_progress"}),
+        ));
+        tracker.observe(&update(
+            "tool_call_update",
+            json!({"toolCallId":"t1","status":"completed"}),
+        ));
+        assert!(tracker.observe(&response(request, "end_turn")).is_some());
+        assert_eq!(*view.lock().unwrap(), View::Idle);
+        // Metadata after the response is not work; a tool call is.
+        tracker.observe(&update("usage_update", json!({})));
+        assert_eq!(*view.lock().unwrap(), View::Idle);
+        tracker.observe(&update(
+            "tool_call",
+            json!({"toolCallId":"t2","status":"in_progress"}),
+        ));
+        assert_eq!(*view.lock().unwrap(), View::Closed);
+    }
+
+    #[test]
+    fn interrupt_waiter_reports_the_actual_outcome_once() {
+        let (mut tracker, _) = fixture();
+        let (reply, _) = oneshot::channel();
+        assert!(tracker.arm_interrupt(reply).is_none());
+        let (request, _) = tracker.begin().unwrap();
+        let (first, mut first_rx) = oneshot::channel();
+        let (second, mut second_rx) = oneshot::channel();
+        assert_eq!(tracker.arm_interrupt(first), Some(request));
+        assert!(tracker.arm_interrupt(second).is_none());
+        assert_eq!(second_rx.try_recv().unwrap(), Err(Refusal::Busy));
+        // The turn completes first: report that, not an interruption.
+        tracker.observe(&response(request, "end_turn"));
+        assert_eq!(first_rx.try_recv().unwrap(), Ok(Outcome::Completed));
+    }
+}
