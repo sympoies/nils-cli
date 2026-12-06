@@ -10,6 +10,7 @@ mod input_origin_tests;
 pub(crate) mod stranded;
 use crate::serve::prompt_receipts::reply_delivery;
 
+mod multiline_paste;
 mod native;
 #[cfg(test)]
 pub(crate) mod test_budget;
@@ -476,7 +477,7 @@ pub(crate) fn load_and_paste_buffer_with_timeout(
         target,
         file,
         timeout,
-        paste_mode,
+        (paste_mode, false),
         || Ok(None),
     )
 }
@@ -487,7 +488,7 @@ pub(crate) fn load_and_paste_guarded(
     target: &str,
     file: &Path,
     timeout: Duration,
-    paste_mode: PasteMode,
+    (paste_mode, require_bracketed): (PasteMode, bool),
     admit: impl FnOnce() -> Result<Option<fs::File>, CliError>,
 ) -> Result<(), CliError> {
     let mut load = ProcessCommand::new(tmux_bin);
@@ -523,7 +524,9 @@ pub(crate) fn load_and_paste_guarded(
         paste
     };
     let label = "tmux paste-buffer";
-    let result = if paste_mode == PasteMode::Raw {
+    let result = if require_bracketed {
+        multiline_paste::paste(tmux_bin, buffer_name, target, timeout)
+    } else if paste_mode == PasteMode::Raw {
         match run_output_with_timeout(paste(true), timeout) {
             // tmux before 3.7 has no `-S` and does not sanitize pastes.
             Ok(output)
@@ -700,7 +703,12 @@ fn guarded(
             &target,
             &temp,
             PANE_INPUT_COMMAND_TIMEOUT,
-            PasteMode::Bracketed,
+            (
+                PasteMode::Bracketed,
+                record.agent == "claude"
+                    && args.guards.expected_idle_ready_boundary.is_some()
+                    && text.contains('\n'),
+            ),
             || {
                 let lock = manual_input
                     .record_lock
