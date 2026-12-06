@@ -5,10 +5,14 @@
 # --reason coordinator-retired`). The policy is mixed:
 #   - `role:steward` authorizes any session launched with an attested steward
 #     role (see crates/forge-cli/docs/runbooks/retired-coordinator-recovery.md).
-#   - The `sha256:` entry is a temporary per-session bridge for the current
-#     steward, which was launched without role attestation.
+#   - The `sha256:` entries are temporary per-session bridges for current
+#     stewards, which were launched without role attestation.
 # Launch stewards with `--role steward --attest-role`, and remove the bridge
-# digest once the steward runs attested. See #3853 for the role-based policy.
+# digests once the stewards run attested. See #3853 for the role-based policy.
 [review_handoff]
-supervisors = ["role:steward", "sha256:41c62d6e75c90f78970202cb1542940e5139689f9c54427eb3293dd37e8c5c59"]
+supervisors = [
+  "role:steward",
+  "sha256:41c62d6e75c90f78970202cb1542940e5139689f9c54427eb3293dd37e8c5c59",
+  "sha256:7eedcb5c53113db3147d28f17636845624939895966f611b88b5fb69dd0fed8c",
+]
 stale_after = "2h"
