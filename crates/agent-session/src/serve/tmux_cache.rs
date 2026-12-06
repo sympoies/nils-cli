@@ -1,6 +1,6 @@
 use super::*;
 use crate::glance::ReadCache;
-use crate::tmux_inventory::serve::{Snapshot, live_identity};
+use crate::tmux_inventory::serve::live_identity;
 
 pub(super) struct Mutation(pub(super) Arc<ReadCache>);
 
@@ -10,11 +10,9 @@ impl Drop for Mutation {
     }
 }
 
-pub(super) fn admit(
-    cache: &ReadCache,
-    tmux: &Path,
-    record: &SessionRecord,
-) -> Result<(), CliError> {
+/// Admit input from the exact live pane identity. The shared inventory is a
+/// read cache and never gates a write.
+pub(super) fn admit(tmux: &Path, record: &SessionRecord) -> Result<(), CliError> {
     use crate::persisted_tmux_runtime_identity;
 
     let details = || {
@@ -42,21 +40,8 @@ pub(super) fn admit(
         // provider and live input guards.
         return Ok(());
     };
-    let snapshot = cache
-        .snapshot(tmux)
-        .filter(|snapshot| Snapshot::fresh_for_admission(snapshot))
-        .ok_or_else(unavailable)?;
-    let cached = snapshot.managed(&record.tmux_session);
-    if cached.is_some_and(|identity| !identity.matches_runtime(&expected)) {
-        return Err(mismatch());
-    }
-    // A newly visible pane can be absent in a successful warm inventory.
     let live = live_identity(tmux, record).ok_or_else(unavailable)?;
-    let matches = match cached {
-        Some(identity) => identity == &live,
-        None => live.matches_runtime(&expected),
-    };
-    if !matches {
+    if !live.matches_runtime(&expected) {
         return Err(mismatch());
     }
     Ok(())
@@ -103,7 +88,7 @@ pub(super) async fn send_handler(
     let tmux = state.tmux_bin.clone();
     match tokio::task::spawn_blocking(move || {
         let record = load_session_record(&context, &args.id)?;
-        admit(&cache, &tmux, &record)?;
+        admit(&tmux, &record)?;
         let _mutation = Mutation(cache);
         crate::send_to_session(&context, args)
     })

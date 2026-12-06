@@ -12,6 +12,8 @@ use tokio::task::JoinSet;
 
 mod claude;
 
+pub(super) use claude::switch as switch_claude_account;
+
 pub(super) async fn run(state: std::sync::Arc<super::ServeState>) {
     tokio::join!(super::codex_control_loop(state.clone()), claude::run(state));
 }

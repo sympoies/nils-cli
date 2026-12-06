@@ -23,9 +23,10 @@ root=FIXTURE_ROOT
 case "$1" in
     list-panes)
         printf 'list-panes\n' >> "$root/transport-calls"
+        [ ! -f "$root/list-fails" ] || exit 2
+        if [ -f "$root/list-stalls" ]; then exec sleep 10; fi
         [ -f "$root/inventory" ] || exit 2
         read -r inventory < "$root/inventory"
-        if [ "$inventory" = stall ]; then exec sleep 10; fi
         printf '%s\n' "$inventory"
         exit 0
         ;;
@@ -93,28 +94,68 @@ async fn same_name_replacement_refuses_admission() {
 }
 
 #[tokio::test]
-async fn refresh_error_refuses_admission() {
+async fn failed_shared_inventory_still_admits_a_matching_live_pane() {
     let fixture = DirectFixture::new("claude");
-    let inventory = set_up_inventory(&fixture);
-    fs::remove_file(inventory).unwrap();
-    expect_refusal(&fixture, "send-identity-unobservable").await;
+    set_up_inventory(&fixture);
+    fs::write(fixture.tmp.path().join("list-fails"), "").unwrap();
+    let (status, body) = fixture.submit("prompt", fixture.body("prompt")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        fs::read_to_string(fixture.tmp.path().join("enter-count")).unwrap(),
+        "1"
+    );
 }
 
 #[tokio::test]
-async fn refresh_timeout_refuses_admission() {
+async fn stalled_shared_inventory_does_not_delay_a_matching_live_pane() {
     let fixture = DirectFixture::new("claude");
-    let inventory = set_up_inventory(&fixture);
-    fs::write(inventory, "stall").unwrap();
-    tokio::time::timeout(
+    set_up_inventory(&fixture);
+    fs::write(fixture.tmp.path().join("list-stalls"), "").unwrap();
+    let (status, body) = tokio::time::timeout(
         Duration::from_secs(4),
-        expect_refusal(&fixture, "send-identity-unobservable"),
+        fixture.submit("prompt", fixture.body("prompt")),
     )
     .await
-    .expect("admission must refuse before the stalled tmux exits");
+    .expect("admission must not wait for the stalled inventory");
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]
-async fn post_write_admission_refreshes_warm_identity() {
+async fn stale_cached_inventory_does_not_refuse_a_matching_live_pane() {
+    let fixture = DirectFixture::new("claude");
+    let inventory = set_up_inventory(&fixture);
+    let record = load_session_record(&fixture.state.context, "direct-reply").unwrap();
+    let live = fs::read(&inventory).unwrap();
+    // The warm inventory shows a replacement pane; the live pane and the
+    // persisted identity were then restored out of process.
+    fs::write(
+        &inventory,
+        format!("{}|1|99|$2|101|%2|124|0|0\n", record.tmux_session),
+    )
+    .unwrap();
+    let (status, body) = call(router(fixture.state.clone()), get("/sessions")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    fs::write(&inventory, live).unwrap();
+    let (status, body) = fixture.submit("prompt", fixture.body("prompt")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn mismatched_live_pane_is_refused_when_the_shared_inventory_fails() {
+    let fixture = DirectFixture::new("claude");
+    let inventory = set_up_inventory(&fixture);
+    let record = load_session_record(&fixture.state.context, "direct-reply").unwrap();
+    fs::write(fixture.tmp.path().join("list-fails"), "").unwrap();
+    fs::write(
+        inventory,
+        format!("{}|1|99|$2|101|%2|124|0|0\n", record.tmux_session),
+    )
+    .unwrap();
+    expect_refusal(&fixture, "send-identity-mismatch").await;
+}
+
+#[tokio::test]
+async fn post_write_admission_checks_the_live_identity() {
     let fixture = DirectFixture::new("claude");
     let context = &fixture.state.context;
     let mut other = test_record("other", "hs-other");
@@ -148,7 +189,7 @@ async fn post_write_admission_refreshes_warm_identity() {
             .lines()
             .filter(|line| line.contains("list-panes"))
             .count(),
-        2
+        1
     );
 }
 

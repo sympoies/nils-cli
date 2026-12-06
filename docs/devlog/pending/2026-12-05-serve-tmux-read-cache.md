@@ -7,9 +7,11 @@
   glance requests for one runtime can share a capture during a 15 ms intake
   window. Requests after dispatch use a new batch. The daemon allows up to
   four active glance probes across targets.
-- Guarded writes and attach input advance the cache generation. Prompt
-  admission checks the exact live identity when the inventory omits a pane.
-  Automatic retitle continues to check current tmux state.
+- Guarded writes, attach input and Claude account switches (including the
+  queued drain) advance the cache generation. Input admission decides from the
+  exact live pane identity alone, so a stale, failed or slow shared inventory
+  never admits or refuses input. Automatic retitle continues to check current
+  tmux state.
 
 ### Why / context
 

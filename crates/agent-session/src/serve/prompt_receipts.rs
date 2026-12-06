@@ -532,7 +532,7 @@ async fn dispatch_observing(
     let cache = state.tmux_cache.clone();
     let tmux = state.tmux_bin.clone();
     match tokio::task::spawn_blocking(move || {
-        tmux_cache::admit(&cache, &tmux, &record)?;
+        tmux_cache::admit(&tmux, &record)?;
         let _mutation = tmux_cache::Mutation(cache);
         #[cfg(test)]
         let _budget = crate::send::test_budget::Scope::for_fixture(&context.state_dir);

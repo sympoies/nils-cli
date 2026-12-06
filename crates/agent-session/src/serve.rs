@@ -6307,7 +6307,7 @@ async fn session_account_handler_inner(
         };
     if record.agent == AgentKind::Claude.as_str() {
         let expected_session_incarnation = expected_session_incarnation.to_string();
-        return claude_account_switch_handler(
+        return account_drain::switch_claude_account(
             &state,
             canonical_id,
             body.account,
@@ -6417,38 +6417,6 @@ async fn session_account_handler_inner(
                 "Codex account binding failed",
             )
         }
-    }
-}
-
-/// See [`crate::session_account::claude_switch_locked`].
-async fn claude_account_switch_handler(
-    state: &ServeState,
-    id: String,
-    account: String,
-    expected_session_incarnation: String,
-) -> Response {
-    let context = state.context.clone();
-    let tmux_bin = state.tmux_bin.clone();
-    match tokio::task::spawn_blocking(move || {
-        let _journal_owner = crate::lifecycle::ServeGuard::enter("account-switch");
-        crate::session_account::claude_switch_locked(
-            &context,
-            &id,
-            &account,
-            &expected_session_incarnation,
-            &tmux_bin,
-            true,
-        )
-    })
-    .await
-    {
-        Ok(Ok((session_incarnation, view))) => envelope_ok(json!({
-            "machine": state.machine,
-            "session_incarnation": session_incarnation,
-            "claude_account": view,
-        })),
-        Ok(Err(err)) => envelope_err(err),
-        Err(_) => join_err(),
     }
 }
 

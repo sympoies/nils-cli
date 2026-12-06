@@ -80,6 +80,11 @@ impl ReadCache {
         self.generation.fetch_add(1, Ordering::Release);
     }
 
+    #[cfg(test)]
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
     pub(crate) fn snapshot(&self, tmux: &Path) -> Option<Arc<Snapshot>> {
         self.inventory.get(
             tmux.to_owned(),
