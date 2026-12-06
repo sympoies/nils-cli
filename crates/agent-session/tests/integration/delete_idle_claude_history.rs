@@ -112,6 +112,8 @@ capability = {{ id = "agent-session.activity.v1", reason_code = "activity-record
         .args([
             "--config",
             config.to_str().unwrap(),
+            "--state-dir",
+            root.to_str().unwrap(),
             "dispatch",
             "--product",
             "claude",
