@@ -274,6 +274,10 @@ Verify the following assumptions in the separate inventory and in a
 disposable real-CLI smoke. Withhold the affected operation while its
 assumption is unresolved.
 
+The sanitized record for agy 1.5.22 is
+[the agy capability inventory](agy-capability-inventory.md). Most rows are
+a single observation, not a reliability rate.
+
 | Assumption to verify | Gate if unresolved |
 | --- | --- |
 | ACP spans turns, returns a bindable identity, and preserves an enforceable restricted profile across launch and resume. Determine the supported read-only authentication-status surface. | Withhold restricted launch if the profile cannot be proved. Withhold operations requiring account identity if it cannot be proved. |
