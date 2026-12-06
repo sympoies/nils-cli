@@ -400,7 +400,7 @@ fn fail_projection(
     };
     store_startup_cleanup(&mut failed, cleanup);
     store_startup_projection(record, &failed);
-    record.updated_at = Zoned::now().timestamp().to_string();
+    record.updated_at = ZonedDateTime::now().timestamp().to_string();
     write_session_record(context, record)
 }
 

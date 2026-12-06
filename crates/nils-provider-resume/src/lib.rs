@@ -601,7 +601,7 @@ fn decode_codex_session_meta(value: &Value) -> Option<CodexSessionMeta> {
         .get("timestamp")
         .or_else(|| value.get("timestamp"))
         .and_then(Value::as_str)?;
-    let created_at: SystemTime = timestamp.parse::<Timestamp>().ok()?.into();
+    let created_at = SystemTime::try_from(timestamp.parse::<Timestamp>().ok()?).ok()?;
     Some(CodexSessionMeta {
         session_id,
         cwd,

@@ -9,7 +9,7 @@ use std::process::{Command as ProcessCommand, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use nils_common::fs::{SECRET_FILE_MODE, display_path, write_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};

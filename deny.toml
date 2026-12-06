@@ -49,6 +49,12 @@ skip = [
     { crate = "roxmltree@0.20.0", reason = "usvg pulls 0.20; workspace on 0.21" },
     # TLS stack pulls an older untrusted on one webpki path.
     { crate = "untrusted@0.7.1", reason = "older untrusted via a TLS dependency path" },
+    # jaq-std 3.0.4 requires jiff 0.2 for its date functions. Drop these
+    # exact duplicate skips once jaq-std moves to jiff 1.
+    { crate = "jiff@0.2.46", reason = "jaq-std 3.0.4 date functions require jiff 0.2" },
+    { crate = "jiff-core@0.1.8", reason = "jiff 0.2 requires this jiff-core line" },
+    { crate = "jiff-tzdb@0.1.6", reason = "jiff 0.2 requires this time zone database via jiff-tzdb-platform" },
+    { crate = "jiff-tzdb-platform@0.1.3", reason = "jiff 0.2 requires this platform time zone database" },
     # syn 2 -> 3 generation split: the workspace's central macro crates
     # (serde_derive, thiserror-impl, clap_derive) are on the syn 3 line while
     # other proc-macro deps still pull syn 2. Skip the lagging 2.x line until

@@ -254,7 +254,7 @@ impl EntryDate {
 
     /// Today's date in the system time zone.
     pub fn today() -> Result<Self, DevlogError> {
-        let now = jiff::Zoned::now().date();
+        let now = jiff::ZonedDateTime::now().date();
         let month = Month::new(now.year(), now.month())?;
         Self::new(month, now.day())
     }

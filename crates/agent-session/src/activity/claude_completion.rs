@@ -6,7 +6,7 @@ pub(super) fn now() -> String {
     if let Some(frozen) = super::tests::test_clock::frozen_now() {
         return frozen.to_string();
     }
-    Zoned::now().timestamp().to_string()
+    ZonedDateTime::now().timestamp().to_string()
 }
 
 /// A qualifying Stop needs current structured idle, never elapsed time.

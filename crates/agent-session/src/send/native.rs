@@ -96,7 +96,7 @@ pub(super) fn deliver(
     )?;
     let mut prepared = false;
     prepare_guarded_input(context, &mut record, true, &mut prepared)?;
-    record.updated_at = Zoned::now().timestamp().to_string();
+    record.updated_at = ZonedDateTime::now().timestamp().to_string();
     write_session_record(context, &record)?;
     let generated_id = (delivery.is_keyed() && input.is_none() && text.trim() != "/compact")
         .then(|| format!("agent-session-{}", uuid::Uuid::new_v4().simple()));
