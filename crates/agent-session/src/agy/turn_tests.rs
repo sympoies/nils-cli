@@ -51,6 +51,7 @@ while IFS= read -r line; do
       ;;
     *'"method":"session/cancel"'*)
       touch cancel-seen
+      [ -f ignore-cancel ] && continue
       kill $waiter 2>/dev/null
       printf '%s\n' '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"cancelled"}}'
       ;;
@@ -59,12 +60,14 @@ done
 "#;
 
 struct Harness {
+    // Fields drop in order: stop the tmux server and bridge before the
+    // directory they write into is removed.
+    tmux: Tmux,
     _lock: GlobalStateLock,
     _env: Vec<EnvGuard>,
     _dir: nils_test_support::tempdir::ScopedTempDir,
     root: std::path::PathBuf,
     context: CliContext,
-    tmux: Tmux,
 }
 
 fn harness() -> Harness {
@@ -321,10 +324,80 @@ fn background_update_after_completion_closes_admission() {
     h.wait_phase("agy-turn", "working");
     h.touch("finish");
     std::thread::sleep(Duration::from_millis(1500));
-    // Completion may be observed, but later provider work must close control.
+    // Completion is observed, but later provider work must close control.
+    assert_eq!(h.turn_state("agy-turn")["phase"], "waiting");
     let (status, body) = h.interrupt(&view["session_incarnation"]);
     assert_eq!(
         (status, body["error"]["code"].clone()),
         (503, json!("agy-interrupt-unavailable"))
+    );
+}
+
+fn set_record(h: &Harness, change: impl FnOnce(&mut crate::SessionRecord)) {
+    let mut record = crate::load_session_record(&h.context, "agy-turn").unwrap();
+    change(&mut record);
+    crate::write_session_record(&h.context, &record).unwrap();
+}
+
+#[test]
+fn unsupported_and_target_changed_refusals_are_typed() {
+    let h = harness();
+    let view = h.start("agy-turn");
+    let incarnation = view["session_incarnation"].clone();
+    h.wait_file("prompt-seen");
+    h.wait_phase("agy-turn", "working");
+    let (_daemon, url) = launch_serve(&h.context, &h.tmux, &h.root);
+
+    let original = crate::load_session_record(&h.context, "agy-turn").unwrap();
+    set_record(&h, |record| {
+        record
+            .runtime
+            .as_mut()
+            .unwrap()
+            .extra
+            .insert("agy_acp_profile".into(), json!("not-a-verified-profile"));
+    });
+    let (status, body) = interrupt_via(&url, &incarnation);
+    assert_eq!(
+        (status, body["error"]["code"].clone()),
+        (409, json!("agy-interrupt-unsupported"))
+    );
+
+    set_record(&h, |record| *record = original.clone());
+    set_record(&h, |record| {
+        record.runtime.as_mut().unwrap().generation += 1
+    });
+    let (status, body) = interrupt_via(&url, &incarnation);
+    assert_eq!(
+        (status, body["error"]["code"].clone()),
+        (409, json!("agy-interrupt-target-changed"))
+    );
+    assert!(!h.root.join("cancel-seen").exists());
+}
+
+#[test]
+fn concurrent_interrupt_is_busy_and_an_ignored_cancel_is_outcome_unknown() {
+    let h = harness();
+    let view = h.start_with("agy-turn", &["ignore-cancel"]);
+    let incarnation = view["session_incarnation"].clone();
+    h.wait_file("prompt-seen");
+    h.wait_phase("agy-turn", "working");
+    let (_daemon, url) = launch_serve(&h.context, &h.tmux, &h.root);
+
+    let first = {
+        let (url, incarnation) = (url.clone(), incarnation.clone());
+        std::thread::spawn(move || interrupt_via(&url, &incarnation))
+    };
+    h.wait_file("cancel-seen");
+    let (status, body) = interrupt_via(&url, &incarnation);
+    assert_eq!(
+        (status, body["error"]["code"].clone()),
+        (409, json!("agy-interrupt-busy"))
+    );
+    // The provider never ends the prompt, so the first request has no proof.
+    let (status, body) = first.join().unwrap();
+    assert_eq!(
+        (status, body["error"]["code"].clone()),
+        (502, json!("agy-interrupt-outcome-unknown"))
     );
 }

@@ -421,11 +421,14 @@ from the matching response only.
 - A response with a tool call that has no terminal status, a response with an
   unknown stop reason or JSON-RPC error, an update for another session, a
   response for another request, and provider work or a permission request
-  outside a turn close admission for the bridge. The view then keeps
-  `working` (no completion is reported) and interrupt answers
-  `agy-interrupt-unavailable`. Transport loss reports nothing further. The
-  prompt response is the only idle evidence; richer background-work signals
-  stay withheld until the capability inventory resolves them.
+  outside a turn close admission for the bridge. When the closing evidence
+  arrives before a terminal response is accepted, no completion is reported
+  and the view keeps `working`. Provider work that arrives after an accepted
+  completion leaves the view at `waiting`, but closes bridge control. In every
+  closed case interrupt answers `agy-interrupt-unavailable`. Transport loss
+  reports nothing further. The prompt response is the only idle evidence;
+  richer background-work signals stay withheld until the capability inventory
+  resolves them.
 - The initial prompt (`start --agent agy --prompt`) is read once from the
   session's private prompt file and sent as the first turn. Prompt text never
   enters the pane, activity, logs or errors.
