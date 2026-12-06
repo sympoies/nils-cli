@@ -67,8 +67,9 @@ or integrating a specific subsystem.
   ACP runtime, restricted admission, history and resume mapping, and staged
   implementation checks.
 - [Antigravity CLI capability inventory](specs/agy-capability-inventory.md):
-  sanitized observation record for agy 1.5.22, one row per capability gate
-  with supported, not supported, and unknown verdicts.
+  sanitized observation record for agy 1.5.22: ten observed rows with
+  supported, not supported, and unknown verdicts, plus a gate summary
+  against the design's five capability gates.
 - [Mailbox read events v1](specs/mailbox-read-events-v1.md): display-only
   conversation events for mailbox reads and acknowledgements, identity,
   transcript-offset ordering and authorization.

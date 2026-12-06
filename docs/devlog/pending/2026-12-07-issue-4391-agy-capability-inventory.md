@@ -4,9 +4,10 @@
 ### Result
 
 - Committed the sanitized agy 1.5.22 ACP capability inventory as
-  crates/agent-session/docs/specs/agy-capability-inventory.md, one row per
-  capability gate with supported, not supported, and unknown verdicts, and
-  linked it from the provider design capability inventory gates section.
+  crates/agent-session/docs/specs/agy-capability-inventory.md, ten observed
+  rows with supported, not supported, and unknown verdicts plus a gate
+  summary against the design's five capability gates, and linked it from the
+  provider design capability inventory gates section.
 
 ### Why / context
 
