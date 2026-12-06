@@ -194,7 +194,12 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
     assert_eq!(refusal["error"]["code"], "codex-interrupt-busy");
     drop(gate);
 
+    let generation = state.tmux_cache.generation();
     let (status, data) = call(app, post_json(URI, Some(TOKEN), body)).await;
+    assert!(
+        state.tmux_cache.generation() > generation,
+        "an interrupt must advance the read cache generation"
+    );
     if let Some(outcome) = scenario.outcome() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(data["data"]["outcome"], outcome);

@@ -490,6 +490,7 @@ pub(crate) fn tick(
                 defer_until_idle(&mut receipt, &cause);
                 return Ok(());
             }
+            let _runtime_write = super::runtime_fence::hold();
             crate::stop_session_runtime_locked(context, &mut record, tmux)?;
             drop(guard);
             // The process is stopped before taking the final operation snapshot.

@@ -84,7 +84,8 @@ async fn delete_tombstone_cleanup_starts_after_bind_and_is_bounded() {
         bind_listener_and_start_delete_tombstone_cleanup(
             &context,
             address,
-            Path::new("/nonexistent/fixture-tmux")
+            Path::new("/nonexistent/fixture-tmux"),
+            Arc::default(),
         )
         .await
         .is_err()
@@ -96,6 +97,7 @@ async fn delete_tombstone_cleanup_starts_after_bind_and_is_bounded() {
         &context,
         address,
         Path::new("/nonexistent/fixture-tmux"),
+        Arc::default(),
     )
     .await
     .unwrap();
@@ -135,6 +137,7 @@ async fn delete_tombstone_cleanup_failure_does_not_block_listener_availability()
         &context,
         "127.0.0.1:0".parse().unwrap(),
         Path::new("/nonexistent/fixture-tmux"),
+        Arc::default(),
     )
     .await
     .unwrap();

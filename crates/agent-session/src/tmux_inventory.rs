@@ -1,4 +1,6 @@
 //! Passive tmux inventory. Never use it as a pane identity or mutation guard.
+pub(crate) mod serve;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -15,6 +17,7 @@ struct TmuxSessionSnapshot {
     last_terminal_activity_at: Option<String>,
 }
 
+#[derive(Clone)]
 pub(super) struct TmuxSessionSnapshots {
     pub(super) started_at: Timestamp,
     sessions: BTreeMap<String, TmuxSessionSnapshot>,

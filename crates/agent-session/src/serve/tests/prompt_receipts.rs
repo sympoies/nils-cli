@@ -157,7 +157,9 @@ async fn unknown_submission_is_recoverable_via_authenticated_lookup() {
         "pane_pid": 99,
     });
     fs::write(&record_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
-    let st = state(tmp.path(), Some(TOKEN), empty_composer_tmux(tmp.path()));
+    let tmux = empty_composer_tmux(tmp.path());
+    observe_fixture_pane(&tmux, record["tmux_session"].as_str().unwrap(), 99);
+    let st = state(tmp.path(), Some(TOKEN), tmux);
     let (handle, mut commands) = codex_app_server::control_channel();
     st.codex_controls.lock().unwrap().insert(
         "unknown-keyed".into(),
@@ -248,6 +250,7 @@ async fn accepted_prompt_with_recorded_runtime_exit_is_receipted_as_submitted() 
         .unwrap(),
         Duration::from_secs(1),
     ));
+    observe_fixture_pane(&tmux, record["tmux_session"].as_str().unwrap(), 98);
     let st = state(tmp.path(), Some(TOKEN), tmux);
     let (handle, mut commands) = codex_app_server::control_channel();
     st.codex_controls.lock().unwrap().insert(
@@ -309,18 +312,13 @@ async fn closed_codex_control_with_stopped_runtime_remains_unknown() {
         "pane_pid": 97,
     });
     fs::write(&record_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
-    let tmux = guard_tmux(tmp.path(), "closed-control-exit");
-    let script = fs::read_to_string(&tmux).unwrap().replacen(
-        "print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-        "if record['agent'] == 'codex': print('› ' + text + '\\n\\n  status')\n    else: print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-        1,
-    );
-    let (script, final_exit) = script.rsplit_once("sys.exit(0)\n").unwrap();
-    assert!(final_exit.is_empty());
-    let script = format!(
-        "{script}if args[0] == 'has-session':\n    target = args[args.index('-t') + 1]\n    if target == '=$97':\n        print(\"can't find session: $97\", file=sys.stderr); sys.exit(1)\n    sys.exit(0)\nsys.exit(0)\n"
+    let tmux = empty_composer_tmux(tmp.path());
+    let script = fs::read_to_string(&tmux).unwrap().replace(
+        "has-session) exit 0 ;;",
+        "has-session) if [ \"$3\" = '=$97' ]; then printf \"can't find session: fixture\\n\" >&2; exit 1; fi; exit 0 ;;",
     );
     fs::write(&tmux, script).unwrap();
+    observe_fixture_pane(&tmux, record["tmux_session"].as_str().unwrap(), 97);
     let st = state(tmp.path(), Some(TOKEN), tmux);
     let (handle, commands) = codex_app_server::control_channel();
     st.codex_controls.lock().unwrap().insert(
@@ -378,6 +376,7 @@ async fn codex_worker_readiness_refusal_with_stopped_runtime_remains_unknown() {
         "{script}if args[0] == 'has-session':\n    target = args[args.index('-t') + 1]\n    if target == '=$96':\n        print(\"can't find session: $96\", file=sys.stderr); sys.exit(1)\n    sys.exit(0)\nsys.exit(0)\n"
     );
     fs::write(&tmux, script).unwrap();
+    observe_fixture_pane(&tmux, record["tmux_session"].as_str().unwrap(), 96);
     let st = state(tmp.path(), Some(TOKEN), tmux);
     let (handle, mut commands) = codex_app_server::control_channel();
     st.codex_controls.lock().unwrap().insert(
@@ -937,5 +936,26 @@ async fn exercise_structured_prompt_waits_for_control_startup_before_record_lock
             .unwrap()
             .session_id,
         "startup-thread"
+    );
+}
+
+/// Stub the inventory and exact identity probe. Delegate composer, provider,
+/// and stopped-runtime outcome probes to the original fixture.
+fn observe_fixture_pane(tmux: &Path, session: &str, pane: u32) {
+    let transport = tmux.with_extension("transport");
+    fs::rename(tmux, &transport).unwrap();
+    let session = shell_words::quote(session);
+    let program = shell_words::quote(transport.to_str().unwrap());
+    executable(
+        tmux,
+        &format!(
+            r#"#!/bin/sh
+case "$1:$*" in
+    list-panes:*) printf '%s|1|99|$%s|100|%%%s|%s|0|0\n' {session} {pane} {pane} {pane}; exit 0 ;;
+    display-message:*'#{{pid}}|'*) printf '99|$%s|100|%%%s|%s\n' {pane} {pane} {pane}; exit 0 ;;
+esac
+exec {program} "$@"
+"#
+        ),
     );
 }

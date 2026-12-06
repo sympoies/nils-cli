@@ -307,6 +307,7 @@ async fn restart_during_the_wait_ends_in_a_terminal_refusal_without_a_paste() {
         &st.context,
         "127.0.0.1:0".parse().unwrap(),
         &st.tmux_bin,
+        st.tmux_cache.clone(),
     )
     .await
     .unwrap();

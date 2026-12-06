@@ -4,9 +4,47 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::response::Response;
+use serde_json::json;
 use tokio::task::JoinSet;
 
-use super::super::ServeState;
+use super::super::tmux_cache::Mutation;
+use super::super::{ServeState, envelope_err, envelope_ok, join_err};
+
+/// See [`crate::session_account::claude_switch_locked`]. The stop and resume
+/// are a write boundary for the shared read cache.
+pub(in crate::serve) async fn switch(
+    state: &ServeState,
+    id: String,
+    account: String,
+    expected_session_incarnation: String,
+) -> Response {
+    let context = state.context.clone();
+    let tmux_bin = state.tmux_bin.clone();
+    let mutation = Mutation(state.tmux_cache.clone());
+    match tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
+        let _journal_owner = crate::lifecycle::ServeGuard::enter("account-switch");
+        crate::session_account::claude_switch_locked(
+            &context,
+            &id,
+            &account,
+            &expected_session_incarnation,
+            &tmux_bin,
+            true,
+        )
+    })
+    .await
+    {
+        Ok(Ok((session_incarnation, view))) => envelope_ok(json!({
+            "machine": state.machine,
+            "session_incarnation": session_incarnation,
+            "claude_account": view,
+        })),
+        Ok(Err(err)) => envelope_err(err),
+        Err(_) => join_err(),
+    }
+}
 
 pub(super) async fn run(state: Arc<ServeState>) {
     loop {
@@ -40,7 +78,9 @@ async fn reconcile(state: &Arc<ServeState>) {
             let _switch = state.account_switches.lock(&id).await;
             let context = state.context.clone();
             let tmux = state.tmux_bin.clone();
+            let mutation = Mutation(state.tmux_cache.clone());
             match tokio::task::spawn_blocking(move || {
+                let _mutation = mutation;
                 crate::session_account::claude_idle::apply_queued(&context, &id, &tmux)
             })
             .await

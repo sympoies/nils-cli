@@ -7,9 +7,10 @@ pub(super) async fn bind_listener_and_start_delete_tombstone_cleanup(
     context: &CliContext,
     bind: SocketAddr,
     tmux_bin: &Path,
+    cache: Arc<crate::glance::ReadCache>,
 ) -> io::Result<tokio::net::TcpListener> {
     let listener = tokio::net::TcpListener::bind(bind).await?;
-    start_boot_recovery(context.clone(), tmux_bin.to_path_buf()).await;
+    start_boot_recovery(context.clone(), tmux_bin.to_path_buf(), cache).await;
     // No daemon owns a prompt wait that survived a restart; nothing was pasted.
     // The walk runs in the background; only markers of another boot qualify.
     let recovery_context = context.clone();
@@ -27,12 +28,21 @@ pub(super) async fn bind_listener_and_start_delete_tombstone_cleanup(
     Ok(listener)
 }
 
-async fn start_boot_recovery(context: CliContext, tmux: PathBuf) {
-    let run = |context: CliContext, tmux: PathBuf, ids: Option<Vec<String>>| async move {
-        tokio::task::spawn_blocking(move || {
-            crate::runtime_environment::boot_recovery::recover(&context, &tmux, ids)
-        })
-        .await
+async fn start_boot_recovery(
+    context: CliContext,
+    tmux: PathBuf,
+    cache: Arc<crate::glance::ReadCache>,
+) {
+    let run = move |context: CliContext, tmux: PathBuf, ids: Option<Vec<String>>| {
+        // Recovery resumes sessions, so a read after it must see the new panes.
+        let mutation = super::tmux_cache::Mutation(cache.clone());
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let _mutation = mutation;
+                crate::runtime_environment::boot_recovery::recover(&context, &tmux, ids)
+            })
+            .await
+        }
     };
     let mut pending = match run(context.clone(), tmux.clone(), None).await {
         Ok(Ok(pending)) => pending,

@@ -61,12 +61,26 @@ recorded in `sympoies/nils-cli#1409`.
   [Account brokers](serve-accounts-v1.md#account-brokers). `codex_account_switch` is additive: older
   daemons omit it, and a Codex session's own `codex_account.supported` remains the per-session authority.
 
-  Sessions report `running`, `stopped`, or `unknown` live status plus a boolean `resumable` field and
+  Sessions report `running`, `stopped`, or `unknown` status plus a boolean `resumable` field and
   best-effort `repo_name` derived from the recorded `cwd`. New interactive records also expose optional
   `runtime_started_at`, `turn_state`, `last_prompt`, `last_message`, `last_prompt_state`, `last_prompt_continuity`, and
   `startup`; a profiled session also exposes its safe `agent_profile` id. When a known profile drift
   would make a stopped session fail resume, the daemon sets `resumable: false` plus one bounded
   `resume_blocked_reason` code. Old records and daemons omit the additive fields.
+
+  Status comes from one tmux inventory (`list-panes -a`) that concurrent list requests share and the
+  daemon reuses for up to 250 ms. Any daemon write to a tmux session (guarded input, attach input,
+  interrupt, create, resume, delete, Claude account switch and authentication recovery) ends that reuse,
+  so a read after a write observes the write. When the inventory cannot be read (tmux failed, exceeded
+  one second, or returned more than 1 MiB), affected sessions report `unknown` rather than `stopped`,
+  and the next request retries instead of reusing the failure. A positive `running` or `stopped`
+  therefore reflects an inventory at most 250 ms old, and input admission never depends on it: guarded
+  routes decide from an exact live pane identity probe.
+
+  `GET /sessions/{id}/glance` shares one pane capture among requests for the same session that arrive
+  within a 15 ms intake window; a request arriving after the capture starts uses a new capture. A
+  capture is bounded to one second and 4 MiB, and the daemon runs at most four captures at once across
+  sessions. A capture that fails or exceeds a bound returns `tmux-capture-failed`.
 
   A running session with a supported guarded route and a verifiable controller,
   provider conversation, and applied account advertises

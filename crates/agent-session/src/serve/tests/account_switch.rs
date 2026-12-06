@@ -211,6 +211,9 @@ fn compatible_switch(queued: bool) {
 #[path = "account_switch_refusal.rs"]
 mod refusal;
 
+#[path = "account_switch_cache.rs"]
+mod cache;
+
 #[test]
 fn claude_switch_refuses_unverified_credentials_before_stopping() {
     let lock = GlobalStateLock::new();

@@ -442,6 +442,7 @@ pub(crate) fn tick(
             )
         })
     } else {
+        let _runtime_write = super::runtime_fence::hold();
         switch_claude(context, &mut record, tmux, &mut receipt)
     };
     if let Err(cause) = result {
