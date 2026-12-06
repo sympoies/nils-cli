@@ -274,7 +274,9 @@ async fn retitle_collection_observes_transition_during_warm_inventory() {
     )
     .unwrap();
     fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
-    let cache = Arc::new(crate::glance::ReadCache::default());
+    let cache = Arc::new(crate::glance::ReadCache::with_inventory_window(
+        Duration::from_secs(600),
+    ));
     let collect = crate::session_views::serve_collector(cache);
     let stopped = collect(&context, &tmux).unwrap();
     assert_eq!(stopped[0].status, "stopped");
@@ -409,3 +411,6 @@ mod delta;
 
 #[path = "tmux_read_cache/retitle_loop.rs"]
 mod retitle_loop;
+
+#[path = "tmux_read_cache/write_boundaries.rs"]
+mod write_boundaries;

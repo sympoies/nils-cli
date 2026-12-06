@@ -85,7 +85,11 @@ pub(super) async fn auth_incident_loop(state: Arc<ServeState>) {
             let context = state.context.clone();
             let tmux = state.tmux_bin.clone();
             let machine = state.machine.clone();
+            let cache = state.tmux_cache.clone();
             tasks.spawn_blocking(move || {
+                let _runtime_fence = auth_incident::runtime_fence::install(move || {
+                    Box::new(super::tmux_cache::Mutation(cache.clone()))
+                });
                 if let Err(error) =
                     auth_incident::tick(&context, &record, &tmux, &machine, &mut terminal)
                 {

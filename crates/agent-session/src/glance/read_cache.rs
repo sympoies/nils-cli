@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 mod flights;
 pub(super) mod pane;
@@ -21,12 +21,14 @@ struct Flight<T> {
 
 struct Reads<K, T> {
     entries: Mutex<HashMap<K, Arc<Flight<T>>>>,
+    window: Duration,
 }
 
 impl<K, T> Default for Reads<K, T> {
     fn default() -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
+            window: WINDOW,
         }
     }
 }
@@ -37,7 +39,7 @@ impl<K: Clone + Eq + Hash, T> Reads<K, T> {
             let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             entries.retain(|_, flight| {
                 flight.result.get().is_none()
-                    || (flight.generation >= generation && flight.started.elapsed() < WINDOW)
+                    || (flight.generation >= generation && flight.started.elapsed() < self.window)
             });
             if let Some(flight) = entries.get(&key).cloned() {
                 drop(entries);
@@ -78,6 +80,19 @@ pub(crate) struct ReadCache {
 impl ReadCache {
     pub(crate) fn invalidate(&self) {
         self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// A cache whose inventory stays reusable for `window`, so a test can
+    /// hold a warm snapshot without depending on the wall clock.
+    #[cfg(test)]
+    pub(crate) fn with_inventory_window(window: Duration) -> Self {
+        Self {
+            inventory: Reads {
+                window,
+                ..Reads::default()
+            },
+            ..Self::default()
+        }
     }
 
     #[cfg(test)]

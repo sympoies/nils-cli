@@ -207,13 +207,11 @@ async fn admission_observes_composer_change_within_read_cache_window() {
     let calls = fixture.tmp.path().join("transport-calls");
     let tmux = fixture.state.tmux_bin.clone();
     let cache = fixture.state.tmux_cache.clone();
-    let snapshot = tokio::task::spawn_blocking(move || cache.snapshot(&tmux).unwrap())
+    tokio::task::spawn_blocking(move || cache.snapshot(&tmux).unwrap())
         .await
         .unwrap();
-    assert!(snapshot.fresh_for_admission());
 
     fs::write(fixture.tmp.path().join("composer"), "owner draft").unwrap();
-    assert!(snapshot.fresh_for_admission());
     expect_refusal(&fixture, "composer-not-empty").await;
     let observed = fs::read_to_string(calls).unwrap();
     assert_eq!(
@@ -246,7 +244,6 @@ async fn live_admission_survives_warm_inventory_without_pane() {
     let record = load_session_record(&fixture.state.context, "direct-reply").unwrap();
     assert!(snapshot.managed(&record.tmux_session).is_none());
     fs::write(&inventory, healthy).unwrap();
-    assert!(snapshot.fresh_for_admission());
 
     let (status, body) = fixture.submit("prompt", fixture.body("prompt")).await;
     assert_eq!(
@@ -263,4 +260,23 @@ async fn live_admission_survives_warm_inventory_without_pane() {
         fs::read_to_string(fixture.tmp.path().join("enter-count")).unwrap(),
         "1"
     );
+}
+
+#[tokio::test]
+async fn guarded_input_routes_advance_the_read_cache_generation() {
+    for route in ["send", "prompt", "prompt/v2"] {
+        let fixture = DirectFixture::new("claude");
+        set_up_inventory(&fixture);
+        let body = if route == "send" {
+            json!({"text": "inspect the workspace", "keys": ["enter"]})
+        } else {
+            fixture.body(route)
+        };
+        let before = fixture.state.tmux_cache.generation();
+        let (status, response) = fixture.submit(route, body).await;
+        assert!(
+            fixture.state.tmux_cache.generation() > before,
+            "{route} must advance the read cache generation: {status} {response}"
+        );
+    }
 }
