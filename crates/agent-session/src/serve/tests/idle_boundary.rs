@@ -286,7 +286,7 @@ fn claude_fixture(root: &Path) -> (Arc<ServeState>, String, SessionRecord) {
     let script = fs::read_to_string(&tmux).unwrap();
     let old_capture =
         "print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')";
-    let new_capture = "rows = text.split('\\n')\n    if (root / 'omit-paste-row').exists() and len(rows) > 1: rows.pop(1)\n    def pane(items): return '────────────────────────────\\n❯ ' + items[0] + ''.join('\\n  ' + row for row in items[1:]) + '\\n────────────────────────────'\n    if args.count('capture-pane') == 2:\n        markers = [args[i + 4] for i, value in enumerate(args) if value == 'display-message']\n        assert len(markers) == 3 and markers[0] == markers[1] and markers[2] == '#{cursor_x} #{cursor_y}'\n        target = record['tmux_session'] + ':0.0'\n        assert args == ['capture-pane', '-p', '-e', '-N', '-T', '-J', '-t', target, ';', 'display-message', '-p', '-t', target, markers[0], ';', 'capture-pane', '-p', '-e', '-N', '-T', '-t', target, ';', 'display-message', '-p', '-t', target, markers[0], ';', 'display-message', '-p', '-t', target, '#{cursor_x} #{cursor_y}']\n        logical = [''.join(rows)] if (root / 'soft-wrap').exists() and len(rows) > 1 else rows\n        physical = list(rows)\n        if (root / 'change-first-row').exists() and len(rows) > 1:\n            physical[0] = physical[0].replace('first line', 'other line', 1)\n            (root / 'composer').write_text('\\n'.join(physical))\n        print(pane(logical)); print(markers[0]); print(pane(physical)); print(markers[1]); print(str(2 + len(physical[-1])) + ' ' + str(len(physical)))\n    else:\n        print(pane(rows))\n        if 'display-message' in args: print(str(2 + len(rows[-1])) + ' ' + str(len(rows)))";
+    let new_capture = "rows = text.split('\\n')\n    if (root / 'omit-paste-row').exists() and len(rows) > 1: rows.pop(1)\n    def pane(items): return '────────────────────────────\\n❯ ' + items[0] + ''.join('\\n  ' + row for row in items[1:]) + '\\n────────────────────────────'\n    if args.count('capture-pane') == 2:\n        markers = [args[i + 4] for i, value in enumerate(args) if value == 'display-message']\n        assert len(markers) == 3 and markers[0] == markers[1] and markers[2] == '#{cursor_x} #{cursor_y}'\n        target = record['tmux_session'] + ':0.0'\n        assert args == ['capture-pane', '-p', '-e', '-N', '-T', '-J', '-t', target, ';', 'display-message', '-p', '-t', target, markers[0], ';', 'capture-pane', '-p', '-e', '-N', '-T', '-t', target, ';', 'display-message', '-p', '-t', target, markers[0], ';', 'display-message', '-p', '-t', target, '#{cursor_x} #{cursor_y}']\n        logical = [''.join(rows)] if (root / 'soft-wrap').exists() and len(rows) > 1 else rows\n        physical = list(rows)\n        if (root / 'change-first-row').exists() and len(rows) > 1:\n            physical[0] = physical[0].replace('first line', 'other line', 1)\n            (root / 'composer').write_text('\\n'.join(physical))\n        print(pane(logical)); print(markers[0]); print(pane(physical)); print(markers[1]); print(str(2 + len(physical[-1]) + (1 if (root / 'cursor-past-end').exists() else 0)) + ' ' + str(len(physical)))\n        if (root / 'identity-change').exists():\n            record['runtime']['launch_id'] = 'replacement-runtime'\n            (root / 'sessions' / record['id'] / 'session.json').write_text(json.dumps(record))\n    else:\n        print(pane(rows))\n        if 'display-message' in args: print(str(2 + len(rows[-1])) + ' ' + str(len(rows)))";
     assert!(script.contains(old_capture));
     let script = script.replace(old_capture, new_capture);
     let script = script.replace("if args[0] == 'paste-buffer':", "if args[0] == 'if-shell':\n    calls = [json.loads(line) for line in (root / 'transport-calls').read_text().splitlines()]\n    loaded = [call for call in calls if call[0] == 'load-buffer'][-1]\n    buffer = loaded[loaded.index('-b') + 1]\n    target = record['tmux_session'] + ':0.0'\n    assert args == ['if-shell', '-F', '-t', target, '#{bracket_paste_flag}', 'paste-buffer -p -r -d -b ' + buffer + ' -t ' + target + ' ; display-message -p pasted', 'display-message -p unavailable']\n    if (root / 'bracket-disabled').exists(): print('unavailable'); sys.exit(0)\n    if (root / 'transport-failure').exists(): sys.exit(1)\n    (root / 'composer').write_bytes((root / 'buffer').read_bytes())\n    print('pasted'); sys.exit(0)\nif args[0] == 'paste-buffer':");
@@ -765,6 +765,48 @@ async fn idle_boundary_claude_multiline_changed_first_row_is_never_submitted() {
     assert_eq!(status, StatusCode::CONFLICT, "{response}");
     assert!(!root.join("submitted").exists());
     assert!(!root.join("enter-count").exists());
+}
+
+async fn multiline_never_submits(flag: &str, key: &str, text: &str) -> Value {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = temp.path();
+    let (state, launch, record) = claude_fixture(root);
+    let available = observe_claude(&state, &record).await;
+    let app = router(state);
+    if !flag.is_empty() {
+        fs::write(root.join(flag), "").unwrap();
+    }
+    let uri = format!("/sessions/{CLAUDE}/prompt/v2");
+    let mut body = request(&launch, key, &json!(available.token));
+    body["text"] = json!(text);
+    let (status, response) = call(app, post_json(&uri, Some(TOKEN), body)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{response}");
+    assert!(!root.join("submitted").exists());
+    assert!(!root.join("enter-count").exists());
+    response
+}
+
+#[tokio::test]
+async fn idle_boundary_claude_multiline_cursor_past_text_end_never_submits() {
+    multiline_never_submits("cursor-past-end", "cursor", "first line\nsecond line").await;
+}
+
+#[tokio::test]
+async fn idle_boundary_claude_multiline_identity_change_after_capture_never_submits() {
+    // The paste already landed, so the refusal is reported as unknown delivery.
+    let response =
+        multiline_never_submits("identity-change", "identity", "first line\nsecond line").await;
+    assert_eq!(
+        response["error"]["details"]["receipt"]["outcome"], "unknown",
+        "{response}"
+    );
+}
+
+#[tokio::test]
+async fn idle_boundary_claude_multiline_refuses_c1_control_before_paste() {
+    // The HTTP gate does not reject U+0080-U+009F; only the guard does.
+    let response = multiline_never_submits("", "c1", "first\u{9b}201~\nsecond").await;
+    assert_eq!(response["error"]["code"], "send-text-multiline");
 }
 
 #[tokio::test]
