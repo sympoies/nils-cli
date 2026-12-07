@@ -119,6 +119,27 @@ fn runtime_kit_handler_allowlist_admits_only_compiled_ids() {
         "remote-ssh-advisory"
     );
 
+    let foreground = HANDLER_POLICY.replace("HANDLER_ID", "foreground-bash-limit");
+    let fixture = Fixture::new(&foreground);
+    let hooks = fixture.home.join(".codex/hooks");
+    fs::create_dir_all(&hooks).expect("trusted fixture hooks");
+    let handler = hooks.join("foreground-bash-limit.py");
+    fs::write(
+        &handler,
+        "#!/bin/sh\nprintf '%s\n' '{\"decision\":\"block\",\"reason\":\"fixture\"}'\n",
+    )
+    .expect("synthetic handler");
+    fs::set_permissions(&handler, fs::Permissions::from_mode(0o700)).expect("handler mode");
+    let output = fixture.run(
+        &["dispatch", "--product", "codex", "--format", "json"],
+        Some(r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"fixture"}}"#),
+    );
+    assert_eq!(output.code, 1, "{}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["data"]["reasons"][0]["code"],
+        "foreground-bash-limit"
+    );
+
     let rejected = HANDLER_POLICY.replace("HANDLER_ID", "block-agent-artifact-routing-typo");
     let fixture = Fixture::new(&rejected);
     let output = fixture.run(

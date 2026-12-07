@@ -899,6 +899,7 @@ pub const RUNTIME_HANDLERS: &[(&str, &str)] = &[
     ),
     ("checkout-lease-guard", "checkout-lease-guard.py"),
     ("finish-line-record", "finish-line-record.py"),
+    ("foreground-bash-limit", "foreground-bash-limit.py"),
     ("forge-label-reminder", "forge-label-reminder.py"),
     ("mcp-secret-scan", "mcp-secret-scan.py"),
     (
