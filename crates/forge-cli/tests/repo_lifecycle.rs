@@ -657,7 +657,13 @@ fn archive_dry_run_warning_does_not_mention_delete_confirm() {
     // The dry-run warning is action-specific: archive/unarchive never mention
     // the delete confirmation flag.
     let env = stub("github", GH_STUB).env("INITIAL", "false");
-    let argv = args("archive", "acme/widget", "github", "acme/widget", &["--dry-run"]);
+    let argv = args(
+        "archive",
+        "acme/widget",
+        "github",
+        "acme/widget",
+        &["--dry-run"],
+    );
     let out = run_forge_cli(&env, &argv);
     assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
     let warnings = parse_envelope(&out.stdout)["data"]["warnings"]
@@ -665,9 +671,9 @@ fn archive_dry_run_warning_does_not_mention_delete_confirm() {
         .cloned()
         .unwrap_or_default();
     assert!(
-        warnings
-            .iter()
-            .any(|w| w.as_str().is_some_and(|s| s.contains("no backend is invoked"))),
+        warnings.iter().any(|w| w
+            .as_str()
+            .is_some_and(|s| s.contains("no backend is invoked"))),
         "dry-run must warn that no mutation runs: {warnings:?}"
     );
     assert!(
