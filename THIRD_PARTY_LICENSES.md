@@ -3,7 +3,7 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `8d5ba896f6b026315aa2358e0edea442c01a0a6c97c5f601674309165cdca19b`
+- Cargo.lock SHA256: `77eb851c9ac5acd13b27bf02e53d5b6f22ecb2ba4d6cefbd20eaf4631fc74e26`
 - Third-party crates (`source != null`): 482
 - Workspace crates (`source == null`, excluded below): 44
 
@@ -383,7 +383,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | serde | 1.0.229 | MIT OR Apache-2.0 | crates.io |
 | serde_core | 1.0.229 | MIT OR Apache-2.0 | crates.io |
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 | crates.io |
-| serde_json | 1.0.154 | MIT OR Apache-2.0 | crates.io |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 | crates.io |
 | serde_path_to_error | 0.1.20 | MIT OR Apache-2.0 | crates.io |
 | serde_repr | 0.1.20 | MIT OR Apache-2.0 | crates.io |
 | serde_spanned | 1.1.1 | MIT OR Apache-2.0 | crates.io |
