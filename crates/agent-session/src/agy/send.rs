@@ -18,8 +18,14 @@ use super::control::{
 use super::turn::View;
 use super::{CONTROL_TIMEOUT, PROFILE_ID, PROFILE_KEY, protocol};
 
-/// Longest prompt text a send carries in one control frame and ACP request.
-pub(crate) const TEXT_LIMIT: usize = 32 * 1024;
+/// Longest JSON-encoded prompt text a send carries. Escaping can multiply the
+/// raw size by six, so the encoded form is bounded, and it fits the control
+/// frame together with the binding.
+const TEXT_LIMIT: usize = 32 * 1024;
+
+pub(crate) fn text_fits(text: &str) -> bool {
+    serde_json::to_string(text).is_ok_and(|encoded| encoded.len() <= TEXT_LIMIT)
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -119,9 +125,7 @@ pub(crate) fn dispatch(
     text: &str,
     wait: Duration,
 ) -> Result<Confirmation, SendRefusal> {
-    if crate::runtime_extra_string(record, PROFILE_KEY) != Some(PROFILE_ID)
-        || text.len() > TEXT_LIMIT
-    {
+    if crate::runtime_extra_string(record, PROFILE_KEY) != Some(PROFILE_ID) || !text_fits(text) {
         return Err(SendRefusal::Unavailable);
     }
     let wait = wait.min(SEND_WAIT_LIMIT);

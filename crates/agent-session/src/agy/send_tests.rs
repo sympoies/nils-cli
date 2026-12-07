@@ -228,7 +228,7 @@ fn only_one_concurrent_writer_reaches_the_provider() {
 }
 
 #[test]
-fn unguarded_wake_slash_and_oversized_input_stay_withheld() {
+fn unguarded_slash_and_oversized_input_stay_withheld() {
     let h = harness();
     h.start_idle("agy-send");
     let plain = |text: &str| {
@@ -257,4 +257,46 @@ fn unguarded_wake_slash_and_oversized_input_stay_withheld() {
     let (code, _) = refused(send(&h, "agy-send", &"x".repeat(40 * 1024), &[]));
     assert_eq!(code, "agy-send-input-too-large");
     assert_eq!(prompts(&h), 0);
+}
+
+#[test]
+fn escape_heavy_text_is_bounded_by_its_encoded_size_before_the_claim() {
+    let h = harness();
+    h.start_idle("agy-send");
+    // Small raw size, but each control character encodes to six bytes.
+    let heavy = "\u{1}".repeat(11_000);
+    assert!(heavy.len() < 32 * 1024);
+    let (code, details) = refused(send(&h, "agy-send", &heavy, &["--idempotency-key", "k5"]));
+    assert_eq!(code, "agy-send-input-too-large");
+    assert_eq!(details, Value::Null);
+    assert_eq!(prompts(&h), 0);
+    // The refusal consumed no claim: the same key still dispatches.
+    send(&h, "agy-send", "short body", &["--idempotency-key", "k5"]).unwrap();
+    assert_eq!(prompts(&h), 1);
+}
+
+#[test]
+fn every_other_withheld_form_is_refused_by_eligibility() {
+    let h = harness();
+    h.start_idle("agy-send");
+    let record = crate::load_session_record(&h.context, "agy-send").unwrap();
+    let guarded = || crate::send_guard::GuardArgs {
+        require_idle: true,
+        require_empty_composer: true,
+        ..Default::default()
+    };
+    let enter = [crate::SpecialKey::Enter];
+    let check = |guards: &crate::send_guard::GuardArgs, withheld: bool| {
+        super::refuse_send(&record, Some("body"), &enter, guards, withheld)
+            .map_err(|error| error.code().to_string())
+    };
+    assert_eq!(check(&guarded(), false), Ok(()));
+    // A mailbox wake or notice, or an owner terminal command.
+    assert_eq!(check(&guarded(), true), Err("agy-send-unsupported".into()));
+    let mut envelope = guarded();
+    envelope.notice_envelope = true;
+    assert_eq!(check(&envelope, false), Err("agy-send-unsupported".into()));
+    let mut queued = guarded();
+    queued.expected_idle_ready_boundary = Some("00000000-0000-4000-8000-000000000000".into());
+    assert_eq!(check(&queued, false), Err("agy-send-unsupported".into()));
 }

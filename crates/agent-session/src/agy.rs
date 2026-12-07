@@ -539,7 +539,7 @@ pub(super) fn refuse_send(
                 && guards.expected_idle_ready_boundary.is_none();
             if !eligible {
                 Err(send_unsupported())
-            } else if text.len() > send::TEXT_LIMIT {
+            } else if !send::text_fits(text) {
                 Err(send::input_too_large())
             } else {
                 Ok(())
