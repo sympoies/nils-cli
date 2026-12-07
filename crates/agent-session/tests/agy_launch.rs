@@ -221,10 +221,9 @@ fn restricted_launch_refuses_preapprovals_and_unverified_settings() {
 }
 
 #[test]
-fn restricted_launch_withholds_input_resume_and_provider_overrides() {
+fn restricted_launch_withholds_resume_and_provider_overrides() {
     let f = Scenario::new();
     for (extra, code) in [
-        (["--prompt", "fixture prompt"], "agy-send-unsupported"),
         (
             ["--resume", "f9bff36a-8b35-4a34-8be3-706623580c78"],
             "agy-resume-unsupported",

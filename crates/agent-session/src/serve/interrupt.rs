@@ -36,11 +36,7 @@ pub(super) async fn handler(
         Err(response) => return response,
     };
     if crate::agy::is_ours(&record) {
-        return status_json(
-            StatusCode::CONFLICT,
-            "agy-interrupt-unsupported",
-            "agy ACP cancellation has not been verified",
-        );
+        return agy_interrupt(&state, record, launch_id).await;
     }
     if !codex_app_server::runtime_is_supported(&record) {
         return refusal(Error::Unsupported);
@@ -93,6 +89,55 @@ fn refusal(error: Error) -> Response {
             StatusCode::BAD_GATEWAY,
             "codex-interrupt-outcome-unknown",
             "Codex did not confirm the targeted turn's terminal status",
+        ),
+    }
+}
+
+/// Cancel only the active turn through the bridge that owns the child's stdio.
+async fn agy_interrupt(state: &ServeState, record: SessionRecord, launch_id: &str) -> Response {
+    let context = state.context.clone();
+    let id = record.id.clone();
+    let outcome = tokio::task::spawn_blocking(move || crate::agy::interrupt(&context, &record))
+        .await
+        .unwrap_or(Err(crate::agy::Refusal::Unavailable));
+    match outcome {
+        Ok(outcome) => envelope_ok(json!({
+            "machine": state.machine,
+            "session_id": id,
+            "session_incarnation": launch_id,
+            "outcome": outcome,
+        })),
+        Err(refusal) => agy_refusal(refusal),
+    }
+}
+
+fn agy_refusal(refusal: crate::agy::Refusal) -> Response {
+    use crate::agy::Refusal;
+    match refusal {
+        Refusal::Unsupported => status_json(
+            StatusCode::CONFLICT,
+            "agy-interrupt-unsupported",
+            "this agy runtime has no verified ACP cancellation support",
+        ),
+        Refusal::Busy => status_json(
+            StatusCode::CONFLICT,
+            "agy-interrupt-busy",
+            "another interrupt already holds the agy turn fence",
+        ),
+        Refusal::TargetChanged => status_json(
+            StatusCode::CONFLICT,
+            "agy-interrupt-target-changed",
+            "the managed agy runtime or active turn changed before interruption",
+        ),
+        Refusal::Unavailable => status_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "agy-interrupt-unavailable",
+            "agy bridge control or current turn state is unavailable",
+        ),
+        Refusal::OutcomeUnknown => status_json(
+            StatusCode::BAD_GATEWAY,
+            "agy-interrupt-outcome-unknown",
+            "agy did not confirm the targeted turn's terminal outcome",
         ),
     }
 }

@@ -63,6 +63,7 @@ pub(crate) use stream_diagnostic::StreamActivityDiagnosticView;
 #[path = "activity/event_validation.rs"]
 mod event_validation;
 use event_validation::validate_event;
+pub(crate) mod agy_turn;
 pub(crate) mod pending;
 mod provider;
 #[path = "activity/state_view.rs"]
@@ -72,10 +73,11 @@ pub(crate) use state_view::{bound_claude_state, controller_state_for_record, set
 pub(crate) mod shadow;
 mod stream_shadow_observation;
 
-pub(crate) use provider::{ingest_codex_app_server_completion, ingest_codex_app_server_start};
 use provider::{
-    normalize_provider_hook, normalize_provider_notification, provider_notification_metadata,
+    arm_auto_resume_from_event, normalize_provider_hook, normalize_provider_notification,
+    provider_notification_metadata,
 };
+pub(crate) use provider::{ingest_codex_app_server_completion, ingest_codex_app_server_start};
 
 pub(crate) const TURN_EVENT_VERSION: &str = "agent-session.turn-event.v1";
 const CODEX_PROTOCOL_TURN_EVENT_VERSION: &str = "agent-session.turn-event.v2";
@@ -480,6 +482,8 @@ pub(crate) struct TurnEvent {
     pub(crate) source_kind: SourceKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) provider_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) agy_turn: Option<agy_turn::AgyTurn>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -541,6 +545,7 @@ pub(crate) fn ingest_codex_app_server_failure_with_kind(
             attention_kind: None,
             attention_correlation_ambiguous: false,
             attention_correlation_exact: false,
+            agy_turn: None,
             tool_call: None,
             completion_candidate: false,
             completion_candidate_reason: None,
@@ -609,6 +614,7 @@ pub(crate) fn ingest_codex_app_server_attention(
             attention_kind,
             attention_correlation_ambiguous: false,
             attention_correlation_exact: true,
+            agy_turn: None,
             tool_call: None,
             completion_candidate: false,
             completion_candidate_reason: None,
@@ -2907,77 +2913,6 @@ pub(crate) fn dsh_profile_transport(record: &SessionRecord) -> bool {
             .is_some_and(|agent_bin| Path::new(agent_bin).is_absolute())
 }
 
-fn arm_auto_resume_from_event(
-    context: &CliContext,
-    record: &SessionRecord,
-    event: &TurnEvent,
-    state: &TurnState,
-    received_at: &str,
-) -> Result<(), CliError> {
-    if event.kind == TurnEventKind::TurnCompleted
-        && event.confidence == Confidence::Authoritative
-        && matches!(event.source_kind, SourceKind::ProviderHook)
-        && event.provider == AgentKind::Codex.as_str()
-        && state.current_turn.is_none()
-        && state.last_turn.as_ref().is_some_and(|turn| {
-            turn.outcome == "completed"
-                && event
-                    .provider_turn_id
-                    .as_ref()
-                    .is_some_and(|turn_id| turn.provider_turn_id.as_ref() == Some(turn_id))
-        })
-    {
-        crate::auto_resume::complete_provider_capacity_recovery(
-            context,
-            &record.id,
-            state.revision,
-            received_at,
-        )?;
-        return Ok(());
-    }
-    if event.kind != TurnEventKind::TurnFailed
-        || event.confidence != Confidence::Authoritative
-        || !matches!(event.source_kind, SourceKind::ProviderHook)
-    {
-        return Ok(());
-    }
-    let blocked_turn_id = event
-        .provider_turn_id
-        .clone()
-        .unwrap_or_else(|| event.event_id.clone());
-    match event.failure_reason.as_deref() {
-        Some("usage_exhausted") => {
-            crate::auto_resume::arm_usage_exhaustion(
-                context,
-                &record.id,
-                blocked_turn_id,
-                state.revision,
-                received_at,
-            )?;
-        }
-        Some("provider_capacity")
-            if event.schema_version == CODEX_PROTOCOL_TURN_EVENT_VERSION
-                && event.provider == AgentKind::Codex.as_str() =>
-        {
-            crate::auto_resume::arm_provider_capacity(
-                context,
-                &record.id,
-                record
-                    .runtime
-                    .as_ref()
-                    .map(|runtime| runtime.launch_id.as_str())
-                    .unwrap_or(""),
-                &crate::codex_account::binding_snapshot(record),
-                blocked_turn_id,
-                state.revision,
-                received_at,
-            )?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
 pub fn activity_status(context: &CliContext, id: &str) -> Result<ActivityResult, CliError> {
     let record = load_session_record(context, id)?;
     activity_status_for_record(context, &record)
@@ -4615,6 +4550,7 @@ fn reduce(document: &mut ActivityDocument, event: &TurnEvent, at: &str) -> bool 
             completion_admission::close_turn(document, event, at);
         }
     }
+    agy_turn::project(document, event);
     document.state.revision = document.state.revision.saturating_add(1);
     document.state.source = source;
     if document.state.phase != previous_phase {

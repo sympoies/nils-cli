@@ -143,6 +143,7 @@ pub(super) fn close_turn(document: &mut ActivityDocument, event: &TurnEvent, at:
         },
         extra: completion_failure_extra(extra, event.failure_reason.as_deref()),
     });
+    agy_turn::finish(document, event);
     document.pending_attention.clear();
     document.overflow_attention = None;
     document.state.phase = TurnPhase::Waiting;

@@ -8,7 +8,7 @@ use pretty_assertions::{assert_eq, assert_ne};
 
 use super::*;
 
-struct Tmux(PathBuf);
+pub(super) struct Tmux(pub(super) PathBuf);
 
 impl Drop for Tmux {
     fn drop(&mut self) {
@@ -16,7 +16,7 @@ impl Drop for Tmux {
     }
 }
 
-fn executable(path: &Path, script: &str) {
+pub(super) fn executable(path: &Path, script: &str) {
     fs::write(path, script).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
@@ -262,7 +262,7 @@ exec cat
     );
 }
 
-struct Daemon(std::process::Child);
+pub(super) struct Daemon(std::process::Child);
 
 impl Drop for Daemon {
     fn drop(&mut self) {
@@ -271,9 +271,13 @@ impl Drop for Daemon {
     }
 }
 
-const BEARER: &str = "synthetic-operator-token";
+pub(super) const BEARER: &str = "synthetic-operator-token";
 
-fn launch_serve(context: &CliContext, tmux: &Tmux, root: &Path) -> (Daemon, reqwest::Url) {
+pub(super) fn launch_serve(
+    context: &CliContext,
+    tmux: &Tmux,
+    root: &Path,
+) -> (Daemon, reqwest::Url) {
     let endpoint = context.state_dir.join("coordination/daemon-endpoint.json");
     if endpoint.exists() {
         fs::remove_file(endpoint).unwrap();
@@ -358,10 +362,12 @@ fn assert_serve_read_only(url: &reqwest::Url, incarnation: &serde_json::Value) {
         .json(&json!({"expected_session_incarnation":incarnation}))
         .send()
         .unwrap();
-    assert_eq!(interrupt.status().as_u16(), 409);
+    // The scripted provider asks for permission outside any turn, which is
+    // unattributable work: admission is closed and no cancellation is sent.
+    assert_eq!(interrupt.status().as_u16(), 503);
     assert_eq!(
         interrupt.json::<serde_json::Value>().unwrap()["error"]["code"],
-        "agy-interrupt-unsupported"
+        "agy-interrupt-unavailable"
     );
 
     use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
