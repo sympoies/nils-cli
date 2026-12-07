@@ -193,8 +193,9 @@ and defers the generation. A write without provider evidence keeps the
 consumed claim, marks the attempt unknown and is never replayed. The
 restricted recipient reads its inbox because the bridge allows once, and only
 once, an `execute` permission whose command line is exactly the trusted
-helper's inbox read for that session. That allowed read is provider work, not a
-restricted denial. Every other request is rejected and counted as before. The
+helper's inbox read for that session.
+
+That allowed read is provider work, not a restricted denial. Every other request is rejected and counted as before. The
 bridge and the wake derive that command from the same trusted helper, so both
 must resolve the same executable.
 [Mailbox notification contract](coordination-mailbox-v1.md#notification-ownership). [Mailbox notification contract](coordination-mailbox-v1.md#notification-ownership).
