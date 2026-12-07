@@ -101,9 +101,18 @@ fn auth_failover_claude_preserves_conversation_retires_claims_and_never_replays(
     let watcher = on_relaunched_prompt(&context, tmp.path(), &launch_id(&record).unwrap());
     // The broker stamps during select, after this controller clock sample.
     let before_broker = jiff::Timestamp::now().as_second() - 1;
-    crate::auth_incident::failover::tick(&context, &record, &tmux, before_broker).unwrap();
+    // The daemon's own wiring, over a real read cache.
+    let cache = std::sync::Arc::new(crate::glance::ReadCache::default());
+    let generation = cache.generation();
+    crate::serve::tmux_poll::with_runtime_fence(cache.clone(), || {
+        crate::auth_incident::failover::tick(&context, &record, &tmux, before_broker).unwrap()
+    });
     let receipt = failover_receipt(&context);
     assert_eq!(receipt["state"], "account_switched", "{receipt}");
+    assert!(
+        cache.generation() > generation,
+        "the stop and resume segment must advance the daemon read cache"
+    );
     watcher.join().unwrap();
     assert!(receipt["proof"]["checked_at_epoch"].as_i64().unwrap() > before_broker);
     assert_eq!(receipt["replayed"], false);

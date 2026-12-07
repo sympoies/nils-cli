@@ -89,7 +89,9 @@ pub(super) async fn dispatch(
     let context = state.context.clone();
     let tmux = state.tmux_bin.clone();
     let sending = candidate.clone();
+    let mutation = super::super::tmux_cache::Mutation(state.tmux_cache.clone());
     let result = tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         let mut args = crate::send::unguarded_args(
             record.id,
             Some(crate::coordination::notification_prompt(&sending)),

@@ -81,9 +81,14 @@ async fn mailbox_notice_terminal_wakes_an_idle_recipient_holding_only_its_own_cl
         "expires_at_epoch": i64::MAX
     }));
     fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+    let generation = fixture.state.tmux_cache.generation();
     crate::serve::terminal_notification::dispatch_coordination_notification(
         fixture.state.clone(), fixture.candidate.clone(),
     ).await;
+    assert!(
+        fixture.state.tmux_cache.generation() > generation,
+        "a daemon pane write must advance the read cache generation"
+    );
     // The fixture pane never echoes the notice into a transcript, so the outcome
     // stays unknown; what matters is that the claim did not stop the attempt.
     let receipt = notification_fixture(fixture.temp.path());

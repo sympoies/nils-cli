@@ -117,8 +117,17 @@ fn auth_recovery_waits_for_publication_and_resumes_once_without_replaying_input(
     // force-stop requires a private cgroup, covered by lifecycle owner tests.
     fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
     let watcher = on_relaunched_prompt(&context, tmp.path(), &launch_id(&record).unwrap());
-    tick(&context, &record, &tmux, 115);
+    // The daemon's own wiring, over a real read cache.
+    let cache = std::sync::Arc::new(crate::glance::ReadCache::default());
+    let generation = cache.generation();
+    crate::serve::tmux_poll::with_runtime_fence(cache.clone(), || {
+        tick(&context, &record, &tmux, 115)
+    });
     watcher.join().unwrap();
+    assert!(
+        cache.generation() > generation,
+        "the stop and resume segment must advance the daemon read cache"
+    );
     let receipt = recovery_receipt(&context);
     assert_eq!(receipt["state"], "runtime_resumed", "{receipt}");
     assert_eq!(receipt["operation_id"], pending["operation_id"]);
@@ -995,7 +1004,7 @@ fn new_publication_without_provider_success_does_not_restart_or_clear_quarantine
     );
     assert_eq!(board["auth_recovery_summary"][0]["still_failing"], 1);
     assert!(!board.to_string().contains("synthetic-sensitive-canary"));
-    let glance = crate::glance_session(
+    let glance = crate::glance::glance_session(
         &context,
         crate::cli::GlanceArgs {
             id: ID.into(),

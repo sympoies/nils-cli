@@ -278,8 +278,10 @@ pub(super) async fn auto_retitle_loop(state: Arc<ServeState>) {
         // to admit operations and keep its startup-reconciliation semantics.
         let context = state.context.clone();
         let tmux = state.tmux_bin.clone();
-        let collect = state.session_collector.clone();
-        let Ok(Ok(sessions)) = tokio::task::spawn_blocking(move || collect(&context, &tmux)).await
+        let Ok(Ok(Some(sessions))) = tokio::task::spawn_blocking(move || {
+            crate::session_views::list_sessions_for_live_retitle(&context, &tmux)
+        })
+        .await
         else {
             continue;
         };

@@ -26,7 +26,9 @@ pub(super) async fn handler(
     };
     let context = state.context.clone();
     let federation = state.federation.clone();
+    let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     match tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         crate::coordination::console_start::relay_route(
             &context,
             federation.as_ref(),

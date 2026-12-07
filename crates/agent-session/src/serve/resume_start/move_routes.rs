@@ -83,7 +83,9 @@ async fn destination_start(State(state): State<Arc<ServeState>>, request: Reques
         return bad_binding();
     }
     let move_id = request.session.move_id.clone();
+    let mutation = super::super::tmux_cache::Mutation(state.tmux_cache.clone());
     let result = tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         transport::start_wire(
             &state.context,
             &state.tmux_bin,

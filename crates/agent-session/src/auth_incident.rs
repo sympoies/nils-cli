@@ -15,6 +15,7 @@ pub(crate) mod failover;
 mod failover_tests;
 pub(crate) mod recheck;
 pub(crate) mod recovery;
+pub(crate) mod runtime_fence;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;

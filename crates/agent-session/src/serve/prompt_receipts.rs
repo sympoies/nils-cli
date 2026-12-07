@@ -507,7 +507,7 @@ async fn dispatch_observing(
             reconcile::identity(&record).map(|identity| client_message::id(&identity, request_id))
         });
     let mut args = crate::send::unguarded_args(
-        record.id,
+        record.id.clone(),
         Some(body.text),
         vec![SpecialKey::Enter],
         false,
@@ -529,7 +529,11 @@ async fn dispatch_observing(
     };
     let context = state.context.clone();
     let observed_proof = proof.clone();
+    let cache = state.tmux_cache.clone();
+    let tmux = state.tmux_bin.clone();
     match tokio::task::spawn_blocking(move || {
+        tmux_cache::admit(&tmux, &record)?;
+        let _mutation = tmux_cache::Mutation(cache);
         #[cfg(test)]
         let _budget = crate::send::test_budget::Scope::for_fixture(&context.state_dir);
         crate::send::send_owner_prompt_observing(

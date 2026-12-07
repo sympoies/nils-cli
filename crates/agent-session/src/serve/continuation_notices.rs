@@ -36,7 +36,9 @@ pub(super) async fn process_codex_capacity_auto_resume_id(
     let handle = control.handle.clone();
     let expected_launch_id = target.launch_id;
     let id = target.id;
+    let mutation = super::tmux_cache::Mutation(state.tmux_cache.clone());
     tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         let now_epoch = jiff::Timestamp::now().as_second();
         if let Err(err) = auto_resume::tick_for_runtime_and_binding(
             &context,
@@ -123,7 +125,9 @@ pub(super) async fn process_codex_auto_resume_id(
     let handle = control.handle.clone();
     let expected_launch_id = target.launch_id;
     let id = target.id;
+    let mutation = super::tmux_cache::Mutation(state.tmux_cache.clone());
     tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
         let now_epoch = jiff::Timestamp::now().as_second();
         let mut selection_error = None;
         let mut selection_attempted = false;
