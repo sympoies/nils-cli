@@ -279,3 +279,42 @@ fn any_other_command_stays_rejected_and_counted() {
         );
     }
 }
+
+#[test]
+fn each_request_guard_rejects_what_the_command_alone_would_allow() {
+    const COMMAND: &str = "/bin/agent-session message inbox --session s --format json";
+    const SESSION: &str = "f9bff36a-8b35-4a34-8be3-706623580c78";
+    let request = || serde_json::from_str::<Value>(&permission_request(COMMAND)).unwrap();
+    fn option(message: &Value) -> Option<&str> {
+        super::permission::inbox_read_option(message, SESSION, Some(COMMAND))
+    }
+    assert_eq!(option(&request()), Some("allow"));
+
+    let mut other_conversation = request();
+    other_conversation["params"]["sessionId"] = json!("another-conversation");
+    assert_eq!(option(&other_conversation), None);
+
+    let mut other_kind = request();
+    other_kind["params"]["toolCall"]["kind"] = json!("edit");
+    assert_eq!(option(&other_kind), None);
+
+    let mut two_allows = request();
+    two_allows["params"]["options"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "allow_once", "optionId": "allow-again"}));
+    assert_eq!(option(&two_allows), None);
+
+    let mut no_allow = request();
+    no_allow["params"]["options"] = json!([{"kind": "reject_once", "optionId": "reject"}]);
+    assert_eq!(option(&no_allow), None);
+
+    let mut always = request();
+    always["params"]["options"] = json!([{"kind": "allow_always", "optionId": "always"}]);
+    assert_eq!(option(&always), None);
+
+    assert_eq!(
+        super::permission::inbox_read_option(&request(), SESSION, None),
+        None
+    );
+}

@@ -191,14 +191,16 @@ and the idempotency key `mailbox-<incarnation>-<generation>` makes a
 generation wake at most once. A refusal before the write releases the claim
 and defers the generation. A write without provider evidence keeps the
 consumed claim, marks the attempt unknown and is never replayed. The
-restricted recipient reads its inbox because the bridge allows once, and only
-once, an `execute` permission whose command line is exactly the trusted
-helper's inbox read for that session.
+restricted recipient reads its inbox because the bridge allows an `execute`
+permission whose command line is exactly the trusted helper's inbox read for
+that session. Each matching request is allowed once, by its single `allow_once`
+option. The grant is not scoped to a wake or a turn, because the command only
+reads the recipient's own inbox.
 
-That allowed read is provider work, not a restricted denial. Every other request is rejected and counted as before. The
-bridge and the wake derive that command from the same trusted helper, so both
-must resolve the same executable.
-[Mailbox notification contract](coordination-mailbox-v1.md#notification-ownership). [Mailbox notification contract](coordination-mailbox-v1.md#notification-ownership).
+That allowed read is provider work, not a restricted denial. Every other
+request is rejected and counted as before. The bridge and the wake derive that
+command from the same trusted helper, so both must resolve the same executable.
+[Mailbox notification contract](coordination-mailbox-v1.md#notification-ownership).
 
 ## Activity, completion and interrupt
 
@@ -240,8 +242,8 @@ allowlisted metadata from any hook. Missing, stale or ambiguous evidence
 leaves admission closed. [Antigravity hooks](https://antigravity.google/docs/hooks#stop).
 
 The initial restricted profile reports the denial count and exposes no
-approve/deny controls. Its only grant is the recipient's own inbox read for a
-wake, described with the wake route above. The plan uses N9 for the deferred write-capable
+approve/deny controls. Its only grant is the recipient's own inbox read,
+described with the wake route above. The plan uses N9 for the deferred write-capable
 permission slice. In that slice, a bound ACP `session/request_permission`
 enters the existing attention reducer. Session metadata and the turn view expose the
 pending approval via `needs_input`, approval kind and pending count.
