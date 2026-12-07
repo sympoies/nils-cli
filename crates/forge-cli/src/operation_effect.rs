@@ -140,6 +140,23 @@ pub(crate) fn classify(cli: &Cli) -> (&'static str, Effect, ProviderEffect, Vec<
             }
         },
         Some(Command::Repo(RepoArgs {
+            command:
+                Some(
+                    command @ (RepoCommand::Archive(_)
+                    | RepoCommand::Unarchive(_)
+                    | RepoCommand::Delete(_)),
+                ),
+        })) => (
+            match command {
+                RepoCommand::Archive(_) => "repo.archive",
+                RepoCommand::Unarchive(_) => "repo.unarchive",
+                _ => "repo.delete",
+            },
+            mutation,
+            ProviderEffect::NetworkWrite,
+            vec!["provider", "identity_policy"],
+        ),
+        Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::Hook(args)),
         })) => match args.command {
             RepoHookCommand::List => ("repo.hook.list", read, network, vec!["provider"]),
