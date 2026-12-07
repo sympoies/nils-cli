@@ -237,6 +237,80 @@ fn a_github_app_refuses_foreign_owners_host_scopes_other_providers_and_writes_at
     }
 }
 
+#[test]
+fn org_scoped_reads_select_the_org_rule_profile_per_org() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path(), 0o600);
+    // One App profile per organization: each organization's rule selects its
+    // own App, and the App owner check treats the organization as the owner.
+    let base = policy_text(&key, "", "")
+        .replace("profiles = [\"bg\"]", "profiles = [\"bg\", \"example-bg\"]");
+    let two_orgs = format!(
+        "{base}\n[credentials.example-bg]\nkind = \"github_app\"\napp_id = {APP_ID}\nowner = \"example\"\ninstallation_id = {INSTALLATION_ID}\nprivate_key_file = {}\n[profiles.example-bg]\nexpected_app_id = {APP_ID}\napp_slug = \"fixture-app-example\"\ncredential = \"example-bg\"\ncommit_name = \"Fixture App Example\"\ncommit_email = \"fixture-app-example@example.invalid\"\nsigning_fingerprint = \"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\"\noperations = [\"api_read\", \"git_read\"]\n[[rules]]\nid = \"background-org-sandbox\"\nprincipal = \"background\"\norg = \"github.com/sandbox\"\nprofile = \"bg\"\n[[rules]]\nid = \"background-org-example\"\nprincipal = \"background\"\norg = \"github.com/example\"\nprofile = \"example-bg\"\n",
+        toml::Value::String(key.to_str().unwrap().into())
+    );
+    let p = Policy::parse(&two_orgs).unwrap();
+    let resolve = |target: &Target, op| {
+        p.resolve("background", target, None, op)
+            .map(|selection| selection.profile_id)
+            .map_err(|error| error.code)
+    };
+    // The organization owns the identity target: each organization's read
+    // selects the profile its own rule declares, whatever the query's case.
+    for (org, profile) in [
+        (Target::organization("github.com", "sandbox").unwrap(), "bg"),
+        (Target::organization("github.com", "SANDBOX").unwrap(), "bg"),
+        (
+            Target::organization("github.com", "example").unwrap(),
+            "example-bg",
+        ),
+    ] {
+        assert_eq!(resolve(&org, Operation::ApiRead), Ok(profile.to_owned()));
+    }
+    // Organization-level writes still refuse an App profile.
+    assert_eq!(
+        resolve(
+            &Target::organization("github.com", "sandbox").unwrap(),
+            Operation::ApiWrite
+        ),
+        Err("identity_org_app_unsupported")
+    );
+    // An organization no profile covers fails with a typed error naming the
+    // organization, not a repository-shaped one.
+    let uncovered = p
+        .resolve(
+            "background",
+            &Target::organization("github.com", "uncovered").unwrap(),
+            None,
+            Operation::ApiRead,
+        )
+        .unwrap_err();
+    assert_eq!(uncovered.code, "identity_org_uncovered");
+    assert!(uncovered.to_string().contains("github.com/uncovered"));
+}
+
+#[test]
+fn org_scope_app_owner_check_uses_the_org_as_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path(), 0o600);
+    // An org rule selecting an App owned by another organization: the App
+    // owner check refuses, because the organization is the owner.
+    let text = format!(
+        "{}\n[[rules]]\nid = \"background-other-org\"\nprincipal = \"background\"\norg = \"github.com/other\"\nprofile = \"bg\"\n",
+        policy_text(&key, "", "")
+    );
+    let p = Policy::parse(&text).unwrap();
+    let error = p
+        .resolve(
+            "background",
+            &Target::organization("github.com", "other").unwrap(),
+            None,
+            Operation::ApiRead,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "identity_app_owner_mismatch");
+}
+
 // ---- Fake provider harness ---------------------------------------------------
 
 struct Harness {

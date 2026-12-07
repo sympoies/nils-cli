@@ -733,55 +733,110 @@ esac
     }
 
     #[test]
-    fn identity_org_search_uses_cross_repo_profile_and_refuses_ambiguity() {
-        for (policy, expected) in [(single_profile_policy(), 0), (POLICY.to_string(), 65)] {
+    fn identity_org_search_binds_the_org_as_identity_target_owner() {
+        // A single-org query makes the org the identity target owner: the org
+        // rule selects the profile, whatever the principal's other profiles.
+        for (policy, profile, actor) in [
+            (single_profile_policy(), "account-a", "account-a"),
+            (POLICY.to_string(), "account-b", "account-b"),
+        ] {
             let f = cross_repo_fixture(&policy);
             let out = f
                 .bare_command()
+                .env("FIXTURE_ACTOR", actor)
                 .current_dir(f.home.path())
                 .args([
                     "--provider",
                     "github",
                     "search",
                     "issues",
-                    "org:sandbox org:example is:issue is:open",
+                    "org:sandbox is:issue is:open",
                 ])
                 .output()
                 .unwrap();
             assert_eq!(
                 out.status.code(),
-                Some(expected),
+                Some(0),
                 "{}",
                 String::from_utf8_lossy(&out.stdout)
             );
-            if expected == 65 {
-                assert!(String::from_utf8_lossy(&out.stdout).contains("identity_target_ambiguous"));
-                assert!(!f.home.path().join("calls").exists());
-            }
+            assert!(f.audit().lines().all(|line| {
+                let v: serde_json::Value = serde_json::from_str(line).unwrap();
+                v["target"]["host"] == "github.com"
+                    && v["target"]["repo"] == "sandbox/"
+                    && v["profile_id"] == profile
+            }));
         }
+        // Qualifiers naming different organizations leave the target ambiguous.
+        let f = cross_repo_fixture(POLICY);
+        let out = f
+            .bare_command()
+            .current_dir(f.home.path())
+            .args([
+                "--provider",
+                "github",
+                "search",
+                "issues",
+                "org:sandbox org:example is:issue is:open",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(65));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("identity_target_ambiguous"));
+        assert!(!f.home.path().join("calls").exists());
     }
 
     #[test]
-    fn identity_org_repository_list_uses_sole_profile_and_refuses_ambiguity() {
-        for (policy, expected) in [(single_profile_policy(), 0), (POLICY.to_string(), 65)] {
+    fn identity_org_repository_list_selects_the_org_rule_profile_and_audits_the_org() {
+        for (policy, profile, actor) in [
+            (single_profile_policy(), "account-a", "account-a"),
+            (POLICY.to_string(), "account-b", "account-b"),
+        ] {
             let f = cross_repo_fixture(&policy);
             let out = f
                 .bare_command()
+                .env("FIXTURE_ACTOR", actor)
                 .current_dir(f.home.path())
-                .args(["--provider", "github", "repo", "list", "--org", "sandbox"])
+                .args([
+                    "--provider",
+                    "github",
+                    "repo",
+                    "list",
+                    "--org",
+                    "sandbox",
+                    "--limit",
+                    "2",
+                ])
                 .output()
                 .unwrap();
             assert_eq!(
                 out.status.code(),
-                Some(expected),
+                Some(0),
                 "{}",
                 String::from_utf8_lossy(&out.stdout)
             );
-            if expected == 65 {
-                assert!(String::from_utf8_lossy(&out.stdout).contains("identity_target_ambiguous"));
-                assert!(!f.home.path().join("calls").exists());
-            }
+            assert!(f.audit().lines().all(|line| {
+                let v: serde_json::Value = serde_json::from_str(line).unwrap();
+                v["target"]["host"] == "github.com"
+                    && v["target"]["repo"] == "sandbox/"
+                    && v["profile_id"] == profile
+            }));
         }
+    }
+
+    #[test]
+    fn identity_org_repository_list_refuses_an_org_no_profile_covers() {
+        let f = cross_repo_fixture(POLICY);
+        let out = f
+            .bare_command()
+            .current_dir(f.home.path())
+            .args(["--provider", "github", "repo", "list", "--org", "uncovered"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(65));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("identity_org_uncovered"));
+        assert!(!f.home.path().join("calls").exists());
+        assert!(f.audit().contains("identity_org_uncovered"));
     }
 
     #[test]

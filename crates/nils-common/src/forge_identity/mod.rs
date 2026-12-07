@@ -321,9 +321,10 @@ impl LoadedPolicy {
             if viewer["data"]["viewer"]["login"].as_str() != Some(&expected) {
                 return Err(Error::new("identity_actor_mismatch"));
             }
-            // Repo-scoped calls require installation coverage; cross-repository reads
-            // have no individual repository to check.
-            if !selection.target.repo.is_empty() {
+            // Repo-scoped calls require installation coverage; cross-repository and
+            // organization-scoped reads have no individual repository to check, and
+            // the App owner check above ties the installation to the organization.
+            if !selection.target.repo.is_empty() && !selection.target.is_organization() {
                 // An installation token must list this repository; a public repo GET alone proves no coverage.
                 let pages = auth.probe(
                     gh,
