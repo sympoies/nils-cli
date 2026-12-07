@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 
 #[path = "claude_notice/capacity.rs"]
 mod capacity;
+#[path = "claude_notice/clear.rs"]
+mod clear;
 #[path = "claude_notice/composer.rs"]
 mod composer;
 #[path = "claude_notice/refusals.rs"]

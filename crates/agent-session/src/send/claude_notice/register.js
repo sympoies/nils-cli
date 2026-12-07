@@ -25,7 +25,10 @@ export function register(on) {
   };
   on('session.start', async ($, e, next) => {
     const result = await next(e);
-    if (started || !e.isInteractive || e.surface !== 'terminal') return result;
+    if (!e.isInteractive || e.surface !== 'terminal') return result;
+    // Every start binds the current conversation. A confirmed clear restarts
+    // it under a new provider session id, so a later start rebinds instead of
+    // keeping the first identity while every offer fails the binding check.
     started = true;
     const root = $.plugin.root;
     const unavailable = () => $.fs.write(`${root}/ready.json`, JSON.stringify({
@@ -100,6 +103,7 @@ export function register(on) {
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(report),
         });
       };
+      if (timer) timer.cancel();
       timer = $.clock.every(250, () => {
         if (inFlight) return;
         inFlight = true;
@@ -109,12 +113,18 @@ export function register(on) {
         nonce: boot.nonce, terminal: true, timer_started: true }));
     } catch {
       if (timer) timer.cancel();
+      // A cleared handle keeps a later start from cancelling an already
+      // stopped timer twice, the case session.end now avoids.
+      timer = undefined;
       await unavailable();
     }
     return result;
   });
   on('session.end', async ($, e, next) => {
     if (timer) timer.cancel();
+    // A cleared handle lets a later start (a confirmed clear) rebind without
+    // cancelling an already stopped timer.
+    timer = undefined;
     if (started) await $.fs.write(`${$.plugin.root}/ready.json`, JSON.stringify({
       schema_version: schema('ready'), state: 'unavailable',
     }));

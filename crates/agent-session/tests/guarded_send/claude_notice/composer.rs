@@ -163,7 +163,7 @@ fn module_peer(fixture: &super::super::Fixture, mode: &'static str) -> std::proc
     child
 }
 
-fn module_trace(mut child: std::process::Child) -> Value {
+pub(super) fn module_trace(mut child: std::process::Child) -> Value {
     drop(child.stdin.take());
     let output = child.wait_with_output().unwrap();
     assert!(
