@@ -2080,7 +2080,7 @@ operations:
     inputs:
       - { name: "<repo>", type: string, required: false, default: "resolved checkout repository or --repo" }
     backends:
-      github: { program: gh, argv: [[api, "{optional_hostname_flag_and_authority}", "repos/{repo}"], [api, "{optional_hostname_flag_and_authority}", -X, PATCH, "repos/{repo}", -f, "archived=true"]], env: { GH_HOST: "{resolved_authority}" } }
+      github: { program: gh, argv: [[api, "{optional_hostname_flag_and_authority}", "repos/{repo}"], [api, "{optional_hostname_flag_and_authority}", -X, PATCH, "repos/{repo}", -F, "archived=true"]], env: { GH_HOST: "{resolved_authority}" } }
       gitlab: { program: glab, argv: [[api, --hostname, "{resolved_authority}", "projects/{url_encoded_repo}"], [api, --hostname, "{resolved_authority}", --method, POST, "projects/{url_encoded_repo}/archive"]], env: { GITLAB_HOST: "{resolved_authority}" } }
     output:
       data:
@@ -2094,7 +2094,7 @@ operations:
         deleted: nullable<bool>
         deletion_scheduled: nullable<bool>
         marked_for_deletion_on: nullable<string>
-    notes: "State read first; when the repository is already archived the mutation is skipped (changed=false). GitHub PATCH archived=false unarchives; the read-back verifies the archive flag."
+    notes: "State read first; when the repository is already archived the mutation is skipped (changed=false). GitHub PATCH archived=false unarchives; the read-back verifies the archive flag. A post-send mutation failure reports repo_mutation_outcome_unknown and a failed read-back reports repo_readback_unverified — the change may have been applied; verify the repository state before retrying."
 
   - id: repo.unarchive
     schema_version: cli.forge-cli.repo.unarchive.v1
@@ -2102,7 +2102,7 @@ operations:
     inputs:
       - { name: "<repo>", type: string, required: false, default: "resolved checkout repository or --repo" }
     backends:
-      github: { program: gh, argv: [[api, "{optional_hostname_flag_and_authority}", "repos/{repo}"], [api, "{optional_hostname_flag_and_authority}", -X, PATCH, "repos/{repo}", -f, "archived=false"]], env: { GH_HOST: "{resolved_authority}" } }
+      github: { program: gh, argv: [[api, "{optional_hostname_flag_and_authority}", "repos/{repo}"], [api, "{optional_hostname_flag_and_authority}", -X, PATCH, "repos/{repo}", -F, "archived=false"]], env: { GH_HOST: "{resolved_authority}" } }
       gitlab: { program: glab, argv: [[api, --hostname, "{resolved_authority}", "projects/{url_encoded_repo}"], [api, --hostname, "{resolved_authority}", --method, POST, "projects/{url_encoded_repo}/unarchive"]], env: { GITLAB_HOST: "{resolved_authority}" } }
     output:
       data:
@@ -2116,7 +2116,7 @@ operations:
         deleted: nullable<bool>
         deletion_scheduled: nullable<bool>
         marked_for_deletion_on: nullable<string>
-    notes: "State read first; when the repository is not archived the mutation is skipped (changed=false). The read-back verifies the archive flag."
+    notes: "State read first; when the repository is not archived the mutation is skipped (changed=false). The read-back verifies the archive flag. A post-send mutation failure reports repo_mutation_outcome_unknown and a failed read-back reports repo_readback_unverified — the change may have been applied; verify the repository state before retrying."
 
   - id: repo.delete
     schema_version: cli.forge-cli.repo.delete.v1
@@ -2150,7 +2150,7 @@ operations:
         archived_before: nullable<bool>
         will_lose: "nullable<{ open_issues_count: nullable<integer>, open_merge_requests_count: nullable<integer>, counts_note?: string }>"
         warnings: list<string>
-    notes: "Delete safeguards: --confirm must match the target before any backend call (repo_delete_confirm_required / repo_delete_confirm_mismatch); a non-archived repository is refused without --allow-unarchived (repo_not_archived); 401/403 maps to repo_delete_forbidden. Dry-run reads state and counts (read-only): GitHub open_issues_count includes pull requests; GitLab counts come from bounded opened-issues/opened-MR list calls and are best-effort. Read-back: GitHub 404 => deleted; GitLab marked_for_deletion_on => deletion_scheduled (GitLab.com retention 30 days; self-managed instance setting)."
+    notes: "Delete safeguards: --confirm must match the target before any backend call (repo_delete_confirm_required / repo_delete_confirm_mismatch); a non-archived repository is refused without --allow-unarchived (repo_not_archived); 401/403 maps to repo_delete_forbidden. Dry-run reads state and counts (read-only): GitHub open_issues_count includes pull requests; GitLab counts come from bounded opened-issues/opened-MR list calls and are best-effort. Read-back: GitHub 404 => deleted; GitLab marked_for_deletion_on => deletion_scheduled (GitLab.com retention 30 days; self-managed instance setting). A post-send mutation failure reports repo_mutation_outcome_unknown and a failed read-back reports repo_delete_readback_unverified — the change may have been applied; verify the repository state before retrying."
 
   - id: auth.status
     schema_version: cli.forge-cli.auth.status.v1

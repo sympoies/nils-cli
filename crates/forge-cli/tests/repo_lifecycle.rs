@@ -12,7 +12,10 @@ use pretty_assertions::assert_eq;
 use support::{StubEnv, parse_envelope, run_forge_cli};
 
 /// GitHub stub: `state` file holds the archived flag; `deleted` marker makes
-/// reads answer 404; `DELETE_403=1` makes delete fail with a scope error.
+/// reads answer 404; `DELETE_403=1` makes delete fail with a scope error;
+/// `DELETE_500=1` makes delete fail with a 5xx (post-send failure). The PATCH
+/// branch pins the boolean-field convention: the archive flag must be sent
+/// with `-F` (a `-f` string would exit 92).
 const GH_STUB: &str = r##"#!/bin/sh
 printf '%s\n' "$*" >> all_calls
 case "$1" in
@@ -21,12 +24,17 @@ case "$1" in
       printf '%s\n' "$3 $4" >> calls
       case "$3" in
         PATCH)
+          if [ "$5" != "-F" ]; then exit 92; fi
           case "$6" in
             archived=true) echo true > state ;;
             *) echo false > state ;;
           esac
           printf '{"archived":true,"open_issues_count":%s}' "${ISSUES:-3}" ;;
         DELETE)
+          if [ "$DELETE_500" = "1" ]; then
+            echo "gh: Internal Server Error (HTTP 500)" >&2
+            exit 1
+          fi
           if [ "$DELETE_403" = "1" ]; then
             echo "gh: Must have admin rights to delete this repository; OAuth apps and classic tokens need the delete_repo scope (HTTP 403)" >&2
             exit 1
@@ -146,6 +154,79 @@ fn delete_refuses_wrong_confirm_before_any_backend_call() {
     );
     // The confirmation guard is local: no backend may be contacted at all.
     assert!(!env.tempdir.path().join("all_calls").exists());
+}
+
+#[test]
+fn delete_refuses_confirm_variants_that_are_not_exact() {
+    // Case, trailing slash, provider prefix, and URL forms are all distinct
+    // from the resolved target and must be rejected before any backend call.
+    for confirm in [
+        "Acme/widget",
+        "acme/widget/",
+        "github:acme/widget",
+        "https://github.com/acme/widget",
+    ] {
+        let env = stub("github", GH_STUB);
+        let argv = args(
+            "delete",
+            "acme/widget",
+            "github",
+            "acme/widget",
+            &["--confirm", confirm],
+        );
+        let out = run_forge_cli(&env, &argv);
+        assert_ne!(out.code, 0, "confirm={confirm}: {}", out.stdout);
+        assert_eq!(
+            parse_envelope(&out.stdout)["error"]["code"],
+            "repo_delete_confirm_mismatch",
+            "confirm={confirm}"
+        );
+        assert!(
+            !env.tempdir.path().join("all_calls").exists(),
+            "confirm={confirm}: the guard must run before any backend call"
+        );
+    }
+}
+
+#[test]
+fn delete_refuses_conflicting_positional_and_repo_flag() {
+    // The positional target and --repo must agree; a conflict is rejected
+    // before any backend call instead of silently preferring one side.
+    let env = stub("github", GH_STUB);
+    let argv = args(
+        "delete",
+        "acme/widget",
+        "github",
+        "other/widget",
+        &["--confirm", "acme/widget"],
+    );
+    let out = run_forge_cli(&env, &argv);
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        "repo_target_conflict"
+    );
+    assert!(!env.tempdir.path().join("all_calls").exists());
+}
+
+#[test]
+fn delete_missing_repo_reports_not_found_without_mutation() {
+    let env = stub("github", GH_STUB).env("GET_404", "1");
+    let argv = args(
+        "delete",
+        "acme/widget",
+        "github",
+        "acme/widget",
+        &["--confirm", "acme/widget"],
+    );
+    let out = run_forge_cli(&env, &argv);
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        "repo_not_found"
+    );
+    // The state read ran; no mutation may be recorded.
+    assert!(!env.tempdir.path().join("calls").exists());
 }
 
 #[test]
@@ -392,5 +473,207 @@ esac
     assert_eq!(
         parse_envelope(&out.stdout)["error"]["code"],
         "repo_delete_readback_mismatch"
+    );
+}
+
+// ----- Tier B: post-send failure honesty ------------------------------------
+
+#[test]
+fn delete_5xx_mutation_failure_reports_outcome_unknown() {
+    // A 5xx after the request was sent leaves the outcome unknown: the error
+    // must not read as "nothing happened".
+    let env = stub("github", GH_STUB)
+        .env("INITIAL", "true")
+        .env("DELETE_500", "1");
+    let argv = args(
+        "delete",
+        "acme/widget",
+        "github",
+        "acme/widget",
+        &["--confirm", "acme/widget", "--allow-unarchived"],
+    );
+    let out = run_forge_cli(&env, &argv);
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    let error = &parse_envelope(&out.stdout)["error"];
+    assert_eq!(error["code"], "repo_mutation_outcome_unknown");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("may have been applied")),
+        "message must flag the unknown outcome: {error:?}"
+    );
+    // The mutation was attempted (and failed), unlike a pre-send refusal.
+    assert!(env.tempdir.path().join("calls").exists());
+}
+
+#[test]
+fn archive_readback_failure_reports_readback_unverified() {
+    // The mutation succeeds but the verification read fails with a 5xx; the
+    // archive state is then unverified, not unchanged.
+    let body = r##"#!/bin/sh
+printf '%s\n' "$*" >> all_calls
+case "$1" in
+  api)
+    if [ "$2" = "-X" ]; then
+      printf '%s\n' "$3 $4" >> calls
+      echo true > state
+      printf '{"archived":true,"open_issues_count":0}'
+    else
+      if [ -f state ]; then
+        echo "gh: Internal Server Error (HTTP 500)" >&2
+        exit 1
+      fi
+      printf '{"archived":false,"open_issues_count":0}'
+    fi ;;
+  *) exit 91 ;;
+esac
+"##;
+    let env = stub("github", body).env("INITIAL", "false");
+    let argv = args("archive", "acme/widget", "github", "acme/widget", &[]);
+    let out = run_forge_cli(&env, &argv);
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    let error = &parse_envelope(&out.stdout)["error"];
+    assert_eq!(error["code"], "repo_readback_unverified");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("read-back failed")),
+        "message must flag the unverified read-back: {error:?}"
+    );
+    // The mutation did run.
+    assert!(env.tempdir.path().join("calls").exists());
+}
+
+#[test]
+fn delete_readback_failure_reports_readback_unverified() {
+    // The delete is accepted but the verification read fails with a 5xx; the
+    // repository may already be gone, so the outcome must not read as
+    // "nothing happened".
+    let body = r##"#!/bin/sh
+printf '%s\n' "$*" >> all_calls
+case "$1" in
+  api)
+    if [ "$2" = "-X" ]; then
+      printf '%s\n' "$3 $4" >> calls
+      touch mutated
+      printf ''
+    else
+      if [ -e mutated ]; then
+        echo "gh: Internal Server Error (HTTP 500)" >&2
+        exit 1
+      fi
+      printf '{"archived":true,"open_issues_count":0}'
+    fi ;;
+  *) exit 91 ;;
+esac
+"##;
+    let env = stub("github", body).env("INITIAL", "true");
+    let argv = args(
+        "delete",
+        "acme/widget",
+        "github",
+        "acme/widget",
+        &["--confirm", "acme/widget", "--allow-unarchived"],
+    );
+    let out = run_forge_cli(&env, &argv);
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    let error = &parse_envelope(&out.stdout)["error"];
+    assert_eq!(error["code"], "repo_delete_readback_unverified");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("read-back failed")),
+        "message must flag the unverified read-back: {error:?}"
+    );
+    // The delete did run.
+    assert!(env.tempdir.path().join("calls").exists());
+}
+
+// ----- Tier B: GitLab dry-run counts ----------------------------------------
+
+#[test]
+fn delete_gitlab_dry_run_reports_zero_counts_from_empty_lists() {
+    let env = stub("gitlab", GLAB_STUB).env("INITIAL", "true");
+    let argv = args(
+        "delete",
+        "acme/widget",
+        "gitlab",
+        "acme/widget",
+        &["--confirm", "acme/widget", "--dry-run"],
+    );
+    let out = run_forge_cli(&env, &argv);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let will_lose = &parse_envelope(&out.stdout)["data"]["will_lose"];
+    assert_eq!(will_lose["open_issues_count"], 0);
+    assert_eq!(will_lose["open_merge_requests_count"], 0);
+    match will_lose["counts_note"].as_str() {
+        None | Some("") => {}
+        Some(note) => panic!("successful list calls must not report a note: {note}"),
+    }
+    // No mutation may have run during dry-run.
+    assert!(!env.tempdir.path().join("calls").exists());
+}
+
+#[test]
+fn delete_gitlab_dry_run_reports_unavailable_counts_when_list_calls_fail() {
+    let body = r##"#!/bin/sh
+printf '%s\n' "$*" >> all_calls
+method=GET; path=""
+case "$2" in
+  --hostname) method=GET; path="$4" ;;
+  --method)
+    method="$3"
+    if [ "$4" = "--hostname" ]; then path="$6"; else path="$5"; fi ;;
+  *) exit 91 ;;
+esac
+case "$method $path" in
+  "GET projects/acme%2Fwidget")
+    printf '{"archived":true,"marked_for_deletion_on":null}' ;;
+  "GET projects/acme%2Fwidget/issues?"*) echo "400 Bad Request" >&2; exit 1 ;;
+  "GET projects/acme%2Fwidget/merge_requests?"*) echo "400 Bad Request" >&2; exit 1 ;;
+  *) exit 91 ;;
+esac
+"##;
+    let env = stub("gitlab", body).env("INITIAL", "true");
+    let argv = args(
+        "delete",
+        "acme/widget",
+        "gitlab",
+        "acme/widget",
+        &["--confirm", "acme/widget", "--dry-run"],
+    );
+    let out = run_forge_cli(&env, &argv);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let will_lose = &parse_envelope(&out.stdout)["data"]["will_lose"];
+    assert_eq!(will_lose["open_issues_count"], serde_json::Value::Null);
+    assert_eq!(
+        will_lose["counts_note"],
+        "counts unavailable: issue list call failed"
+    );
+}
+
+#[test]
+fn archive_dry_run_warning_does_not_mention_delete_confirm() {
+    // The dry-run warning is action-specific: archive/unarchive never mention
+    // the delete confirmation flag.
+    let env = stub("github", GH_STUB).env("INITIAL", "false");
+    let argv = args("archive", "acme/widget", "github", "acme/widget", &["--dry-run"]);
+    let out = run_forge_cli(&env, &argv);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let warnings = parse_envelope(&out.stdout)["data"]["warnings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().is_some_and(|s| s.contains("no backend is invoked"))),
+        "dry-run must warn that no mutation runs: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .all(|w| !w.as_str().is_some_and(|s| s.contains("--confirm"))),
+        "archive dry-run must not mention the delete confirmation: {warnings:?}"
     );
 }

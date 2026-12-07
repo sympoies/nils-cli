@@ -171,6 +171,18 @@ fn run(
     allow_unarchived: bool,
     format: OutputFormat,
 ) -> Result<i32, ForgeError> {
+    // The positional target and `--repo` must agree: silently preferring one
+    // over the other would act on a repository the operator did not name.
+    if let (Some(positional), Some(flag)) = (positional_repo, global.repo.as_deref())
+        && positional != flag
+    {
+        return Err(ForgeError::validation(
+            schema_version_for(BINARY, action.schema(), 1),
+            "repo_target_conflict",
+            "the positional repository and --repo disagree; pass exactly one target",
+            Some(format!("positional={positional}; --repo={flag}")),
+        ));
+    }
     let ctx = detect(
         global.provider_hint(),
         &global.remote,
@@ -299,10 +311,15 @@ fn dry_run<R: BackendRunner>(
     let mut plan: Vec<String> = Vec::new();
     let mut archived_before = None;
     let mut will_lose = None;
-    let mut warnings = vec![
-        "no backend is invoked for the mutation in dry-run; the live delete requires --confirm"
-            .to_string(),
-    ];
+    let mut warnings = vec![match action {
+        Action::Delete => {
+            "no backend is invoked for the mutation in dry-run; the live delete requires --confirm"
+                .to_string()
+        }
+        Action::Archive | Action::Unarchive => {
+            "no backend is invoked for the mutation in dry-run".to_string()
+        }
+    }];
 
     if action == Action::Delete {
         plan.extend(state_call.plan_argv());
@@ -471,7 +488,14 @@ fn archive_read_back<R: BackendRunner>(
             "repo_not_found",
             "the repository disappeared during the lifecycle operation",
         )),
-        Err(error) => Err(error),
+        // The mutation was accepted by the provider; only the verification
+        // read failed, so the outcome must not read as "nothing happened".
+        Err(error) => Err(ForgeError::runtime_failure(
+            schema_version_for(BINARY, action.schema(), 1),
+            "repo_readback_unverified",
+            "the mutation succeeded but its read-back failed; verify the archived state before retrying",
+            Some(format!("{}: {}", error.kind(), error.message())),
+        )),
     }
 }
 
@@ -525,7 +549,14 @@ fn delete_read_back<R: BackendRunner>(
             "repo_delete_readback_mismatch",
             "the delete request succeeded but the repository still exists and no deletion is scheduled",
         )),
-        Err(error) => Err(error),
+        // The delete was accepted by the provider; only the verification read
+        // failed, so the outcome must not read as "nothing happened".
+        Err(error) => Err(ForgeError::runtime_failure(
+            schema_version_for(BINARY, action.schema(), 1),
+            "repo_delete_readback_unverified",
+            "the delete succeeded but its read-back failed; the repository may be gone — verify before retrying",
+            Some(format!("{}: {}", error.kind(), error.message())),
+        )),
     }
 }
 
@@ -608,7 +639,9 @@ fn mutation_call(ctx: &ProviderContext, repo: &str, action: Action) -> BackendCa
             argv.push(OsString::from("-X"));
             argv.push(OsString::from("PATCH"));
             argv.push(OsString::from(format!("repos/{repo}")));
-            argv.push(OsString::from("-f"));
+            // `-F` sends the archive flag as a JSON boolean; `-f` would send
+            // it as a string (the repo-wide boolean convention is `-F`).
+            argv.push(OsString::from("-F"));
             argv.push(OsString::from(format!("archived={flag}")));
             BackendCall::new(BackendProgram::Gh, argv).with_host(ctx.provider, &ctx.host)
         }
@@ -707,7 +740,15 @@ fn map_mutation_error(error: ForgeError, action: Action) -> ForgeError {
             Some(detail.to_string()),
         );
     }
-    error
+    // The request was sent and the provider did not refuse it up front (404
+    // and 401/403 are mapped above): a 5xx, network failure, or timeout leaves
+    // the outcome unknown — the mutation may have been applied.
+    ForgeError::runtime_failure(
+        schema_version_for(BINARY, action.schema(), 1),
+        "repo_mutation_outcome_unknown",
+        "the mutation request failed; the change may have been applied — verify the repository state before retrying",
+        Some(detail.to_string()),
+    )
 }
 
 fn is_not_found(error: &ForgeError) -> bool {
