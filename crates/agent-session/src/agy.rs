@@ -1,9 +1,13 @@
 //! Managed ACP launch for agy: launch, identity, the initial prompt turn, its
-//! correlated activity and interrupt. Standalone send and wake stay withheld.
+//! correlated activity, interrupt and guarded standalone send. Wake, resume
+//! and structured prompts stay withheld.
 
 mod config;
 mod control;
 mod protocol;
+mod send;
+#[cfg(test)]
+mod send_tests;
 #[cfg(test)]
 mod tests;
 mod turn;
@@ -507,10 +511,15 @@ pub(super) fn send_unsupported() -> CliError {
     )
 }
 
+/// Only guarded literal text with one logical Enter is dispatched, as one
+/// prompt. Wakes, notices, terminal commands, queued idle prompts and slash
+/// commands stay withheld, as do keys, which have no terminal to reach.
 pub(super) fn refuse_send(
     record: &SessionRecord,
     text: Option<&str>,
     keys: &[SpecialKey],
+    guards: &crate::send_guard::GuardArgs,
+    withheld: bool,
 ) -> Result<(), CliError> {
     if !is_ours(record) {
         return Ok(());
@@ -521,10 +530,26 @@ pub(super) fn refuse_send(
             "agy terminal commands are unsupported",
             None,
         )),
-        (Some(_), [SpecialKey::Enter]) => Err(send_unsupported()),
+        (Some(text), [SpecialKey::Enter]) => {
+            let eligible = !withheld
+                && crate::carries_literal_text(Some(text))
+                && guards.require_idle
+                && guards.require_empty_composer
+                && !guards.notice_envelope
+                && guards.expected_idle_ready_boundary.is_none();
+            if !eligible {
+                Err(send_unsupported())
+            } else if !send::text_fits(text) {
+                Err(send::input_too_large())
+            } else {
+                Ok(())
+            }
+        }
         _ => ensure_terminal_writable(record),
     }
 }
+
+pub(crate) use send::{Readiness, SendRefusal, dispatch as dispatch_prompt, readiness};
 
 #[derive(Debug, Default, Serialize)]
 pub(super) struct TerminalAccess {

@@ -59,18 +59,22 @@ while IFS= read -r line; do
 done
 "#;
 
-struct Harness {
+pub(super) struct Harness {
     // Fields drop in order: stop the tmux server and bridge before the
     // directory they write into is removed.
-    tmux: Tmux,
+    pub(super) tmux: Tmux,
     _lock: GlobalStateLock,
     _env: Vec<EnvGuard>,
     _dir: nils_test_support::tempdir::ScopedTempDir,
-    root: std::path::PathBuf,
-    context: CliContext,
+    pub(super) root: std::path::PathBuf,
+    pub(super) context: CliContext,
 }
 
 fn harness() -> Harness {
+    harness_with(PROVIDER)
+}
+
+pub(super) fn harness_with(provider: &str) -> Harness {
     let lock = GlobalStateLock::new();
     let (dir, tmux_socket) = nils_test_support::short_socket_path("tmux.sock");
     let root = dir.path().canonicalize().unwrap();
@@ -84,7 +88,7 @@ fn harness() -> Harness {
             shell_words::quote(tmux_socket.to_str().unwrap()),
         ),
     );
-    executable(&root.join("fake-agy"), PROVIDER);
+    executable(&root.join("fake-agy"), provider);
     let settings = root.join(".gemini/antigravity-cli/settings.json");
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
     fs::write(
@@ -133,11 +137,21 @@ impl Harness {
     }
 
     /// Switches the scripted provider reads when it receives the prompt.
-    fn start_with(&self, id: &str, switches: &[&str]) -> Value {
+    pub(super) fn start_with(&self, id: &str, switches: &[&str]) -> Value {
+        self.launch(id, switches, true)
+    }
+
+    /// A session with no initial prompt starts idle.
+    pub(super) fn start_idle(&self, id: &str) -> Value {
+        self.launch(id, &[], false)
+    }
+
+    fn launch(&self, id: &str, switches: &[&str], initial_prompt: bool) -> Value {
         for switch in switches {
             self.touch(switch);
         }
-        let cli = cli::Cli::try_parse_from([
+        let provider = self.root.join("fake-agy");
+        let mut argv = vec![
             "agent-session",
             "start",
             "--agent",
@@ -149,11 +163,12 @@ impl Harness {
             "--tmux-bin",
             self.tmux.0.to_str().unwrap(),
             "--agent-bin",
-            self.root.join("fake-agy").to_str().unwrap(),
-            "--prompt",
-            "synthetic prompt",
-        ])
-        .unwrap();
+            provider.to_str().unwrap(),
+        ];
+        if initial_prompt {
+            argv.extend(["--prompt", "synthetic prompt"]);
+        }
+        let cli = cli::Cli::try_parse_from(argv).unwrap();
         let cli::Command::Start(args) = cli.command else {
             panic!("start command")
         };
@@ -166,13 +181,13 @@ impl Harness {
         serde_json::to_value(started.unwrap().result).unwrap()
     }
 
-    fn turn_state(&self, id: &str) -> Value {
+    pub(super) fn turn_state(&self, id: &str) -> Value {
         let record = crate::load_session_record(&self.context, id).unwrap();
         let view = crate::activity::activity_status_for_record(&self.context, &record).unwrap();
         serde_json::to_value(view.turn_state).unwrap()
     }
 
-    fn wait_phase(&self, id: &str, phase: &str) -> Value {
+    pub(super) fn wait_phase(&self, id: &str, phase: &str) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let state = self.turn_state(id);
@@ -204,11 +219,11 @@ impl Harness {
         }
     }
 
-    fn touch(&self, name: &str) {
+    pub(super) fn touch(&self, name: &str) {
         fs::write(self.root.join(name), b"").unwrap();
     }
 
-    fn wait_file(&self, name: &str) {
+    pub(super) fn wait_file(&self, name: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !self.root.join(name).exists() {
             assert!(Instant::now() < deadline, "{name} never appeared");

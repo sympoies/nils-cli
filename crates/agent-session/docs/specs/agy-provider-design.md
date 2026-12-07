@@ -163,6 +163,17 @@ line, queued request or local socket/stdio write gives insufficient evidence.
 Preserve the consumed claim after an uncertain write or timeout.
 [Send contract](send-v1.md).
 
+The guarded send slice admits only literal text with one logical Enter, the
+idle and empty-composer guards, and at most 32 KiB. Everything else stays
+withheld: unguarded text, wakes, notices, slash commands, queued idle prompts
+and structured prompts. The bridge loop is the only writer of the child. It
+opens a turn only while idle, so a concurrent second sender is refused as busy
+before any write, because the provider does not refuse two writers
+(capability inventory row 9). The send is confirmed by the
+first provider work of its turn within the send budget. A refusal before the
+write leaves the claim reusable. A write without that evidence keeps the
+consumed claim and reports `send-native-unconfirmed`.
+
 Route wakes from [mailbox dispatch](../../src/serve/terminal_notification/mailbox_dispatch.rs)
 through the same guarded ACP send. Reuse recipient-incarnation checks,
 coalescing, generation and receipt policies, and the

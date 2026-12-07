@@ -1,4 +1,5 @@
 //! Terminal input delivery and guarded provider submission.
+mod agy_send;
 pub(crate) mod attempt;
 pub(crate) mod claude_notice;
 pub(crate) mod codex_notice;
@@ -176,7 +177,13 @@ fn send_observing(
     )?;
     preflight(
         &args.guards,
-        crate::agy::refuse_send(&record, text.as_deref(), &args.keys),
+        crate::agy::refuse_send(
+            &record,
+            text.as_deref(),
+            &args.keys,
+            &args.guards,
+            owner_command.is_some() || notification.is_some(),
+        ),
     )?;
     if let Some(label) = expected_label {
         label.check(&record)?;
@@ -651,6 +658,18 @@ fn guarded(
         .as_ref()
         .expect("input holds record lock");
     reply_delivery::checked(context, &record, &args.guards, lock, check_empty())?;
+    if crate::agy::is_ours(&record) {
+        // Eligibility was fixed by the earlier agy refusal.
+        return agy_send::deliver(
+            context,
+            args,
+            text.expect("literal agy input"),
+            record,
+            tmux_bin,
+            manual_input,
+            attempt,
+        );
+    }
     if !attempt.terminal_command
         && codex_app_server::runtime_is_supported(&record)
         && args.guards.require_idle
