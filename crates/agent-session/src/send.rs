@@ -182,7 +182,7 @@ fn send_observing(
             text.as_deref(),
             &args.keys,
             &args.guards,
-            owner_command.is_some() || notification.is_some(),
+            owner_command.is_some() || notification.is_some_and(|wake| !wake.is_text_wake()),
         ),
     )?;
     if let Some(label) = expected_label {

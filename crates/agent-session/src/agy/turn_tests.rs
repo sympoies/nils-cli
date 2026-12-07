@@ -115,6 +115,8 @@ pub(super) fn harness_with(provider: &str) -> Harness {
         EnvGuard::set(&lock, "XDG_RUNTIME_DIR", root.to_str().unwrap()),
         EnvGuard::remove(&lock, "TMUX"),
         EnvGuard::remove(&lock, "AGENT_SESSION_ID"),
+        EnvGuard::remove(&lock, "AGENT_SESSION_BIN"),
+        EnvGuard::remove(&lock, "AGENT_RUNTIME_TRUSTED_CLI_ROOT"),
         EnvGuard::remove(&lock, "AGENT_SESSION_AGY_MODEL"),
     ];
     let context = CliContext {
@@ -204,7 +206,7 @@ impl Harness {
     }
 
     /// Projection is ordered but asynchronous: wait for the count to land.
-    fn wait_denials(&self, id: &str, count: u64) -> Value {
+    pub(super) fn wait_denials(&self, id: &str, count: u64) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let state = self.turn_state(id);

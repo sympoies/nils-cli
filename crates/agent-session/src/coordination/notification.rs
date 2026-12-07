@@ -4,6 +4,7 @@ pub(super) mod coalescing;
 
 #[path = "notification_notice.rs"]
 mod notice;
+pub(crate) use notice::mailbox_read_command;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

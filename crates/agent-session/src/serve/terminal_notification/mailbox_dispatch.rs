@@ -51,7 +51,18 @@ pub(in crate::serve) async fn dispatch_coordination_notification(
         return;
     }
     if crate::agy::is_ours(&record) {
-        defer_provider_not_ready(&state, &candidate, "agy-wake-unsupported").await;
+        let context = state.context.clone();
+        let tmux = state.tmux_bin.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::agy::wake::attempt(
+                &context,
+                &tmux,
+                &record,
+                &candidate,
+                COORDINATION_NOTIFICATION_RETRY,
+            )
+        })
+        .await;
         return;
     }
     let native_idle =
