@@ -151,6 +151,11 @@ impl Admission<'_> {
     ) -> Result<(), CliError> {
         self.timeout(stage)?;
         self.identity(stage)?;
+        if crate::agy::is_ours(self.record) {
+            // The bridge owns the only writer and has no composer to observe.
+            self.idle(stage)?;
+            return self.timeout(stage).map(|_| ());
+        }
         if (self.args.require_idle
             || self.args.require_empty_composer
             || self.verify_composer
@@ -526,6 +531,20 @@ impl Admission<'_> {
                 "idle",
                 stage,
             ));
+        }
+        if crate::agy::is_ours(self.record) {
+            return match crate::agy::readiness(self.context, self.record) {
+                crate::agy::Readiness::Idle => Ok(()),
+                crate::agy::Readiness::Busy => {
+                    Err(self.refusal("send-session-not-idle", "session is working", "idle", stage))
+                }
+                crate::agy::Readiness::Unobservable => Err(self.refusal(
+                    "send-idle-unobservable",
+                    "bridge idle state cannot be observed",
+                    "idle",
+                    stage,
+                )),
+            };
         }
         if self.args.claude_mailbox_native_idle {
             return self.check_claude_mailbox_idle(stage);

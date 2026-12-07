@@ -1,0 +1,85 @@
+//! Guarded agy sends dispatch one `session/prompt` through the bridge and
+//! never write to the read-only pane.
+use super::*;
+use crate::agy::{self, SendRefusal};
+
+pub(super) fn deliver(
+    context: &CliContext,
+    args: cli::SendArgs,
+    text: String,
+    mut record: SessionRecord,
+    tmux_bin: &Path,
+    manual_input: &mut ManualInputSection,
+    attempt: native::Attempt<'_>,
+) -> Result<SendResult, CliError> {
+    let observed = record.clone();
+    let budget = send_submit::HOLD_BUDGET;
+    #[cfg(test)]
+    let budget = test_budget::current().unwrap_or(budget);
+    let admission = send_guard::Admission {
+        stopped_idle: &Default::default(),
+        context,
+        record: &observed,
+        args: &args.guards,
+        tmux_bin,
+        verify_composer: false,
+        deadline: attempt.started + budget,
+    };
+    let lock = manual_input
+        .record_lock
+        .as_ref()
+        .expect("input holds record lock");
+    let preflight = |result| reply_delivery::checked(context, &record, &args.guards, lock, result);
+    admission.check_key()?;
+    preflight(admission.check(None, "admission"))?;
+    let mut delivery = admission.claim_key()?;
+    preflight(admission.check(None, "claimed"))?;
+    let mut prepared = false;
+    prepare_guarded_input(context, &mut record, true, &mut prepared)?;
+    record.updated_at = ZonedDateTime::now().timestamp().to_string();
+    write_session_record(context, &record)?;
+    super::input_origin::record(context, &record, &text, super::input_origin::Kind::Send)?;
+    let wait = admission.deadline.saturating_duration_since(Instant::now());
+    match agy::dispatch_prompt(context, &record, &text, wait) {
+        Ok(confirmation) => {
+            delivery.submitted();
+            Ok(SendResult {
+                id: record.id,
+                tmux_session: record.tmux_session,
+                sent_text: true,
+                keys: args
+                    .keys
+                    .iter()
+                    .map(|key| key.as_str().to_owned())
+                    .collect(),
+                submission: Some(send_submit::SubmitReport {
+                    outcome: send_submit::SubmitOutcome::Submitted,
+                    enter_presses: 0,
+                }),
+                guards: Some(send_guard::GuardReport { atomic: false }),
+                native: Some(native::Receipt {
+                    transport: "agy_acp",
+                    confirmation: confirmation.as_str(),
+                }),
+                command_dispatched: false,
+            })
+        }
+        // The bridge wrote nothing: the claim stays reusable.
+        Err(SendRefusal::Busy) => Err(refused(&record, "send-session-not-idle", "claimed", false)),
+        Err(SendRefusal::TargetChanged) => {
+            Err(refused(&record, "send-identity-mismatch", "claimed", false))
+        }
+        Err(SendRefusal::Unavailable) => {
+            Err(refused(&record, "agy-bridge-unavailable", "claimed", false))
+        }
+        // The prompt may be in the provider; the consumed claim stays.
+        Err(SendRefusal::Unconfirmed) => {
+            delivery.dispatch();
+            Err(refused(&record, "send-native-unconfirmed", "submit", true))
+        }
+    }
+}
+
+fn refused(record: &SessionRecord, code: &str, stage: &str, dispatched: bool) -> CliError {
+    native::refusal(record, code, stage, dispatched, false)
+}

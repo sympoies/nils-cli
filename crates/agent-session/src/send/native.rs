@@ -213,7 +213,7 @@ pub(super) fn deliver(
     })
 }
 
-fn refusal(
+pub(super) fn refusal(
     record: &SessionRecord,
     code: &str,
     stage: &str,

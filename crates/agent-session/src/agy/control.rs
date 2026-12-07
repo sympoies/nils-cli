@@ -1,6 +1,7 @@
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
@@ -11,13 +12,16 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{CliContext, CliError, SessionRecord, SessionTerminationFailure, TmuxProcessIdentity};
 
+use super::send::{Confirmation, SendRefusal};
 use super::turn::{Command, Outcome, Refusal, SharedView, View};
 use super::{
     CONTROL_TIMEOUT, INTERRUPT_TIMEOUT, PROCESS_KEY, PROFILE_ID, PROFILE_KEY, protocol,
     runtime_socket,
 };
 
-const CONTROL_LIMIT: u64 = 8 * 1024;
+pub(super) const CONTROL_LIMIT: u64 = 64 * 1024;
+/// The longest a send may wait for provider evidence.
+pub(super) const SEND_WAIT_LIMIT: Duration = Duration::from_secs(10);
 /// Concurrent control connections. Interrupt waits must not starve inspects.
 const MAX_CONNECTIONS: usize = 8;
 
@@ -68,7 +72,7 @@ pub(super) struct BridgeStatus {
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-enum Request {
+pub(super) enum Request {
     Inspect {
         binding: Binding,
         conversation_id: Option<String>,
@@ -77,15 +81,30 @@ enum Request {
         binding: Binding,
         conversation_id: Option<String>,
     },
+    /// What the bridge loop would admit right now.
+    Readiness {
+        binding: Binding,
+        conversation_id: Option<String>,
+    },
+    Send {
+        binding: Binding,
+        conversation_id: Option<String>,
+        text: String,
+        /// How long to wait for provider evidence of the prompt.
+        wait_ms: u64,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
-enum Response {
+pub(super) enum Response {
     Ready { status: BridgeStatus },
     InvalidBinding,
     Interrupted { result: Outcome },
     Refused { refusal: Refusal },
+    Readiness { view: View },
+    Sent { confirmation: Confirmation },
+    SendRefused { refusal: SendRefusal },
 }
 
 /// What the bridge loop shares with control connections.
@@ -473,6 +492,15 @@ async fn answer_inner(
     | Request::Interrupt {
         binding,
         conversation_id,
+    }
+    | Request::Readiness {
+        binding,
+        conversation_id,
+    }
+    | Request::Send {
+        binding,
+        conversation_id,
+        ..
     }) = &request;
     let valid = crate::load_session_record(context, id).is_ok_and(|current| {
         super::is_ours(&current)
@@ -485,14 +513,26 @@ async fn answer_inner(
             && processes_match(&current, &status.processes)
     });
     let response = match (valid, &request) {
-        (false, Request::Inspect { .. }) => Response::InvalidBinding,
+        (false, Request::Inspect { .. } | Request::Readiness { .. }) => Response::InvalidBinding,
         (false, Request::Interrupt { .. }) => Response::Refused {
             refusal: Refusal::TargetChanged,
+        },
+        (false, Request::Send { .. }) => Response::SendRefused {
+            refusal: SendRefusal::TargetChanged,
         },
         (true, Request::Inspect { .. }) => Response::Ready {
             status: status.clone(),
         },
         (true, Request::Interrupt { .. }) => interrupt_active(control).await,
+        (true, Request::Readiness { .. }) => control
+            .view
+            .lock()
+            .map_or(Response::Readiness { view: View::Closed }, |view| {
+                Response::Readiness { view: *view }
+            }),
+        (true, Request::Send { text, wait_ms, .. }) => {
+            send_prompt(control, text.clone(), *wait_ms).await
+        }
     };
     tokio::time::timeout(
         CONTROL_TIMEOUT,
@@ -540,6 +580,32 @@ async fn interrupt_active(control: &Control) -> Response {
     }
 }
 
+/// Hand the prompt to the bridge loop, which alone writes to the child, and
+/// wait for provider evidence attributable to it.
+async fn send_prompt(control: &Control, text: String, wait_ms: u64) -> Response {
+    let refused = |refusal| Response::SendRefused { refusal };
+    match control.view.lock().map(|view| *view) {
+        Ok(View::Idle) => {}
+        Ok(View::Active) => return refused(SendRefusal::Busy),
+        Ok(View::Closed) | Err(_) => return refused(SendRefusal::Unavailable),
+    }
+    let (reply, wait) = oneshot::channel();
+    if let Err(error) = control.commands.try_send(Command::Send { text, reply }) {
+        return refused(match error {
+            mpsc::error::TrySendError::Full(_) => SendRefusal::Busy,
+            mpsc::error::TrySendError::Closed(_) => SendRefusal::Unavailable,
+        });
+    }
+    let wait_for = Duration::from_millis(wait_ms).min(SEND_WAIT_LIMIT);
+    match tokio::time::timeout(wait_for, wait).await {
+        Ok(Ok(Ok(confirmation))) => Response::Sent { confirmation },
+        Ok(Ok(Err(refusal))) => refused(refusal),
+        // The bridge accepted the prompt, so a missing answer cannot be read
+        // as a refusal that wrote nothing.
+        Ok(Err(_)) | Err(_) => refused(SendRefusal::Unconfirmed),
+    }
+}
+
 /// Ask the bridge to cancel the active turn of the bound conversation.
 pub(super) fn interrupt(context: &CliContext, record: &SessionRecord) -> Result<Outcome, Refusal> {
     if crate::runtime_extra_string(record, PROFILE_KEY) != Some(PROFILE_ID) {
@@ -559,28 +625,62 @@ pub(super) fn interrupt(context: &CliContext, record: &SessionRecord) -> Result<
     })
 }
 
-async fn interrupt_async(context: &CliContext, record: &SessionRecord) -> Result<Outcome, Refusal> {
-    let path = runtime_socket(record).map_err(|_| Refusal::Unavailable)?;
-    let before = check_socket(&path).map_err(|_| Refusal::Unavailable)?;
-    check_socket_location(context, record, &path).map_err(|_| Refusal::Unavailable)?;
-    let binding = Binding::from_record(record).map_err(|_| Refusal::TargetChanged)?;
-    let expected = conversation(record).map_err(|_| Refusal::TargetChanged)?;
+/// A verified connection to the bridge of the record's runtime.
+pub(super) struct Connection {
+    pub(super) stream: BufReader<UnixStream>,
+    pub(super) binding: Binding,
+    pub(super) conversation_id: Option<String>,
+}
+
+/// Why no connection exists: nothing was written to the bridge either way.
+pub(super) enum Unreachable {
+    Unavailable,
+    TargetChanged,
+}
+
+pub(super) async fn connect(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<Connection, Unreachable> {
+    let unavailable = |_| Unreachable::Unavailable;
+    let path = runtime_socket(record).map_err(unavailable)?;
+    let before = check_socket(&path).map_err(unavailable)?;
+    check_socket_location(context, record, &path).map_err(unavailable)?;
+    let binding = Binding::from_record(record).map_err(|_| Unreachable::TargetChanged)?;
+    let expected = conversation(record).map_err(|_| Unreachable::TargetChanged)?;
     let stream = UnixStream::connect(&path)
         .await
-        .map_err(|_| Refusal::Unavailable)?;
-    verify_peer(&stream, owner()).map_err(|_| Refusal::Unavailable)?;
-    let after = check_socket(&path).map_err(|_| Refusal::Unavailable)?;
+        .map_err(|_| Unreachable::Unavailable)?;
+    verify_peer(&stream, owner()).map_err(unavailable)?;
+    let after = check_socket(&path).map_err(unavailable)?;
     if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
-        return Err(Refusal::Unavailable);
+        return Err(Unreachable::Unavailable);
     }
-    let mut stream = BufReader::new(stream);
+    Ok(Connection {
+        stream: BufReader::new(stream),
+        binding,
+        conversation_id: expected.map(String::from),
+    })
+}
+
+async fn interrupt_async(context: &CliContext, record: &SessionRecord) -> Result<Outcome, Refusal> {
+    let Connection {
+        mut stream,
+        binding,
+        conversation_id,
+    } = connect(context, record)
+        .await
+        .map_err(|error| match error {
+            Unreachable::Unavailable => Refusal::Unavailable,
+            Unreachable::TargetChanged => Refusal::TargetChanged,
+        })?;
     tokio::time::timeout(
         CONTROL_TIMEOUT,
         protocol::write_frame(
             stream.get_mut(),
             &Request::Interrupt {
                 binding,
-                conversation_id: expected.map(String::from),
+                conversation_id,
             },
         ),
     )
@@ -598,7 +698,11 @@ async fn interrupt_async(context: &CliContext, record: &SessionRecord) -> Result
     match response {
         Response::Interrupted { result } => Ok(result),
         Response::Refused { refusal } => Err(refusal),
-        Response::Ready { .. } | Response::InvalidBinding => Err(Refusal::TargetChanged),
+        Response::Ready { .. }
+        | Response::InvalidBinding
+        | Response::Readiness { .. }
+        | Response::Sent { .. }
+        | Response::SendRefused { .. } => Err(Refusal::TargetChanged),
     }
 }
 

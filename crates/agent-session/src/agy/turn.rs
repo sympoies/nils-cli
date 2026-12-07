@@ -20,6 +20,7 @@ use crate::activity::agy_turn::{AgyTurn, MAX_RESTRICTED_DENIALS, Observation};
 use crate::{CliContext, CliError};
 
 use super::protocol;
+use super::send::{Confirmation, SendRefusal};
 
 /// Prompt request ids start above the handshake ids.
 pub(super) const FIRST_PROMPT_REQUEST: u64 = 100;
@@ -37,7 +38,8 @@ const METADATA_UPDATES: [&str; 5] = [
 ];
 
 /// What control sees without waiting on the bridge loop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum View {
     Idle,
     Active,
@@ -67,12 +69,15 @@ pub(crate) enum Refusal {
 }
 
 pub(super) type Reply = oneshot::Sender<Result<Outcome, Refusal>>;
+pub(super) type SendReply = oneshot::Sender<Result<Confirmation, SendRefusal>>;
 
 struct Active {
     request: u64,
     denials: u32,
     open_tools: BTreeSet<String>,
     interrupt: Option<Reply>,
+    /// A standalone send waits for the first provider evidence of its turn.
+    send: Option<SendReply>,
     last_progress: Instant,
 }
 
@@ -123,8 +128,13 @@ impl Tracker {
     /// waiting interrupt learns that its outcome cannot be proved.
     pub(super) fn close(&mut self) {
         self.closed = true;
-        if let Some(reply) = self.active.take().and_then(|active| active.interrupt) {
-            let _ = reply.send(Err(Refusal::OutcomeUnknown));
+        if let Some(active) = self.active.take() {
+            if let Some(reply) = active.interrupt {
+                let _ = reply.send(Err(Refusal::OutcomeUnknown));
+            }
+            if let Some(reply) = active.send {
+                let _ = reply.send(Err(SendRefusal::Unconfirmed));
+            }
         }
         self.publish();
     }
@@ -152,6 +162,7 @@ impl Tracker {
             denials: 0,
             open_tools: BTreeSet::new(),
             interrupt: None,
+            send: None,
             last_progress: Instant::now(),
         });
         self.publish();
@@ -184,6 +195,32 @@ impl Tracker {
         Some(active.request)
     }
 
+    /// Wait for the first provider work of the turn that `begin` opened.
+    pub(super) fn arm_send(&mut self, reply: SendReply) {
+        match self.active.as_mut() {
+            Some(active) => active.send = Some(reply),
+            None => {
+                let _ = reply.send(Err(SendRefusal::Unconfirmed));
+            }
+        }
+    }
+
+    /// The prompt is attributable once the provider does work for its turn.
+    fn confirm_send(&mut self) {
+        if let Some(reply) = self.active.as_mut().and_then(|active| active.send.take()) {
+            let _ = reply.send(Ok(Confirmation::ProviderWork));
+        }
+    }
+
+    /// Why no turn could be opened.
+    pub(super) fn refusal(&self) -> SendRefusal {
+        if self.closed {
+            SendRefusal::Unavailable
+        } else {
+            SendRefusal::Busy
+        }
+    }
+
     pub(super) fn denied(&mut self) -> Option<Observation> {
         let Some(active) = self.active.as_mut() else {
             // A permission request outside a turn is work nobody started.
@@ -196,6 +233,7 @@ impl Tracker {
             restricted_denial_count: active.denials,
             stop_reason: None,
         };
+        self.confirm_send();
         Some(self.observation(TurnEventKind::Progress, turn))
     }
 
@@ -240,6 +278,8 @@ impl Tracker {
                 return None;
             }
         }
+        self.confirm_send();
+        let active = self.active.as_mut()?;
         if active.last_progress.elapsed() < PROGRESS_INTERVAL {
             return None;
         }
@@ -283,6 +323,7 @@ impl Tracker {
             }
         };
         let denials = active.denials;
+        self.confirm_send();
         let observation = self.observation(
             kind,
             AgyTurn {
@@ -301,6 +342,7 @@ impl Tracker {
 /// A request from control to the bridge loop, which alone writes to the child.
 pub(super) enum Command {
     Interrupt(Reply),
+    Send { text: String, reply: SendReply },
 }
 
 pub(super) type Sink<'a> = Box<dyn FnMut(Observation) -> bool + 'a>;
@@ -405,13 +447,46 @@ impl<'a> Turns<'a> {
         written
     }
 
+    /// Dispatch one standalone prompt. The tracker opens the turn only while
+    /// the bridge is idle, so this loop is the single writer of the session.
+    async fn send(
+        &mut self,
+        input: &mut (impl AsyncWrite + Unpin),
+        conversation: &str,
+        text: &str,
+        reply: SendReply,
+    ) -> Result<(), CliError> {
+        let Some((request, observation)) = self.tracker.begin() else {
+            let _ = reply.send(Err(self.tracker.refusal()));
+            return Ok(());
+        };
+        self.report(Some(observation));
+        match protocol::write_prompt(input, request, conversation, text).await {
+            Ok(()) => {
+                self.tracker.arm_send(reply);
+                Ok(())
+            }
+            Err(error) => {
+                // Part of the frame may have reached the provider.
+                let _ = reply.send(Err(SendRefusal::Unconfirmed));
+                self.tracker.begin_failed();
+                Err(error)
+            }
+        }
+    }
+
     pub(super) async fn command(
         &mut self,
         input: &mut (impl AsyncWrite + Unpin),
         conversation: &str,
         command: Command,
     ) -> Result<(), CliError> {
-        let Command::Interrupt(reply) = command;
+        let reply = match command {
+            Command::Interrupt(reply) => reply,
+            Command::Send { text, reply } => {
+                return self.send(input, conversation, &text, reply).await;
+            }
+        };
         if self.tracker.arm_interrupt(reply).is_none() {
             return Ok(());
         }
