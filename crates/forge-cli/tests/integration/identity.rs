@@ -470,6 +470,73 @@ esac
     }
 
     #[test]
+    fn identity_scope_resolves_repo_lifecycle_positional_target_without_repo_flag() {
+        let f = Fixture::new(POLICY);
+        fs::write(
+            &f.gh,
+            r#"#!/bin/sh
+case "$1:$2" in
+ api:user) printf '{"login":"%s"}' "${FIXTURE_ACTOR:-account-a}"; exit 0;;
+esac
+if test "$GH_TOKEN" != "$FIXTURE_ACCOUNT_A_CREDENTIAL" || test -n "$GITHUB_TOKEN"; then exit 9; fi
+printf '%s\n' "$*" >> "$FIXTURE_CALL_LOG"
+case "$1" in
+ api)
+  if [ "$2" = "-X" ] && [ "$3" = "DELETE" ]; then
+    touch deleted
+    printf ''
+  else
+    if [ -e deleted ]; then
+      echo "gh: Not Found (HTTP 404)" >&2
+      exit 1
+    fi
+    printf '{"archived":true,"open_issues_count":0}'
+  fi ;;
+ *) exit 91;;
+esac
+"#,
+        )
+        .unwrap();
+        // Positional target only: no --repo and no git checkout. The identity
+        // scope must resolve `sandbox/widget` (contributor-widget rule,
+        // account-a) instead of failing as identity_target_unknown.
+        let out = f
+            .bare_command()
+            .current_dir(f.home.path())
+            .args([
+                "--provider",
+                "github",
+                "repo",
+                "delete",
+                "sandbox/widget",
+                "--confirm",
+                "sandbox/widget",
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let envelope: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(envelope["schema_version"], "cli.forge-cli.repo.delete.v1");
+        assert_eq!(envelope["data"]["deleted"], true);
+        let calls = fs::read_to_string(f.home.path().join("calls")).unwrap();
+        assert!(
+            calls.contains("api -X DELETE repos/sandbox/widget"),
+            "delete call missing from {calls}"
+        );
+        let audit = f.audit();
+        assert!(
+            audit.contains("account-a") && audit.contains("sandbox/widget"),
+            "audit missing the account-a selection for the positional target: {audit}"
+        );
+    }
+
+    #[test]
     fn identity_cross_repo_reads_do_not_fallback_on_repo_credential_or_permission_refusal() {
         for (repo, missing, denied, actor, expected) in [
             (

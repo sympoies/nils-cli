@@ -2,7 +2,8 @@
 use crate::backend::{BackendCall, BackendProgram};
 use crate::cli::{
     ActivityArgs, ActivityCommand, BINARY, Cli, Command, GlobalFlags, IdentityCommand, OrgArgs,
-    OrgCommand, OrgHookCommand, RepoArgs, RepoCommand, RepoHookCommand, SearchArgs,
+    OrgCommand, OrgHookCommand, RepoArgs, RepoCommand, RepoDeleteArgs, RepoHookCommand,
+    RepoLifecycleArgs, SearchArgs,
 };
 use crate::envelope::emit_success;
 use crate::error::ForgeError;
@@ -121,6 +122,25 @@ fn is_hook_batch(command: &Option<Command>) -> bool {
         _ => false,
     }
 }
+/// The positional `<repo>` a repo lifecycle command names. The identity scope
+/// must resolve the same target the lifecycle operation acts on; otherwise a
+/// positional-only invocation is invisible to `scope` and fails as
+/// `identity_target_unknown`.
+fn repo_lifecycle_positional(command: &Option<Command>) -> Option<&str> {
+    match command {
+        Some(Command::Repo(RepoArgs {
+            command: Some(RepoCommand::Archive(RepoLifecycleArgs { target })),
+        }))
+        | Some(Command::Repo(RepoArgs {
+            command: Some(RepoCommand::Unarchive(RepoLifecycleArgs { target })),
+        }))
+        | Some(Command::Repo(RepoArgs {
+            command: Some(RepoCommand::Delete(RepoDeleteArgs { target, .. })),
+        })) => target.as_deref(),
+        _ => None,
+    }
+}
+
 /// Organization commands authorize against the organization, never a checkout.
 fn org_target(cli: &Cli, global: &GlobalFlags) -> Result<Option<Target>, ForgeError> {
     let Some(Command::Org(args)) = &cli.command else {
@@ -211,10 +231,12 @@ pub fn scope(cli: &Cli, global: &GlobalFlags) -> Result<Scope, ForgeError> {
             .map_err(error)?;
         target
     } else {
+        // A repo lifecycle command names its target positionally; the scope
+        // must resolve that target, not just `--repo`.
         let ctx = detect(
             global.provider_hint(),
             &global.remote,
-            global.repo.as_deref(),
+            repo_lifecycle_positional(&cli.command).or(global.repo.as_deref()),
             git_remote_url,
         )?;
         if ctx.provider != Provider::GitHub {

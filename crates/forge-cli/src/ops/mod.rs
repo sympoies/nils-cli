@@ -58,6 +58,7 @@ pub mod repo_bootstrap;
 pub(crate) mod repo_bootstrap_abandon;
 pub mod repo_freeze;
 pub mod repo_hook;
+pub mod repo_lifecycle;
 pub mod repo_push_default;
 pub mod repo_view;
 pub mod required_check_gate;

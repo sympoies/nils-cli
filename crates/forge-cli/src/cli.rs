@@ -1794,23 +1794,13 @@ pub enum RepoCommand {
     Freeze(RepoFreezeArgs),
     /// List GitHub repository webhooks or switch one's URL safely.
     Hook(RepoHookArgs),
-}
-
-/// GitHub organization repository inventory filters.
-#[derive(Args, Debug, Clone)]
-pub struct RepoListArgs {
-    /// Organization login; this read ignores the checkout repository.
-    #[arg(long)]
-    pub org: String,
-    /// Include only source repositories (exclude forks).
-    #[arg(long)]
-    pub source: bool,
-    /// Exclude archived repositories before applying the limit.
-    #[arg(long)]
-    pub no_archived: bool,
-    /// Maximum matching repositories to return.
-    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..))]
-    pub limit: u32,
+    /// Archive a repository (read-back reports the observed archive flag).
+    Archive(RepoLifecycleArgs),
+    /// Unarchive a repository (read-back reports the observed archive flag).
+    Unarchive(RepoLifecycleArgs),
+    /// Delete a repository; requires --confirm and refuses non-archived
+    /// repositories without --allow-unarchived. Never prompted.
+    Delete(RepoDeleteArgs),
 }
 
 /// `auth` subtree.
@@ -1959,6 +1949,14 @@ pub(crate) fn dispatch_parsed(cli: Cli) -> i32 {
         Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::Hook(args)),
         })) => ops::repo_hook::run(&global, args.command, format),
+        Some(Command::Repo(RepoArgs {
+            command:
+                Some(
+                    command @ (RepoCommand::Archive(_)
+                    | RepoCommand::Unarchive(_)
+                    | RepoCommand::Delete(_)),
+                ),
+        })) => ops::repo_lifecycle::dispatch(&global, &command, format),
         Some(Command::Org(args)) => ops::org_hook::run(&global, args, format),
         Some(Command::Pr(PrArgs {
             command: Some(PrCommand::Create(args)),
