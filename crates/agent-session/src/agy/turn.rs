@@ -221,6 +221,17 @@ impl Tracker {
         }
     }
 
+    /// A permission the profile grants is provider work, not a denial.
+    pub(super) fn permitted(&mut self) {
+        let Some(active) = self.active.as_mut() else {
+            // A permission request outside a turn is work nobody started.
+            self.close();
+            return;
+        };
+        active.last_progress = Instant::now();
+        self.confirm_send();
+    }
+
     pub(super) fn denied(&mut self) -> Option<Observation> {
         let Some(active) = self.active.as_mut() else {
             // A permission request outside a turn is work nobody started.
@@ -422,6 +433,10 @@ impl<'a> Turns<'a> {
     pub(super) fn observe(&mut self, message: &Value) {
         let observation = self.tracker.observe(message);
         self.report(observation);
+    }
+
+    pub(super) fn permitted(&mut self) {
+        self.tracker.permitted();
     }
 
     pub(super) fn denied(&mut self) {

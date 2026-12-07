@@ -90,11 +90,24 @@ pub(super) fn encode_summary(summary: &str, session: &str) -> Option<String> {
     (notice.len() <= 4096).then_some(notice)
 }
 
-fn text_wake_line(executable: Option<&std::path::Path>, session: &str) -> Option<String> {
-    let path = shell_words::quote(executable?.to_str()?);
+fn read_command(executable: &std::path::Path, session: &str) -> Option<String> {
     Some(format!(
-        "Unread mailbox messages; run {path} message inbox --session {} --format json",
+        "{} message inbox --session {} --format json",
+        shell_words::quote(executable.to_str()?),
         shell_words::quote(session)
+    ))
+}
+
+/// The exact recipient-scoped inbox read a wake asks for, by the trusted
+/// helper. Nothing else is the wake's read.
+pub(crate) fn mailbox_read_command(session: &str) -> Option<String> {
+    read_command(&trusted_executable()?, session)
+}
+
+fn text_wake_line(executable: Option<&std::path::Path>, session: &str) -> Option<String> {
+    Some(format!(
+        "Unread mailbox messages; run {}",
+        read_command(executable?, session)?
     ))
 }
 

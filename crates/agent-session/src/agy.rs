@@ -1,9 +1,10 @@
 //! Managed ACP launch for agy: launch, identity, the initial prompt turn, its
-//! correlated activity, interrupt and guarded standalone send. Wake, resume
-//! and structured prompts stay withheld.
+//! correlated activity, interrupt, guarded standalone send and mailbox wake.
+//! Resume and structured prompts stay withheld.
 
 mod config;
 mod control;
+mod permission;
 mod protocol;
 mod send;
 #[cfg(test)]
@@ -13,6 +14,9 @@ mod tests;
 mod turn;
 #[cfg(test)]
 mod turn_tests;
+pub(crate) mod wake;
+#[cfg(test)]
+mod wake_tests;
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -357,12 +361,14 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         );
         let mut frames = protocol::spawn_reader(output);
         let listener = control::Listener::bind(&socket)?;
+        // The only command the restricted profile runs is this recipient's own inbox read.
+        let inbox_read = crate::coordination::mailbox_read_command(&record.id);
         println!("agy ACP ready (read-only), mode {}", session.mode);
         tokio::select! {
             biased;
             result = protocol::drain(
                 &mut input, &mut frames, &status.conversation_id, session.mode,
-                &mut turns, prompt.as_deref(),
+                &mut turns, prompt.as_deref(), inbox_read.as_deref(),
             ) => result,
             _ = child.wait() => Err(protocol::provider_unavailable()),
             result = listener.serve(context, &record.id, &status, &control) => result,
@@ -512,8 +518,9 @@ pub(super) fn send_unsupported() -> CliError {
 }
 
 /// Only guarded literal text with one logical Enter is dispatched, as one
-/// prompt. Wakes, notices, terminal commands, queued idle prompts and slash
-/// commands stay withheld, as do keys, which have no terminal to reach.
+/// prompt; a mailbox text wake is such a prompt. Notice envelopes, terminal
+/// commands, queued idle prompts and slash commands stay withheld, as do keys,
+/// which have no terminal to reach.
 pub(super) fn refuse_send(
     record: &SessionRecord,
     text: Option<&str>,

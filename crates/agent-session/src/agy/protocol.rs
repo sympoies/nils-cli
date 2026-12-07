@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 use crate::CliError;
 
 use super::CONTROL_TIMEOUT;
+use super::permission;
 use super::turn::Turns;
 
 const ACP_VERSION: u64 = 1;
@@ -353,6 +354,7 @@ pub(super) async fn drain(
     mode: &str,
     turns: &mut Turns<'_>,
     initial_prompt: Option<&str>,
+    inbox_read: Option<&str>,
 ) -> Result<(), CliError> {
     if let Some(text) = initial_prompt {
         turns.prompt(input, conversation, text).await?;
@@ -367,11 +369,19 @@ pub(super) async fn drain(
                     return Err(mode_unverified());
                 }
                 let method = message["method"].as_str();
-                if method == Some("session/request_permission") && message.get("id").is_some() {
-                    turns.denied();
-                }
-                if message.get("method").is_some() {
-                    handle_provider_message(input, &message).await?;
+                let allowed = message
+                    .get("id")
+                    .and(permission::inbox_read_option(&message, conversation, inbox_read));
+                if let Some(option) = allowed {
+                    turns.permitted();
+                    allow_once(input, &message["id"], option).await?;
+                } else {
+                    if method == Some("session/request_permission") && message.get("id").is_some() {
+                        turns.denied();
+                    }
+                    if message.get("method").is_some() {
+                        handle_provider_message(input, &message).await?;
+                    }
                 }
                 turns.observe(&message);
             }
@@ -434,6 +444,24 @@ async fn handle_provider_message(
         return Err(permission_unverified());
     }
     Ok(())
+}
+
+async fn allow_once(
+    input: &mut (impl AsyncWrite + Unpin),
+    id: &Value,
+    option: &str,
+) -> Result<(), CliError> {
+    if !(id.is_i64() || id.is_u64() || id.is_string()) {
+        return Err(invalid_frame());
+    }
+    let response = json!({
+        "jsonrpc": "2.0", "id": id,
+        "result": { "outcome": { "outcome": "selected", "optionId": option } }
+    });
+    tokio::time::timeout(CONTROL_TIMEOUT, write_frame(input, &response))
+        .await
+        .map_err(|_| provider_unavailable())?
+        .map_err(|_| provider_unavailable())
 }
 
 fn reject_once_option(options: &Value) -> Option<&str> {
