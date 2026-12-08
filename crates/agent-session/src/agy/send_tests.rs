@@ -9,6 +9,7 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
 use super::send::{Confirmation, SendRefusal};
+use super::tests::executable;
 use super::turn_tests::{Harness, harness_with};
 use crate::{CliError, cli};
 
@@ -187,6 +188,37 @@ fn a_write_without_provider_evidence_keeps_the_claim_and_the_guard() {
         &["--idempotency-key", "k4"],
     ));
     assert_eq!(code, "send-session-not-idle");
+    assert_eq!(prompts(&h), 1);
+}
+
+/// A slow guard observation — a hosted runner whose tmux `has-session` probe
+/// costs more than the test budget — must still reach the provider-evidence
+/// wait and the intended unconfirmed outcome, never an observation timeout.
+/// The test budget shortens only the evidence wait, never the guard phase.
+#[test]
+fn a_slow_guard_observation_still_reaches_the_unconfirmed_outcome() {
+    let h = harness();
+    h.start_idle("agy-send");
+    h.touch("silent");
+    // Simulate a slow hosted runner: the `has-session` probe that the guard
+    // observation runs before the evidence wait costs more than the budget.
+    let script = fs::read_to_string(h.tmux.0.to_str().unwrap()).unwrap();
+    executable(
+        &h.tmux.0,
+        &script.replace(
+            "#!/bin/sh\n",
+            "#!/bin/sh\nif [ \"$1\" = has-session ]; then sleep 0.3; fi\n",
+        ),
+    );
+    let _budget = crate::send::test_budget::Scope::enter(Duration::from_millis(100));
+    let (code, details) = refused(send(
+        &h,
+        "agy-send",
+        "slow body",
+        &["--idempotency-key", "k-slow"],
+    ));
+    assert_eq!(code, "send-native-unconfirmed");
+    assert_eq!(details["dispatched"], json!(true));
     assert_eq!(prompts(&h), 1);
 }
 
