@@ -70,10 +70,10 @@ pub(crate) fn guarded_hold_budget(record: &SessionRecord, terminal_command: bool
     // surface the intended outcome as send-guard-observation-timeout. The agy
     // test budget shortens only the provider-evidence wait (agy_send::deliver).
     #[cfg(test)]
-    if !crate::agy::is_ours(record) {
-        if let Some(budget) = test_budget::current() {
-            return budget;
-        }
+    if !crate::agy::is_ours(record)
+        && let Some(budget) = test_budget::current()
+    {
+        return budget;
     }
     if codex_app_server::runtime_is_supported(record) && !terminal_command {
         send_submit::HOLD_BUDGET
