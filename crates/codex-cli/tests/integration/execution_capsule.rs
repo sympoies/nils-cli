@@ -2079,9 +2079,9 @@ fn expected_git_branch_mismatch_is_rejected_before_codex() {
     let temp = tempfile::tempdir().expect("tempdir");
     let workspace = temp.path().join("workspace");
     fs::create_dir_all(&workspace).expect("workspace");
-    let git = std::process::Command::new("git")
+    let git = nils_test_support::fixture::Fixture::new()
+        .git_command(&workspace)
         .args(["init", "-q", "-b", "capsule-test"])
-        .current_dir(&workspace)
         .status()
         .expect("git init");
     assert!(git.success());
