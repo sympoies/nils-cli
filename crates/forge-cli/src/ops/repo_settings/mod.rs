@@ -43,6 +43,10 @@ use crate::rate_limit::default_runner;
 
 use baseline::{Baseline, Kind, Store, Value};
 
+/// `repo settings diff` exit code when drift was found. It sits outside the
+/// shared sysexits set so callers can tell drift from a failed read.
+pub const DRIFT_EXIT: i32 = 10;
+
 /// Which `repo settings` subcommand is running; drives the schema literal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
@@ -162,12 +166,12 @@ pub fn run(
     }
 }
 
-/// The current settings of one repository: the repository object plus, when the
-/// baseline asks for it, the Dependabot-alerts toggle (which is not a field of
-/// the repository object).
+/// The current settings of one repository: the repository object plus the
+/// value of each endpoint-backed key the caller asked for (those keys are not
+/// fields of the repository object). A `None` value means unreadable.
 struct Current {
     repo: serde_json::Value,
-    vulnerability_alerts: Option<bool>,
+    endpoint_values: Vec<(&'static str, Option<bool>)>,
 }
 
 impl Current {
@@ -175,7 +179,14 @@ impl Current {
     /// read it (reported as unknown, never as drift).
     fn value_of(&self, def: &baseline::KeyDef) -> Option<Value> {
         match def.store {
-            Store::DependabotAlerts => self.vulnerability_alerts.map(Value::Bool),
+            Store::DependabotAlerts
+            | Store::AutomatedSecurityFixes
+            | Store::CodeScanningDefaultSetup => self
+                .endpoint_values
+                .iter()
+                .find(|(name, _)| *name == def.name)
+                .and_then(|(_, value)| *value)
+                .map(Value::Bool),
             Store::SecurityAnalysis => {
                 let status = self
                     .repo
@@ -217,7 +228,11 @@ fn view(
     let runner = default_runner();
     // `view` has no baseline file: it reports the current value of every known
     // baseline key so an operator can author a baseline from real state.
-    let current = build_current(&runner, &ctx, &repo, true)?;
+    let all_keys: Vec<&baseline::KeyDef> = baseline::REPO_KEYS
+        .iter()
+        .chain(baseline::SECURITY_KEYS.iter())
+        .collect();
+    let current = build_current(&runner, &ctx, &repo, &all_keys)?;
 
     let mut values = Vec::new();
     let mut unknown = Vec::new();
@@ -285,7 +300,7 @@ fn diff(
     }
     let (ctx, repo) = resolve(global, args.target.as_deref(), Op::Diff)?;
     let runner = default_runner();
-    let current = build_current(&runner, &ctx, &repo, baseline.needs_vulnerability_alerts())?;
+    let current = build_current(&runner, &ctx, &repo, &baseline.endpoint_defs())?;
     let (drift, unknown) = compare(&current, &baseline, current.is_public());
     let drift_count = drift.len();
     let payload = DiffPayload {
@@ -314,7 +329,7 @@ fn diff(
     });
     // Distinct non-zero exit code when there is drift; 0 when clean.
     if drift_count > 0 {
-        Ok(exit::RUNTIME)
+        Ok(DRIFT_EXIT)
     } else {
         Ok(exit::SUCCESS)
     }
@@ -347,7 +362,7 @@ fn diff_org(
     let mut repo_diffs = Vec::new();
     let mut total_drift = 0usize;
     for repo in repos {
-        let current = build_current(&runner, &ctx, &repo, baseline.needs_vulnerability_alerts())?;
+        let current = build_current(&runner, &ctx, &repo, &baseline.endpoint_defs())?;
         let (drift, unknown) = compare(&current, baseline, current.is_public());
         total_drift += drift.len();
         repo_diffs.push(OrgRepoDiff {
@@ -392,7 +407,7 @@ fn diff_org(
         }
     });
     if total_drift > 0 {
-        Ok(exit::RUNTIME)
+        Ok(DRIFT_EXIT)
     } else {
         Ok(exit::SUCCESS)
     }
@@ -406,7 +421,7 @@ fn apply(
     let baseline = baseline::parse(&args.baseline)?;
     let (ctx, repo) = resolve(global, args.target.as_deref(), Op::Apply)?;
     let runner = default_runner();
-    let current = build_current(&runner, &ctx, &repo, baseline.needs_vulnerability_alerts())?;
+    let current = build_current(&runner, &ctx, &repo, &baseline.endpoint_defs())?;
     let (drift, unknown) = compare(&current, &baseline, current.is_public());
     if drift.is_empty() {
         let payload = ApplyPayload {
@@ -458,7 +473,7 @@ fn apply(
     // toggle goes through its own endpoint.
     write_drift(&runner, &ctx, &repo, &drift)?;
 
-    let after = build_current(&runner, &ctx, &repo, baseline.needs_vulnerability_alerts())
+    let after = build_current(&runner, &ctx, &repo, &baseline.endpoint_defs())
         .map_err(|error| {
             ForgeError::runtime_failure(
                 version(Op::Apply),
@@ -529,8 +544,35 @@ fn write_drift<R: BackendRunner>(
             .map_err(|error| map_mutation_error(error, repo))?;
     }
 
-    if let Some(enable) = vulnerability_alerts_drift(drift) {
-        let call = vulnerability_alerts_call(ctx, repo, enable);
+    // Security updates need vulnerability alerts enabled first, and disabling
+    // alerts can switch them off, so order the two toggles around each other.
+    let alerts = toggle_drift(drift, Store::DependabotAlerts);
+    let fixes = toggle_drift(drift, Store::AutomatedSecurityFixes);
+    if let Some(enable) = fixes.filter(|enable| !enable) {
+        run_toggle(runner, ctx, repo, Store::AutomatedSecurityFixes, enable)?;
+    }
+    if let Some(enable) = alerts {
+        run_toggle(runner, ctx, repo, Store::DependabotAlerts, enable)?;
+    }
+    if let Some(enable) = fixes.filter(|enable| *enable) {
+        run_toggle(runner, ctx, repo, Store::AutomatedSecurityFixes, enable)?;
+    }
+
+    if let Some(configured) = toggle_drift(drift, Store::CodeScanningDefaultSetup) {
+        let state = if configured {
+            "configured"
+        } else {
+            "not-configured"
+        };
+        let json = serde_json::to_vec(&serde_json::json!({ "state": state })).map_err(|error| {
+            ForgeError::software(
+                version(Op::Apply),
+                "default setup PATCH body is not valid JSON",
+                Some(error.to_string()),
+            )
+        })?;
+        let file = github_write::payload_file(&json, &version(Op::Apply))?;
+        let call = default_setup_patch_call(ctx, repo, file.path());
         runner
             .run(&call)
             .map_err(|error| map_mutation_error(error, repo))?;
@@ -538,12 +580,37 @@ fn write_drift<R: BackendRunner>(
     Ok(())
 }
 
-/// The Dependabot-alerts drift, if any: `Some(true)` to enable, `Some(false)`
-/// to disable, `None` when the key did not drift.
-fn vulnerability_alerts_drift(drift: &[DriftRow]) -> Option<bool> {
+fn run_toggle<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repo: &str,
+    store: Store,
+    enable: bool,
+) -> Result<(), ForgeError> {
+    let path = endpoint_path(store);
+    let call = toggle_call(ctx, repo, path, enable);
+    runner
+        .run(&call)
+        .map(|_| ())
+        .map_err(|error| map_mutation_error(error, repo))
+}
+
+/// The endpoint path below `repos/{owner}/{repo}/` for an endpoint-backed store.
+fn endpoint_path(store: Store) -> &'static str {
+    match store {
+        Store::DependabotAlerts => "vulnerability-alerts",
+        Store::AutomatedSecurityFixes => "automated-security-fixes",
+        Store::CodeScanningDefaultSetup => "code-scanning/default-setup",
+        Store::Repo | Store::SecurityAnalysis => "",
+    }
+}
+
+/// The desired value of the drifted key stored in `store`, if it drifted:
+/// `Some(true)` to enable, `Some(false)` to disable.
+fn toggle_drift(drift: &[DriftRow], store: Store) -> Option<bool> {
     drift.iter().find_map(|row| {
         let def = find_def(row.section, row.key)?;
-        (def.store == Store::DependabotAlerts).then_some(match &row.baseline {
+        (def.store == store).then_some(match &row.baseline {
             Value::Bool(b) => *b,
             Value::Str(_) => false,
         })
@@ -595,24 +662,24 @@ fn resolve(
     Ok((ctx, repo))
 }
 
-/// Read the current settings of one repository. The Dependabot-alerts toggle is
-/// read only when `need_vulnerability_alerts` (the baseline references it), so
-/// repositories without that key cost one request.
+/// Read the current settings of one repository. Each endpoint-backed key in
+/// `endpoint_defs` costs one extra request, so a baseline without them reads
+/// only the repository object.
 fn build_current<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     repo: &str,
-    need_vulnerability_alerts: bool,
+    endpoint_defs: &[&'static baseline::KeyDef],
 ) -> Result<Current, ForgeError> {
     let repo_json = read_repo(runner, ctx, repo)?;
-    let vulnerability_alerts = if need_vulnerability_alerts {
-        read_vulnerability_alerts(runner, ctx, repo)
-    } else {
-        None
-    };
+    let endpoint_values = endpoint_defs
+        .iter()
+        .filter(|def| def.store.is_endpoint())
+        .map(|def| (def.name, read_endpoint(runner, ctx, repo, def)))
+        .collect();
     Ok(Current {
         repo: repo_json,
-        vulnerability_alerts,
+        endpoint_values,
     })
 }
 
@@ -630,28 +697,39 @@ fn read_repo<R: BackendRunner>(
     parse_repo_json(&output)
 }
 
-/// `GET /repos/{owner}/{repo}/vulnerability-alerts`: 204 means enabled, 404
-/// means disabled, and any other failure means the key is unknown (never
-/// drift). The repository object was read successfully first, so a 404 here is
-/// "disabled", not "missing repository".
-fn read_vulnerability_alerts<R: BackendRunner>(
+/// Read one endpoint-backed key. Vulnerability alerts and security updates
+/// answer 404 when disabled; default setup always answers with a `state`.
+/// Any other failure means the key is unknown (never drift). The repository
+/// object was read successfully first, so a 404 is "disabled", not "missing
+/// repository".
+fn read_endpoint<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     repo: &str,
+    def: &baseline::KeyDef,
 ) -> Option<bool> {
     let mut argv = vec![OsString::from("api")];
     ctx.push_github_api_hostname(&mut argv);
-    argv.push(OsString::from(format!("repos/{repo}/vulnerability-alerts")));
+    argv.push(OsString::from(format!("repos/{repo}/{}", def.field)));
     let call = BackendCall::new(BackendProgram::Gh, argv).with_host(ctx.provider, &ctx.host);
     match runner.run(&call) {
-        Ok(_) => Some(true),
+        Ok(output) => match def.store {
+            Store::AutomatedSecurityFixes => {
+                serde_json::from_str::<serde_json::Value>(output.stdout.trim())
+                    .ok()?
+                    .get("enabled")?
+                    .as_bool()
+            }
+            Store::CodeScanningDefaultSetup => {
+                let value: serde_json::Value = serde_json::from_str(output.stdout.trim()).ok()?;
+                Some(value.get("state")?.as_str()? == "configured")
+            }
+            _ => Some(true),
+        },
         Err(error) => {
             let detail = error.detail().unwrap_or_default();
-            if detail.contains("404") {
-                Some(false)
-            } else {
-                None
-            }
+            (def.store != Store::CodeScanningDefaultSetup && detail.contains("404"))
+                .then_some(false)
         }
     }
 }
@@ -794,7 +872,9 @@ fn build_patch_body(drift: &[DriftRow]) -> serde_json::Value {
             None => continue,
         };
         match def.store {
-            Store::DependabotAlerts => continue,
+            Store::DependabotAlerts
+            | Store::AutomatedSecurityFixes
+            | Store::CodeScanningDefaultSetup => continue,
             Store::SecurityAnalysis => {
                 let status = match &row.baseline {
                     Value::Bool(true) => "enabled",
@@ -839,14 +919,32 @@ fn patch_call(ctx: &ProviderContext, repo: &str, file: &std::path::Path) -> Back
     BackendCall::new(BackendProgram::Gh, argv).with_host(ctx.provider, &ctx.host)
 }
 
-/// `PUT` (enable) / `DELETE` (disable) the Dependabot vulnerability-alerts
-/// toggle. It has no body, so booleans-as-typed-values does not apply here.
-fn vulnerability_alerts_call(ctx: &ProviderContext, repo: &str, enable: bool) -> BackendCall {
+/// `PUT` (enable) / `DELETE` (disable) a body-less toggle endpoint such as
+/// vulnerability alerts, so booleans-as-typed-values does not apply here.
+fn toggle_call(ctx: &ProviderContext, repo: &str, path: &str, enable: bool) -> BackendCall {
     let mut argv = vec![OsString::from("api")];
     ctx.push_github_api_hostname(&mut argv);
     argv.push(OsString::from("-X"));
     argv.push(OsString::from(if enable { "PUT" } else { "DELETE" }));
-    argv.push(OsString::from(format!("repos/{repo}/vulnerability-alerts")));
+    argv.push(OsString::from(format!("repos/{repo}/{path}")));
+    BackendCall::new(BackendProgram::Gh, argv).with_host(ctx.provider, &ctx.host)
+}
+
+/// `PATCH /repos/{owner}/{repo}/code-scanning/default-setup` with a JSON body.
+fn default_setup_patch_call(
+    ctx: &ProviderContext,
+    repo: &str,
+    file: &std::path::Path,
+) -> BackendCall {
+    let mut argv = vec![OsString::from("api")];
+    ctx.push_github_api_hostname(&mut argv);
+    argv.push(OsString::from(format!(
+        "repos/{repo}/code-scanning/default-setup"
+    )));
+    argv.push(OsString::from("--method"));
+    argv.push(OsString::from("PATCH"));
+    argv.push(OsString::from("--input"));
+    argv.push(OsString::from(file));
     BackendCall::new(BackendProgram::Gh, argv).with_host(ctx.provider, &ctx.host)
 }
 

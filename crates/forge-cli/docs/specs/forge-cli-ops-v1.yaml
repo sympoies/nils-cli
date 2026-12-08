@@ -2168,7 +2168,7 @@ operations:
         private: nullable<bool>
         values: 'list<{ section: enum<repo|security>, key: string, value: nullable<bool|string>, skipped_private: bool }>'
         unknown: 'list<{ section: enum<repo|security>, key: string }>'
-    notes: "The Dependabot-alerts toggle is read from the dedicated vulnerability-alerts endpoint (204 enabled, 404 disabled); any other failure leaves the key unknown. public_* security keys are reported skipped_private on a private repository. A key the token cannot read is unknown, never drift."
+    notes: "vulnerability_alerts and automated_security_fixes are read from their own endpoints (404 means disabled) and public_codeql_default_setup from code-scanning/default-setup (state configured); any other failure leaves the key unknown. public_* security keys are reported skipped_private on a private repository. A key the token cannot read is unknown, never drift."
 
   - id: repo.settings.diff
     schema_version: cli.forge-cli.repo.settings.diff.v1
@@ -2191,7 +2191,7 @@ operations:
         org: optional<string>
         repos: 'optional<list<{ repo: string, drift: list<object>, drift_count: integer, unknown: list<object> }>>'
         total_drift: optional<integer>
-    notes: "Exits 0 when clean and RUNTIME (1) when there is drift. --org aggregates per-repository drift and excludes archived and fork repositories. Unknown baseline sections and keys are rejected at parse time (repo_settings_baseline_unknown_section / repo_settings_baseline_unknown_key) before any backend call. Booleans compare as booleans; strings compare as strings."
+    notes: "Exits 0 when clean and 10 when there is drift, so drift is distinct from a failed read (RUNTIME 1). --org aggregates per-repository drift and excludes archived and fork repositories. Unknown baseline sections and keys are rejected at parse time (repo_settings_baseline_unknown_section / repo_settings_baseline_unknown_key) before any backend call. Booleans compare as booleans; strings compare as strings."
 
   - id: repo.settings.apply
     schema_version: cli.forge-cli.repo.settings.apply.v1
@@ -2200,7 +2200,7 @@ operations:
       - { name: "<repo>", type: string, required: false, default: "resolved checkout repository or --repo" }
       - { name: --baseline, type: file, required: true }
     backends:
-      github: { program: gh, argv: [[api, "{optional_hostname_flag_and_authority}", "repos/{repo}"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}/vulnerability-alerts"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}", --method, PATCH, --input, "{payload}"], [api, "{optional_hostname_flag_and_authority}", -X, PUT, "repos/{repo}/vulnerability-alerts"], [api, "{optional_hostname_flag_and_authority}", -X, DELETE, "repos/{repo}/vulnerability-alerts"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}"]], env: { GH_HOST: "{resolved_authority}" } }
+      github: { program: gh, argv: [[api, "{optional_hostname_flag_and_authority}", "repos/{repo}"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}/vulnerability-alerts"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}", --method, PATCH, --input, "{payload}"], [api, "{optional_hostname_flag_and_authority}", -X, PUT, "repos/{repo}/vulnerability-alerts"], [api, "{optional_hostname_flag_and_authority}", -X, DELETE, "repos/{repo}/vulnerability-alerts"], [api, "{optional_hostname_flag_and_authority}", -X, PUT, "repos/{repo}/automated-security-fixes"], [api, "{optional_hostname_flag_and_authority}", -X, DELETE, "repos/{repo}/automated-security-fixes"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}/code-scanning/default-setup", --method, PATCH, --input, "{payload}"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}"]], env: { GH_HOST: "{resolved_authority}" } }
       gitlab: provider_unsupported
     output:
       data:
@@ -2218,7 +2218,7 @@ operations:
         changed: bool
         changes: 'list<{ section: enum<repo|security>, key: string, before: bool|string, after: bool|string }>'
         unknown: 'list<{ section: enum<repo|security>, key: string }>'
-    notes: "[repo] keys become top-level fields on the PATCH; [security] security_and_analysis keys nest under security_and_analysis as {status: enabled|disabled}. Booleans transmit as typed JSON booleans, never strings. The Dependabot-alerts toggle is written through its own endpoint (PUT enable, DELETE disable), never through the repository PATCH. An already-compliant repository is a noop (changed=false). --dry-run writes nothing. A post-send mutation failure reports repo_settings_outcome_unknown and a failed read-back reports repo_settings_readback_unverified — the change may have been applied; verify the repository state before retrying."
+    notes: "[repo] keys become top-level fields on the PATCH; [security] security_and_analysis keys nest under security_and_analysis as {status: enabled|disabled}. Booleans transmit as typed JSON booleans, never strings. secret-scanning keys are the only security keys on the repository PATCH. vulnerability_alerts and automated_security_fixes are written through their own endpoints (PUT enable, DELETE disable; alerts are enabled before security updates), and public_codeql_default_setup through PATCH on code-scanning/default-setup with {state: configured|not-configured}; none go through the repository PATCH. An already-compliant repository is a noop (changed=false). --dry-run writes nothing. A post-send mutation failure reports repo_settings_outcome_unknown and a failed read-back reports repo_settings_readback_unverified — the change may have been applied; verify the repository state before retrying."
 
   - id: auth.status
     schema_version: cli.forge-cli.auth.status.v1

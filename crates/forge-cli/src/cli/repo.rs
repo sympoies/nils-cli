@@ -121,6 +121,15 @@ pub struct RepoSettingsViewArgs {
 
 /// `repo settings diff` arguments.
 #[derive(Args, Debug, Clone)]
+#[command(after_help = "\
+EXIT CODES:
+  0   no drift
+  1   runtime error
+  10  drift found
+  64  command-line usage error
+  65  invalid baseline or input
+  69  provider or backend unavailable
+  70  internal error")]
 pub struct RepoSettingsDiffArgs {
     /// Repository to inspect (`owner/repo` or `group/path`). Falls back to the
     /// resolved checkout repository or `--repo` when omitted.

@@ -49,6 +49,20 @@ case "$method $path" in
   "DELETE repos/acme/widget/vulnerability-alerts")
     printf '%s\n' "DELETE vulnerability-alerts" >> calls
     rm -f vuln_enabled; printf '' ;;
+  "GET repos/acme/widget/automated-security-fixes")
+    if [ -e asf_enabled ]; then printf '{"enabled":true,"paused":false}'; else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
+  "PUT repos/acme/widget/automated-security-fixes")
+    printf '%s\n' "PUT automated-security-fixes" >> calls
+    touch asf_enabled; printf '' ;;
+  "DELETE repos/acme/widget/automated-security-fixes")
+    printf '%s\n' "DELETE automated-security-fixes" >> calls
+    rm -f asf_enabled; printf '' ;;
+  "GET repos/acme/widget/code-scanning/default-setup")
+    if [ -e cs_configured ]; then printf '{"state":"configured"}'; else printf '{"state":"not-configured"}'; fi ;;
+  "PATCH repos/acme/widget/code-scanning/default-setup")
+    printf '%s\n' "PATCH code-scanning/default-setup" >> calls
+    if [ -n "$input" ]; then cp "$input" cs_body; fi
+    touch cs_configured; printf '{"run_id":1}' ;;
   "GET orgs/acme/repos")
     printf '%s' "$ORG_JSON" ;;
   *) echo "unexpected stub call: $method $path" >&2; exit 91 ;;
@@ -77,7 +91,11 @@ fn write_baseline(env: &StubEnv, body: &str) -> String {
 }
 
 fn private_repo_json() -> &'static str {
-    r#"{"private":true,"has_wiki":true,"allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true,"squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"PR_BODY","allow_update_branch":false,"allow_auto_merge":false,"has_projects":true,"has_discussions":false,"delete_branch_on_merge":false,"security_and_analysis":{"dependabot_security_updates":{"status":"disabled"},"secret_scanning":{"status":"enabled"},"secret_scanning_push_protection":{"status":"disabled"},"code_scanning_default_setup":{"status":"disabled"}}}"#
+    r#"{"private":true,"has_wiki":true,"allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true,"squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"PR_BODY","allow_update_branch":false,"allow_auto_merge":false,"has_projects":true,"has_discussions":false,"delete_branch_on_merge":false,"security_and_analysis":{"secret_scanning":{"status":"enabled"},"secret_scanning_push_protection":{"status":"disabled"}}}"#
+}
+
+fn public_repo_json() -> &'static str {
+    r#"{"private":false,"has_wiki":true,"allow_squash_merge":true,"security_and_analysis":{"secret_scanning":{"status":"disabled"},"secret_scanning_push_protection":{"status":"disabled"}}}"#
 }
 
 // ----- view -----------------------------------------------------------------
@@ -180,7 +198,7 @@ has_wiki = false
     let argv = args("diff", Some("acme/widget"), &binding);
     let out = run_forge_cli(&env, &argv);
     assert_ne!(out.code, 0, "drift must exit non-zero: {}", out.stdout);
-    assert_eq!(out.code, 1, "drift exits RUNTIME");
+    assert_eq!(out.code, 10, "drift exits with the documented drift code");
     let envelope = parse_envelope(&out.stdout);
     assert_eq!(envelope["data"]["drift_count"], 1);
     let row = &envelope["data"]["drift"][0];
@@ -342,11 +360,11 @@ fn apply_sends_typed_booleans_and_nested_security_and_analysis() {
 has_wiki = false
 allow_squash_merge = false
 [security]
-automated_security_fixes = true
+public_secret_scanning = true
 "#;
     let env = stub()
-        .env("INITIAL_JSON", private_repo_json())
-        .env("APPLIED_JSON", private_repo_json());
+        .env("INITIAL_JSON", public_repo_json())
+        .env("APPLIED_JSON", public_repo_json());
     let baseline = write_baseline(&env, baseline);
     let binding = [
         "--provider",
@@ -381,7 +399,7 @@ automated_security_fixes = true
     // security_and_analysis must nest the status wrapper.
     let security = &body["security_and_analysis"];
     assert_eq!(
-        security["dependabot_security_updates"]["status"],
+        security["secret_scanning"]["status"],
         serde_json::json!("enabled"),
         "nested security status: {security}"
     );
@@ -475,6 +493,71 @@ vulnerability_alerts = true
             "vulnerability_alerts must not be a PATCH field: {body}"
         );
     }
+}
+
+// ----- apply: dedicated security endpoints ---------------------------------
+
+#[test]
+fn apply_writes_security_toggles_through_dedicated_endpoints_in_order() {
+    // automated_security_fixes needs vulnerability alerts on first, so the
+    // alerts write must precede it. Neither key may ride the repo PATCH.
+    let baseline = r#"[security]
+automated_security_fixes = true
+vulnerability_alerts = true
+"#;
+    let env = stub().env("INITIAL_JSON", private_repo_json());
+    let baseline = write_baseline(&env, baseline);
+    let binding = [
+        "--provider",
+        "github",
+        "--format",
+        "json",
+        "--baseline",
+        &baseline,
+    ];
+    let argv = args("apply", Some("acme/widget"), &binding);
+    let out = run_forge_cli(&env, &argv);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let envelope = parse_envelope(&out.stdout);
+    assert_eq!(
+        envelope["data"]["changes"].as_array().map(|a| a.len()),
+        Some(2)
+    );
+    let calls = std::fs::read_to_string(env.tempdir.path().join("calls")).expect("calls");
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        vec!["PUT vulnerability-alerts", "PUT automated-security-fixes"]
+    );
+    assert!(!env.tempdir.path().join("patch_body").exists());
+}
+
+#[test]
+fn apply_configures_codeql_default_setup_on_public_repo() {
+    let baseline = "[security]\npublic_codeql_default_setup = true\n";
+    let env = stub().env("INITIAL_JSON", public_repo_json());
+    let baseline = write_baseline(&env, baseline);
+    let binding = [
+        "--provider",
+        "github",
+        "--format",
+        "json",
+        "--baseline",
+        &baseline,
+    ];
+    let argv = args("apply", Some("acme/widget"), &binding);
+    let out = run_forge_cli(&env, &argv);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let envelope = parse_envelope(&out.stdout);
+    let change = &envelope["data"]["changes"][0];
+    assert_eq!(change["key"], "public_codeql_default_setup");
+    assert_eq!(change["before"], false);
+    assert_eq!(change["after"], true);
+    let body: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(env.tempdir.path().join("cs_body")).expect("cs body"),
+    )
+    .unwrap();
+    assert_eq!(body, serde_json::json!({"state": "configured"}));
+    assert!(!env.tempdir.path().join("patch_body").exists());
 }
 
 // ----- apply: post-send failure honesty ------------------------------------

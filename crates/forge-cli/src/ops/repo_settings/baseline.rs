@@ -39,6 +39,27 @@ pub enum Store {
     /// (204 enabled, 404 disabled) and writes to `PUT` (enable) / `DELETE`
     /// (disable) on that endpoint, never through the repository PATCH.
     DependabotAlerts,
+    /// The Dependabot security-updates toggle: `GET .../automated-security-fixes`
+    /// (`{"enabled": bool}`, 404 disabled), written with `PUT` / `DELETE`. It
+    /// needs vulnerability alerts enabled first.
+    AutomatedSecurityFixes,
+    /// CodeQL default setup: `GET .../code-scanning/default-setup` reports
+    /// `state` (`configured` / `not-configured`) and `PATCH` on the same path
+    /// sets it. Not a field of the repository object.
+    CodeScanningDefaultSetup,
+}
+
+impl Store {
+    /// Whether the key lives behind its own endpoint instead of the repository
+    /// object, so reads and writes bypass the repository PATCH.
+    pub fn is_endpoint(self) -> bool {
+        matches!(
+            self,
+            Store::DependabotAlerts
+                | Store::AutomatedSecurityFixes
+                | Store::CodeScanningDefaultSetup
+        )
+    }
 }
 
 /// One baseline key and how it maps onto provider fields.
@@ -51,7 +72,8 @@ pub struct KeyDef {
     /// `true` for `public_*` security keys: only applied to public repos.
     pub public_only: bool,
     /// The provider field name: the repository-object field for [`Store::Repo`],
-    /// the `security_and_analysis` sub-object field for [`Store::SecurityAnalysis`].
+    /// the `security_and_analysis` sub-object field for [`Store::SecurityAnalysis`],
+    /// the path below `repos/{owner}/{repo}/` for the endpoint stores.
     pub field: &'static str,
     /// Where the key's value lives and how it is written.
     pub store: Store,
@@ -140,14 +162,12 @@ pub const REPO_KEYS: &[KeyDef] = &[
 
 /// `[security]` section keys. `public_*` keys apply only to public repos.
 ///
-/// Mapping notes (the live disposable-repo run is the authority):
-/// - `automated_security_fixes` -> `security_and_analysis.dependabot_security_updates`
+/// Mapping notes:
 /// - `public_secret_scanning` -> `security_and_analysis.secret_scanning`
 /// - `public_push_protection` -> `security_and_analysis.secret_scanning_push_protection`
-/// - `public_codeql_default_setup` -> `security_and_analysis.code_scanning_default_setup`
-/// - `vulnerability_alerts` is the Dependabot-alerts toggle: it is not a field
-///   of the repository object, so it is read from and written to the dedicated
-///   `repos/{owner}/{repo}/vulnerability-alerts` endpoint (see [`Store`]).
+/// - `vulnerability_alerts`, `automated_security_fixes` and
+///   `public_codeql_default_setup` are not writable through the repository
+///   PATCH, so each is read from and written to its own endpoint (see [`Store`]).
 pub const SECURITY_KEYS: &[KeyDef] = &[
     KeyDef {
         name: "vulnerability_alerts",
@@ -160,8 +180,8 @@ pub const SECURITY_KEYS: &[KeyDef] = &[
         name: "automated_security_fixes",
         kind: Kind::Bool,
         public_only: false,
-        field: "dependabot_security_updates",
-        store: Store::SecurityAnalysis,
+        field: "automated-security-fixes",
+        store: Store::AutomatedSecurityFixes,
     },
     KeyDef {
         name: "public_secret_scanning",
@@ -181,8 +201,8 @@ pub const SECURITY_KEYS: &[KeyDef] = &[
         name: "public_codeql_default_setup",
         kind: Kind::Bool,
         public_only: true,
-        field: "code_scanning_default_setup",
-        store: Store::SecurityAnalysis,
+        field: "code-scanning/default-setup",
+        store: Store::CodeScanningDefaultSetup,
     },
 ];
 
@@ -218,12 +238,14 @@ pub struct Baseline {
 }
 
 impl Baseline {
-    /// Whether any entry needs the Dependabot-alerts toggle, so callers read
-    /// that dedicated endpoint only when the baseline references it.
-    pub fn needs_vulnerability_alerts(&self) -> bool {
+    /// The keys that live behind their own endpoint, so callers read those
+    /// endpoints only when the baseline references them.
+    pub fn endpoint_defs(&self) -> Vec<&'static KeyDef> {
         self.entries
             .iter()
-            .any(|entry| entry.def.store == Store::DependabotAlerts)
+            .map(|entry| entry.def)
+            .filter(|def| def.store.is_endpoint())
+            .collect()
     }
 }
 
