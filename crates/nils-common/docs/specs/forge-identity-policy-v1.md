@@ -357,15 +357,21 @@ lookup or actor probing. Credentials and actors are verified as usual. Host-only
 omit `repo`, and App coverage checks apply only to concrete repository targets.
 With `--repo`, these commands use normal repository and managed-path rules.
 
-Organization-level API calls (`forge-cli org hook ...`, GitHub organization webhooks)
-use an organization target (`Target::organization`, audited as `host/ORG/`). It may
+Organization-level API calls — `forge-cli repo list --org <org>`, `search` queries
+carrying an `org:<org>` qualifier without `--repo`, `forge-cli org hook ...`, and
+GitHub organization webhooks — use an organization target (`Target::organization`,
+audited as `host/ORG/`), which makes the organization the identity owner. A search
+query naming different organizations refuses with `identity_target_ambiguous`. It may
 authorize `api_read` and `api_write`, but only through an `org` rule for that
 organization: a repository rule, a managed-path rule (refused with
 `identity_path_conflict`, since its allowlist never names the organization), and a
-principal default repository never match it (`identity_repository_unknown`). A selected
-App profile is refused with `identity_org_app_unsupported`, because an installation
-token has no organization-level authority here. Credentials and actors are verified
-as usual.
+principal default repository never match it; an organization no rule covers refuses
+with `identity_org_uncovered`.
+
+A selected App profile is refused with `identity_org_app_unsupported` for `api_write`,
+because an installation token has no organization-level write authority; for `api_read`
+the organization is the owner the App owner check binds to, and no installation-coverage
+probe applies. Credentials and actors are verified as usual.
 
 `search issues/prs/refs-to` and `activity feed` always use their repository context,
 including a remote-derived repository when `--repo` is absent. Inbox provider and
@@ -606,7 +612,7 @@ rotations; a host may delete it earlier by hand.
 
 Typed refusal codes include `identity_policy_invalid`, `identity_policy_version`,
 `identity_principal_missing`, `identity_principal_unknown`,
-`identity_repository_unknown`, `identity_unasserted_noninteractive`, `identity_rule_ambiguous`, `identity_path_conflict`,
+`identity_repository_unknown`, `identity_org_uncovered`, `identity_unasserted_noninteractive`, `identity_rule_ambiguous`, `identity_path_conflict`,
 `identity_operation_denied`, `identity_target_unknown`, `identity_target_ambiguous`,
 `identity_gitlab_host_not_configured_add_gitlab_hosts`,
 `identity_credential_missing`, `identity_credential_kind_unsupported`, `identity_actor_unavailable`,

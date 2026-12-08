@@ -515,6 +515,18 @@ impl Policy {
             }
             (rule.profile.clone(), rule.id.clone())
         } else {
+            // An organization target with no organization rule is uncovered: the
+            // organization is the identity owner, so repository defaults cannot
+            // stand in for it.
+            if target.is_organization() {
+                return Err(Error::with_detail(
+                    "identity_org_uncovered",
+                    format!(
+                        "no rule covers organization `{}`; add an organization rule for this principal, or pass --repo owner/repo",
+                        target.org()
+                    ),
+                ));
+            }
             if !entry.default_repositories.contains(&key) {
                 return Err(Error::new("identity_repository_unknown"));
             }
@@ -527,9 +539,11 @@ impl Policy {
             )
         };
         let profile = self.profiles.get(&profile_id).unwrap().clone();
-        // An App installation token is scoped to repositories, so it has no
-        // organization-level authority to select.
-        if target.is_organization() && profile.app_slug.is_some() {
+        // An App installation token is scoped to repositories, so an organization
+        // target selects one only for reads: the organization is the owner the App
+        // owner check binds to, and organization-level writes stay refused.
+        if target.is_organization() && profile.app_slug.is_some() && operation != Operation::ApiRead
+        {
             return Err(Error::new("identity_org_app_unsupported"));
         }
         if !profile.operations.contains(&operation) {

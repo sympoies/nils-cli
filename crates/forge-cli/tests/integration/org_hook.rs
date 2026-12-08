@@ -436,7 +436,7 @@ mod identity {
 
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert_eq!(out.status.code(), Some(65), "{stdout}");
-        assert!(stdout.contains("identity_repository_unknown"), "{stdout}");
+        assert!(stdout.contains("identity_org_uncovered"), "{stdout}");
         assert_eq!(f.count("calls"), 0);
     }
 }
