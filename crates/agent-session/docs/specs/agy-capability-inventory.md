@@ -45,7 +45,7 @@ observation rows map to them as follows; unobserved parts stay unknown.
 | 2. Attributable input evidence and a correlated terminal outcome, including on cancellation; full idle proof | 3, 4, 5 | Partially observed: updates carry the session id but no turn or message id, and a denied permission ends the turn like success by stop reason (row 3); cancellation supported (row 4); idle unknown beyond the prompt response (row 5). |
 | 3. A woken recipient can invoke the authorized inbox reader under restricted policy | 10 | Supported, per call: each invocation needs a fresh approval; no persistent allow over ACP (row 10). |
 | 4. The documented transcript file persists, with row types, identity and offset behavior across append, partial write and compaction | 8 | Partially observed: append-only persistence, row types, identity and offset behavior observed (row 8); partial write and compaction unobserved. |
-| 5. ACP advertises load and resumes the same persisted conversation selected by `--conversation`, using a stable ID or verified mapping; prior-writer detection | 9 | Partially observed: ACP load and resume observed with a stable session id (row 9); `--conversation` selection untested; prior-writer detection not supported. |
+| 5. ACP advertises load and resumes the same persisted conversation selected by `--conversation`, using a stable ID or verified mapping; prior-writer detection | 9 | Partially observed: ACP load and resume observed with a stable session id (row 9); `--conversation` selection untested; prior-writer detection is not available because the writer lock is not supported. |
 
 Row 1 (version, help) is background and maps to no gate.
 
