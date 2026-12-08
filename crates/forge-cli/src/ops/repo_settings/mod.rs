@@ -371,6 +371,9 @@ fn diff_org(
     let mut repo_diffs = Vec::new();
     let mut total_drift = 0usize;
     for repo in repos {
+        // Each repository is read as its own identity target; the org scope
+        // that authorized the listing would refuse it as ambiguous.
+        let _scope = crate::identity::api_read_scope(&ctx.host, &repo)?;
         let current = build_current(&runner, &ctx, &repo, &baseline.endpoint_defs())?;
         let (drift, unknown) = compare(&current, baseline, current.is_public());
         total_drift += drift.len();

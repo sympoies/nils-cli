@@ -541,6 +541,7 @@ esac
         let script = fs::read_to_string(&f.gh).unwrap().replace(
             "*) printf '[]';;",
             r#"*) case "$*" in
+ *orgs/sandbox/repos*) printf '[{"full_name":"sandbox/widget","fork":false,"archived":false}]';;
  'api repos/sandbox/widget') printf '{"private":true,"has_wiki":true}';;
  *) printf '[]';;
 esac;;"#,
@@ -631,16 +632,22 @@ esac;;"#,
             .args(["--baseline", baseline.to_str().unwrap()])
             .output()
             .unwrap();
+        // The scan reaches the repository (drift, exit 10), not just the org list.
         assert_eq!(
             out.status.code(),
-            Some(0),
+            Some(10),
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        assert!(f.audit().lines().all(|line| {
+        let audit = f.audit();
+        assert!(
+            audit.contains("sandbox/widget"),
+            "per-repository read not audited: {audit}"
+        );
+        assert!(audit.lines().all(|line| {
             let v: serde_json::Value = serde_json::from_str(line).unwrap();
-            v["target"]["repo"] == "sandbox/" && v["profile_id"] == "account-a"
+            v["profile_id"] == "account-a"
         }));
 
         let f = repo_settings_fixture(POLICY);
