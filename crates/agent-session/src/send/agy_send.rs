@@ -13,9 +13,14 @@ pub(super) fn deliver(
     attempt: native::Attempt<'_>,
 ) -> Result<SendResult, CliError> {
     let observed = record.clone();
+    // The admission deadline keeps the production hold budget so a slow guard
+    // observation cannot consume a test budget and surface as an observation
+    // timeout. The test budget shortens only the provider-evidence wait below.
     let budget = send_submit::HOLD_BUDGET;
     #[cfg(test)]
-    let budget = test_budget::current().unwrap_or(budget);
+    let evidence_budget = test_budget::current().unwrap_or(budget);
+    #[cfg(not(test))]
+    let evidence_budget = budget;
     let admission = send_guard::Admission {
         stopped_idle: &Default::default(),
         context,
@@ -39,7 +44,10 @@ pub(super) fn deliver(
     record.updated_at = ZonedDateTime::now().timestamp().to_string();
     write_session_record(context, &record)?;
     super::input_origin::record(context, &record, &text, super::input_origin::Kind::Send)?;
-    let wait = admission.deadline.saturating_duration_since(Instant::now());
+    let wait = admission
+        .deadline
+        .saturating_duration_since(Instant::now())
+        .min(evidence_budget);
     match agy::dispatch_prompt(context, &record, &text, wait) {
         Ok(confirmation) => {
             delivery.submitted();
