@@ -296,6 +296,14 @@ fn diff(
 ) -> Result<i32, ForgeError> {
     let baseline = baseline::parse(&args.baseline)?;
     if let Some(org) = args.org.as_deref() {
+        if args.target.is_some() || global.repo.is_some() {
+            return Err(ForgeError::validation(
+                version(Op::Diff),
+                "repo_settings_org_target_conflict",
+                "--org scans a whole organization; do not combine it with a repository target or --repo",
+                None,
+            ));
+        }
         return diff_org(global, org, &baseline, format);
     }
     let (ctx, repo) = resolve(global, args.target.as_deref(), Op::Diff)?;
@@ -326,6 +334,7 @@ fn diff(
                 );
             }
         }
+        print_unknown(&p.unknown);
     });
     // Distinct non-zero exit code when there is drift; 0 when clean.
     if drift_count > 0 {
@@ -405,6 +414,10 @@ fn diff_org(
                 }
             }
         }
+        for repo in p.repos.iter().filter(|repo| !repo.unknown.is_empty()) {
+            println!("  {}:", repo.repo);
+            print_unknown(&repo.unknown);
+        }
     });
     if total_drift > 0 {
         Ok(DRIFT_EXIT)
@@ -434,6 +447,7 @@ fn apply(
         };
         return Ok(emit_success(version(Op::Apply), payload, format, |p| {
             println!("{}: already compliant (no changes)", p.repo);
+            print_unknown(&p.unknown);
         }));
     }
 
@@ -465,6 +479,7 @@ fn apply(
                     row.after.display()
                 );
             }
+            print_unknown(&p.unknown);
         }));
     }
 
@@ -483,18 +498,44 @@ fn apply(
             )
         })?;
 
+    // Every written key must read back as requested. A different value or an
+    // unreadable key is an error, never a substituted success.
     let mut changes = Vec::new();
+    let mut mismatched = Vec::new();
+    let mut unreadable = Vec::new();
     for row in &drift {
-        let def = find_def(row.section, row.key);
-        let after_value = def
-            .and_then(|def| after.value_of(def))
-            .unwrap_or(row.baseline.clone());
-        changes.push(ChangeRow {
-            section: row.section,
-            key: row.key,
-            before: row.current.clone(),
-            after: after_value,
-        });
+        match find_def(row.section, row.key).and_then(|def| after.value_of(def)) {
+            Some(value) if value == row.baseline => changes.push(ChangeRow {
+                section: row.section,
+                key: row.key,
+                before: row.current.clone(),
+                after: value,
+            }),
+            Some(_) => mismatched.push(row.key),
+            None => unreadable.push(row.key),
+        }
+    }
+    if !mismatched.is_empty() {
+        return Err(ForgeError::runtime_failure(
+            version(Op::Apply),
+            "repo_settings_readback_mismatch",
+            format!(
+                "the settings write for {repo} was sent but the read-back does not match the baseline for: {}; the change may be pending or partly applied — run diff before retrying",
+                mismatched.join(", ")
+            ),
+            (!unreadable.is_empty()).then(|| format!("also unreadable: {}", unreadable.join(", "))),
+        ));
+    }
+    if !unreadable.is_empty() {
+        return Err(ForgeError::runtime_failure(
+            version(Op::Apply),
+            "repo_settings_readback_unverified",
+            format!(
+                "the settings write for {repo} was sent but could not be read back for: {}; the change may have been applied — verify before retrying",
+                unreadable.join(", ")
+            ),
+            None,
+        ));
     }
 
     let payload = ApplyPayload {
@@ -509,27 +550,39 @@ fn apply(
         println!("{}: applied {} changes", p.repo, p.changes.len());
         for row in &p.changes {
             println!(
-                "  [{}] {} {} -> {} (read-back: {})",
+                "  [{}] {} {} -> {} (verified by read-back)",
                 row.section,
                 row.key,
                 row.before.display(),
-                row.after.display(),
                 row.after.display()
             );
         }
+        print_unknown(&p.unknown);
     }))
 }
 
-/// Write the drift: one PATCH for `[repo]` + `security_and_analysis` keys, then
-/// a PUT/DELETE for the Dependabot-alerts toggle when it drifted.
+/// Write the drift: one PATCH for the `[repo]` and `security_and_analysis`
+/// keys, then each endpoint-backed key through its own endpoint. A failure after
+/// an earlier write succeeded reports the keys already applied.
 fn write_drift<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     repo: &str,
     drift: &[DriftRow],
 ) -> Result<(), ForgeError> {
-    let body = build_patch_body(drift);
-    if !body.as_object().is_some_and(serde_json::Map::is_empty) {
+    let mut applied: Vec<&'static str> = Vec::new();
+    let patch_keys: Vec<&'static str> = drift
+        .iter()
+        .filter(|row| {
+            matches!(
+                find_def(row.section, row.key).map(|def| def.store),
+                Some(Store::Repo | Store::SecurityAnalysis)
+            )
+        })
+        .map(|row| row.key)
+        .collect();
+    if !patch_keys.is_empty() {
+        let body = build_patch_body(drift);
         let json = serde_json::to_vec(&body).map_err(|error| {
             ForgeError::software(
                 version(Op::Apply),
@@ -538,24 +591,37 @@ fn write_drift<R: BackendRunner>(
             )
         })?;
         let file = github_write::payload_file(&json, &version(Op::Apply))?;
-        let call = patch_call(ctx, repo, file.path());
-        runner
-            .run(&call)
-            .map_err(|error| map_mutation_error(error, repo))?;
+        send(
+            runner,
+            &patch_call(ctx, repo, file.path()),
+            repo,
+            &applied,
+            &patch_keys,
+        )?;
+        applied.extend(patch_keys);
     }
 
     // Security updates need vulnerability alerts enabled first, and disabling
     // alerts can switch them off, so order the two toggles around each other.
     let alerts = toggle_drift(drift, Store::DependabotAlerts);
     let fixes = toggle_drift(drift, Store::AutomatedSecurityFixes);
-    if let Some(enable) = fixes.filter(|enable| !enable) {
-        run_toggle(runner, ctx, repo, Store::AutomatedSecurityFixes, enable)?;
-    }
-    if let Some(enable) = alerts {
-        run_toggle(runner, ctx, repo, Store::DependabotAlerts, enable)?;
-    }
-    if let Some(enable) = fixes.filter(|enable| *enable) {
-        run_toggle(runner, ctx, repo, Store::AutomatedSecurityFixes, enable)?;
+    let steps = [
+        (
+            Store::AutomatedSecurityFixes,
+            fixes.filter(|enable| !enable),
+        ),
+        (Store::DependabotAlerts, alerts),
+        (
+            Store::AutomatedSecurityFixes,
+            fixes.filter(|enable| *enable),
+        ),
+    ];
+    for (store, enable) in steps {
+        let Some(enable) = enable else { continue };
+        let keys = keys_of(drift, store);
+        let call = toggle_call(ctx, repo, endpoint_path(store), enable);
+        send(runner, &call, repo, &applied, &keys)?;
+        applied.extend(keys);
     }
 
     if let Some(configured) = toggle_drift(drift, Store::CodeScanningDefaultSetup) {
@@ -572,27 +638,52 @@ fn write_drift<R: BackendRunner>(
             )
         })?;
         let file = github_write::payload_file(&json, &version(Op::Apply))?;
-        let call = default_setup_patch_call(ctx, repo, file.path());
-        runner
-            .run(&call)
-            .map_err(|error| map_mutation_error(error, repo))?;
+        let keys = keys_of(drift, Store::CodeScanningDefaultSetup);
+        send(
+            runner,
+            &default_setup_patch_call(ctx, repo, file.path()),
+            repo,
+            &applied,
+            &keys,
+        )?;
     }
     Ok(())
 }
 
-fn run_toggle<R: BackendRunner>(
+/// Send one write. When earlier writes already landed, a failure names them so
+/// a refusal is never read as "nothing changed".
+fn send<R: BackendRunner>(
     runner: &R,
-    ctx: &ProviderContext,
+    call: &BackendCall,
     repo: &str,
-    store: Store,
-    enable: bool,
+    applied: &[&'static str],
+    keys: &[&'static str],
 ) -> Result<(), ForgeError> {
-    let path = endpoint_path(store);
-    let call = toggle_call(ctx, repo, path, enable);
-    runner
-        .run(&call)
-        .map(|_| ())
-        .map_err(|error| map_mutation_error(error, repo))
+    runner.run(call).map(|_| ()).map_err(|error| {
+        let mapped = map_mutation_error(error, repo);
+        if applied.is_empty() {
+            return mapped;
+        }
+        ForgeError::runtime_failure(
+            version(Op::Apply),
+            "repo_settings_partial_apply",
+            format!(
+                "the settings write for {repo} failed after earlier keys were applied (applied: {}; failed: {}; later keys were not attempted) — run diff before retrying",
+                applied.join(", "),
+                keys.join(", ")
+            ),
+            Some(format!("{}: {}", mapped.kind(), mapped.message())),
+        )
+    })
+}
+
+/// The baseline keys of the drift rows stored in `store`.
+fn keys_of(drift: &[DriftRow], store: Store) -> Vec<&'static str> {
+    drift
+        .iter()
+        .filter(|row| find_def(row.section, row.key).is_some_and(|def| def.store == store))
+        .map(|row| row.key)
+        .collect()
 }
 
 /// The endpoint path below `repos/{owner}/{repo}/` for an endpoint-backed store.
@@ -602,6 +693,15 @@ fn endpoint_path(store: Store) -> &'static str {
         Store::AutomatedSecurityFixes => "automated-security-fixes",
         Store::CodeScanningDefaultSetup => "code-scanning/default-setup",
         Store::Repo | Store::SecurityAnalysis => "",
+    }
+}
+
+fn print_unknown(unknown: &[UnknownRow]) {
+    for row in unknown {
+        println!(
+            "  [{}] {} = (unknown: not readable with this token)",
+            row.section, row.key
+        );
     }
 }
 
@@ -961,6 +1061,14 @@ fn map_mutation_error(error: ForgeError, repo: &str) -> ForgeError {
             "repo_not_found",
             "the repository does not exist or is not accessible",
             None,
+        );
+    }
+    if detail.contains("HTTP 422") {
+        return ForgeError::validation(
+            version(Op::Apply),
+            "repo_settings_rejected",
+            "the provider rejected the settings request; this request changed nothing",
+            Some(detail.to_string()),
         );
     }
     if detail.contains("HTTP 403")

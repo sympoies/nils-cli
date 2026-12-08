@@ -3,7 +3,7 @@ use crate::backend::{BackendCall, BackendProgram};
 use crate::cli::{
     ActivityArgs, ActivityCommand, BINARY, Cli, Command, GlobalFlags, IdentityCommand, OrgArgs,
     OrgCommand, OrgHookCommand, RepoArgs, RepoCommand, RepoDeleteArgs, RepoHookCommand,
-    RepoLifecycleArgs, SearchArgs,
+    RepoLifecycleArgs, RepoSettingsArgs, RepoSettingsCommand, SearchArgs,
 };
 use crate::envelope::emit_success;
 use crate::error::ForgeError;
@@ -137,23 +137,37 @@ fn repo_lifecycle_positional(command: &Option<Command>) -> Option<&str> {
         | Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::Delete(RepoDeleteArgs { target, .. })),
         })) => target.as_deref(),
+        Some(Command::Repo(RepoArgs {
+            command: Some(RepoCommand::Settings(RepoSettingsArgs { command })),
+        })) => match command {
+            RepoSettingsCommand::View(args) => args.target.as_deref(),
+            RepoSettingsCommand::Diff(args) => args.target.as_deref(),
+            RepoSettingsCommand::Apply(args) => args.target.as_deref(),
+        },
         _ => None,
     }
 }
 
-/// Organization commands authorize against the organization, never a checkout.
+/// Organization commands, and `repo settings diff --org`, authorize against the
+/// organization, never a checkout.
 fn org_target(cli: &Cli, global: &GlobalFlags) -> Result<Option<Target>, ForgeError> {
-    let Some(Command::Org(args)) = &cli.command else {
-        return Ok(None);
+    let org = match &cli.command {
+        Some(Command::Org(args)) => args.org.as_deref().ok_or_else(|| {
+            ForgeError::validation(
+                schema_version_for(BINARY, "identity", 1),
+                "org_required",
+                "--org is required",
+                None,
+            )
+        })?,
+        Some(Command::Repo(RepoArgs {
+            command:
+                Some(RepoCommand::Settings(RepoSettingsArgs {
+                    command: RepoSettingsCommand::Diff(args),
+                })),
+        })) if args.org.is_some() => args.org.as_deref().unwrap_or_default(),
+        _ => return Ok(None),
     };
-    let org = args.org.as_deref().ok_or_else(|| {
-        ForgeError::validation(
-            schema_version_for(BINARY, "identity", 1),
-            "org_required",
-            "--org is required",
-            None,
-        )
-    })?;
     let ctx = detect_unscoped(global.provider_hint(), &global.remote, None, git_remote_url)?;
     if ctx.provider != Provider::GitHub {
         return Err(error(identity::Error::new("identity_provider_unsupported")));

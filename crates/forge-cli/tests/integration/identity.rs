@@ -536,6 +536,119 @@ esac
         );
     }
 
+    fn repo_settings_fixture(policy: &str) -> Fixture {
+        let f = cross_repo_fixture(policy);
+        let script = fs::read_to_string(&f.gh).unwrap().replace(
+            "*) printf '[]';;",
+            r#"*) case "$*" in
+ 'api repos/sandbox/widget') printf '{"private":true,"has_wiki":true}';;
+ *) printf '[]';;
+esac;;"#,
+        );
+        fs::write(&f.gh, script).unwrap();
+        f
+    }
+
+    #[test]
+    fn identity_repo_settings_reads_need_only_api_read_and_resolve_positional_targets() {
+        // A profile limited to api_read may read settings: view and diff are
+        // reads, not writes, and a positional target needs no --repo flag.
+        let policy = single_profile_policy().replace(
+            "signing_fingerprint = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\noperations = [\"api_read\", \"api_write\", \"git_read\", \"git_push\", \"commit\"]",
+            "signing_fingerprint = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\noperations = [\"api_read\"]",
+        );
+        assert!(
+            policy.contains("operations = [\"api_read\"]\n"),
+            "policy edit applied"
+        );
+        let f = repo_settings_fixture(&policy);
+        let baseline = f.home.path().join("baseline.toml");
+        fs::write(&baseline, "[repo]\nhas_wiki = false\n").unwrap();
+        for args in [
+            vec!["repo", "settings", "view", "sandbox/widget"],
+            vec!["--repo", "sandbox/widget", "repo", "settings", "view"],
+            vec![
+                "repo",
+                "settings",
+                "diff",
+                "sandbox/widget",
+                "--baseline",
+                baseline.to_str().unwrap(),
+            ],
+        ] {
+            let out = f
+                .bare_command()
+                .current_dir(f.home.path())
+                .args(["--provider", "github"])
+                .args(&args)
+                .output()
+                .unwrap();
+            let code = out.status.code();
+            assert!(
+                code == Some(0) || code == Some(10),
+                "{args:?}: {}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        assert!(f.audit().contains("sandbox/widget"));
+    }
+
+    #[test]
+    fn identity_repo_settings_org_diff_selects_the_org_profile_or_refuses_an_uncovered_org() {
+        let f = repo_settings_fixture(&single_profile_policy());
+        let baseline = f.home.path().join("baseline.toml");
+        fs::write(&baseline, "[repo]\nhas_wiki = false\n").unwrap();
+        let out = f
+            .bare_command()
+            .current_dir(f.home.path())
+            .args([
+                "--provider",
+                "github",
+                "repo",
+                "settings",
+                "diff",
+                "--org",
+                "sandbox",
+            ])
+            .args(["--baseline", baseline.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(f.audit().lines().all(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            v["target"]["repo"] == "sandbox/" && v["profile_id"] == "account-a"
+        }));
+
+        let f = repo_settings_fixture(POLICY);
+        let baseline = f.home.path().join("baseline.toml");
+        fs::write(&baseline, "[repo]\nhas_wiki = false\n").unwrap();
+        let out = f
+            .bare_command()
+            .current_dir(f.home.path())
+            .args([
+                "--provider",
+                "github",
+                "repo",
+                "settings",
+                "diff",
+                "--org",
+                "uncovered",
+            ])
+            .args(["--baseline", baseline.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(65));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("identity_org_uncovered"));
+        assert!(!f.home.path().join("calls").exists());
+    }
+
     #[test]
     fn identity_cross_repo_reads_do_not_fallback_on_repo_credential_or_permission_refusal() {
         for (repo, missing, denied, actor, expected) in [

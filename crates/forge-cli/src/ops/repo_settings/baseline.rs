@@ -350,6 +350,14 @@ pub fn parse(path: &str) -> Result<Baseline, crate::error::ForgeError> {
             entries.push(Entry { def, value });
         }
     }
+    if entries.is_empty() {
+        return Err(ForgeError::validation(
+            schema_version_for(BINARY, "repo.settings", 1),
+            "repo_settings_baseline_empty",
+            format!("the baseline file '{path}' names no keys"),
+            None,
+        ));
+    }
     Ok(Baseline { entries })
 }
 

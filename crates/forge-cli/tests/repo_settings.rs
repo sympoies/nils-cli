@@ -42,10 +42,14 @@ case "$method $path" in
     touch patched
     printf '%s' "$APPLIED_JSON" ;;
   "GET repos/acme/widget/vulnerability-alerts")
-    if [ -e vuln_enabled ]; then exit 0; else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
+    if [ -e vuln_enabled ]; then exit 0;
+    elif [ -e vuln_forbid_read ]; then echo "gh: Forbidden (HTTP 403)" >&2; exit 1;
+    else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
   "PUT repos/acme/widget/vulnerability-alerts")
+    if [ -n "$PUT_VULN_FAIL" ]; then echo "gh: $PUT_VULN_FAIL" >&2; exit 1; fi
     printf '%s\n' "PUT vulnerability-alerts" >> calls
-    touch vuln_enabled; printf '' ;;
+    if [ -n "$READBACK_FORBIDDEN" ]; then touch vuln_forbid_read; else touch vuln_enabled; fi
+    printf '' ;;
   "DELETE repos/acme/widget/vulnerability-alerts")
     printf '%s\n' "DELETE vulnerability-alerts" >> calls
     rm -f vuln_enabled; printf '' ;;
@@ -96,6 +100,30 @@ fn private_repo_json() -> &'static str {
 
 fn public_repo_json() -> &'static str {
     r#"{"private":false,"has_wiki":true,"allow_squash_merge":true,"security_and_analysis":{"secret_scanning":{"status":"disabled"},"secret_scanning_push_protection":{"status":"disabled"}}}"#
+}
+
+fn applied_public_repo_json() -> &'static str {
+    r#"{"private":false,"has_wiki":false,"allow_squash_merge":false,"security_and_analysis":{"secret_scanning":{"status":"enabled"},"secret_scanning_push_protection":{"status":"disabled"}}}"#
+}
+
+/// Run `repo settings <sub>` with a baseline body and extra flags.
+fn run_settings(
+    env: &StubEnv,
+    sub: &str,
+    baseline_body: &str,
+    extra: &[&str],
+) -> support::CmdOutput {
+    let baseline = write_baseline(env, baseline_body);
+    let mut flags = vec![
+        "--provider",
+        "github",
+        "--format",
+        "json",
+        "--baseline",
+        &baseline,
+    ];
+    flags.extend_from_slice(extra);
+    run_forge_cli(env, &args(sub, Some("acme/widget"), &flags))
 }
 
 // ----- view -----------------------------------------------------------------
@@ -364,7 +392,7 @@ public_secret_scanning = true
 "#;
     let env = stub()
         .env("INITIAL_JSON", public_repo_json())
-        .env("APPLIED_JSON", public_repo_json());
+        .env("APPLIED_JSON", applied_public_repo_json());
     let baseline = write_baseline(&env, baseline);
     let binding = [
         "--provider",
@@ -658,4 +686,197 @@ fn diff_org_scans_non_archived_non_fork_repositories() {
     );
     assert_eq!(data["repos"][0]["repo"], "acme/widget");
     assert_eq!(data["total_drift"], 1);
+}
+
+// ----- apply: read-back honesty ---------------------------------------------
+
+#[test]
+fn apply_fails_when_readback_does_not_match_the_baseline() {
+    // The PATCH is accepted but the repository still reports the old value.
+    let env = stub()
+        .env("INITIAL_JSON", private_repo_json())
+        .env("APPLIED_JSON", private_repo_json());
+    let out = run_settings(&env, "apply", "[repo]\nhas_wiki = false\n", &[]);
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    let error = &parse_envelope(&out.stdout)["error"];
+    assert_eq!(error["code"], "repo_settings_readback_mismatch");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("has_wiki")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn apply_reports_an_unreadable_readback_as_unverified() {
+    // The write succeeds but the follow-up read of the toggle is refused.
+    let env = stub()
+        .env("INITIAL_JSON", private_repo_json())
+        .env("READBACK_FORBIDDEN", "1");
+    let out = run_settings(
+        &env,
+        "apply",
+        "[security]\nvulnerability_alerts = true\n",
+        &[],
+    );
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    let error = &parse_envelope(&out.stdout)["error"];
+    assert_eq!(error["code"], "repo_settings_readback_unverified");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("vulnerability_alerts")),
+        "{error:?}"
+    );
+}
+
+// ----- apply: partial write -------------------------------------------------
+
+#[test]
+fn apply_names_applied_keys_when_a_later_write_fails() {
+    for failure in [
+        "Forbidden (HTTP 403)",
+        "Not Found (HTTP 404)",
+        "Internal Server Error (HTTP 500)",
+    ] {
+        let env = stub()
+            .env("INITIAL_JSON", private_repo_json())
+            .env("APPLIED_JSON", private_repo_json())
+            .env("PUT_VULN_FAIL", failure);
+        let out = run_settings(
+            &env,
+            "apply",
+            "[repo]\nhas_wiki = false\n[security]\nvulnerability_alerts = true\n",
+            &[],
+        );
+        assert_ne!(out.code, 0, "{failure}: {}", out.stdout);
+        let error = &parse_envelope(&out.stdout)["error"];
+        assert_eq!(
+            error["code"], "repo_settings_partial_apply",
+            "{failure}: {error:?}"
+        );
+        let message = error["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("has_wiki"),
+            "{failure}: applied key missing: {message}"
+        );
+        assert!(
+            message.contains("vulnerability_alerts"),
+            "{failure}: failed key missing: {message}"
+        );
+    }
+}
+
+// ----- apply: dry-run makes no write call -----------------------------------
+
+#[test]
+fn apply_dry_run_makes_no_toggle_or_default_setup_call() {
+    let env = stub().env("INITIAL_JSON", public_repo_json());
+    let out = run_settings(
+        &env,
+        "apply",
+        "[security]\nvulnerability_alerts = true\nautomated_security_fixes = true\npublic_codeql_default_setup = true\n",
+        &["--dry-run"],
+    );
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let envelope = parse_envelope(&out.stdout);
+    assert_eq!(
+        envelope["data"]["changes"].as_array().map(|a| a.len()),
+        Some(3)
+    );
+    let calls = std::fs::read_to_string(env.tempdir.path().join("all_calls")).expect("calls");
+    for write in ["PUT", "DELETE", "PATCH"] {
+        assert!(!calls.contains(write), "dry-run issued {write}: {calls}");
+    }
+}
+
+// ----- unknown rows ---------------------------------------------------------
+
+#[test]
+fn unreadable_keys_are_unknown_not_drift_and_text_output_shows_them() {
+    let env = stub().env("INITIAL_JSON", r#"{"private":true}"#);
+    let out = run_settings(&env, "diff", "[repo]\nhas_wiki = false\n", &[]);
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    let data = &parse_envelope(&out.stdout)["data"];
+    assert_eq!(data["drift_count"], 0);
+    assert_eq!(data["unknown"][0]["key"], "has_wiki");
+
+    let baseline = write_baseline(&env, "[repo]\nhas_wiki = false\n");
+    let flags = ["--provider", "github", "--baseline", &baseline];
+    let argv = args("diff", Some("acme/widget"), &flags);
+    let out = run_forge_cli(&env, &argv);
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    assert!(
+        out.stdout.contains("unknown") && out.stdout.contains("has_wiki"),
+        "{}",
+        out.stdout
+    );
+}
+
+// ----- input and provider rejection -----------------------------------------
+
+#[test]
+fn non_github_provider_is_rejected() {
+    let env = stub();
+    let baseline = write_baseline(&env, "[repo]\nhas_wiki = false\n");
+    let flags = [
+        "--provider",
+        "gitlab",
+        "--format",
+        "json",
+        "--baseline",
+        &baseline,
+    ];
+    let argv = args("diff", Some("acme/widget"), &flags);
+    let out = run_forge_cli(&env, &argv);
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        "provider_unsupported"
+    );
+}
+
+#[test]
+fn positional_and_repo_flag_must_agree() {
+    let env = stub().env("INITIAL_JSON", private_repo_json());
+    let out = run_settings(
+        &env,
+        "diff",
+        "[repo]\nhas_wiki = false\n",
+        &["--repo", "other/thing"],
+    );
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        "repo_target_conflict"
+    );
+}
+
+#[test]
+fn org_scan_rejects_a_repository_target() {
+    let env = stub().env("ORG_JSON", "[]");
+    let out = run_settings(
+        &env,
+        "diff",
+        "[repo]\nhas_wiki = false\n",
+        &["--org", "acme"],
+    );
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        "repo_settings_org_target_conflict"
+    );
+}
+
+#[test]
+fn empty_baseline_is_rejected_before_any_backend_call() {
+    let env = stub().env("INITIAL_JSON", private_repo_json());
+    let out = run_settings(&env, "diff", "# nothing here\n", &[]);
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        "repo_settings_baseline_empty"
+    );
+    assert!(!env.tempdir.path().join("all_calls").exists());
 }
