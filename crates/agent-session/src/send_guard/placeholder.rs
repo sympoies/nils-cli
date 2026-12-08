@@ -177,6 +177,12 @@ fn submit(
                         None,
                     ));
                 }
+            } else if known.borrow().is_none()
+                && crate::prompt_delivery::image_composer::is_images_then_placeholder(text)
+                && send_submit::claude_marked_composer(&pane).as_deref() == Some(text)
+            {
+                // Delivery already tied these labels and this one placeholder
+                // to the prompt it pasted; Enter needs the composer unchanged.
             } else if known.borrow().is_some() || send_submit::has_claude_paste_placeholder(&pane) {
                 return Err(CliError::runtime(
                     "send-composer-mismatch",
