@@ -107,11 +107,29 @@ pub struct SearchItem {
 
 /// Query-provided organization, user, or repository qualifiers own search scope.
 pub(crate) fn query_scoped(command: &SearchCommand) -> bool {
-    let query = match command {
+    !qualifier_values(query_of(command), &["org:", "user:", "repo:"]).is_empty()
+}
+
+/// The organization values of a search query's `org:` qualifiers, in query
+/// order. Identity selection treats them as the owner of an organization-scoped
+/// read.
+pub(crate) fn query_orgs(command: &SearchCommand) -> Vec<String> {
+    qualifier_values(query_of(command), &["org:"])
+}
+
+fn query_of(command: &SearchCommand) -> &str {
+    match command {
         SearchCommand::Issues(args) | SearchCommand::Prs(args) => &args.query,
         SearchCommand::Completions(args) => &args.query,
-        SearchCommand::RefsTo(_) => return false,
-    };
+        SearchCommand::RefsTo(_) => "",
+    }
+}
+
+/// The values of the query's unquoted, unescaped qualifiers that start a term,
+/// in query order. A qualifier counts only when the character after its prefix
+/// is not whitespace; the value ends at the next whitespace character.
+fn qualifier_values(query: &str, prefixes: &[&str]) -> Vec<String> {
+    let mut values = Vec::new();
     let mut quoted = false;
     let mut escaped = false;
     let mut term_start = true;
@@ -128,20 +146,22 @@ pub(crate) fn query_scoped(command: &SearchCommand) -> bool {
         } else if character.is_whitespace() && !quoted {
             term_start = true;
         } else {
-            if term_start
-                && !quoted
-                && ["org:", "user:", "repo:"].iter().any(|prefix| {
-                    query[index..].strip_prefix(prefix).is_some_and(|value| {
-                        value.chars().next().is_some_and(|c| !c.is_whitespace())
-                    })
-                })
-            {
-                return true;
+            if term_start && !quoted {
+                let rest = &query[index..];
+                if let Some(value) = prefixes.iter().find_map(|prefix| rest.strip_prefix(prefix)) {
+                    let token: String = value
+                        .chars()
+                        .take_while(|character| !character.is_whitespace())
+                        .collect();
+                    if !token.is_empty() {
+                        values.push(token);
+                    }
+                }
             }
             term_start = false;
         }
     }
-    false
+    values
 }
 
 pub fn run(

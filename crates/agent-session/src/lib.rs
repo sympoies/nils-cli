@@ -3225,7 +3225,7 @@ fn run_tmux_new_session(
     let pane_start_time = Some(pane_start_time_ticks);
     #[cfg(not(target_os = "linux"))]
     let pane_start_time = None;
-    let observed_process_group = unsafe { libc::getpgid(pane_pid) };
+    let observed_process_group = startup::settled_pane_process_group(pane_pid, &record.id)?;
     let current_process_group = unsafe { libc::getpgrp() };
     let process_group_id = if observed_process_group > 1 {
         if observed_process_group == current_process_group {

@@ -1,6 +1,8 @@
 //! Bridge turn lifecycle against a scripted stdio provider with synthetic rows.
 
 use std::fs;
+use std::process::Command;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
@@ -60,14 +62,68 @@ done
 "#;
 
 pub(super) struct Harness {
-    // Fields drop in order: stop the tmux server and bridge before the
-    // directory they write into is removed.
+    // Harness::drop stops the launched sessions before the fields drop: the
+    // tmux server stop, then the scoped tempdir they write into is removed.
     pub(super) tmux: Tmux,
+    sessions: Mutex<Vec<String>>,
     _lock: GlobalStateLock,
     _env: Vec<EnvGuard>,
     _dir: nils_test_support::tempdir::ScopedTempDir,
     pub(super) root: std::path::PathBuf,
     pub(super) context: CliContext,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        // #4509: a provider-side process can outlive the test body — a turn
+        // still running, a writer subshell mid-iteration. Stop every session
+        // this harness launched and wait for the recorded bridge and provider
+        // processes to be gone before the scoped tempdir drops: a writer that
+        // is still alive recreates entries in the harness root while
+        // remove_dir_all runs and fails the drop. The pane process group takes
+        // SIGKILL so writers that ignore SIGHUP cannot survive the teardown.
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for id in sessions.iter() {
+            let Ok(record) = crate::load_session_record(&self.context, id) else {
+                continue;
+            };
+            let target = crate::exact_tmux_target(&record.tmux_session);
+            // A live session means the pane tree is live and belongs to this
+            // launch (the persisted identity carries this launch id), so the
+            // recorded process group is still this tree's: SIGKILL it before
+            // any member is reaped and the group id could be reused.
+            let session_alive = Command::new(&self.tmux.0)
+                .arg("has-session")
+                .arg("-t")
+                .arg(&target)
+                .output()
+                .is_ok_and(|output| output.status.success());
+            let group = crate::persisted_tmux_runtime_identity(&record)
+                .ok()
+                .flatten()
+                .and_then(|identity| identity.process_group_id);
+            if session_alive
+                && let Some(group) = group
+                && group > 1
+            {
+                let _ = unsafe { libc::kill(-group, libc::SIGKILL) };
+            }
+            let _ = Command::new(&self.tmux.0)
+                .arg("kill-session")
+                .arg("-t")
+                .arg(&target)
+                .output();
+            // verify_stopped is zombie-aware and portable: it confirms the
+            // recorded bridge and provider incarnations are gone.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while super::control::verify_stopped(&record).is_err() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
 }
 
 fn harness() -> Harness {
@@ -124,12 +180,13 @@ pub(super) fn harness_with(provider: &str) -> Harness {
         host: None,
     };
     Harness {
+        tmux,
+        sessions: Mutex::new(Vec::new()),
         _lock: lock,
         _env: env,
         _dir: dir,
         root,
         context,
-        tmux,
     }
 }
 
@@ -180,6 +237,10 @@ impl Harness {
             crate::StartFailureDisposition::ReturnError,
         );
         assert_eq!(started.as_ref().err().map(crate::CliError::code), None);
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(id.to_string());
         serde_json::to_value(started.unwrap().result).unwrap()
     }
 
@@ -417,4 +478,49 @@ fn concurrent_interrupt_is_busy_and_an_ignored_cancel_is_outcome_unknown() {
         (status, body["error"]["code"].clone()),
         (502, json!("agy-interrupt-outcome-unknown"))
     );
+}
+
+/// The deterministic form of the #4509 tempdir leak. A provider whose writer
+/// keeps creating a new file in the harness root while the session is live
+/// races `ScopedTempDir::drop`: a writer that outlives the harness makes the
+/// directory non-empty at teardown. A slow hosted runner hits this class of
+/// race when a provider-side process is still writing at drop time; the
+/// writer here ignores SIGHUP so it survives the tmux hangup teardown and the
+/// race reproduces on every platform. The harness must stop the provider-side
+/// processes before the scoped tempdir drops.
+#[test]
+fn a_live_provider_writer_is_stopped_before_the_scoped_tempdir_is_removed() {
+    let provider = r#"#!/bin/sh
+if [ "$*" = "--version" ]; then echo 'agy 1.5.22'; exit 0; fi
+[ "$*" = "acp --sandbox" ] || exit 10
+# Create files in bursts with a short pause between bursts: this pace still
+# wins the remove_dir_all race, but the creation rate stays low enough not to
+# starve tests running in parallel on the host. If the platform's sleep
+# rejects fractional seconds the fallback keeps the tight loop, which loses
+# the same race.
+( trap '' HUP; i=0; while :; do j=0; while [ "$j" -lt 50 ]; do j=$((j + 1)); i=$((i + 1)); : > "leak-writer-$i"; done; sleep 0.002 2>/dev/null || :; done ) >/dev/null 2>&1 &
+SID=f9bff36a-8b35-4a34-8be3-706623580c78
+IFS= read -r line || exit 11
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+IFS= read -r line || exit 12
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"'$SID'","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}}}'
+IFS= read -r line || exit 13
+printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}'
+while IFS= read -r line; do :; done
+"#;
+    let h = harness_with(provider);
+    h.start_idle("agy-leak");
+    // The writer is live in the harness root; ending the test here leaves it
+    // running unless the harness stops it before the tempdir drops. Wait for
+    // enough entries that the teardown unlink pass outlasts several writer
+    // burst cycles, so a writer that survives the teardown always loses the
+    // race with remove_dir_all.
+    h.wait_file("leak-writer-5000");
+    let root = h.root.clone();
+    // A writer that outlives the harness makes the scoped tempdir drop panic;
+    // surface that as a plain assertion so the failure names the contract.
+    let leaked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(h))).is_err();
+    assert!(!leaked);
+    assert!(!root.exists());
 }

@@ -580,7 +580,7 @@ The v1 allowlist is:
 `block-direct-pr-create`, `block-direct-python`,
 `block-project-memory-write`, `block-sensitive-file-reads`,
 `block-unsafe-default-delivery`,
-`checkout-lease-guard`, `finish-line-record`, `forge-label-reminder`,
+`checkout-lease-guard`, `finish-line-record`, `foreground-bash-limit`, `forge-label-reminder`,
 `mcp-secret-scan`, `memory-write-principle-reminder`,
 `portable-paths-scan`, `pre-edit-intent-gate`, `remote-ssh-advisory`,
 `semantic-commit-body-gate`, `session-start-healthcheck`,

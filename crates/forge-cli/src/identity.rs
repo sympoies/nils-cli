@@ -162,6 +162,43 @@ fn org_target(cli: &Cli, global: &GlobalFlags) -> Result<Option<Target>, ForgeEr
         .map(Some)
         .map_err(error)
 }
+/// The organization named by `repo list --org <org>` or a search `org:<org>`
+/// qualifier owns the identity target of an organization-scoped read. A query
+/// naming different organizations leaves the target ambiguous.
+fn org_identity_scope(
+    command: &Option<Command>,
+    global: &GlobalFlags,
+) -> Result<Option<String>, ForgeError> {
+    let org = match command {
+        Some(Command::Repo(RepoArgs {
+            command: Some(RepoCommand::List(args)),
+        })) if global.repo.is_none() => args.org.clone(),
+        Some(Command::Search(SearchArgs {
+            command: Some(search),
+        })) if global.repo.is_none() => {
+            let mut orgs: Vec<String> = Vec::new();
+            for org in crate::ops::search::query_orgs(search) {
+                if !orgs.iter().any(|seen| seen.eq_ignore_ascii_case(&org)) {
+                    orgs.push(org);
+                }
+            }
+            match orgs.as_slice() {
+                [] => return Ok(None),
+                [org] => org.clone(),
+                _ => {
+                    return Err(ForgeError::validation(
+                        schema_version_for(BINARY, "identity", 1),
+                        "identity_target_ambiguous",
+                        "search names multiple organizations; identity selection requires one org:<org> qualifier",
+                        None,
+                    ));
+                }
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(org))
+}
 pub fn scope(cli: &Cli, global: &GlobalFlags) -> Result<Scope, ForgeError> {
     let none = || Scope(None);
     if matches!(
@@ -223,7 +260,12 @@ pub fn scope(cli: &Cli, global: &GlobalFlags) -> Result<Scope, ForgeError> {
             }
             ctx.host
         };
-        let target = Target::cross_repository(&host).map_err(error)?;
+        // The organization named by the command or query owns the target; a
+        // command without one reads across repositories.
+        let target = match org_identity_scope(&cli.command, global)? {
+            Some(org) => Target::organization(&host, &org).map_err(error)?,
+            None => Target::cross_repository(&host).map_err(error)?,
+        };
         // Resolve metadata before inbox fan-out so ambiguity remains a typed
         // invocation error, rather than a provider-local query failure.
         policy

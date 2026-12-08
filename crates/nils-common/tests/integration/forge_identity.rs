@@ -1173,12 +1173,13 @@ fn identity_organization_scope_is_authorized_only_by_an_org_rule() {
         assert_eq!(selection.matched_rule, "contributor-org");
     }
     // The coordinator has a repository rule and a default repository in this
-    // organization, but no org rule: neither can authorize organization scope.
+    // organization, but no org rule: neither can authorize organization scope,
+    // which now refuses with the organization-shaped code.
     assert_eq!(
         p.resolve("coordinator", &org, None, Operation::ApiWrite)
             .unwrap_err()
             .code,
-        "identity_repository_unknown"
+        "identity_org_uncovered"
     );
     for bad in ["", "..", "a/b", "bad name"] {
         assert_eq!(

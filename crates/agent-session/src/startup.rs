@@ -172,6 +172,49 @@ pub(super) fn start_resume_tmux(
     run_tmux_new_session(command, &record.agent_args, record)
 }
 
+/// Read the process group of a freshly launched tmux pane once it is final.
+///
+/// tmux reports `pane_pid` as soon as its server forks the pane child; the
+/// child only becomes its own process group and session leader afterwards. A
+/// read in that window returns the server's group, which must never be
+/// persisted as the runtime identity: the live pane group differs by the time
+/// anything binds to it. A pane that is already gone (`<= 1`) is reported as
+/// read so the caller can classify it. Any other group is never final.
+pub(super) fn settled_pane_process_group(
+    pane_pid: libc::pid_t,
+    record_id: &str,
+) -> Result<libc::pid_t, CliError> {
+    settle_pane_process_group(pane_pid, PANE_INPUT_COMMAND_TIMEOUT, |pid| {
+        // SAFETY: getpgid only reads the kernel process table.
+        unsafe { libc::getpgid(pid) }
+    })
+    .ok_or_else(|| {
+        CliError::runtime(
+            "tmux-runtime-identity-invalid",
+            "tmux new-session returned a pane whose process group never settled",
+            Some(json!({ "id": record_id })),
+        )
+    })
+}
+
+fn settle_pane_process_group(
+    pane_pid: libc::pid_t,
+    timeout: Duration,
+    mut read: impl FnMut(libc::pid_t) -> libc::pid_t,
+) -> Option<libc::pid_t> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let group = read(pane_pid);
+        if group <= 1 || group == pane_pid {
+            return Some(group);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// Apply tmux argv encoding to the full launch before adding the outer scope
 /// wrapper's arguments. Launch builders set only arguments and environment.
 pub(super) fn output_new_session(
@@ -599,6 +642,33 @@ mod tests {
     use super::*;
     use nils_test_support::{EnvGuard, GlobalStateLock};
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn a_pane_group_is_final_only_once_the_pane_leads_it() {
+        let server_group = 100;
+        let pane = 200;
+        let mut reads = vec![server_group, server_group, pane].into_iter();
+        assert_eq!(
+            settle_pane_process_group(pane, Duration::from_secs(5), |_| reads.next().unwrap()),
+            Some(pane)
+        );
+    }
+
+    #[test]
+    fn a_pane_group_that_never_settles_is_not_reported() {
+        assert_eq!(
+            settle_pane_process_group(200, Duration::from_millis(50), |_| 100),
+            None
+        );
+    }
+
+    #[test]
+    fn a_pane_that_is_already_gone_is_reported_as_read() {
+        assert_eq!(
+            settle_pane_process_group(200, Duration::from_secs(5), |_| -1),
+            Some(-1)
+        );
+    }
 
     #[test]
     fn tmux_new_session_transports_literal_arguments() {
