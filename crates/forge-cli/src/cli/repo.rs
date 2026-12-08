@@ -1,5 +1,6 @@
-//! `repo` subtree argument types (freeze, lifecycle, list).
-use clap::{ArgAction, Args, Subcommand};
+//! `repo` subtree argument types (settings, freeze, lifecycle, list, bootstrap
+//! value enums).
+use clap::{ArgAction, Args, Subcommand, ValueEnum};
 
 /// `repo freeze` arguments.
 #[derive(Args, Debug, Clone)]
@@ -71,4 +72,77 @@ pub struct RepoDeleteArgs {
     /// Allow deleting a repository that is not archived.
     #[arg(long = "allow-unarchived", action = ArgAction::SetTrue)]
     pub allow_unarchived: bool,
+}
+
+/// Visibility choice for `repo bootstrap`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Serialize, serde::Deserialize)]
+#[clap(rename_all = "lower")]
+#[serde(rename_all = "lowercase")]
+pub enum RepoBootstrapVisibility {
+    Private,
+    Public,
+}
+
+/// Owner kind for `repo bootstrap`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Serialize, serde::Deserialize)]
+#[clap(rename_all = "lower")]
+#[serde(rename_all = "lowercase")]
+pub enum RepoBootstrapOwnerKind {
+    User,
+    Org,
+}
+
+/// `repo settings` arguments.
+#[derive(Args, Debug, Clone)]
+pub struct RepoSettingsArgs {
+    #[command(subcommand)]
+    pub command: RepoSettingsCommand,
+}
+
+/// `repo settings` subcommands.
+#[derive(Subcommand, Debug, Clone)]
+pub enum RepoSettingsCommand {
+    /// Print the current values of every baseline key for one repository.
+    View(RepoSettingsViewArgs),
+    /// Show the drift between a baseline file and the current settings.
+    Diff(RepoSettingsDiffArgs),
+    /// Write only the baseline keys that differ, then read them back.
+    Apply(RepoSettingsApplyArgs),
+}
+
+/// `repo settings view` arguments.
+#[derive(Args, Debug, Clone)]
+pub struct RepoSettingsViewArgs {
+    /// Repository to inspect (`owner/repo` or `group/path`). Falls back to the
+    /// resolved checkout repository or `--repo` when omitted.
+    #[arg(value_name = "REPO")]
+    pub target: Option<String>,
+}
+
+/// `repo settings diff` arguments.
+#[derive(Args, Debug, Clone)]
+pub struct RepoSettingsDiffArgs {
+    /// Repository to inspect (`owner/repo` or `group/path`). Falls back to the
+    /// resolved checkout repository or `--repo` when omitted.
+    #[arg(value_name = "REPO")]
+    pub target: Option<String>,
+    /// Baseline TOML file to compare against.
+    #[arg(long, value_name = "FILE")]
+    pub baseline: String,
+    /// Scan every non-archived, non-fork repository in this organization
+    /// instead of a single repository.
+    #[arg(long, value_name = "ORG")]
+    pub org: Option<String>,
+}
+
+/// `repo settings apply` arguments.
+#[derive(Args, Debug, Clone)]
+pub struct RepoSettingsApplyArgs {
+    /// Repository to apply to (`owner/repo` or `group/path`). Falls back to the
+    /// resolved checkout repository or `--repo` when omitted.
+    #[arg(value_name = "REPO")]
+    pub target: Option<String>,
+    /// Baseline TOML file to apply.
+    #[arg(long, value_name = "FILE")]
+    pub baseline: String,
 }
