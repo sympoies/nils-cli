@@ -418,3 +418,43 @@ fn assert_serve_read_only(url: &reqwest::Url, incarnation: &serde_json::Value) {
             .expect("attach rejects both input frames within the deadline");
         });
 }
+
+#[test]
+fn the_bridge_binding_is_refused_for_a_different_process_group() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = crate::tests::test_context(temp.path());
+    let id = crate::tests::create_test_record_id(&context, AgentKind::Agy, None, None);
+    let mut record = crate::load_session_record(&context, &id).unwrap();
+    let pane = crate::tests::TestProcessGroup::spawn();
+    let pane_pid = pane.pid() as libc::pid_t;
+    let launch_id = record.runtime.as_ref().map(|rt| rt.launch_id.clone());
+    let identity = |process_group_id| crate::TmuxRuntimeIdentity {
+        macos_boot_id: crate::capture_macos_boot_id(),
+        launch_id: launch_id.clone(),
+        session_id: "$91".to_owned(),
+        pane_id: "%91".to_owned(),
+        pane_pid,
+        pane_start_time: None,
+        process_group_id: Some(process_group_id),
+        process_session_id: None,
+        process_session_members: Vec::new(),
+        control_group_members: Vec::new(),
+        control_group: None,
+        cgroup_mount: None,
+        pid_namespace: None,
+    };
+
+    crate::persist_tmux_runtime_identity(&mut record, &identity(pane_pid)).unwrap();
+    control::check_process_group(&record, pane_pid).unwrap();
+
+    // A group the pane never led, such as the one a pane inherits before it
+    // becomes its own leader, is not the live group of the bridge or the pane.
+    let stale = pane_pid - 1;
+    crate::persist_tmux_runtime_identity(&mut record, &identity(stale)).unwrap();
+    assert_eq!(
+        control::check_process_group(&record, pane_pid)
+            .unwrap_err()
+            .code(),
+        "agy-runtime-binding-invalid"
+    );
+}
