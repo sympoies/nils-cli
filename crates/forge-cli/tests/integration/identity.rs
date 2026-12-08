@@ -592,6 +592,23 @@ esac;;"#,
             );
         }
         assert!(f.audit().contains("sandbox/widget"));
+        // Applying writes, so the api_read-only profile is refused before any call.
+        let out = f
+            .bare_command()
+            .current_dir(f.home.path())
+            .args([
+                "--provider",
+                "github",
+                "repo",
+                "settings",
+                "apply",
+                "sandbox/widget",
+            ])
+            .args(["--baseline", baseline.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_ne!(out.status.code(), Some(0));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("identity_operation_denied"));
     }
 
     #[test]
