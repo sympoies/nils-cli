@@ -4,7 +4,7 @@ use pretty_assertions::assert_eq;
 const NEXT: &str = "cleared-conversation";
 
 #[test]
-fn unowned_observation_and_noop_resume_do_not_mint_continuity() {
+fn fresh_records_and_noop_resume_do_not_mint_continuity_but_an_in_tui_clear_does() {
     let tmp = tempfile::tempdir().unwrap();
     let context = context(tmp.path());
     let fresh = seed_exited_session(&context, tmp.path());
@@ -18,18 +18,18 @@ fn unowned_observation_and_noop_resume_do_not_mint_continuity() {
         snapshot(&context, &tmux)["provider_continuity"],
         before["provider_continuity"]
     );
-    // A clear in the provider UI is observable, but was not performed by this
-    // lifecycle tool and therefore cannot extend an ownership proof.
+    // A clear typed in the provider UI carries clear-origin evidence from the
+    // same runtime, so it extends the chain exactly as the CLI clear does.
     claude_hook(
         &context,
         &launch,
         json!({"hook_event_name":"SessionStart","source":"clear","session_id":NEXT}),
     );
-    assert!(
-        snapshot(&context, &tmux)
-            .get("provider_continuity")
-            .is_none()
-    );
+    let links = snapshot(&context, &tmux)["provider_continuity"]["links"].clone();
+    let link = links.as_array().unwrap().last().unwrap();
+    assert_eq!(link["kind"], "clear");
+    assert_eq!(link["from_conversation"], CONVERSATION);
+    assert_eq!(link["to_conversation"], NEXT);
 }
 
 #[test]

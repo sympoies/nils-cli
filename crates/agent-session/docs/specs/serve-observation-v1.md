@@ -5,7 +5,7 @@ Part of [Serve API v1](serve-api-v1.md). Its scope and shared rules also apply h
 ## Health and session projections
 
 Running session snapshots may include identifier-only `provider_continuity`
-for daemon-owned clear, restart, and resume operations. Its schema, bounded
+for daemon-owned clear, restart, and resume operations and for an in-TUI Claude clear. Its schema, bounded
 chain, persistence, and relay ownership rules are defined by
 [Owned provider lifecycle continuity](coordination-federation-v1.md#owned-provider-lifecycle-continuity).
 

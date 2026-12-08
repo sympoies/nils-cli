@@ -1,6 +1,8 @@
 //! Provider-confirmed conversation transitions, independent of managed runtime identity.
 mod clear;
+mod native_clear;
 pub(crate) use clear::{ensure_input_available, input_fenced};
+pub(crate) use native_clear::observe_clear_hook;
 
 use std::{
     collections::BTreeMap,
@@ -169,6 +171,15 @@ pub(crate) fn observe_native(
     expected: &SessionRecord,
     session_id: &str,
 ) -> Result<(), CliError> {
+    observe(context, expected, session_id, None)
+}
+
+fn observe(
+    context: &CliContext,
+    expected: &SessionRecord,
+    session_id: &str,
+    link: Option<crate::provider_continuity::Kind>,
+) -> Result<(), CliError> {
     provider(expected)?;
     if !valid_id(session_id) {
         return Err(error(
@@ -181,7 +192,7 @@ pub(crate) fn observe_native(
     let current = load_session_record(context, &expected.id)?;
     ensure_same_session_identity(expected, &current)?;
     retain_observation(context, &current, session_id)?;
-    persist_locked(context, &current, session_id, false)
+    persist_locked(context, &current, session_id, false, link)
 }
 
 /// Preserve exact runtime-bound evidence without admitting a turn or changing
@@ -221,11 +232,14 @@ pub(crate) fn retain_observation(
     )
 }
 
+/// Persist the observed conversation. `link` is the continuity kind to record
+/// for a changed conversation; only an owned or clear-evidenced change has one.
 fn persist_locked(
     context: &CliContext,
     current: &SessionRecord,
     session_id: &str,
     recover: bool,
+    link: Option<crate::provider_continuity::Kind>,
 ) -> Result<(), CliError> {
     let agent = provider(current)?;
     let changed = current
@@ -245,6 +259,9 @@ fn persist_locked(
             extra: BTreeMap::new(),
         });
         next.updated_at = now;
+        if let Some(kind) = link {
+            crate::provider_continuity::append(current, &mut next, kind);
+        }
     }
     let attached = codex_app_server::thread_attached_path(current);
     let previous_binding = attached
@@ -579,7 +596,7 @@ fn transition(
         require_idle(context, &current)?;
     }
     if !clear {
-        persist_locked(context, &current, &session_id, true)?;
+        persist_locked(context, &current, &session_id, true, None)?;
     }
     let mut confirmed = load_session_record(context, &expected.id)?;
     if confirmed

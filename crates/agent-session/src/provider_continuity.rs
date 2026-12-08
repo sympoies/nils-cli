@@ -87,8 +87,9 @@ pub(crate) fn projection(record: &SessionRecord, status: &str) -> Option<Provide
     (status == "running").then(|| retained(record)).flatten()
 }
 
-/// Call only at an owned lifecycle mutation, under its record lock. Observing
-/// or rebinding a provider identity never calls this function.
+/// Call only at an owned lifecycle mutation or an observed same-runtime
+/// `clear` hook, under its record lock. Other observations and rebinds of a
+/// provider identity never call this function.
 pub(crate) fn append(previous: &SessionRecord, next: &mut SessionRecord, kind: Kind) {
     let endpoints = endpoint(previous).zip(endpoint(next));
     let proof = endpoints.and_then(

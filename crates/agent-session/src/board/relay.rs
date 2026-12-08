@@ -10,7 +10,7 @@
 
 use std::io::Read;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::coordination::delegation::{Use, authenticate_snapshot_first};
 use crate::coordination::remote::{self, Config};
@@ -26,6 +26,9 @@ const MAX_CODE_BYTES: usize = 64;
 const RELAY_DISABLED_CODE: &str = "board-relay-disabled";
 const RELAY_UNAVAILABLE_CODE: &str = "board-relay-unavailable";
 const QUERY_INVALID_CODE: &str = "board-query-invalid";
+const INCARNATION_CONFLICT: &str = "session-incarnation-conflict";
+const INCARNATION_CONFLICT_MESSAGE: &str =
+    "the board aggregator holds another incarnation of this session";
 
 fn relay_disabled() -> CliError {
     CliError::runtime(
@@ -53,19 +56,28 @@ fn relay_unauthorized() -> CliError {
 
 /// A principal-scoped aggregator's refusal of the calling session, which is
 /// not a credential failure: the aggregator could not scope the caller. Only
-/// the three relay ownership codes, each on its own status, are kept; the
-/// message is fixed so no aggregator text is trusted.
+/// the three relay ownership codes, each on its own status, are kept. The two
+/// 403 messages are fixed so no aggregator text is trusted; the 409 conflict
+/// carries the aggregator's own reason and recovery hint when each is a
+/// bounded single line, because only the aggregator knows how to recover.
 fn scope_refusal(status: u16, body: Option<&Value>) -> Option<CliError> {
     let code = body?.pointer("/error/code")?.as_str()?;
+    if (status, code) == (409, INCARNATION_CONFLICT) {
+        let error = &body?["error"];
+        let reason = sanitized_line(&error["message"])
+            .unwrap_or_else(|| INCARNATION_CONFLICT_MESSAGE.to_string());
+        // The edge's hint field is `error.hint`; `error.details.hint` is also read.
+        let details = sanitized_line(&error["hint"])
+            .or_else(|| sanitized_line(&error["details"]["hint"]))
+            .map(|hint| json!({ "hint": hint }));
+        return Some(CliError::data(code, reason, details));
+    }
     let message = match (status, code) {
         (403, "ownership-unknown") => {
             "the board aggregator cannot attribute this session to a principal"
         }
         (403, "machine-forbidden") => {
             "the board aggregator does not permit this session's board view from this machine"
-        }
-        (409, "session-incarnation-conflict") => {
-            "the board aggregator holds another incarnation of this session"
         }
         _ => return None,
     };
@@ -77,6 +89,35 @@ fn bounded_line(value: &Value) -> Option<&str> {
     let text = value.as_str()?.trim();
     (!text.is_empty() && text.len() <= MAX_MESSAGE_BYTES && !text.chars().any(char::is_control))
         .then_some(text)
+}
+
+/// Untrusted aggregator text made safe to print: ANSI escape sequences
+/// removed, other control characters turned into spaces, at most
+/// `MAX_MESSAGE_BYTES` bytes, and `None` when nothing is left.
+fn sanitized_line(value: &Value) -> Option<String> {
+    let mut text = String::new();
+    let mut chars = value.as_str()?.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.next_if_eq(&'[').is_some() {
+                // CSI: parameter and intermediate bytes, then one final byte.
+                while chars
+                    .next_if(|c| ('\u{20}'..='\u{3f}').contains(c))
+                    .is_some()
+                {}
+                chars.next_if(|c| ('\u{40}'..='\u{7e}').contains(c));
+            }
+        } else {
+            text.push(if c.is_control() { ' ' } else { c });
+        }
+    }
+    let mut end = text.trim().len().min(MAX_MESSAGE_BYTES);
+    let text = text.trim();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let text = text[..end].trim_end();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// A stable failure code shape: lowercase ASCII words joined by `-`.
@@ -254,7 +295,11 @@ pub(super) fn fetch(
     if code == super::DISABLED_CODE || code == RELAY_DISABLED_CODE {
         return Ok(None);
     }
-    Err(forwarded(code, &body["error"]["message"]))
+    let failure = forwarded(code, &body["error"]["message"]);
+    match bounded_line(&body["error"]["details"]["hint"]) {
+        Some(hint) if code == INCARNATION_CONFLICT => Err(failure.with_hint(hint)),
+        _ => Err(failure),
+    }
 }
 
 /// The daemon's failure, forwarded with its own code and message when both
@@ -308,11 +353,7 @@ mod tests {
     #[test]
     fn scope_refusals_need_their_exact_status_and_code() {
         let body = |code: &str| json!({"error": {"code": code, "message": "\u{1b}[2J untrusted"}});
-        for (status, code) in [
-            (403, "ownership-unknown"),
-            (403, "machine-forbidden"),
-            (409, "session-incarnation-conflict"),
-        ] {
+        for (status, code) in [(403, "ownership-unknown"), (403, "machine-forbidden")] {
             let error = scope_refusal(status, Some(&body(code)))
                 .expect(code)
                 .into_inner();
