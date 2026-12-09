@@ -287,6 +287,11 @@ or a new idempotency claim, and carry `native_module`:
   `provider-version-unsupported` or `provider-version-unreadable`.
 - `notice-transport-unsupported` for every other case, with `reason`
   `host-rule-disabled` or `unrecorded` (a runtime that recorded nothing).
+- `notice-native-unavailable` when the incarnation did mount the module but its
+  readiness fails (for example an older module build or a rebinding
+  conversation): `native_module` is `{attached: true, reason}` with `reason`
+  `module-readiness-unavailable` or `module-binding-mismatch`. Such an
+  incarnation is never reported as not attached.
 
 Existing identity, idle, empty-composer and used-key checks still take
 precedence. A fresh key refused at this boundary remains available for a
