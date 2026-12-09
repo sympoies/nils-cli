@@ -354,7 +354,8 @@ pub(crate) fn owned_state(
             review_state::ReviewStatePayload::ReviewLoop { state }
             | review_state::ReviewStatePayload::ReviewLoopCorrection { state, .. }
             | review_state::ReviewStatePayload::ReviewLoopAcceptance { state, .. }
-            | review_state::ReviewStatePayload::ReviewLoopSupersession { state, .. } => Some(state),
+            | review_state::ReviewStatePayload::ReviewLoopSupersession { state, .. }
+            | review_state::ReviewStatePayload::ReviewLoopRebase { state, .. } => Some(state),
             _ => None,
         })
 }

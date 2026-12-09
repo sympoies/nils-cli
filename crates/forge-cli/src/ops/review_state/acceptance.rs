@@ -190,6 +190,7 @@ pub fn apply(
             correction: None,
             supersession: None,
             acceptance: Some(receipt),
+            rebase: None,
         });
     }
     if latest.record_digest != request.stopped_record {
@@ -236,6 +237,7 @@ pub fn apply(
         correction: None,
         supersession: None,
         acceptance: Some(receipt),
+        rebase: None,
     })
 }
 
@@ -244,7 +246,8 @@ pub(crate) fn record_state(record: &ReviewStateRecord) -> Option<&ReviewLoopStat
         ReviewStatePayload::ReviewLoop { state }
         | ReviewStatePayload::ReviewLoopCorrection { state, .. }
         | ReviewStatePayload::ReviewLoopSupersession { state, .. }
-        | ReviewStatePayload::ReviewLoopAcceptance { state, .. } => Some(state),
+        | ReviewStatePayload::ReviewLoopAcceptance { state, .. }
+        | ReviewStatePayload::ReviewLoopRebase { state, .. } => Some(state),
         _ => None,
     }
 }

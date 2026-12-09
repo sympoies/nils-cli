@@ -17,16 +17,16 @@ use super::support::{CmdOutput, StubEnv, parse_envelope, run_forge_cli_in};
 
 const REVIEW_URL: &str = "https://github.com/acme/widgets/pull/7#pullrequestreview-1";
 
-struct Repo {
-    dir: TempDir,
+pub(super) struct Repo {
+    pub(super) dir: TempDir,
 }
 
 impl Repo {
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         self.dir.path()
     }
 
-    fn run(&self, args: &[&str]) -> std::process::Output {
+    pub(super) fn run(&self, args: &[&str]) -> std::process::Output {
         Command::new("git")
             .args(args)
             .current_dir(self.path())
@@ -40,7 +40,7 @@ impl Repo {
             .expect("spawn git")
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub(super) fn git(&self, args: &[&str]) -> String {
         let output = self.run(args);
         assert!(
             output.status.success(),
@@ -50,14 +50,14 @@ impl Repo {
         String::from_utf8(output.stdout).unwrap().trim().to_string()
     }
 
-    fn commit(&self, file: &str, content: &str) -> String {
+    pub(super) fn commit(&self, file: &str, content: &str) -> String {
         fs::write(self.path().join(file), content).unwrap();
         self.git(&["add", file]);
         self.git(&["commit", "-q", "-m", file]);
         self.git(&["rev-parse", "HEAD"])
     }
 
-    fn tree(&self, commit: &str) -> String {
+    pub(super) fn tree(&self, commit: &str) -> String {
         self.git(&["rev-parse", &format!("{commit}^{{tree}}")])
     }
 }

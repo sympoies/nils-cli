@@ -83,7 +83,8 @@ fn record_state(record: &ReviewStateRecord) -> Option<&ReviewLoopState> {
         ReviewStatePayload::ReviewLoop { state }
         | ReviewStatePayload::ReviewLoopCorrection { state, .. }
         | ReviewStatePayload::ReviewLoopAcceptance { state, .. }
-        | ReviewStatePayload::ReviewLoopSupersession { state, .. } => Some(state),
+        | ReviewStatePayload::ReviewLoopSupersession { state, .. }
+        | ReviewStatePayload::ReviewLoopRebase { state, .. } => Some(state),
         _ => None,
     }
 }
@@ -149,6 +150,7 @@ pub fn apply(
             correction: None,
             supersession: Some(receipt),
             acceptance: None,
+            rebase: None,
         });
     }
     if latest.record_digest != request.superseded_record {
@@ -192,6 +194,7 @@ pub fn apply(
         correction: None,
         supersession: Some(receipt),
         acceptance: None,
+        rebase: None,
     })
 }
 

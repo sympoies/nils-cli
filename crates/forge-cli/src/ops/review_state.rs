@@ -21,6 +21,7 @@ use crate::error::ForgeError;
 
 pub mod acceptance;
 pub mod correction;
+pub mod rebase;
 mod stopped_attempt;
 pub mod supersession;
 
@@ -185,6 +186,7 @@ pub struct ReviewLoopTransition {
     pub correction: Option<correction::CorrectionReceipt>,
     pub supersession: Option<supersession::SupersessionReceipt>,
     pub acceptance: Option<acceptance::AcceptanceReceipt>,
+    pub rebase: Option<rebase::RebaseReceipt>,
 }
 
 impl ReviewLoopTransition {
@@ -193,6 +195,12 @@ impl ReviewLoopTransition {
             return ReviewStatePayload::ReviewLoopAcceptance {
                 state: self.state,
                 acceptance,
+            };
+        }
+        if let Some(rebase) = self.rebase {
+            return ReviewStatePayload::ReviewLoopRebase {
+                state: self.state,
+                rebase,
             };
         }
         if let Some(supersession) = self.supersession {
@@ -232,6 +240,10 @@ pub enum ReviewStatePayload {
         state: ReviewLoopState,
         supersession: supersession::SupersessionReceipt,
     },
+    ReviewLoopRebase {
+        state: ReviewLoopState,
+        rebase: rebase::RebaseReceipt,
+    },
     ReviewHandoff {
         handoff: super::pr_review_handoff::ReviewHandoff,
     },
@@ -249,6 +261,7 @@ impl ReviewStatePayload {
             Self::ReviewLoopCorrection { .. } => "review-loop-correction",
             Self::ReviewLoopAcceptance { .. } => "review-loop-acceptance",
             Self::ReviewLoopSupersession { .. } => "review-loop-supersession",
+            Self::ReviewLoopRebase { .. } => "review-loop-rebase",
             Self::ReviewHandoff { .. } => "review-handoff",
             Self::ReviewSyncCarryOver { .. } => "review-sync-carry-over",
         }
@@ -402,6 +415,11 @@ pub fn state_comment_visible_metadata(record: &ReviewStateRecord) -> String {
                     .expect("validated supersession stop")
                     .attempted_head_sha
             )
+        ),
+        ReviewStatePayload::ReviewLoopRebase { state, rebase } => format!(
+            "Review ledger carried across a verified rebase from head {} to head {}; round, budgets and findings retained. A designated review of the new head is still required.",
+            short_sha(&rebase.from_head),
+            short_sha(&state.head_sha)
         ),
         ReviewStatePayload::ReviewLoopCorrection { state, correction } => format!(
             "Review correction recorded at head {}: {} omitted findings restored; prior history and budgets retained.{}",
@@ -706,7 +724,8 @@ pub fn parse_chain<'a>(
         if let ReviewStatePayload::ReviewLoop { state }
         | ReviewStatePayload::ReviewLoopCorrection { state, .. }
         | ReviewStatePayload::ReviewLoopAcceptance { state, .. }
-        | ReviewStatePayload::ReviewLoopSupersession { state, .. } = &record.payload
+        | ReviewStatePayload::ReviewLoopSupersession { state, .. }
+        | ReviewStatePayload::ReviewLoopRebase { state, .. } = &record.payload
         {
             validate_review_loop_state(state)?;
             let stopped_head_matches = state
@@ -846,6 +865,7 @@ pub fn parse_chain<'a>(
         }
         correction::validate_record(&ordered, record)?;
         supersession::validate_record(&ordered, record)?;
+        rebase::validate_record(&ordered, record)?;
         acceptance::validate_record(&ordered, record)?;
         ordered.push((*record).clone());
         let candidates = children
@@ -959,7 +979,8 @@ pub fn latest_review_loop_state(chain: &ReviewStateChain) -> Option<&ReviewLoopS
             ReviewStatePayload::ReviewLoop { state }
             | ReviewStatePayload::ReviewLoopCorrection { state, .. }
             | ReviewStatePayload::ReviewLoopAcceptance { state, .. }
-            | ReviewStatePayload::ReviewLoopSupersession { state, .. } => Some(state),
+            | ReviewStatePayload::ReviewLoopSupersession { state, .. }
+            | ReviewStatePayload::ReviewLoopRebase { state, .. } => Some(state),
             ReviewStatePayload::ReviewRunReceipt { .. }
             | ReviewStatePayload::ReviewHandoff { .. }
             | ReviewStatePayload::ReviewSyncCarryOver { .. } => None,
@@ -1012,6 +1033,7 @@ pub fn observe_review_loop(
             correction: None,
             supersession: None,
             acceptance: None,
+            rebase: None,
         });
     };
 
@@ -1065,6 +1087,7 @@ pub fn observe_review_loop(
             correction: None,
             supersession: None,
             acceptance: None,
+            rebase: None,
         });
     }
     if !head_changed {
@@ -1101,8 +1124,9 @@ pub fn observe_review_loop(
             "review_round_limit_exceeded",
             "review repair-round budget is exhausted",
             format!(
-                "round={next_round}; max_repair_rounds={}",
-                previous.budget.max_repair_rounds
+                "round={next_round}; max_repair_rounds={}; recovery=if the head was rebased without content change, record that first with forge-cli pr review-loop observe and a {} findings file (preview with --dry-run); a recorded budget stop is never carried",
+                previous.budget.max_repair_rounds,
+                rebase::INPUT_SCHEMA
             ),
         ));
     }
@@ -1214,6 +1238,7 @@ pub fn observe_review_loop(
         correction: None,
         supersession: None,
         acceptance: None,
+        rebase: None,
     })
 }
 

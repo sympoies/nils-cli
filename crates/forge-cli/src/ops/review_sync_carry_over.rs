@@ -2,6 +2,8 @@
 //! Admission re-derives every fact from content-addressed local git objects in
 //! an isolated repository; a recorded carry-over is audit evidence, never proof.
 
+use crate::ops::review_state::rebase::RebaseProof;
+use crate::ops::review_state::supersession::valid_sha;
 use serde::{Deserialize, Serialize};
 use std::process::Command;
 use std::time::Duration;
@@ -180,6 +182,106 @@ impl Objects {
             base_commit: (*base).to_string(),
             merge_tree,
         })
+    }
+
+    /// Prove `new_base..new_head` replays the reviewed `old_base..old_head`
+    /// without a content change: the clean three-way replay onto `new_base` is
+    /// exactly the new head's tree, and the aggregate patch is identical. Every
+    /// returned fact is recomputed here; errors are stable reason tokens.
+    pub(crate) fn verify_rebase(
+        &self,
+        old_base: &str,
+        old_head: &str,
+        new_base: &str,
+        new_head: &str,
+    ) -> Result<RebaseProof, &'static str> {
+        if ![old_base, old_head, new_base, new_head]
+            .iter()
+            .all(|sha| valid_sha(sha))
+            || old_head == new_head
+        {
+            return Err("not-a-rebase");
+        }
+        for (ancestor, commit, reason) in [
+            (old_base, old_head, "not-a-rebase"),
+            (new_base, new_head, "not-a-rebase"),
+            (old_base, new_base, "base-moved-backwards"),
+        ] {
+            match output(&mut self.git(&["merge-base", "--is-ancestor", ancestor, commit]))
+                .map(|out| out.status.code())
+            {
+                Some(Some(0)) => {}
+                Some(Some(1)) => return Err(reason),
+                _ => return Err("head-unavailable"),
+            }
+        }
+        let replay = output(&mut self.git(&[
+            "merge-tree",
+            "--write-tree",
+            "--no-messages",
+            "--merge-base",
+            old_base,
+            new_base,
+            old_head,
+        ]))
+        .ok_or("merge-unavailable")?;
+        match replay.status.code() {
+            Some(0) => {}
+            Some(1) => return Err("rebase-conflicted"),
+            _ => return Err("merge-unavailable"),
+        }
+        let tree = String::from_utf8_lossy(&replay.stdout)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        if Some(tree.as_str()) != self.commit_tree(new_head).as_deref() {
+            return Err("tree-mismatch");
+        }
+        let patch_id = self.patch_id(old_base, old_head)?;
+        if self.patch_id(new_base, new_head)? != patch_id {
+            return Err("patch-mismatch");
+        }
+        Ok(RebaseProof { tree, patch_id })
+    }
+
+    fn commit_tree(&self, commit: &str) -> Option<String> {
+        let raw = output(&mut self.git(&["cat-file", "commit", commit]))
+            .filter(|out| out.status.success())?;
+        let raw = String::from_utf8(raw.stdout).ok()?;
+        raw.lines()
+            .next()
+            .and_then(|line| line.strip_prefix("tree "))
+            .map(str::to_string)
+    }
+
+    /// `git patch-id --stable` of the whole `from..to` diff, read from a file
+    /// so the diff size never meets the output capture limit.
+    fn patch_id(&self, from: &str, to: &str) -> Result<String, &'static str> {
+        let path = self.dir.path().join("rebase.patch");
+        output(&mut self.git(&[
+            "diff-tree",
+            "-p",
+            "--binary",
+            "--no-renames",
+            &format!("--output={}", path.display()),
+            from,
+            to,
+        ]))
+        .filter(|out| out.status.success())
+        .ok_or("patch-unavailable")?;
+        let input = std::fs::File::open(&path).map_err(|_| "patch-unavailable")?;
+        let id = output(self.git(&["patch-id", "--stable"]).stdin(input))
+            .filter(|out| out.status.success())
+            .ok_or("patch-unavailable")?;
+        let id = String::from_utf8_lossy(&id.stdout);
+        let mut lines = id.lines();
+        match (lines.next().and_then(|l| l.split(' ').next()), lines.next()) {
+            (Some(id), None) if valid_sha(id) => Ok(id.to_string()),
+            // No change at all is not a reviewed change carried forward.
+            (None, None) => Err("empty-change"),
+            _ => Err("patch-unavailable"),
+        }
     }
 
     /// `commit` must already be history of the target branch tip.

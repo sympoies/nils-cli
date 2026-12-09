@@ -33,6 +33,10 @@ use super::*;
       stop requiring fresh maintainer approval at the new head; history stays intact.\n  \
       Proof is capped at 100 commits; complete record/comment size limits still apply.\n  \
       Earlier-assignment retries fail before writes; use approval/extension to resume.\n  \
+      5. A `forge-cli.review-loop-rebase.v1` object with `rebase` (from_record\n  \
+      digest, old_base, new_base) and no findings, before any plain observation\n  \
+      at the rebased head. Use explicit --expected-state. Local git objects must\n  \
+      prove a clean, content-neutral replay; only the reviewed head moves.\n  \
       OBSERVATION INVENTORY\n  \
       Delta input may omit terminal findings: their recorded dispositions are \
       retained. Include every previously open finding, even on the same head.\n  \
@@ -96,7 +100,7 @@ pub struct PrReviewLoopObserveArgs {
     /// Exact provider head SHA whose review observation is being appended.
     #[arg(long = "expected-head", value_name = "SHA", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub expected_head: String,
-    /// Merge envelope, observation array, correction, or stop supersession envelope.
+    /// Merge envelope, observation array, correction, stop supersession, or rebase envelope.
     /// Rows require lifecycle identity; see the help footer for exact schemas.
     #[arg(long = "findings-file", value_name = "PATH")]
     pub findings_file: String,

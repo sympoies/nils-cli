@@ -22,6 +22,7 @@ use crate::validations::{RuleVerdict, no_escaped_control_markdown, no_local_path
 mod acceptance_input;
 mod correction_input;
 mod extension_head;
+mod rebase_input;
 mod supersession_input;
 use correction_input::ObservationInput;
 
@@ -305,6 +306,7 @@ fn shape_prose(shape: &str) -> &str {
         "acceptance-envelope" => "approved terminal acceptance envelope",
         "correction-envelope" => "chain-bound correction envelope",
         "supersession-envelope" => "chain-bound supersession envelope",
+        "rebase-envelope" => "chain-bound rebase envelope",
         _ => "bare observation array",
     }
 }
@@ -379,6 +381,11 @@ fn detect_findings_shape(value: &serde_json::Value) -> &'static str {
         == Some(review_state::supersession::INPUT_SCHEMA)
     {
         return "supersession-envelope";
+    }
+    if value.get("schema_version").and_then(|v| v.as_str())
+        == Some(review_state::rebase::INPUT_SCHEMA)
+    {
+        return "rebase-envelope";
     }
     let inner = value.get("data").unwrap_or(value);
     if inner.get("findings").is_some() {

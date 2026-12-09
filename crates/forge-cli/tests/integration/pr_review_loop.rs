@@ -34,6 +34,9 @@ mod applied_extension;
 #[path = "pr_review_loop/fixed_retry.rs"]
 mod fixed_retry;
 
+#[path = "pr_review_loop/rebase.rs"]
+mod rebase;
+
 /// A `gh` stub that answers `pr view` with a fixed head and records every
 /// invocation, so a test can prove no mutation was attempted.
 fn gh_stub_with_head(stub: &StubEnv, head: &str) -> String {
