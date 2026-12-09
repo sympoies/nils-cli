@@ -1,5 +1,6 @@
 //! A confirmed clear rebinds the native notice runtime to the new provider
-//! session, so the next mailbox wake still delivers natively (#4510).
+//! session, so the next mailbox wake still delivers natively (#4510), whichever
+//! order the host reports the old conversation's end and the new one's start.
 use super::composer::module_trace;
 use super::*;
 use pretty_assertions::assert_eq;
@@ -7,13 +8,14 @@ use pretty_assertions::assert_eq;
 /// Starts the synthetic native module in the clear lifecycle and returns once
 /// the module finished the clear events and is polling again. Whether it
 /// rebound to the new provider session id is the test's own assertion.
-fn clear_module_peer(fixture: &super::super::Fixture) -> std::process::Child {
+fn clear_module_peer(fixture: &super::super::Fixture, order: &str) -> std::process::Child {
     let (module, _) = bind_modeled_peer(fixture);
     let mut command = nils_test_support::node::command();
     command
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-notice-clear.mjs"))
         .arg(fixture.root())
         .arg(module)
+        .arg(order)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -35,8 +37,15 @@ fn clear_module_peer(fixture: &super::super::Fixture) -> std::process::Child {
 
 #[test]
 fn claude_notice_confirmed_clear_rebinds_and_delivers_the_next_notice() {
+    // `end-only` is a host that reports no second start after a clear.
+    for order in ["end-start", "start-end", "end-only"] {
+        confirmed_clear_rebinds(order);
+    }
+}
+
+fn confirmed_clear_rebinds(order: &str) {
     let fixture = super::super::Fixture::new("claude");
-    let module = clear_module_peer(&fixture);
+    let module = clear_module_peer(&fixture, order);
     let root = fixture.root();
     // The rebind contract: a confirmed clear leaves ready.json bound to the
     // new provider session id, never the stale pre-clear identity. Delivery
@@ -49,7 +58,7 @@ fn claude_notice_confirmed_clear_rebinds_and_delivers_the_next_notice() {
     assert_eq!(
         ready["binding"]["provider_session_id"],
         json!("provider-two"),
-        "the notice runtime must rebind to the new provider session id after a confirmed clear"
+        "the notice runtime must rebind to the new provider session id after a confirmed clear ({order})"
     );
     // The daemon confirms the clear: the record and the provider transcript
     // move to the new conversation the rebound module observes.

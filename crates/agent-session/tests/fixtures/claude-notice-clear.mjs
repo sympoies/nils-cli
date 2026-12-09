@@ -1,6 +1,9 @@
 // Rebind the mounted module across a confirmed clear: the conversation
 // restarts under a new provider session id, so the module must rebind and the
-// next mailbox notice must deliver natively on the new binding.
+// next mailbox notice must deliver natively on the new binding. The host does
+// not promise an order between the old conversation's session.end and the new
+// one's session.start, so the lifecycle order is a parameter: `end-start`,
+// `start-end`, or `end-only` (no second session.start at all).
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -8,14 +11,16 @@ import http from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const [root, module] = process.argv.slice(2);
+const [root, module, order] = process.argv.slice(2);
 const boot = JSON.parse(await fs.readFile(join(module, 'bootstrap.json'), 'utf8'));
 const source = await fs.readFile(join(module, 'hooks/register.js'), 'utf8');
 const { register } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 const hooks = new Map();
 register((event, callback) => hooks.set(event, callback));
 const trace = { authorizations: 0, submits: [], reports: [] };
-let tick;
+// Timers the module started and has not cancelled; one tick runs every live one.
+const timers = new Set();
+const tick = () => { for (const timer of [...timers]) timer.callback(); };
 // Async native calls in flight. After the sender returns, the module is drained
 // once none remain, so a late bridge reply is never mistaken for a missing offer.
 let busy = 0;
@@ -56,7 +61,11 @@ const api = {
     surfaces: async () => ['terminal'],
   },
   prompt,
-  clock: { every(_ms, callback) { tick = callback; return { cancel() {} }; } },
+  clock: { every(_ms, callback) {
+    const timer = { callback, cancel() { timers.delete(timer); } };
+    timers.add(timer);
+    return timer;
+  } },
   http: {
     fetch: tracked(async (url, options) => {
       const path = new URL(url).pathname;
@@ -85,13 +94,28 @@ const api = {
   },
 };
 const start = () => hooks.get('session.start')(api, { isInteractive: true, surface: 'terminal' }, async e => e);
+// The host reports the conversation that ended, not the one that replaced it.
+const end = sessionId => hooks.get('session.end')(api, { reason: 'clear', sessionId }, async e => e);
+const boundTo = async () => JSON.parse(await fs.readFile(join(module, 'ready.json'), 'utf8')).binding?.provider_session_id;
 await start();
-const first = JSON.parse(await fs.readFile(join(module, 'ready.json'), 'utf8'));
-assert.equal(first.binding?.provider_session_id, 'provider-one');
+assert.equal(await boundTo(), 'provider-one');
 // A confirmed clear restarts the conversation under a new provider session id.
 providerSession = 'provider-two';
-await hooks.get('session.end')(api, {}, async e => e);
-await start();
+if (order === 'end-start') {
+  await end('provider-one');
+  await start();
+} else if (order === 'start-end') {
+  await start();
+  await end('provider-one');
+} else {
+  assert.equal(order, 'end-only');
+  await end('provider-one');
+  // No second start: only the module's own polling can notice the new conversation.
+  for (let i = 0; i < 500 && await boundTo() !== 'provider-two'; i++) {
+    tick();
+    await delay(2);
+  }
+}
 // Tell the test the module finished the clear lifecycle and is polling again.
 // Whether it rebound to the new provider session id is the test's assertion.
 await fs.writeFile(join(root, 'module-clear-ready'), '');
@@ -113,5 +137,5 @@ while (!done) {
 assert.ok(done, 'sender finished before the module completed the synthetic offer: '
   + JSON.stringify({ trace, busy }));
 await delay(10);
-await hooks.get('session.end')(api, {}, async e => e);
+await end(providerSession);
 console.log(JSON.stringify(trace));

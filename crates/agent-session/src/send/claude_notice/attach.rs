@@ -162,11 +162,43 @@ pub(crate) fn mailbox_text_reason(
     unavailable::text_reason(context, session, &dir)
 }
 
+/// A module this incarnation did mount that is not ready (an older module build,
+/// a rebinding conversation, a changed binding) is never "not attached": the
+/// caller must not read it as a launch that has no native module.
+fn mounted_not_ready(context: &CliContext, session: &SessionRecord) -> Option<CliError> {
+    let dir = runtime::module_dir(&context.state_dir, session).ok()?;
+    if !runtime::existing_private_dir(&dir)
+        || runtime::private_read(&dir.join("bootstrap.json"), 4096).is_err()
+    {
+        return None;
+    }
+    let error = runtime::require_readiness(context, session).err()?;
+    let reason = match error.details()?.get("reason")?.as_str()? {
+        "module-readiness-unavailable" => "module-readiness-unavailable",
+        "module-binding-mismatch" => "module-binding-mismatch",
+        _ => return None,
+    };
+    Some(CliError::runtime(
+        "notice-native-unavailable",
+        format!("native notice module is attached but not ready: {reason}"),
+        Some(
+            json!({"id":session.id,"guard":"transport","stage":"admission","atomic":false,
+            "pasted":false,"submitted":false,"reason":reason,
+            "native_module":{"attached":true,"reason":reason}}),
+        ),
+    ))
+}
+
 /// The admission refusal for a Claude notice that has no attached native
 /// module. It precedes every claim and input and adds no retry or fallback
 /// permission; the code separates a version problem from every other cause.
 pub(crate) fn refusal(context: &CliContext, session: &SessionRecord) -> CliError {
     let recorded = read(context, session);
+    if recorded.is_none()
+        && let Some(error) = mounted_not_ready(context, session)
+    {
+        return error;
+    }
     let (code, message) = match &recorded {
         Some(recorded) if recorded.reason.version_related() => (
             "notice-native-version-unsupported",

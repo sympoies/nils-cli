@@ -10,6 +10,8 @@ mod capacity;
 mod clear;
 #[path = "claude_notice/composer.rs"]
 mod composer;
+#[path = "claude_notice/not_ready.rs"]
+mod not_ready;
 #[path = "claude_notice/refusals.rs"]
 mod refusals;
 use std::fs;
