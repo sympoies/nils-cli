@@ -17,6 +17,12 @@ use nils_test_support::{EnvGuard, GlobalStateLock};
 use pretty_assertions::assert_eq;
 
 fn failed_runtime(context: &CliContext, root: &Path, tmux: &Path, bound: bool) -> SessionRecord {
+    let record = launched_runtime(context, root, tmux, bound);
+    fail_authentication(context, &record);
+    record
+}
+
+fn launched_runtime(context: &CliContext, root: &Path, tmux: &Path, bound: bool) -> SessionRecord {
     seed_exited_session(context, root);
     let launch = running_session(context, tmux);
     session_ready(context, &launch);
@@ -25,16 +31,19 @@ fn failed_runtime(context: &CliContext, root: &Path, tmux: &Path, bound: bool) -
         crate::claude_account::bind_initial(&mut record, "alpha", "explicit").unwrap();
         crate::write_session_record(context, &record).unwrap();
     }
+    record
+}
+
+fn fail_authentication(context: &CliContext, record: &SessionRecord) {
     crate::auth_incident::observe(
         context,
-        &record,
+        record,
         "synthetic-auth-failure",
         crate::auth_incident::AuthSource::ClaudeStopFailure,
         crate::activity::Confidence::Authoritative,
         &jiff::Timestamp::now().to_string(),
     )
     .unwrap();
-    record
 }
 
 type BrokerFixture = (EnvGuard, [EnvGuard; 2]);
