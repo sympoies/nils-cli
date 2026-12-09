@@ -515,6 +515,12 @@ fn unproven_or_unclean_rebases_are_refused_without_append() {
             ..base
         },
         Case {
+            name: "claimed new base older than the head's merge base with the target",
+            new_base: &clean.old_base,
+            reason: "base-not-on-target",
+            ..base
+        },
+        Case {
             name: "base moved backwards",
             s: &backwards,
             dir: backwards.repo.path(),

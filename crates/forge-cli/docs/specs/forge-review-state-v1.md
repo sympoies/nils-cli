@@ -855,16 +855,19 @@ for deleted tests, assertion changes and new skips in the PR comparison.
     must have no hard stop and no open blocking finding. The same
     designated-writer gate as `observe` applies, and a delivery outcome body is
     refused.
-  - The command verifies the rebase from the caller's local git objects in an
-    isolated repository: `old_base` is an ancestor of A, `new_base` is an
-    ancestor of B and descends from `old_base`, `old_base` is the unique merge
-    base of A with both the recorded review base (the latest rebase's
-    `new_base`, else the latest assignment's `base_sha`) and `new_base`, so the
-    replay is exactly the reviewed diff (a claimed base older than it could
-    re-apply target history the target later reverted), the clean three-way replay
-    `git merge-tree --write-tree --merge-base old_base new_base A` equals B's
-    tree, the aggregate `git patch-id --stable` of `old_base..A` equals that of
-    `new_base..B`, and `new_base` is history of the provider base branch tip.
+  - Neither base is taken from the caller: both are derived, and the envelope's
+    values must equal them. `old_base` is the unique `git merge-base --all` of
+    A and the recorded review base (the latest rebase's `new_base`, else the
+    latest assignment's `base_sha`); `new_base` is the unique merge base of B
+    and the provider base branch tip. A claimed base older than these could
+    re-apply target history the target later reverted.
+  - The command then verifies the rebase from the caller's local git objects
+    in an isolated repository: `old_base` is an ancestor of A and of
+    `new_base`, which is an ancestor of B; `old_base` is also the unique merge
+    base of A and `new_base`; the clean three-way replay `git merge-tree
+    --write-tree --merge-base old_base new_base A` equals B's tree; and the
+    aggregate `git patch-id --stable` of `old_base..A` equals that of
+    `new_base..B`.
   - A conflict-resolved, edited, or otherwise content-changing rebase, a base
     moving backwards, missing objects, git failures, or a stale or implicit tip
     (`--auto-state`) fail as `review_rebase_invalid` and append nothing; the

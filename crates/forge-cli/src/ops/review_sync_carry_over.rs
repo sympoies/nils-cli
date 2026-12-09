@@ -185,22 +185,31 @@ impl Objects {
     }
 
     /// Prove `new_base..new_head` replays the reviewed `old_base..old_head`
-    /// without a content change: `old_base` is the unique merge base of the
-    /// reviewed head with both the ledger's `reviewed_base` and `new_base`, the
-    /// clean three-way replay onto `new_base` is
-    /// exactly the new head's tree, and the aggregate patch is identical. Every
-    /// returned fact is recomputed here; errors are stable reason tokens.
+    /// without a content change. Neither base is taken on trust: `old_base`
+    /// must be the unique merge base of the reviewed head with the ledger's
+    /// `reviewed_base` (and with `new_base`), and `new_base` the unique merge
+    /// base of the new head with the provider `target` tip. The clean three-way
+    /// replay onto `new_base` must be exactly the new head's tree, and the
+    /// aggregate patch identical. Errors are stable reason tokens.
     pub(crate) fn verify_rebase(
         &self,
         reviewed_base: &str,
+        target: &str,
         old_base: &str,
         old_head: &str,
         new_base: &str,
         new_head: &str,
     ) -> Result<RebaseProof, &'static str> {
-        if ![reviewed_base, old_base, old_head, new_base, new_head]
-            .iter()
-            .all(|sha| valid_sha(sha))
+        if ![
+            reviewed_base,
+            target,
+            old_base,
+            old_head,
+            new_base,
+            new_head,
+        ]
+        .iter()
+        .all(|sha| valid_sha(sha))
             || old_head == new_head
         {
             return Err("not-a-rebase");
@@ -218,18 +227,20 @@ impl Objects {
                 _ => return Err("head-unavailable"),
             }
         }
-        // The reviewed change is `merge-base..old_head` against the base the
-        // ledger recorded at review time. Any other claimed base (older, or
-        // shared with a rewound new base) would widen the replay, re-applying
-        // target history the target later reverted under an unchanged patch-id.
-        for (other, reason) in [
-            (reviewed_base, "base-not-reviewed"),
-            (new_base, "base-not-merge-base"),
+        // Both bases are derived, the caller's values only have to match. The
+        // reviewed change is `merge-base..old_head` against the base the ledger
+        // recorded at review time; any other claimed base (older, or rewound
+        // with the new base) would widen the replay and re-apply target history
+        // the target later reverted under an unchanged patch-id.
+        for (head, other, expected, reason) in [
+            (old_head, reviewed_base, old_base, "base-not-reviewed"),
+            (old_head, new_base, old_base, "base-not-merge-base"),
+            (new_head, target, new_base, "base-not-on-target"),
         ] {
-            let bases = output(&mut self.git(&["merge-base", "--all", old_head, other]))
+            let bases = output(&mut self.git(&["merge-base", "--all", head, other]))
                 .filter(|out| out.status.success())
                 .ok_or("head-unavailable")?;
-            if String::from_utf8_lossy(&bases.stdout).trim_end() != old_base {
+            if String::from_utf8_lossy(&bases.stdout).trim_end() != expected {
                 return Err(reason);
             }
         }

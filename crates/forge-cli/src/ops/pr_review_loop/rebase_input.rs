@@ -22,8 +22,8 @@ pub(super) fn parse(value: &serde_json::Value) -> Result<RebaseRequest, ForgeErr
 
 /// Verify the rebase from the caller's local git objects, then derive the
 /// transition. Heads come from the ledger and `--expected-head` (already equal
-/// to the provider head); the new base must be target-branch history, so a
-/// forged base cannot carry content the reviewer never saw.
+/// to the provider head); both bases are derived from the ledger's review base
+/// and the provider base tip, and the envelope's bases must equal them.
 pub(super) fn transition<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
@@ -47,19 +47,17 @@ pub(super) fn transition<R: BackendRunner>(
     }
     let from_head = rebase::source(chain, request)?.head_sha.clone();
     let reviewed_base = rebase::reviewed_base(chain)?;
+    let target = super::super::pr_review_handoff::provider_base(runner, ctx, args.id)?;
     let objects = crate::ops::review_sync_carry_over::Objects::open().map_err(rebase::unproven)?;
     let proof = objects
         .verify_rebase(
             reviewed_base,
+            &target,
             &request.old_base,
             &from_head,
             &request.new_base,
             &args.expected_head,
         )
-        .map_err(rebase::unproven)?;
-    let target = super::super::pr_review_handoff::provider_base(runner, ctx, args.id)?;
-    objects
-        .verify_on_target(&request.new_base, &target)
         .map_err(rebase::unproven)?;
     rebase::apply(
         chain,
