@@ -46,9 +46,11 @@ pub(super) fn transition<R: BackendRunner>(
         ));
     }
     let from_head = rebase::source(chain, request)?.head_sha.clone();
+    let reviewed_base = rebase::reviewed_base(chain)?;
     let objects = crate::ops::review_sync_carry_over::Objects::open().map_err(rebase::unproven)?;
     let proof = objects
         .verify_rebase(
+            reviewed_base,
             &request.old_base,
             &from_head,
             &request.new_base,

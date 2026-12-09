@@ -186,17 +186,19 @@ impl Objects {
 
     /// Prove `new_base..new_head` replays the reviewed `old_base..old_head`
     /// without a content change: `old_base` is the unique merge base of the
-    /// reviewed head and `new_base`, the clean three-way replay onto `new_base` is
+    /// reviewed head with both the ledger's `reviewed_base` and `new_base`, the
+    /// clean three-way replay onto `new_base` is
     /// exactly the new head's tree, and the aggregate patch is identical. Every
     /// returned fact is recomputed here; errors are stable reason tokens.
     pub(crate) fn verify_rebase(
         &self,
+        reviewed_base: &str,
         old_base: &str,
         old_head: &str,
         new_base: &str,
         new_head: &str,
     ) -> Result<RebaseProof, &'static str> {
-        if ![old_base, old_head, new_base, new_head]
+        if ![reviewed_base, old_base, old_head, new_base, new_head]
             .iter()
             .all(|sha| valid_sha(sha))
             || old_head == new_head
@@ -216,14 +218,20 @@ impl Objects {
                 _ => return Err("head-unavailable"),
             }
         }
-        // The reviewed change is `merge-base..old_head`, as the provider showed
-        // it. An older claimed base would widen the replay, re-applying target
-        // history the new base dropped (a revert) under an unchanged patch-id.
-        let bases = output(&mut self.git(&["merge-base", "--all", old_head, new_base]))
-            .filter(|out| out.status.success())
-            .ok_or("head-unavailable")?;
-        if String::from_utf8_lossy(&bases.stdout).trim_end() != old_base {
-            return Err("base-not-merge-base");
+        // The reviewed change is `merge-base..old_head` against the base the
+        // ledger recorded at review time. Any other claimed base (older, or
+        // shared with a rewound new base) would widen the replay, re-applying
+        // target history the target later reverted under an unchanged patch-id.
+        for (other, reason) in [
+            (reviewed_base, "base-not-reviewed"),
+            (new_base, "base-not-merge-base"),
+        ] {
+            let bases = output(&mut self.git(&["merge-base", "--all", old_head, other]))
+                .filter(|out| out.status.success())
+                .ok_or("head-unavailable")?;
+            if String::from_utf8_lossy(&bases.stdout).trim_end() != old_base {
+                return Err(reason);
+            }
         }
         let replay = output(&mut self.git(&[
             "merge-tree",

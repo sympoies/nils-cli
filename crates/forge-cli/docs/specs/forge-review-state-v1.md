@@ -858,8 +858,10 @@ for deleted tests, assertion changes and new skips in the PR comparison.
   - The command verifies the rebase from the caller's local git objects in an
     isolated repository: `old_base` is an ancestor of A, `new_base` is an
     ancestor of B and descends from `old_base`, `old_base` is the unique merge
-    base of A and `new_base` (the reviewed diff; an older claimed base could
-    re-apply target history the new base reverted), the clean three-way replay
+    base of A with both the recorded review base (the latest rebase's
+    `new_base`, else the latest assignment's `base_sha`) and `new_base`, so the
+    replay is exactly the reviewed diff (a claimed base older than it could
+    re-apply target history the target later reverted), the clean three-way replay
     `git merge-tree --write-tree --merge-base old_base new_base A` equals B's
     tree, the aggregate `git patch-id --stable` of `old_base..A` equals that of
     `new_base..B`, and `new_base` is history of the provider base branch tip.

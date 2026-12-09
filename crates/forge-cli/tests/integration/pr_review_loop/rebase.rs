@@ -35,12 +35,17 @@ enum Shape {
     /// The target reverted a commit the reviewed head was based on, and the
     /// rebase names an older base so the replay re-applies the reverted change.
     Reapplied,
+    /// As `Reapplied`, but both claimed bases are the older target commit, so
+    /// it is the unique merge base of the reviewed head and the new base.
+    Rewound,
 }
 
 /// `old_base..old_head` is the reviewed change; `new_base..new_head` the
 /// rebased one, with the provider target tip at `new_base`.
 struct Rebased {
     repo: Repo,
+    /// The base the ledger's assignment recorded when the head was reviewed.
+    reviewed_base: String,
     old_base: String,
     old_head: String,
     new_base: String,
@@ -61,27 +66,36 @@ fn rebased(shape: Shape) -> Rebased {
         let new_head = repo.git(&["rev-parse", "HEAD"]);
         return Rebased {
             repo,
+            reviewed_base: old_base.clone(),
             old_base,
             old_head,
             new_base: root,
             new_head,
         };
     }
-    if let Shape::Reapplied = shape {
+    if let Shape::Reapplied | Shape::Rewound = shape {
         let reviewed_base = repo.commit("lib.txt", "lib\n");
         repo.git(&["checkout", "-q", "-b", "feat"]);
         let old_head = repo.commit("feature.txt", "feature\n");
         repo.git(&["checkout", "-q", "main"]);
         repo.git(&["revert", "--no-edit", &reviewed_base]);
-        let new_base = repo.git(&["rev-parse", "HEAD"]);
-        repo.git(&["rebase", "-q", "--onto", &new_base, &root, "feat"]);
-        let new_head = repo.git(&["rev-parse", "HEAD"]);
-        assert!(
-            repo.path().join("lib.txt").exists(),
-            "the replay re-applies the reverted change"
-        );
+        let (new_base, new_head) = if let Shape::Rewound = shape {
+            // The reviewed tree, re-parented onto the older target commit.
+            let tree = format!("{old_head}^{{tree}}");
+            let head = repo.git(&["commit-tree", &tree, "-p", &root, "-m", "rewound"]);
+            (root.clone(), head)
+        } else {
+            let new_base = repo.git(&["rev-parse", "HEAD"]);
+            repo.git(&["rebase", "-q", "--onto", &new_base, &root, "feat"]);
+            assert!(
+                repo.path().join("lib.txt").exists(),
+                "the replay re-applies the reverted change"
+            );
+            (new_base, repo.git(&["rev-parse", "HEAD"]))
+        };
         return Rebased {
             repo,
+            reviewed_base,
             old_base: root,
             old_head,
             new_base,
@@ -120,6 +134,7 @@ fn rebased(shape: Shape) -> Rebased {
     let new_head = repo.git(&["rev-parse", "HEAD"]);
     Rebased {
         repo,
+        reviewed_base: root.clone(),
         old_base: root,
         old_head,
         new_base,
@@ -143,7 +158,7 @@ fn ledger(s: &Rebased, state: ReviewLoopState) -> Vec<ReviewStateRecord> {
         coordinator_digest: review_state::sha256_digest(b"worker-session"),
         reviewer_digest: review_state::sha256_digest(b"reviewer-session"),
         review_author: "review-app[bot]".into(),
-        base_sha: s.old_base.clone(),
+        base_sha: s.reviewed_base.clone(),
         assigned_head: s.old_head.clone(),
         returned_reason: None,
         assignment_generation: 1,
@@ -431,6 +446,7 @@ fn unproven_or_unclean_rebases_are_refused_without_append() {
     }];
     let backwards = rebased(Shape::Backwards);
     let reapplied = rebased(Shape::Reapplied);
+    let rewound = rebased(Shape::Rewound);
     let clean = rebased(Shape::Clean);
     let later = {
         clean.repo.git(&["checkout", "-q", "main"]);
@@ -508,12 +524,21 @@ fn unproven_or_unclean_rebases_are_refused_without_append() {
             ..base
         },
         Case {
+            name: "both claimed bases rewound before a reverted target change",
+            s: &rewound,
+            dir: rewound.repo.path(),
+            new_base: &rewound.new_base,
+            target: &rewound.reviewed_base,
+            reason: "base-not-reviewed",
+            ..base
+        },
+        Case {
             name: "older claimed base re-applies a reverted target change",
             s: &reapplied,
             dir: reapplied.repo.path(),
             new_base: &reapplied.new_base,
             target: &reapplied.new_base,
-            reason: "base-not-merge-base",
+            reason: "base-not-reviewed",
             ..base
         },
         Case {

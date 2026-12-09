@@ -122,6 +122,22 @@ pub fn source<'a>(
     Ok(state)
 }
 
+/// The target commit the current reviewed head was reviewed against: the
+/// latest rebase's new base, else the latest assignment's recorded base. Both
+/// caller-supplied bases are checked against it, never trusted on their own.
+pub fn reviewed_base(chain: &ReviewStateChain) -> Result<&str, ForgeError> {
+    chain
+        .records
+        .iter()
+        .rev()
+        .find_map(|record| match &record.payload {
+            ReviewStatePayload::ReviewLoopRebase { rebase, .. } => Some(rebase.new_base.as_str()),
+            ReviewStatePayload::ReviewHandoff { handoff } => Some(handoff.base_sha.as_str()),
+            _ => None,
+        })
+        .ok_or_else(|| invalid("rebase requires a recorded review base", None))
+}
+
 pub fn apply(
     chain: &ReviewStateChain,
     head: &str,
