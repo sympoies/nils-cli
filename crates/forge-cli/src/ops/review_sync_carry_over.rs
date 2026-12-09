@@ -185,7 +185,8 @@ impl Objects {
     }
 
     /// Prove `new_base..new_head` replays the reviewed `old_base..old_head`
-    /// without a content change: the clean three-way replay onto `new_base` is
+    /// without a content change: `old_base` is the unique merge base of the
+    /// reviewed head and `new_base`, the clean three-way replay onto `new_base` is
     /// exactly the new head's tree, and the aggregate patch is identical. Every
     /// returned fact is recomputed here; errors are stable reason tokens.
     pub(crate) fn verify_rebase(
@@ -214,6 +215,15 @@ impl Objects {
                 Some(Some(1)) => return Err(reason),
                 _ => return Err("head-unavailable"),
             }
+        }
+        // The reviewed change is `merge-base..old_head`, as the provider showed
+        // it. An older claimed base would widen the replay, re-applying target
+        // history the new base dropped (a revert) under an unchanged patch-id.
+        let bases = output(&mut self.git(&["merge-base", "--all", old_head, new_base]))
+            .filter(|out| out.status.success())
+            .ok_or("head-unavailable")?;
+        if String::from_utf8_lossy(&bases.stdout).trim_end() != old_base {
+            return Err("base-not-merge-base");
         }
         let replay = output(&mut self.git(&[
             "merge-tree",

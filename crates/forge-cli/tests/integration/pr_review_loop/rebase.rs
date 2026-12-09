@@ -32,6 +32,9 @@ enum Shape {
     Absorbed,
     /// Rebased onto an older target commit.
     Backwards,
+    /// The target reverted a commit the reviewed head was based on, and the
+    /// rebase names an older base so the replay re-applies the reverted change.
+    Reapplied,
 }
 
 /// `old_base..old_head` is the reviewed change; `new_base..new_head` the
@@ -61,6 +64,27 @@ fn rebased(shape: Shape) -> Rebased {
             old_base,
             old_head,
             new_base: root,
+            new_head,
+        };
+    }
+    if let Shape::Reapplied = shape {
+        let reviewed_base = repo.commit("lib.txt", "lib\n");
+        repo.git(&["checkout", "-q", "-b", "feat"]);
+        let old_head = repo.commit("feature.txt", "feature\n");
+        repo.git(&["checkout", "-q", "main"]);
+        repo.git(&["revert", "--no-edit", &reviewed_base]);
+        let new_base = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["rebase", "-q", "--onto", &new_base, &root, "feat"]);
+        let new_head = repo.git(&["rev-parse", "HEAD"]);
+        assert!(
+            repo.path().join("lib.txt").exists(),
+            "the replay re-applies the reverted change"
+        );
+        return Rebased {
+            repo,
+            old_base: root,
+            old_head,
+            new_base,
             new_head,
         };
     }
@@ -406,6 +430,7 @@ fn unproven_or_unclean_rebases_are_refused_without_append() {
         threads: Vec::new(),
     }];
     let backwards = rebased(Shape::Backwards);
+    let reapplied = rebased(Shape::Reapplied);
     let clean = rebased(Shape::Clean);
     let later = {
         clean.repo.git(&["checkout", "-q", "main"]);
@@ -480,6 +505,15 @@ fn unproven_or_unclean_rebases_are_refused_without_append() {
             new_base: &backwards.new_base,
             target: &backwards.old_base,
             reason: "base-moved-backwards",
+            ..base
+        },
+        Case {
+            name: "older claimed base re-applies a reverted target change",
+            s: &reapplied,
+            dir: reapplied.repo.path(),
+            new_base: &reapplied.new_base,
+            target: &reapplied.new_base,
+            reason: "base-not-merge-base",
             ..base
         },
         Case {
