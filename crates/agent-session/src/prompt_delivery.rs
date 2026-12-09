@@ -99,8 +99,12 @@ fn paste_prompt_file_observing(
     let submitted = (|| {
         let mut represented_text = response_context.map(|(_, text)| text.to_owned());
         if let Some(observe) = before_enter
-            && let Some(pane) = capture_visible_pane(tmux_bin, &target)
-            && let Some(rendered) = observe(&pane)
+            && let Some(rendered) = settle::settled_rendering(
+                || capture_visible_pane(tmux_bin, &target),
+                observe,
+                settle::SETTLE_READ_INTERVAL,
+                settle::SETTLE_MAX_READS,
+            )
         {
             represented_text = Some(rendered);
         }
@@ -363,5 +367,6 @@ pub(crate) mod compaction;
 pub(crate) mod image_composer;
 mod paste;
 pub(crate) mod post_paste;
+mod settle;
 #[cfg(test)]
 mod tests;

@@ -116,6 +116,10 @@ fn image_labels_may_be_followed_by_the_placeholder_of_a_collapsed_rest() {
         ("[Image #1][Image #2] [Pasted text #3 +3 lines]", 2),
         ("[Image #1] [Image #2][Pasted text #3 +3 lines]", 2),
         ("[Image #4] [Pasted text #5 +3 lines]", 1),
+        // Claude may count fewer extra lines than the remainder has line
+        // breaks, so any count from one up to that number is its placeholder.
+        ("[Image #1][Image #2] [Pasted text #3 +2 lines]", 2),
+        ("[Image #1][Image #2] [Pasted text #3 +1 lines]", 2),
     ] {
         assert_eq!(
             composer_image_label(&pane(shown), count, rest),
@@ -124,9 +128,9 @@ fn image_labels_may_be_followed_by_the_placeholder_of_a_collapsed_rest() {
         );
     }
     for (shown, count, rest) in [
-        // The placeholder counts newlines of the rest, not rows of the prompt.
-        ("[Image #1][Image #2] [Pasted text #3 +2 lines]", 2, rest),
+        // The count never exceeds the line breaks of the rest, and is never zero.
         ("[Image #1][Image #2] [Pasted text #3 +4 lines]", 2, rest),
+        ("[Image #1][Image #2] [Pasted text #3 +0 lines]", 2, rest),
         (
             "[Image #1][Image #2] [Pasted text #3 +3 lines]",
             2,
@@ -172,5 +176,86 @@ fn image_labels_may_be_followed_by_the_placeholder_of_a_collapsed_rest() {
     }
 }
 
+#[test]
+fn three_images_accept_a_placeholder_that_counts_fewer_lines_than_the_rest_breaks() {
+    let pane = |input: &str| format!("────────────────────\n❯ {input}\n────────────────────\n");
+    let rest = "one\n\ntwo\n\nthree";
+    let stuck = "[Image #1] [Image #2] [Image #3][Pasted text #4 +2 lines]";
+    assert_eq!(
+        composer_image_label(&pane(stuck), 3, rest),
+        Some(stuck.into())
+    );
+    for shown in [
+        "[Image #1] [Image #2] [Image #3][Pasted text #4 +5 lines]",
+        "[Image #1] [Image #2] [Image #3][Pasted text #4 +0 lines]",
+    ] {
+        assert_eq!(composer_image_label(&pane(shown), 3, rest), None, "{shown}");
+    }
+}
+
+#[test]
+fn a_composer_wrapped_inside_a_label_is_read_as_one_logical_input() {
+    // A 45-column pane breaks the row at the space inside the third label, so
+    // the continuation row is indented and the label is split across rows.
+    let wrapped = |first: &str, second: &str| {
+        format!("────────────────────\n❯\u{a0}{first}\n  {second}\n────────────────────\n")
+    };
+    let rest = "one\n\ntwo\n\nthree";
+    let joined = "[Image #13] [Image #14] [Image #15][Pasted text #16 +2 lines]";
+    assert_eq!(
+        composer_image_label(
+            &wrapped(
+                "[Image #13] [Image #14] [Image",
+                "#15][Pasted text #16 +2 lines]"
+            ),
+            3,
+            rest
+        ),
+        Some(joined.into())
+    );
+    // The break may also fall inside the placeholder itself.
+    assert_eq!(
+        composer_image_label(
+            &wrapped(
+                "[Image #13] [Image #14] [Image #15][Pasted",
+                "text #16 +2 lines]"
+            ),
+            3,
+            rest
+        ),
+        Some(joined.into())
+    );
+    for (first, second) in [
+        // Text beyond the one placeholder, or a count the rest cannot have.
+        (
+            "[Image #13] [Image #14] [Image",
+            "#15][Pasted text #16 +2 lines] more",
+        ),
+        (
+            "[Image #13] [Image #14] [Image",
+            "#15][Pasted text #16 +9 lines]",
+        ),
+        // The labels are not contiguous once joined.
+        (
+            "[Image #13] [Image #15] [Image",
+            "#16][Pasted text #17 +2 lines]",
+        ),
+    ] {
+        assert_eq!(
+            composer_image_label(&wrapped(first, second), 3, rest),
+            None,
+            "{first} / {second}"
+        );
+    }
+    // A continuation row must carry the composer's indent and hold text.
+    for pane in [
+        "────────────────────\n❯\u{a0}[Image #13] [Image #14] [Image\n#15][Pasted text #16 +2 lines]\n────────────────────\n",
+        "────────────────────\n❯\u{a0}[Image #13] [Image #14] [Image\n  \n  #15][Pasted text #16 +2 lines]\n────────────────────\n",
+    ] {
+        assert_eq!(composer_image_label(pane, 3, rest), None, "{pane:?}");
+    }
+}
+
 mod paste_bytes;
+mod settled;
 mod startup;

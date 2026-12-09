@@ -2,7 +2,8 @@
 //!
 //! Claude replaces each image path with an `[Image #N]` label and collapses a
 //! multi-line remainder into one `[Pasted text #M +K lines]` placeholder. `K`
-//! is the number of line breaks in that remainder, so four lines show `+3`.
+//! never exceeds the number of line breaks in that remainder, but Claude may
+//! count fewer, so the exact value is not part of the proof.
 use crate::send_submit;
 
 /// The text after `count` contiguous image labels, with labels numbered one
@@ -29,12 +30,14 @@ pub(super) fn after_image_labels(input: &str, count: usize) -> Option<&str> {
 }
 
 /// Whether `shown` is exactly one placeholder that stands for the multi-line
-/// `rest`. A single-line rest is never collapsed into a counted placeholder.
+/// `rest`: a count `K` with `1 <= K <=` the line breaks of `rest`. A
+/// single-line rest is never collapsed into a counted placeholder.
 pub(super) fn is_collapsed_rest(shown: &str, rest: &str) -> bool {
-    let extra_lines = rest.lines().count().saturating_sub(1);
-    extra_lines > 0
-        && send_submit::paste_marker_lines(shown.trim())
-            == Some(Some(u32::try_from(extra_lines).unwrap_or(u32::MAX)))
+    let line_breaks = rest.lines().count().saturating_sub(1);
+    matches!(
+        send_submit::paste_marker_lines(shown.trim()),
+        Some(Some(extra)) if usize::try_from(extra).is_ok_and(|extra| extra <= line_breaks)
+    )
 }
 
 /// Whether `input` is contiguous image labels followed by exactly one counted
