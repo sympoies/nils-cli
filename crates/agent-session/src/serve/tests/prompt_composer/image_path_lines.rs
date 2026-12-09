@@ -172,9 +172,17 @@ async fn idle_prompt_v2_submits_images_with_collapsed_text_once() {
 }
 
 #[tokio::test]
+async fn idle_prompt_v2_submits_a_placeholder_counting_fewer_lines_once() {
+    let shown = "[Image #1][Image #2] [Pasted text #3 +2 lines]";
+    let (status, body, enters) = send_image_path(COLLAPSED_PROMPT, shown, false).await;
+    assert_eq!(enters, "Enter\n", "response {status} {body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
 async fn prompt_v2_never_presses_enter_for_an_unproven_collapsed_composer() {
     for shown in [
-        "[Image #1][Image #2] [Pasted text #3 +2 lines]",
+        "[Image #1][Image #2] [Pasted text #3 +4 lines]",
         "[Image #1][Image #3] [Pasted text #4 +3 lines]",
         "[Image #1] [Pasted text #3 +3 lines]",
         "[Image #1][Image #2] [Pasted text #3 +3 lines] owner addition",
