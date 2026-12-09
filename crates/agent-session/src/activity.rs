@@ -3086,20 +3086,7 @@ pub(crate) fn ingest_provider_hook_input(
         && raw.get("agent_id").is_none()
         && let Some(session_id) = raw.get("session_id").and_then(Value::as_str)
     {
-        let record = load_session_record(context, id)?;
-        if record.agent != "claude"
-            || record
-                .runtime
-                .as_ref()
-                .is_none_or(|runtime| runtime.launch_id != runtime_id)
-        {
-            return Err(CliError::data(
-                "provider-hook-runtime-mismatch",
-                "provider hook runtime does not match the active session runtime",
-                None,
-            ));
-        }
-        crate::conversation::observe_native(context, &record, session_id)?;
+        crate::conversation::observe_clear_hook(context, id, runtime_id, session_id)?;
         return Ok(true);
     }
     if agent == AgentKind::Claude

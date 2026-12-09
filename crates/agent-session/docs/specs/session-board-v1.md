@@ -592,10 +592,10 @@ query from a managed session to the aggregator.
   envelope.
 - With federation unconfigured, the route fails with `board-relay-disabled`
   (HTTP 409) and makes no network call. An aggregator
-  [scope refusal](#principal-scope) keeps its own code with a fixed message
-  and the workspace data exit class: a 403 `ownership-unknown` or
-  `machine-forbidden` fails with that code (HTTP 422), and a 409
-  `session-incarnation-conflict` fails with that code (HTTP 409). Any other
+  [scope refusal](#principal-scope) keeps its own code and the workspace data
+  exit class: a 403 `ownership-unknown` or `machine-forbidden` fails with that
+  code and a fixed message (HTTP 422), and a 409 `session-incarnation-conflict`
+  fails with that code (HTTP 409). Any other
   aggregator 401 or 403 fails with `board-relay-unauthorized` (HTTP 502). An
   aggregator 400 whose
   [failure body](#aggregator-failures) carries `error.code`
@@ -604,6 +604,12 @@ query from a managed session to the aggregator.
   fixed message otherwise. Network failure, any other non-success status or
   code, an unreadable failure body, or an unexpected success schema fails with
   `board-relay-unavailable` (HTTP 502).
+- A 409 `session-incarnation-conflict` forwards the aggregator's
+  `error.message` and its hint (`error.hint`, else `error.details.hint`).
+  Each is untrusted: escape sequences and control characters are removed and
+  the text is capped at 256 bytes. A message with nothing left uses a fixed
+  message, and a missing hint stays absent. The hint travels as
+  `error.details.hint` on the route and as the CLI error hint.
 - No lock is held across the network call. The CLI never reads relay
   secrets; it reaches this route only through the private
   `coordination/daemon-endpoint.json`, as federated messaging does.

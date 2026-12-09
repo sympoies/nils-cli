@@ -100,9 +100,13 @@ Running sessions in the daemon's `GET /sessions` snapshot may publish
 ```
 
 Only an owned `clear`, `restart`, or `resume` on the same managed session id
-appends a link. Fresh records, provider imports, and adopted external
-conversations begin without links. A native provider observation or explicit
-`rebind` does not mint continuity. A no-op resume adds nothing; a failed
+appends a link, as does a Claude `/clear` typed in the provider UI: a
+`SessionStart` hook with `source` `clear` from the session's own live runtime,
+which keeps the runtime identity and binds a new provider conversation, appends
+the same `clear` link as `agent-session clear`. Fresh records, provider
+imports, and adopted external conversations begin without links. Any other
+native provider observation of a new conversation, and an explicit `rebind`,
+does not mint continuity. A no-op resume adds nothing; a failed
 relaunch that restores the previous record also restores its prior chain.
 
 `clear` changes the provider conversation; `restart` and `resume` preserve it

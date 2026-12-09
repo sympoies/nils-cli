@@ -784,6 +784,69 @@ fn aggregator_scope_refusals_keep_their_own_codes() {
 }
 
 #[test]
+fn aggregator_incarnation_conflict_forwards_its_reason_and_hint() {
+    // The 409 explains which incarnation the aggregator holds and how to
+    // recover; the daemon route and the CLI show both instead of a fixed line.
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let serve = fixture.serve(&["--board"], Some(&aggregator));
+    let route = format!("/sessions/{SESSION}/board/v1");
+    fixture.heartbeat();
+    let reason = "the aggregator holds the previous conversation of this session";
+    let hint = "run the documented repair for this session, then retry";
+    let conflict = |message: Value, hint: Value| {
+        json!({"ok": false, "error": {
+            "code": "session-incarnation-conflict", "message": message, "hint": hint,
+        }})
+    };
+
+    aggregator.reply_json(409, &conflict(json!(reason), json!(hint)));
+    let (status, body) = serve.get(&route, Some(CAPABILITY));
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["code"], "session-incarnation-conflict");
+    assert_eq!(body["error"]["message"], reason, "{body}");
+    assert_eq!(body["error"]["details"]["hint"], hint, "{body}");
+
+    aggregator.reply_json(409, &conflict(json!(reason), json!(hint)));
+    let output = fixture.board(&["--format", "json"]);
+    assert_eq!(output.code, 65, "stdout={}", output.stdout_text());
+    let error = error_of(&output);
+    assert_eq!(error["code"], "session-incarnation-conflict");
+    assert_eq!(error["message"], reason, "{error}");
+    assert_eq!(error["hint"], hint, "{error}");
+
+    // The edge may nest the hint under `details`. Aggregator text is printed to
+    // the operator, so escapes and control characters are removed and the
+    // length is capped; a message with nothing left falls back to the fixed one.
+    let noisy = format!("\u{1b}[31mred\u{1b}[0m\nline{}", "x".repeat(300));
+    aggregator.reply_json(
+        409,
+        &json!({"ok": false, "error": {
+            "code": "session-incarnation-conflict", "message": noisy,
+            "details": {"hint": "\u{7}run the repair"},
+        }}),
+    );
+    let output = fixture.board(&["--format", "json"]);
+    assert_eq!(output.code, 65, "stdout={}", output.stdout_text());
+    let error = error_of(&output);
+    let message = error["message"].as_str().unwrap();
+    assert!(message.starts_with("red line"), "{message}");
+    assert!(message.len() <= 256, "{}", message.len());
+    assert!(!message.chars().any(char::is_control), "{message}");
+    assert_eq!(error["hint"], "run the repair", "{error}");
+
+    aggregator.reply_json(409, &conflict(json!("\u{1b}[2J"), json!(7)));
+    let output = fixture.board(&["--format", "json"]);
+    assert_eq!(output.code, 65, "stdout={}", output.stdout_text());
+    let error = error_of(&output);
+    assert_eq!(
+        error["message"],
+        "the board aggregator holds another incarnation of this session"
+    );
+    assert!(error.get("hint").is_none(), "{error}");
+}
+
+#[test]
 fn relay_disabled_or_board_disabled_daemon_selects_local_mode() {
     let fixture = Fixture::new();
     let aggregator = Aggregator::start();
