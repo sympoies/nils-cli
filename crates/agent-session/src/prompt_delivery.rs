@@ -343,34 +343,24 @@ fn image_prompt(text: &str, cwd: &str) -> Option<(usize, String)> {
 }
 
 /// The observed composer, when it is exactly `count` consecutive image labels
-/// followed by the prompt's remaining text. Whitespace between them is the
+/// followed by the prompt's remaining text, or by the one placeholder Claude
+/// collapses a multi-line remainder into. Whitespace between them is the
 /// renderer's choice.
 fn composer_image_label(pane: &str, count: usize, rest: &str) -> Option<String> {
-    let input = send_submit::exact_composer_input("claude", pane)?;
-    let mut shown = input.as_str();
-    let mut previous: Option<u32> = None;
-    for _ in 0..count {
-        let (number, after) = shown
-            .trim_start()
-            .strip_prefix("[Image #")?
-            .split_once(']')?;
-        let number = (number.len() <= 10 && number.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| number.parse::<u32>().ok())
-            .flatten()
-            .filter(|n| *n > 0)?;
-        if previous.is_some_and(|last| last.checked_add(1) != Some(number)) {
-            return None;
-        }
-        previous = Some(number);
-        shown = after;
+    if let Some(input) = send_submit::exact_composer_input("claude", pane) {
+        let shown = image_composer::after_image_labels(&input, count)?;
+        return shown
+            .split_whitespace()
+            .eq(rest.split_whitespace())
+            .then_some(input);
     }
-    shown
-        .split_whitespace()
-        .eq(rest.split_whitespace())
-        .then_some(input)
+    let input = send_submit::claude_marked_composer(pane)?;
+    let shown = image_composer::after_image_labels(&input, count)?;
+    image_composer::is_collapsed_rest(shown, rest).then_some(input)
 }
 
 pub(crate) mod compaction;
+pub(crate) mod image_composer;
 mod paste;
 pub(crate) mod post_paste;
 #[cfg(test)]

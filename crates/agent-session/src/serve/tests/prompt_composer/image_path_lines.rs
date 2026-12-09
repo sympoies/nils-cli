@@ -1,22 +1,31 @@
 //! LF framing and guarded submission of Claude image-path prompts.
 use super::super::*;
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 
 const PROMPT: &str = "\"sample image.png\"\n> Describe the image.";
 const RENDERED: &str = "[Image #1]> Describe the image.";
 const ID: &str = "image-path-lines";
+/// Two images, then four lines Claude collapses into one placeholder.
+const COLLAPSED_PROMPT: &str =
+    "\"sample image.png\"\n\"second image.png\"\nfirst\nsecond\nthird\nfourth";
+const COLLAPSED: &str = "[Image #1][Image #2] [Pasted text #3 +3 lines]";
 
 /// Model the Claude composer only after a bracketed paste with intact LF rows.
 /// The startup paste-byte tests verify tmux's actual interpretation of the flags.
-fn image_path_tmux(dir: &Path, working: bool) -> (PathBuf, PathBuf, PathBuf) {
+fn image_path_tmux(
+    dir: &Path,
+    prompt: &str,
+    shown: &str,
+    working: bool,
+) -> (PathBuf, PathBuf, PathBuf) {
     let (bin, _) = recording_tmux(dir);
     let entered = dir.join("enters");
     let rendered = dir.join("rendered");
-    fs::write(dir.join("expected"), PROMPT).unwrap();
+    fs::write(dir.join("expected"), prompt).unwrap();
     fs::write(
         dir.join("after-enter"),
         if working {
-            QUEUED_CLAUDE_PANE.replace("Second queued message.", RENDERED)
+            QUEUED_CLAUDE_PANE.replace("Second queued message.", shown)
         } else {
             String::from("────────────────────\n❯ \n────────────────────\n")
         },
@@ -42,7 +51,7 @@ fn image_path_tmux(dir: &Path, working: bool) -> (PathBuf, PathBuf, PathBuf) {
     if [ -f "$fixture/enters" ]; then
       cat "$fixture/after-enter"
     elif [ -f "$fixture/rendered" ]; then
-      printf '────────────────────\n❯ %s\n────────────────────\n' '{RENDERED}'
+      printf '────────────────────\n❯ %s\n────────────────────\n' '{shown}'
     else
       printf '────────────────────\n❯ \n────────────────────\n'
     fi
@@ -61,11 +70,29 @@ fn image_path_tmux(dir: &Path, working: bool) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 async fn submit_image_path(working: bool) {
+    let (status, body, enters) = send_image_path(PROMPT, RENDERED, working).await;
+    assert_eq!(
+        enters, "Enter\n",
+        "expected exactly one Enter for the rendered image draft, response {status} {body}"
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["submitted"], true);
+    assert_eq!(body["data"]["queued"].as_bool().unwrap_or(false), working);
+}
+
+/// Send `prompt` to an idle session whose composer then shows `shown`.
+async fn send_image_path(
+    prompt: &str,
+    shown: &str,
+    working: bool,
+) -> (StatusCode, serde_json::Value, String) {
     let tmp = tempfile::TempDir::new().unwrap();
     let dir = tmp.path();
-    fs::write(dir.join("sample image.png"), b"synthetic").unwrap();
+    for name in ["sample image.png", "second image.png"] {
+        fs::write(dir.join(name), b"synthetic").unwrap();
+    }
     let launch = seed_claude_prompt_session(dir, ID);
-    let (tmux, rendered, entered) = image_path_tmux(dir, working);
+    let (tmux, rendered, entered) = image_path_tmux(dir, prompt, shown, working);
     let state = state(dir, Some(TOKEN), tmux);
     let mut record = load_session_record(&state.context, ID).unwrap();
     record.cwd = dir.to_str().unwrap().to_owned();
@@ -106,7 +133,7 @@ async fn submit_image_path(working: bool) {
             "/sessions/image-path-lines/prompt/v2",
             Some(TOKEN),
             json!({
-                "text": PROMPT,
+                "text": prompt,
                 "expected_session_incarnation": launch,
                 "request_id": "image-path-lines",
             }),
@@ -122,14 +149,8 @@ async fn submit_image_path(working: bool) {
     }
 
     assert!(rendered.exists(), "image draft requires bracketed LF rows");
-    assert_eq!(
-        fs::read_to_string(&entered).unwrap_or_default(),
-        "Enter\n",
-        "expected exactly one Enter for the rendered image draft, response {status} {body}"
-    );
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["data"]["submitted"], true);
-    assert_eq!(body["data"]["queued"].as_bool().unwrap_or(false), working);
+    let enters = fs::read_to_string(&entered).unwrap_or_default();
+    (status, body, enters)
 }
 
 #[tokio::test]
@@ -140,4 +161,27 @@ async fn idle_prompt_v2_submits_lf_framed_image_path_once() {
 #[tokio::test]
 async fn mid_turn_prompt_v2_queues_lf_framed_image_path_once() {
     submit_image_path(true).await;
+}
+
+#[tokio::test]
+async fn idle_prompt_v2_submits_images_with_collapsed_text_once() {
+    let (status, body, enters) = send_image_path(COLLAPSED_PROMPT, COLLAPSED, false).await;
+    assert_eq!(enters, "Enter\n", "response {status} {body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["submitted"], true);
+}
+
+#[tokio::test]
+async fn prompt_v2_never_presses_enter_for_an_unproven_collapsed_composer() {
+    for shown in [
+        "[Image #1][Image #2] [Pasted text #3 +2 lines]",
+        "[Image #1][Image #3] [Pasted text #4 +3 lines]",
+        "[Image #1] [Pasted text #3 +3 lines]",
+        "[Image #1][Image #2] [Pasted text #3 +3 lines] owner addition",
+        "[Image #1][Image #2] [Pasted text #3 +3 lines] [Pasted text #4 +3 lines]",
+    ] {
+        let (status, body, enters) = send_image_path(COLLAPSED_PROMPT, shown, false).await;
+        assert_eq!(enters, "", "{shown}: response {status} {body}");
+        assert_ne!(status, StatusCode::OK, "{shown}: {body}");
+    }
 }

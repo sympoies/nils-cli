@@ -2,6 +2,23 @@
 use super::{DIALOG_HINTS, claude_composer, styled_text};
 
 pub(crate) fn claude_paste_placeholder(pane: &str) -> Option<String> {
+    let input = claude_single_row_input(pane)?;
+    paste_marker_lines(&input)?;
+    Some(input)
+}
+
+/// The one-row composer input of a pane that holds an opaque paste marker, which
+/// `exact_composer_input` never accepts. The caller must judge the whole row.
+pub(crate) fn claude_marked_composer(pane: &str) -> Option<String> {
+    let input = claude_single_row_input(pane)?;
+    has_paste_marker(&input).then_some(input)
+}
+
+fn has_paste_marker(input: &str) -> bool {
+    super::compact(input).contains("[Pastedtext#")
+}
+
+fn claude_single_row_input(pane: &str) -> Option<String> {
     let (plain, _) = styled_text(pane)?;
     let lines: Vec<_> = plain.lines().collect();
     let (region, footer) = claude_composer(&lines)?;
@@ -18,19 +35,26 @@ pub(crate) fn claude_paste_placeholder(pane: &str) -> Option<String> {
         .strip_prefix([' ', '\u{a0}', '\u{2007}', '\u{202f}'])
         .unwrap_or(after)
         .trim_end_matches(' ');
-    let body = input.strip_prefix("[Pasted text #")?.strip_suffix(']')?;
+    Some(input.to_owned())
+}
+
+/// The extra-line count of one complete `[Pasted text #M +K lines]` marker, or
+/// `Some(None)` for the bare `[Pasted text #M]` form. Anything else is `None`.
+pub(crate) fn paste_marker_lines(marker: &str) -> Option<Option<u32>> {
+    let body = marker.strip_prefix("[Pasted text #")?.strip_suffix(']')?;
     let (number, lines) = body
         .split_once(" +")
         .map_or((body, None), |(number, count)| (number, Some(count)));
     let positive = |s: &str| {
-        !s.is_empty()
-            && s.bytes().all(|b| b.is_ascii_digit())
-            && s.parse::<u32>().is_ok_and(|n| n > 0)
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<u32>().ok())
+            .flatten()
+            .filter(|n| *n > 0)
     };
-    if !positive(number) || lines.is_some_and(|s| !s.strip_suffix(" lines").is_some_and(positive)) {
-        return None;
-    }
-    Some(input.to_owned())
+    positive(number)?;
+    lines
+        .map(|s| s.strip_suffix(" lines").and_then(positive))
+        .map_or(Some(None), |lines| lines.map(Some))
 }
 
 /// A mixed or wrapped marker is grounds for refusal, never paste ownership.
