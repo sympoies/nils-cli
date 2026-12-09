@@ -7,10 +7,12 @@ pub(crate) fn claude_paste_placeholder(pane: &str) -> Option<String> {
     Some(input)
 }
 
-/// The one-row composer input of a pane that holds an opaque paste marker, which
-/// `exact_composer_input` never accepts. The caller must judge the whole row.
+/// The logical composer input of a pane that holds an opaque paste marker,
+/// which `exact_composer_input` never accepts. A narrow pane wraps the input
+/// over indented continuation rows; the break replaces one space, so the rows
+/// join with exactly one. The caller must judge the whole input.
 pub(crate) fn claude_marked_composer(pane: &str) -> Option<String> {
-    let input = claude_single_row_input(pane)?;
+    let input = claude_wrapped_input(pane)?;
     has_paste_marker(&input).then_some(input)
 }
 
@@ -19,10 +21,18 @@ fn has_paste_marker(input: &str) -> bool {
 }
 
 fn claude_single_row_input(pane: &str) -> Option<String> {
+    claude_input_rows(pane, false)
+}
+
+fn claude_wrapped_input(pane: &str) -> Option<String> {
+    claude_input_rows(pane, true)
+}
+
+fn claude_input_rows(pane: &str, allow_wrapped: bool) -> Option<String> {
     let (plain, _) = styled_text(pane)?;
     let lines: Vec<_> = plain.lines().collect();
     let (region, footer) = claude_composer(&lines)?;
-    if region.len() != 1
+    if (region.len() != 1 && !allow_wrapped)
         || footer.iter().any(|line| {
             let lower = line.to_lowercase();
             DIALOG_HINTS.iter().any(|hint| lower.contains(hint))
@@ -31,11 +41,20 @@ fn claude_single_row_input(pane: &str) -> Option<String> {
         return None;
     }
     let after = region[0].trim_start().strip_prefix('❯')?;
-    let input = after
+    let mut input = after
         .strip_prefix([' ', '\u{a0}', '\u{2007}', '\u{202f}'])
         .unwrap_or(after)
-        .trim_end_matches(' ');
-    Some(input.to_owned())
+        .trim_end_matches(' ')
+        .to_owned();
+    for row in &region[1..] {
+        let text = row.strip_prefix("  ")?.trim_end_matches(' ');
+        if text.trim().is_empty() {
+            return None;
+        }
+        input.push(' ');
+        input.push_str(text);
+    }
+    Some(input)
 }
 
 /// The extra-line count of one complete `[Pasted text #M +K lines]` marker, or

@@ -180,6 +180,15 @@ async fn idle_prompt_v2_submits_a_placeholder_counting_fewer_lines_once() {
 }
 
 #[tokio::test]
+async fn idle_prompt_v2_submits_a_composer_wrapped_inside_a_label_once() {
+    // A narrow pane breaks the row at the space inside the second label.
+    let shown = "[Image #13] [Image\n  #14][Pasted text #15 +3 lines]";
+    let (status, body, enters) = send_image_path(COLLAPSED_PROMPT, shown, false).await;
+    assert_eq!(enters, "Enter\n", "response {status} {body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
 async fn prompt_v2_never_presses_enter_for_an_unproven_collapsed_composer() {
     for shown in [
         "[Image #1][Image #2] [Pasted text #3 +4 lines]",

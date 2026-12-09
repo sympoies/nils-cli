@@ -53,3 +53,12 @@ fn a_composer_that_never_proves_ours_is_not_accepted() {
     assert_eq!(rendered, None);
     assert_eq!(reads, 4);
 }
+
+#[test]
+fn a_smaller_count_seen_mid_render_is_never_the_accepted_rendering() {
+    let early = format!("{LABELS}[Pasted text #4 +1 lines]");
+    let settled = format!("{LABELS}[Pasted text #4 +2 lines]");
+    let (rendered, reads) = settle(&[&early, &settled, &settled], 10);
+    assert_eq!(rendered, Some(settled));
+    assert_eq!(reads, 3);
+}
