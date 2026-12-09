@@ -62,6 +62,59 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 ':host -- OpenSSH host alias or user@host:_default' \
 && ret=0
 ;;
+(crew)
+_arguments "${_arguments_options[@]}" : \
+'--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+":: :_remote-cli__subcmd__crew_commands" \
+"*::: :->crew" \
+&& ret=0
+
+    case $state in
+    (crew)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:remote-cli-crew-command-$line[1]:"
+        case $line[1] in
+            (resolve)
+_arguments "${_arguments_options[@]}" : \
+'--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':target -- Host alias to look up in the crew host list:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_remote-cli__subcmd__crew__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:remote-cli-crew-help-command-$line[1]:"
+        case $line[1] in
+            (resolve)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
 (completion)
 _arguments "${_arguments_options[@]}" : \
 '--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"
@@ -91,6 +144,26 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(crew)
+_arguments "${_arguments_options[@]}" : \
+":: :_remote-cli__subcmd__help__subcmd__crew_commands" \
+"*::: :->crew" \
+&& ret=0
+
+    case $state in
+    (crew)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:remote-cli-help-crew-command-$line[1]:"
+        case $line[1] in
+            (resolve)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (completion)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -113,6 +186,7 @@ _remote-cli_commands() {
     local commands; commands=(
 'exec:Run a remote command with literal arguments' \
 'shell:Run a local script on the remote host through stdin' \
+'crew:Crew-routed ssh helpers' \
 'completion:Print a shell completion script' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -122,6 +196,37 @@ _remote-cli_commands() {
 _remote-cli__subcmd__completion_commands() {
     local commands; commands=()
     _describe -t commands 'remote-cli completion commands' commands "$@"
+}
+(( $+functions[_remote-cli__subcmd__crew_commands] )) ||
+_remote-cli__subcmd__crew_commands() {
+    local commands; commands=(
+'resolve:Resolve a target through crew without starting ssh (read-only)' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'remote-cli crew commands' commands "$@"
+}
+(( $+functions[_remote-cli__subcmd__crew__subcmd__help_commands] )) ||
+_remote-cli__subcmd__crew__subcmd__help_commands() {
+    local commands; commands=(
+'resolve:Resolve a target through crew without starting ssh (read-only)' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'remote-cli crew help commands' commands "$@"
+}
+(( $+functions[_remote-cli__subcmd__crew__subcmd__help__subcmd__help_commands] )) ||
+_remote-cli__subcmd__crew__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'remote-cli crew help help commands' commands "$@"
+}
+(( $+functions[_remote-cli__subcmd__crew__subcmd__help__subcmd__resolve_commands] )) ||
+_remote-cli__subcmd__crew__subcmd__help__subcmd__resolve_commands() {
+    local commands; commands=()
+    _describe -t commands 'remote-cli crew help resolve commands' commands "$@"
+}
+(( $+functions[_remote-cli__subcmd__crew__subcmd__resolve_commands] )) ||
+_remote-cli__subcmd__crew__subcmd__resolve_commands() {
+    local commands; commands=()
+    _describe -t commands 'remote-cli crew resolve commands' commands "$@"
 }
 (( $+functions[_remote-cli__subcmd__exec_commands] )) ||
 _remote-cli__subcmd__exec_commands() {
@@ -133,6 +238,7 @@ _remote-cli__subcmd__help_commands() {
     local commands; commands=(
 'exec:Run a remote command with literal arguments' \
 'shell:Run a local script on the remote host through stdin' \
+'crew:Crew-routed ssh helpers' \
 'completion:Print a shell completion script' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -142,6 +248,18 @@ _remote-cli__subcmd__help_commands() {
 _remote-cli__subcmd__help__subcmd__completion_commands() {
     local commands; commands=()
     _describe -t commands 'remote-cli help completion commands' commands "$@"
+}
+(( $+functions[_remote-cli__subcmd__help__subcmd__crew_commands] )) ||
+_remote-cli__subcmd__help__subcmd__crew_commands() {
+    local commands; commands=(
+'resolve:Resolve a target through crew without starting ssh (read-only)' \
+    )
+    _describe -t commands 'remote-cli help crew commands' commands "$@"
+}
+(( $+functions[_remote-cli__subcmd__help__subcmd__crew__subcmd__resolve_commands] )) ||
+_remote-cli__subcmd__help__subcmd__crew__subcmd__resolve_commands() {
+    local commands; commands=()
+    _describe -t commands 'remote-cli help crew resolve commands' commands "$@"
 }
 (( $+functions[_remote-cli__subcmd__help__subcmd__exec_commands] )) ||
 _remote-cli__subcmd__help__subcmd__exec_commands() {

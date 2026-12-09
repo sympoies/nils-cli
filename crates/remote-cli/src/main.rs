@@ -1,3 +1,4 @@
+mod crew;
 mod interrupt;
 mod transport;
 
@@ -65,10 +66,25 @@ enum Subcommands {
         #[arg(long, value_hint = ValueHint::FilePath)]
         script_file: PathBuf,
     },
+    /// Crew-routed ssh helpers.
+    Crew {
+        #[command(subcommand)]
+        command: CrewCommand,
+    },
     /// Print a shell completion script.
     Completion {
         #[arg(value_enum)]
         shell: CompletionShell,
+    },
+}
+
+#[derive(Subcommand)]
+enum CrewCommand {
+    /// Resolve a target through crew without starting ssh (read-only).
+    Resolve {
+        /// Host alias to look up in the crew host list.
+        #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        target: String,
     },
 }
 
@@ -162,7 +178,7 @@ struct ResultData<'a> {
     remote_outcome: RemoteOutcome,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Failure {
     exit_code: i32,
     code: &'static str,
@@ -359,6 +375,9 @@ fn main() {
             },
             cli.format,
         ),
+        Subcommands::Crew {
+            command: CrewCommand::Resolve { target },
+        } => crew::resolve_command(&target, cli.format),
         Subcommands::Completion { shell } => {
             let shell = match shell {
                 CompletionShell::Bash => Shell::Bash,
