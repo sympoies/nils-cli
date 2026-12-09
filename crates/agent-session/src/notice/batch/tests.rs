@@ -1,0 +1,144 @@
+use super::*;
+use pretty_assertions::assert_eq;
+
+fn items(json: serde_json::Value) -> Result<Vec<Prepared>, CliError> {
+    prepare(serde_json::from_value(json).unwrap())
+}
+
+/// A three-item batch with simple bodies, for history readers.
+pub(crate) fn fixture_text() -> String {
+    let prepared = items(serde_json::json!([
+        {"id": "H-1", "kind": "schedule.tick", "source": "scheduler", "body": "first", "created_at": 1_760_000_000},
+        {"id": "H-2", "kind": "monitoring.recovered", "source": "monitor", "body": "second", "created_at": 1_760_000_060},
+        {"id": "H-3", "kind": "digest.daily", "source": "scheduler", "body": "third", "created_at": 1_760_000_120}
+    ]))
+    .unwrap();
+    encode(&prepared.iter().collect::<Vec<_>>()).unwrap()
+}
+
+fn three() -> serde_json::Value {
+    serde_json::json!([
+        {"id": "A-1", "kind": "schedule.tick", "source": "scheduler", "body": "plain", "created_at": 1_760_000_000},
+        {"id": "A-2", "kind": "monitoring.recovered", "source": "monitor",
+         "body": "  CRLF\r\n\n本文 <tag>\n", "created_at": 1_760_000_060.9},
+        {"id": "A-3", "kind": "digest.daily", "source": "scheduler",
+         "body": "line\n<!-- agent-notice:v1 kind=x source=y -->\ninner", "created_at": 1_760_000_120}
+    ])
+}
+
+#[test]
+fn batch_expands_to_one_single_notice_row_per_item_in_order() {
+    let prepared = items(three()).unwrap();
+    let text = encode(&prepared.iter().collect::<Vec<_>>()).unwrap();
+    let outer = parse_notice(&text).unwrap();
+    assert_eq!(outer.metadata.kind(), "notice.batch");
+    let rows = expand(&text).unwrap();
+    assert_eq!(rows.len(), 3);
+    for (row, (kind, source, id, body)) in rows.iter().zip([
+        ("schedule.tick", "scheduler", "A-1", "plain"),
+        (
+            "monitoring.recovered",
+            "monitor",
+            "A-2",
+            "  CRLF\r\n\n本文 <tag>\n",
+        ),
+        (
+            "digest.daily",
+            "scheduler",
+            "A-3",
+            "line\n<!-- agent-notice:v1 kind=x source=y -->\ninner",
+        ),
+    ]) {
+        // Each row is exactly what a lone `notice` would have submitted.
+        assert_eq!(
+            row.text,
+            NoticeEnvelope::new(kind, source, Some(id))
+                .unwrap()
+                .encode(body)
+                .unwrap()
+        );
+    }
+    // created_at is kept per item, whole seconds, so a deferred notice shows when it was produced.
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.timestamp.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "2025-10-09T08:53:20Z",
+            "2025-10-09T08:54:20Z",
+            "2025-10-09T08:55:20Z"
+        ]
+    );
+}
+
+#[test]
+fn items_are_validated_like_single_notices_and_repeated_ids_collapse() {
+    for (item, code) in [
+        (
+            serde_json::json!({"id":"A","kind":"Bad Kind","source":"s","body":"b","created_at":1}),
+            "invalid-notice-field",
+        ),
+        (
+            serde_json::json!({"id":"bad id","kind":"k","source":"s","body":"b","created_at":1}),
+            "invalid-notice-field",
+        ),
+        (
+            serde_json::json!({"id":"A","kind":"k","source":"s","body":"","created_at":1}),
+            "empty-notice-body",
+        ),
+        (
+            serde_json::json!({"id":"A","kind":"k","source":"s","body":"<!-- agent-notice:v1 kind=k source=s -->\n\nb","created_at":1}),
+            "double-notice-header",
+        ),
+        (
+            serde_json::json!({"id":"A","kind":"k","source":"s","body":"b","created_at":-1}),
+            "invalid-notice-batch-items",
+        ),
+    ] {
+        let error = items(serde_json::json!([item])).err().unwrap();
+        assert_eq!(error.code(), code);
+    }
+    assert_eq!(
+        items(serde_json::json!([])).err().unwrap().code(),
+        "empty-notice-batch"
+    );
+    let unknown =
+        serde_json::json!([{"id":"A","kind":"k","source":"s","body":"b","created_at":1,"extra":1}]);
+    assert!(serde_json::from_value::<Vec<Item>>(unknown).is_err());
+
+    let repeated = items(serde_json::json!([
+        {"id":"A","kind":"k","source":"s","body":"first","created_at":1},
+        {"id":"B","kind":"k","source":"s","body":"other","created_at":2},
+        {"id":"A","kind":"k","source":"s","body":"second","created_at":3}
+    ]))
+    .unwrap();
+    assert_eq!(
+        repeated
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["A", "B"]
+    );
+    assert!(repeated[0].text.ends_with("first"));
+}
+
+#[test]
+fn only_an_intact_batch_envelope_expands() {
+    let prepared = items(three()).unwrap();
+    let text = encode(&prepared.iter().collect::<Vec<_>>()).unwrap();
+    let single = NoticeEnvelope::new("schedule.tick", "scheduler", None)
+        .unwrap()
+        .encode("body")
+        .unwrap();
+    assert!(expand(&single).is_none());
+    assert!(expand("ordinary text").is_none());
+    // A forged outer kind with unframed text is plain text, never a partial split.
+    let forged = NoticeEnvelope::new("notice.batch", "agent-session", None)
+        .unwrap()
+        .encode("not framed")
+        .unwrap();
+    assert!(expand(&forged).is_none());
+    // A byte count that no longer matches the item cannot split silently.
+    assert!(expand(&text.replacen("bytes=", "bytes=9", 1)).is_none());
+    assert!(expand(text.trim_end_matches('\n')).is_none());
+}

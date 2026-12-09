@@ -29,6 +29,28 @@ pub(in super::super) fn read_messages_incremental_with_notices<R: Read + Seek>(
     discarding_oversized_line: bool,
     notices: &native_notices::Bindings,
 ) -> Result<IncrementalReaderPage, HistoryError> {
+    let mut page = read_physical_rows(
+        session,
+        reader,
+        file_len,
+        offset,
+        max_bytes,
+        discarding_oversized_line,
+        notices,
+    )?;
+    notice_batch::expand_rows(&mut page.messages);
+    Ok(page)
+}
+
+fn read_physical_rows<R: Read + Seek>(
+    session: &HistorySession,
+    reader: &mut R,
+    file_len: u64,
+    offset: u64,
+    max_bytes: usize,
+    discarding_oversized_line: bool,
+    notices: &native_notices::Bindings,
+) -> Result<IncrementalReaderPage, HistoryError> {
     if offset > file_len || max_bytes == 0 {
         return Err(HistoryError::InvalidCursor);
     }

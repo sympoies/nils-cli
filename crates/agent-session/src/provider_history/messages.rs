@@ -116,6 +116,7 @@ impl HistoryCatalog {
             ),
         }?;
         notices.check()?;
+        history_images::notice_batch::expand_rows(&mut page.messages);
         self.project_upload_references(session, &mut page.messages, include_parts);
         if self.session_state_dir.is_some() {
             let bindings = self.prompt_request_bindings(&session.provider_session_id);

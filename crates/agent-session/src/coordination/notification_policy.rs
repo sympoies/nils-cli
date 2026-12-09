@@ -6,6 +6,9 @@ use crate::{CliContext, CliError, cli::MessageCategory};
 
 const VERSION: &str = "agent-session.notification-policy.v1";
 const MAX_BYTES: u64 = 64 * 1024;
+/// Accepted `routine_interval_seconds`: `0` (off) or one minute to one hour.
+const MIN_ROUTINE_SECONDS: i64 = 60;
+const MAX_ROUTINE_SECONDS: i64 = 3600;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,7 +88,10 @@ fn settings(
     for recipient in policy.recipients {
         if recipient.session_id.is_empty()
             || !sessions.insert(recipient.session_id.clone())
-            || !matches!(recipient.routine_interval_seconds, 0 | 600)
+            || !matches!(
+                recipient.routine_interval_seconds,
+                0 | MIN_ROUTINE_SECONDS..=MAX_ROUTINE_SECONDS
+            )
             || !(1..=100).contains(&recipient.mailbox_alert_percent)
         {
             return Err(invalid());
@@ -151,9 +157,12 @@ pub(super) fn coalescing_status(context: &CliContext) -> serde_json::Value {
                 &recipient.session_id,
                 MessageCategory::Uncategorized,
             )
-            .is_ok_and(|(_, interval, _)| interval == 600)
+            .is_ok_and(|(_, interval, _)| interval != 0)
             {
-                out.insert(recipient.session_id, serde_json::json!(600));
+                out.insert(
+                    recipient.session_id,
+                    serde_json::json!(recipient.routine_interval_seconds),
+                );
             }
         }
     }

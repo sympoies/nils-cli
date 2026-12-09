@@ -1,4 +1,5 @@
 //! Versioned display-only session notices and guarded CLI delivery.
+pub(crate) mod batch;
 mod envelope;
 pub(crate) mod generated;
 pub mod labels;
@@ -7,6 +8,7 @@ pub(crate) mod start;
 mod start_delivery;
 pub(crate) use start_delivery::paste_start;
 mod summary;
+pub use batch::BatchArgs;
 pub use envelope::{NoticeEnvelope, NoticeError, ParsedNotice, parse_notice};
 pub(crate) use summary::render_summary;
 

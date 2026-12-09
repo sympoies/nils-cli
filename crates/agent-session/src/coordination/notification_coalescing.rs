@@ -20,10 +20,12 @@ pub(in crate::coordination) fn admit(
     interval: i64,
     now: i64,
 ) {
+    // Only progress and report mail waits for the window; anything that asks the
+    // recipient to act (handoff, uncategorized, blocker, decision) wakes at once.
     let urgent =
-        matches!(
-            message.category,
-            Some(MessageCategory::Blocker | MessageCategory::Decision)
+        !matches!(
+            message.category.unwrap_or_default(),
+            MessageCategory::Progress | MessageCategory::Report
         ) || crate::coordination::service::is_service_principal(&message.sender_session_id);
     if interval == 0 {
         if let Some(receipt) = registry.notifications.get_mut(&receipt_key(

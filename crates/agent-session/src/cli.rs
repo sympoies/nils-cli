@@ -119,6 +119,8 @@ pub enum Command {
     Permission(permission::Args),
     /// Submit a display-only notice through guarded native delivery.
     Notice(crate::notice::NoticeArgs),
+    /// Submit several display-only notices as one guarded wake (`notice-batch-v1`).
+    NoticeBatch(crate::notice::BatchArgs),
     /// Verify retained native notice archives and the authenticated checkpoint.
     NoticeStore(crate::send::claude_notice::store::audit::Args),
     /// Discard saved user drafts.

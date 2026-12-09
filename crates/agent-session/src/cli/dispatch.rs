@@ -49,6 +49,7 @@ fn run(context: &CliContext, command: Command, attested_create_token: Option<Str
         Command::Attempt(args) => send::attempt::run(context, args),
         Command::Permission(args) => cli::permission::run(context, args),
         Command::Notice(args) => notice::run(context, args),
+        Command::NoticeBatch(args) => notice::batch::run(context, args),
         Command::NoticeStore(args) => send::claude_notice::store::audit::run(context, args),
         Command::Glance(args) => glance::run(context, args),
         Command::PrepareShutdown(args) => {

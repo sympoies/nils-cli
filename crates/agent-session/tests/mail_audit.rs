@@ -293,3 +293,13 @@ fn audit_reads_a_labeled_federation_journal_as_available() {
     assert_eq!(page["sources"]["outbox"], "available");
     assert_eq!(page["partial"], false);
 }
+
+#[test]
+fn audit_advertises_each_notification_capability_once() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let data = audit(temp.path(), &[]);
+    assert_eq!(
+        data["notification_capabilities"],
+        json!(["routine-coalescing-v1", "notice-batch-v1"])
+    );
+}

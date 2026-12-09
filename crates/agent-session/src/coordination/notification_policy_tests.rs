@@ -265,6 +265,9 @@ fn notification_policy_rejects_invalid_or_unsafe_configuration_without_admission
         r#"{"schema_version":"unsupported","recipients":[]}"#,
         r#"{"schema_version":"agent-session.notification-policy.v1","recipients":[{"session_id":"recipient","suppress_categories":["blocker"]}]}"#,
         r#"{"schema_version":"agent-session.notification-policy.v1","recipients":[],"sender_override":true}"#,
+        r#"{"schema_version":"agent-session.notification-policy.v1","recipients":[{"session_id":"recipient","suppress_categories":[],"routine_interval_seconds":59}]}"#,
+        r#"{"schema_version":"agent-session.notification-policy.v1","recipients":[{"session_id":"recipient","suppress_categories":[],"routine_interval_seconds":3601}]}"#,
+        r#"{"schema_version":"agent-session.notification-policy.v1","recipients":[{"session_id":"recipient","suppress_categories":[],"routine_interval_seconds":-1}]}"#,
         r#"{"schema_version":"agent-session.notification-policy.v1","recipients":[{"session_id":"recipient","suppress_categories":[]},{"session_id":"recipient","suppress_categories":[]}]}"#,
     ] {
         let (_temp, context) = tests::fixture();
@@ -585,7 +588,7 @@ fn routine_coalescing_is_opt_in_and_urgent_mail_bypasses_the_window() {
         .unwrap();
     assert!(super::super::notification::begin_attempt(&context, &first).unwrap());
     assert!(super::super::notification::mark_submitted(&context, &first).unwrap());
-    ingress(&context, Some(MessageCategory::Handoff));
+    ingress(&context, Some(MessageCategory::Report));
     assert!(
         super::super::notification::pending(&context)
             .unwrap()
@@ -597,7 +600,7 @@ fn routine_coalescing_is_opt_in_and_urgent_mail_bypasses_the_window() {
         .pop()
         .unwrap();
     let prompt = super::super::notification_prompt(&urgent);
-    // One progress, one handoff and one blocker message are unread.
+    // One progress, one report and one blocker message are unread.
     let notice = crate::notice::parse_notice(&prompt).unwrap();
     assert_eq!(
         notice.body.lines().next(),
@@ -638,7 +641,7 @@ fn coalescing_window_survives_restart_and_hook_claim_until_ten_minutes() {
         .unwrap();
     assert!(super::super::notification::begin_attempt(&context, &first).unwrap());
     assert!(super::super::notification::mark_submitted(&context, &first).unwrap());
-    ingress(&context, None);
+    ingress(&context, Some(MessageCategory::Progress));
     let mut locked = lock_registry(&context).unwrap();
     for message in &mut locked.registry.messages {
         message.expires_at_epoch += 3600;
@@ -669,7 +672,7 @@ fn coalescing_window_survives_restart_and_hook_claim_until_ten_minutes() {
     let prompt = super::super::notification_prompt(&next);
     let notice = crate::notice::parse_notice(&prompt).unwrap();
     let summary = format!(
-        "Mailbox: 1 report, 1 uncategorized; {} message inbox",
+        "Mailbox: 1 progress, 1 report; {} message inbox",
         nils_common::session_binary::NAME
     );
     assert_eq!(notice.metadata.kind(), "mailbox.wake");
@@ -698,4 +701,89 @@ fn routine_coalescing_fences_older_registry_writers() {
         locked.registry.schema_version,
         "agent-session.coordination-registry.v6"
     );
+}
+
+#[test]
+fn caller_chosen_window_delays_only_progress_and_report_mail() {
+    let lock = GlobalStateLock::new();
+    let _gate = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
+    for (urgent, label) in [
+        (Some(MessageCategory::Handoff), "handoff"),
+        (None, "uncategorized"),
+        (Some(MessageCategory::Blocker), "blocker"),
+        (Some(MessageCategory::Decision), "decision"),
+    ] {
+        let (_temp, context) = tests::fixture();
+        write_atomic(
+            &context.state_dir.join("coordination/notification-policy.json"),
+            &serde_json::to_vec(&json!({
+                "schema_version": "agent-session.notification-policy.v1",
+                "recipients": [{"session_id":"recipient", "suppress_categories":[], "routine_interval_seconds":900}]
+            })).unwrap(), SECRET_FILE_MODE,
+        ).unwrap();
+        ingress(&context, Some(MessageCategory::Progress));
+        let first = super::super::notification::pending(&context)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(super::super::notification::begin_attempt(&context, &first).unwrap());
+        assert!(super::super::notification::mark_submitted(&context, &first).unwrap());
+        let at = |context: &CliContext| {
+            lock_registry(context)
+                .unwrap()
+                .registry
+                .notifications
+                .values()
+                .next()
+                .unwrap()
+                .routine_last_submitted_at_epoch
+        };
+        let claim = |context: &CliContext, now: i64| {
+            let mut registry = lock_registry(context).unwrap().registry.clone();
+            super::super::notification::claim_hook_reminder(
+                context,
+                &mut registry,
+                "recipient",
+                "recipient-incarnation",
+                now,
+            )
+        };
+        let submitted = at(&context);
+        for routine in [MessageCategory::Progress, MessageCategory::Report] {
+            ingress(&context, Some(routine));
+            assert!(
+                claim(&context, submitted + 899).is_none(),
+                "{routine:?} must wait for the 900 second window"
+            );
+        }
+        ingress(&context, urgent);
+        let wake = claim(&context, submitted + 1)
+            .unwrap_or_else(|| panic!("{label} must wake immediately"));
+        let prompt = super::super::notification_prompt(&wake);
+        let notice = crate::notice::parse_notice(&prompt).unwrap();
+        // The immediate wake also reports the routine mail that is still unread.
+        let summary = notice.body.lines().next().unwrap();
+        assert!(
+            summary.contains("2 progress")
+                && summary.contains("1 report")
+                && summary.contains(&format!("1 {label}")),
+            "{label}: {summary}"
+        );
+    }
+}
+
+#[test]
+fn window_accepts_the_documented_bounds() {
+    for seconds in [0, 60, 900, 3600] {
+        let (_temp, context) = tests::fixture();
+        write_atomic(
+            &context.state_dir.join("coordination/notification-policy.json"),
+            &serde_json::to_vec(&json!({
+                "schema_version": "agent-session.notification-policy.v1",
+                "recipients": [{"session_id":"recipient", "suppress_categories":[], "routine_interval_seconds":seconds}]
+            })).unwrap(), SECRET_FILE_MODE,
+        ).unwrap();
+        receive(&context, "destination", tests::envelope())
+            .unwrap_or_else(|error| panic!("{seconds}: {}", error.code()));
+    }
 }
