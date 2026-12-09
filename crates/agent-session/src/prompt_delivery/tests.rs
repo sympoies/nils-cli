@@ -116,6 +116,10 @@ fn image_labels_may_be_followed_by_the_placeholder_of_a_collapsed_rest() {
         ("[Image #1][Image #2] [Pasted text #3 +3 lines]", 2),
         ("[Image #1] [Image #2][Pasted text #3 +3 lines]", 2),
         ("[Image #4] [Pasted text #5 +3 lines]", 1),
+        // Claude may count fewer extra lines than the remainder has line
+        // breaks, so any count from one up to that number is its placeholder.
+        ("[Image #1][Image #2] [Pasted text #3 +2 lines]", 2),
+        ("[Image #1][Image #2] [Pasted text #3 +1 lines]", 2),
     ] {
         assert_eq!(
             composer_image_label(&pane(shown), count, rest),
@@ -124,9 +128,9 @@ fn image_labels_may_be_followed_by_the_placeholder_of_a_collapsed_rest() {
         );
     }
     for (shown, count, rest) in [
-        // The placeholder counts newlines of the rest, not rows of the prompt.
-        ("[Image #1][Image #2] [Pasted text #3 +2 lines]", 2, rest),
+        // The count never exceeds the line breaks of the rest, and is never zero.
         ("[Image #1][Image #2] [Pasted text #3 +4 lines]", 2, rest),
+        ("[Image #1][Image #2] [Pasted text #3 +0 lines]", 2, rest),
         (
             "[Image #1][Image #2] [Pasted text #3 +3 lines]",
             2,
@@ -172,5 +176,23 @@ fn image_labels_may_be_followed_by_the_placeholder_of_a_collapsed_rest() {
     }
 }
 
+#[test]
+fn three_images_accept_a_placeholder_that_counts_fewer_lines_than_the_rest_breaks() {
+    let pane = |input: &str| format!("────────────────────\n❯ {input}\n────────────────────\n");
+    let rest = "one\n\ntwo\n\nthree";
+    let stuck = "[Image #1] [Image #2] [Image #3][Pasted text #4 +2 lines]";
+    assert_eq!(
+        composer_image_label(&pane(stuck), 3, rest),
+        Some(stuck.into())
+    );
+    for shown in [
+        "[Image #1] [Image #2] [Image #3][Pasted text #4 +5 lines]",
+        "[Image #1] [Image #2] [Image #3][Pasted text #4 +0 lines]",
+    ] {
+        assert_eq!(composer_image_label(&pane(shown), 3, rest), None, "{shown}");
+    }
+}
+
 mod paste_bytes;
+mod settled;
 mod startup;
