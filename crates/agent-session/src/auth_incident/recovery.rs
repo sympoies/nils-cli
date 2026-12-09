@@ -367,13 +367,21 @@ pub(crate) fn tick(
                 receipt.last_reason = Some("newer_publication_pending".into());
             }
         }
+        // A transient verification failure only holds inside the wait window.
+        let within_wait = receipt.state == "waiting_generation";
         match generation::published(account) {
             Ok(Some(p))
                 if receipt
                     .replacement
                     .as_ref()
                     .or(receipt.baseline.as_ref())
-                    .is_none_or(|old| p.newer_than(old)) =>
+                    .is_none_or(|old| p.newer_than(old))
+                    || (within_wait
+                        && receipt.replacement.as_ref() == Some(&p)
+                        && matches!(
+                            receipt.verification,
+                            Some(Verification::Failed(reason)) if reason.transient()
+                        )) =>
             {
                 receipt.replacement = Some(p);
                 receipt.verification = Some(Verification::Started);
@@ -423,7 +431,13 @@ pub(crate) fn tick(
                     }
                     Err(reason) => {
                         receipt.verification = Some(Verification::Failed(reason));
-                        blocked(&mut receipt, reason.code());
+                        if within_wait && reason.transient() {
+                            // Verify the same publication again on a later tick.
+                            receipt.state = "waiting_generation".into();
+                            receipt.last_reason = Some(reason.code().into());
+                        } else {
+                            blocked(&mut receipt, reason.code());
+                        }
                     }
                 }
             }

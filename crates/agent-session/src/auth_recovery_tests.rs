@@ -17,6 +17,12 @@ use nils_test_support::{EnvGuard, GlobalStateLock};
 use pretty_assertions::assert_eq;
 
 fn failed_runtime(context: &CliContext, root: &Path, tmux: &Path, bound: bool) -> SessionRecord {
+    let record = launched_runtime(context, root, tmux, bound);
+    fail_authentication(context, &record);
+    record
+}
+
+fn launched_runtime(context: &CliContext, root: &Path, tmux: &Path, bound: bool) -> SessionRecord {
     seed_exited_session(context, root);
     let launch = running_session(context, tmux);
     session_ready(context, &launch);
@@ -25,16 +31,19 @@ fn failed_runtime(context: &CliContext, root: &Path, tmux: &Path, bound: bool) -
         crate::claude_account::bind_initial(&mut record, "alpha", "explicit").unwrap();
         crate::write_session_record(context, &record).unwrap();
     }
+    record
+}
+
+fn fail_authentication(context: &CliContext, record: &SessionRecord) {
     crate::auth_incident::observe(
         context,
-        &record,
+        record,
         "synthetic-auth-failure",
         crate::auth_incident::AuthSource::ClaudeStopFailure,
         crate::activity::Confidence::Authoritative,
         &jiff::Timestamp::now().to_string(),
     )
     .unwrap();
-    record
 }
 
 type BrokerFixture = (EnvGuard, [EnvGuard; 2]);
@@ -927,10 +936,11 @@ root={root}
 [ -z "${{CLAUDE_PROMPT_SEGMENT_ACCESS_TOKEN:-}}" ] || exit 2
 grep -q synthetic "$CLAUDE_CONFIG_DIR/.credentials.json" || exit 2
 printf '%s\n' probe >> "$root/provider.log"
+reason=$(cat "$root/provider-reason" 2>/dev/null || printf auth_expired)
 if [ -f "$root/provider-verified" ]; then
   printf '%s\n' '{{"schema_version":"claude-cli.diag.rate-limits.v1","command":"diag rate-limits","mode":"single","ok":true,"result":{{"provider":"claude","ok":true,"source":"network"}}}}'
 else
-  printf '%s\n' '{{"schema_version":"claude-cli.diag.rate-limits.v1","command":"diag rate-limits","mode":"single","ok":false,"result":{{"provider":"claude","ok":false,"source":"network","reason_code":"auth_expired","error":{{"message":"synthetic-sensitive-canary"}}}}}}'
+  printf '%s\n' '{{"schema_version":"claude-cli.diag.rate-limits.v1","command":"diag rate-limits","mode":"single","ok":false,"result":{{"provider":"claude","ok":false,"source":"network","reason_code":"'"$reason"'","error":{{"message":"synthetic-sensitive-canary"}}}}}}'
   printf '%s\n' synthetic-sensitive-canary >&2
   exit 1
 fi

@@ -32,6 +32,19 @@ impl Failure {
             Self::Provider(reason) => reason.as_str(),
         }
     }
+
+    /// A failure to get an answer says nothing about the publication itself,
+    /// unlike a provider rejection of its credentials.
+    pub(super) fn transient(self) -> bool {
+        matches!(
+            self,
+            Self::ProviderHelperUnavailable
+                | Self::ProviderResponseUnverified
+                | Self::Provider(
+                    ProviderUsageReason::Timeout | ProviderUsageReason::ServiceUnavailable
+                )
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
