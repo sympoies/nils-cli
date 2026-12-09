@@ -154,9 +154,13 @@ pub(crate) fn claude_summary(value: &Value) -> Option<String> {
 }
 
 /// A record that ends a pending compaction pairing. Only message records and
-/// compaction boundaries count: `attachment` and `data-flow-records` entries
-/// sit between an auto boundary and its summary and must be skipped.
+/// compaction boundaries count, plus a human `queued_command` attachment, which
+/// is a real user prompt. Other `attachment` and `data-flow-records` entries sit
+/// between an auto boundary and its summary and must be skipped.
 pub(crate) fn claude_logical_record(value: &Value) -> bool {
+    if super::claude_queued_prompt_text(value).is_some() {
+        return true;
+    }
     value["isSidechain"] != true
         && !(value["type"] == "user"
             && value["isMeta"] == true

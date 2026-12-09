@@ -166,3 +166,52 @@ fn compaction_boundary_followed_by_a_real_message_has_empty_text() {
         ]
     );
 }
+
+const MANUAL_BOUNDARY: &str = r#"{"sessionId":"compact-shapes","type":"system","subtype":"compact_boundary","uuid":"b1","compactMetadata":{"trigger":"manual"}}"#;
+const AUTO_BOUNDARY: &str = r#"{"sessionId":"compact-shapes","type":"system","subtype":"compact_boundary","uuid":"b1","compactMetadata":{"trigger":"auto"}}"#;
+const ECHO: &str = r#"{"sessionId":"compact-shapes","type":"user","uuid":"e1","message":{"role":"user","content":"<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>"}}"#;
+const QUEUED_HUMAN: &str = r#"{"sessionId":"compact-shapes","type":"attachment","uuid":"q1","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":"queued human"}}"#;
+
+#[test]
+fn compaction_summary_pairs_across_non_message_records_with_trigger_and_echo() {
+    for (name, shape) in [
+        (
+            "auto-trigger",
+            vec![
+                FIRST,
+                AUTO_BOUNDARY,
+                ATTACHMENT,
+                ATTACHMENT,
+                ATTACHMENT,
+                SUMMARY,
+            ],
+        ),
+        (
+            "manual-trigger-echo",
+            vec![FIRST, MANUAL_BOUNDARY, DATA_FLOW, SUMMARY, ATTACHMENT, ECHO],
+        ),
+        (
+            "manual-trigger-attachments-before-summary",
+            vec![FIRST, MANUAL_BOUNDARY, ATTACHMENT, SUMMARY, ECHO],
+        ),
+    ] {
+        let rows = compaction_rows(&shape);
+        assert_eq!(rows[0].0, "Synthetic summary", "{name}: {rows:?}");
+        assert_eq!(rows[0].1, "notice", "{name}");
+        let mut others = vec![("other:before".to_owned(), "user".to_owned())];
+        if shape.contains(&ECHO) {
+            others.push(("other:/compact".to_owned(), "user".to_owned()));
+        }
+        assert_eq!(rows[1..], others[..], "{name}: {rows:?}");
+    }
+}
+
+#[test]
+fn a_human_queued_prompt_ends_the_compaction_pairing() {
+    let rows = compaction_rows(&[FIRST, AUTO_BOUNDARY, ATTACHMENT, QUEUED_HUMAN, SUMMARY]);
+    assert_eq!(rows[0].0, "", "{rows:?}");
+    assert!(
+        rows.iter().any(|row| row.0 == "other:queued human"),
+        "{rows:?}"
+    );
+}
