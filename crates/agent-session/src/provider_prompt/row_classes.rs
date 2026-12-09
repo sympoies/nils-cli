@@ -153,7 +153,14 @@ pub(crate) fn claude_summary(value: &Value) -> Option<String> {
     })
 }
 
+/// A record that ends a pending compaction pairing. Only message records and
+/// compaction boundaries count, plus a human `queued_command` attachment, which
+/// is a real user prompt. Other `attachment` and `data-flow-records` entries sit
+/// between an auto boundary and its summary and must be skipped.
 pub(crate) fn claude_logical_record(value: &Value) -> bool {
+    if super::claude_queued_prompt_text(value).is_some() {
+        return true;
+    }
     value["isSidechain"] != true
         && !(value["type"] == "user"
             && value["isMeta"] == true
@@ -161,10 +168,7 @@ pub(crate) fn claude_logical_record(value: &Value) -> bool {
                 .pointer("/message/content")
                 .and_then(Value::as_str)
                 .is_some_and(|text| text.starts_with("<local-command-caveat>")))
-        && (matches!(
-            value["type"].as_str(),
-            Some("user" | "assistant" | "attachment")
-        ) || claude_boundary(value))
+        && (matches!(value["type"].as_str(), Some("user" | "assistant")) || claude_boundary(value))
 }
 
 pub(crate) fn bounded_text(text: &str) -> (String, bool) {
