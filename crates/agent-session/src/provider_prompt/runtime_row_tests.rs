@@ -329,3 +329,33 @@ fn notice_canonical_snapshot_does_not_replace_real_prompt() {
     );
     assert_eq!(prompt.unwrap().prompt, "real prompt");
 }
+
+#[test]
+fn auto_compaction_attachments_do_not_end_the_summary_pairing_in_the_card_preview() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("synthetic.jsonl");
+    let rows = [
+        json!({"type":"user","sessionId":"synthetic","message":{"role":"user","content":"human"}}),
+        json!({"type":"system","subtype":"compact_boundary","sessionId":"synthetic"}),
+        json!({"type":"attachment","sessionId":"synthetic","attachment":{"type":"synthetic"}}),
+        json!({"type":"attachment","sessionId":"synthetic","attachment":{"type":"synthetic"}}),
+        json!({"type":"attachment","sessionId":"synthetic","attachment":{"type":"synthetic"}}),
+        json!({"type":"user","isCompactSummary":true,"sessionId":"synthetic","message":{"role":"user","content":"auto summary"}}),
+    ];
+    let body = rows
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+    fs::write(&path, body).unwrap();
+    let mut tracker = ProviderLastPromptTracker::open_path(
+        ProviderKind::Claude,
+        "synthetic",
+        path,
+        Duration::ZERO,
+    )
+    .unwrap();
+    tracker.refresh();
+    let display = serde_json::to_value(tracker.last_message().unwrap()).unwrap();
+    assert_eq!(display["row_class"], "compaction");
+    assert_eq!(display["text"], "auto summary");
+}

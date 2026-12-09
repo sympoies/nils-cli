@@ -89,3 +89,80 @@ fn claude_compact_fixture_keeps_one_entry_per_compaction_across_history_pages() 
         assert_eq!(user_text(&messages), expected, "incremental");
     }
 }
+
+fn compaction_rows(lines: &[&str]) -> Vec<(String, String)> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("projects/repo");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("compact-shapes.jsonl"), lines.join("\n") + "\n").unwrap();
+    let catalog = HistoryCatalog::new(
+        vec![HistorySource {
+            provider: "claude".into(),
+            agent_profile: None,
+            root: tmp.path().join("projects"),
+        }],
+        tmp.path().join("archives"),
+        tmp.path().join("stars"),
+    );
+    let id = stable_history_id("claude", None, "compact-shapes");
+    let page = catalog
+        .messages_with_parts(&id, None, 50, HistoryMessageDirection::Forward, false)
+        .unwrap();
+    page.messages
+        .iter()
+        .filter(|message| message.row_class == Some(RowClass::Compaction))
+        .map(|message| (message.text.clone(), message.role.clone()))
+        .chain(
+            page.messages
+                .iter()
+                .filter(|message| message.row_class != Some(RowClass::Compaction))
+                .map(|message| (format!("other:{}", message.text), message.role.clone())),
+        )
+        .collect()
+}
+
+const BOUNDARY: &str =
+    r#"{"sessionId":"compact-shapes","type":"system","subtype":"compact_boundary","uuid":"b1"}"#;
+const SUMMARY: &str = r#"{"sessionId":"compact-shapes","type":"user","uuid":"s1","isCompactSummary":true,"message":{"role":"user","content":"Synthetic summary"}}"#;
+const ATTACHMENT: &str = r#"{"sessionId":"compact-shapes","type":"attachment","uuid":"a1","attachment":{"type":"synthetic"}}"#;
+const DATA_FLOW: &str = r#"{"sessionId":"compact-shapes","type":"data-flow-records","uuid":"d1"}"#;
+const FIRST: &str = r#"{"sessionId":"compact-shapes","cwd":"/workspace/fixture","type":"user","uuid":"u0","message":{"role":"user","content":"before"}}"#;
+
+#[test]
+fn compaction_summary_pairs_across_non_message_records() {
+    for (name, shape) in [
+        (
+            "auto",
+            vec![FIRST, BOUNDARY, ATTACHMENT, ATTACHMENT, ATTACHMENT, SUMMARY],
+        ),
+        ("manual-direct", vec![FIRST, BOUNDARY, SUMMARY]),
+        (
+            "manual-data-flow",
+            vec![FIRST, BOUNDARY, DATA_FLOW, SUMMARY],
+        ),
+    ] {
+        let rows = compaction_rows(&shape);
+        assert_eq!(
+            rows,
+            vec![
+                ("Synthetic summary".to_owned(), rows[0].1.clone()),
+                ("other:before".to_owned(), "user".to_owned()),
+            ],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn compaction_boundary_followed_by_a_real_message_has_empty_text() {
+    let next = r#"{"sessionId":"compact-shapes","type":"user","uuid":"u1","message":{"role":"user","content":"after"}}"#;
+    let rows = compaction_rows(&[FIRST, BOUNDARY, next]);
+    assert_eq!(rows[0].0, "");
+    assert_eq!(
+        rows[1..],
+        [
+            ("other:before".to_owned(), "user".to_owned()),
+            ("other:after".to_owned(), "user".to_owned())
+        ]
+    );
+}
