@@ -323,6 +323,7 @@ pub(crate) struct ProviderLastPromptTracker {
     tail: ProviderPromptTail,
     last_prompt: Option<LastPrompt>,
     awaiting_launch_binding: bool,
+    has_card: bool,
 }
 
 impl ProviderPromptTail {
@@ -659,6 +660,16 @@ impl ProviderLastPromptTracker {
         Self::open_source_with_binding(source, None, None)
     }
 
+    /// For fixtures whose transcript is not a discovered provider source.
+    #[cfg(test)]
+    pub(crate) fn open_source_unvalidated(
+        source: ProviderPromptSource,
+        binding: Option<(u64, String, String)>,
+        card: Option<crate::conversation::clear_card::Receipt>,
+    ) -> Option<Self> {
+        Self::open_source_with_validation(source, false, binding.as_ref(), card)
+    }
+
     pub(crate) fn open_source_with_binding(
         source: ProviderPromptSource,
         binding: Option<(u64, String, String)>,
@@ -691,6 +702,7 @@ impl ProviderLastPromptTracker {
             binding,
             card.as_ref(),
         );
+        let has_card = card.is_some();
         tail.goal = goal;
         tail.messages = messages;
         tail.launch_notice = binding.map(|binding| binding.1.clone());
@@ -705,6 +717,7 @@ impl ProviderLastPromptTracker {
             tail,
             last_prompt,
             awaiting_launch_binding: false,
+            has_card,
         })
     }
 
@@ -723,6 +736,10 @@ impl ProviderLastPromptTracker {
         let mut tracker = Self::open_source_with_validation(source, false, None, None)?;
         tracker.tail.claude_fallback_delay = claude_fallback_delay;
         Some(tracker)
+    }
+
+    pub(crate) fn has_card(&self) -> bool {
+        self.has_card
     }
 
     pub(crate) fn needs_launch_binding(&self) -> bool {

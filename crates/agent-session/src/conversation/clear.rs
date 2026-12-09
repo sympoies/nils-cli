@@ -72,6 +72,8 @@ pub(super) struct Attempt {
     receipt: Receipt,
     prompt: Option<String>,
     input_fence: Option<fs::File>,
+    /// The card receipt written before the paste; kept only once the paste is confirmed.
+    card: Option<PathBuf>,
 }
 
 impl Attempt {
@@ -116,6 +118,7 @@ impl Attempt {
             },
             prompt,
             input_fence: None,
+            card: None,
         };
         attempt.write()?;
         Ok(attempt)
@@ -182,7 +185,7 @@ impl Attempt {
             crate::codex_account::authorize_terminal_input_locked(context, &mut record.clone())?;
         }
         if let Some(new_provider_session_id) = self.receipt.new_provider_session_id.as_deref() {
-            super::clear_card::save(
+            self.card = super::clear_card::save(
                 context,
                 &record.id,
                 &record.agent,
@@ -217,6 +220,11 @@ impl Attempt {
         mut self,
         result: Result<ResultView, CliError>,
     ) -> Result<ResultView, CliError> {
+        if self.receipt.prompt_sent != Some(true)
+            && let Some(card) = self.card.take()
+        {
+            let _ = fs::remove_file(card);
+        }
         self.receipt.finished_at = Some(Timestamp::now().to_string());
         self.receipt.outcome = match &result {
             Ok(_) => "completed",

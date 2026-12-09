@@ -61,6 +61,8 @@ struct CardGate {
     sha256: String,
     text: Option<String>,
     matched: Vec<String>,
+    /// A different prompt came first, so no later row can be the card.
+    closed: bool,
 }
 
 impl CardGate {
@@ -81,6 +83,7 @@ impl PreviewMessages {
                 sha256: card.sha256.clone(),
                 text: None,
                 matched: Vec::new(),
+                closed: false,
             }),
             ..Self::default()
         }
@@ -109,7 +112,7 @@ impl PreviewMessages {
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if card.matched.iter().any(|seen| seen == kind) {
+        if card.closed || card.matched.iter().any(|seen| seen == kind) {
             return false;
         }
         let prompt = match provider {
@@ -120,6 +123,14 @@ impl PreviewMessages {
             return false;
         };
         let Some(text) = card.matches(&prompt).map(str::to_string) else {
+            let head = prompt.prompt.trim_start();
+            let machine = provider == ProviderKind::Claude
+                && (crate::coordination::is_mailbox_reminder_prompt(&prompt.prompt)
+                    || head.starts_with(CLAUDE_INTERRUPT_MARKER_PREFIX)
+                    || CLAUDE_MACHINE_PROMPT_PREFIXES
+                        .iter()
+                        .any(|prefix| head.starts_with(prefix)));
+            card.closed |= card.text.is_none() && !machine;
             return false;
         };
         card.matched.push(kind.to_string());

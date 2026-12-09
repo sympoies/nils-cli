@@ -211,3 +211,48 @@ fn identical_text_without_a_matching_receipt_is_a_prompt() {
         }
     }
 }
+
+/// The card is the conversation's first prompt; the same text after another prompt is a
+/// person's message even though a receipt exists.
+#[test]
+fn card_text_after_an_earlier_prompt_stays_a_prompt() {
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("synthetic.jsonl");
+        fs::write(&path, "").unwrap();
+        match provider {
+            ProviderKind::Claude => append(&path, claude_user("Earlier request", "earlier")),
+            ProviderKind::Codex => codex_rows("Earlier request", "earlier-turn")
+                .into_iter()
+                .for_each(|row| append(&path, row)),
+        }
+        for row in card_rows(provider, CARD) {
+            append(&path, row);
+        }
+        let mut cold = open(provider, &path, Some(receipt(CARD)));
+        assert_eq!(
+            current(&mut cold),
+            Some(CARD.to_string()),
+            "{provider:?} cold"
+        );
+        assert_eq!(notice(&cold), None);
+
+        fs::write(&path, "").unwrap();
+        let mut live = open(provider, &path, Some(receipt(CARD)));
+        match provider {
+            ProviderKind::Claude => append(&path, claude_user("Earlier request", "earlier")),
+            ProviderKind::Codex => codex_rows("Earlier request", "earlier-turn")
+                .into_iter()
+                .for_each(|row| append(&path, row)),
+        }
+        for row in card_rows(provider, CARD) {
+            append(&path, row);
+        }
+        assert_eq!(
+            current(&mut live),
+            Some(CARD.to_string()),
+            "{provider:?} live"
+        );
+        assert_eq!(notice(&live), None);
+    }
+}

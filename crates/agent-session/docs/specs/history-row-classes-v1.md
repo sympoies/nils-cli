@@ -38,11 +38,13 @@ The prompt submitted by `clear --initial-prompt-file` is machine input. Before
 pasting it, clear writes a private receipt
 `sessions/<id>/clear-cards/<provider_session_id>.json`
 (`agent-session.clear-card.v1`: `clear_id`, `provider`, `provider_session_id`,
-`bytes`, `sha256` of the exact prompt).
+`bytes`, `sha256` of the exact prompt). The receipt is kept only when the
+prompt was confirmed sent; a failed paste removes it.
 
-The first user row of that provider
-conversation whose logical text (a Claude paste wrapper removed) has the
-receipt's length and SHA-256 is projected as `role: "notice"`,
+The first user row of that provider conversation is the only candidate. A
+provider context frame before it (a Codex environment or instruction block)
+does not count. When its logical text (a Claude paste wrapper removed) has the
+receipt's length and SHA-256, it is projected as `role: "notice"`,
 `row_class: "notice"` with the full text in `text`, `human_prompt: false` and
 `parts: []`, in every direction and page.
 
@@ -52,8 +54,8 @@ human-prompt selection, previews and titles; the session card reports it as
 queue echoes of it are not prompts.
 
 No text matching is involved: identical text
-without the receipt, a later typed copy, or a row only the receipt's digest
-differs from stays an ordinary user row. A prompt above a projection's text
+without the receipt, a later typed copy (even right after the card), or a row
+only the receipt's digest differs from stays an ordinary user row. A prompt above a projection's text
 bound (64 Ki characters in history, 16 KiB on the session card) is truncated
 there and not bound. Both providers are covered.
 

@@ -224,3 +224,108 @@ fn session_previews_skip_the_bound_card_but_keep_later_human_prompts() {
         );
     }
 }
+
+fn earlier_request(provider: &str) -> Vec<serde_json::Value> {
+    if provider == "claude" {
+        vec![serde_json::json!({"type":"user","sessionId":PROVIDER_ID,
+            "uuid":"66666666-6666-4666-8666-666666666666","cwd":"/work/example",
+            "isSidechain":false,"version":"2.1.317","timestamp":"2026-12-01T00:00:00Z",
+            "message":{"role":"user","content":"Earlier request"}})]
+    } else {
+        vec![
+            serde_json::json!({"type":"response_item","timestamp":"2026-12-01T00:00:00Z",
+                "payload":{"type":"message","role":"user",
+                "content":[{"type":"input_text","text":"Earlier request"}]}}),
+            serde_json::json!({"type":"event_msg","payload":{"type":"user_message",
+                "message":"Earlier request","images":[],"local_images":[]}}),
+        ]
+    }
+}
+
+/// The card is the first user row of the conversation. The same text after another
+/// human message is a person's message even though a receipt exists.
+#[test]
+fn receipt_binds_only_the_first_user_row() {
+    for provider in ["claude", "codex"] {
+        let mut rows = if provider == "claude" {
+            claude_rows(CARD)
+        } else {
+            codex_rows()
+        };
+        let at = usize::from(provider == "codex");
+        for (index, row) in earlier_request(provider).into_iter().enumerate() {
+            rows.insert(at + index, row);
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let (catalog, history) = catalog(temp.path(), provider, &rows, true);
+        let page = catalog
+            .messages_with_parts(&history, None, 20, HistoryMessageDirection::Forward, true)
+            .unwrap();
+        assert!(
+            roles(&page)
+                .iter()
+                .all(|(role, class)| *role == "user" && class.is_none()),
+            "{provider}: {:?}",
+            roles(&page)
+        );
+    }
+}
+
+/// Provider context injected ahead of the prompt is not a user row.
+#[test]
+fn injected_codex_context_before_the_card_does_not_unbind_it() {
+    let mut rows = codex_rows();
+    rows.insert(
+        1,
+        serde_json::json!({"type":"response_item","timestamp":"2026-12-01T00:00:00Z",
+            "payload":{"type":"message","role":"user","content":[{"type":"input_text",
+            "text":"<environment_context>\n  <cwd>/work/example</cwd>\n</environment_context>"}]}}),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let (catalog, history) = catalog(temp.path(), "codex", &rows, true);
+    let page = catalog
+        .messages_with_parts(&history, None, 20, HistoryMessageDirection::Forward, true)
+        .unwrap();
+    assert_eq!(
+        page.messages
+            .iter()
+            .filter(|m| m.role == "notice" && m.text == CARD)
+            .count(),
+        1,
+        "the card binds behind the injected context: {:?}",
+        roles(&page)
+    );
+    assert_eq!(page.messages.last().unwrap().role, "user");
+}
+
+/// A typed copy of the card directly after it is still a person's prompt in previews.
+#[test]
+fn typed_copy_right_after_the_card_stays_a_preview_prompt() {
+    for provider in ["claude", "codex"] {
+        let mut rows = if provider == "claude" {
+            claude_rows(CARD)
+        } else {
+            codex_rows()
+        };
+        if provider == "codex" {
+            rows.push(
+                serde_json::json!({"type":"event_msg","payload":{"type":"user_message",
+                "message":CARD,"images":[],"local_images":[]}}),
+            );
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let (catalog, _) = catalog(temp.path(), provider, &rows, true);
+        let page = catalog.list(provider, None, None, None, 10).unwrap();
+        let session = &page.sessions[0];
+        assert_eq!(
+            session.first_user_prompt_preview.as_deref(),
+            Some(CARD.trim()),
+            "{provider}"
+        );
+        assert_eq!(
+            session.last_user_prompt_preview.as_deref(),
+            Some(CARD.trim()),
+            "{provider}"
+        );
+    }
+}

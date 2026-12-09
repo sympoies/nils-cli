@@ -32,8 +32,9 @@ fn file_name(provider_session_id: &str) -> Option<String> {
     plain.then(|| format!("{provider_session_id}.json"))
 }
 
-/// Written before the prompt is pasted. A failed write only leaves the row an ordinary
-/// user row, so it never blocks the clear or its prompt.
+/// Written before the prompt is pasted, and removed again unless the paste is confirmed. A
+/// failed write only leaves the row an ordinary user row, so it never blocks the clear or
+/// its prompt.
 pub(crate) fn save(
     context: &crate::CliContext,
     session_id: &str,
@@ -41,10 +42,8 @@ pub(crate) fn save(
     clear_id: &str,
     provider_session_id: &str,
     prompt: &str,
-) {
-    let Some(name) = file_name(provider_session_id) else {
-        return;
-    };
+) -> Option<std::path::PathBuf> {
+    let name = file_name(provider_session_id)?;
     let dir = crate::session_dir(context, session_id).join(DIR);
     let receipt = Receipt {
         schema_version: SCHEMA.into(),
@@ -54,12 +53,11 @@ pub(crate) fn save(
         bytes: prompt.len(),
         sha256: sha256(prompt.as_bytes()),
     };
-    let Ok(bytes) = serde_json::to_vec(&receipt) else {
-        return;
-    };
-    if crate::ensure_private_dir(&dir).is_ok() {
-        let _ = crate::write_private_file(&dir.join(name), &bytes);
-    }
+    let bytes = serde_json::to_vec(&receipt).ok()?;
+    crate::ensure_private_dir(&dir).ok()?;
+    let path = dir.join(name);
+    crate::write_private_file(&path, &bytes).ok()?;
+    Some(path)
 }
 
 fn read(path: &Path, provider: &str, provider_session_id: &str) -> Option<Receipt> {

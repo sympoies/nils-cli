@@ -185,7 +185,7 @@ impl Bindings {
 /// How much of a conversation's head to search for its post-clear prompt.
 const CARD_SCAN_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The first user row whose exact text is the prompt recorded by this conversation's clear.
+/// The first user row (provider context frames aside), when its exact text is the prompt recorded by this conversation's clear.
 fn clear_card_binding(
     state: &Path,
     session: &HistorySession,
@@ -219,12 +219,20 @@ fn clear_card_binding(
                 &value,
             )
             && role == "user"
+            && !crate::provider_prompt::row_classes::notice::matches(
+                &session.provider,
+                &text,
+                &value,
+            )
         {
+            // Only the conversation's first human row can be the card; context the
+            // provider injects ahead of it is not a person's row.
             let logical = crate::notice::launch::paste_inner(&text).unwrap_or(&text);
             if logical.len() == receipt.bytes && sha256(logical.as_bytes()) == receipt.sha256 {
                 let digest = sha256(crate::provider_prompt::native_notice::payload(&line));
                 return Some((offset, logical.to_owned(), digest));
             }
+            return None;
         }
         offset += line.len() as u64;
     }

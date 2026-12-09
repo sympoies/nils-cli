@@ -453,3 +453,73 @@ async fn cancelled_large_claude_list_refresh_recovers_real_prompt() {
     .expect("a cancelled list refresh must not strand the preview pending");
     assert_eq!(recovered.prompt.unwrap().text, "latest real request");
 }
+
+/// A tracker can open between the native record move and the clear writing its card
+/// receipt; it must pick the receipt up instead of showing the card as the last prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tracker_opened_before_the_clear_card_receipt_rebinds_when_it_appears() {
+    const CARD: &str = "Synthetic reset card\n\nSecond paragraph.\n";
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let state_dir = tmp.path().join("state");
+    let transcript = tmp.path().join("prompt.jsonl");
+    let record = provider_discovery_record("card-rebind", "hs-card-rebind", "launch-card-rebind", 1);
+    let row = json!({"type":"user","sessionId":record.id,"isSidechain":false,
+        "promptSource":"typed","uuid":"card","message":{"role":"user","content":CARD}});
+    std::fs::write(&transcript, format!("{row}\n")).expect("transcript");
+    let registry = Arc::new(
+        ProviderPromptDiscoveryRegistry::with_resolver_and_tracker_opener(
+            {
+                let transcript = transcript.clone();
+                move |record| {
+                    Some(ProviderPromptSource::test_path(
+                        ProviderKind::Claude,
+                        record.id.clone(),
+                        transcript.clone(),
+                    ))
+                }
+            },
+            ProviderLastPromptTracker::open_source_unvalidated,
+        ),
+    );
+    let current = |expect_card: bool| {
+        let registry = registry.clone();
+        let record = record.clone();
+        let state_dir = state_dir.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let projection = registry
+                        .last_prompt_projection(&record, Some(&state_dir))
+                        .await
+                        .unwrap();
+                    let shown = projection.prompt.is_none();
+                    if projection.state == LastPromptState::Current && shown == expect_card {
+                        break projection;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("preview settles")
+        }
+    };
+    let before = current(false).await;
+    assert_eq!(before.prompt.unwrap().text, CARD);
+
+    let provider_id = record.provider_resume.as_ref().unwrap().session_id.clone();
+    let dir = state_dir.join("sessions").join(&record.id).join("clear-cards");
+    crate::ensure_private_dir(&dir).unwrap();
+    crate::write_private_file(
+        &dir.join(format!("{provider_id}.json")),
+        json!({"schema_version":"agent-session.clear-card.v1","clear_id":"clear",
+            "provider":"claude","provider_session_id":provider_id,"bytes":CARD.len(),
+            "sha256":crate::send::claude_notice::sha256(CARD.as_bytes())})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let after = current(true).await;
+    let message = after.message.expect("card is the last message");
+    assert_eq!(message.role, "notice");
+    assert_eq!(message.row_class, Some(crate::provider_prompt::row_classes::RowClass::Notice));
+}

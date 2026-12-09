@@ -288,6 +288,8 @@ impl ProviderPromptDiscoveryRegistry {
     }
 }
 
+/// Reopen the tracker when a launch notice or a clear-card receipt becomes
+/// readable after it was opened, so the late digest binds the first rows.
 fn rebind_late_launch(
     tracker: &mut Option<ProviderLastPromptTracker>,
     state: Option<&std::path::Path>,
@@ -295,38 +297,45 @@ fn rebind_late_launch(
     source: &ProviderPromptSource,
     opener: &Arc<ProviderLastPromptTrackerOpener>,
 ) {
-    if !tracker
-        .as_ref()
-        .is_some_and(ProviderLastPromptTracker::needs_launch_binding)
-    {
+    let Some(open) = tracker.as_ref() else { return };
+    let awaiting_launch = open.needs_launch_binding();
+    let awaiting_card = !open.has_card();
+    if !awaiting_launch && !awaiting_card {
         return;
     }
     let Some(state) = state else { return };
-    if !state
-        .join("sessions")
-        .join(&record.id)
-        .join("launch-notice.json")
-        .is_file()
-    {
-        return;
-    }
     let Some(provider) = record.provider_resume.as_ref() else {
         return;
     };
-    if let Some(binding) = crate::notice::launch::binding_for_source(
+    let card = if awaiting_card {
+        crate::conversation::clear_card::receipt_of_session(
+            state,
+            &record.id,
+            &provider.provider,
+            &provider.session_id,
+        )
+    } else {
+        None
+    };
+    let launch_ready = awaiting_launch
+        && state
+            .join("sessions")
+            .join(&record.id)
+            .join("launch-notice.json")
+            .is_file();
+    if !launch_ready && card.is_none() {
+        return;
+    }
+    let binding = crate::notice::launch::binding_for_source(
         state,
         &provider.provider,
         &provider.session_id,
         crate::session_agent_profile(record),
         source.path(),
         std::time::Instant::now() + Duration::from_secs(2),
-    ) {
-        let card = crate::conversation::clear_card::receipt_of_session(
-            state,
-            &record.id,
-            &provider.provider,
-            &provider.session_id,
-        );
-        *tracker = opener(source.clone(), Some(binding), card);
+    );
+    if binding.is_none() && card.is_none() {
+        return;
     }
+    *tracker = opener(source.clone(), binding, card);
 }

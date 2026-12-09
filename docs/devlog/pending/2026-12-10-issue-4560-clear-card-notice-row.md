@@ -11,8 +11,10 @@
 ### Why / context
 
 - Clear writes a private receipt with the provider conversation id, byte length
-  and SHA-256 before pasting; projections bind the first matching user row to
-  it. No text matching and no change to the runtime input.
+  and SHA-256 before pasting and removes it if the paste fails; projections
+  bind only the first user row of the conversation (provider context frames
+  aside) to it. A session-card tracker opened before the receipt existed
+  reopens when it appears. No text matching and no change to the runtime input.
 
 ### Evidence
 
