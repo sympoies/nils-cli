@@ -128,3 +128,41 @@ test('a second capacity miss fails with an exhausted retry summary', async () =>
   await requireMacosValidation({ ...recovered, needs, partitionsRequired: true });
   assert.match(recovered.summary, /Required macOS jobs passed/);
 });
+
+const selection = ['self-hosted', 'macOS', 'ARM64', 'nils-macos'];
+const runner = JSON.stringify(selection);
+
+test('a selected self-hosted runner keeps the hosted validation result and single retry', async () => {
+  const missed = { ...unacquired(), labels: selection,
+    annotations: undefined };
+  const passed = { ...missed, name: 'full_validation / test_macos_partition (1/2)', conclusion: 'success' };
+  const selectedClippy = { ...clippy, labels: selection };
+  const success = apiFixture([selectedClippy, passed, { ...missed, conclusion: 'success' }]);
+  assert.equal(await reportMacosCapacity({ ...success, runner, clippy: true, partitions: [1, 2] }), true);
+  assert.deepEqual(success.errors, []);
+
+  const capacity = apiFixture([selectedClippy, passed, missed]);
+  const paginate = capacity.github.paginate;
+  capacity.github.paginate = async (route, args) => route === 'jobs' ? paginate(route, args)
+    : [{ annotation_level: 'failure', message: message.replace('hosted', 'self-hosted') }];
+  await reportMacosCapacity({ ...capacity, runner, clippy: true, partitions: [1, 2] });
+  assert.deepEqual(capacity.outputs.retry_partitions, [2]);
+  assert.match(capacity.summary, /self-hosted runner capacity \(not acquired\)/);
+
+  // A job that ran anywhere other than the selection is not evidence.
+  const elsewhere = apiFixture([clippy]);
+  assert.equal(await reportMacosCapacity({ ...elsewhere, runner, clippy: true, partitions: [] }), false);
+});
+
+test('the final macOS check accepts a retry that ran on the selected runner', async () => {
+  const retried = { ...unacquired(), name: 'full_validation / test_macos_partition_retry (2/2)',
+    labels: selection, conclusion: 'success' };
+  const needs = {
+    test_macos_partition: { result: 'cancelled' },
+    macos_retry_plan: { result: 'success', outputs: { retry_clippy: 'false', retry_partitions: '[2]' } },
+    test_macos_partition_retry: { result: 'success' },
+  };
+  const fixture = apiFixture([retried]);
+  await requireMacosValidation({ ...fixture, runner, needs, partitionsRequired: true });
+  assert.match(fixture.summary, /Required macOS jobs passed/);
+});
