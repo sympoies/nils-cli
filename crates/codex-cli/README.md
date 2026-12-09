@@ -168,7 +168,8 @@ Auth examples:
 - `codex-cli auth login --device-code`: ChatGPT device-code login.
 - `codex-cli auth login --api-key`: OpenAI API key login.
 - `codex-cli auth save team-alpha`: Save to `team-alpha.json` and prompt before overwrite when applicable.
-- `codex-cli auth save --yes team-alpha.json`: Force overwrite without prompt.
+- `codex-cli auth save --yes team-alpha.json`: Force overwrite without prompt. It still refuses to replace a stored login that has
+  a refresh token with an active file that has none.
 - `codex-cli auth remove --yes team-alpha`: Remove `team-alpha.json`.
 - `codex-cli auth status --format json`: Check active auth readiness for automation.
 - Import auth-host's current access-only `team` auth into the active local auth file:
@@ -202,6 +203,8 @@ Auth examples:
 - `rate-limits [options] [secret.json]`: Rate-limit diagnostics. Options: `-c/--clear-cache`, `-d/--debug`, `--cached`,
   `--no-refresh-auth`, `--usage-only`, `--format <text|json>`, `--json`, `--one-line`, `--all`, `--async`, `--watch`, `--jobs <n>`.
   `--usage-only` skips the reset-credit details request and marks credits as not queried in JSON.
+  `--no-refresh-auth` also keeps the run from mirroring the active auth file into stored logins, so a read-only usage poll does not
+  write credential files.
 - `--cached` reads cache only. Freshness is controlled by `CODEX_RATE_LIMITS_CACHE_TTL` (default `3m`); stale cache is rejected unless
   `CODEX_RATE_LIMITS_CACHE_ALLOW_STALE=true`.
 - Cached quota values have a fixed display ceiling independent of the freshness

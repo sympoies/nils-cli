@@ -277,7 +277,7 @@ pub fn pull_access_only_to_active(
         write_active: true,
         auth_file: auth_file.display().to_string(),
         has_oauth_access_token: has_oauth_access_token(&imported),
-        has_oauth_refresh_token: has_real_oauth_refresh_token(&imported),
+        has_oauth_refresh_token: crate::runtime::auth::auth_json_has_real_refresh_token(&imported),
         remote_refresh_attempted: remote_export.refresh_attempted.then_some(true),
         remote_refresh_fallback: remote_export.refresh_fallback.then_some(true),
         remote_refresh_error_code: remote_export.refresh_error_code,
@@ -587,24 +587,13 @@ fn ensure_access_only_refresh_placeholder(value: &mut Value) {
     };
     tokens_object.insert(
         "refresh_token".to_string(),
-        Value::String(auth::ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER.to_string()),
+        Value::String(crate::runtime::auth::ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER.to_string()),
     );
 }
 
 fn has_oauth_access_token(value: &Value) -> bool {
     has_non_empty_string(value, &["tokens", "access_token"])
         || has_non_empty_string(value, &["access_token"])
-}
-
-fn has_real_oauth_refresh_token(value: &Value) -> bool {
-    has_real_refresh_token(value, &["tokens", "refresh_token"])
-        || has_real_refresh_token(value, &["refresh_token"])
-}
-
-fn has_real_refresh_token(value: &Value, path: &[&str]) -> bool {
-    json::string_at(value, path)
-        .map(|value| auth::is_real_refresh_token(&value))
-        .unwrap_or(false)
 }
 
 fn has_non_empty_string(value: &Value, path: &[&str]) -> bool {

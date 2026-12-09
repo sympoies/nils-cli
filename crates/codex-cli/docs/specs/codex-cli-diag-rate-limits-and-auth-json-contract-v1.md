@@ -118,7 +118,10 @@ Stable (safe for strict parsing):
   - `auth status`: `authenticated`, `prompt_segment_authenticated`, `auth_kind`,
     `reason`, `exists`, `readable`, `parse_ok`, credential presence booleans
   - `auth current`: `auth_file`, `matched`, `matched_secret`, `match_mode`, and optional `email` from the matched stored login's identity claims
-  - `auth sync`: `auth_file`, `synced`, `skipped`, `failed`, `updated_files`
+  - `auth sync`: `auth_file`, `synced`, `skipped`, `failed`, `updated_files`, and
+    `refused[*]` (`file`, `reason`) for same-identity secrets kept unchanged to
+    protect their refresh token; `skipped` includes them. Reasons:
+    `active-missing-refresh-token`, `active-older-than-secret`
   - `auth remote pull`: `ssh`, `name`, `access_only`, `write_active`, `auth_file`,
     `has_oauth_access_token`, `has_oauth_refresh_token`
 - Prompt segment:

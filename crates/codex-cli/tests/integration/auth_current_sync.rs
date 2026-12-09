@@ -200,7 +200,7 @@ fn auth_sync_updates_matching() {
         PAYLOAD_ALPHA,
         "acct_001",
         "refresh_b",
-        "2025-01-21T12:34:56Z",
+        "2025-01-19T12:34:56Z",
     );
     fs::write(&match_secret, &match_content).expect("write matching secret");
 

@@ -388,7 +388,8 @@ fn refresh_token_from_json(value: &Value) -> Option<String> {
 }
 
 fn real_refresh_token_at(value: &Value, path: &[&str]) -> Option<String> {
-    json::string_at(value, path).filter(|value| crate::auth::is_real_refresh_token(value.trim()))
+    json::string_at(value, path)
+        .filter(|value| crate::runtime::auth::is_real_refresh_token(value.trim()))
 }
 
 fn merge_tokens(base: &Value, refresh: &Value, now_iso: &str) -> Result<Value> {
@@ -589,7 +590,7 @@ mod tests {
     fn auth_refresh_refresh_token_from_json_ignores_access_only_placeholder() {
         let value = serde_json::json!({
             "tokens": {
-                "refresh_token": crate::auth::ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER
+                "refresh_token": crate::runtime::auth::ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER
             }
         });
         assert!(refresh_token_from_json(&value).is_none());
@@ -600,7 +601,7 @@ mod tests {
         let value = serde_json::json!({
             "refresh_token": "top",
             "tokens": {
-                "refresh_token": crate::auth::ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER
+                "refresh_token": crate::runtime::auth::ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER
             }
         });
         let token = refresh_token_from_json(&value).expect("top-level fallback token");

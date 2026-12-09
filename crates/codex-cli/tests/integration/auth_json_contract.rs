@@ -580,7 +580,7 @@ fn auth_json_contract_sync_success_reports_updated_files() {
             PAYLOAD_ALPHA,
             "acct_001",
             "refresh_a",
-            "2025-01-20T12:34:56Z",
+            "2025-01-21T12:34:56Z",
         ),
     )
     .expect("write auth");
@@ -591,7 +591,7 @@ fn auth_json_contract_sync_success_reports_updated_files() {
             PAYLOAD_ALPHA,
             "acct_001",
             "refresh_b",
-            "2025-01-21T12:34:56Z",
+            "2025-01-20T12:34:56Z",
         ),
     )
     .expect("write alpha");
@@ -627,6 +627,58 @@ fn auth_json_contract_sync_success_reports_updated_files() {
         .expect("updated_files");
     assert_eq!(updated.len(), 1);
     assert_eq!(updated[0], alpha.display().to_string());
+}
+
+#[test]
+fn auth_json_contract_sync_reports_refused_targets_with_a_reason() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    let cache = dir.path().join("cache");
+    fs::create_dir_all(&secrets).expect("secrets dir");
+    fs::create_dir_all(&cache).expect("cache dir");
+
+    let auth_file = dir.path().join("auth.json");
+    fs::write(
+        &auth_file,
+        auth_json(
+            PAYLOAD_ALPHA,
+            "acct_001",
+            "codex-remote-access-only-placeholder",
+            "2025-01-21T12:34:56Z",
+        ),
+    )
+    .expect("write auth");
+    let alpha = secrets.join("alpha.json");
+    let kept = auth_json(
+        PAYLOAD_ALPHA,
+        "acct_001",
+        "refresh_keep",
+        "2025-01-20T12:34:56Z",
+    );
+    fs::write(&alpha, &kept).expect("write alpha");
+
+    let output = run(
+        &["auth", "sync", "--json"],
+        &[
+            ("CODEX_AUTH_FILE", &auth_file),
+            ("CODEX_SECRET_DIR", &secrets),
+            ("CODEX_SECRET_CACHE_DIR", &cache),
+        ],
+    );
+    assert_eq!(output.code, 0);
+
+    let payload: Value = serde_json::from_str(&stdout(&output)).expect("json");
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["result"]["synced"], 0);
+    assert_eq!(payload["result"]["skipped"], 1);
+    assert_eq!(
+        payload["result"]["refused"],
+        serde_json::json!([{
+            "file": alpha.display().to_string(),
+            "reason": "active-missing-refresh-token",
+        }])
+    );
+    assert_eq!(fs::read_to_string(&alpha).expect("alpha"), kept);
 }
 
 #[test]

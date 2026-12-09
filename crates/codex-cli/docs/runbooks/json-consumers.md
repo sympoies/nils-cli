@@ -42,6 +42,9 @@ Codex-specific contract source:
   - `api-key`
 - `auth save` overwrite confirmation failure code:
   - `overwrite-confirmation-required`
+- `auth save` refuses (exit `1`) to overwrite a stored login that has a refresh token with an
+  active file that has none, even with `--yes`:
+  - `refresh-token-downgrade-refused`
 - `auth remove` confirmation failure code:
   - `remove-confirmation-required`
 - `auth status` exits `0` for unauthenticated states and reports the machine-readable reason in `result.reason`.

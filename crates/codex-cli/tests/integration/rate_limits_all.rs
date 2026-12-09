@@ -41,6 +41,16 @@ fn assert_exit(output: &CmdOutput, code: i32) {
     assert_eq!(output.code, code);
 }
 
+const JWT_HEADER: &str = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0";
+const JWT_PAYLOAD_ALPHA: &str = "eyJzdWIiOiJ1c2VyXzEyMyIsImVtYWlsIjoiYWxwaGFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF91c2VyX2lkIjoidXNlcl8xMjMiLCJlbWFpbCI6ImFscGhhQGV4YW1wbGUuY29tIn19";
+
+fn identity_auth_json(refresh_token: &str, last_refresh: &str) -> String {
+    let token = format!("{JWT_HEADER}.{JWT_PAYLOAD_ALPHA}.sig");
+    format!(
+        r#"{{"tokens":{{"access_token":"{token}","id_token":"{token}","refresh_token":"{refresh_token}","account_id":"acct_001"}},"last_refresh":"{last_refresh}"}}"#
+    )
+}
+
 fn cache_kv_path(cache_root: &Path, key: &str) -> PathBuf {
     cache_root
         .join("codex")
@@ -820,4 +830,76 @@ fn rate_limits_all_rejects_positional_secret_arg() {
     let output = run(&["diag", "rate-limits", "--all", "alpha.json"], &[], &[]);
     assert_exit(&output, 64);
     assert!(stderr(&output).contains("usage: codex-rate-limits"));
+}
+
+/// Runs a usage poll with a stale stored login and a newer active file of the
+/// same identity, and reports whether the stored login was rewritten. With
+/// `active_in_secret_dir` the active file is itself one of the stored logins.
+fn poll_rewrites_stored_login(args: &[&str], active_in_secret_dir: bool) -> bool {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    let cache = dir.path().join("cache");
+    fs::create_dir_all(&secrets).expect("secrets dir");
+    fs::create_dir_all(&cache).expect("cache dir");
+    let auth_file = if active_in_secret_dir {
+        secrets.join("active.json")
+    } else {
+        dir.path().join("auth.json")
+    };
+    let alpha = secrets.join("alpha.json");
+    let stale = identity_auth_json("refresh_stale", "2025-01-19T12:34:56Z");
+    fs::write(&alpha, &stale).expect("alpha");
+    fs::write(
+        &auth_file,
+        identity_auth_json("refresh_newer", "2025-01-20T12:34:56Z"),
+    )
+    .expect("auth");
+    let server = LoopbackServer::new().expect("server");
+    server.add_route(
+        "GET",
+        "/wham/usage",
+        HttpResponse::new(
+            200,
+            r#"{"rate_limit":{},"rate_limit_reset_credits":{"available_count":0}}"#,
+        ),
+    );
+    let base_url = server.url();
+    let output = run(
+        args,
+        &[
+            ("CODEX_SECRET_DIR", secrets.as_path()),
+            ("CODEX_AUTH_FILE", auth_file.as_path()),
+            ("CODEX_SECRET_CACHE_DIR", cache.as_path()),
+        ],
+        &[("CODEX_CHATGPT_BASE_URL", base_url.as_str())],
+    );
+    assert!(
+        output.code == 0 || output.code == 1,
+        "unexpected exit: {}",
+        stderr(&output)
+    );
+    fs::read_to_string(&alpha).expect("alpha") != stale
+}
+
+#[test]
+fn rate_limits_no_refresh_auth_never_mirrors_the_active_file_in_any_mode() {
+    let modes: [(&[&str], bool); 5] = [
+        (&["diag", "rate-limits", "--all", "--format", "json"], false),
+        (&["diag", "rate-limits", "--format", "json"], false),
+        (&["diag", "rate-limits", "--one-line"], false),
+        (&["diag", "rate-limits"], false),
+        (&["diag", "rate-limits", "--async"], true),
+    ];
+    for (args, active_in_secret_dir) in modes {
+        assert!(
+            poll_rewrites_stored_login(args, active_in_secret_dir),
+            "without the flag the mirror runs, so the fixture proves it: {args:?}"
+        );
+        let mut read_only = args.to_vec();
+        read_only.push("--no-refresh-auth");
+        assert!(
+            !poll_rewrites_stored_login(&read_only, active_in_secret_dir),
+            "a read-only poll must not write credential files: {read_only:?}"
+        );
+    }
 }

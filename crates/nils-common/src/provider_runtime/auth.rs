@@ -30,6 +30,30 @@ pub fn last_refresh_from_auth_file(path: &Path) -> Result<Option<String>, CoreEr
     Ok(json::string_at(&value, &["last_refresh"]))
 }
 
+/// Refresh-token value written into an access-only document that must stay
+/// usable for requests but can never renew itself.
+pub const ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER: &str = "codex-remote-access-only-placeholder";
+
+/// A real refresh token is non-empty and is not the access-only placeholder.
+pub fn is_real_refresh_token(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty() && value != ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER
+}
+
+/// Whether the auth document carries a real refresh token, either under
+/// `tokens.refresh_token` or at the top level.
+pub fn auth_json_has_real_refresh_token(value: &Value) -> bool {
+    [&["tokens", "refresh_token"][..], &["refresh_token"][..]]
+        .into_iter()
+        .any(|path| json::string_at(value, path).is_some_and(|token| is_real_refresh_token(&token)))
+}
+
+/// Whether the auth file carries a real refresh token. An unreadable or
+/// invalid file reports false.
+pub fn auth_file_has_real_refresh_token(path: &Path) -> bool {
+    json::read_json(path).is_ok_and(|value| auth_json_has_real_refresh_token(&value))
+}
+
 pub fn identity_key_from_auth_file(path: &Path) -> Result<Option<String>, CoreError> {
     let value = json::read_json(path)?;
     let payload = decoded_payload_from_auth_json(&value);
@@ -134,6 +158,68 @@ mod tests {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn real_refresh_token_requires_a_non_empty_non_placeholder_value() {
+        assert!(is_real_refresh_token("refresh-secret"));
+        assert!(!is_real_refresh_token(""));
+        assert!(!is_real_refresh_token("  \t"));
+        assert!(!is_real_refresh_token(
+            ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER
+        ));
+        assert!(!is_real_refresh_token(&format!(
+            " {ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER} "
+        )));
+    }
+
+    #[test]
+    fn auth_json_refresh_token_is_read_from_nested_or_top_level_shape() {
+        let placeholder = ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER;
+        for (case, (document, expected)) in [
+            (
+                serde_json::json!({"tokens": {"refresh_token": "real"}}),
+                true,
+            ),
+            (serde_json::json!({"refresh_token": "real"}), true),
+            (
+                serde_json::json!({"tokens": {"refresh_token": placeholder}, "refresh_token": "real"}),
+                true,
+            ),
+            (
+                serde_json::json!({"tokens": {"refresh_token": placeholder}}),
+                false,
+            ),
+            (serde_json::json!({"tokens": {"refresh_token": ""}}), false),
+            (
+                serde_json::json!({"tokens": {"refresh_token": null}}),
+                false,
+            ),
+            (serde_json::json!({"tokens": {"access_token": "a"}}), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                auth_json_has_real_refresh_token(&document),
+                expected,
+                "predicate case {case}"
+            );
+        }
+    }
+
+    #[test]
+    fn auth_file_refresh_token_is_false_when_unreadable_or_invalid() {
+        let dir = TempDir::new().expect("tempdir");
+        let invalid = dir.path().join("invalid.json");
+        write_auth_json(&invalid, "{not json");
+        assert!(!auth_file_has_real_refresh_token(&invalid));
+        assert!(!auth_file_has_real_refresh_token(
+            &dir.path().join("missing.json")
+        ));
+        let real = dir.path().join("real.json");
+        write_auth_json(&real, r#"{"tokens":{"refresh_token":"real"}}"#);
+        assert!(auth_file_has_real_refresh_token(&real));
+    }
 
     fn write_auth_json(path: &Path, contents: &str) {
         fs::write(path, contents).expect("write auth json");

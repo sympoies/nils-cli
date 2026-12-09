@@ -14,8 +14,6 @@ use anyhow::Result;
 use nils_common::provider_runtime::accounts;
 use std::path::Path;
 
-pub const ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER: &str = "codex-remote-access-only-placeholder";
-
 pub fn identity_from_auth_file(path: &Path) -> Result<Option<String>> {
     crate::runtime::auth::identity_from_auth_file(path).map_err(anyhow::Error::from)
 }
@@ -42,10 +40,6 @@ pub fn is_invalid_secret_target(target: &str) -> bool {
 
 pub fn normalize_secret_file_name(target: &str) -> String {
     accounts::account_file_name(target)
-}
-
-pub fn is_real_refresh_token(value: &str) -> bool {
-    !value.is_empty() && value != ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER
 }
 
 #[cfg(test)]
