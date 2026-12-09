@@ -175,7 +175,7 @@ mod tests {
     #[test]
     fn auth_json_refresh_token_is_read_from_nested_or_top_level_shape() {
         let placeholder = ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER;
-        for (document, expected) in [
+        for (case, (document, expected)) in [
             (
                 serde_json::json!({"tokens": {"refresh_token": "real"}}),
                 true,
@@ -195,11 +195,14 @@ mod tests {
                 false,
             ),
             (serde_json::json!({"tokens": {"access_token": "a"}}), false),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             assert_eq!(
                 auth_json_has_real_refresh_token(&document),
                 expected,
-                "{document}"
+                "predicate case {case}"
             );
         }
     }

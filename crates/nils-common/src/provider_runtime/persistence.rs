@@ -559,7 +559,7 @@ mod tests {
                 token(PAYLOAD_ALPHA),
             ),
         };
-        for (active, secret, replaced) in [
+        for (case, (active, secret, replaced)) in [
             (
                 Some("2025-01-19T12:34:56Z"),
                 Some("2025-01-19T12:34:56Z"),
@@ -588,11 +588,14 @@ mod tests {
                 Some("2025-01-19T14:00:00+02:00"),
                 true,
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let active_doc = doc("refresh_new", active);
             let (before, after, result) =
                 sync_active_over_secret(active_doc.clone(), doc("refresh_old", secret));
-            let context = format!("active={active:?} secret={secret:?}");
+            let context = format!("ordering case {case}");
             if replaced {
                 assert_eq!(after, active_doc.into_bytes(), "{context}");
                 assert_eq!(result.synced, 1, "{context}");
