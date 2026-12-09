@@ -2152,6 +2152,74 @@ operations:
         warnings: list<string>
     notes: "Delete safeguards: --confirm must match the target before any backend call (repo_delete_confirm_required / repo_delete_confirm_mismatch); a non-archived repository is refused without --allow-unarchived (repo_not_archived); 401/403 maps to repo_delete_forbidden. Dry-run reads state and counts (read-only): GitHub open_issues_count includes pull requests; GitLab counts come from bounded opened-issues/opened-MR list calls and are best-effort. Read-back: GitHub 404 => deleted; GitLab marked_for_deletion_on => deletion_scheduled (GitLab.com retention 30 days; self-managed instance setting). A post-send mutation failure reports repo_mutation_outcome_unknown and a failed read-back reports repo_delete_readback_unverified — the change may have been applied; verify the repository state before retrying."
 
+  - id: repo.settings.view
+    schema_version: cli.forge-cli.repo.settings.view.v1
+    summary: Print the current value of every known baseline key for one repository, so an operator can author a baseline from real state. GitHub only.
+    inputs:
+      - { name: "<repo>", type: string, required: false, default: "resolved checkout repository or --repo" }
+    backends:
+      github: { program: gh, argv: [[api, "{optional_hostname_flag_and_authority}", "repos/{repo}"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}/vulnerability-alerts"]], env: { GH_HOST: "{resolved_authority}" } }
+      gitlab: provider_unsupported
+    output:
+      data:
+        provider: enum<github>
+        host: string
+        repo: string
+        private: nullable<bool>
+        values: 'list<{ section: enum<repo|security>, key: string, value: nullable<bool|string>, skipped_private: bool }>'
+        unknown: 'list<{ section: enum<repo|security>, key: string }>'
+    notes: "vulnerability_alerts and automated_security_fixes are read from their own endpoints (404 means disabled) and public_codeql_default_setup from code-scanning/default-setup (state configured); any other failure leaves the key unknown. public_* security keys are reported skipped_private on a private repository. A key the token cannot read is unknown, never drift."
+
+  - id: repo.settings.diff
+    schema_version: cli.forge-cli.repo.settings.diff.v1
+    summary: Show the drift between a baseline TOML file and the current settings of one repository, or scan every non-archived non-fork repository in an organization. GitHub only.
+    inputs:
+      - { name: "<repo>", type: string, required: false, default: "resolved checkout repository or --repo" }
+      - { name: --baseline, type: file, required: true }
+      - { name: --org, type: string, required: false, semantics: "scan every non-archived non-fork repository in the organization instead of a single repository" }
+    backends:
+      github: { program: gh, argv: [[api, "{optional_hostname_flag_and_authority}", -X, GET, "orgs/{org}/repos", -f, type=all, -f, per_page=100, -f, "page={page}"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}/vulnerability-alerts"]], env: { GH_HOST: "{resolved_authority}" } }
+      gitlab: provider_unsupported
+    output:
+      data:
+        provider: enum<github>
+        host: string
+        repo: string
+        drift: 'list<{ section: enum<repo|security>, key: string, current: bool|string, baseline: bool|string }>'
+        drift_count: integer
+        unknown: 'list<{ section: enum<repo|security>, key: string }>'
+        org: optional<string>
+        repos: 'optional<list<{ repo: string, drift: list<object>, drift_count: integer, unknown: list<object> }>>'
+        total_drift: optional<integer>
+    notes: "Exits 0 when clean and 10 when there is drift, so drift is distinct from a failed read (RUNTIME 1). --org aggregates per-repository drift and excludes archived and fork repositories. An empty baseline is rejected (repo_settings_baseline_empty) and --org combined with a repository target or --repo is rejected (repo_settings_org_target_conflict). Unreadable keys are listed as unknown in text and JSON output. Unknown baseline sections and keys are rejected at parse time (repo_settings_baseline_unknown_section / repo_settings_baseline_unknown_key) before any backend call. Booleans compare as booleans; strings compare as strings."
+
+  - id: repo.settings.apply
+    schema_version: cli.forge-cli.repo.settings.apply.v1
+    summary: Write only the baseline keys that differ from the current settings, then read the repository back. GitHub only.
+    inputs:
+      - { name: "<repo>", type: string, required: false, default: "resolved checkout repository or --repo" }
+      - { name: --baseline, type: file, required: true }
+    backends:
+      github: { program: gh, argv: [[api, "{optional_hostname_flag_and_authority}", "repos/{repo}"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}/vulnerability-alerts"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}", --method, PATCH, --input, "{payload}"], [api, "{optional_hostname_flag_and_authority}", -X, PUT, "repos/{repo}/vulnerability-alerts"], [api, "{optional_hostname_flag_and_authority}", -X, DELETE, "repos/{repo}/vulnerability-alerts"], [api, "{optional_hostname_flag_and_authority}", -X, PUT, "repos/{repo}/automated-security-fixes"], [api, "{optional_hostname_flag_and_authority}", -X, DELETE, "repos/{repo}/automated-security-fixes"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}/code-scanning/default-setup", --method, PATCH, --input, "{payload}"], [api, "{optional_hostname_flag_and_authority}", "repos/{repo}"]], env: { GH_HOST: "{resolved_authority}" } }
+      gitlab: provider_unsupported
+    output:
+      data:
+        provider: enum<github>
+        host: string
+        repo: string
+        changed: bool
+        changes: 'list<{ section: enum<repo|security>, key: string, before: bool|string, after: bool|string }>'
+        unknown: 'list<{ section: enum<repo|security>, key: string }>'
+    dry_run:
+      data:
+        provider: enum<github>
+        host: string
+        repo: string
+        changed: bool
+        changes: 'list<{ section: enum<repo|security>, key: string, before: bool|string, after: bool|string }>'
+        unknown: 'list<{ section: enum<repo|security>, key: string }>'
+    notes: "[repo] keys become top-level fields on the PATCH; [security] security_and_analysis keys nest under security_and_analysis as {status: enabled|disabled}. Booleans transmit as typed JSON booleans, never strings. secret-scanning keys are the only security keys on the repository PATCH. vulnerability_alerts and automated_security_fixes are written through their own endpoints (PUT enable, DELETE disable; alerts are enabled before security updates), and public_codeql_default_setup through PATCH on code-scanning/default-setup with {state: configured|not-configured}; none go through the repository PATCH. An already-compliant repository is a noop (changed=false). --dry-run writes nothing. A first-write failure after the request was sent reports repo_settings_outcome_unknown (a definite 422 is repo_settings_rejected). When an earlier write already landed, a later failure reports repo_settings_partial_apply naming the applied and failed keys. Every written key must read back as requested: a different value is repo_settings_readback_mismatch and an unreadable key is repo_settings_readback_unverified, never a substituted success. In each of these the change may have been applied; run diff before retrying."
+
   - id: auth.status
     schema_version: cli.forge-cli.auth.status.v1
     summary: Verify backend auth (gh / glab).

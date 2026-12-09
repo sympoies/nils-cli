@@ -431,22 +431,6 @@ pub struct RepoPushDefaultArgs {
 /// `repo bootstrap` arguments for a signed empty repository on GitHub, GitLab, or Forgejo.
 pub use crate::repo_bootstrap_args::RepoBootstrapArgs;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Serialize, serde::Deserialize)]
-#[clap(rename_all = "lower")]
-#[serde(rename_all = "lowercase")]
-pub enum RepoBootstrapVisibility {
-    Private,
-    Public,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Serialize, serde::Deserialize)]
-#[clap(rename_all = "lower")]
-#[serde(rename_all = "lowercase")]
-pub enum RepoBootstrapOwnerKind {
-    User,
-    Org,
-}
-
 #[derive(Args, Debug)]
 pub struct AuthArgs {
     #[command(subcommand)]
@@ -1801,6 +1785,8 @@ pub enum RepoCommand {
     /// Delete a repository; requires --confirm and refuses non-archived
     /// repositories without --allow-unarchived. Never prompted.
     Delete(RepoDeleteArgs),
+    /// View, diff, or apply a declarative repository settings baseline.
+    Settings(RepoSettingsArgs),
 }
 
 /// `auth` subtree.
@@ -1949,6 +1935,9 @@ pub(crate) fn dispatch_parsed(cli: Cli) -> i32 {
         Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::Hook(args)),
         })) => ops::repo_hook::run(&global, args.command, format),
+        Some(Command::Repo(RepoArgs {
+            command: Some(RepoCommand::Settings(args)),
+        })) => ops::repo_settings::run(&global, args.command, format),
         Some(Command::Repo(RepoArgs {
             command:
                 Some(

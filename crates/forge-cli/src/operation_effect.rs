@@ -10,8 +10,9 @@ use crate::cli::{
     IdentityCommand, InboxArgs, InboxCommand, IssueArgs, IssueCommand, IssueTrackerCommand,
     LabelArgs, LabelCommand, OrgArgs, OrgCommand, OrgHookCommand, PrArgs, PrCommand,
     PrPendingReviewCommand, PrReviewCommand, PrReviewHandoffCommand, PrReviewLoopCommand,
-    ReleaseCommand, RepoArgs, RepoCommand, RepoHookCommand, ReviewThreadsCommand, SearchArgs,
-    SecurityAlertsCommand, SecurityArgs, SecurityCommand, WorkflowCommand,
+    ReleaseCommand, RepoArgs, RepoCommand, RepoHookCommand, RepoSettingsArgs, RepoSettingsCommand,
+    ReviewThreadsCommand, SearchArgs, SecurityAlertsCommand, SecurityArgs, SecurityCommand,
+    WorkflowCommand,
 };
 
 pub fn run(argv: Vec<OsString>, format: OutputFormat) -> i32 {
@@ -156,6 +157,28 @@ pub(crate) fn classify(cli: &Cli) -> (&'static str, Effect, ProviderEffect, Vec<
             ProviderEffect::NetworkWrite,
             vec!["provider", "identity_policy"],
         ),
+        Some(Command::Repo(RepoArgs {
+            command: Some(RepoCommand::Settings(RepoSettingsArgs { command })),
+        })) => match command {
+            RepoSettingsCommand::View(_) => (
+                "repo.settings.view",
+                read,
+                network,
+                vec!["provider", "identity_policy"],
+            ),
+            RepoSettingsCommand::Diff(_) => (
+                "repo.settings.diff",
+                read,
+                network,
+                vec!["provider", "identity_policy"],
+            ),
+            RepoSettingsCommand::Apply(_) => (
+                "repo.settings.apply",
+                mutation,
+                ProviderEffect::NetworkWrite,
+                vec!["provider", "identity_policy"],
+            ),
+        },
         Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::Hook(args)),
         })) => match args.command {
