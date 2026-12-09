@@ -90,15 +90,19 @@ impl Fixture {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        for secret in [
-            TOKEN,
-            &self.server.url(),
-            self.token_file.to_str().unwrap(),
-            "HostKeyAlias",
-            "StrictHostKeyChecking",
-            "192.0.2.10",
+        // Failures name the item, never its value or the output.
+        for (label, secret) in [
+            ("token", TOKEN),
+            ("crew url", &self.server.url()),
+            ("token path", self.token_file.to_str().unwrap()),
+            ("config directive HostKeyAlias", "HostKeyAlias"),
+            (
+                "config directive StrictHostKeyChecking",
+                "StrictHostKeyChecking",
+            ),
+            ("config host address", "192.0.2.10"),
         ] {
-            assert!(!all.contains(secret), "output leaked {secret:?}: {all}");
+            assert!(!all.contains(secret), "output leaked the {label}");
         }
     }
 }
