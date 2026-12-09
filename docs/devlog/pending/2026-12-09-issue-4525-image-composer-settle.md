@@ -11,7 +11,9 @@
   reads agree before Enter, within a bounded budget. A composer a narrow pane
   wraps over indented continuation rows, including a break inside an image
   label, is read as one logical input (rows joined by one space) before the
-  labels are matched.
+  labels are matched. The Enter guard likewise judges a paste marker split
+  over rows as one marker, so a wrapped composer that fails the proof is
+  refused instead of receiving Enter.
 
 ### Why / context
 
@@ -20,7 +22,8 @@
   still rendering, or a wrap onto a second row left the prompt pasted and
   unsubmitted with an unobservable remainder. Earlier sends at the same narrow
   width submitted only because the wrap happened to split the placeholder text
-  across rows, which the guard did not recognize as a placeholder. The original
+  across rows, which the guard did not recognize as a placeholder, so an
+  unproven split-marker composer could also reach Enter. The original
   receipt body was not retained; the cause of the differing count is
   unconfirmed.
 

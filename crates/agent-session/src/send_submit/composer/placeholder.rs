@@ -85,7 +85,6 @@ pub(crate) fn has_claude_paste_placeholder(pane: &str) -> bool {
     let Some((region, _)) = claude_composer(&lines) else {
         return false;
     };
-    region
-        .iter()
-        .any(|row| super::compact(row).contains("[Pastedtext#"))
+    // A narrow pane may split the marker over rows, so judge the joined region.
+    super::compact(&region.join("\n")).contains("[Pastedtext#")
 }
