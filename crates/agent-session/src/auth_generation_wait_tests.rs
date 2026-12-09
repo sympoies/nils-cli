@@ -155,6 +155,132 @@ fn credential_wait_expires_at_thirty_seconds_without_new_publication() {
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
 }
 
+#[test]
+fn credential_wait_adopts_a_generation_delivered_before_the_revoke() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = broker(tmp.path(), &lock);
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = launched_runtime(&context, tmp.path(), &tmux, true);
+    // Rotation completed while the runtime kept running; only afterwards is
+    // the old credential revoked.
+    publish(tmp.path(), 2);
+    fail_authentication(&context, &record);
+    crate::coordination::auth_effects::test_support::seed(&context, &record);
+    fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
+    let watcher = on_relaunched_prompt(&context, tmp.path(), &launch_id(&record).unwrap());
+    tick(&context, &record, &tmux, 100);
+    watcher.join().unwrap();
+    let receipt = recovery_receipt(&context);
+    assert_eq!(receipt["state"], "runtime_resumed", "{receipt}");
+    assert_eq!(receipt["replayed"], false);
+    assert!(!receipt.to_string().contains("sensitive-canary"));
+    let current = load_session_record(&context, ID).unwrap();
+    assert_eq!(
+        current.runtime.as_ref().unwrap().generation,
+        record.runtime.as_ref().unwrap().generation + 1
+    );
+    assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &current).is_ok());
+    let effects = log(tmp.path());
+    assert_eq!(effects.matches("new-session").count(), 2);
+    assert!(!effects.contains("send-keys"));
+}
+
+#[test]
+fn credential_wait_never_adopts_an_equal_or_older_generation_at_revoke() {
+    for delivered in [3, 2] {
+        let lock = GlobalStateLock::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let _broker = broker(tmp.path(), &lock);
+        publish(tmp.path(), 3);
+        let context = context(tmp.path());
+        let tmux = fake_tmux(tmp.path());
+        let record = launched_runtime(&context, tmp.path(), &tmux, true);
+        publish(tmp.path(), delivered);
+        fail_authentication(&context, &record);
+        let before = log(tmp.path());
+        tick(&context, &record, &tmux, 100);
+        assert_eq!(recovery_receipt(&context)["state"], "waiting_generation");
+        tick(&context, &record, &tmux, 130);
+        let receipt = recovery_receipt(&context);
+        assert_eq!(receipt["state"], "blocked", "{delivered}: {receipt}");
+        assert_eq!(receipt["last_reason"], "publication_deadline");
+        assert_eq!(log(tmp.path()), before);
+        assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
+    }
+}
+
+fn provider_probes(root: &Path) -> usize {
+    fs::read_to_string(root.join("provider.log")).map_or(0, |log| log.lines().count())
+}
+
+#[test]
+fn credential_wait_retries_a_delivered_generation_after_a_transient_verification_failure() {
+    for reason in ["timeout", "service_unavailable"] {
+        let lock = GlobalStateLock::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let _broker = broker(tmp.path(), &lock);
+        let context = context(tmp.path());
+        let tmux = fake_tmux(tmp.path());
+        let record = launched_runtime(&context, tmp.path(), &tmux, true);
+        publish(tmp.path(), 2);
+        fail_authentication(&context, &record);
+        crate::coordination::auth_effects::test_support::seed(&context, &record);
+        fs::write(tmp.path().join("provider-reason"), reason).unwrap();
+        fs::remove_file(tmp.path().join("provider-verified")).unwrap();
+        tick(&context, &record, &tmux, 100);
+        // The provider could not answer, which says nothing about the
+        // generation: keep waiting inside the bounded window, never restart.
+        let receipt = recovery_receipt(&context);
+        assert_eq!(
+            receipt["state"], "waiting_generation",
+            "{reason}: {receipt}"
+        );
+        assert_eq!(receipt["last_reason"], reason);
+        assert_eq!(provider_probes(tmp.path()), 1);
+        assert_eq!(log(tmp.path()).matches("new-session").count(), 1);
+        assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
+        fs::write(tmp.path().join("provider-verified"), "").unwrap();
+        fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
+        let watcher = on_relaunched_prompt(&context, tmp.path(), &launch_id(&record).unwrap());
+        tick(&context, &record, &tmux, 115);
+        watcher.join().unwrap();
+        let receipt = recovery_receipt(&context);
+        assert_eq!(receipt["state"], "runtime_resumed", "{reason}: {receipt}");
+        assert_eq!(receipt["replayed"], false);
+        assert_eq!(provider_probes(tmp.path()), 2);
+        assert!(!receipt.to_string().contains("sensitive-canary"));
+        assert!(!log(tmp.path()).contains("send-keys"));
+    }
+}
+
+#[test]
+fn credential_wait_transient_verification_retry_ends_at_the_wait_deadline() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = broker(tmp.path(), &lock);
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = launched_runtime(&context, tmp.path(), &tmux, true);
+    publish(tmp.path(), 2);
+    fail_authentication(&context, &record);
+    fs::write(tmp.path().join("provider-reason"), "timeout").unwrap();
+    fs::remove_file(tmp.path().join("provider-verified")).unwrap();
+    tick(&context, &record, &tmux, 100);
+    tick(&context, &record, &tmux, 115);
+    assert_eq!(provider_probes(tmp.path()), 2);
+    tick(&context, &record, &tmux, 130);
+    let receipt = recovery_receipt(&context);
+    assert_eq!(receipt["state"], "blocked", "{receipt}");
+    assert_eq!(receipt["last_reason"], "publication_deadline");
+    // Past the deadline the same generation is no longer probed.
+    tick(&context, &record, &tmux, 145);
+    assert_eq!(provider_probes(tmp.path()), 2);
+    assert_eq!(log(tmp.path()).matches("new-session").count(), 1);
+    assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
+}
+
 fn failover_receipt(context: &CliContext) -> Value {
     let store: Value = serde_json::from_slice(
         &fs::read(crate::session_dir(context, ID).join("auth-incidents.json")).unwrap(),
