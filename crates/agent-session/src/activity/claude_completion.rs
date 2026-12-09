@@ -44,7 +44,9 @@ pub(super) fn settle_claude_completion(
             .extra
             .insert("tool_calls_closed".into(), json!("closed-at-turn-end"));
     }
-    reduce(document, &completion, &observed_at);
+    if reduce(document, &completion, &observed_at) {
+        super::completion_admission::forget_later_turn(document);
+    }
     document.state.diagnostic = None;
 }
 
@@ -79,6 +81,9 @@ pub(super) fn observe_stop(document: &mut ActivityDocument, event: &TurnEvent, a
             event.provider_turn_id.is_none()
                 || turn.provider_turn_id.is_none()
                 || event.provider_turn_id == turn.provider_turn_id
+                || event.provider_turn_id.as_deref().is_some_and(|stopped| {
+                    super::completion_admission::is_tracked_later_turn(document, stopped)
+                })
         })
     {
         document.pending_completion = Some(JournalEntry {

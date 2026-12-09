@@ -1189,6 +1189,7 @@ mod claude_permission;
 mod codex_phase;
 mod completion_review;
 mod completion_uncertainty;
+mod local_turn_settle;
 mod native_clear_link;
 mod provider_hooks;
 mod replay_journal;

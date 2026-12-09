@@ -250,6 +250,17 @@ pub(super) fn tracked_reduce(
     applied
 }
 
+/// The unseen successor tracked after the open turn stopped. A Stop of that
+/// turn is the same completion candidate the open turn's own Stop would be.
+pub(super) fn is_tracked_later_turn(document: &ActivityDocument, turn: &str) -> bool {
+    document.extra.get(LATER_TURN).and_then(Value::as_str) == Some(turn)
+}
+
+/// Settling consumed the tracked successor; it must not outlive the open turn.
+pub(super) fn forget_later_turn(document: &mut ActivityDocument) {
+    document.extra.remove(LATER_TURN);
+}
+
 fn completes_later_turn(document: &ActivityDocument, event: &TurnEvent) -> bool {
     event.kind == TurnEventKind::TurnCompleted
         && event.provider == "claude"
@@ -257,9 +268,10 @@ fn completes_later_turn(document: &ActivityDocument, event: &TurnEvent) -> bool 
         && event.confidence == Confidence::Observed
         && event.provider_session_id.is_some()
         && event.provider_session_id == document.provider_session_id
-        && event.provider_turn_id.as_deref().is_some_and(|turn| {
-            document.extra.get(LATER_TURN).and_then(Value::as_str) == Some(turn)
-        })
+        && event
+            .provider_turn_id
+            .as_deref()
+            .is_some_and(|turn| is_tracked_later_turn(document, turn))
         && document.pending_attention.is_empty()
         && document.overflow_attention.is_none()
         && document
