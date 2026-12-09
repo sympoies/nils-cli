@@ -1,5 +1,6 @@
 //! Provider-confirmed conversation transitions, independent of managed runtime identity.
 mod clear;
+pub(crate) mod clear_card;
 mod native_clear;
 pub(crate) use clear::{ensure_input_available, input_fenced};
 pub(crate) use native_clear::observe_clear_hook;

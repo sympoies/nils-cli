@@ -188,8 +188,12 @@ runtime is omitted from the current projection.
 `agent-session clear <id> --format json` requires a verified idle interactive
 Codex or Claude Code session. Use `--wait-idle <seconds>` to wait for idle
 instead of requiring it at invocation. Use `--initial-prompt-file <path>` to
-submit one prompt to the confirmed new conversation. A caller running in the
-target's current turn needs a separate worker so that the turn can finish.
+submit one prompt to the confirmed new conversation. Before pasting it, clear
+writes a `clear-cards` receipt (provider conversation id, byte length and
+SHA-256) so history and session previews show that one row as a notice rather
+than a person's message; see [history row classes](specs/history-row-classes-v1.md).
+A caller running in the target's current turn needs a separate worker so that
+the turn can finish.
 
 Before sending terminal input, clear checks provider attention, the mailbox, and
 the exact composer. For Claude, either new option also requires fresh native

@@ -1,7 +1,11 @@
 //! Bounded incremental prompt and message projection for session lists.
 use super::*;
 
-pub(in crate::serve) type ProviderLastPromptTrackerOpener = dyn Fn(ProviderPromptSource, Option<(u64, String, String)>) -> Option<ProviderLastPromptTracker>
+pub(in crate::serve) type ProviderLastPromptTrackerOpener = dyn Fn(
+        ProviderPromptSource,
+        Option<(u64, String, String)>,
+        Option<crate::conversation::clear_card::Receipt>,
+    ) -> Option<ProviderLastPromptTracker>
     + Send
     + Sync;
 
@@ -16,6 +20,7 @@ impl ProviderPromptDiscoveryRegistry {
         G: Fn(
                 ProviderPromptSource,
                 Option<(u64, String, String)>,
+                Option<crate::conversation::clear_card::Receipt>,
             ) -> Option<ProviderLastPromptTracker>
             + Send
             + Sync
@@ -227,7 +232,16 @@ impl ProviderPromptDiscoveryRegistry {
                                 std::time::Instant::now() + Duration::from_secs(2),
                             )
                         });
-                        *tracker = task_opener(task_source.clone(), binding);
+                        let card = task_state.as_deref().and_then(|state| {
+                            let provider = task_record.provider_resume.as_ref()?;
+                            crate::conversation::clear_card::receipt_of_session(
+                                state,
+                                &task_record.id,
+                                &provider.provider,
+                                &provider.session_id,
+                            )
+                        });
+                        *tracker = task_opener(task_source.clone(), binding, card);
                     }
                     rebind_late_launch(
                         &mut tracker,
@@ -307,6 +321,12 @@ fn rebind_late_launch(
         source.path(),
         std::time::Instant::now() + Duration::from_secs(2),
     ) {
-        *tracker = opener(source.clone(), Some(binding));
+        let card = crate::conversation::clear_card::receipt_of_session(
+            state,
+            &record.id,
+            &provider.provider,
+            &provider.session_id,
+        );
+        *tracker = opener(source.clone(), Some(binding), card);
     }
 }

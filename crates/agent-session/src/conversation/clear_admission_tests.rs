@@ -563,6 +563,19 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
         InitialPrompt::Confirmed => {
             assert_eq!(receipt["new_provider_session_id"], "new-conversation");
             assert_eq!(receipt["prompt_sent"], true);
+            let card: serde_json::Value = serde_json::from_slice(
+                &fs::read(
+                    session_dir(&context, &record.id).join("clear-cards/new-conversation.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                card["sha256"],
+                crate::send::claude_notice::sha256(PROMPT.as_bytes())
+            );
+            assert_eq!(card["bytes"], PROMPT.len());
+            assert_eq!(card["clear_id"], receipt["clear_id"]);
             let store =
                 crate::send::input_origin::Store::new(&context.state_dir.join("input-origin"));
             let entry = store
@@ -589,6 +602,13 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
             assert_eq!(receipt["prompt_sent"], false);
         }
     }
+    // Only a prompt that reached its paste boundary has a card receipt.
+    assert_eq!(
+        session_dir(&context, &record.id)
+            .join("clear-cards")
+            .exists(),
+        matches!(scenario, InitialPrompt::Confirmed)
+    );
     assert_eq!(
         coordination::unread::check(&context, &record.id, false, "fixture")
             .unwrap_err()

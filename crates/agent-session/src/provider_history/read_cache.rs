@@ -18,6 +18,7 @@ struct ProjectionStamp {
     transcript: FileStamp,
     store: Option<StoreStamp>,
     launch: Option<(u64, String)>,
+    clear_card: Option<(u64, String)>,
 }
 
 impl ProjectionStamp {
@@ -27,6 +28,9 @@ impl ProjectionStamp {
             store: notices.store_stamp().cloned(),
             launch: notices
                 .launch_binding()
+                .map(|(offset, _, hash)| (*offset, hash.clone())),
+            clear_card: notices
+                .clear_card_binding()
                 .map(|(offset, _, hash)| (*offset, hash.clone())),
         })
     }

@@ -181,6 +181,16 @@ impl Attempt {
             codex_app_server::ensure_manual_input_capability(context, record)?;
             crate::codex_account::authorize_terminal_input_locked(context, &mut record.clone())?;
         }
+        if let Some(new_provider_session_id) = self.receipt.new_provider_session_id.as_deref() {
+            super::clear_card::save(
+                context,
+                &record.id,
+                &record.agent,
+                &self.receipt.clear_id,
+                new_provider_session_id,
+                prompt,
+            );
+        }
         self.receipt.outcome = "prompt-submission-unknown";
         self.receipt.prompt_submitted_at = Some(Timestamp::now().to_string());
         self.receipt.prompt_sent = None;

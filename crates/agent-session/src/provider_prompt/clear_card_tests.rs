@@ -1,0 +1,213 @@
+//! The receipt-bound first prompt of `clear --initial-prompt-file` is a notice on the
+//! live session card: never the last prompt, shown as the last message with the notice
+//! row class. The same text without a receipt, or typed again later, stays a prompt.
+use super::*;
+use crate::conversation::clear_card::Receipt;
+use pretty_assertions::assert_eq;
+use row_classes::RowClass;
+use serde_json::json;
+use std::io::Write;
+
+const CARD: &str = "Synthetic reset card\n\nSecond paragraph of the card.\n";
+const LATER: &str = "later human request";
+
+fn receipt(text: &str) -> Receipt {
+    let digest = crate::send::claude_notice::sha256(text.as_bytes());
+    serde_json::from_value(json!({"schema_version":"agent-session.clear-card.v1",
+        "clear_id":"clear","provider":"synthetic","provider_session_id":"synthetic",
+        "bytes":text.len(),"sha256":digest}))
+    .unwrap()
+}
+
+fn append(path: &Path, row: Value) {
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{row}").unwrap();
+}
+
+fn wrapped(text: &str) -> String {
+    format!("\n\n<pasted_content id=\"abcd\">\n{text}</pasted_content id=\"abcd\">\n")
+}
+
+fn claude_user(text: &str, uuid: &str) -> Value {
+    json!({"type":"user","sessionId":"synthetic","isSidechain":false,"uuid":uuid,
+        "promptSource":"typed","message":{"role":"user","content":text}})
+}
+
+fn claude_echoes(text: &str) -> Vec<Value> {
+    let flat = text.replace('\n', " ");
+    vec![
+        json!({"type":"last-prompt","sessionId":"synthetic","lastPrompt":wrapped(text)}),
+        json!({"type":"last-prompt","sessionId":"synthetic","lastPrompt":flat.trim()}),
+        json!({"type":"queue-operation","operation":"enqueue","sessionId":"synthetic",
+            "content":wrapped(text)}),
+    ]
+}
+
+fn codex_rows(text: &str, turn: &str) -> Vec<Value> {
+    vec![
+        json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":[{"type":"input_text","text":text}],
+            "internal_chat_message_metadata_passthrough":{"turn_id":turn,
+                "content_item_kinds":["user.text"]}}}),
+        json!({"type":"event_msg","payload":{"type":"user_message","message":text,
+            "images":[],"local_images":[]}}),
+    ]
+}
+
+fn assistant(provider: ProviderKind) -> Value {
+    match provider {
+        ProviderKind::Claude => json!({"type":"assistant","sessionId":"synthetic",
+            "isSidechain":false,
+            "message":{"role":"assistant","content":[{"type":"text","text":"ack"}]}}),
+        ProviderKind::Codex => json!({"type":"event_msg",
+            "payload":{"type":"agent_message","message":"ack"}}),
+    }
+}
+
+fn open(provider: ProviderKind, path: &Path, card: Option<Receipt>) -> ProviderLastPromptTracker {
+    let source = ProviderPromptSource {
+        provider,
+        session_id: "synthetic".to_string(),
+        path: path.to_path_buf(),
+    };
+    let mut tracker =
+        ProviderLastPromptTracker::open_source_with_validation(source, false, None, card).unwrap();
+    tracker.tail.claude_fallback_delay = Duration::ZERO;
+    tracker
+}
+
+fn current(tracker: &mut ProviderLastPromptTracker) -> Option<String> {
+    let ProviderLastPromptRefresh::Current(prompt) = tracker.refresh() else {
+        panic!("current preview")
+    };
+    prompt.map(|prompt| prompt.text)
+}
+
+fn card_rows(provider: ProviderKind, text: &str) -> Vec<Value> {
+    match provider {
+        ProviderKind::Claude => vec![claude_user(text, "card")],
+        ProviderKind::Codex => codex_rows(text, "card-turn"),
+    }
+}
+
+fn start(provider: ProviderKind, path: &Path, card_text: &str, with_card: bool) {
+    fs::write(path, "").unwrap();
+    if with_card {
+        for row in card_rows(provider, card_text) {
+            append(path, row);
+        }
+        append(path, assistant(provider));
+    }
+}
+
+fn notice(tracker: &ProviderLastPromptTracker) -> Option<(String, Option<RowClass>)> {
+    tracker
+        .last_message()
+        .filter(|message| message.role == "notice")
+        .map(|message| (message.text, message.row_class))
+}
+
+#[test]
+fn card_is_a_notice_not_the_last_prompt_cold_and_live() {
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        for text in [CARD.to_string(), wrapped(CARD)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("synthetic.jsonl");
+            // Cold: the card and its echoes are already on disk.
+            start(provider, &path, &text, true);
+            if provider == ProviderKind::Claude {
+                for echo in claude_echoes(CARD) {
+                    append(&path, echo);
+                }
+            }
+            let mut cold = open(provider, &path, Some(receipt(CARD)));
+            assert_eq!(current(&mut cold), None, "{provider:?} cold prompt");
+            // The assistant reply follows the card, so the notice is no longer last.
+            assert_eq!(cold.last_message().unwrap().role, "assistant");
+
+            // Live: the card and its echoes arrive after the tracker opened.
+            start(provider, &path, &text, false);
+            let mut live = open(provider, &path, Some(receipt(CARD)));
+            for row in card_rows(provider, &text) {
+                append(&path, row);
+            }
+            assert_eq!(current(&mut live), None, "{provider:?} live card");
+            assert_eq!(
+                notice(&live),
+                Some((CARD.to_string(), Some(RowClass::Notice))),
+                "{provider:?} live last message"
+            );
+            if provider == ProviderKind::Claude {
+                for echo in claude_echoes(CARD) {
+                    append(&path, echo);
+                    assert_eq!(current(&mut live), None, "live echo");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn typed_copy_of_the_card_after_it_stays_a_prompt() {
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("synthetic.jsonl");
+        start(provider, &path, CARD, true);
+        let mut live = open(provider, &path, Some(receipt(CARD)));
+        assert_eq!(current(&mut live), None);
+        let typed = match provider {
+            ProviderKind::Claude => vec![claude_user(CARD, "typed")],
+            ProviderKind::Codex => codex_rows(CARD, "typed-turn"),
+        };
+        for row in typed {
+            append(&path, row);
+        }
+        assert_eq!(
+            current(&mut live),
+            Some(CARD.to_string()),
+            "{provider:?} live"
+        );
+        assert_eq!(live.last_message().unwrap().role, "user");
+        let mut cold = open(provider, &path, Some(receipt(CARD)));
+        assert_eq!(
+            current(&mut cold),
+            Some(CARD.to_string()),
+            "{provider:?} cold"
+        );
+    }
+}
+
+#[test]
+fn later_human_prompt_wins_over_the_card() {
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("synthetic.jsonl");
+        start(provider, &path, CARD, true);
+        match provider {
+            ProviderKind::Claude => append(&path, claude_user(LATER, "later")),
+            ProviderKind::Codex => codex_rows(LATER, "later-turn")
+                .into_iter()
+                .for_each(|row| append(&path, row)),
+        }
+        let mut cold = open(provider, &path, Some(receipt(CARD)));
+        assert_eq!(current(&mut cold), Some(LATER.to_string()), "{provider:?}");
+    }
+}
+
+#[test]
+fn identical_text_without_a_matching_receipt_is_a_prompt() {
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("synthetic.jsonl");
+        start(provider, &path, CARD, true);
+        for card in [None, Some(receipt("Other card text"))] {
+            let mut tracker = open(provider, &path, card);
+            assert_eq!(
+                current(&mut tracker),
+                Some(CARD.to_string()),
+                "{provider:?}"
+            );
+            assert_eq!(notice(&tracker), None);
+        }
+    }
+}
