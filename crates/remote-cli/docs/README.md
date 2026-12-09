@@ -75,3 +75,58 @@ credentials out of arguments and avoid writing secrets to the captured streams.
 
 A failed JSON envelope includes `error.code` and `error.message`. CLI parsing
 and local setup errors can omit `data`.
+
+## Crew routing (`crew resolve`)
+
+```sh
+remote-cli crew resolve server
+remote-cli --format json crew resolve server
+```
+
+`crew resolve <target>` asks a crew ssh service which route a host alias has
+and validates the answer. It is read-only: it never starts `ssh`, never opens a
+connection to the target, and `exec` and `shell` are unaffected.
+
+The operator, not the caller, supplies the service through the environment:
+
+| Variable | Meaning |
+| --- | --- |
+| `REMOTE_CLI_CREW_URL` | Base URL of the crew service. It must use `https`; plain `http` is accepted only toward a loopback host. Userinfo, a query string, and a fragment are refused. |
+| `REMOTE_CLI_CREW_FROM` | The caller's `from` selector, made of `A-Z a-z 0-9 . _ -`. It is never a CLI flag, so a caller cannot choose another one. |
+| `REMOTE_CLI_CREW_TOKEN_FILE` | File holding the bearer token sent to the service. The token and the file path never appear in output. |
+
+The command lists `GET /v1/ssh/hosts` and keeps the entries whose `from` equals
+the configured selector and whose `alias` equals the target; none or several
+refuse. It then fetches `GET /v1/ssh/config?from=<selector>` and requires:
+
+- a `text/plain` body and an `X-Crew-Ssh-Revision` header, recorded as
+  `config_revision`;
+- one non-empty `inventory_pin` in the host list. When the config response also
+  carries `X-Crew-Ssh-Inventory-Pin`, the two values must be equal;
+- a `host_key` of the form `SHA256:<unpadded base64>`. The wrapper verifies the
+  fingerprint itself in a later step; this command only checks its form;
+- config that uses only allowlisted directives, never sets
+  `UserKnownHostsFile` or `GlobalKnownHostsFile` (the wrapper owns them), never
+  runs a local command or includes other files, keeps `StrictHostKeyChecking`
+  at `yes`, and sets a `HostKeyAlias` for the alias.
+
+Requests do not follow redirects and time out after 5 seconds to connect and 10
+seconds in total. There is no fallback to `~/.ssh/config`, raw `ssh`, or a
+cached config. Output never contains the config text, the service URL, the
+token, or response bodies.
+
+JSON mode uses the schema `cli.remote-cli.crew-resolve.v1`; `data` holds
+`target`, `alias`, `from`, `inventory_pin`, `config_revision`, and `host_key`.
+Text mode prints the same values, one `name: value` per line.
+
+| Exit status | JSON error code | Meaning |
+| --- | --- | --- |
+| `64` | `crew-env` | A variable above is missing or invalid, or the token file is unreadable. |
+| `69` | `crew-denied` | The service answered `400` for the host list or config request. |
+| `69` | `crew-error` | Any other non-2xx status, including a redirect. |
+| `69` | `crew-unreachable` | Connection, read, or timeout failure. |
+| `65` | `crew-invalid` | Malformed JSON, missing or empty required field or header, or oversized body. |
+| `65` | `crew-no-route` / `crew-ambiguous-route` | Zero or several host-list entries match the target. |
+| `65` | `crew-inventory-mismatch` | The two responses name different inventory pins. |
+| `65` | `crew-config-rejected` | The config failed validation above. |
+| `65` | `crew-host-key-unsupported` | `host_key` is not a `SHA256:` fingerprint. |

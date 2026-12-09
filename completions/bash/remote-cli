@@ -19,6 +19,9 @@ _remote__cli() {
             remote__cli,completion)
                 cmd="remote__cli__completion"
                 ;;
+            remote__cli,crew)
+                cmd="remote__cli__crew"
+                ;;
             remote__cli,exec)
                 cmd="remote__cli__exec"
                 ;;
@@ -28,8 +31,23 @@ _remote__cli() {
             remote__cli,shell)
                 cmd="remote__cli__shell"
                 ;;
+            remote__cli__crew,help)
+                cmd="remote__cli__crew__help"
+                ;;
+            remote__cli__crew,resolve)
+                cmd="remote__cli__crew__resolve"
+                ;;
+            remote__cli__crew__help,help)
+                cmd="remote__cli__crew__help__help"
+                ;;
+            remote__cli__crew__help,resolve)
+                cmd="remote__cli__crew__help__resolve"
+                ;;
             remote__cli__help,completion)
                 cmd="remote__cli__help__completion"
+                ;;
+            remote__cli__help,crew)
+                cmd="remote__cli__help__crew"
                 ;;
             remote__cli__help,exec)
                 cmd="remote__cli__help__exec"
@@ -40,6 +58,9 @@ _remote__cli() {
             remote__cli__help,shell)
                 cmd="remote__cli__help__shell"
                 ;;
+            remote__cli__help__crew,resolve)
+                cmd="remote__cli__help__crew__resolve"
+                ;;
             *)
                 ;;
         esac
@@ -47,7 +68,7 @@ _remote__cli() {
 
     case "${cmd}" in
         remote__cli)
-            opts="-h -V --format --help --version exec shell completion help"
+            opts="-h -V --format --help --version exec shell crew completion help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -67,6 +88,84 @@ _remote__cli() {
         remote__cli__completion)
             opts="-h --format --help bash zsh"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        remote__cli__crew)
+            opts="-h --format --help resolve help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        remote__cli__crew__help)
+            opts="resolve help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        remote__cli__crew__help__help)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        remote__cli__crew__help__resolve)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        remote__cli__crew__resolve)
+            opts="-h --format --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -136,7 +235,7 @@ _remote__cli() {
             return 0
             ;;
         remote__cli__help)
-            opts="exec shell completion help"
+            opts="exec shell crew completion help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -152,6 +251,34 @@ _remote__cli() {
         remote__cli__help__completion)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        remote__cli__help__crew)
+            opts="resolve"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        remote__cli__help__crew__resolve)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
