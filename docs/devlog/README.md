@@ -173,3 +173,11 @@ are optional: omit the whole section rather than leaving a placeholder in it.
 ## Pending
 
 <!-- devlog-pending-index -->
+
+- [2026-12-09-claude-usage-org-key-4528](pending/2026-12-09-claude-usage-org-key-4528.md)
+- [2026-12-09-issue-4172-codex-cli-fixture-isolation](pending/2026-12-09-issue-4172-codex-cli-fixture-isolation.md)
+- [2026-12-09-issue-4444-successor-stop-idle](pending/2026-12-09-issue-4444-successor-stop-idle.md)
+- [2026-12-09-issue-4510-4540-notice-clear-order-and-verdict](pending/2026-12-09-issue-4510-4540-notice-clear-order-and-verdict.md)
+- [2026-12-09-issue-4525-image-collapsed-paste](pending/2026-12-09-issue-4525-image-collapsed-paste.md)
+- [2026-12-09-issue-4534-in-tui-clear-link](pending/2026-12-09-issue-4534-in-tui-clear-link.md)
+- [2026-12-09-self-hosted-macos-runner](pending/2026-12-09-self-hosted-macos-runner.md)
