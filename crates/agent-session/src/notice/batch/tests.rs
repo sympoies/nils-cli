@@ -142,3 +142,24 @@ fn only_an_intact_batch_envelope_expands() {
     assert!(expand(&text.replacen("bytes=", "bytes=9", 1)).is_none());
     assert!(expand(text.trim_end_matches('\n')).is_none());
 }
+
+#[test]
+fn encoded_batch_is_bounded_by_the_native_notice_byte_limit() {
+    let limit = crate::provider_prompt::MAX_PROVIDER_PROMPT_BYTES;
+    let item = |id: &str, body: String| serde_json::json!({"id": id, "kind": "digest.daily", "source": "scheduler", "body": body, "created_at": 1});
+    let fits = items(serde_json::json!([item("F-1", "x".repeat(limit - 400))])).unwrap();
+    assert!(encode(&fits.iter().collect::<Vec<_>>()).unwrap().len() <= limit);
+    // Multibyte bodies count by bytes, not characters.
+    let over = items(serde_json::json!([
+        item("O-1", "本".repeat(3000)),
+        item("O-2", "文".repeat(3000))
+    ]))
+    .unwrap();
+    assert_eq!(
+        encode(&over.iter().collect::<Vec<_>>())
+            .err()
+            .unwrap()
+            .code(),
+        "notice-batch-too-large"
+    );
+}

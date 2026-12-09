@@ -141,9 +141,9 @@ fn encode(items: &[&Prepared]) -> Result<String, CliError> {
     let text = NoticeEnvelope::new(KIND, SOURCE, None)
         .and_then(|metadata| metadata.encode(&body))
         .map_err(super::error)?;
-    // History keeps at most this many characters of one message, and a longer
-    // batch could no longer be split back into its rows.
-    if text.chars().count() > crate::provider_prompt::row_classes::HISTORY_TEXT_CHARS {
+    // Native notice delivery and its history proof accept at most this many
+    // bytes of one envelope; a larger batch would be refused on that route.
+    if text.len() > crate::provider_prompt::MAX_PROVIDER_PROMPT_BYTES {
         return Err(CliError::usage(
             "notice-batch-too-large",
             "the notice batch is too large for one submission; send fewer items",

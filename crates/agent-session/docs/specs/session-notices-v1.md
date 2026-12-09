@@ -149,8 +149,9 @@ bytes of that item's complete single-notice text, then one LF. History readers
 (history pages and the live stream) split a valid batch row into one row per
 item. Each row's `text` is byte-identical to a lone `notice`, its `timestamp` is
 the item's `created_at`, and its `id` is the provider row id with `.<index>`
-appended. A malformed or oversized batch is not split. A batch must fit the
-65,536-character history text bound, otherwise `notice-batch-too-large`.
+appended. A malformed batch is not split. The encoded batch must be at most
+16 KiB (16,384 bytes), the native notice bound, otherwise
+`notice-batch-too-large` before a key is claimed or anything is submitted.
 Because a batch is never split across pages, a page can exceed its requested
 `limit` by up to 99 rows; cursors still name physical provider rows.
 
