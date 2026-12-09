@@ -4,6 +4,9 @@ use super::*;
 use nils_test_support::cmd::{CmdOptions, CmdOutput, run_resolved};
 use pretty_assertions::assert_eq;
 
+#[path = "notice_batch.rs"]
+mod notice_batch;
+
 impl Fixture {
     pub(super) fn notice(&self, extra: &[&str]) -> CmdOutput {
         self.notice_kind(&[&["--kind", "schedule.tick"][..], extra].concat())
@@ -483,4 +486,213 @@ fn codex_operator_notice_missing_or_ambiguous_row_proof_never_replays() {
         );
         fixture.no_delivery();
     }
+}
+
+fn batch_items() -> Value {
+    json!([
+        {"id": "B-1", "kind": "schedule.tick", "source": "scheduler", "body": "first", "created_at": 1_760_000_000},
+        {"id": "B-2", "kind": "monitoring.recovered", "source": "monitor", "body": "second\n", "created_at": 1_760_000_060},
+        {"id": "B-3", "kind": "digest.daily", "source": "scheduler", "body": "third", "created_at": 1_760_000_120}
+    ])
+}
+
+fn single(kind: &str, source: &str, id: &str, body: &str) -> String {
+    format!("<!-- agent-notice:v1 kind={kind} source={source} id={id} -->\n\n{body}")
+}
+
+impl Fixture {
+    fn batch(&self, items: &Value, extra: &[&str]) -> CmdOutput {
+        fs::write(self.root().join("notice-mode"), "").unwrap();
+        let state = self.root().join("state");
+        let tmux = self.root().join("tmux");
+        let mut args = vec![
+            "--state-dir",
+            state.to_str().unwrap(),
+            "notice-batch",
+            "guarded",
+            "--items-stdin",
+            "--tmux-bin",
+            tmux.to_str().unwrap(),
+            "--format",
+            "json",
+        ];
+        args.extend_from_slice(extra);
+        run_resolved(
+            "agent-session",
+            &args,
+            &CmdOptions::new()
+                .with_cwd(self.root())
+                .with_env_remove_prefix("AGENT_SESSION_")
+                .with_env("AGENT_SESSION_NOTICE_WRITERS", "1")
+                .with_stdin_str(&items.to_string()),
+        )
+    }
+
+    fn submissions(&self) -> Vec<String> {
+        fs::read_to_string(self.root().join("submissions"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn set_phase(&self, phase: &str) {
+        let activity = self.root().join("state/sessions/guarded/activity.json");
+        let mut state: Value = serde_json::from_slice(&fs::read(&activity).unwrap()).unwrap();
+        state["state"]["phase"] = json!(phase);
+        fs::write(activity, serde_json::to_vec(&state).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn batch_of_three_notices_is_one_guarded_submission() {
+    let fixture = Fixture::new("codex");
+    fs::write(fixture.root().join("start-turn-on-enter"), "").unwrap();
+    let output = fixture.batch(&batch_items(), &["--idempotency-key", "batch-once"]);
+    assert_eq!(
+        output.code,
+        0,
+        "{} {}",
+        output.stdout_text(),
+        output.stderr_text()
+    );
+    let value = output.stdout_json();
+    assert_eq!(value["schema_version"], "cli.agent-session.notice-batch.v1");
+    assert_eq!(value["data"]["id"], "guarded");
+    assert_eq!(value["data"]["sent_text"], true);
+    assert_eq!(value["data"]["submission"]["outcome"], "submitted");
+    assert_eq!(
+        value["data"]["items"],
+        json!([
+            {"id": "B-1", "state": "submitted"},
+            {"id": "B-2", "state": "submitted"},
+            {"id": "B-3", "state": "submitted"}
+        ])
+    );
+    // One prompt submission and one Enter, however many items it carries.
+    let submissions = fixture.submissions();
+    assert_eq!(submissions.len(), 1);
+    assert!(
+        submissions[0]
+            .starts_with("<!-- agent-notice:v1 kind=notice.batch source=agent-session -->\n\n")
+    );
+    let mut cursor = 0;
+    for (kind, source, id, body) in [
+        ("schedule.tick", "scheduler", "B-1", "first"),
+        ("monitoring.recovered", "monitor", "B-2", "second\n"),
+        ("digest.daily", "scheduler", "B-3", "third"),
+    ] {
+        // Each item keeps its own header and body, in order.
+        let text = single(kind, source, id, body);
+        cursor += submissions[0][cursor..]
+            .find(&text)
+            .unwrap_or_else(|| panic!("{id} missing or out of order"))
+            + text.len();
+    }
+    assert_eq!(
+        fixture
+            .calls()
+            .iter()
+            .filter(|call| call[0] == "send-keys" && call.last().is_some_and(|key| key == "Enter"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn busy_session_refuses_the_whole_batch_and_records_nothing() {
+    let fixture = Fixture::new("codex");
+    fs::write(fixture.root().join("start-turn-on-enter"), "").unwrap();
+    fixture.set_phase("working");
+    let output = fixture.batch(&batch_items(), &["--idempotency-key", "batch-busy"]);
+    fixture.refused(&output, "send-session-not-idle");
+    assert!(fixture.submissions().is_empty());
+    assert!(
+        !fixture
+            .root()
+            .join("state/sessions/guarded/notice-batch-ids.txt")
+            .exists()
+    );
+    // Nothing was recorded, so the same batch is delivered whole once the session is idle.
+    fixture.idle();
+    let output = fixture.batch(&batch_items(), &["--idempotency-key", "batch-idle"]);
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert_eq!(fixture.submissions().len(), 1);
+}
+
+#[test]
+fn resent_batches_never_duplicate_rows() {
+    let fixture = Fixture::new("codex");
+    fs::write(fixture.root().join("start-turn-on-enter"), "").unwrap();
+    let key = ["--idempotency-key", "batch-resend"];
+    assert_eq!(fixture.batch(&batch_items(), &key).code, 0);
+    fixture.idle();
+    // The same batch and key again: every item is recorded, so it settles without a wake.
+    let again = fixture.batch(&batch_items(), &key);
+    assert_eq!(again.code, 0, "{}", again.stdout_text());
+    let value = again.stdout_json();
+    assert_eq!(value["data"]["sent_text"], true);
+    assert_eq!(value["data"]["submission"]["outcome"], "submitted");
+    assert_eq!(
+        value["data"]["items"],
+        json!([
+            {"id": "B-1", "state": "already-recorded"},
+            {"id": "B-2", "state": "already-recorded"},
+            {"id": "B-3", "state": "already-recorded"}
+        ])
+    );
+    assert_eq!(fixture.submissions().len(), 1);
+    // A repeated id inside one batch is one row; a recorded id is skipped on a new key.
+    let mut mixed = batch_items().as_array().unwrap().clone();
+    mixed.push(json!({"id": "B-4", "kind": "schedule.tick", "source": "scheduler", "body": "fourth", "created_at": 1_760_000_180}));
+    mixed.push(mixed[3].clone());
+    let output = fixture.batch(
+        &Value::Array(mixed),
+        &["--idempotency-key", "batch-resend-2"],
+    );
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    let submissions = fixture.submissions();
+    assert_eq!(submissions.len(), 2);
+    assert!(submissions[1].contains(&single("schedule.tick", "scheduler", "B-4", "fourth")));
+    assert_eq!(submissions[1].matches("fourth").count(), 1);
+    assert!(!submissions[1].contains("first"));
+    // A key already claimed by a delivered batch never submits different items.
+    fixture.idle();
+    let fresh = json!([{"id": "B-5", "kind": "schedule.tick", "source": "scheduler", "body": "fifth", "created_at": 1_760_000_240}]);
+    fixture.refused(
+        &fixture.batch(&fresh, &["--idempotency-key", "batch-resend-2"]),
+        "send-idempotency-key-used",
+    );
+    assert_eq!(fixture.submissions().len(), 2);
+}
+
+#[test]
+fn batch_items_are_validated_before_any_state_is_touched() {
+    let fixture = Fixture::new("codex");
+    for (items, code) in [
+        (json!([]), "empty-notice-batch"),
+        (
+            json!([{"id": "B-1", "kind": "Bad Kind", "source": "s", "body": "b", "created_at": 1}]),
+            "invalid-notice-field",
+        ),
+        (
+            json!([{"id": "B-1", "kind": "k", "source": "s", "body": "", "created_at": 1}]),
+            "empty-notice-body",
+        ),
+        (json!({"id": "B-1"}), "invalid-notice-batch-items"),
+    ] {
+        let output = fixture.batch(&items, &["--idempotency-key", "batch-invalid"]);
+        assert_eq!(output.code, 64, "{code}: {}", output.stderr_text());
+        assert_eq!(output.stdout_json()["error"]["code"], code);
+    }
+    assert!(fixture.submissions().is_empty());
+    assert!(
+        fs::read_dir(fixture.root().join("state/sessions/guarded"))
+            .unwrap()
+            .all(|entry| !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("send-key-"))
+    );
 }

@@ -104,6 +104,10 @@ proof cannot be reconstructed by matching similar text. A temporarily locked or
 corrupt notice ledger returns a bounded history-read error without advancing a
 cursor, rather than silently skipping bound rows.
 
+A [batch notice submission](session-notices-v1.md)
+is one provider row that these pages return as one row per item, in order, with
+the item's own text and `created_at` timestamp.
+
 Mailbox reads and acknowledgements add a second, display-only kind of `role: "notice"`
 message to the same pages; see [Mailbox read events v1](mailbox-read-events-v1.md).
 

@@ -697,15 +697,20 @@ the active HTTP controller reports `true`.
 
 ### Routine coordinator wake windows
 
-The destination operator can add `routine_interval_seconds: 600` to one
+The destination operator can add `routine_interval_seconds` to one
 recipient in `coordination/notification-policy.json`, alongside its existing
-`suppress_categories` array. The only accepted interval values are `0` (the
-default) and `600`. Routine generations remain durable but are eligible at most
-once per ten minutes after a notification attempt, including an uncertain
-attempt. New blocker, decision and
-authenticated service-origin messages bypass this window. Other recipients keep
-the existing default behavior. Service-origin inputs cannot be silenced by a
-progress/report suppression rule.
+`suppress_categories` array. Accepted values are `0` (the default, no window) or
+a whole number of seconds from `60` to `3600`; anything else is
+`notification-policy-invalid`. Only `progress` and `report` mail is routine.
+
+Routine generations remain durable but are eligible at most once per configured
+interval after a notification attempt, including an uncertain attempt.
+`handoff`, `uncategorized`, `blocker`, `decision` and authenticated
+service-origin messages bypass this window, because they ask the recipient to
+act. The immediate wake still spells out every unread category, so the pending
+routine counts are reported with it. Other recipients keep the existing default
+behavior. Service-origin inputs cannot be silenced by a progress/report
+suppression rule.
 
 Configured recipients receive current `mailbox.wake` envelopes when writers
 are enabled and the route supports notices. The body spells the unread counts as
@@ -727,7 +732,7 @@ swap, but mail is not lost.
 Exact attempt text is retained for reconciliation; a later generation does not
 acknowledge an older uncertain submission. `message audit` advertises
 `routine-coalescing-v1` under `notification_capabilities` and the configured
-recipient intervals under `routine_coalescing`. Consumers must deploy matching
+recipient intervals, in seconds, under `routine_coalescing`. Consumers must deploy matching
 CLI and controller versions before enabling the policy. This capability does
 not disable idle, composer, incarnation or idempotency guards.
 

@@ -123,6 +123,64 @@ Every notice forces idle and empty-composer checks, submits exactly once via
 the existing guarded `send` path, and preserves its runtime/provider binding,
 authentication, blocked-state, durable key, receipt and unknown-outcome rules.
 
+### Batch notice submission
+
+```bash
+agent-session notice-batch <session> --items-stdin --idempotency-key batch-1 --format json < items.json
+agent-session notice-batch <session> --items-file items.json --require-idle --require-empty-composer
+```
+
+One guarded submission carries several notices and wakes the recipient once.
+Exactly one of `--items-file` and `--items-stdin` is required. The input is a
+JSON array of 1..100 objects with exactly `id`, `kind`, `source`, `body` and
+`created_at` (epoch seconds, fractions dropped). `id` is a stable display
+identifier using the `id` grammar above, and `body` is already rendered text.
+Every item is validated like a single notice, before any session or key is
+touched. `notice-batch` accepts the same `--expect-runtime`,
+`--expect-provider-session` and `--idempotency-key` guards, and always requires
+idle and an empty composer. It has no `--queue`. A busy session refuses the
+whole batch with `send-session-not-idle` and records nothing.
+
+The submitted text is one ordinary envelope of kind `notice.batch` and source
+`agent-session`, so delivery, native claims and receipts need no batch-specific
+handling. Its body is the items in order. Each item is
+`<!-- agent-notice-item:v1 at=<created_at> bytes=<n> -->`, then exactly `n`
+bytes of that item's complete single-notice text, then one LF. History readers
+(history pages and the live stream) split a valid batch row into one row per
+item. Each row's `text` is byte-identical to a lone `notice`, its `timestamp` is
+the item's `created_at`, and its `id` is the provider row id with `.<index>`
+appended. A malformed batch, or one with more than 100 items, is not split.
+
+The encoded batch must be at most 16 KiB (16,384 bytes), the native notice
+bound, otherwise `notice-batch-too-large` before a key is claimed or anything
+is submitted. Because a batch is never split across pages, a page can exceed its requested
+`limit` by up to 99 rows; cursors still name physical provider rows.
+
+Item `id`s deduplicate per session. An id recorded by an earlier submission is
+skipped, as is a repeat of the same id inside one batch (the first wins). When
+every item is already recorded, nothing is submitted and the receipt is still
+`outcome: submitted`, so a caller that crashed between submitting and settling
+its queue can resend and settle. This settle still checks `--expect-runtime`
+and `--expect-provider-session` against the session record and refuses a
+mismatch with `send-identity-mismatch`. Deduplication runs before the
+idempotency key, so an identical resend succeeds, while a key already claimed
+for different items is refused with `send-idempotency-key-used`. The most
+recent 4096 ids per session are kept.
+
+Batch submitters of one session run one at a time, from reading the recorded
+ids through the send to recording the new ids. A keyed submission first ties
+its key to the exact batch text. If a submission stops after the send but
+before it records the ids, a resend of the same items with the same key settles
+the same way. A key recorded as not submitted, or tied to other text, is still
+refused with `send-idempotency-key-used`.
+
+The receipt reuses the single-notice data under
+`schema_version: cli.agent-session.notice-batch.v1`, plus `data.items`:
+`{id, state}` per item in input order, `state` being `submitted` or
+`already-recorded`. `message audit` advertises `notice-batch-v1` under
+`notification_capabilities`; callers fall back to single notices on releases
+that do not.
+
 ### Terminal delivery and queue mode
 
 Codex terminal sessions use the verified terminal composer path; the complete
