@@ -2,7 +2,7 @@ use chrono::Utc;
 use nils_test_support::bin;
 use nils_test_support::cmd::{self, CmdOptions, CmdOutput};
 use nils_test_support::http::{HttpResponse, LoopbackServer};
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,6 +39,16 @@ fn stderr(output: &CmdOutput) -> String {
 
 fn assert_exit(output: &CmdOutput, code: i32) {
     assert_eq!(output.code, code);
+}
+
+const JWT_HEADER: &str = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0";
+const JWT_PAYLOAD_ALPHA: &str = "eyJzdWIiOiJ1c2VyXzEyMyIsImVtYWlsIjoiYWxwaGFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF91c2VyX2lkIjoidXNlcl8xMjMiLCJlbWFpbCI6ImFscGhhQGV4YW1wbGUuY29tIn19";
+
+fn identity_auth_json(refresh_token: &str, last_refresh: &str) -> String {
+    let token = format!("{JWT_HEADER}.{JWT_PAYLOAD_ALPHA}.sig");
+    format!(
+        r#"{{"tokens":{{"access_token":"{token}","id_token":"{token}","refresh_token":"{refresh_token}","account_id":"acct_001"}},"last_refresh":"{last_refresh}"}}"#
+    )
 }
 
 fn cache_kv_path(cache_root: &Path, key: &str) -> PathBuf {
@@ -820,4 +830,61 @@ fn rate_limits_all_rejects_positional_secret_arg() {
     let output = run(&["diag", "rate-limits", "--all", "alpha.json"], &[], &[]);
     assert_exit(&output, 64);
     assert!(stderr(&output).contains("usage: codex-rate-limits"));
+}
+
+#[test]
+fn rate_limits_all_no_refresh_auth_never_mirrors_the_active_file_into_secrets() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    let cache = dir.path().join("cache");
+    fs::create_dir_all(&secrets).expect("secrets dir");
+    fs::create_dir_all(&cache).expect("cache dir");
+    let auth_file = dir.path().join("auth.json");
+    let alpha = secrets.join("alpha.json");
+    let stale = identity_auth_json("refresh_stale", "2025-01-19T12:34:56Z");
+    fs::write(&alpha, &stale).expect("alpha");
+    fs::write(
+        &auth_file,
+        identity_auth_json("refresh_newer", "2025-01-20T12:34:56Z"),
+    )
+    .expect("auth");
+    let server = LoopbackServer::new().expect("server");
+    server.add_route(
+        "GET",
+        "/wham/usage",
+        HttpResponse::new(
+            200,
+            r#"{"rate_limit":{},"rate_limit_reset_credits":{"available_count":0}}"#,
+        ),
+    );
+    let envs = [
+        ("CODEX_SECRET_DIR", secrets.as_path()),
+        ("CODEX_AUTH_FILE", auth_file.as_path()),
+        ("CODEX_SECRET_CACHE_DIR", cache.as_path()),
+    ];
+    let vars = [("CODEX_CHATGPT_BASE_URL", server.url())];
+    let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
+
+    let read_only = run(
+        &[
+            "diag",
+            "rate-limits",
+            "--all",
+            "--format",
+            "json",
+            "--no-refresh-auth",
+        ],
+        &envs,
+        &vars,
+    );
+    assert_exit(&read_only, 0);
+    assert_eq!(fs::read_to_string(&alpha).expect("alpha"), stale);
+
+    let mirrored = run(
+        &["diag", "rate-limits", "--all", "--format", "json"],
+        &envs,
+        &vars,
+    );
+    assert_exit(&mirrored, 0);
+    assert_ne!(fs::read_to_string(&alpha).expect("alpha"), stale);
 }

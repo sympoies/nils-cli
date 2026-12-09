@@ -238,7 +238,7 @@ fn has_non_empty_string(value: &Value, path: &[&str]) -> bool {
 
 fn has_real_refresh_token(value: &Value, path: &[&str]) -> bool {
     json::string_at(value, path)
-        .map(|value| auth::is_real_refresh_token(value.trim()))
+        .map(|value| crate::runtime::auth::is_real_refresh_token(value.trim()))
         .unwrap_or(false)
 }
 
@@ -315,7 +315,7 @@ fn print_text_status(status: &ActiveAuthStatus) {
 #[cfg(test)]
 mod tests {
     use super::{AuthKind, AuthStatusReason, has_non_empty_string, has_real_refresh_token};
-    use crate::auth::ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER;
+    use crate::runtime::auth::ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER;
     use pretty_assertions::assert_eq;
     use serde_json::json;
 

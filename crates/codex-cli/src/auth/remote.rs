@@ -587,7 +587,7 @@ fn ensure_access_only_refresh_placeholder(value: &mut Value) {
     };
     tokens_object.insert(
         "refresh_token".to_string(),
-        Value::String(auth::ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER.to_string()),
+        Value::String(crate::runtime::auth::ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER.to_string()),
     );
 }
 
@@ -603,7 +603,7 @@ fn has_real_oauth_refresh_token(value: &Value) -> bool {
 
 fn has_real_refresh_token(value: &Value, path: &[&str]) -> bool {
     json::string_at(value, path)
-        .map(|value| auth::is_real_refresh_token(&value))
+        .map(|value| crate::runtime::auth::is_real_refresh_token(&value))
         .unwrap_or(false)
 }
 

@@ -237,3 +237,54 @@ fn auth_save_json_overwrite_requires_confirmation() {
     assert_eq!(payload["ok"], false);
     assert_eq!(payload["error"]["code"], "overwrite-confirmation-required");
 }
+
+const HEADER: &str = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0";
+const PAYLOAD_ALPHA: &str = "eyJzdWIiOiJ1c2VyXzEyMyIsImVtYWlsIjoiYWxwaGFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF91c2VyX2lkIjoidXNlcl8xMjMiLCJlbWFpbCI6ImFscGhhQGV4YW1wbGUuY29tIn19";
+
+fn auth_json(refresh_token: &str) -> String {
+    let token = format!("{HEADER}.{PAYLOAD_ALPHA}.sig");
+    format!(
+        r#"{{"tokens":{{"access_token":"{token}","id_token":"{token}","refresh_token":"{refresh_token}","account_id":"acct_001"}},"last_refresh":"2025-01-20T12:34:56Z"}}"#
+    )
+}
+
+#[test]
+fn auth_save_yes_refuses_to_overwrite_a_refresh_capable_profile_with_an_access_only_login() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    fs::create_dir_all(&secrets).expect("secrets");
+    let auth_file = dir.path().join("auth.json");
+    let target = secrets.join("alpha.json");
+    let envs = [
+        ("CODEX_AUTH_FILE", auth_file.as_path()),
+        ("CODEX_SECRET_DIR", secrets.as_path()),
+    ];
+    let profile = auth_json("refresh_keep");
+    fs::write(&target, &profile).expect("write target");
+
+    for access_only in ["codex-remote-access-only-placeholder", ""] {
+        fs::write(&auth_file, auth_json(access_only)).expect("write auth");
+
+        let output = run_with(&["auth", "save", "--yes", "alpha.json"], &envs, &[]);
+        assert_eq!(output.code, 1);
+        assert!(stderr(&output).contains("refresh token"));
+        assert_eq!(fs::read_to_string(&target).expect("target"), profile);
+
+        let output = run_with(
+            &["auth", "save", "--yes", "--json", "alpha.json"],
+            &envs,
+            &[],
+        );
+        assert_eq!(output.code, 1);
+        let payload: Value = serde_json::from_str(&stdout(&output)).expect("json");
+        assert_eq!(payload["ok"], false);
+        assert_eq!(payload["error"]["code"], "refresh-token-downgrade-refused");
+        assert_eq!(fs::read_to_string(&target).expect("target"), profile);
+    }
+
+    let renewed = auth_json("refresh_renewed");
+    fs::write(&auth_file, &renewed).expect("write auth");
+    let output = run_with(&["auth", "save", "--yes", "alpha.json"], &envs, &[]);
+    assert_eq!(output.code, 0);
+    assert_eq!(fs::read_to_string(&target).expect("target"), renewed);
+}

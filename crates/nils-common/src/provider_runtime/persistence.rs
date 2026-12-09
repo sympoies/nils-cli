@@ -15,13 +15,39 @@ pub enum TimestampPolicy {
     BestEffort,
 }
 
+/// Why a same-identity secret was left untouched to keep its refresh token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncRefusal {
+    /// The active file has no real refresh token, the secret has one.
+    ActiveLacksRefreshToken,
+    /// Both carry a refresh token and the active file's `last_refresh` is older.
+    ActiveOlderThanSecret,
+}
+
+impl SyncRefusal {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::ActiveLacksRefreshToken => "active-missing-refresh-token",
+            Self::ActiveOlderThanSecret => "active-older-than-secret",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedSync {
+    pub path: PathBuf,
+    pub reason: SyncRefusal,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SyncSecretsResult {
     pub auth_file_present: bool,
     pub auth_identity_present: bool,
     pub synced: usize,
+    /// Includes the refused targets.
     pub skipped: usize,
     pub updated_files: Vec<PathBuf>,
+    pub refused: Vec<RefusedSync>,
 }
 
 impl SyncSecretsResult {
@@ -32,6 +58,7 @@ impl SyncSecretsResult {
             synced: 0,
             skipped: 0,
             updated_files: Vec::new(),
+            refused: Vec::new(),
         }
     }
 
@@ -42,6 +69,7 @@ impl SyncSecretsResult {
             synced: 0,
             skipped: 0,
             updated_files: Vec::new(),
+            refused: Vec::new(),
         }
     }
 }
@@ -106,12 +134,16 @@ pub fn sync_auth_to_matching_secrets(
         source,
     })?;
 
+    let auth_has_refresh_token = auth::auth_file_has_real_refresh_token(auth_file);
+    let auth_refreshed_at = auth_last_refresh.as_deref().and_then(parse_refresh_time);
+
     let mut result = SyncSecretsResult {
         auth_file_present: true,
         auth_identity_present: true,
         synced: 0,
         skipped: 0,
         updated_files: Vec::new(),
+        refused: Vec::new(),
     };
 
     if let Some(secret_dir) = paths::resolve_secret_dir(profile)
@@ -146,6 +178,14 @@ pub fn sync_auth_to_matching_secrets(
                 continue;
             }
 
+            if let Some(reason) =
+                refusal_for_secret(&path, auth_has_refresh_token, auth_refreshed_at)
+            {
+                result.skipped += 1;
+                result.refused.push(RefusedSync { path, reason });
+                continue;
+            }
+
             shared_fs::write_atomic(&path, &auth_contents, secret_file_mode).map_err(|source| {
                 SyncSecretsError::WriteSecretFile {
                     path: path.clone(),
@@ -173,6 +213,32 @@ pub fn sync_auth_to_matching_secrets(
     Ok(result)
 }
 
+/// A refresh-capable secret is never replaced by a document that cannot renew
+/// itself, nor by an older refresh-capable document. Missing or unparseable
+/// `last_refresh` values carry no ordering, so they do not refuse.
+fn refusal_for_secret(
+    secret: &Path,
+    auth_has_refresh_token: bool,
+    auth_refreshed_at: Option<jiff::Timestamp>,
+) -> Option<SyncRefusal> {
+    if !auth::auth_file_has_real_refresh_token(secret) {
+        return None;
+    }
+    if !auth_has_refresh_token {
+        return Some(SyncRefusal::ActiveLacksRefreshToken);
+    }
+    let secret_refreshed_at = auth::last_refresh_from_auth_file(secret)
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(parse_refresh_time)?;
+    (auth_refreshed_at? < secret_refreshed_at).then_some(SyncRefusal::ActiveOlderThanSecret)
+}
+
+fn parse_refresh_time(value: &str) -> Option<jiff::Timestamp> {
+    value.trim().parse().ok()
+}
+
 fn write_timestamp_for_target(
     profile: &ProviderProfile,
     target_file: &Path,
@@ -196,7 +262,7 @@ fn write_timestamp_for_target(
 
 #[cfg(test)]
 mod tests {
-    use super::{TimestampPolicy, sync_auth_to_matching_secrets};
+    use super::{SyncRefusal, TimestampPolicy, sync_auth_to_matching_secrets};
     use crate::provider_runtime::{
         ExecInvocation, ExecProfile, HomePathSelection, PathsProfile, ProviderDefaults,
         ProviderEnvKeys, ProviderProfile,
@@ -354,6 +420,150 @@ mod tests {
             std::fs::read_to_string(cache_dir.join("auth.json.timestamp")).expect("auth timestamp"),
             "2025-01-20T12:34:56Z"
         );
+    }
+
+    /// Mirrors an active document over a secret of the same identity and
+    /// returns the secret bytes before and after, with the sync result.
+    fn sync_active_over_secret(
+        active: String,
+        secret: String,
+    ) -> (Vec<u8>, Vec<u8>, super::SyncSecretsResult) {
+        let lock = GlobalStateLock::new();
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let secret_dir = dir.path().join("secrets");
+        let cache_dir = dir.path().join("cache");
+        std::fs::create_dir_all(&secret_dir).expect("secrets");
+        std::fs::create_dir_all(&cache_dir).expect("cache");
+
+        let auth_file = dir.path().join("auth.json");
+        let alpha = secret_dir.join("alpha.json");
+        std::fs::write(&auth_file, active).expect("auth");
+        std::fs::write(&alpha, secret).expect("alpha");
+        let before = std::fs::read(&alpha).expect("alpha before");
+
+        let _secret = EnvGuard::set(
+            &lock,
+            "TEST_SECRET_DIR",
+            secret_dir.to_string_lossy().as_ref(),
+        );
+        let _cache = EnvGuard::set(
+            &lock,
+            "TEST_SECRET_CACHE_DIR",
+            cache_dir.to_string_lossy().as_ref(),
+        );
+        let result = sync_auth_to_matching_secrets(
+            &TEST_PROFILE,
+            &auth_file,
+            crate::fs::SECRET_FILE_MODE,
+            TimestampPolicy::Strict,
+        )
+        .expect("sync");
+        (before, std::fs::read(&alpha).expect("alpha after"), result)
+    }
+
+    /// Mirrors an active document over a refresh-capable secret and asserts
+    /// the secret is untouched and reported as refused for `reason`.
+    fn assert_refused(active: String, secret: String, reason: SyncRefusal) {
+        let (before, after, result) = sync_active_over_secret(active, secret);
+        assert_eq!(after, before);
+        assert_eq!(result.synced, 0);
+        assert_eq!(result.skipped, 1);
+        assert!(result.updated_files.is_empty());
+        assert_eq!(result.refused.len(), 1);
+        assert_eq!(result.refused[0].reason, reason);
+    }
+
+    fn refresh_capable_secret() -> String {
+        auth_json(
+            PAYLOAD_ALPHA,
+            "acct_001",
+            "refresh_keep",
+            "2025-01-19T12:34:56Z",
+        )
+    }
+
+    #[test]
+    fn sync_never_replaces_a_refresh_capable_secret_with_an_access_only_placeholder() {
+        assert_refused(
+            auth_json(
+                PAYLOAD_ALPHA,
+                "acct_001",
+                "codex-remote-access-only-placeholder",
+                "2025-01-20T12:34:56Z",
+            ),
+            refresh_capable_secret(),
+            SyncRefusal::ActiveLacksRefreshToken,
+        );
+    }
+
+    #[test]
+    fn sync_never_replaces_a_refresh_capable_secret_with_an_empty_refresh_token() {
+        assert_refused(
+            auth_json(PAYLOAD_ALPHA, "acct_001", "", "2025-01-20T12:34:56Z"),
+            refresh_capable_secret(),
+            SyncRefusal::ActiveLacksRefreshToken,
+        );
+    }
+
+    #[test]
+    fn sync_never_replaces_a_refresh_capable_secret_with_a_missing_refresh_token() {
+        let active = format!(
+            r#"{{"tokens":{{"access_token":"{}","id_token":"{}","account_id":"acct_001"}},"last_refresh":"2025-01-20T12:34:56Z"}}"#,
+            token(PAYLOAD_ALPHA),
+            token(PAYLOAD_ALPHA),
+        );
+        assert_refused(
+            active,
+            refresh_capable_secret(),
+            SyncRefusal::ActiveLacksRefreshToken,
+        );
+    }
+
+    #[test]
+    fn sync_never_replaces_a_refresh_capable_secret_with_an_older_refresh_capable_document() {
+        assert_refused(
+            auth_json(
+                PAYLOAD_ALPHA,
+                "acct_001",
+                "refresh_stale",
+                "2025-01-18T12:34:56Z",
+            ),
+            refresh_capable_secret(),
+            SyncRefusal::ActiveOlderThanSecret,
+        );
+    }
+
+    #[test]
+    fn sync_replaces_a_refresh_capable_secret_when_last_refresh_gives_no_ordering() {
+        let active = format!(
+            r#"{{"tokens":{{"access_token":"{}","id_token":"{}","refresh_token":"refresh_new","account_id":"acct_001"}}}}"#,
+            token(PAYLOAD_ALPHA),
+            token(PAYLOAD_ALPHA),
+        );
+        let (_, after, result) = sync_active_over_secret(active.clone(), refresh_capable_secret());
+        assert_eq!(after, active.into_bytes());
+        assert_eq!(result.synced, 1);
+        assert!(result.refused.is_empty());
+    }
+
+    #[test]
+    fn sync_replaces_an_access_only_secret_with_a_refresh_capable_document() {
+        let active = auth_json(
+            PAYLOAD_ALPHA,
+            "acct_001",
+            "refresh_new",
+            "2025-01-20T12:34:56Z",
+        );
+        let access_only = auth_json(
+            PAYLOAD_ALPHA,
+            "acct_001",
+            "codex-remote-access-only-placeholder",
+            "2025-01-21T12:34:56Z",
+        );
+        let (_, after, result) = sync_active_over_secret(active.clone(), access_only);
+        assert_eq!(after, active.into_bytes());
+        assert_eq!(result.synced, 1);
+        assert!(result.refused.is_empty());
     }
 
     #[test]

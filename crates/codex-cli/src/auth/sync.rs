@@ -5,7 +5,7 @@ use nils_common::provider_runtime::persistence::{
 };
 use serde_json::json;
 
-use crate::auth::output::{self, AuthSyncResult};
+use crate::auth::output::{self, AuthSyncRefusal, AuthSyncResult};
 use crate::paths;
 use crate::provider_profile::CODEX_PROVIDER_PROFILE;
 
@@ -26,6 +26,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
                         skipped: 0,
                         failed: 0,
                         updated_files: Vec::new(),
+                        refused: Vec::new(),
                     },
                 )?;
             }
@@ -69,6 +70,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
                     skipped: 1,
                     failed: 0,
                     updated_files: Vec::new(),
+                    refused: Vec::new(),
                 },
             )?;
         }
@@ -85,6 +87,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
                     skipped: 1,
                     failed: 0,
                     updated_files: Vec::new(),
+                    refused: Vec::new(),
                 },
             )?;
         }
@@ -99,6 +102,22 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
         .into_iter()
         .map(|path| path.display().to_string())
         .collect();
+    let refused: Vec<AuthSyncRefusal> = sync_result
+        .refused
+        .iter()
+        .map(|refused| AuthSyncRefusal {
+            file: refused.path.display().to_string(),
+            reason: refused.reason.code(),
+        })
+        .collect();
+    if !output_json {
+        for refusal in &refused {
+            eprintln!(
+                "codex: kept {} unchanged ({}): refusing to replace its refresh token",
+                refusal.file, refusal.reason
+            );
+        }
+    }
 
     if output_json {
         output::emit_result(
@@ -109,6 +128,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
                 skipped,
                 failed,
                 updated_files,
+                refused,
             },
         )?;
     }

@@ -120,6 +120,15 @@ pub struct AuthSyncResult {
     pub failed: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub updated_files: Vec<String>,
+    /// Secrets left untouched to keep their refresh token.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<AuthSyncRefusal>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuthSyncRefusal {
+    pub file: String,
+    pub reason: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]

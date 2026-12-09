@@ -130,7 +130,10 @@ impl RateLimitsProvider for CodexRateLimits {
     }
 
     fn prepare_collection(&self, debug: bool) {
-        maybe_sync_all_mode_auth_silent(debug);
+        // A read-only usage poll must not write credential files.
+        if !self.no_refresh_auth {
+            maybe_sync_all_mode_auth_silent(debug);
+        }
     }
 
     fn run_single(&self, args: &RunOptions, cached: bool, one_line: bool) -> Result<i32> {
@@ -811,7 +814,7 @@ fn fetch_one_line_network(
         };
     }
 
-    if is_auth_file(target_file) {
+    if !no_refresh_auth && is_auth_file(target_file) {
         match sync_auth_silent() {
             Ok((sync_rc, sync_err)) => {
                 if sync_rc != 0 {

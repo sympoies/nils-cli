@@ -30,6 +30,30 @@ pub fn last_refresh_from_auth_file(path: &Path) -> Result<Option<String>, CoreEr
     Ok(json::string_at(&value, &["last_refresh"]))
 }
 
+/// Refresh-token value written into an access-only document that must stay
+/// usable for requests but can never renew itself.
+pub const ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER: &str = "codex-remote-access-only-placeholder";
+
+/// A real refresh token is non-empty and is not the access-only placeholder.
+pub fn is_real_refresh_token(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty() && value != ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER
+}
+
+/// Whether the auth document carries a real refresh token, either under
+/// `tokens.refresh_token` or at the top level.
+pub fn auth_json_has_real_refresh_token(value: &Value) -> bool {
+    [&["tokens", "refresh_token"][..], &["refresh_token"][..]]
+        .into_iter()
+        .any(|path| json::string_at(value, path).is_some_and(|token| is_real_refresh_token(&token)))
+}
+
+/// Whether the auth file carries a real refresh token. An unreadable or
+/// invalid file reports false.
+pub fn auth_file_has_real_refresh_token(path: &Path) -> bool {
+    json::read_json(path).is_ok_and(|value| auth_json_has_real_refresh_token(&value))
+}
+
 pub fn identity_key_from_auth_file(path: &Path) -> Result<Option<String>, CoreError> {
     let value = json::read_json(path)?;
     let payload = decoded_payload_from_auth_json(&value);

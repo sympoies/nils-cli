@@ -110,6 +110,29 @@ pub fn run_with_json(target: &str, yes: bool, output_json: bool) -> Result<i32> 
 
     let secret_name = auth::normalize_secret_file_name(target);
     let target_file = secret_dir.join(&secret_name);
+    if target_file.exists()
+        && crate::runtime::auth::auth_file_has_real_refresh_token(&target_file)
+        && !crate::runtime::auth::auth_file_has_real_refresh_token(&auth_file)
+    {
+        let message = format!(
+            "codex-save: refusing to overwrite {} with an auth file that has no refresh token",
+            target_file.display()
+        );
+        if output_json {
+            output::emit_error(
+                "auth save",
+                "refresh-token-downgrade-refused",
+                message,
+                Some(json!({
+                    "target_file": target_file.display().to_string(),
+                    "auth_file": auth_file.display().to_string(),
+                })),
+            )?;
+        } else {
+            eprintln!("{message}");
+        }
+        return Ok(1);
+    }
     let mut overwritten = false;
     if target_file.exists() {
         let action = ConfirmAction::Overwrite;
