@@ -326,10 +326,28 @@ standalone guarded send is enabled.
 
 | Slice | Size | Fake-provider assertion | Manual smoke on real agy |
 | --- | --- | --- | --- |
-| Launch and identity | L | Bind one bridge and child to the managed incarnation. Refuse missing policy, invalid peer or runtime binding, and unproved teardown. Verify read-only attach metadata and input refusal, serve reconnect, and bounded buffering. | Run `agent-session start --agent agy` for a restricted session, check its read-only pane and identity, reconnect serve, and verify teardown. |
-| Idle, completion and interrupt | M | Correlate work, denial counts and terminal events. Cancel only the active turn and return the typed interrupt refusals. Missing evidence, transport loss, or background activity keeps admission closed. | Observe working and idle through `activity status`. Trigger a restricted denial, interrupt an active turn, and observe its terminal result. |
-| Guarded send | M | Dispatch one eligible text prompt. Busy, identity drift and a possible write followed by timeout preserve guard, claim and receipt semantics. | Send a harmless prompt and verify receipts and refusal while another turn runs. |
-| Mailbox wake | M | Send one body-free wake per eligible generation to the exact idle recipient. Busy defers, and ambiguity retains the claim. | Deliver a test message, observe wake, and have the restricted recipient read its inbox. |
-| Transcript read | L | Normalize synthetic provider rows into existing frames and pages. Verify wrong identity, unsafe path, partial or replaced file, and privacy canaries. | Ask real agy to produce a disposable two-turn transcript. Read its normalized frames through the authorized history route and verify diagnostic privacy. |
-| Resume | M | Load the exact conversation once after verified stop. Refuse live writers, missing capability and ID mismatch. Replay creates no new turn. | Stop and resume a disposable session, verify continuity and exact-ID parity, then stop the new writer. |
+| N3 Launch and identity | L | Bind one bridge and child to the managed incarnation. Refuse missing policy, invalid peer or runtime binding, and unproved teardown. Verify read-only attach metadata and input refusal, serve reconnect, and bounded buffering. | Run `agent-session start --agent agy` for a restricted session, check its read-only pane and identity, reconnect serve, and verify teardown. |
+| N4 Idle, completion and interrupt | M | Correlate work, denial counts and terminal events. Cancel only the active turn and return the typed interrupt refusals. Missing evidence, transport loss, or background activity keeps admission closed. | Observe working and idle through `activity status`. Trigger a restricted denial, interrupt an active turn, and observe its terminal result. |
+| N5 Guarded send | M | Dispatch one eligible text prompt. Busy, identity drift and a possible write followed by timeout preserve guard, claim and receipt semantics. | Send a harmless prompt and verify receipts and refusal while another turn runs. |
+| N6 Mailbox wake | M | Send one body-free wake per eligible generation to the exact idle recipient. Busy defers, and ambiguity retains the claim. | Deliver a test message, observe wake, and have the restricted recipient read its inbox. |
+| N7 Transcript read | L | Normalize synthetic provider rows into existing frames and pages. Verify wrong identity, unsafe path, partial or replaced file, and privacy canaries. | Ask real agy to produce a disposable two-turn transcript. Read its normalized frames through the authorized history route and verify diagnostic privacy. |
+| N8 Resume | M | Load the exact conversation once after verified stop. Refuse live writers, missing capability and ID mismatch. Replay creates no new turn. | Stop and resume a disposable session, verify continuity and exact-ID parity, then stop the new writer. |
 | N9 write-capable permission handling | Deferred | Requires a verified policy and authorization contract for approve/deny. Bind requests to the runtime and turn, and verify send refusal and wake deferral while pending. | Verify Console pending state and scoped approve/deny after approval of this slice. |
+
+### Inventory dependencies
+
+The design recorded these gates and
+[the capability inventory](agy-capability-inventory.md) (#4491) verified them;
+the row numbers below cite that record. Each implementation slice cites the
+rows it depends on; rows whose verdict is unknown or not supported are marked,
+with what the slice withholds because of them.
+
+| Slice | Inventory rows | Unknown or not supported, and what the slice withholds |
+| --- | --- | --- |
+| N3 Launch and identity | 1, 2, 3, 6, 7 | Row 6 (mode not persisted; sandbox unknown): the profile is re-applied and re-verified at every launch and sandbox is admitted by flag alone. Row 7 (identity not supported): account identity stays unknown and operations requiring a verified identity are refused. |
+| N4 Idle, completion and interrupt | 3, 4, 5 | Row 5 (idle unknown beyond the prompt response): the response is the only idle proof, so missing or unattributable evidence closes admission. Row 3 is supported with gaps (no turn or message id): correlate by request and session. |
+| N5 Guarded send | 3, 5, 9 | Row 9 (writer lock not supported): the provider loses a second writer's turn, so the bridge loop is the only writer and a concurrent sender is refused busy. Row 5 (idle unknown): a turn opens only while the bridge proves idle. |
+| N6 Mailbox wake | 3, 5, 9, 10 | Row 10 (supported per call): each inbox read needs a fresh `allow_once` and there is no persistent allow over ACP. Rows 5 and 9: the wake defers while the recipient is busy or uncertain and rides the single-writer path. |
+| N7 Transcript read | 8 | Row 8 is supported for append-only persistence, row types, identity and offsets, but partial write and compaction are unobserved: projection that depends on them is withheld and incomplete tails stay outside the cursor. |
+| N8 Resume | 2, 6, 9 | Row 9 (writer lock not supported; `--conversation` selection untested) and row 6 (mode not persisted): resume is refused with `agy-resume-unsupported` until they are verified and the policy is revalidated after load. |
+| N9 write-capable permission handling (Deferred) | 3, 6, 10 | Row 6 (no enforceable write policy; mode not persisted) and row 10 (no persistent allow over ACP): every write-capable control stays withheld and the only grant remains the recipient's own inbox read. |
