@@ -38,16 +38,18 @@ for 60 seconds across prompt segments, usage, diagnostics, and reset-status
 reads. The shared request includes the Claude Code status query so every reader
 can use the same payload. Reusing it preserves its original fetch time.
 
-The key is a digest of the account UUID from a matching stored profile or the
-active login metadata. Tokens without known account metadata use a token digest;
-readers must share the same cache directory and account metadata to coalesce.
+The key is a digest of the account UUID and organization UUID from a matching
+stored profile or the active login metadata, so profiles of one login in
+different organizations never share usage or a cooldown. Tokens without known
+account metadata use a token digest; readers must share the same cache
+directory and account metadata to coalesce.
 Neither tokens nor account identifiers are written to the shared state.
 
 A rate limit uses positive `Retry-After` (seconds or an HTTP date), or a
 300-second default. Consecutive local delays double up to one hour; a longer
 server hint is never shortened. Success resets the delay. Existing token-keyed
-cooldowns migrate to the account key. Cache clearing does not clear cooldowns
-or bypass the shared fetch interval. Reset submissions invalidate the shared
+cooldowns migrate to the account and organization key. Cache clearing does not
+clear cooldowns or bypass the shared fetch interval. Reset submissions invalidate the shared
 response because they can change usage and grant availability.
 
 All readers can display the same eligible last snapshot while throttled, with

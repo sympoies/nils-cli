@@ -3,6 +3,15 @@ use super::token_key;
 use crate::auth::store;
 use std::collections::BTreeMap;
 
+/// One login can hold several organizations, and each organization has its
+/// own usage and cooldown, so the owner is the account and organization pair.
+fn identity_key(identity: &store::Identity) -> String {
+    token_key(&format!(
+        "account:{}:org:{}",
+        identity.account_uuid, identity.organization_uuid
+    ))
+}
+
 pub(super) fn key(token: &str) -> String {
     resolve(token).0
 }
@@ -17,7 +26,7 @@ pub(super) fn resolve(token: &str) -> (String, Vec<String>) {
         {
             known
                 .entry(token_key(access))
-                .or_insert_with(|| token_key(&format!("account:{}", identity.account_uuid)));
+                .or_insert_with(|| identity_key(&identity));
         }
     }
     if let Some(path) = store::credentials_file()
@@ -35,7 +44,7 @@ pub(super) fn resolve(token: &str) -> (String, Vec<String>) {
     {
         known
             .entry(token_key(access))
-            .or_insert_with(|| token_key(&format!("account:{}", identity.account_uuid)));
+            .or_insert_with(|| identity_key(&identity));
     }
     let token_key = token_key(token);
     let account_key = known

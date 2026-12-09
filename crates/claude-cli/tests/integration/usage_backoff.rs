@@ -1,4 +1,5 @@
 use crate::support::*;
+use nils_test_support::cmd::CmdOptions;
 use nils_test_support::http::{HttpResponse, TestServer};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
@@ -413,4 +414,180 @@ fn usage_backoff_never_returns_another_tokens_cached_windows() {
         "limited beta must not render alpha's prompt cache"
     );
     assert_eq!(server.take_requests().len(), 2);
+}
+
+/// Two saved profiles of one login in different organizations.
+const SHARED_LOGIN_BODIES: [(&str, &str); 2] = [
+    (
+        "alpha",
+        r#"{"five_hour":{"utilization":20,"resets_at":"2030-01-01T00:00:00Z"},"seven_day":{"utilization":8,"resets_at":"2030-01-02T00:00:00Z"}}"#,
+    ),
+    (
+        "beta",
+        r#"{"five_hour":{"utilization":60,"resets_at":"2030-01-01T00:00:00Z"},"seven_day":{"utilization":10,"resets_at":"2030-01-02T00:00:00Z"}}"#,
+    ),
+];
+
+struct SharedLogin {
+    tmp: tempfile::TempDir,
+    server: TestServer,
+    options: CmdOptions,
+}
+
+/// `limited` names a profile whose usage reads answer 429.
+fn shared_login(limited: Option<&'static str>) -> SharedLogin {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = TestServer::new(move |request| {
+        let authorization = request.header_value("authorization").unwrap_or_default();
+        match SHARED_LOGIN_BODIES
+            .iter()
+            .find(|(name, _)| authorization == format!("Bearer fixture-{name}"))
+        {
+            Some((name, _)) if limited == Some(*name) => HttpResponse::new(429, "rate limited"),
+            Some((_, body)) => HttpResponse::new(200, *body),
+            None => HttpResponse::new(401, "unknown token"),
+        }
+    })
+    .unwrap();
+    let profiles = tmp.path().join("profiles");
+    std::fs::create_dir(&profiles).unwrap();
+    for (name, _) in SHARED_LOGIN_BODIES {
+        std::fs::write(profiles.join(format!("{name}.json")), json!({
+            "claudeAiOauth": {"accessToken": format!("fixture-{name}"), "expiresAt": 4102444800000i64},
+            "oauthAccount": {"accountUuid": "fixture-account", "organizationUuid": format!("fixture-org-{name}")}
+        }).to_string()).unwrap();
+    }
+    let options = base_options(tmp.path())
+        .with_env("CLAUDE_SECRET_DIR", &path_str(&profiles))
+        .with_env("CLAUDE_AUTH_KEYCHAIN", "off")
+        .with_env("CLAUDE_RATE_LIMITS_CLAUDE_CODE_VERSION", "9.8.7")
+        .with_env(
+            "CLAUDE_PROMPT_SEGMENT_ENDPOINT",
+            &format!("{}/usage", server.url()),
+        );
+    SharedLogin {
+        tmp,
+        server,
+        options,
+    }
+}
+
+impl SharedLogin {
+    fn diag(&self, extra: &[&str], code: i32) -> Vec<Value> {
+        let mut args = vec!["diag", "rate-limits", "--json"];
+        args.extend_from_slice(extra);
+        let output = run(&args, &self.options);
+        assert_exit(&output, code);
+        let payload: Value = serde_json::from_str(&stdout(&output)).unwrap();
+        match payload.get("results") {
+            Some(results) => results.as_array().unwrap().clone(),
+            None => vec![payload["result"].clone()],
+        }
+    }
+
+    /// `usage` for the active login, which holds profile `name`'s token.
+    fn usage(&self, name: &str) -> Value {
+        let options = self.options.clone().with_env(
+            "CLAUDE_PROMPT_SEGMENT_ACCESS_TOKEN",
+            &format!("fixture-{name}"),
+        );
+        let output = run(
+            &["usage", "--source", "oauth", "--format", "json"],
+            &options,
+        );
+        assert_exit(&output, 0);
+        serde_json::from_str::<Value>(&stdout(&output)).unwrap()["result"].clone()
+    }
+}
+
+/// The 5h and weekly used percent of `name`'s own usage body.
+fn own_usage(name: &str) -> (u64, u64) {
+    let body: Value = serde_json::from_str(
+        SHARED_LOGIN_BODIES
+            .iter()
+            .find(|(owner, _)| *owner == name)
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    (
+        body["five_hour"]["utilization"].as_u64().unwrap(),
+        body["seven_day"]["utilization"].as_u64().unwrap(),
+    )
+}
+
+fn diag_used(results: &[Value], name: &str) -> (u64, u64) {
+    let result = results
+        .iter()
+        .find(|result| result["name"] == name)
+        .unwrap_or_else(|| panic!("no result for {name}: {results:?}"));
+    assert_eq!(result["status"], "ok", "{result}");
+    (
+        result["windows"][0]["used_percent"].as_u64().unwrap(),
+        result["windows"][1]["used_percent"].as_u64().unwrap(),
+    )
+}
+
+#[test]
+fn shared_login_profiles_in_different_orgs_keep_their_own_usage_in_either_fetch_order() {
+    for (first, second) in [("alpha", "beta"), ("beta", "alpha")] {
+        let login = shared_login(None);
+        for name in [first, second] {
+            assert_eq!(
+                diag_used(&login.diag(&[name], 0), name),
+                own_usage(name),
+                "{name} read after {first}"
+            );
+        }
+        assert_eq!(login.server.take_requests().len(), 2);
+        // Within the shared fetch interval: the response cache path.
+        let all = login.diag(&["--all"], 0);
+        for name in [first, second] {
+            assert_eq!(
+                diag_used(&all, name),
+                own_usage(name),
+                "{name} in --all after {first}"
+            );
+        }
+        for name in [first, second] {
+            let usage = login.usage(name);
+            let windows = &usage["windows"];
+            assert_eq!(
+                (
+                    windows[0]["used_percent"].as_f64().unwrap() as u64,
+                    windows[1]["used_percent"].as_f64().unwrap() as u64
+                ),
+                own_usage(name),
+                "usage for {name} after {first}"
+            );
+        }
+        assert_eq!(login.server.take_requests().len(), 0);
+        // Stale entries are re-read per profile, never borrowed from the other.
+        age_shared_usage(login.tmp.path());
+        let all = login.diag(&["--all"], 0);
+        for name in [first, second] {
+            assert_eq!(diag_used(&all, name), own_usage(name));
+        }
+    }
+}
+
+#[test]
+fn shared_login_rate_limit_of_one_org_does_not_block_the_other() {
+    for limited in ["alpha", "beta"] {
+        let other = if limited == "alpha" { "beta" } else { "alpha" };
+        let login = shared_login(Some(limited));
+        let results = login.diag(&["--all"], 1);
+        assert_eq!(diag_used(&results, other), own_usage(other));
+        let blocked = results
+            .iter()
+            .find(|result| result["name"] == limited)
+            .unwrap();
+        assert_eq!(blocked["reason_code"], "rate_limited", "{blocked}");
+        assert_eq!(login.server.take_requests().len(), 2);
+        let usage = login.usage(other);
+        assert_eq!(
+            usage["windows"][0]["used_percent"].as_f64().unwrap() as u64,
+            own_usage(other).0
+        );
+    }
 }
