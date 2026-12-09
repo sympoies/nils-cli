@@ -393,6 +393,67 @@ fn clean_rebase_appends_one_record_that_moves_only_the_head() {
 }
 
 #[test]
+fn a_second_rebase_is_bound_to_the_first_rebases_new_base() {
+    let (s, first_stub, mut records) = record_clean_rebase();
+    let (_, first) = decode(&ledger_bodies(&first_stub)[2]);
+    records.push(serde_json::from_value(first).unwrap());
+    let first_tip = records[2].record_digest.clone();
+    // The target moves on and the carried head is rebased again.
+    s.repo.git(&["checkout", "-q", "main"]);
+    let second_base = s.repo.commit("later.txt", "later\n");
+    s.repo.git(&["checkout", "-q", "feat"]);
+    s.repo.git(&["rebase", "-q", "main"]);
+    let second_head = s.repo.git(&["rev-parse", "HEAD"]);
+    // The carried tree re-parented below the first rebase's new base.
+    let tree = format!("{}^{{tree}}", s.new_head);
+    let rewound = s
+        .repo
+        .git(&["commit-tree", &tree, "-p", &s.old_base, "-m", "rewound"]);
+    let stub_at = |head: &str| {
+        writable_ledger(fixture(head, &records, vec![]), &records)
+            .env("PROVIDER_BASE", &second_base)
+            .env("AGENT_SESSION_ID", "reviewer-session")
+    };
+
+    let refused = stub_at(&rewound);
+    let file = envelope(&refused, &first_tip, &s.old_base, &s.old_base);
+    let output = observe(&refused, s.repo.path(), &rewound, Some(&first_tip), &file);
+    assert_eq!(
+        error_code(&output),
+        "review_rebase_invalid",
+        "{}",
+        output.stdout
+    );
+    assert!(
+        output.stdout.contains("base-not-reviewed"),
+        "{}",
+        output.stdout
+    );
+    assert_eq!(ledger_bodies(&refused).len(), 3);
+
+    let accepted = stub_at(&second_head);
+    let file = envelope(&accepted, &first_tip, &s.new_base, &second_base);
+    let output = observe(
+        &accepted,
+        s.repo.path(),
+        &second_head,
+        Some(&first_tip),
+        &file,
+    );
+    assert_eq!(output.code, 0, "{} {}", output.stdout, output.stderr);
+    let bodies = ledger_bodies(&accepted);
+    assert_eq!(bodies.len(), 4, "exactly one more record");
+    let (_, second) = decode(&bodies[3]);
+    assert_eq!(second["payload"]["rebase"]["from_head"], json!(s.new_head));
+    assert_eq!(second["payload"]["rebase"]["old_base"], json!(s.new_base));
+    assert_eq!(
+        second["payload"]["state"]["round"],
+        json!(5),
+        "no round spent"
+    );
+}
+
+#[test]
 fn forged_rebase_record_that_changes_more_than_the_head_is_rejected() {
     let (s, stub, _) = record_clean_rebase();
     let mut bodies = ledger_bodies(&stub);

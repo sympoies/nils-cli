@@ -861,6 +861,10 @@ for deleted tests, assertion changes and new skips in the PR comparison.
     latest assignment's `base_sha`); `new_base` is the unique merge base of B
     and the provider base branch tip. A claimed base older than these could
     re-apply target history the target later reverted.
+  - Rebases chain: when a verified rebase record is newer than the latest
+    assignment, its `new_base` is the recorded review base, because each link
+    was proven by this tool. A second rebase therefore starts from the first
+    rebase's `new_base` and can never rewind below it.
   - The command then verifies the rebase from the caller's local git objects
     in an isolated repository: `old_base` is an ancestor of A and of
     `new_base`, which is an ancestor of B; `old_base` is also the unique merge
