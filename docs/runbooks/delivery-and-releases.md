@@ -52,7 +52,8 @@ change stays on the planner. The release workflow still requires full validation
 of the tag, fresh or by verified reuse. Docs-only PRs run substantive
 documentation audits.
 
-Every merge group runs `macos_clippy` on `macos-latest`, using the same
+Every merge group runs `macos_clippy` on `macos-latest` (see
+[the self-hosted option](#self-hosted-macos-runner-opt-in)), using the same
 trusted-base planner and exact candidate binding. It runs
 `cargo clippy --locked --all-targets --all-features -p <package> -- -D warnings`
 for affected packages and reverse dependencies, including integration test
@@ -81,6 +82,59 @@ without relying on a package allowlist. For ordinary code groups the shared
 validation workflow runs both instrumented partitions and checks their
 combined result. Release candidates, nightly runs, and tag validation also run
 the full Linux jobs and enforce the macOS coverage floor.
+
+## Self-hosted macOS runner (opt-in)
+
+Hosted macOS capacity can block a merge group or release although no test
+failed. The repository variable `NILS_MACOS_RUNNER` moves the macOS jobs of
+[`full-validation.yml`](../../.github/workflows/full-validation.yml) to another
+runner. Unset, the jobs use `macos-latest` and `macos-15`.
+
+The value is the JSON form of `runs-on`. The intended value is:
+
+```json
+["self-hosted","macOS","ARM64","nils-macos"]
+```
+
+It applies to `macos_clippy`, both test partitions and their retries. There is
+no automatic switch: the maintainer sets the variable and later deletes it. The
+validation result, the check of the exact run and commit, and the single retry
+of an unacquired job stay the same; the retry targets the same selection. The
+other macOS workflows and the release build jobs always use hosted runners.
+
+### Safety rules
+
+This repository is public, so apply every rule before registering a runner.
+
+- The `full-validation.yml` macOS jobs run only for merge groups, scheduled or
+  manually dispatched runs, and `v*` tag pushes. Never call that workflow from
+  `pull_request` or `pull_request_target`.
+- Those conditions do **not** protect the runner label. A pull request can edit
+  workflow files and name any label. Keep the Actions setting that requires
+  approval for all external contributors' fork workflows, and never approve a
+  fork run before reading its workflow changes. Review workflow changes from
+  other branches the same way.
+- Register the runner for this repository only, as ephemeral (one job per
+  registration) or just-in-time, and only while it is needed.
+- Run it under a dedicated unprivileged user on a host with no provider, fleet,
+  signing or personal credentials. Reset the user's files between jobs: an
+  ephemeral registration alone does not clean the host.
+- Never store registration tokens in the repository or in workflow files.
+- A self-hosted job restores the dependency cache saved by hosted runs on `main`
+  and never saves one.
+
+### Host prerequisites
+
+Apple silicon macOS with the Xcode command line tools, Homebrew Bash at
+`/opt/homebrew/bin/bash`, `rg` and `tmux` preinstalled, and the tool cache
+directory that `actions/setup-python` requires, writable by the runner user.
+
+A run uses up to three macOS jobs. One runner executes them in sequence, which
+can exceed the merge queue's 90-minute check timeout; provide concurrent
+runners. A job waiting for an offline self-hosted runner is not cancelled after
+the hosted acquisition window, and `timeout-minutes` does not bound queue time.
+Check that the runners are online before queueing. If they are not, delete the
+variable, cancel the run and queue the group again.
 
 ## Tests-only pull requests
 

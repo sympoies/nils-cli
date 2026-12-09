@@ -1,26 +1,31 @@
 'use strict';
 
-// GitHub's hosted acquisition failure is a cancellation, not an execution timeout.
-const NOT_ACQUIRED = 'The job was not acquired by Runner of type hosted even after multiple attempts';
+// GitHub's acquisition failure is a cancellation, not an execution timeout. The
+// annotation text comes from GitHub and names the runner type.
+const NOT_ACQUIRED = /^The job was not acquired by Runner of type (?:self-)?hosted even after multiple attempts$/;
 
 function unassignedMacosJob(job) {
   return /(?:^| \/ )(?:macos_clippy(?:_retry)?|test_macos_partition(?:_retry)? \([12]\/2\))$/.test(job.name || '') &&
     job.conclusion === 'cancelled' && Array.isArray(job.steps) && job.steps.length === 0 &&
     job.runner_id === 0 && job.runner_name === '' &&
-    job.labels?.some(label => ['macos-latest', 'macos-15'].includes(label));
+    job.labels?.some(label => ['macos-latest', 'macos-15', 'self-hosted'].includes(label));
 }
 
 function capacityReason(jobs = []) {
-  const names = jobs.filter(capacityMiss).map(job => job.name);
-  return names.length ? `hosted runner capacity (not acquired): ${names.join(', ')}` : '';
+  const missed = jobs.filter(capacityMiss);
+  if (!missed.length) return '';
+  const type = missed.some(job => job.labels.includes('self-hosted')) ? 'self-hosted' : 'hosted';
+  return `${type} runner capacity (not acquired): ${missed.map(job => job.name).join(', ')}`;
 }
 
 function capacityMiss(job) {
   return unassignedMacosJob(job) && job.annotations?.some(annotation =>
-    annotation.annotation_level === 'failure' && annotation.message === NOT_ACQUIRED);
+    annotation.annotation_level === 'failure' && NOT_ACQUIRED.test(annotation.message));
 }
 
-async function collectMacosJobs({ github, context, expected }) {
+async function collectMacosJobs({ github, context, expected, runner }) {
+  // `runner` is the NILS_MACOS_RUNNER JSON value; unset keeps each hosted label.
+  const selected = runner ? [].concat(JSON.parse(runner)) : undefined;
   // Scope to this attempt so a recovered job cannot inherit an older capacity failure.
   const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
     ...context.repo, run_id: context.runId, attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT),
@@ -30,7 +35,8 @@ async function collectMacosJobs({ github, context, expected }) {
   for (const [name, label] of expected) {
     const matches = jobs.filter(job => job.name === `full_validation / ${name}`);
     const job = matches.length === 1 ? matches[0] : undefined;
-    if (job?.status !== 'completed' || job.head_sha !== context.sha || !job.labels?.includes(label)) {
+    if (job?.status !== 'completed' || job.head_sha !== context.sha ||
+        !(selected || [label]).every(required => job.labels?.includes(required))) {
       candidates.push({ name });
       continue;
     }
@@ -43,7 +49,7 @@ async function collectMacosJobs({ github, context, expected }) {
   return candidates;
 }
 
-async function reportMacosCapacity({ github, context, core, clippy, partitions, retriesUsed = 0, allowRetry = true }) {
+async function reportMacosCapacity({ github, context, core, runner, clippy, partitions, retriesUsed = 0, allowRetry = true }) {
   const suffix = retriesUsed === 0 ? '' : '_retry';
   const clippyName = `macos_clippy${suffix}`;
   const partitionName = partition => `test_macos_partition${suffix} (${partition}/2)`;
@@ -51,7 +57,7 @@ async function reportMacosCapacity({ github, context, core, clippy, partitions, 
   if (clippy) expected.push([clippyName, 'macos-latest']);
   if (!expected.length) throw new Error('Missing required macOS jobs');
 
-  const jobs = await collectMacosJobs({ github, context, expected });
+  const jobs = await collectMacosJobs({ github, context, expected, runner });
   const failed = jobs.filter(job => job.conclusion !== 'success');
   const capacity = failed.filter(capacityMiss);
   const reason = capacityReason(capacity);
@@ -75,7 +81,7 @@ async function reportMacosCapacity({ github, context, core, clippy, partitions, 
   return failed.length === 0;
 }
 
-async function requireMacosValidation({ github, context, core, needs, partitionsRequired }) {
+async function requireMacosValidation({ github, context, core, runner, needs, partitionsRequired }) {
   const checkClippy = context.eventName === 'merge_group';
   const clippyMiss = checkClippy && needs.macos_clippy.result !== 'success';
   const partitionMiss = partitionsRequired && needs.test_macos_partition.result !== 'success';
@@ -85,7 +91,7 @@ async function requireMacosValidation({ github, context, core, needs, partitions
   const clippy = plan.outputs.retry_clippy === 'true';
   const partitions = JSON.parse(plan.outputs.retry_partitions || '[]');
   if (plan.result === 'success' && clippy === clippyMiss && (partitions.length > 0) === partitionMiss) {
-    const passed = await reportMacosCapacity({ github, context, core, clippy, partitions, retriesUsed: 1 });
+    const passed = await reportMacosCapacity({ github, context, core, runner, clippy, partitions, retriesUsed: 1 });
     if (passed && (!clippy || needs.macos_clippy_retry.result === 'success') &&
         (!partitions.length || needs.test_macos_partition_retry.result === 'success')) return;
   }

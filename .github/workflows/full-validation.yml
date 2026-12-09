@@ -349,10 +349,13 @@ jobs:
       - name: Test isolation guard
         run: bash scripts/ci/test-env-isolation-guard.sh
 
+  # macOS jobs may run on a self-hosted runner selected by the repository
+  # variable NILS_MACOS_RUNNER (a JSON `runs-on` value). Keep their event
+  # conditions closed to pull requests. See docs/runbooks/delivery-and-releases.md.
   # Every merge group compiles and lints the candidate, including prose-only groups.
   macos_clippy:
     if: github.event_name == 'merge_group'
-    runs-on: macos-latest
+    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-latest"') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -398,9 +401,9 @@ jobs:
   # and their coverage data run per partition; `test_macos` merges the data and
   # enforces the floor in the full profile.
   test_macos_partition:
-    if: ${{ !inputs.macos_clippy_only }}
+    if: ${{ !inputs.macos_clippy_only && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     name: test_macos_partition (${{ matrix.partition }}/2)
-    runs-on: macos-15
+    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -438,8 +441,9 @@ jobs:
           key: llvm-cov
           # Only main saves. rust-cache stores dependencies, not workspace
           # crates, so a PR copy (~1 GB) adds nothing over main's and just
-          # evicts the main caches every run restores.
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.partition == 1 }}
+          # evicts the main caches every run restores. A self-hosted host never
+          # saves: hosted runners must not restore files from it.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.partition == 1 && runner.environment == 'github-hosted' }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -550,11 +554,12 @@ jobs:
         env:
           NON_MACOS_PASSED: ${{ (inputs.macos_partitions_only || (needs.test.result == 'success' && needs.test_containment.result == 'success' && needs.cargo_deny.result == 'success')) && (!inputs.isolation_guard || needs.isolation_guard.result == 'success') }}
           PARTITIONS_REQUIRED: ${{ !inputs.macos_clippy_only }}
+          MACOS_RUNNER: ${{ vars.NILS_MACOS_RUNNER }}
         with:
           script: |
             const { reportMacosCapacity } = require('./.github/scripts/macos-runner-capacity.cjs');
             await reportMacosCapacity({
-              github, context, core,
+              github, context, core, runner: process.env.MACOS_RUNNER,
               clippy: context.eventName === 'merge_group',
               partitions: process.env.PARTITIONS_REQUIRED === 'true' ? [1, 2] : [],
               allowRetry: process.env.NON_MACOS_PASSED === 'true' &&
@@ -563,8 +568,8 @@ jobs:
 
   macos_clippy_retry:
     needs: macos_retry_plan
-    if: ${{ !cancelled() && needs.macos_retry_plan.result == 'success' && needs.macos_retry_plan.outputs.retry_clippy == 'true' }}
-    runs-on: macos-latest
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan.result == 'success' && needs.macos_retry_plan.outputs.retry_clippy == 'true' }}
+    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-latest"') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -572,9 +577,9 @@ jobs:
 
   test_macos_partition_retry:
     needs: macos_retry_plan
-    if: ${{ !cancelled() && needs.macos_retry_plan.result == 'success' && needs.macos_retry_plan.outputs.retry_partitions != '' && needs.macos_retry_plan.outputs.retry_partitions != '[]' }}
+    if: ${{ !cancelled() && needs.macos_retry_plan.result == 'success' && needs.macos_retry_plan.outputs.retry_partitions != '' && needs.macos_retry_plan.outputs.retry_partitions != '[]' && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     name: test_macos_partition_retry (${{ matrix.partition }}/2)
-    runs-on: macos-15
+    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -605,11 +610,13 @@ jobs:
         env:
           MACOS_NEEDS: ${{ toJSON(needs) }}
           PARTITIONS_REQUIRED: ${{ !inputs.macos_clippy_only }}
+          MACOS_RUNNER: ${{ vars.NILS_MACOS_RUNNER }}
         with:
           script: |
             const { requireMacosValidation } = require('./.github/scripts/macos-runner-capacity.cjs');
             await requireMacosValidation({
               github, context, core, needs: JSON.parse(process.env.MACOS_NEEDS),
+              runner: process.env.MACOS_RUNNER,
               partitionsRequired: process.env.PARTITIONS_REQUIRED === 'true',
             });
 
