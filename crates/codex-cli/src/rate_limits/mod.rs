@@ -324,7 +324,8 @@ fn collect_json_result_for_secret(
                     None,
                 );
             }
-            if is_auth_file(target_file)
+            if !no_refresh_auth
+                && is_auth_file(target_file)
                 && let Ok(sync_rc) = auth::sync::run_with_json(false)
                 && sync_rc != 0
             {
@@ -1154,7 +1155,7 @@ fn run_single_mode(
         return Ok(4);
     }
 
-    if is_auth_file(&target_file) {
+    if !args.no_refresh_auth && is_auth_file(&target_file) {
         let sync_rc = auth::sync::run_with_json(false)?;
         if sync_rc != 0 {
             if output_json {
@@ -1407,7 +1408,7 @@ fn single_one_line(
     if should_writeback_usage(target_file) {
         let _ = writeback::write_weekly(target_file, &usage.json);
     }
-    if is_auth_file(target_file) {
+    if !no_refresh_auth && is_auth_file(target_file) {
         let _ = auth::sync::run();
     }
 

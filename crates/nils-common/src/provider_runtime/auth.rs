@@ -159,6 +159,65 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
+    #[test]
+    fn real_refresh_token_requires_a_non_empty_non_placeholder_value() {
+        assert!(is_real_refresh_token("refresh-secret"));
+        assert!(!is_real_refresh_token(""));
+        assert!(!is_real_refresh_token("  \t"));
+        assert!(!is_real_refresh_token(
+            ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER
+        ));
+        assert!(!is_real_refresh_token(&format!(
+            " {ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER} "
+        )));
+    }
+
+    #[test]
+    fn auth_json_refresh_token_is_read_from_nested_or_top_level_shape() {
+        let placeholder = ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER;
+        for (document, expected) in [
+            (
+                serde_json::json!({"tokens": {"refresh_token": "real"}}),
+                true,
+            ),
+            (serde_json::json!({"refresh_token": "real"}), true),
+            (
+                serde_json::json!({"tokens": {"refresh_token": placeholder}, "refresh_token": "real"}),
+                true,
+            ),
+            (
+                serde_json::json!({"tokens": {"refresh_token": placeholder}}),
+                false,
+            ),
+            (serde_json::json!({"tokens": {"refresh_token": ""}}), false),
+            (
+                serde_json::json!({"tokens": {"refresh_token": null}}),
+                false,
+            ),
+            (serde_json::json!({"tokens": {"access_token": "a"}}), false),
+        ] {
+            assert_eq!(
+                auth_json_has_real_refresh_token(&document),
+                expected,
+                "{document}"
+            );
+        }
+    }
+
+    #[test]
+    fn auth_file_refresh_token_is_false_when_unreadable_or_invalid() {
+        let dir = TempDir::new().expect("tempdir");
+        let invalid = dir.path().join("invalid.json");
+        write_auth_json(&invalid, "{not json");
+        assert!(!auth_file_has_real_refresh_token(&invalid));
+        assert!(!auth_file_has_real_refresh_token(
+            &dir.path().join("missing.json")
+        ));
+        let real = dir.path().join("real.json");
+        write_auth_json(&real, r#"{"tokens":{"refresh_token":"real"}}"#);
+        assert!(auth_file_has_real_refresh_token(&real));
+    }
+
     fn write_auth_json(path: &Path, contents: &str) {
         fs::write(path, contents).expect("write auth json");
     }

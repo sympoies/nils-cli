@@ -546,6 +546,63 @@ mod tests {
         assert!(result.refused.is_empty());
     }
 
+    /// `(active last_refresh, secret last_refresh)` pairs that must still
+    /// replace a refresh-capable secret because they give no usable ordering
+    /// against it, or because the active file is not older.
+    #[test]
+    fn sync_replaces_a_refresh_capable_secret_unless_the_active_file_is_provably_older() {
+        let doc = |refresh_token: &str, last_refresh: Option<&str>| match last_refresh {
+            Some(value) => auth_json(PAYLOAD_ALPHA, "acct_001", refresh_token, value),
+            None => format!(
+                r#"{{"tokens":{{"access_token":"{}","id_token":"{}","refresh_token":"{refresh_token}","account_id":"acct_001"}}}}"#,
+                token(PAYLOAD_ALPHA),
+                token(PAYLOAD_ALPHA),
+            ),
+        };
+        for (active, secret, replaced) in [
+            (
+                Some("2025-01-19T12:34:56Z"),
+                Some("2025-01-19T12:34:56Z"),
+                true,
+            ),
+            (Some("2025-01-19T12:34:56Z"), None, true),
+            (Some("2025-01-19T12:34:56Z"), Some("not a time"), true),
+            (Some("not a time"), Some("2025-01-19T12:34:56Z"), true),
+            (
+                Some("2025-01-19T12:34:56.5Z"),
+                Some("2025-01-19T12:34:56Z"),
+                true,
+            ),
+            (
+                Some("2025-01-19T12:34:56Z"),
+                Some("2025-01-19T12:34:56.5Z"),
+                false,
+            ),
+            (
+                Some("2025-01-19T13:00:00+02:00"),
+                Some("2025-01-19T12:00:00Z"),
+                false,
+            ),
+            (
+                Some("2025-01-19T13:00:00Z"),
+                Some("2025-01-19T14:00:00+02:00"),
+                true,
+            ),
+        ] {
+            let active_doc = doc("refresh_new", active);
+            let (before, after, result) =
+                sync_active_over_secret(active_doc.clone(), doc("refresh_old", secret));
+            let context = format!("active={active:?} secret={secret:?}");
+            if replaced {
+                assert_eq!(after, active_doc.into_bytes(), "{context}");
+                assert_eq!(result.synced, 1, "{context}");
+            } else {
+                assert_eq!(after, before, "{context}");
+                assert_eq!(result.refused.len(), 1, "{context}");
+            }
+        }
+    }
+
     #[test]
     fn sync_replaces_an_access_only_secret_with_a_refresh_capable_document() {
         let active = auth_json(

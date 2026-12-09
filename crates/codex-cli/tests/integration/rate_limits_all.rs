@@ -2,7 +2,7 @@ use chrono::Utc;
 use nils_test_support::bin;
 use nils_test_support::cmd::{self, CmdOptions, CmdOutput};
 use nils_test_support::http::{HttpResponse, LoopbackServer};
-use pretty_assertions::{assert_eq, assert_ne};
+use pretty_assertions::assert_eq;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -832,14 +832,20 @@ fn rate_limits_all_rejects_positional_secret_arg() {
     assert!(stderr(&output).contains("usage: codex-rate-limits"));
 }
 
-#[test]
-fn rate_limits_all_no_refresh_auth_never_mirrors_the_active_file_into_secrets() {
+/// Runs a usage poll with a stale stored login and a newer active file of the
+/// same identity, and reports whether the stored login was rewritten. With
+/// `active_in_secret_dir` the active file is itself one of the stored logins.
+fn poll_rewrites_stored_login(args: &[&str], active_in_secret_dir: bool) -> bool {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let secrets = dir.path().join("secrets");
     let cache = dir.path().join("cache");
     fs::create_dir_all(&secrets).expect("secrets dir");
     fs::create_dir_all(&cache).expect("cache dir");
-    let auth_file = dir.path().join("auth.json");
+    let auth_file = if active_in_secret_dir {
+        secrets.join("active.json")
+    } else {
+        dir.path().join("auth.json")
+    };
     let alpha = secrets.join("alpha.json");
     let stale = identity_auth_json("refresh_stale", "2025-01-19T12:34:56Z");
     fs::write(&alpha, &stale).expect("alpha");
@@ -857,34 +863,43 @@ fn rate_limits_all_no_refresh_auth_never_mirrors_the_active_file_into_secrets() 
             r#"{"rate_limit":{},"rate_limit_reset_credits":{"available_count":0}}"#,
         ),
     );
-    let envs = [
-        ("CODEX_SECRET_DIR", secrets.as_path()),
-        ("CODEX_AUTH_FILE", auth_file.as_path()),
-        ("CODEX_SECRET_CACHE_DIR", cache.as_path()),
-    ];
-    let vars = [("CODEX_CHATGPT_BASE_URL", server.url())];
-    let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
-
-    let read_only = run(
+    let base_url = server.url();
+    let output = run(
+        args,
         &[
-            "diag",
-            "rate-limits",
-            "--all",
-            "--format",
-            "json",
-            "--no-refresh-auth",
+            ("CODEX_SECRET_DIR", secrets.as_path()),
+            ("CODEX_AUTH_FILE", auth_file.as_path()),
+            ("CODEX_SECRET_CACHE_DIR", cache.as_path()),
         ],
-        &envs,
-        &vars,
+        &[("CODEX_CHATGPT_BASE_URL", base_url.as_str())],
     );
-    assert_exit(&read_only, 0);
-    assert_eq!(fs::read_to_string(&alpha).expect("alpha"), stale);
+    assert!(
+        output.code == 0 || output.code == 1,
+        "unexpected exit: {}",
+        stderr(&output)
+    );
+    fs::read_to_string(&alpha).expect("alpha") != stale
+}
 
-    let mirrored = run(
-        &["diag", "rate-limits", "--all", "--format", "json"],
-        &envs,
-        &vars,
-    );
-    assert_exit(&mirrored, 0);
-    assert_ne!(fs::read_to_string(&alpha).expect("alpha"), stale);
+#[test]
+fn rate_limits_no_refresh_auth_never_mirrors_the_active_file_in_any_mode() {
+    let modes: [(&[&str], bool); 5] = [
+        (&["diag", "rate-limits", "--all", "--format", "json"], false),
+        (&["diag", "rate-limits", "--format", "json"], false),
+        (&["diag", "rate-limits", "--one-line"], false),
+        (&["diag", "rate-limits"], false),
+        (&["diag", "rate-limits", "--async"], true),
+    ];
+    for (args, active_in_secret_dir) in modes {
+        assert!(
+            poll_rewrites_stored_login(args, active_in_secret_dir),
+            "without the flag the mirror runs, so the fixture proves it: {args:?}"
+        );
+        let mut read_only = args.to_vec();
+        read_only.push("--no-refresh-auth");
+        assert!(
+            !poll_rewrites_stored_login(&read_only, active_in_secret_dir),
+            "a read-only poll must not write credential files: {read_only:?}"
+        );
+    }
 }
