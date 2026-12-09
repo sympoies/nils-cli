@@ -173,7 +173,3 @@ are optional: omit the whole section rather than leaving a placeholder in it.
 ## Pending
 
 <!-- devlog-pending-index -->
-
-- [2026-12-07-agy-n4-idle-interrupt](pending/2026-12-07-agy-n4-idle-interrupt.md)
-- [2026-12-07-agy-n5-guarded-send](pending/2026-12-07-agy-n5-guarded-send.md)
-- [2026-12-07-issue-4391-agy-capability-inventory](pending/2026-12-07-issue-4391-agy-capability-inventory.md)
