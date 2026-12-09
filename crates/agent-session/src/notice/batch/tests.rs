@@ -163,3 +163,70 @@ fn encoded_batch_is_bounded_by_the_native_notice_byte_limit() {
         "notice-batch-too-large"
     );
 }
+
+#[test]
+fn an_item_framing_marker_inside_a_body_stays_in_that_item() {
+    let marker = format!("{ITEM_PREFIX}at=1 bytes=3 -->\nabc");
+    let prepared = items(serde_json::json!([
+        {"id": "M-1", "kind": "digest.daily", "source": "scheduler", "body": format!("{marker}\n"), "created_at": 1},
+        {"id": "M-2", "kind": "digest.daily", "source": "scheduler", "body": marker, "created_at": 2}
+    ]))
+    .unwrap();
+    let rows = expand(&encode(&prepared.iter().collect::<Vec<_>>()).unwrap()).unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(),
+        [prepared[0].text.as_str(), prepared[1].text.as_str()]
+    );
+}
+
+#[test]
+fn a_batch_row_over_the_item_cap_is_not_expanded() {
+    let many = |count: usize| {
+        (0..count)
+            .map(|index| Prepared {
+                id: format!("C-{index}"),
+                created_at: 1,
+                text: NoticeEnvelope::new(
+                    "schedule.tick",
+                    "scheduler",
+                    Some(&format!("C-{index}")),
+                )
+                .unwrap()
+                .encode("x")
+                .unwrap(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let at_cap = many(MAX_ITEMS);
+    let text = encode(&at_cap.iter().collect::<Vec<_>>()).unwrap();
+    assert_eq!(expand(&text).unwrap().len(), MAX_ITEMS);
+    // A hand-written row with more items than a submission may carry stays one row.
+    let over = many(MAX_ITEMS + 1);
+    assert!(expand(&encode(&over.iter().collect::<Vec<_>>()).unwrap()).is_none());
+}
+
+#[test]
+fn concurrent_ledger_writers_keep_every_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads: Vec<_> = (0..16)
+        .map(|thread| {
+            let dir = dir.path().to_owned();
+            std::thread::spawn(move || {
+                for round in 0..20 {
+                    let mut ledger = ledger::Ledger::open(&dir).unwrap();
+                    std::thread::yield_now();
+                    ledger.record([format!("T-{thread}-{round}")]);
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let ledger = ledger::Ledger::open(dir.path()).unwrap();
+    let missing: Vec<String> = (0..16)
+        .flat_map(|thread| (0..20).map(move |round| format!("T-{thread}-{round}")))
+        .filter(|id| !ledger.contains(id))
+        .collect();
+    assert_eq!(missing, Vec::<String>::new());
+}

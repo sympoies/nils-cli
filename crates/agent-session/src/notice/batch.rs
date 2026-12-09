@@ -6,17 +6,17 @@
 //! producer's `created_at` and one complete single-notice text, which history
 //! readers hand back verbatim as that item's own row.
 use std::collections::HashSet;
-use std::fs;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::{Args, ValueHint};
 use nils_common::cli_contract::OutputFormat;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::{NoticeEnvelope, parse_notice};
-use crate::{CliContext, CliError, cli, send, send_guard, send_submit};
+use crate::{CliContext, CliError, SessionRecord, cli, send, send_guard, send_submit};
+
+mod ledger;
 
 /// Advertised under `notification_capabilities` by `message audit`.
 pub(crate) const CAPABILITY: &str = "notice-batch-v1";
@@ -26,9 +26,6 @@ pub(crate) const MAX_ITEMS: usize = 100;
 const KIND: &str = "notice.batch";
 const SOURCE: &str = "agent-session";
 const ITEM_PREFIX: &str = "<!-- agent-notice-item:v1 ";
-/// Recently submitted item ids kept per session for resend deduplication.
-const LEDGER_KEEP: usize = 4096;
-const LEDGER_FILE: &str = "notice-batch-ids.txt";
 
 #[derive(Debug, Args)]
 pub struct BatchArgs {
@@ -180,6 +177,9 @@ pub(crate) fn expand(text: &str) -> Option<Vec<Row>> {
         let single = after.get(..bytes.parse().ok()?)?;
         rest = after[single.len()..].strip_prefix('\n')?;
         parse_notice(single)?;
+        if rows.len() == MAX_ITEMS {
+            return None;
+        }
         rows.push(Row {
             text: single.to_owned(),
             timestamp: jiff::Timestamp::from_second(at).ok()?.to_string(),
@@ -188,34 +188,56 @@ pub(crate) fn expand(text: &str) -> Option<Vec<Row>> {
     (!rows.is_empty()).then_some(rows)
 }
 
-fn ledger_path(context: &CliContext, session: &str) -> PathBuf {
-    crate::session_dir(context, session).join(LEDGER_FILE)
+/// A settle that sends nothing still honours the caller's expected identity,
+/// so it is never weaker than the guards a delivery would have checked.
+fn check_expected(record: &SessionRecord, guards: &send_guard::GuardArgs) -> Result<(), CliError> {
+    let runtime = record
+        .runtime
+        .as_ref()
+        .map(|runtime| runtime.launch_id.as_str());
+    let provider_session = record
+        .provider_resume
+        .as_ref()
+        .filter(|resume| resume.provider == record.agent)
+        .map(|resume| resume.session_id.as_str());
+    if guards
+        .expect_runtime
+        .as_deref()
+        .is_some_and(|expected| runtime != Some(expected))
+        || guards
+            .expect_provider_session
+            .as_deref()
+            .is_some_and(|expected| provider_session != Some(expected))
+    {
+        return Err(CliError::runtime(
+            "send-identity-mismatch",
+            "expected runtime or provider session identity does not match",
+            Some(
+                json!({"id": record.id, "guard": "identity", "stage": "admission",
+                "atomic": false, "pasted": false, "submitted": false, "safe_to_retry": true}),
+            ),
+        ));
+    }
+    Ok(())
 }
 
-fn recorded_ids(path: &Path) -> Vec<String> {
-    fs::read_to_string(path)
-        .map(|text| text.lines().map(str::to_owned).collect())
-        .unwrap_or_default()
-}
-
-/// Remember submitted ids. A failure only risks showing a resent row twice,
-/// and the notice is already delivered, so it never turns into an error.
-fn record_ids(path: &Path, mut ids: Vec<String>, new: impl Iterator<Item = String>) {
-    ids.extend(new);
-    let keep = ids.len().saturating_sub(LEDGER_KEEP);
-    let mut bytes = ids.split_off(keep).join("\n").into_bytes();
-    bytes.push(b'\n');
-    let temporary = path.with_extension("tmp");
-    let written = fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(&temporary)
-        .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
-        .and_then(|()| fs::rename(&temporary, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
+/// The receipt of a resend whose items were all delivered before.
+fn settled(record: &SessionRecord, items: Vec<ItemReceipt>) -> Receipt {
+    Receipt {
+        send: send::SendResult {
+            id: record.id.clone(),
+            tmux_session: record.tmux_session.clone(),
+            sent_text: true,
+            keys: Vec::new(),
+            command_dispatched: false,
+            submission: Some(send_submit::SubmitReport {
+                outcome: send_submit::SubmitOutcome::Submitted,
+                enter_presses: 0,
+            }),
+            guards: None,
+            native: None,
+        },
+        items,
     }
 }
 
@@ -226,15 +248,17 @@ fn submit(context: &CliContext, mut args: BatchArgs) -> Result<Receipt, CliError
     let items = prepare(items)?;
     super::require_enabled()?;
     let record = crate::load_session_record(context, &args.session)?;
-    let path = ledger_path(context, &record.id);
-    let known = recorded_ids(&path);
-    let seen: HashSet<&str> = known.iter().map(String::as_str).collect();
-    let receipt_items = |sent: bool| {
+    let mut ledger = ledger::Ledger::open(&crate::session_dir(context, &record.id))?;
+    let fresh: Vec<&Prepared> = items
+        .iter()
+        .filter(|item| !ledger.contains(&item.id))
+        .collect();
+    let receipt_items = |submitted: &[&Prepared]| {
         items
             .iter()
             .map(|item| ItemReceipt {
                 id: item.id.clone(),
-                state: if sent && !seen.contains(item.id.as_str()) {
+                state: if submitted.iter().any(|fresh| fresh.id == item.id) {
                     "submitted"
                 } else {
                     "already-recorded"
@@ -242,30 +266,22 @@ fn submit(context: &CliContext, mut args: BatchArgs) -> Result<Receipt, CliError
             })
             .collect::<Vec<_>>()
     };
-    let fresh: Vec<&Prepared> = items
-        .iter()
-        .filter(|item| !seen.contains(item.id.as_str()))
-        .collect();
+    let fresh_ids = || fresh.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
     if fresh.is_empty() {
         // A resend of a batch that was already delivered: settle without waking.
-        return Ok(Receipt {
-            send: send::SendResult {
-                id: record.id.clone(),
-                tmux_session: record.tmux_session.clone(),
-                sent_text: true,
-                keys: Vec::new(),
-                command_dispatched: false,
-                submission: Some(send_submit::SubmitReport {
-                    outcome: send_submit::SubmitOutcome::Submitted,
-                    enter_presses: 0,
-                }),
-                guards: None,
-                native: None,
-            },
-            items: receipt_items(false),
-        });
+        check_expected(&record, &args.guards)?;
+        return Ok(settled(&record, receipt_items(&[])));
     }
     let text = encode(&fresh)?;
+    if let Some(key) = args.guards.idempotency_key.as_deref() {
+        if ledger.delivered(context, &record, key, &text)? {
+            // The same key delivered these items, and only the id write was lost.
+            check_expected(&record, &args.guards)?;
+            ledger.record(fresh_ids());
+            return Ok(settled(&record, receipt_items(&[])));
+        }
+        ledger.bind(context, &record, key, &text)?;
+    }
     args.guards.require_idle = true;
     args.guards.require_empty_composer = true;
     args.guards.notice_envelope = true;
@@ -283,16 +299,11 @@ fn submit(context: &CliContext, mut args: BatchArgs) -> Result<Receipt, CliError
             format: args.format,
         },
     )?;
-    let items = receipt_items(true);
-    record_ids(
-        &path,
-        known.clone(),
-        items
-            .iter()
-            .filter(|item| item.state == "submitted")
-            .map(|item| item.id.clone()),
-    );
-    Ok(Receipt { send, items })
+    ledger.record(fresh_ids());
+    Ok(Receipt {
+        send,
+        items: receipt_items(&fresh),
+    })
 }
 
 pub(crate) fn run(context: &CliContext, args: BatchArgs) -> i32 {

@@ -149,20 +149,30 @@ bytes of that item's complete single-notice text, then one LF. History readers
 (history pages and the live stream) split a valid batch row into one row per
 item. Each row's `text` is byte-identical to a lone `notice`, its `timestamp` is
 the item's `created_at`, and its `id` is the provider row id with `.<index>`
-appended. A malformed batch is not split. The encoded batch must be at most
-16 KiB (16,384 bytes), the native notice bound, otherwise
-`notice-batch-too-large` before a key is claimed or anything is submitted.
-Because a batch is never split across pages, a page can exceed its requested
+appended. A malformed batch, or one with more than 100 items, is not split.
+
+The encoded batch must be at most 16 KiB (16,384 bytes), the native notice
+bound, otherwise `notice-batch-too-large` before a key is claimed or anything
+is submitted. Because a batch is never split across pages, a page can exceed its requested
 `limit` by up to 99 rows; cursors still name physical provider rows.
 
 Item `id`s deduplicate per session. An id recorded by an earlier submission is
 skipped, as is a repeat of the same id inside one batch (the first wins). When
 every item is already recorded, nothing is submitted and the receipt is still
 `outcome: submitted`, so a caller that crashed between submitting and settling
-its queue can resend and settle. This check runs before the idempotency key, so
-an identical resend succeeds, while a key already claimed for different items
-is refused with `send-idempotency-key-used`. The most recent 4096 ids per
-session are kept.
+its queue can resend and settle. This settle still checks `--expect-runtime`
+and `--expect-provider-session` against the session record and refuses a
+mismatch with `send-identity-mismatch`. Deduplication runs before the
+idempotency key, so an identical resend succeeds, while a key already claimed
+for different items is refused with `send-idempotency-key-used`. The most
+recent 4096 ids per session are kept.
+
+Batch submitters of one session run one at a time, from reading the recorded
+ids through the send to recording the new ids. A keyed submission first ties
+its key to the exact batch text. If a submission stops after the send but
+before it records the ids, a resend of the same items with the same key settles
+the same way. A key recorded as not submitted, or tied to other text, is still
+refused with `send-idempotency-key-used`.
 
 The receipt reuses the single-notice data under
 `schema_version: cli.agent-session.notice-batch.v1`, plus `data.items`:

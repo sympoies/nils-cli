@@ -4,6 +4,9 @@ use super::*;
 use nils_test_support::cmd::{CmdOptions, CmdOutput, run_resolved};
 use pretty_assertions::assert_eq;
 
+#[path = "notice_batch.rs"]
+mod notice_batch;
+
 impl Fixture {
     pub(super) fn notice(&self, extra: &[&str]) -> CmdOutput {
         self.notice_kind(&[&["--kind", "schedule.tick"][..], extra].concat())
