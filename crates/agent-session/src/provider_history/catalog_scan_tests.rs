@@ -1,5 +1,5 @@
 use super::*;
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 
 const PROVIDER_ID: &str = "12345678-1234-1234-1234-123456789abc";
 
@@ -245,6 +245,61 @@ fn managed_probe_deadline_preserves_saved_overlays() {
     );
     assert_eq!(session.archived_at.as_deref(), Some("2026-01-02T00:00:00Z"));
     assert_eq!(session.starred_at.as_deref(), Some("2026-01-03T00:00:00Z"));
+}
+
+// Pin every stamped ancestor directory of `transcript` under `root` to one
+// mtime so a digest comparison cannot observe wall-clock drift between trees.
+fn pin_ancestor_mtimes(root: &Path, transcript: &Path, modified: SystemTime) {
+    let scope = IncrementalCatalogStamp::for_root(root.to_path_buf());
+    for ancestor in scope.ancestors(transcript) {
+        fs::File::open(ancestor)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    }
+}
+
+#[test]
+fn catalog_stamp_changes_when_provider_root_is_replaced() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("projects");
+    let transcript = root.join("repo").join(format!("{PROVIDER_ID}.jsonl"));
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(&transcript, "rollout\n").unwrap();
+    let pinned = SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
+    pin_ancestor_mtimes(&root, &transcript, pinned);
+
+    let _clock = FrozenScanClock::new();
+    let scope = IncrementalCatalogStamp::for_root(root.clone());
+    let mut truncated = false;
+    let mut cache = IncrementalCatalogStampCache::default();
+    let before = incremental_catalog_stamp(
+        scope.ancestors(&transcript),
+        &mut cache,
+        Instant::now() + SCAN_MAX_DURATION,
+        &mut truncated,
+    );
+    assert!(!truncated);
+
+    // Replace the root with a different directory at the same path. Keeping
+    // the original tree alive at a sibling path guarantees the replacement
+    // gets fresh inodes, and the pinned mtimes leave the directory identity
+    // (dev/ino) as the only observable difference between the two trees.
+    fs::rename(&root, tmp.path().join("replaced-root")).unwrap();
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(&transcript, "rollout\n").unwrap();
+    pin_ancestor_mtimes(&root, &transcript, pinned);
+
+    let mut truncated = false;
+    let mut cache = IncrementalCatalogStampCache::default();
+    let after = incremental_catalog_stamp(
+        scope.ancestors(&transcript),
+        &mut cache,
+        Instant::now() + SCAN_MAX_DURATION,
+        &mut truncated,
+    );
+    assert!(!truncated);
+    assert_ne!(before, after);
 }
 
 thread_local! {
