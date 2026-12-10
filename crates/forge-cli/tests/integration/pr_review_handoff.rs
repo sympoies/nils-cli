@@ -2446,6 +2446,7 @@ mod current_contract;
 
 #[path = "pr_review_handoff/call_budget.rs"]
 mod call_budget;
+mod rebase_admission;
 
 #[test]
 fn inspect_long_reply_history_preserves_reads_and_bounded_overlap() {

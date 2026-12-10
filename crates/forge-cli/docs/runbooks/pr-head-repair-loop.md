@@ -58,6 +58,28 @@ write the history is unrecoverable — the pre-repair head is gone.
 compare-and-swap against the head you verified. Without it a concurrent push can
 land between your last check and the merge.
 
+## Merging a rebased reviewed head
+
+A clean `git rebase` of a reviewed head is recorded with `pr review-loop
+observe` and a `forge-cli.review-loop-rebase.v1` envelope (see the review-state
+spec). The record is audit evidence, not proof. `pr review-handoff check`,
+`pr merge` and `pr deliver` all pass the same handoff admission, and it
+re-verifies every rebase link behind the reviewed head from local git objects
+before it accepts the moved base:
+
+- each link is replayed against the base its own ledger prefix had reviewed,
+  across reassignments, and must reproduce the rebased tree with an equal
+  patch-id; recorded trees, patch-ids and digests are never trusted;
+- the pull request must still target the assigned base branch, and the assigned
+  base must still be on the target branch;
+- the designated reviewer's `APPROVED` review must be on the rebased head; an
+  approval at the pre-rebase head is not carried.
+
+A refusal is `awaiting_designated_review` with `rebase_carry=<reason>` in the
+detail. When objects are missing, fetch the named commits (`git fetch origin
+<sha>...`) and retry; a rebase that changed content needs a new review or a
+fresh pull request.
+
 ## Checks after a force-with-lease
 
 A new head starts with no checks registered. The provider needs time to register
