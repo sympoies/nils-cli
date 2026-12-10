@@ -17,7 +17,7 @@
 
 /// First forge-cli release of each detector version, ascending.
 /// Releases before 1.46.0 did not emit a version-suffixed confirmation.
-const RELEASES: &[((u64, u64, u64), u32)] = &[((1, 46, 0), 1), ((1, 46, 8), 2), ((1, 46, 17), 3)];
+const RELEASES: &[((u64, u64, u64), u32)] = &[((1, 46, 0), 1), ((1, 46, 8), 2), ((1, 46, 18), 3)];
 
 pub(super) const CURRENT: u32 = 3;
 

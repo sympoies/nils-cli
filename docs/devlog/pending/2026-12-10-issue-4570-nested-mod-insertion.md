@@ -8,7 +8,7 @@
   inserting a nested mod before an existing declaration no longer moves its row
   and reports a false deleted-test, and a plain first fn inside such a module
   block is no longer keyed as a test.
-- The detector version rises from 2 to 3, first shipping in 1.46.17:
+- The detector version rises from 2 to 3, first shipping in 1.46.18:
   confirmations published under detector 2 stop being valid after that release,
   as the admission contract requires; the digest input format is unchanged.
 
