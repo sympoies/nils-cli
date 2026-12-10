@@ -8,6 +8,8 @@ use nils_test_support::fixture::Fixture;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
+const RESUME_ID: &str = "f9bff36a-8b35-4a34-8be3-706623580c78";
+
 struct Scenario {
     fixture: Fixture,
     tmux: PathBuf,
@@ -25,7 +27,7 @@ impl Scenario {
         );
         executable(
             &agent,
-            "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'agy 1.5.23'; exit 0; }\nprintf ran > provider-ran\nexit 98\n",
+            "#!/bin/sh\n[ \"$1\" = --version ] && { printf probed > \"$HOME/provider-version-probed\"; echo 'agy 1.5.23'; exit 0; }\nprintf ran > \"$HOME/provider-ran\"\nexit 98\n",
         );
         Self {
             fixture,
@@ -47,6 +49,52 @@ impl Scenario {
             .stdin(Stdio::null())
             .output()
             .unwrap()
+    }
+
+    fn start(&self, cwd: &Path) -> Output {
+        self.command(&[
+            "start",
+            "--agent",
+            "agy",
+            "--agent-bin",
+            self.agent.to_str().unwrap(),
+            "--cwd",
+            cwd.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+    }
+
+    fn version_marker(&self) -> PathBuf {
+        self.fixture.temp_dir().join("home/provider-version-probed")
+    }
+
+    fn assert_config_admitted(&self, cwd: &Path) {
+        assert_eq!(
+            error_code(&self.start(cwd)),
+            "agy-restricted-policy-unverified"
+        );
+        assert!(
+            self.version_marker().is_file(),
+            "expected the version probe"
+        );
+    }
+
+    fn assert_config_gate(&self, cwd: &Path, case: &str, introduce_config: impl FnOnce()) {
+        self.assert_config_admitted(cwd);
+        fs::remove_file(self.version_marker()).unwrap();
+        introduce_config();
+
+        let output = self.start(cwd);
+        assert_eq!(
+            error_code(&output),
+            "agy-restricted-config-unverified",
+            "{case}"
+        );
+        assert!(!self.version_marker().exists(), "{case}: version probe ran");
+        let envelope = String::from_utf8_lossy(&output.stdout);
+        assert!(!envelope.contains("synthetic-config-canary"));
+        assert!(!envelope.contains(self.fixture.temp_dir().to_str().unwrap()));
     }
 
     fn record(&self, socket: Option<&Path>) -> PathBuf {
@@ -97,17 +145,8 @@ fn error_code(output: &Output) -> Value {
 #[test]
 fn missing_policy_refuses_before_invoking_the_provider() {
     let f = Scenario::new();
-    let output = f.command(&[
-        "start",
-        "--agent",
-        "agy",
-        "--agent-bin",
-        f.agent.to_str().unwrap(),
-        "--format",
-        "json",
-    ]);
-    assert_eq!(error_code(&output), "agy-restricted-policy-unverified");
-    assert!(!f.fixture.temp_dir().join("provider-ran").exists());
+    f.assert_config_admitted(f.fixture.temp_dir());
+    assert!(!f.fixture.temp_dir().join("home/provider-ran").exists());
 }
 
 #[test]
@@ -154,34 +193,13 @@ fn assert_inherited_config_refused(path: &str, contents: &str) {
     let f = Scenario::new();
     let root = f.fixture.temp_dir();
     let config = root.join(path);
-    fs::create_dir_all(config.parent().unwrap()).unwrap();
-    fs::write(&config, contents).unwrap();
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
-    executable(
-        &f.agent,
-        "#!/bin/sh\nprintf invoked > provider-ran\nprintf 'agy 1.5.22\\n'\n",
-    );
-    let output = f.command(&[
-        "start",
-        "--agent",
-        "agy",
-        "--agent-bin",
-        f.agent.to_str().unwrap(),
-        "--format",
-        "json",
-    ]);
-    assert_eq!(
-        error_code(&output),
-        "agy-restricted-config-unverified",
-        "inherited configuration at {path} must be refused"
-    );
-    assert!(
-        !root.join("provider-ran").exists(),
-        "the version probe must also be withheld"
-    );
-    let envelope = String::from_utf8_lossy(&output.stdout);
-    assert!(!envelope.contains("synthetic-config-canary"));
-    assert!(!envelope.contains(root.to_str().unwrap()));
+    f.assert_config_gate(root, path, || write_private_file(&config, contents));
+}
+
+fn write_private_file(path: &Path, contents: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 #[test]
@@ -197,6 +215,149 @@ fn restricted_launch_refuses_workspace_and_home_extensions() {
     ] {
         assert_inherited_config_refused(path, "{}");
     }
+}
+
+#[test]
+fn restricted_launch_refuses_each_workspace_customization_dir() {
+    for path in [".agent/x", "_agents/x"] {
+        assert_inherited_config_refused(path, "{}");
+    }
+    let f = Scenario::new();
+    let root = f.fixture.temp_dir();
+    f.assert_config_gate(root, "empty .agents directory", || {
+        fs::create_dir(root.join(".agents")).unwrap();
+    });
+}
+
+#[test]
+fn restricted_launch_refuses_home_agents_registry_and_dir() {
+    for path in [
+        "home/.gemini/config/agents.json",
+        "home/.gemini/config/agents/a.json",
+    ] {
+        assert_inherited_config_refused(path, "{}");
+    }
+}
+
+#[test]
+fn restricted_launch_refuses_group_writable_provider_dirs() {
+    for path in [
+        "home/.gemini",
+        "home/.gemini/config",
+        "home/.gemini/antigravity-cli",
+    ] {
+        let f = Scenario::new();
+        let root = f.fixture.temp_dir();
+        let dir = root.join(path);
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        f.assert_config_gate(root, path, || {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
+        });
+    }
+}
+
+const SETTINGS_PATH: &str = "home/.gemini/antigravity-cli/settings.json";
+
+fn assert_settings_file_refused(case: &str, change_file: impl FnOnce(&Path)) {
+    let f = Scenario::new();
+    let root = f.fixture.temp_dir();
+    let settings = root.join(SETTINGS_PATH);
+    write_private_file(&settings, "{}");
+    f.assert_config_gate(root, case, || change_file(&settings));
+}
+
+#[test]
+fn restricted_launch_refuses_nonprivate_settings_modes() {
+    for mode in [0o644, 0o640] {
+        assert_settings_file_refused(&format!("settings mode {mode:o}"), |path| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        });
+    }
+}
+
+#[test]
+fn restricted_launch_refuses_symlinked_settings() {
+    assert_settings_file_refused("symlinked settings", |path| {
+        let target = path.with_file_name("private-settings.json");
+        fs::rename(path, &target).unwrap();
+        std::os::unix::fs::symlink(target, path).unwrap();
+    });
+}
+
+#[test]
+fn restricted_launch_refuses_hard_linked_settings() {
+    assert_settings_file_refused("hard-linked settings", |path| {
+        fs::hard_link(path, path.with_file_name("private-settings.json")).unwrap();
+    });
+}
+
+#[test]
+fn restricted_launch_refuses_unreadable_settings() {
+    // SAFETY: geteuid has no preconditions. Root can open a mode-000 file.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    assert_settings_file_refused("unreadable settings", |path| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(
+            fs::File::open(path).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    });
+}
+
+fn git_checkout(f: &Scenario) -> (PathBuf, PathBuf) {
+    let repo = f.fixture.temp_dir().join("repo");
+    let status = f
+        .fixture
+        .command("/usr/bin/git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["init", "-q"])
+        .arg(&repo)
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "git init must succeed for the checkout fixture"
+    );
+    let nested = repo.join("sub");
+    fs::create_dir(&nested).unwrap();
+    (repo, nested)
+}
+
+#[test]
+fn restricted_launch_refuses_repository_root_agents_dir() {
+    let f = Scenario::new();
+    let (repo, nested) = git_checkout(&f);
+    f.assert_config_gate(&nested, "repository root .agents directory", || {
+        fs::create_dir(repo.join(".agents")).unwrap();
+    });
+}
+
+#[test]
+fn restricted_launch_refuses_repository_root_gemini_redirect() {
+    let f = Scenario::new();
+    let (repo, nested) = git_checkout(&f);
+    f.assert_config_gate(&nested, "repository root .gemini/config.json", || {
+        write_private_file(&repo.join(".gemini/config.json"), "{}");
+    });
+}
+
+#[test]
+fn restricted_launch_admits_clean_checkout() {
+    let f = Scenario::new();
+    let (_, nested) = git_checkout(&f);
+    f.assert_config_admitted(&nested);
+}
+
+#[test]
+fn restricted_launch_ignores_customizations_above_repository_root() {
+    let f = Scenario::new();
+    let (_, nested) = git_checkout(&f);
+    fs::create_dir(f.fixture.temp_dir().join(".agents")).unwrap();
+    f.assert_config_admitted(&nested);
 }
 
 #[test]
@@ -216,7 +377,7 @@ fn restricted_launch_refuses_preapprovals_and_unverified_settings() {
         r#"{"permissions": {"allow": 1}}"#,
         r#"{"permissions": "#,
     ] {
-        assert_inherited_config_refused("home/.gemini/antigravity-cli/settings.json", settings);
+        assert_inherited_config_refused(SETTINGS_PATH, settings);
     }
 }
 
@@ -224,10 +385,7 @@ fn restricted_launch_refuses_preapprovals_and_unverified_settings() {
 fn restricted_launch_withholds_resume_and_provider_overrides() {
     let f = Scenario::new();
     for (extra, code) in [
-        (
-            ["--resume", "f9bff36a-8b35-4a34-8be3-706623580c78"],
-            "agy-resume-unsupported",
-        ),
+        (["--resume", RESUME_ID], "agy-resume-unsupported"),
         (
             ["--agent-arg", "--add-dir"],
             "agy-launch-overrides-unsupported",
@@ -245,7 +403,34 @@ fn restricted_launch_withholds_resume_and_provider_overrides() {
         args.extend(extra);
         assert_eq!(error_code(&f.command(&args)), code);
     }
-    assert!(!f.fixture.temp_dir().join("provider-ran").exists());
+    assert!(!f.version_marker().exists());
+}
+
+#[test]
+fn restricted_launch_refuses_check_resume() {
+    let f = Scenario::new();
+    let output = f.command(&[
+        "start",
+        "--agent",
+        "agy",
+        "--check-resume",
+        "--resume",
+        RESUME_ID,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(error_code(&output), "agy-resume-unsupported");
+    assert!(!f.version_marker().exists());
+}
+
+#[test]
+fn restricted_resume_refuses_existing_agy_record() {
+    let f = Scenario::new();
+    let record = f.record(None);
+    let output = f.command(&["resume", "fixture", "--format", "json"]);
+    assert_eq!(error_code(&output), "agy-resume-unsupported");
+    assert!(record.is_file());
+    assert!(!f.version_marker().exists());
 }
 
 #[test]
@@ -254,22 +439,7 @@ fn restricted_launch_refuses_nonrepository_ancestor_configuration() {
     let root = f.fixture.temp_dir();
     let nested = root.join("nested");
     fs::create_dir(&nested).unwrap();
-    fs::create_dir(root.join(".agents")).unwrap();
-    executable(
-        &f.agent,
-        "#!/bin/sh\nprintf invoked > \"$HOME/provider-ran\"\nprintf 'agy 1.5.22\\n'\n",
-    );
-    let output = f.command(&[
-        "start",
-        "--agent",
-        "agy",
-        "--agent-bin",
-        f.agent.to_str().unwrap(),
-        "--cwd",
-        nested.to_str().unwrap(),
-        "--format",
-        "json",
-    ]);
-    assert_eq!(error_code(&output), "agy-restricted-config-unverified");
-    assert!(!root.join("home/provider-ran").exists());
+    f.assert_config_gate(&nested, "nonrepository ancestor .agents directory", || {
+        fs::create_dir(root.join(".agents")).unwrap();
+    });
 }
