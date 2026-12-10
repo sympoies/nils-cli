@@ -5,11 +5,15 @@
 
 - forge-cli pr review-loop observe accepts a forge-cli.review-loop-rebase.v1
   envelope that appends one review-loop-rebase record moving only the reviewed
-  head. Local git objects must prove the rebase: ancestry of both ranges and of
-  the bases, a clean merge-tree replay equal to the new head's tree, an
-  identical git patch-id --stable, and a new base that is history of the
-  provider base tip. Round, budgets, findings and extensions are unchanged; a
-  hard stop or an open blocking finding refuses the rebase.
+  head. Neither base is caller-chosen: old_base must be the unique merge base
+  of the reviewed head and the recorded review base (the latest rebase's
+  new_base, else the assignment base_sha), new_base the unique merge base of
+  the new head and the provider base tip, and the PR must still target the
+  assigned base branch. Local git objects then prove the rebase: ancestry of
+  both ranges and of the bases, a clean merge-tree replay equal to the new
+  head's tree, and an identical git patch-id --stable. Round, budgets,
+  findings and extensions are unchanged; a hard stop or an open blocking
+  finding refuses the rebase.
 - A content-changing, conflicted or unproven rebase fails as
   review_rebase_invalid with a rebase_carry reason and appends nothing. The
   round-limit and extend descent refusals now name the rebase path.
@@ -22,9 +26,10 @@
 
 ### Evidence
 
-- Six new integration tests on hermetic local git fixtures failed before the
+- Seven new integration tests on hermetic local git fixtures failed before the
   change (round-limit and descent reproduced) and pass after it, including a
-  forged rehashed record refused on read-back.
+  forged rehashed record refused on read-back, caller-chosen or rewound bases,
+  a retargeted PR, and a chained second rebase.
 
 ### Links
 

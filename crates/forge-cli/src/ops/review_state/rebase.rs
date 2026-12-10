@@ -122,6 +122,21 @@ pub fn source<'a>(
     Ok(state)
 }
 
+/// The base branch the latest assignment recorded. A rebase never retargets:
+/// the provider must still name this branch, or another branch's tip could
+/// stand in as the derived new base.
+pub fn assigned_base_ref(chain: &ReviewStateChain) -> Result<&str, ForgeError> {
+    chain
+        .records
+        .iter()
+        .rev()
+        .find_map(|record| match &record.payload {
+            ReviewStatePayload::ReviewHandoff { handoff } => Some(handoff.base_ref.as_str()),
+            _ => None,
+        })
+        .ok_or_else(|| invalid("rebase requires a recorded review base", None))
+}
+
 /// The target commit the current reviewed head was reviewed against: the
 /// latest rebase's new base, else the latest assignment's recorded base. Both
 /// caller-supplied bases are checked against it, never trusted on their own.

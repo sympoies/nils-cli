@@ -1127,7 +1127,7 @@ pub(crate) fn provider_base<R: BackendRunner>(
 
 /// The base tip and branch name from one provider read, so a retarget cannot
 /// slip between them.
-fn provider_base_scope<R: BackendRunner>(
+pub(crate) fn provider_base_scope<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     number: u64,

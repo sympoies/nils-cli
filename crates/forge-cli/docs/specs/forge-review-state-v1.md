@@ -865,6 +865,10 @@ for deleted tests, assertion changes and new skips in the PR comparison.
     assignment, its `new_base` is the recorded review base, because each link
     was proven by this tool. A second rebase therefore starts from the first
     rebase's `new_base` and can never rewind below it.
+  - A rebase never retargets: the provider base branch must still be the
+    latest assignment's `base_ref` (`base-ref-changed`), the same rule as the
+    base-sync carry-over. Otherwise another branch's tip could carry an
+    unreviewed commit into the derived `new_base`.
   - The command then verifies the rebase from the caller's local git objects
     in an isolated repository: `old_base` is an ancestor of A and of
     `new_base`, which is an ancestor of B; `old_base` is also the unique merge

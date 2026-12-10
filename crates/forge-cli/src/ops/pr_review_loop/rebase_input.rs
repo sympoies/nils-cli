@@ -23,7 +23,8 @@ pub(super) fn parse(value: &serde_json::Value) -> Result<RebaseRequest, ForgeErr
 /// Verify the rebase from the caller's local git objects, then derive the
 /// transition. Heads come from the ledger and `--expected-head` (already equal
 /// to the provider head); both bases are derived from the ledger's review base
-/// and the provider base tip, and the envelope's bases must equal them.
+/// and the provider base tip, and the envelope's bases must equal them. The
+/// provider must still target the assigned base branch.
 pub(super) fn transition<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
@@ -47,7 +48,17 @@ pub(super) fn transition<R: BackendRunner>(
     }
     let from_head = rebase::source(chain, request)?.head_sha.clone();
     let reviewed_base = rebase::reviewed_base(chain)?;
-    let target = super::super::pr_review_handoff::provider_base(runner, ctx, args.id)?;
+    let (target, base_ref) =
+        super::super::pr_review_handoff::provider_base_scope(runner, ctx, args.id)?;
+    if base_ref != rebase::assigned_base_ref(chain)? {
+        return Err(rebase::invalid(
+            "the pull request no longer targets its assigned base branch",
+            Some(
+                "rebase_carry=base-ref-changed; recovery=retarget the pull request to its assigned base branch, or start a new review"
+                    .to_string(),
+            ),
+        ));
+    }
     let objects = crate::ops::review_sync_carry_over::Objects::open().map_err(rebase::unproven)?;
     let proof = objects
         .verify_rebase(

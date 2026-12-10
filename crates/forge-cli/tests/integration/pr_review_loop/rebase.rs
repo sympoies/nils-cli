@@ -540,6 +540,7 @@ fn unproven_or_unclean_rebases_are_refused_without_append() {
         findings: &'a [ReviewFindingObservation],
         new_base: &'a str,
         target: &'a str,
+        base_ref: &'a str,
         auto_state: bool,
         code: &'a str,
         reason: &'a str,
@@ -551,6 +552,7 @@ fn unproven_or_unclean_rebases_are_refused_without_append() {
         findings: &[],
         new_base: &clean.new_base,
         target: &clean.new_base,
+        base_ref: "main",
         auto_state: false,
         code: "review_rebase_invalid",
         reason: "",
@@ -579,6 +581,14 @@ fn unproven_or_unclean_rebases_are_refused_without_append() {
             name: "claimed new base older than the head's merge base with the target",
             new_base: &clean.old_base,
             reason: "base-not-on-target",
+            ..base
+        },
+        Case {
+            // Retargeted to a side branch carrying an unreviewed commit, every
+            // derived check would pass against that branch's tip.
+            name: "pull request retargeted away from the assigned branch",
+            base_ref: "side",
+            reason: "base-ref-changed",
             ..base
         },
         Case {
@@ -623,7 +633,9 @@ fn unproven_or_unclean_rebases_are_refused_without_append() {
     ] {
         let s = case.s;
         let records = ledger(s, reviewed_state(&s.old_head, case.findings));
-        let stub = provider(s, &records).env("PROVIDER_BASE", case.target);
+        let stub = provider(s, &records)
+            .env("PROVIDER_BASE", case.target)
+            .env("PROVIDER_BASE_REF", case.base_ref);
         let file = envelope(&stub, &records[1].record_digest, &s.old_base, case.new_base);
         let tip = (!case.auto_state).then_some(records[1].record_digest.as_str());
         let output = observe(&stub, case.dir, &s.new_head, tip, &file);
