@@ -302,6 +302,39 @@ fn catalog_stamp_changes_when_provider_root_is_replaced() {
     assert_ne!(before, after);
 }
 
+// Unit-level pin for the ancestor bound: the walk stops at the provider root
+// (the end-to-end preview_path_ignores_busy_ancestors_outside_provider_root
+// only covers it indirectly), and churn outside the root cannot move the
+// stamp digest.
+#[test]
+fn catalog_stamp_ancestors_stop_at_provider_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("busy").join("projects");
+    let transcript = root.join("repo").join(format!("{PROVIDER_ID}.jsonl"));
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(&transcript, "").unwrap();
+    let scope = IncrementalCatalogStamp::for_root(root.clone());
+    let ancestors: Vec<PathBuf> = scope
+        .ancestors(&transcript)
+        .map(Path::to_path_buf)
+        .collect();
+    assert_eq!(ancestors, vec![root.join("repo"), root.clone()]);
+    let digest = || {
+        let mut truncated = false;
+        let stamp = incremental_catalog_stamp(
+            scope.ancestors(&transcript),
+            &mut IncrementalCatalogStampCache::default(),
+            Instant::now() + SCAN_MAX_DURATION,
+            &mut truncated,
+        );
+        assert!(!truncated);
+        stamp
+    };
+    let before = digest();
+    fs::write(tmp.path().join("busy").join("unrelated"), "").unwrap(); // churn outside root
+    assert_eq!(digest(), before);
+}
+
 thread_local! {
     static FROZEN_SCAN_CLOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
