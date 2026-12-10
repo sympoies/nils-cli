@@ -281,8 +281,8 @@ The idle-wait bound is separate from `--timeout`, which bounds native clear
 confirmation. `conversation-idle-timeout` means no clear was submitted.
 Its details include `last_refusal_code` and `state`; when no state is available,
 `state_reason` explains whether the refusal lacked one or the deadline expired
-before a refusal was recorded. A Claude status probe timeout also includes
-`probe: "claude-agents"` and `outcome: "timeout"`. These diagnostic fields are
+before a refusal was recorded. A Claude status probe without state adds
+`probe: "claude-agents"` and `outcome` (`timeout`, `unmatched`, ...). These are
 also recorded in the clear receipt's `idle_diagnostic` object.
 `conversation-clear-unconfirmed` means no new identity was verified before
 the confirmation deadline. The command does not send the prompt or repeat the
@@ -621,9 +621,15 @@ the research-preview agent view; see
   sampled within a 2-second window; sessions sharing a directory never spawn
   per session. Each config directory has its own registry, so a session with
   its own `CLAUDE_CONFIG_DIR` (launch profile or bound account) is read from
-  that directory. The call is bounded to 1.5 seconds and 1 MiB.
+  that directory, and a session without one from the default directory. The
+  caller's or daemon's own `CLAUDE_CONFIG_DIR` never selects the directory.
+  Launch keeps the pane on the same directory: a Claude pane without a session
+  directory starts with `CLAUDE_CONFIG_DIR` unset, even when the tmux server's
+  global environment holds a value.
+  The call is bounded to 1.5 seconds and 1 MiB.
 - **Environment.** The child environment is built explicitly: `HOME`, `PATH`,
-  `TMPDIR` and the session's `CLAUDE_CONFIG_DIR` only. API-key style
+  `TMPDIR` and the session's `CLAUDE_CONFIG_DIR` only; without a session
+  directory the variable is unset, never empty. API-key style
   credentials and endpoint overrides are never inherited.
 - **Match.** An entry matches a session by its provider session id
   (`provider_resume.session_id`) equal to the entry `sessionId`. Duplicate

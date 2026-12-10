@@ -917,3 +917,44 @@ fn structured_idle_outcome_unknown_keeps_runtime_revision_and_freshness_fences()
 }
 
 mod outcome;
+
+/// A stub `claude` that lists the mixed fixture only in the default registry:
+/// with `CLAUDE_CONFIG_DIR` set (even empty) it sees another registry.
+fn default_registry_claude(dir: &Path) -> PathBuf {
+    let fixture = dir.join("agents.json");
+    fs::write(&fixture, MIXED).unwrap();
+    let bin = dir.join("claude");
+    write_script(
+        &bin,
+        &format!(
+            "if [ -z \"${{CLAUDE_CONFIG_DIR+set}}\" ]; then cat '{}'; else printf '[]'; fi",
+            fixture.display()
+        ),
+    );
+    bin
+}
+
+#[test]
+fn a_session_without_its_own_config_dir_is_probed_in_the_default_registry() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let bin = default_registry_claude(tmp.path());
+    let _bin = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_BIN", bin.to_str().unwrap());
+    let other = tmp.path().join("caller-config");
+    for caller in [other.to_str().unwrap(), ""] {
+        let _config = EnvGuard::set(&lock, "CLAUDE_CONFIG_DIR", caller);
+        assert_eq!(
+            fresh_state_for(&claude_record("default", IDLE_ID), None),
+            Ok(AgentState::Idle),
+            "caller CLAUDE_CONFIG_DIR={caller:?}"
+        );
+        assert_eq!(
+            state_for(&claude_record(
+                &format!("sampled-{}", caller.len()),
+                IDLE_ID
+            )),
+            Ok(AgentState::Idle),
+            "caller CLAUDE_CONFIG_DIR={caller:?}"
+        );
+    }
+}

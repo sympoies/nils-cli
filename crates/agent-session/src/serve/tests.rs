@@ -14105,7 +14105,7 @@ async fn create_claude_session_without_a_broker_keeps_the_host_login() {
         "{body}"
     );
     let calls = fs::read_to_string(&log).unwrap();
-    assert!(!calls.contains("CLAUDE_CONFIG_DIR="), "{calls:?}");
+    assert!(!calls.contains("CLAUDE_CONFIG_DIR=/"), "{calls:?}");
     let record = session_record_json(tmp.path(), "claude-host");
     assert!(record.get("claude_account_binding").is_none());
 
