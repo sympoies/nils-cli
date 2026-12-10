@@ -27,6 +27,8 @@ pub(crate) use preview::{LastMessage, SessionPreviews, claude_assistant_text};
 pub(crate) use row_classes::notice::human_history_prompt as history_preview_prompt;
 
 #[cfg(test)]
+mod clear_card_tests;
+#[cfg(test)]
 mod launch_row_tests;
 #[cfg(test)]
 mod preview_regressions;
@@ -321,6 +323,7 @@ pub(crate) struct ProviderLastPromptTracker {
     tail: ProviderPromptTail,
     last_prompt: Option<LastPrompt>,
     awaiting_launch_binding: bool,
+    has_card: bool,
 }
 
 impl ProviderPromptTail {
@@ -564,7 +567,10 @@ impl ProviderPromptTail {
             true,
             line.len(),
         );
-        if self.display_only_partial || line.len() > MAX_PROVIDER_LINE_BYTES {
+        if self.messages.take_card_consumed()
+            || self.display_only_partial
+            || line.len() > MAX_PROVIDER_LINE_BYTES
+        {
             return;
         }
         match self.source.provider {
@@ -651,15 +657,26 @@ impl ProviderPromptTail {
 impl ProviderLastPromptTracker {
     #[cfg(test)]
     pub(crate) fn open_source(source: ProviderPromptSource) -> Option<Self> {
-        Self::open_source_with_binding(source, None)
+        Self::open_source_with_binding(source, None, None)
+    }
+
+    /// For fixtures whose transcript is not a discovered provider source.
+    #[cfg(test)]
+    pub(crate) fn open_source_unvalidated(
+        source: ProviderPromptSource,
+        binding: Option<(u64, String, String)>,
+        card: Option<crate::conversation::clear_card::Receipt>,
+    ) -> Option<Self> {
+        Self::open_source_with_validation(source, false, binding.as_ref(), card)
     }
 
     pub(crate) fn open_source_with_binding(
         source: ProviderPromptSource,
         binding: Option<(u64, String, String)>,
+        card: Option<crate::conversation::clear_card::Receipt>,
     ) -> Option<Self> {
         let awaiting = binding.is_none() && source.provider == ProviderKind::Claude;
-        let mut tracker = Self::open_source_with_validation(source, true, binding.as_ref())?;
+        let mut tracker = Self::open_source_with_validation(source, true, binding.as_ref(), card)?;
         tracker.awaiting_launch_binding = awaiting;
         Some(tracker)
     }
@@ -668,6 +685,7 @@ impl ProviderLastPromptTracker {
         source: ProviderPromptSource,
         validate_source_identity: bool,
         binding: Option<&(u64, String, String)>,
+        card: Option<crate::conversation::clear_card::Receipt>,
     ) -> Option<Self> {
         // Establish the append offset before the cold read. Any bytes written
         // during recovery remain after this offset and are consumed by refresh.
@@ -678,8 +696,13 @@ impl ProviderLastPromptTracker {
             validate_source_identity,
         )
         .ok()?;
-        let (last_prompt, goal, messages) =
-            read_preview_with_binding(&source, MAX_LAST_PROMPT_RECOVERY_BYTES, binding);
+        let (last_prompt, goal, messages) = read_preview_with_binding(
+            &source,
+            MAX_LAST_PROMPT_RECOVERY_BYTES,
+            binding,
+            card.as_ref(),
+        );
+        let has_card = card.is_some();
         tail.goal = goal;
         tail.messages = messages;
         tail.launch_notice = binding.map(|binding| binding.1.clone());
@@ -694,6 +717,7 @@ impl ProviderLastPromptTracker {
             tail,
             last_prompt,
             awaiting_launch_binding: false,
+            has_card,
         })
     }
 
@@ -709,9 +733,13 @@ impl ProviderLastPromptTracker {
             session_id: session_id.to_string(),
             path,
         };
-        let mut tracker = Self::open_source_with_validation(source, false, None)?;
+        let mut tracker = Self::open_source_with_validation(source, false, None, None)?;
         tracker.tail.claude_fallback_delay = claude_fallback_delay;
         Some(tracker)
+    }
+
+    pub(crate) fn has_card(&self) -> bool {
+        self.has_card
     }
 
     pub(crate) fn needs_launch_binding(&self) -> bool {
@@ -1187,7 +1215,7 @@ fn extract_last_prompt(
     provider: ProviderKind,
     session_id: &str,
 ) -> Option<ParsedPrompt> {
-    extract_preview(buffer, provider, session_id, true).0
+    extract_preview(buffer, provider, session_id, true, None).0
 }
 
 fn extract_preview(
@@ -1195,13 +1223,15 @@ fn extract_preview(
     provider: ProviderKind,
     session_id: &str,
     starts_at_beginning: bool,
+    card: Option<&crate::conversation::clear_card::Receipt>,
 ) -> (Option<ParsedPrompt>, GoalPreviewState, PreviewMessages) {
     let mut goal = GoalPreviewState {
         unknown_baseline: !starts_at_beginning,
         ..Default::default()
     };
     let mut fallback: Option<ParsedPrompt> = None;
-    let mut messages = PreviewMessages::default();
+    // The card is the first prompt, so it can only be recognized from the file start.
+    let mut messages = PreviewMessages::with_card(card.filter(|_| starts_at_beginning));
     for raw_line in buffer.split_inclusive(|&byte| byte == b'\n') {
         let raw_bytes = raw_line.len();
         let complete = raw_line.last() == Some(&b'\n');
@@ -1422,9 +1452,15 @@ pub(crate) fn read_last_prompt_skipping_launch(
 ) -> Option<LastPrompt> {
     let (mut buffer, start) = read_tail_window_with_start(&source.path, max_bytes).ok()?;
     mask_bound_launch(&mut buffer, start, binding);
-    extract_preview(&buffer, source.provider, &source.session_id, start == 0)
-        .0
-        .map(LastPrompt::from)
+    extract_preview(
+        &buffer,
+        source.provider,
+        &source.session_id,
+        start == 0,
+        None,
+    )
+    .0
+    .map(LastPrompt::from)
 }
 
 fn mask_bound_launch(buffer: &mut [u8], start: u64, binding: &(u64, String, String)) {
@@ -1465,13 +1501,14 @@ fn read_preview(
     source: &ProviderPromptSource,
     max_bytes: usize,
 ) -> (Option<LastPrompt>, GoalPreviewState, PreviewMessages) {
-    read_preview_with_binding(source, max_bytes, None)
+    read_preview_with_binding(source, max_bytes, None, None)
 }
 
 fn read_preview_with_binding(
     source: &ProviderPromptSource,
     max_bytes: usize,
     binding: Option<&(u64, String, String)>,
+    card: Option<&crate::conversation::clear_card::Receipt>,
 ) -> (Option<LastPrompt>, GoalPreviewState, PreviewMessages) {
     let Ok((mut buffer, start)) = read_tail_window_with_start(&source.path, max_bytes) else {
         return (
@@ -1486,8 +1523,13 @@ fn read_preview_with_binding(
     if let Some(binding) = binding {
         mask_bound_launch(&mut buffer, start, binding);
     }
-    let (parsed, goal, messages) =
-        extract_preview(&buffer, source.provider, &source.session_id, start == 0);
+    let (parsed, goal, messages) = extract_preview(
+        &buffer,
+        source.provider,
+        &source.session_id,
+        start == 0,
+        card,
+    );
     (parsed.map(LastPrompt::from), goal, messages)
 }
 

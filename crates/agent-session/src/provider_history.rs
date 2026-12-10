@@ -2269,6 +2269,8 @@ fn truncate_chars(value: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[path = "clear_card.rs"]
+    mod clear_card;
     #[path = "exact_lookup.rs"]
     mod exact_lookup;
     #[path = "native_notice_paging.rs"]

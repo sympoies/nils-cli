@@ -99,7 +99,9 @@ case "$1" in
   has-session) printf '.\n' >> "$root/status-probes" ;;
   capture-pane) cat "$root/pane" ;;
   show-environment) cat "$root/$4" ;;
-  load-buffer) cat "$4" > "$root/buffer" ;;
+  load-buffer)
+    if [ -e "$root/fail-paste" ] && grep -q 'Synthetic first prompt' "$4"; then exit 1; fi
+    cat "$4" > "$root/buffer" ;;
   paste-buffer) cat "$root/buffer" >> "$root/pane" ;;
   send-keys)
     printf '%s\n' "$4" >> "$root/keys"
@@ -336,6 +338,8 @@ async fn clear_admission_override_still_refuses_unsafe_sessions() {
 enum InitialPrompt {
     Draft,
     Confirmed,
+    /// The conversation is confirmed but the pasted prompt never reaches the provider.
+    PasteFails,
     Unconfirmed,
     NeverIdle,
 }
@@ -344,6 +348,10 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
     let lock = GlobalStateLock::new();
     let _broker = EnvGuard::remove(&lock, "AGENT_SESSION_CODEX_ACCOUNT_BROKER");
     let tmp = tempfile::TempDir::new().unwrap();
+    let confirms = matches!(
+        scenario,
+        InitialPrompt::Confirmed | InitialPrompt::PasteFails
+    );
     let (context, mut record, tmux) = tests::fixture(&tmp, agent);
     let _claude = (agent == AgentKind::Claude).then(|| {
         let bin = tmp.path().join("fake-claude");
@@ -394,9 +402,7 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
     let waiting = fs::read(&activity_path).unwrap();
     // Keep Claude's hook projection idle in its timeout case. Only the
     // shared native probe can then detect that the exact conversation is busy.
-    if matches!(scenario, InitialPrompt::Confirmed)
-        || (agent == AgentKind::Codex && matches!(scenario, InitialPrompt::NeverIdle))
-    {
+    if confirms || (agent == AgentKind::Codex && matches!(scenario, InitialPrompt::NeverIdle)) {
         let mut working: serde_json::Value = serde_json::from_slice(&waiting).unwrap();
         working["state"]["phase"] = json!("working");
         write_private_file(&activity_path, &serde_json::to_vec(&working).unwrap()).unwrap();
@@ -407,7 +413,10 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
     } else {
         "/new"
     };
-    let observer = matches!(scenario, InitialPrompt::Confirmed).then(|| {
+    if matches!(scenario, InitialPrompt::PasteFails) {
+        fs::write(tmp.path().join("fail-paste"), "").unwrap();
+    }
+    let observer = confirms.then(|| {
         let context = context.clone();
         let record = record.clone();
         let submissions = submissions.clone();
@@ -468,7 +477,11 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
                         if quiescence.notification_block(false).is_none() {
                             assert_eq!(
                                 fs::read_to_string(&submissions).unwrap(),
-                                format!("{slash}\n{PROMPT}\n")
+                                if matches!(scenario, InitialPrompt::PasteFails) {
+                                    format!("{slash}\n")
+                                } else {
+                                    format!("{slash}\n{PROMPT}\n")
+                                }
                             );
                             return;
                         }
@@ -537,7 +550,10 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
         );
         assert_eq!(
             result,
-            i32::from(matches!(scenario, InitialPrompt::Unconfirmed))
+            i32::from(matches!(
+                scenario,
+                InitialPrompt::Unconfirmed | InitialPrompt::PasteFails
+            ))
         );
     }
 
@@ -563,6 +579,19 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
         InitialPrompt::Confirmed => {
             assert_eq!(receipt["new_provider_session_id"], "new-conversation");
             assert_eq!(receipt["prompt_sent"], true);
+            let card: serde_json::Value = serde_json::from_slice(
+                &fs::read(
+                    session_dir(&context, &record.id).join("clear-cards/new-conversation.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                card["sha256"],
+                crate::send::claude_notice::sha256(PROMPT.as_bytes())
+            );
+            assert_eq!(card["bytes"], PROMPT.len());
+            assert_eq!(card["clear_id"], receipt["clear_id"]);
             let store =
                 crate::send::input_origin::Store::new(&context.state_dir.join("input-origin"));
             let entry = store
@@ -575,6 +604,14 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
                 .unwrap()
                 .expect("clear prompt was injected");
             assert_eq!(entry.kind, crate::send::input_origin::Kind::Send);
+        }
+        InitialPrompt::PasteFails => {
+            assert_eq!(receipt["new_provider_session_id"], "new-conversation");
+            assert_eq!(
+                receipt["error_code"],
+                "conversation-initial-prompt-unconfirmed"
+            );
+            assert!(receipt["prompt_sent"].is_null());
         }
         InitialPrompt::NeverIdle => {
             assert_eq!(receipt["error_code"], "conversation-idle-timeout");
@@ -589,6 +626,13 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
             assert_eq!(receipt["prompt_sent"], false);
         }
     }
+    // Only a confirmed prompt keeps a card receipt; a failed paste removes it again.
+    assert_eq!(
+        session_dir(&context, &record.id)
+            .join("clear-cards/new-conversation.json")
+            .exists(),
+        matches!(scenario, InitialPrompt::Confirmed)
+    );
     assert_eq!(
         coordination::unread::check(&context, &record.id, false, "fixture")
             .unwrap_err()
@@ -608,6 +652,13 @@ async fn clear_initial_prompt_refuses_and_preserves_a_draft() {
 async fn clear_initial_prompt_is_submitted_exactly_once_after_confirmation() {
     for agent in [AgentKind::Codex, AgentKind::Claude] {
         check_initial_prompt(agent, InitialPrompt::Confirmed).await;
+    }
+}
+
+#[tokio::test]
+async fn clear_initial_prompt_keeps_no_card_receipt_when_the_paste_fails() {
+    for agent in [AgentKind::Claude, AgentKind::Codex] {
+        check_initial_prompt(agent, InitialPrompt::PasteFails).await;
     }
 }
 

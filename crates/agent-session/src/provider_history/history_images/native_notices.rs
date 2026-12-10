@@ -7,6 +7,8 @@ use std::cell::Cell;
 pub(crate) struct Bindings {
     reader: Option<store::Reader>,
     launch: Option<(u64, String, String)>,
+    /// The post-clear prompt row: offset, text and row digest.
+    clear_card: Option<(u64, String, String)>,
     cutoff: Option<u64>,
     failed: Cell<bool>,
 }
@@ -33,6 +35,7 @@ impl Bindings {
         let reader = store::Reader::open(state, &session.id, deadline, cache)
             .map_err(|_| HistoryError::Io)?;
         let launch = crate::notice::launch::binding(state, session, deadline);
+        let clear_card = clear_card_binding(state, session, deadline);
         let live = reader.as_ref().and_then(|reader| {
             reader.earliest_live_offset(
                 &session.provider_session_id,
@@ -46,6 +49,7 @@ impl Bindings {
         Ok(Self {
             reader,
             launch,
+            clear_card,
             cutoff,
             failed: Cell::new(false),
         })
@@ -53,6 +57,10 @@ impl Bindings {
 
     pub(crate) fn launch_binding(&self) -> Option<&(u64, String, String)> {
         self.launch.as_ref()
+    }
+
+    pub(crate) fn clear_card_binding(&self) -> Option<&(u64, String, String)> {
+        self.clear_card.as_ref()
     }
 
     pub(crate) fn store_stamp(&self) -> Option<&store::StoreStamp> {
@@ -83,9 +91,17 @@ impl Bindings {
         value: &Value,
         include_parts: bool,
     ) -> Decision {
-        if let Some(binding) = &self.launch
-            && crate::notice::launch::bound_row(binding, offset, line, value)
-        {
+        let bound = self
+            .launch
+            .as_ref()
+            .filter(|binding| crate::notice::launch::bound_row(binding, offset, line, value))
+            .or_else(|| {
+                self.clear_card.as_ref().filter(|(at, _, hash)| {
+                    *at == offset
+                        && sha256(crate::provider_prompt::native_notice::payload(line)) == *hash
+                })
+            });
+        if let Some(binding) = bound {
             return Decision::Notice(Box::new(HistoryMessage {
                 id: format!("{}-{offset}", session.id),
                 paging_offset: offset,
@@ -163,5 +179,61 @@ impl Bindings {
             parts: include_parts.then(Vec::new),
             human_prompt: false,
         }))
+    }
+}
+
+/// How much of a conversation's head to search for its post-clear prompt.
+const CARD_SCAN_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The first user row (provider context frames aside), when its exact text is the prompt recorded by this conversation's clear.
+fn clear_card_binding(
+    state: &Path,
+    session: &HistorySession,
+    deadline: Instant,
+) -> Option<(u64, String, String)> {
+    let receipt = crate::conversation::clear_card::receipt(
+        state,
+        &session.provider,
+        &session.provider_session_id,
+        deadline,
+    )?;
+    let mut reader = BufReader::new(
+        fs::File::open(&session.transcript_path)
+            .ok()?
+            .take(CARD_SCAN_BYTES),
+    );
+    let (mut line, mut offset) = (Vec::new(), 0u64);
+    loop {
+        line.clear();
+        if Instant::now() >= deadline
+            || reader.read_until(b'\n', &mut line).ok()? == 0
+            || !line.ends_with(b"\n")
+        {
+            return None;
+        }
+        if let Ok(value) = serde_json::from_slice::<Value>(&line)
+            && let Some((role, text, _, _)) = normalize_message(
+                &session.provider,
+                &session.provider_session_id,
+                &line,
+                &value,
+            )
+            && role == "user"
+            && !crate::provider_prompt::row_classes::notice::matches(
+                &session.provider,
+                &text,
+                &value,
+            )
+        {
+            // Only the conversation's first human row can be the card; context the
+            // provider injects ahead of it is not a person's row.
+            let logical = crate::notice::launch::paste_inner(&text).unwrap_or(&text);
+            if logical.len() == receipt.bytes && sha256(logical.as_bytes()) == receipt.sha256 {
+                let digest = sha256(crate::provider_prompt::native_notice::payload(&line));
+                return Some((offset, logical.to_owned(), digest));
+            }
+            return None;
+        }
+        offset += line.len() as u64;
     }
 }

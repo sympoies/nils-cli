@@ -23,7 +23,7 @@ pub(super) fn enrich_launch_previews(
             Ok(notices) => notices,
             Err(_) => continue,
         };
-        if notices.has_cutoff() {
+        if notices.has_cutoff() || notices.clear_card_binding().is_some() {
             let previews = reads.cutoff_previews(session, &notices, budget, deadline, || {
                 read_cutoff_previews(session, &notices, budget, deadline)
             });
@@ -56,7 +56,9 @@ fn read_cutoff_previews(
         cutoff_preview_scan(session, notices, start, usize::MAX, deadline);
     previews.last_override = match last {
         Some((last, true)) => Some(Some(last)),
-        None if notices.launch_binding().is_some() => Some(None),
+        None if notices.launch_binding().is_some() || notices.clear_card_binding().is_some() => {
+            Some(None)
+        }
         _ => None,
     };
     (previews, head_complete && tail_complete)
@@ -84,6 +86,7 @@ fn cutoff_preview_scan(
     let mut first = None;
     let mut last = None;
     let mut complete = true;
+    let mut card_echo_open = true;
     for _ in 0..max_lines {
         if Instant::now() >= deadline {
             break;
@@ -127,7 +130,23 @@ fn cutoff_preview_scan(
                     && crate::notice::parse_notice(&prompt.text).is_some())
             })
         };
-        if let Some(prompt) = prompt {
+        // Codex also records the card as one user-message event right after its row; the
+        // first prompt after the card is that echo only when it is such an event.
+        let card_echo = card_echo_open
+            && notices.clear_card_binding().is_some_and(|(at, card, _)| {
+                offset > *at
+                    && prompt.as_ref().is_some_and(|prompt| {
+                        value["type"] == "event_msg" && prompt.text.trim() == card.trim()
+                    })
+            });
+        if prompt.is_some()
+            && notices
+                .clear_card_binding()
+                .is_some_and(|(at, _, _)| offset > *at)
+        {
+            card_echo_open = false;
+        }
+        if let Some(prompt) = prompt.filter(|_| !card_echo) {
             let text = truncate_chars(prompt.text.trim(), MAX_PREVIEW_CHARS);
             if first.is_none() {
                 first = Some(text.clone());

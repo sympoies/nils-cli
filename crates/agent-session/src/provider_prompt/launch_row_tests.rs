@@ -55,7 +55,7 @@ fn open(path: &Path, binding: &(u64, String, String)) -> ProviderLastPromptTrack
         path: path.to_path_buf(),
     };
     let mut tracker =
-        ProviderLastPromptTracker::open_source_with_validation(source, false, Some(binding))
+        ProviderLastPromptTracker::open_source_with_validation(source, false, Some(binding), None)
             .unwrap();
     tracker.tail.claude_fallback_delay = Duration::ZERO;
     tracker
@@ -146,7 +146,8 @@ fn pasted_header_without_a_binding_still_shows() {
             path: path.clone(),
         };
         let mut tracker =
-            ProviderLastPromptTracker::open_source_with_validation(source, false, None).unwrap();
+            ProviderLastPromptTracker::open_source_with_validation(source, false, None, None)
+                .unwrap();
         tracker.tail.claude_fallback_delay = Duration::ZERO;
         assert_eq!(current(&mut tracker), Some(echo));
     }

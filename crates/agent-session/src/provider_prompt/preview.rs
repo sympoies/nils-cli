@@ -49,9 +49,104 @@ pub(super) struct PreviewMessages {
     pending_compaction: Option<(Option<String>, usize, CompactionTrigger)>,
     pending_manual_compaction: Option<(LastMessage, usize)>,
     compact_echo_bytes: Option<usize>,
+    card: Option<CardGate>,
+    card_consumed: bool,
+}
+
+/// The receipt-bound first prompt of a clear. Each transcript row type carries it at most
+/// once (Codex writes a response item and an event), so a later typed copy is a prompt.
+#[derive(Debug)]
+struct CardGate {
+    bytes: usize,
+    sha256: String,
+    text: Option<String>,
+    matched: Vec<String>,
+    /// A different prompt came first, so no later row can be the card.
+    closed: bool,
+}
+
+impl CardGate {
+    fn matches<'a>(&self, prompt: &'a ParsedPrompt) -> Option<&'a str> {
+        let text = crate::notice::launch::paste_inner(&prompt.prompt).unwrap_or(&prompt.prompt);
+        (!prompt.truncated
+            && text.len() == self.bytes
+            && crate::send::claude_notice::sha256(text.as_bytes()) == self.sha256)
+            .then_some(text)
+    }
 }
 
 impl PreviewMessages {
+    pub(super) fn with_card(card: Option<&crate::conversation::clear_card::Receipt>) -> Self {
+        Self {
+            card: card.map(|card| CardGate {
+                bytes: card.bytes,
+                sha256: card.sha256.clone(),
+                text: None,
+                matched: Vec::new(),
+                closed: false,
+            }),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the row just observed was the card or one of Claude's echoes of it.
+    pub(super) fn take_card_consumed(&mut self) -> bool {
+        std::mem::take(&mut self.card_consumed)
+    }
+
+    pub(super) fn is_card_echo(&self, value: &Value) -> bool {
+        self.card
+            .as_ref()
+            .and_then(|card| card.text.as_deref())
+            .is_some_and(|text| crate::notice::launch::echoes_notice(value, text))
+    }
+
+    fn observe_card(&mut self, value: &Value, provider: ProviderKind, session: &str) -> bool {
+        if self.is_card_echo(value) {
+            return true;
+        }
+        let Some(card) = self.card.as_mut() else {
+            return false;
+        };
+        let kind = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if card.closed || card.matched.iter().any(|seen| seen == kind) {
+            return false;
+        }
+        let prompt = match provider {
+            ProviderKind::Codex => parse_codex_prompt_value(value),
+            ProviderKind::Claude => parse_claude_user_prompt_value(value, session),
+        };
+        let Some(prompt) = prompt else {
+            return false;
+        };
+        let Some(text) = card.matches(&prompt).map(str::to_string) else {
+            let head = prompt.prompt.trim_start();
+            let machine = provider == ProviderKind::Claude
+                && (crate::coordination::is_mailbox_reminder_prompt(&prompt.prompt)
+                    || head.starts_with(CLAUDE_INTERRUPT_MARKER_PREFIX)
+                    || CLAUDE_MACHINE_PROMPT_PREFIXES
+                        .iter()
+                        .any(|prefix| head.starts_with(prefix)));
+            card.closed |= card.text.is_none() && !machine;
+            return false;
+        };
+        card.matched.push(kind.to_string());
+        card.text = Some(text.clone());
+        let mut message = LastMessage::from_prompt(
+            "notice",
+            ParsedPrompt {
+                prompt: text,
+                ..prompt
+            },
+        );
+        message.row_class = Some(RowClass::Notice);
+        self.last_message = Some(message);
+        true
+    }
+
     /// Observe transcript order independently of submission events, whose Claude
     /// canonicalization delay must not delay or reorder list previews.
     pub(super) fn observe(
@@ -63,6 +158,11 @@ impl PreviewMessages {
         complete: bool,
         retained_bytes: usize,
     ) -> Option<ParsedPrompt> {
+        self.card_consumed = false;
+        if self.observe_card(value, provider, session) {
+            self.card_consumed = true;
+            return None;
+        }
         if self.observe_display(value, provider, session, raw_bytes, complete)
             || retained_bytes > MAX_PROVIDER_LINE_BYTES
         {

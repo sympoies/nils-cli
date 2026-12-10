@@ -55,17 +55,22 @@ pub(crate) fn save(
     crate::write_private_file(&crate::session_dir(context, &record.id).join(FILE), &bytes)
 }
 
-fn unwrap_paste(text: &str) -> Option<&str> {
-    if super::parse_notice(text).is_some() {
-        return Some(text);
-    }
+/// The text a Claude paste wrapper encloses.
+pub(crate) fn paste_inner(text: &str) -> Option<&str> {
     let text = text.strip_prefix("\n\n<pasted_content id=\"")?;
     let (id, rest) = text.split_once("\">\n")?;
     if id.len() != 4 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let suffix = format!("</pasted_content id=\"{id}\">\n");
-    let inner = rest.strip_suffix(&suffix)?;
+    rest.strip_suffix(&suffix)
+}
+
+fn unwrap_paste(text: &str) -> Option<&str> {
+    if super::parse_notice(text).is_some() {
+        return Some(text);
+    }
+    let inner = paste_inner(text)?;
     super::parse_notice(inner)?;
     Some(inner)
 }
@@ -76,6 +81,8 @@ pub(crate) fn matches_row(value: &Value, text: &str) -> bool {
         && value["message"]["content"].as_str().and_then(unwrap_paste) == Some(text)
 }
 
+const MIN_PLAIN_ECHO_PREFIX: usize = 100;
+
 /// Claude repeats the launch text in `last-prompt` and queued-input rows.
 pub(crate) fn echoes_notice(value: &Value, text: &str) -> bool {
     let echoed = match value["type"].as_str() {
@@ -85,6 +92,7 @@ pub(crate) fn echoes_notice(value: &Value, text: &str) -> bool {
     };
     echoed.is_some_and(|echoed| {
         unwrap_paste(echoed) == Some(text)
+            || paste_inner(echoed).unwrap_or(echoed) == text
             || flattened_echo(echoed, text)
             || truncated_echo(echoed, text)
     })
@@ -103,7 +111,13 @@ fn truncated_echo(echoed: &str, text: &str) -> bool {
     let Some(prefix) = echoed.strip_suffix('…') else {
         return false;
     };
-    prefix.contains("-->") && text.replace('\n', " ").starts_with(prefix)
+    // An envelope notice must show its whole header; plain text needs a long enough prefix.
+    let anchored = if text.starts_with("<!--") {
+        prefix.contains("-->")
+    } else {
+        prefix.chars().count() >= MIN_PLAIN_ECHO_PREFIX
+    };
+    anchored && text.replace('\n', " ").starts_with(prefix)
 }
 
 pub(crate) fn bound_row(

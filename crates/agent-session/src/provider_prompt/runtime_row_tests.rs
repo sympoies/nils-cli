@@ -326,6 +326,7 @@ fn notice_canonical_snapshot_does_not_replace_real_prompt() {
         ProviderKind::Claude,
         "synthetic",
         true,
+        None,
     );
     assert_eq!(prompt.unwrap().prompt, "real prompt");
 }
