@@ -46,9 +46,13 @@ fn refused(reason: &str, recovery: &str) -> ForgeError {
     )
 }
 
+/// A new review at the same head stays behind the refused rebase link, so the
+/// way forward is a new commit observed as a repair round, or a fresh PR.
+const NEW_ROUND: &str = "push a new commit, observe it as a repair round and have it reviewed under a refreshed assignment, or open a fresh pull request";
+
 fn fetch_recovery(shas: &[&str]) -> String {
     format!(
-        "fetch the reviewed and rebased commits (git fetch origin {}) and retry; a rebase that changed content needs a new review or a fresh pull request",
+        "fetch the reviewed and rebased commits (git fetch origin {}) and retry; for a rebase that changed content, {NEW_ROUND}",
         shas.join(" ")
     )
 }
@@ -69,9 +73,9 @@ pub(super) fn admit<R: BackendRunner>(
         return Ok(None);
     };
     let (target, base_ref) = provider_base_scope(runner, ctx, number)?;
-    let retarget = "retarget the pull request to its assigned base branch, or start a new review";
+    let retarget = format!("retarget the pull request to its assigned base branch, or {NEW_ROUND}");
     if base_ref != handoff.base_ref {
-        return Err(refused("base-ref-changed", retarget));
+        return Err(refused("base-ref-changed", &retarget));
     }
     let prefix_chain = |records: &[ReviewStateRecord]| ReviewStateChain {
         records: records.to_vec(),
@@ -98,7 +102,7 @@ pub(super) fn admit<R: BackendRunner>(
         let recovery = fetch_recovery(&[&link.from_head, &link.to_head]);
         let unrecorded = |_| refused("base-unrecorded", &recovery);
         if rebase::assigned_base_ref(&prefix).map_err(unrecorded)? != base_ref {
-            return Err(refused("base-ref-changed", retarget));
+            return Err(refused("base-ref-changed", &retarget));
         }
         objects
             .verify_rebase(

@@ -340,6 +340,58 @@ fn every_link_of_a_chained_rebase_is_re_verified() {
     assert_admitted(&stub, s.repo.path(), &repaired);
 }
 
+/// The target moves again and `head` is base-sync merged with it.
+fn synced(repo: &Repo, head: &str) -> (String, String) {
+    repo.git(&["checkout", "-q", "main"]);
+    let target = repo.commit("later.txt", "later\n");
+    repo.git(&["checkout", "-q", "--detach", head]);
+    repo.git(&["merge", "-q", "--no-edit", "main"]);
+    (target, repo.git(&["rev-parse", "HEAD"]))
+}
+
+/// The gate at a sync merge of a rebased head: its sync carry-over is
+/// recorded by the check, then the merge gate admits it.
+fn assert_synced(stub: &StubEnv, dir: &Path, head: &str) -> Vec<String> {
+    let calls = stub.tempdir.path().join("calls.log");
+    fs::write(&calls, "").unwrap();
+    let (check, merge) = gate(stub, dir, head);
+    assert_eq!(check.code, 0, "{} {}", check.stdout, check.stderr);
+    let data = &parse_envelope(&check.stdout)["data"];
+    assert_eq!(data["status"], "reviewed");
+    assert_eq!(data["sync_carry_over"]["head"], head);
+    assert_eq!(merge.code, 0, "{} {}", merge.stdout, merge.stderr);
+    let log = fs::read_to_string(&calls).unwrap();
+    log.lines().map(str::to_owned).collect()
+}
+
+/// A base-sync merge of a rebased head carries the PASS only after the rebase
+/// links behind the reviewed head are re-verified, and it reuses their one
+/// base scope read: the same provider calls as a sync without a rebase.
+#[test]
+fn sync_merge_after_a_rebase_re_verifies_the_rebase() {
+    let s = rebased(Shape::Clean);
+    let records = ledger(&s, clean_state(&s.old_head));
+    let (target, merged) = synced(&s.repo, &s.old_head);
+    let plain = provider(&records, &merged, &target, vec![approved(&s.old_head)]);
+    let unrebased = assert_synced(&plain, s.repo.path(), &merged);
+
+    for (shape, admitted) in [(Shape::Clean, true), (Shape::Edited, false)] {
+        let s = rebased(shape);
+        let mut records = ledger(&s, clean_state(&s.old_head));
+        carry(&s.repo, &mut records, &s.new_head, &s.old_base, &s.new_base);
+        let (target, merged) = synced(&s.repo, &s.new_head);
+        let stub = provider(&records, &merged, &target, vec![approved(&s.new_head)]);
+        if admitted {
+            let carried = assert_synced(&stub, s.repo.path(), &merged);
+            assert_eq!(carried, unrebased);
+        } else {
+            assert_not_carried(&stub, s.repo.path(), &merged, "tree-mismatch");
+            let (check, _) = gate(&stub, s.repo.path(), &merged);
+            assert!(check.stdout.contains("repair round"), "{}", check.stdout);
+        }
+    }
+}
+
 #[test]
 fn rebase_admission_fails_closed_without_objects_or_on_a_retarget() {
     let s = rebased(Shape::Clean);

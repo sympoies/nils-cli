@@ -23,8 +23,8 @@
 - Hermetic integration tests cover a clean rebase reaching final approval with
   the same provider calls as an unrebased admission, content-changing and
   forged records (including behind a scope refresh or an unchanged base), a
-  pre-rebase approval, chained rebases with each link re-verified, missing
-  objects and a retarget.
+  pre-rebase approval, chained rebases with each link re-verified, a base-sync
+  merge of a rebased head, missing objects and a retarget.
 
 ### Links
 

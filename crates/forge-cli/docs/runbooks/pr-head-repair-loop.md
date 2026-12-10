@@ -77,8 +77,11 @@ before it accepts the moved base:
 
 A refusal is `awaiting_designated_review` with `rebase_carry=<reason>` in the
 detail. When objects are missing, fetch the named commits (`git fetch origin
-<sha>...`) and retry; a rebase that changed content needs a new review or a
-fresh pull request.
+<sha>...`) and retry. A new review at the same head cannot pass, because the
+lineage still runs through the refused link: for a rebase that changed content
+or a retargeted pull request, push a new commit, observe it as a repair round
+and have it reviewed under a refreshed assignment, or open a fresh pull
+request.
 
 ## Checks after a force-with-lease
 
