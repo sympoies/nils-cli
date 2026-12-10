@@ -348,6 +348,12 @@ The observer must report `claude_agents_idle` / `waiting`; composer emptiness
 and quiet time cannot substitute. This send-only admission does not close the
 turn, change its outcome, write activity or relax controller/lease state.
 
+A tool call left open by an interrupt or manual denial does not prevent the
+admission sample when the Stop is a completion candidate for the current turn.
+That idle sample records the turn-end closure
+([#4606](https://github.com/sympoies/nils-cli/issues/4606)). A Stop with
+background tasks stays refused.
+
 Within the same bounded send attempt, an admitted idle proof survives aging at
 claimed/submit checks. Those checks still re-read the admitted runtime,
 generation, activity revision, turn and Stop, the current structured idle sample
