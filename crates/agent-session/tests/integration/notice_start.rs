@@ -42,7 +42,10 @@ with open(os.environ["FIXTURE_TMUX_CALLS"], "rb") as calls:
             |command| {
                 command
                     .env("FIXTURE_TMUX_CALLS", &calls_lock)
-                    .env("FIXTURE_TMUX_INNER", tmux);
+                    .env("FIXTURE_TMUX_INNER", tmux)
+                    // The system Python must not write __pycache__ into the
+                    // fixture root (sympoies/nils-cli#4456).
+                    .env("PYTHONDONTWRITEBYTECODE", "1");
                 configure(command);
             },
         );
@@ -250,6 +253,8 @@ sys.exit(result.returncode)
             .with_env("CLAUDE_CONFIG_DIR", config.to_str().unwrap())
             .with_env("FIXTURE_STATE", state.to_str().unwrap())
             .with_env("FIXTURE_TMUX_INNER", inner_tmux.to_str().unwrap())
+            // Keep the fixture temp dir free of Python bytecode caches (#4456).
+            .with_env("PYTHONDONTWRITEBYTECODE", "1")
             .with_stdin_str(body),
     );
     assert_eq!(output.code, 0, "{}", output.stderr_text());
@@ -481,6 +486,8 @@ fn notice_start_stages_exact_encoded_stdin_for_both_providers() {
                 .with_env_remove_prefix("AGENT_SESSION_")
                 .with_env("AGENT_SESSION_NOTICE_WRITERS", "1")
                 .with_env("AGENT_SESSION_FAKE_TMUX_LOG", log.to_str().unwrap())
+                // Keep the fixture temp dir free of Python bytecode caches (#4456).
+                .with_env("PYTHONDONTWRITEBYTECODE", "1")
                 .with_stdin_str(body),
         );
         assert_eq!(
@@ -595,6 +602,8 @@ sys.exit(result.returncode)
             .with_env("CLAUDE_CONFIG_DIR", config.to_str().unwrap())
             .with_env("FIXTURE_STATE", state.to_str().unwrap())
             .with_env("FIXTURE_TMUX_INNER", inner_tmux.to_str().unwrap())
+            // Keep the fixture temp dir free of Python bytecode caches (#4456).
+            .with_env("PYTHONDONTWRITEBYTECODE", "1")
             .with_stdin_str(body),
     );
     assert_eq!(output.code, 0, "{}", output.stderr_text());
