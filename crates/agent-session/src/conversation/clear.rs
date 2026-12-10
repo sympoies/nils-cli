@@ -310,5 +310,7 @@ fn read_prompt(path: &Path, record: &SessionRecord) -> Result<String, CliError> 
     {
         return Err(invalid());
     }
-    Ok(text)
+    // Providers record a prompt without its surrounding whitespace, so the trimmed
+    // text is what is sent and what both receipts digest.
+    Ok(text.trim().to_owned())
 }
