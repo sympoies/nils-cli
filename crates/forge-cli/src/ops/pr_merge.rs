@@ -174,6 +174,7 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
                 head,
                 true,
                 args.review_convergence,
+                &mut None,
             )?;
         }
         call_budget::settle(runner, Ok(()))?;
@@ -523,6 +524,9 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
     // Durable review-loop gate. Existing ledgers are never bypassed by the
     // independent quiet-convergence flag. Enforced convergence additionally
     // requires an explicit genesis observation before merge.
+    // The test-change comparison the gate admitted; the pre-merge recheck
+    // reuses it once the PR subject is confirmed unchanged (#4568).
+    let mut admitted = None;
     let mut review_loop = if ctx.provider == Provider::GitHub
         && (pr.head_sha.is_some() || settings.review_policy.require)
     {
@@ -542,6 +546,7 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
             head,
             settings.review_policy.require,
             args.review_convergence,
+            &mut admitted,
         )?
     } else {
         None
@@ -665,11 +670,16 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
                 )
             })?,
             previous,
+            &mut admitted,
         )?);
     }
 
     // All gates clear — invoke the backend, or hand the verified head to the
-    // required merge queue and wait for it to land.
+    // required merge queue and wait for it to land. The call budget bounded
+    // the gates; a refusal before this point still blocks the mutation, but
+    // the mutation and the reads that report it are no longer counted, so a
+    // sent merge is never reported as refused.
+    runner.release_call_budget();
     let merge_sha = if let (Some(policy), Some(_)) = (policy.as_ref(), queue) {
         let head = pr
             .head_sha

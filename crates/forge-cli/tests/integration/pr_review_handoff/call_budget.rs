@@ -250,3 +250,110 @@ fn ordinary_finally_approved_check_call_count_is_pinned() {
     let calls = calls(&stub);
     assert_eq!(calls.len(), 8, "{calls:#?}");
 }
+
+/// A live `pr merge` gates on the designated review, then re-checks it just
+/// before merging. The merge-only provider calls are scripted here and every
+/// other call reaches the handoff fixture; `provider-calls.log` records each
+/// provider call the command makes.
+fn large_approved_merge_fixture(count: usize) -> StubEnv {
+    let stub = large_approved_fixture(count);
+    let root = stub.tempdir.path().to_path_buf();
+    fs::rename(root.join("gh"), root.join("handoff-gh")).unwrap();
+    // Merge verifies branch dependencies against the head repository.
+    let view = root.join("view.json");
+    let mut pr: Value = serde_json::from_str(&fs::read_to_string(&view).unwrap()).unwrap();
+    pr["headRepository"]["nameWithOwner"] = json!("acme/widgets");
+    fs::write(&view, pr.to_string()).unwrap();
+    let checks = r#"[{"name":"ci","bucket":"pass","state":"COMPLETED","isRequired":true}]"#;
+    let policy = r#"{"data":{"repository":{"mergeQueue":null,"issues":{"nodes":[]},"pullRequest":{"id":"PR_node7","isInMergeQueue":false}}}}"#;
+    let threads = json!({"data":{"repository":{"pullRequest":{"headRefOid":HEAD,
+        "reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}});
+    let repo = json!({"name":"widgets","owner":{"login":"acme"},
+        "url":"https://github.com/acme/widgets","defaultBranchRef":{"name":"main"},
+        "mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":true});
+    let merge = format!(
+        r#"#!/bin/sh
+case "$1 $2" in
+  "repo view") echo '{repo}'; exit 0 ;;
+  "pr checks") echo '{checks}'; exit 0 ;;
+  "pr merge") touch "{root}/merged"; exit 0 ;;
+  "api --paginate") echo '[[]]'; exit 0 ;;
+  "pr view") case "$*" in
+    *"--json mergeCommit "*) echo '{{"mergeCommit":{{"oid":"merge456"}}}}'; exit 0 ;;
+    esac ;;
+  "api graphql") case "$*" in
+    *ForgeHoldConfig*) echo '{{"data":{{"repository":{{"object":null}}}}}}'; exit 0 ;;
+    *ForgeMergePolicy*) echo '{policy}'; exit 0 ;;
+    *"reviewThreads(first: 100"*) echo '{threads}'; exit 0 ;;
+    esac ;;
+esac
+exec "{root}/handoff-gh" "$@"
+"#,
+        root = root.display(),
+    );
+    let merge = stub.write_gate_stub(&merge);
+    fs::rename(&merge, root.join("merge-gh")).unwrap();
+    stub.write_stub(
+        "gh",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> \"{root}/provider-calls.log\"\nexec \"{root}/merge-gh\" \"$@\"\n",
+            root = root.display()
+        ),
+    );
+    stub
+}
+
+#[test]
+fn large_finally_approved_live_merge_runs_one_comparison() {
+    use crate::integration::pr_merge::make_github_repo;
+    use crate::integration::support::run_forge_cli_in;
+    let repo = make_github_repo(None);
+    let stub = large_approved_merge_fixture(250);
+    let output = run_forge_cli_in(
+        &stub,
+        &[
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "--format",
+            "json",
+            "pr",
+            "merge",
+            "7",
+            "--keep-branch",
+        ],
+        Some(&repo.path().join("repo")),
+    );
+    assert_eq!(
+        output.code,
+        0,
+        "{} {} {:#?}",
+        output.stdout,
+        output.stderr,
+        calls(&stub)
+    );
+    assert!(stub.tempdir.path().join("merged").exists());
+    let calls = calls(&stub);
+    let file_reads = calls
+        .iter()
+        .filter(|call| call.contains("/pulls/7/files?"))
+        .count();
+    // The pre-merge recheck reuses the gate's comparison: the same file pages
+    // as `check`, never a second comparison.
+    assert_eq!(file_reads, 9, "{calls:#?}");
+    // Two subject reads bracket the gate's comparison; the recheck re-reads
+    // the subject once to confirm it is unchanged before reusing it.
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.contains("author: .user.login"))
+            .count(),
+        3
+    );
+    let provider_calls =
+        fs::read_to_string(stub.tempdir.path().join("provider-calls.log")).unwrap();
+    // About 2040 before the recheck reused the comparison, past the default
+    // ceiling of 2000, so a live merge of this PR was refused.
+    assert_eq!(provider_calls.lines().count(), 1042, "{provider_calls}");
+}

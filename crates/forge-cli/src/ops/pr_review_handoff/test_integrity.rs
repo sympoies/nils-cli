@@ -69,9 +69,10 @@ fn api(ctx: &ProviderContext, endpoint: String, extra: &[&str]) -> BackendCall {
     BackendCall::new(BackendProgram::Gh, argv)
 }
 
-/// A completed comparison that `check` validates once and admits with.
+/// A completed comparison. `check` validates it once and admits with it, and
+/// the merge gate's pre-merge recheck reuses the one its gate admitted.
 #[derive(Debug)]
-pub(super) struct Comparison(Subject, String, Vec<diff::Finding>);
+pub struct Comparison(Subject, String, Vec<diff::Finding>);
 
 fn read_subject<R: BackendRunner>(
     runner: &R,
@@ -236,8 +237,8 @@ pub(super) fn validate_for_check<R: BackendRunner>(
 }
 
 /// Runs only after ordinary designated-review identity, interval and PASS checks.
-/// A comparison `check` already validated is reused once its subject is
-/// confirmed unchanged.
+/// A comparison already read for `head` is reused once its subject is
+/// confirmed unchanged. The admitted comparison is returned for reuse.
 pub(super) fn ensure<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
@@ -246,13 +247,13 @@ pub(super) fn ensure<R: BackendRunner>(
     review_author: &str,
     report: &str,
     validated: Option<Comparison>,
-) -> Result<(), ForgeError> {
+) -> Result<Comparison, ForgeError> {
     let (subject, patch, findings) = match validated {
-        Some(Comparison(subject, patch, findings)) => {
+        Some(Comparison(subject, patch, findings)) if subject.head == head => {
             unchanged(runner, ctx, number, &subject)?;
             (subject, patch, findings)
         }
-        None => comparison(runner, ctx, number, head)?,
+        _ => comparison(runner, ctx, number, head)?,
     };
     validate_subject(&subject, &findings)?;
     let declarations = combined_declarations(&subject);
@@ -260,7 +261,7 @@ pub(super) fn ensure<R: BackendRunner>(
     let reproduce = test_only_evidence(&subject.body).is_some();
     if findings.is_empty() && provenance::summary(&patch).is_none() && !reproduce {
         warn(&row_warnings(&findings, &rows));
-        return Ok(());
+        return Ok(Comparison(subject, patch, findings));
     }
     let missing: Vec<_> = findings
         .iter()
@@ -350,7 +351,7 @@ pub(super) fn ensure<R: BackendRunner>(
             )),
         ));
     }
-    Ok(())
+    Ok(Comparison(subject, patch, findings))
 }
 
 fn expected_row(path: &str, kind: &str) -> String {

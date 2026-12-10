@@ -15,7 +15,9 @@
 - Ordinary test-change inspection reads source patches per 100-file page
   instead of one per_page=1 read per file, and check reuses its
   declaration-validation comparison for admission after re-reading the PR
-  subject.
+  subject. pr merge likewise reuses the gate's comparison in its pre-merge
+  recheck, and stops counting once every gate has cleared, so the merge and
+  the reads that report it are never refused.
 
 ### Why / context
 
@@ -26,7 +28,8 @@
 ### Evidence
 
 - Hermetic gh-stub integration tests: a 250-file finally-approved check went
-  from 2528 to 1021 provider calls (PR file reads 512 to 9); ceiling,
+  from 2528 to 1021 provider calls (PR file reads 512 to 9), and a live merge
+  of it makes 1042 calls instead of being refused at the ceiling; ceiling,
   endless-pagination and low-core tests failed before the change and pass after
   it.
 
@@ -36,6 +39,9 @@
 
 ### Follow-ups
 
+- pr deliver is not budgeted yet and still runs the comparison in both its
+  delivery gate and its merge gate
+  (<https://github.com/sympoies/nils-cli/issues/4575>).
 - Content and blob image reads remain four per modified source file, so a
   check still takes a few seconds per source file
   (<https://github.com/sympoies/nils-cli/issues/4571>).

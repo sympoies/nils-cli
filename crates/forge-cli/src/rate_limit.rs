@@ -468,6 +468,12 @@ impl<R: BackendRunner, C: Clock> BackendRunner for RateLimitedRunner<R, C> {
     fn call_budget_refusal(&self) -> Option<ForgeError> {
         self.budget.as_ref().and_then(CallBudget::refusal)
     }
+
+    fn release_call_budget(&self) {
+        if let Some(budget) = &self.budget {
+            budget.release();
+        }
+    }
 }
 
 fn remaining_budget(now: Instant, started: Instant, timeout: Option<Duration>) -> Option<Duration> {
@@ -1292,6 +1298,33 @@ mod tests {
             (1..=THREADS).contains(&probes),
             "cold-cache fan-out issues 1..=THREADS probes, got {probes}"
         );
+    }
+
+    #[test]
+    fn call_budget_counts_the_reactive_retry() {
+        // Ceiling 1: the throttled first attempt is counted, so the retry is
+        // refused before it reaches the provider.
+        let runner = FakeRunner::with_fail_once(vec![]);
+        let clock = FakeClock::new();
+        let gate = RateLimitedRunner::new(&runner, &clock, cfg())
+            .with_budget(call_budget::CallBudget::new(1, None));
+        let err = gate.run(&pr_ready_call()).unwrap_err();
+        assert_eq!(err.kind(), call_budget::CALL_BUDGET_EXHAUSTED_KIND);
+        assert_eq!(runner.real_count(), 1);
+
+        // Ceiling 2: the retry is the second counted call, so the next call is
+        // refused.
+        let runner = FakeRunner::with_fail_once(vec![]);
+        let clock = FakeClock::new();
+        let gate = RateLimitedRunner::new(&runner, &clock, cfg())
+            .with_budget(call_budget::CallBudget::new(2, None));
+        assert_eq!(gate.run(&pr_ready_call()).unwrap().stdout, "ok");
+        assert_eq!(runner.real_count(), 2);
+        assert_eq!(
+            gate.run(&pr_ready_call()).unwrap_err().kind(),
+            call_budget::CALL_BUDGET_EXHAUSTED_KIND
+        );
+        assert_eq!(runner.real_count(), 2);
     }
 }
 

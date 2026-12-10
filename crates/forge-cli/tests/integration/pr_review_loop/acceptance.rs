@@ -389,6 +389,7 @@ fn accepted_risk_converges_without_extension_or_another_repair_round() {
                 7,
                 supersession::A,
                 true,
+                &mut None,
             )
         };
         assert_eq!(

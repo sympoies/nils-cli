@@ -21,7 +21,7 @@ mod inspect_reads;
 mod inspection;
 mod policy;
 mod surrender;
-pub(crate) mod test_integrity;
+pub mod test_integrity;
 use crate::cli::ApprovalPolicy;
 use approval::{Admission, PublishedApproval};
 pub use policy::SupervisorAttestation;
@@ -715,12 +715,18 @@ pub(crate) fn ensure_delivery_ready<R: BackendRunner>(
         head,
         &state.chain,
         state.handoff_created_at.as_deref(),
+        &mut None,
     )
     .map(|_| ())
 }
 
 /// Merge gates admit a carried PASS only after `check` recorded it, so every
 /// carried merge leaves its audit evidence in the ledger.
+///
+/// `admitted` carries the test-change comparison between a merge gate and its
+/// pre-merge recheck: a comparison in it is reused once its subject is
+/// confirmed unchanged, and it holds the comparison this admission used.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ensure_published<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
@@ -729,15 +735,26 @@ pub(crate) fn ensure_published<R: BackendRunner>(
     head: &str,
     chain: &review_state::ReviewStateChain,
     handoff_created_at: Option<&str>,
+    admitted: &mut Option<test_integrity::Comparison>,
 ) -> Result<Option<SyncCarryOver>, ForgeError> {
+    let validated = admitted.take();
     // A coordinator release restores ordinary merge policy without inventing
     // a designated PASS. Check/publication still refuse revoked ownership.
     if latest(chain).is_some_and(|h| h.returned_reason.as_deref() == Some("publisher-unavailable"))
     {
         return Ok(None);
     }
-    published_admission(runner, ctx, number, url, head, chain, handoff_created_at)
-        .map(|admission| admission.sync_carry_over)
+    let admission = published_admission(
+        runner,
+        ctx,
+        number,
+        url,
+        head,
+        chain,
+        (handoff_created_at, validated),
+    )?;
+    *admitted = admission.comparison;
+    Ok(admission.sync_carry_over)
 }
 
 /// Submission time of the designated PASS that `ensure_published` admits for
@@ -751,8 +768,16 @@ pub(crate) fn ensure_published_pass_time<R: BackendRunner>(
     chain: &review_state::ReviewStateChain,
     handoff_created_at: Option<&str>,
 ) -> Result<Option<String>, ForgeError> {
-    published_admission(runner, ctx, number, url, head, chain, handoff_created_at)
-        .map(|admission| admission.approval.map(|approval| approval.submitted_at))
+    published_admission(
+        runner,
+        ctx,
+        number,
+        url,
+        head,
+        chain,
+        (handoff_created_at, None),
+    )
+    .map(|admission| admission.approval.map(|approval| approval.submitted_at))
 }
 
 fn published_admission<R: BackendRunner>(
@@ -762,8 +787,9 @@ fn published_admission<R: BackendRunner>(
     url: &str,
     head: &str,
     chain: &review_state::ReviewStateChain,
-    handoff_created_at: Option<&str>,
+    reads: (Option<&str>, Option<test_integrity::Comparison>),
 ) -> Result<Admission, ForgeError> {
+    let (handoff_created_at, validated) = reads;
     let admission = admit_published(
         runner,
         ctx,
@@ -771,7 +797,7 @@ fn published_admission<R: BackendRunner>(
         url,
         head,
         chain,
-        (handoff_created_at, None, None),
+        (handoff_created_at, None, validated),
     )?;
     admission.require_policy(latest(chain).map(|h| h.approval_policy).unwrap_or_default())?;
     if let Some(c) = &admission.sync_carry_over
@@ -980,7 +1006,7 @@ fn admit_published<R: BackendRunner>(
             "awaiting designated review: published passing review for the current head is missing",
         ));
     };
-    test_integrity::ensure(
+    let comparison = test_integrity::ensure(
         runner,
         ctx,
         number,
@@ -998,6 +1024,7 @@ fn admit_published<R: BackendRunner>(
             base_commit: merge.base_commit,
             merge_tree: merge.merge_tree,
         }),
+        comparison: Some(comparison),
     })
 }
 

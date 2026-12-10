@@ -53,6 +53,8 @@ impl PublishedApproval {
 pub(super) struct Admission {
     pub approval: Option<PublishedApproval>,
     pub sync_carry_over: Option<SyncCarryOver>,
+    /// The test-change comparison the PASS was admitted with.
+    pub comparison: Option<test_integrity::Comparison>,
 }
 
 impl Admission {

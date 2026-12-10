@@ -3,6 +3,7 @@
 
 use crate::backend::BackendRunner;
 use crate::error::ForgeError;
+use crate::ops::pr_review_handoff::test_integrity::Comparison as TestChangeComparison;
 use crate::ops::{pr_comments::github_repo_slug_from_url, pr_review, pr_review_loop, review_state};
 use crate::provider::ProviderContext;
 
@@ -29,6 +30,7 @@ pub(super) fn ensure_merge_ready<R: BackendRunner>(
     expected_head: &str,
     require_ledger: bool,
     explicit_convergence: Option<bool>,
+    admitted: &mut Option<TestChangeComparison>,
 ) -> Result<Option<MergeReviewGate>, ForgeError> {
     if explicit_convergence == Some(false) {
         let repository = github_repo_slug_from_url(pr_url).ok_or_else(|| {
@@ -59,11 +61,21 @@ pub(super) fn ensure_merge_ready<R: BackendRunner>(
     // Explicit opt-out has already observed a ledger here, so a second read
     // cannot downgrade it to optional absence if the observation disappears.
     let require_ledger = require_ledger || explicit_convergence == Some(false);
-    pr_review_loop::ensure_merge_ready(runner, ctx, pr_url, number, expected_head, require_ledger)
-        .map(|gate| gate.map(MergeReviewGate::Observed))
+    pr_review_loop::ensure_merge_ready(
+        runner,
+        ctx,
+        pr_url,
+        number,
+        expected_head,
+        require_ledger,
+        admitted,
+    )
+    .map(|gate| gate.map(MergeReviewGate::Observed))
 }
 
 /// Retain the initial trusted-chain tip even when opt-out permits no observation.
+/// `admitted` is the comparison the gate admitted, reused once its subject is
+/// confirmed unchanged.
 pub(super) fn recheck_merge_ready<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
@@ -71,12 +83,19 @@ pub(super) fn recheck_merge_ready<R: BackendRunner>(
     number: u64,
     expected_head: &str,
     previous: &MergeReviewGate,
+    admitted: &mut Option<TestChangeComparison>,
 ) -> Result<MergeReviewGate, ForgeError> {
     match previous {
-        MergeReviewGate::Observed(gate) => {
-            pr_review_loop::recheck_merge_ready(runner, ctx, pr_url, number, expected_head, gate)
-                .map(MergeReviewGate::Observed)
-        }
+        MergeReviewGate::Observed(gate) => pr_review_loop::recheck_merge_ready(
+            runner,
+            ctx,
+            pr_url,
+            number,
+            expected_head,
+            gate,
+            admitted,
+        )
+        .map(MergeReviewGate::Observed),
         MergeReviewGate::Unobserved { state_tip_digest } => {
             let repository = github_repo_slug_from_url(pr_url).ok_or_else(|| {
                 ForgeError::software(

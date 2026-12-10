@@ -240,6 +240,11 @@ pub trait BackendRunner {
     fn call_budget_refusal(&self) -> Option<ForgeError> {
         None
     }
+
+    /// Stop counting calls once a gate has decided, so the mutation it
+    /// admitted and the reads that report it are not refused. An earlier
+    /// refusal stays in force.
+    fn release_call_budget(&self) {}
 }
 
 /// Blanket impl so a shared reference to a runner is itself a runner. Lets
@@ -273,6 +278,10 @@ impl<T: BackendRunner + ?Sized> BackendRunner for &T {
 
     fn call_budget_refusal(&self) -> Option<ForgeError> {
         (**self).call_budget_refusal()
+    }
+
+    fn release_call_budget(&self) {
+        (**self).release_call_budget()
     }
 }
 

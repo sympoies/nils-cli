@@ -21,11 +21,14 @@
 //!
 //! A refusal is sticky: once one call is refused every later call is refused
 //! too, so a caller that tolerates one failed read can never go on to a
-//! provider write. Ops check [`crate::backend::BackendRunner::call_budget_refusal`]
+//! provider write. The budget bounds a gate's reads: once `pr merge` passed
+//! every gate it releases the budget, so the merge mutation and the reads that
+//! report it (merge commit, merge-queue wait) are not counted and a sent merge
+//! is reported rather than refused. Ops check [`crate::backend::BackendRunner::call_budget_refusal`]
 //! before they report success, so a run that hit the budget never succeeds.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::backend::{BackendCall, BackendProgram, BackendRunner};
 use crate::error::ForgeError;
@@ -99,6 +102,7 @@ pub struct CallBudget {
     core_floor: Option<u64>,
     calls: AtomicU64,
     stop: OnceLock<Stop>,
+    released: AtomicBool,
 }
 
 impl CallBudget {
@@ -108,6 +112,7 @@ impl CallBudget {
             core_floor,
             calls: AtomicU64::new(0),
             stop: OnceLock::new(),
+            released: AtomicBool::new(false),
         }
     }
 
@@ -130,6 +135,12 @@ impl CallBudget {
         self.stop.get().map(|stop| stop.error())
     }
 
+    /// Stop counting: later calls are admitted uncounted and unprobed unless a
+    /// call was already refused.
+    pub fn release(&self) {
+        self.released.store(true, Ordering::SeqCst);
+    }
+
     fn refuse(&self, stop: Stop) -> ForgeError {
         self.stop.get_or_init(|| stop).error()
     }
@@ -142,6 +153,9 @@ impl CallBudget {
         }
         if let Some(stop) = self.stop.get() {
             return Err(stop.error());
+        }
+        if self.released.load(Ordering::SeqCst) {
+            return Ok(());
         }
         let ceiling = self.ceiling;
         let previous = match self
@@ -293,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn call_budget_counts_graphql_and_retry() {
+    fn call_budget_counts_graphql_and_rest_passthrough() {
         let inner = Endless::new(None);
         let runner = RateLimitedRunner::new(&inner, SystemClock, gate(false))
             .with_budget(CallBudget::new(2, None));
@@ -304,6 +318,31 @@ mod tests {
             runner.run(&graphql).unwrap_err().kind(),
             CALL_BUDGET_EXHAUSTED_KIND
         );
+    }
+
+    #[test]
+    fn released_budget_admits_uncounted_calls_but_keeps_a_refusal() {
+        let inner = Endless::new(None);
+        let runner = RateLimitedRunner::new(&inner, SystemClock, gate(false))
+            .with_budget(CallBudget::new(1, None));
+        runner.run(&rest_page(1)).unwrap();
+        runner.release_call_budget();
+        for page in 2..=5 {
+            runner.run(&rest_page(page)).unwrap();
+        }
+        assert_eq!(inner.calls().len(), 5);
+        assert!(runner.call_budget_refusal().is_none());
+
+        let refused = RateLimitedRunner::new(&inner, SystemClock, gate(false))
+            .with_budget(CallBudget::new(1, None));
+        refused.run(&rest_page(1)).unwrap();
+        assert!(refused.run(&rest_page(2)).is_err());
+        refused.release_call_budget();
+        assert_eq!(
+            refused.run(&rest_page(3)).unwrap_err().kind(),
+            CALL_BUDGET_EXHAUSTED_KIND
+        );
+        assert_eq!(inner.calls().len(), 6);
     }
 
     #[test]

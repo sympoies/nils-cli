@@ -361,6 +361,7 @@ fn admit(
         report,
         None,
     )
+    .map(drop)
 }
 
 fn assertion_patch() -> String {
