@@ -4,8 +4,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use serde::Deserialize;
-
+use super::settings;
 use crate::{CliContext, CliError};
 
 const WORKSPACE_CUSTOMIZATIONS: &[&str] = &[".agents", ".agent", "_agents", "_agent"];
@@ -16,7 +15,6 @@ const GLOBAL_CUSTOMIZATIONS: &[&str] = &[
     "agents.json",
 ];
 const GLOBAL_EXTENSION_DIRS: &[&str] = &["plugins", "agents"];
-const SETTINGS_LIMIT: u64 = 64 * 1024;
 
 pub(super) fn unverified() -> CliError {
     CliError::data(
@@ -81,7 +79,7 @@ fn verify_home(home: &Path) -> Result<(), CliError> {
     }
     let app_data = gemini.join("antigravity-cli");
     if optional_owned_directory(&app_data)? {
-        verify_settings(&app_data.join("settings.json"))?;
+        settings::verify(&app_data.join("settings.json"))?;
     }
     Ok(())
 }
@@ -119,63 +117,6 @@ fn optional_owned_directory(path: &Path) -> Result<bool, CliError> {
 
 fn require_owned_directory(path: &Path) -> Result<(), CliError> {
     if optional_owned_directory(path)? {
-        Ok(())
-    } else {
-        Err(unverified())
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct RestrictedSettings {
-    #[serde(rename = "$schema")]
-    _schema: String,
-    // These names belong to vendor settings input. The settings type never
-    // serializes an agent-session envelope.
-    #[serde(rename(deserialize = "agentMode"))]
-    agent_mode: String,
-    #[serde(rename(deserialize = "toolPermission"))]
-    tool_permission: String,
-    permissions: PermissionRules,
-}
-
-impl Default for RestrictedSettings {
-    fn default() -> Self {
-        Self {
-            _schema: String::new(),
-            agent_mode: String::new(),
-            tool_permission: "request-review".into(),
-            permissions: PermissionRules::default(),
-        }
-    }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct PermissionRules {
-    allow: Vec<String>,
-    #[serde(rename = "ask")]
-    _ask: Vec<String>,
-    #[serde(rename = "deny")]
-    _deny: Vec<String>,
-}
-
-fn verify_settings(path: &Path) -> Result<(), CliError> {
-    // Only the vendor's owner-private settings file is opened. The shared
-    // reader refuses links and non-regular files and caps input before parsing.
-    let bytes = match crate::coordination::read_private_file(path, SETTINGS_LIMIT) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(unverified()),
-    };
-    let settings: RestrictedSettings = serde_json::from_slice(&bytes).map_err(|_| unverified())?;
-    if matches!(settings.agent_mode.as_str(), "" | "plan")
-        && matches!(
-            settings.tool_permission.as_str(),
-            "request-review" | "strict"
-        )
-        && settings.permissions.allow.is_empty()
-    {
         Ok(())
     } else {
         Err(unverified())

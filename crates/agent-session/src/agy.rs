@@ -9,6 +9,7 @@ mod protocol;
 mod send;
 #[cfg(test)]
 mod send_tests;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod turn;

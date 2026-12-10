@@ -21,6 +21,184 @@ pub(super) fn executable(path: &Path, script: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+const RESUME_ID: &str = "f9bff36a-8b35-4a34-8be3-706623580c78";
+
+#[test]
+fn admit_start_refuses_resume() {
+    let cli::Command::Start(args) = cli::Cli::try_parse_from([
+        "agent-session",
+        "start",
+        "--agent",
+        "agy",
+        "--resume",
+        RESUME_ID,
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!("expected start command");
+    };
+    assert_eq!(
+        admit_start(&args).unwrap_err().code(),
+        "agy-resume-unsupported"
+    );
+}
+
+fn stopped_tmux(root: &Path) -> Tmux {
+    let tmux = Tmux(root.join("tmux"));
+    executable(
+        &tmux.0,
+        "#!/bin/sh\necho 'no server running on fixture socket' >&2\nexit 1\n",
+    );
+    tmux
+}
+
+fn record_without_agy_process_identity(context: &CliContext, cwd: &Path) -> SessionRecord {
+    let record = serde_json::from_value(json!({
+        "schema_version": "agent-session.session.v1",
+        "id": "agy-fixture",
+        "agent": "agy",
+        "mode": "interactive",
+        "cwd": cwd,
+        "tmux_session": "hs-agy-fixture",
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "runtime": {
+            "kind": "tmux",
+            "tmux_session": "hs-agy-fixture",
+            "launch_id": "fixture-launch",
+            "generation": 1,
+            "started_at": "2026-01-01T00:00:00Z"
+        },
+        "provider_resume": {
+            "provider": "agy",
+            "session_id": RESUME_ID,
+            "captured_at": "2026-01-01T00:00:00Z",
+            "capture_method": "agy-acp-session-new",
+            "resume_args": []
+        }
+    }))
+    .unwrap();
+    crate::write_session_record(context, &record).unwrap();
+    record
+}
+
+fn assert_missing_process_identity(error: CliError) {
+    assert_eq!(error.code(), "session-termination-failed");
+    assert_eq!(
+        error.details().unwrap()["reason"],
+        "runtime-identity-unavailable"
+    );
+    assert!(
+        error
+            .message()
+            .starts_with("the recorded process boundary liveness probe was unavailable"),
+        "{}",
+        error.message()
+    );
+}
+
+#[test]
+fn stopping_runtime_requires_agy_process_identity() {
+    let fixture = nils_test_support::fixture::Fixture::new();
+    let root = fixture.temp_dir();
+    let context = CliContext {
+        state_dir: root.join("state"),
+        host: None,
+    };
+    let mut record = record_without_agy_process_identity(&context, root);
+    let tmux = stopped_tmux(root);
+    // Prove the tmux boundary independently. A published conversation still
+    // requires its own process evidence even when tmux has no server.
+    crate::mark_tmux_runtime_never_launched(&mut record);
+
+    let result = crate::stop_session_runtime_locked_unjournaled(&context, &mut record, &tmux.0);
+    assert_missing_process_identity(result.expect_err("stop must verify the agy processes"));
+    assert!(crate::load_session_record(&context, &record.id).is_ok());
+}
+
+#[test]
+fn committing_deletion_requires_agy_process_identity() {
+    let fixture = nils_test_support::fixture::Fixture::new();
+    let root = fixture.temp_dir();
+    let context = CliContext {
+        state_dir: root.join("state"),
+        host: None,
+    };
+    let record = record_without_agy_process_identity(&context, root);
+    let directory = crate::resolve_session_record_path(&context, &record.id)
+        .unwrap()
+        .record_path
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let fence = crate::SessionRegistryFence::from_record(&record);
+    let id = record.id.clone();
+
+    // Enter after the tmux stop so that only the deletion gate can refuse.
+    let result = crate::delete_recovery::finish_session_delete(
+        &context,
+        record,
+        directory,
+        fence,
+        crate::board::CloseReason::Deleted,
+    );
+    assert_missing_process_identity(result.expect_err("deletion must verify the agy processes"));
+    assert!(crate::load_session_record(&context, &id).is_ok());
+}
+
+#[test]
+fn serve_refuses_ordinary_structured_prompt_for_agy() {
+    let fixture = nils_test_support::fixture::Fixture::new();
+    let root = fixture.temp_dir();
+    let context = CliContext {
+        state_dir: root.join("state"),
+        host: None,
+    };
+    let record = record_without_agy_process_identity(&context, root);
+    let tmux = stopped_tmux(root);
+    let (_daemon, url) = launch_serve(&context, &tmux, root);
+    let output = serve_client()
+        .post(url.join(&format!("sessions/{}/prompt", record.id)).unwrap())
+        .bearer_auth(BEARER)
+        .json(&json!({"text": "fixture prompt", "expected_session_incarnation": "fixture-launch"}))
+        .send()
+        .unwrap();
+    assert_eq!(output.status().as_u16(), 409);
+    assert_eq!(
+        output.json::<serde_json::Value>().unwrap()["error"]["code"],
+        "agy-send-unsupported"
+    );
+}
+
+#[test]
+fn serve_refuses_agy_import_by_provider_resume_id() {
+    let fixture = nils_test_support::fixture::Fixture::new();
+    let root = fixture.temp_dir();
+    let context = CliContext {
+        state_dir: root.join("state"),
+        host: None,
+    };
+    let tmux = stopped_tmux(root);
+    let (_daemon, url) = launch_serve(&context, &tmux, root);
+    let output = serve_client()
+        .post(url.join("sessions").unwrap())
+        .bearer_auth(BEARER)
+        .json(&json!({"agent": "agy", "id": "agy-import", "provider_resume_id": RESUME_ID}))
+        .send()
+        .unwrap();
+    assert_eq!(
+        output.json::<serde_json::Value>().unwrap()["error"]["code"],
+        "agy-resume-unsupported"
+    );
+    assert!(
+        !context
+            .state_dir
+            .join("sessions/agy-import/session.json")
+            .exists()
+    );
+}
+
 #[test]
 fn managed_launch_reconnects_to_one_bridge_and_fences_oversized_provider_frames() {
     let lock = GlobalStateLock::new();
@@ -313,12 +491,16 @@ pub(super) fn launch_serve(
     }
 }
 
-fn assert_serve_read_only(url: &reqwest::Url, incarnation: &serde_json::Value) {
-    let client = reqwest::blocking::Client::builder()
+fn serve_client() -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))
         .build()
-        .unwrap();
+        .unwrap()
+}
+
+fn assert_serve_read_only(url: &reqwest::Url, incarnation: &serde_json::Value) {
+    let client = serve_client();
     let list: serde_json::Value = client
         .get(url.join("sessions").unwrap())
         .bearer_auth(BEARER)
