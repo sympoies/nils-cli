@@ -256,3 +256,45 @@ fn card_text_after_an_earlier_prompt_stays_a_prompt() {
         assert_eq!(notice(&live), None);
     }
 }
+
+/// Claude Code 2.1.330 writes the command caveat, the `/clear` command row and its
+/// local-command record ahead of the card in the conversation the clear opens.
+fn claude_clear_command_rows() -> Vec<Value> {
+    vec![
+        json!({"type":"user","sessionId":"synthetic","isSidechain":false,"isMeta":true,
+            "uuid":"caveat","promptId":"p-clear","message":{"role":"user","content":
+            "<local-command-caveat>Caveat: the command below was run directly in Claude Code.</local-command-caveat>"}}),
+        json!({"type":"user","sessionId":"synthetic","isSidechain":false,"uuid":"clear",
+            "promptId":"p-clear","message":{"role":"user","content":
+            "<command-name>/clear</command-name>\n            <command-message>clear</command-message>\n            <command-args></command-args>"}}),
+        json!({"type":"system","subtype":"local_command","sessionId":"synthetic",
+            "isSidechain":false,"isMeta":false,"uuid":"stdout",
+            "content":"<local-command-stdout></local-command-stdout>"}),
+    ]
+}
+
+/// #4560 live failure: the `/clear` command row ahead of the card must not close the gate.
+#[test]
+fn card_after_the_clear_command_rows_is_a_notice_cold_and_live() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("synthetic.jsonl");
+    fs::write(&path, "").unwrap();
+    for row in claude_clear_command_rows() {
+        append(&path, row);
+    }
+    let mut live = open(ProviderKind::Claude, &path, Some(receipt(CARD)));
+    append(&path, claude_user(CARD, "card"));
+    assert_eq!(current(&mut live), None, "live card");
+    assert_eq!(
+        notice(&live),
+        Some((CARD.to_string(), Some(RowClass::Notice))),
+        "live last message"
+    );
+    let mut cold = open(ProviderKind::Claude, &path, Some(receipt(CARD)));
+    assert_eq!(current(&mut cold), None, "cold card");
+    assert_eq!(
+        notice(&cold),
+        Some((CARD.to_string(), Some(RowClass::Notice))),
+        "cold last message"
+    );
+}

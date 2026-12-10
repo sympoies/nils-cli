@@ -329,3 +329,84 @@ fn typed_copy_right_after_the_card_stays_a_preview_prompt() {
         );
     }
 }
+
+/// Claude Code 2.1.330 starts the conversation a `/clear` opens with the command's caveat,
+/// the `/clear` command row and its local-command record; the card follows them.
+fn claude_after_clear_rows() -> Vec<serde_json::Value> {
+    let row = |extra: serde_json::Value| {
+        let mut row = serde_json::json!({"sessionId":PROVIDER_ID,"cwd":"/work/example",
+            "isSidechain":false,"version":"2.1.330","timestamp":"2026-12-01T00:00:00Z",
+            "userType":"external","entrypoint":"cli"});
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        row
+    };
+    let mut rows = vec![
+        row(serde_json::json!({"type":"user","isMeta":true,
+            "uuid":"77777777-7777-4777-8777-777777777771","promptId":"p-clear",
+            "message":{"role":"user","content":"<local-command-caveat>Caveat: the command below was run directly in Claude Code.</local-command-caveat>"}})),
+        row(
+            serde_json::json!({"type":"user","uuid":"77777777-7777-4777-8777-777777777772",
+            "promptId":"p-clear","message":{"role":"user","content":
+            "<command-name>/clear</command-name>\n            <command-message>clear</command-message>\n            <command-args></command-args>"}}),
+        ),
+        row(
+            serde_json::json!({"type":"system","subtype":"local_command","isMeta":false,
+            "level":"info","uuid":"77777777-7777-4777-8777-777777777773",
+            "content":"<local-command-stdout></local-command-stdout>"}),
+        ),
+    ];
+    rows.extend(claude_rows(CARD));
+    rows
+}
+
+/// #4560 live failure: the `/clear` command row ahead of the card is not a human row.
+#[test]
+fn card_after_the_clear_command_rows_is_a_notice_in_history_and_previews() {
+    let temp = tempfile::tempdir().unwrap();
+    let rows = claude_after_clear_rows();
+    let (pages, history) = catalog(temp.path(), "claude", &rows, true);
+    for direction in [
+        HistoryMessageDirection::Forward,
+        HistoryMessageDirection::Latest,
+    ] {
+        let page = pages
+            .messages_with_parts(&history, None, 20, direction, true)
+            .unwrap();
+        let card = page
+            .messages
+            .iter()
+            .find(|message| message.text == CARD)
+            .unwrap();
+        assert_eq!(
+            (card.role.as_str(), card.row_class),
+            ("notice", Some(RowClass::Notice)),
+            "{direction:?}: {:?}",
+            roles(&page)
+        );
+        assert_eq!(page.messages.last().unwrap().role, "user", "typed copy");
+    }
+    let mut cursor = None;
+    let mut direction = HistoryMessageDirection::Latest;
+    let mut notices = 0;
+    loop {
+        let page = pages
+            .messages_with_parts(&history, cursor.as_deref(), 1, direction, true)
+            .unwrap();
+        notices += page.messages.iter().filter(|m| m.role == "notice").count();
+        let Some(next) = page.older_cursor else { break };
+        cursor = Some(next);
+        direction = HistoryMessageDirection::Older;
+    }
+    assert_eq!(notices, 1, "older paging keeps the card once");
+
+    let mut only_card = rows.clone();
+    only_card.pop();
+    let temp = tempfile::tempdir().unwrap();
+    let (previews, _) = catalog(temp.path(), "claude", &only_card, true);
+    let page = previews.list("claude", None, None, None, 10).unwrap();
+    let session = &page.sessions[0];
+    assert_eq!(session.first_user_prompt_preview, None, "first");
+    assert_eq!(session.last_user_prompt_preview, None, "last");
+}

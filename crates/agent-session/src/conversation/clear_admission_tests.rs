@@ -385,7 +385,9 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
 
     const PROMPT: &str = "Synthetic first prompt\nSecond line";
     let prompt = tmp.path().join("prompt.txt");
-    fs::write(&prompt, PROMPT).unwrap();
+    // Editors end a file with a newline; the provider records the prompt without it,
+    // so the sent text and both receipts cover the trimmed prompt (#4560).
+    fs::write(&prompt, format!("{PROMPT}\n")).unwrap();
     install_fixture_tmux(&tmp, &context, &record, &tmux);
     let pane_before = pane(
         agent,

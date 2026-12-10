@@ -38,12 +38,15 @@ The prompt submitted by `clear --initial-prompt-file` is machine input. Before
 pasting it, clear writes a private receipt
 `sessions/<id>/clear-cards/<provider_session_id>.json`
 (`agent-session.clear-card.v1`: `clear_id`, `provider`, `provider_session_id`,
-`bytes`, `sha256` of the exact prompt). The receipt is kept only when the
+`bytes`, `sha256` of the prompt as sent). The sent prompt is the file text
+with surrounding whitespace trimmed, because providers record it that way, so a
+file ending in a newline matches its row. The receipt is kept only when the
 prompt was confirmed sent; a failed paste removes it.
 
-The first user row of that provider conversation is the only candidate. A
-provider context frame before it (a Codex environment or instruction block)
-does not count. When its logical text (a Claude paste wrapper removed) has the
+The first human user row of that provider conversation is the only candidate. A
+provider context frame before it (a Codex environment or instruction block) and
+a runtime command row (the Claude `/clear` row that opens the conversation) do
+not count. When its logical text (a Claude paste wrapper removed) has the
 receipt's length and SHA-256, it is projected as `role: "notice"`,
 `row_class: "notice"` with the full text in `text`, `human_prompt: false` and
 `parts: []`, in every direction and page.

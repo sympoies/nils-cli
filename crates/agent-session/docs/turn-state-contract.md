@@ -260,7 +260,8 @@ receipt and does not infer missing native evidence from history.
 
 The initial prompt must be nonempty UTF-8 text in a regular file and at most
 16 KiB. Invalid files return `conversation-initial-prompt-invalid` before any
-terminal input. The prompt is submitted once after verifying that the
+terminal input. Surrounding whitespace is trimmed; the trimmed text is sent and
+is what `prompt_sha256` and the `clear-cards` receipt digest. The prompt is submitted once after verifying that the
 provider's new identity was persisted. The clear keeps its input fence across native
 confirmation and prompt submission. The provider callback may take the record
 lock to commit its new identity, but managed input remains excluded and mailbox

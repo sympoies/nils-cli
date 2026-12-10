@@ -219,6 +219,7 @@ fn clear_card_binding(
                 &value,
             )
             && role == "user"
+            && crate::provider_prompt::row_classes::human_text(&session.provider, &text)
             && !crate::provider_prompt::row_classes::notice::matches(
                 &session.provider,
                 &text,
@@ -226,7 +227,8 @@ fn clear_card_binding(
             )
         {
             // Only the conversation's first human row can be the card; context the
-            // provider injects ahead of it is not a person's row.
+            // provider injects ahead of it, and the `/clear` command row that opens
+            // the conversation, are not a person's prompt.
             let logical = crate::notice::launch::paste_inner(&text).unwrap_or(&text);
             if logical.len() == receipt.bytes && sha256(logical.as_bytes()) == receipt.sha256 {
                 let digest = sha256(crate::provider_prompt::native_notice::payload(&line));
