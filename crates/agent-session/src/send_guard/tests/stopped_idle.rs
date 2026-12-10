@@ -368,3 +368,83 @@ fn exact_stop_without_cached_sample_stays_refused_unless_live_sample_is_idle() {
         assert_eq!(call_count(&calls), 1, "{case}");
     }
 }
+
+/// Ingest a real Claude turn that ends at a qualifying Stop while one tool call
+/// never reported its result (an interrupted or denied tool), with no
+/// `idle_prompt` and no cached structured sample.
+fn ingest_stop_with_open_tool(fixture: &Fixture, completion_candidate_reason: &str) {
+    fs::remove_file(fixture.path("activity.json")).unwrap();
+    activity::activate_runtime(&fixture.context, &fixture.record).unwrap();
+    let candidate = completion_candidate_reason == "candidate";
+    for (id, kind, call, stop) in [
+        ("turn-start", "turn_started", None, false),
+        (
+            "tool-start",
+            "progress",
+            Some(
+                json!({"phase":"started", "call_id":format!("local:v1:{}", "a".repeat(64)),
+                "input_digest":format!("local:v1:{}", "b".repeat(64))}),
+            ),
+            false,
+        ),
+        ("turn-stop", "stop_observed", None, true),
+    ] {
+        let event: activity::TurnEvent = serde_json::from_value(json!({
+            "schema_version": activity::TURN_EVENT_VERSION, "event_id": id,
+            "runtime_id": "runtime-one", "provider": "claude",
+            "provider_session_id": PROVIDER_SESSION, "provider_turn_id": "turn-one",
+            "kind": kind, "tool_call": call,
+            "completion_candidate": stop && candidate,
+            "completion_candidate_reason": stop.then_some(completion_candidate_reason),
+            "confidence": "observed", "source_kind": "provider_hook"
+        }))
+        .unwrap();
+        activity::ingest_event(&fixture.context, &fixture.record.id, event).unwrap();
+    }
+}
+
+#[test]
+fn stop_with_an_open_tool_call_is_woken_after_one_live_idle_sample() {
+    let lock = nils_test_support::GlobalStateLock::new();
+    let stubs = tempfile::tempdir().unwrap();
+    let (fixture, calls) = stop_without_completion(stubs.path(), &listing("idle"));
+    let _bin = nils_test_support::EnvGuard::set(
+        &lock,
+        "AGENT_SESSION_CLAUDE_BIN",
+        stubs.path().join("claude").to_str().unwrap(),
+    );
+    ingest_stop_with_open_tool(&fixture, "candidate");
+    let admission = fixture.admission();
+    assert_eq!(
+        admission
+            .idle_at("admission", jiff::Timestamp::now())
+            .map_err(|error| error.code().to_owned()),
+        Ok(()),
+        "a Stop whose turn left a tool call open must still take the live sample"
+    );
+    assert_eq!(call_count(&calls), 1);
+    let state = activity::state_for_view(&fixture.context, &fixture.record).unwrap();
+    assert_eq!(
+        (state.phase, state.current_turn.is_none()),
+        (activity::TurnPhase::Waiting, true)
+    );
+}
+
+#[test]
+fn stop_with_background_tasks_and_an_open_tool_call_stays_refused() {
+    let lock = nils_test_support::GlobalStateLock::new();
+    let stubs = tempfile::tempdir().unwrap();
+    let (fixture, _calls) = stop_without_completion(stubs.path(), &listing("idle"));
+    let _bin = nils_test_support::EnvGuard::set(
+        &lock,
+        "AGENT_SESSION_CLAUDE_BIN",
+        stubs.path().join("claude").to_str().unwrap(),
+    );
+    ingest_stop_with_open_tool(&fixture, "background_tasks_present");
+    assert!(
+        fixture
+            .admission()
+            .idle_at("admission", jiff::Timestamp::now())
+            .is_err()
+    );
+}

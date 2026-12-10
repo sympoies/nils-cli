@@ -133,7 +133,15 @@ fn exact_stop(state: &TurnState, document: &ActivityDocument) -> bool {
         && document.last_event_at == document.last_provider_event_at
         && document.pending_attention.is_empty()
         && document.overflow_attention.is_none()
-        && document.open_tool_calls.is_empty()
+        // An interrupted or manually denied tool emits no result hook. A
+        // qualifying Stop of this turn still takes the live sample, which
+        // records the turn-end closure (#4369); background-task Stops do not.
+        && (document.open_tool_calls.is_empty()
+            || document.pending_completion.as_ref().is_some_and(|pending| {
+                pending.event.completion_candidate
+                    && pending.event.provider_turn_id.is_some()
+                    && pending.event.provider_turn_id == turn.provider_turn_id
+            }))
 }
 
 fn fresh(observed_at: &str, at: Timestamp) -> bool {
