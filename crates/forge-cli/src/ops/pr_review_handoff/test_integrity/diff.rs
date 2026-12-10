@@ -343,6 +343,10 @@ fn signals<'a>(
             }
         }
         let (case_source, case_code) = scopes.enter(raw, &masked, language);
+        // An attribute on a scope header (`#[cfg(test)] mod tests {`) belongs to that scope.
+        if case_code.len() < masked.len() {
+            test_attribute = false;
+        }
         if !case_code.trim().is_empty() {
             if language == Language::Python {
                 scopes.python_line(case_code);
