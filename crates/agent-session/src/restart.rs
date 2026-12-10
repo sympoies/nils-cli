@@ -12,7 +12,7 @@ mod fresh_startup;
 #[cfg(not(all(test, target_os = "linux")))]
 use crate::live_status_with_timeout;
 pub(crate) use fresh_startup::{
-    conversation_guards, eligible as fresh_startup, launch_plan, release_bootstrap,
+    LaunchPlan, conversation_guards, eligible as fresh_startup, launch_plan, release_bootstrap,
 };
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::Duration;

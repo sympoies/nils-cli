@@ -286,15 +286,24 @@ the runtime is replaced.
 Glance and capture read the metadata-only pane, with its bounded scrollback.
 [Serve history](serve-history-v1.md).
 
-Map `agent-session start --agent agy --resume <id>` to the exact agy
-conversation that `--conversation <id>` selects. Under ACP, verify
-`loadSession` and call `session/load` with the mapped ACP ID and bound
-working directory. ID equality remains unverified. Reuse
-[resume admission and conversation locks](../../src/start_resume.rs) to
-prove the previous bridge and child stopped before starting another.
-Revalidate the loaded identity, provider profile and restricted policy
-before readiness. Refuse unsupported load, an ambiguous mapping or a live
-writer. Keep initial resume same-host and same-profile, with exact IDs
+Resume admits only a managed `agent-session resume` of a stopped
+interactive agy session; `start --agent agy --resume`, restart, clear and
+automatic resume stay refused. Resume loads the conversation the prior
+launch published, and only after it proves that launch's bridge and
+provider stopped. The new bridge takes the
+[conversation lock](../../src/start_resume.rs) before it spawns the
+provider and holds it for its lifetime, because agy itself admits a second
+writer. A held lock is refused as `agy-resume-writer-live`, and another
+record running the same conversation as `resume-source-live`. Under ACP the
+bridge requires `loadSession`, then sends `session/load` once with that ID
+and the bound working directory. It consumes the replay without opening a
+turn or writing the pane. A replay frame or load result for another
+conversation is refused as `agy-resume-conversation-mismatch`, and missing
+load support as `agy-resume-unsupported`. The bridge then re-applies the
+model and the restricted mode, which agy does not persist, before
+readiness. The published process record carries its launch ID, so readiness
+compares only this launch's processes. Stop proof still checks every
+recorded process. Resume stays same-host and same-profile, with exact IDs
 throughout. [ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup).
 
 ## Capability inventory gates
@@ -349,5 +358,5 @@ with what the slice withholds because of them.
 | N5 Guarded send | 3, 5, 9 | Row 9 (writer lock not supported): the provider loses a second writer's turn, so the bridge loop is the only writer and a concurrent sender is refused busy. Row 5 (idle unknown): a turn opens only while the bridge proves idle. |
 | N6 Mailbox wake | 3, 5, 9, 10 | Row 10 (supported per call): each inbox read needs a fresh `allow_once` and there is no persistent allow over ACP. Rows 5 and 9: the wake defers while the recipient is busy or uncertain and rides the single-writer path. |
 | N7 Transcript read | 8 | Row 8 is supported for append-only persistence, row types, identity and offsets, but partial write and compaction are unobserved: projection that depends on them is withheld and incomplete tails stay outside the cursor. |
-| N8 Resume | 2, 6, 9 | Row 9 (writer lock not supported; `--conversation` selection untested) and row 6 (mode not persisted): resume is refused with `agy-resume-unsupported` until they are verified and the policy is revalidated after load. |
+| N8 Resume | 2, 6, 9 | Row 2 (load supported): admitted for a managed resume of a stopped session. Row 9 (writer lock not supported by agy): agent-session enforces a cross-process writer lock instead. Row 6 (mode not persisted): mode is re-applied after load. `start --agent agy --resume`, restart, clear and automatic resume stay withheld. |
 | N9 write-capable permission handling (Deferred) | 3, 6, 10 | Row 6 (no enforceable write policy; mode not persisted) and row 10 (no persistent allow over ACP): every write-capable control stays withheld and the only grant remains the recipient's own inbox read. |

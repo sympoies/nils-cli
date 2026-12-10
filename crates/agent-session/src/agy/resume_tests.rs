@@ -1,0 +1,355 @@
+//! Managed resume of a stopped agy session against a method-dispatch stdio
+//! provider with synthetic rows.
+
+use std::fs;
+use std::time::{Duration, Instant};
+
+use pretty_assertions::assert_eq;
+use serde_json::{Value, json};
+
+use super::turn_tests::{Harness, harness_with};
+use super::{PROCESS_KEY, control};
+use crate::{AgentKind, CliError, SessionRecord};
+
+const SID: &str = "f9bff36a-8b35-4a34-8be3-706623580c78";
+const ID: &str = "agy-resume";
+const CANARY: &str = "resume-replay-canary";
+
+/// Every received method is appended to `methods.log`. Switches are files in
+/// the working directory: `no-load` withholds the load capability, `wrong-id`
+/// replays another conversation, `new-other` starts another conversation.
+const PROVIDER: &str = r#"#!/bin/sh
+if [ "$*" = "--version" ]; then echo 'agy 1.5.22'; exit 0; fi
+[ "$*" = "acp --sandbox" ] || exit 10
+SID=f9bff36a-8b35-4a34-8be3-706623580c78
+OTHER=0b6e3c39-5d0e-4c1e-9d0e-6a3c1a2b7f41
+MODES='"modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}'
+while IFS= read -r line; do
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  [ -n "$method" ] || continue
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+  printf '%s\n' "$method" >> methods.log
+  case "$method" in
+    initialize)
+      caps='{"loadSession":true}'
+      [ -f no-load ] && caps='{}'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":%s}}\n' "$id" "$caps" ;;
+    session/new)
+      new=$SID
+      [ -f new-other ] && new=$OTHER
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s",%s}}\n' "$id" "$new" "$MODES" ;;
+    session/load)
+      replay=$sid
+      [ -f wrong-id ] && replay=$OTHER
+      for kind in user_message_chunk agent_message_chunk; do
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"%s","content":{"type":"text","text":"resume-replay-canary"}}}}\n' "$replay" "$kind"
+      done
+      printf '{"jsonrpc":"2.0","id":%s,"result":{%s}}\n' "$id" "$MODES" ;;
+    session/set_mode)
+      mode=$(printf '%s' "$line" | sed -n 's/.*"modeId":"\([^"]*\)".*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"current_mode_update","currentModeId":"%s"}}}\n' "$sid" "$mode" ;;
+  esac
+done
+"#;
+
+fn stop(h: &Harness, id: &str) {
+    let _lock = crate::acquire_session_record_lock(&h.context, id).unwrap();
+    let mut record = crate::load_session_record(&h.context, id).unwrap();
+    crate::stop_session_runtime_locked(&h.context, &mut record, &h.tmux.0).unwrap();
+    // As a managed stop does, release the stopped incarnation's last heartbeat.
+    crate::coordination::retire_after_verified_stop(&h.context, &record, &h.tmux.0).unwrap();
+}
+
+/// A launched, then stopped, session whose provider log starts empty.
+fn stopped(h: &Harness, id: &str) -> SessionRecord {
+    h.start_idle(id);
+    stop(h, id);
+    fs::write(h.root.join("methods.log"), b"").unwrap();
+    crate::load_session_record(&h.context, id).unwrap()
+}
+
+fn resume(h: &Harness, id: &str) -> Result<(), CliError> {
+    crate::resume_session_by_id(&h.context, id, &h.tmux.0).map(drop)
+}
+
+fn methods(h: &Harness) -> Vec<String> {
+    fs::read_to_string(h.root.join("methods.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+fn pane(h: &Harness, record: &SessionRecord) -> String {
+    crate::capture_visible_pane(
+        &h.tmux.0,
+        &crate::managed_tmux_pane_target(&record.tmux_session),
+    )
+    .unwrap_or_default()
+}
+
+fn launch_id(record: &SessionRecord) -> &str {
+    &record.runtime.as_ref().unwrap().launch_id
+}
+
+/// A refused resume leaves the stopped session and its conversation as they were.
+fn assert_rolled_back(h: &Harness, before: &SessionRecord) {
+    let after = crate::load_session_record(&h.context, &before.id).unwrap();
+    assert_eq!(
+        serde_json::to_value(&after.provider_resume).unwrap(),
+        serde_json::to_value(&before.provider_resume).unwrap()
+    );
+    assert_eq!(launch_id(&after), launch_id(before));
+    assert_eq!(
+        crate::session_status(&h.context, &h.tmux.0, &after),
+        "stopped"
+    );
+}
+
+fn refusal(result: Result<(), CliError>) -> (String, Value) {
+    let error = result.unwrap_err();
+    (
+        error.code().to_string(),
+        error.details().cloned().unwrap_or(Value::Null),
+    )
+}
+
+#[test]
+fn resume_loads_the_recorded_conversation_once_without_a_turn() {
+    let h = harness_with(PROVIDER);
+    let before = stopped(&h, ID);
+    assert_eq!(
+        resume(&h, ID).err().map(|error| error.code().to_string()),
+        None
+    );
+
+    let record = crate::load_session_record(&h.context, ID).unwrap();
+    let runtime = record.runtime.as_ref().unwrap();
+    let previous = before.runtime.as_ref().unwrap();
+    assert_eq!(runtime.generation, previous.generation + 1);
+    assert_ne!(runtime.launch_id, previous.launch_id);
+    let conversation = record.provider_resume.as_ref().unwrap();
+    assert_eq!(
+        (
+            conversation.session_id.as_str(),
+            conversation.capture_method.as_str()
+        ),
+        (SID, "agy-acp-session-new")
+    );
+    // One load, no new conversation, no prompt; the mode is applied again.
+    assert_eq!(
+        methods(&h),
+        ["initialize", "session/load", "session/set_mode"]
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !pane(&h, &record).contains("agy ACP ready (read-only), mode plan") {
+        assert!(
+            Instant::now() < deadline,
+            "the resumed bridge never reported ready"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    // The replay is history, not a turn, and never reaches the pane.
+    assert!(!pane(&h, &record).contains(CANARY));
+    let state = h.turn_state(ID);
+    assert_eq!(state["current_turn"], Value::Null);
+    assert_ne!(state["phase"], "working");
+
+    // The published processes are bound to the resumed launch: the prior
+    // incarnation's processes under the current launch id are refused.
+    let status = control::inspect(&h.context, &record).unwrap();
+    assert_eq!(status.conversation_id, SID);
+    let mut stale = record.clone();
+    let prior = before.runtime.as_ref().unwrap().extra[PROCESS_KEY]["processes"].clone();
+    stale.runtime.as_mut().unwrap().extra.insert(
+        PROCESS_KEY.into(),
+        json!({ "launch_id": runtime.launch_id, "processes": prior }),
+    );
+    assert_eq!(
+        control::inspect(&h.context, &stale).unwrap_err().code(),
+        "agy-runtime-binding-invalid"
+    );
+}
+
+#[test]
+fn resume_without_the_load_capability_is_refused_before_any_conversation() {
+    let h = harness_with(PROVIDER);
+    let before = stopped(&h, ID);
+    h.touch("no-load");
+    assert_eq!(refusal(resume(&h, ID)).0, "agy-resume-unsupported");
+    // The capability was read from the provider; nothing was loaded or created.
+    assert_eq!(methods(&h), ["initialize"]);
+    assert_rolled_back(&h, &before);
+}
+
+#[test]
+fn resume_refuses_a_replay_of_another_conversation() {
+    let h = harness_with(PROVIDER);
+    let before = stopped(&h, ID);
+    h.touch("wrong-id");
+    assert_eq!(
+        refusal(resume(&h, ID)).0,
+        "agy-resume-conversation-mismatch"
+    );
+    assert_eq!(methods(&h), ["initialize", "session/load"]);
+    assert_rolled_back(&h, &before);
+}
+
+#[test]
+fn resume_refuses_while_another_writer_holds_the_conversation() {
+    let h = harness_with(PROVIDER);
+    let before = stopped(&h, ID);
+    let held = crate::start_resume::conversation_lock(&h.context, AgentKind::Agy, SID).unwrap();
+    assert_eq!(refusal(resume(&h, ID)).0, "agy-resume-writer-live");
+    assert_eq!(methods(&h), Vec::<String>::new(), "no provider was spawned");
+    assert_rolled_back(&h, &before);
+    drop(held);
+}
+
+#[test]
+fn resume_refuses_while_another_record_runs_the_conversation() {
+    let h = harness_with(PROVIDER);
+    let before = stopped(&h, ID);
+    // A second live record bound to the same conversation.
+    h.touch("new-other");
+    h.start_idle("agy-other");
+    let mut other = crate::load_session_record(&h.context, "agy-other").unwrap();
+    other.provider_resume.as_mut().unwrap().session_id = SID.into();
+    crate::write_session_record(&h.context, &other).unwrap();
+    fs::write(h.root.join("methods.log"), b"").unwrap();
+
+    assert_eq!(refusal(resume(&h, ID)).0, "resume-source-live");
+    assert_eq!(methods(&h), Vec::<String>::new());
+    assert_rolled_back(&h, &before);
+}
+
+/// Kills the stand-in process before the harness waits for verified stops.
+struct Alive(std::process::Child);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn live_identity(alive: &Alive) -> Value {
+    let pid = alive.0.id() as libc::pid_t;
+    let identity = crate::read_linux_process_identity(pid).unwrap().unwrap();
+    json!({ "pid": pid, "start_time": identity.start_time })
+}
+
+#[cfg(target_os = "linux")]
+fn with_processes(record: &SessionRecord, value: Value) -> SessionRecord {
+    let mut record = record.clone();
+    record
+        .runtime
+        .as_mut()
+        .unwrap()
+        .extra
+        .insert(PROCESS_KEY.into(), value);
+    record
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn resume_refuses_while_a_recorded_process_is_alive() {
+    let h = harness_with(PROVIDER);
+    let before = stopped(&h, ID);
+    let alive = Alive(
+        std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap(),
+    );
+    let processes = before.runtime.as_ref().unwrap().extra[PROCESS_KEY]["processes"].clone();
+    let survivor = with_processes(
+        &before,
+        json!({
+            "launch_id": launch_id(&before),
+            "processes": { "bridge": processes["bridge"], "child": live_identity(&alive) },
+        }),
+    );
+    crate::write_session_record(&h.context, &survivor).unwrap();
+
+    let (code, details) = refusal(resume(&h, ID));
+    assert_eq!(
+        (code.as_str(), details["reason"].as_str()),
+        ("session-termination-failed", Some("process-still-running"))
+    );
+    assert_eq!(methods(&h), Vec::<String>::new(), "no launch");
+    assert_rolled_back(&h, &survivor);
+    drop(alive);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stop_proof_checks_recorded_processes_of_every_launch() {
+    let h = harness_with(PROVIDER);
+    let before = stopped(&h, ID);
+    let alive = Alive(
+        std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap(),
+    );
+    let processes = before.runtime.as_ref().unwrap().extra[PROCESS_KEY]["processes"].clone();
+    let tagged = |launch: &str, child: Value| {
+        with_processes(
+            &before,
+            json!({
+                "launch_id": launch,
+                "processes": { "bridge": processes["bridge"], "child": child },
+            }),
+        )
+    };
+    let reason = |record: &SessionRecord| control::verify_stopped(record).err().map(|f| f.reason());
+    // Stopped processes recorded under this or a prior launch prove the stop.
+    assert_eq!(
+        reason(&tagged(launch_id(&before), processes["child"].clone())),
+        None
+    );
+    assert_eq!(
+        reason(&tagged("prior-launch", processes["child"].clone())),
+        None
+    );
+    // A live recorded process refuses whichever launch recorded it.
+    for launch in [launch_id(&before), "prior-launch"] {
+        assert_eq!(
+            reason(&tagged(launch, live_identity(&alive))),
+            Some("process-still-running")
+        );
+    }
+    // A record without the launch tag proves nothing.
+    assert_eq!(
+        reason(&with_processes(&before, processes)),
+        Some("runtime-identity-unavailable")
+    );
+    drop(alive);
+}
+
+#[test]
+fn restart_of_an_agy_session_stays_withheld() {
+    let h = harness_with(PROVIDER);
+    stopped(&h, ID);
+    let _lock = crate::acquire_session_record_lock(&h.context, ID).unwrap();
+    let record = crate::load_session_record(&h.context, ID).unwrap();
+    for kind in [
+        crate::provider_continuity::Kind::Restart,
+        crate::provider_continuity::Kind::Clear,
+    ] {
+        let refused = crate::resume_session::resume_session_with_kind(
+            &h.context,
+            record.clone(),
+            &h.tmux.0,
+            kind,
+        )
+        .err()
+        .map(|error| error.code().to_string());
+        assert_eq!(refused.as_deref(), Some("agy-resume-unsupported"));
+    }
+    assert_eq!(methods(&h), Vec::<String>::new());
+}
