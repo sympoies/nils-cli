@@ -1,4 +1,5 @@
 use super::*;
+use nils_test_support::{EnvGuard, GlobalStateLock};
 use pretty_assertions::assert_eq;
 use std::time::Instant;
 
@@ -127,4 +128,36 @@ fn fixture_cleanup_leaves_a_short_root_pointing_outside_its_home() {
     symlink(&outside, &home).unwrap();
     assert!(super::super::short_roots::remove_owned_short_roots(fixture.path(), &home).is_err());
     assert!(root.join("t").is_symlink());
+}
+
+/// A resume completes the private provider-environment handshake when the ambient
+/// environment carries provider keys: the fixture's `new-session` must read and
+/// unlink the transport file like the held launch wrapper, instead of the launch
+/// failing with "provider environment was not consumed".
+#[test]
+fn fake_tmux_new_session_consumes_the_provider_transport_under_ambient_keys() {
+    let lock = GlobalStateLock::new();
+    let _base_url = EnvGuard::set(&lock, "ANTHROPIC_BASE_URL", "https://api.anthropic.com");
+    let fixture = tempfile::tempdir().unwrap();
+    let context = context(fixture.path());
+    let tmux = fake_tmux(fixture.path());
+    seed_exited_session(&context, fixture.path());
+    let launch = crate::resume_session_by_id(&context, ID, &tmux);
+    let failure = launch.err().map(|error| error.message().to_string());
+    assert_eq!(
+        failure, None,
+        "the fixture launch must complete the provider handshake under ambient keys"
+    );
+    let session_dir = context.state_dir.join("sessions").join(ID);
+    let leftover = fs::read_dir(&session_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".provider-env-"))
+        .collect::<Vec<String>>();
+    assert_eq!(
+        leftover,
+        Vec::<String>::new(),
+        "the fixture launch must consume the transport file"
+    );
 }

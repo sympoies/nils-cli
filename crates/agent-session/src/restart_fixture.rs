@@ -111,11 +111,16 @@ impl Drop for FakeTmux {
 /// A tmux fake whose session exists only after `new-session`. Like the real
 /// held launch, the new incarnation's heartbeat starts once the broker gate
 /// opens, so the prior incarnation's beat is the one on disk while a resume
-/// provisions coordination. An Enter key stands in for the provider exiting on
-/// its exit command unless `hold-exit` exists, a `fail-launch` marker makes the
-/// next launch fail, a `stall` marker stalls pane identity observations and a
-/// `stall-status` marker stalls `has-session`. An `echo-paste` marker instead
-/// models a composer accepting a fresh prompt and clearing it on Enter.
+/// provisions coordination. Its `new-session` also reads and unlinks the
+/// private provider-environment transport named by
+/// `AGENT_SESSION_PRIVATE_PROVIDER_ENV`, like the held launch wrapper, so a
+/// resume completes the consume handshake whether or not the ambient
+/// environment carries provider keys. An Enter key stands in for the provider
+/// exiting on its exit command unless `hold-exit` exists, a `fail-launch`
+/// marker makes the next launch fail, a `stall` marker stalls pane identity
+/// observations and a `stall-status` marker stalls `has-session`. An
+/// `echo-paste` marker instead models a composer accepting a fresh prompt and
+/// clearing it on Enter.
 pub(super) fn fake_tmux(root: &Path) -> FakeTmux {
     let script = format!(
         r#"#!/bin/sh
@@ -133,16 +138,26 @@ fi
 case "$1" in
   new-session)
     [ -f "$root/fail-launch" ] && exit 1
-    heartbeat=''; slot=0; env=''
+    heartbeat=''; slot=0; env=''; transport=''
     : > "$root/env"
     for arg in "$@"; do
-      if [ "$env" = 1 ]; then printf '%s\n' "$arg" >> "$root/env"; env=''; continue; fi
+      if [ "$env" = 1 ]; then
+        printf '%s\n' "$arg" >> "$root/env"
+        case "$arg" in AGENT_SESSION_PRIVATE_PROVIDER_ENV=*) transport="${{arg#AGENT_SESSION_PRIVATE_PROVIDER_ENV=}}" ;; esac
+        env=''; continue
+      fi
       [ "$arg" = -e ] && env=1
       if [ "$slot" = 2 ]; then incarnation="$arg"; slot=3
       elif [ "$slot" = 1 ]; then slot=2
       elif [ "$slot" = 0 ]; then case "$arg" in */coordination/heartbeat) heartbeat="$arg"; slot=1 ;; esac
       fi
     done
+    if [ -n "$transport" ] && [ -f "$transport" ]; then
+      # Model held-launch.sh: the wrapper reads the private provider snapshot
+      # and unlinks it, completing the launch's consume handshake.
+      cat "$transport" > /dev/null
+      rm -f "$transport"
+    fi
     if [ -p "$root/{pane_input}" ]; then
       # The pane reports its PID after setsid, then blocks without descendants.
       setsid sh -c '
