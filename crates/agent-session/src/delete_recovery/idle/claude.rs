@@ -130,10 +130,9 @@ pub(crate) fn require_native_idle(
             return CliError::runtime("conversation-idle-timeout", "session did not become verifiably idle before the wait expired",
                 Some(json!({"id": record.id, "last_refusal_code": null, "state": null, "state_reason": "deadline-expired-during-admission"})));
         }
+        // Name why the listing gave no state (unmatched, timeout, ...).
         let mut error = unknown(record);
-        if reason == claude_agents::Unavailable::Timeout {
-            *error.details_mut() = Some(json!({"id": record.id, "state": "unknown", "probe": "claude-agents", "outcome": "timeout"}));
-        }
+        *error.details_mut() = Some(json!({"id": record.id, "state": "unknown", "probe": "claude-agents", "outcome": reason.code()}));
         error
     })? {
         claude_agents::AgentState::Idle => Ok(()),

@@ -1136,7 +1136,7 @@ fn idle_wait_deadline_keeps_the_last_busy_refusal() {
 }
 
 #[test]
-fn native_claude_probe_distinguishes_timeout_from_invalid_output() {
+fn native_claude_probe_names_why_it_gave_no_state() {
     let lock = GlobalStateLock::new();
     let tmp = tempfile::TempDir::new().unwrap();
     let (_, record, _, _claude) = claude_stop_fixture(&lock, &tmp, "idle");
@@ -1152,7 +1152,12 @@ fn native_claude_probe_distinguishes_timeout_from_invalid_output() {
     .unwrap();
     let invalid = crate::delete_recovery::require_claude_native_idle(&record, None).unwrap_err();
     assert_eq!(invalid.code(), "session-status-unknown");
-    assert_eq!(invalid.details().unwrap()["probe"], serde_json::Value::Null);
+    assert_eq!(invalid.details().unwrap()["probe"], "claude-agents");
+    assert_eq!(invalid.details().unwrap()["outcome"], "malformed");
+    fs::write(tmp.path().join("fake-claude"), "#!/bin/sh\nprintf '[]'\n").unwrap();
+    let unmatched = crate::delete_recovery::require_claude_native_idle(&record, None).unwrap_err();
+    assert_eq!(unmatched.code(), "session-status-unknown");
+    assert_eq!(unmatched.details().unwrap()["outcome"], "unmatched");
 }
 
 #[test]

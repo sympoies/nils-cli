@@ -30,7 +30,7 @@ const OUTPUT_LIMIT: usize = 1024 * 1024;
 const CACHE_TTL: Duration = Duration::from_secs(2);
 /// The child receives only these inherited variables. API-key style
 /// credentials and endpoint overrides are never inherited; the only provider
-/// variable is the session's own `CLAUDE_CONFIG_DIR`.
+/// variable is the session's own `CLAUDE_CONFIG_DIR`, unset when it has none.
 const INHERITED_ENV: [&str; 3] = ["HOME", "PATH", "TMPDIR"];
 /// The `waitingFor` value that names an approval (provider documentation;
 /// also observed in the provider spike on Claude Code 2.1.317). Any other value is reported as `other`, never copied.
@@ -64,7 +64,7 @@ pub(crate) enum Unavailable {
 }
 
 impl Unavailable {
-    pub(super) fn code(self) -> &'static str {
+    pub(crate) fn code(self) -> &'static str {
         match self {
             Self::BinaryMissing => "binary_missing",
             Self::Timeout => "timeout",
@@ -255,9 +255,10 @@ fn target_for(record: &SessionRecord) -> Result<(&str, PathBuf, Option<PathBuf>)
         .filter(|resume| resume.provider == "claude")
         .map(|resume| resume.session_id.as_str())
         .ok_or(Unavailable::NoProviderSession)?;
-    // A session without its own config directory runs in the ambient one.
-    let config_dir = crate::session_effective_provider_config_dir(record)
-        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from));
+    // The pane gets CLAUDE_CONFIG_DIR only from the session record, so a
+    // session without one runs in the default registry. The caller's own
+    // variable (another account directory, or empty) never applies.
+    let config_dir = crate::session_effective_provider_config_dir(record);
     let bin = crate::agent_bin::resolve_agent_bin(AgentKind::Claude, None);
     Ok((provider_session_id, bin, config_dir))
 }
