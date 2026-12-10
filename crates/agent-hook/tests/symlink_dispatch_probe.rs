@@ -18,6 +18,21 @@ override_class = "locked"
 capability = { id = "runtime-kit.handler.v1", handler_id = "session-start-healthcheck" }
 "#;
 
+const CODEX_POLICY: &str = r#"schema_version = "agent-hook.policy.v1"
+bundle_id = "runtime-kit"
+version = "2026.07.20.1"
+[[rules]]
+id = "runtime.pre-edit"
+products = ["codex"]
+events = ["PreToolUse"]
+matcher = "Write"
+priority = 10
+mode = "enforce"
+failure_posture = "closed"
+override_class = "locked"
+capability = { id = "decision.allow.v1", reason_code = "pre-edit" }
+"#;
+
 #[test]
 fn dispatch_executes_handler_with_symlinked_provider_config() {
     let fixture = Fixture::new_with_trusted_parents(POLICY);
@@ -275,6 +290,73 @@ fn removal_preserves_shared_claude_settings_target() {
         serde_json::from_slice::<serde_json::Value>(&fs::read(&target).unwrap())
             .unwrap()
             .is_object()
+    );
+}
+
+#[test]
+fn codex_removal_preserves_shared_empty_toml_target() {
+    use pretty_assertions::assert_eq;
+    let fixture = Fixture::new_with_trusted_parents(CODEX_POLICY);
+    let codex = fixture.root.join("codex");
+    fs::create_dir_all(&codex).unwrap();
+    let target = fixture.root.join("shared-config.toml");
+    fs::write(&target, "").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    let link = codex.join("config.toml");
+    symlink(&target, &link).unwrap();
+    let env = [("CODEX_HOME", codex.to_str().unwrap())];
+    let installed = fixture.run_with_env(
+        &["setup", "--product", "codex", "--apply", "--format", "json"],
+        None,
+        &env,
+    );
+    assert_eq!(installed.code, 0, "{}", installed.stdout_text());
+    assert!(
+        fs::read_to_string(&target)
+            .unwrap()
+            .contains("agent-hook:provider-ingress:v1"),
+        "the installed block must land in the shared target"
+    );
+    let preview = fixture.run_with_env(
+        &[
+            "setup",
+            "--product",
+            "codex",
+            "--remove",
+            "--dry-run",
+            "--format",
+            "json",
+        ],
+        None,
+        &env,
+    );
+    assert_eq!(preview.code, 0, "{}", preview.stdout_text());
+    let value = preview.stdout_json();
+    let digest = value["data"]["plan_digest"].as_str().unwrap();
+    let removed = fixture.run_with_env(
+        &[
+            "setup",
+            "--product",
+            "codex",
+            "--remove",
+            "--expected-plan-digest",
+            digest,
+            "--format",
+            "json",
+        ],
+        None,
+        &env,
+    );
+    assert_eq!(removed.code, 0, "{}", removed.stdout_text());
+    // An empty file is the empty TOML form, the counterpart of the `{}`
+    // written for an emptied JSON target; the link and its mode survive.
+    assert!(link.is_symlink());
+    assert!(target.is_file());
+    assert_eq!(fs::read(&target).unwrap(), Vec::<u8>::new());
+    assert_eq!(
+        fs::metadata(&target).unwrap().mode() & 0o777,
+        0o640,
+        "removal must preserve the shared target mode"
     );
 }
 
