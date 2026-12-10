@@ -352,7 +352,16 @@ fn admit(
     report: &str,
 ) -> Result<(), ForgeError> {
     let runner = ComparisonRunner::new(patch, [first, second]);
-    ensure(&runner, &context(), 7, HEAD, "independent-reviewer", report)
+    ensure(
+        &runner,
+        &context(),
+        7,
+        HEAD,
+        "independent-reviewer",
+        report,
+        None,
+    )
+    .map(drop)
 }
 
 fn assertion_patch() -> String {
@@ -649,7 +658,8 @@ fn committed_declaration_file_covers_findings() {
             7,
             HEAD,
             "reviewer",
-            &confirmation
+            &confirmation,
+            None
         )
         .is_ok()
     );
@@ -694,7 +704,8 @@ fn file_declarations_fail_closed_and_confirmation_tracks_contents() {
             7,
             HEAD,
             "reviewer",
-            &report
+            &report,
+            None
         )
         .unwrap_err()
         .kind(),
@@ -763,6 +774,7 @@ fn file_and_body_rows_combine_and_large_file_is_supported() {
         HEAD,
         "reviewer",
         &report,
+        None,
     )
     .unwrap();
 }

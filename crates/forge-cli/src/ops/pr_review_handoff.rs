@@ -13,7 +13,7 @@ use crate::error::ForgeError;
 use crate::ops::review_sync_carry_over::{self, SyncCarryOver};
 use crate::ops::{pr_review, pr_reviews, pr_view, review_state};
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
-use crate::rate_limit::default_runner;
+use crate::rate_limit::{DefaultRunner, call_budget, default_runner};
 
 mod approval;
 mod diagnostics;
@@ -21,7 +21,7 @@ mod inspect_reads;
 mod inspection;
 mod policy;
 mod surrender;
-pub(crate) mod test_integrity;
+pub mod test_integrity;
 use crate::cli::ApprovalPolicy;
 use approval::{Admission, PublishedApproval};
 pub use policy::SupervisorAttestation;
@@ -715,12 +715,18 @@ pub(crate) fn ensure_delivery_ready<R: BackendRunner>(
         head,
         &state.chain,
         state.handoff_created_at.as_deref(),
+        &mut None,
     )
     .map(|_| ())
 }
 
 /// Merge gates admit a carried PASS only after `check` recorded it, so every
 /// carried merge leaves its audit evidence in the ledger.
+///
+/// `admitted` carries the test-change comparison between a merge gate and its
+/// pre-merge recheck: a comparison in it is reused once its subject is
+/// confirmed unchanged, and it holds the comparison this admission used.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ensure_published<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
@@ -729,15 +735,26 @@ pub(crate) fn ensure_published<R: BackendRunner>(
     head: &str,
     chain: &review_state::ReviewStateChain,
     handoff_created_at: Option<&str>,
+    admitted: &mut Option<test_integrity::Comparison>,
 ) -> Result<Option<SyncCarryOver>, ForgeError> {
+    let validated = admitted.take();
     // A coordinator release restores ordinary merge policy without inventing
     // a designated PASS. Check/publication still refuse revoked ownership.
     if latest(chain).is_some_and(|h| h.returned_reason.as_deref() == Some("publisher-unavailable"))
     {
         return Ok(None);
     }
-    published_admission(runner, ctx, number, url, head, chain, handoff_created_at)
-        .map(|admission| admission.sync_carry_over)
+    let admission = published_admission(
+        runner,
+        ctx,
+        number,
+        url,
+        head,
+        chain,
+        (handoff_created_at, validated),
+    )?;
+    *admitted = admission.comparison;
+    Ok(admission.sync_carry_over)
 }
 
 /// Submission time of the designated PASS that `ensure_published` admits for
@@ -751,8 +768,16 @@ pub(crate) fn ensure_published_pass_time<R: BackendRunner>(
     chain: &review_state::ReviewStateChain,
     handoff_created_at: Option<&str>,
 ) -> Result<Option<String>, ForgeError> {
-    published_admission(runner, ctx, number, url, head, chain, handoff_created_at)
-        .map(|admission| admission.approval.map(|approval| approval.submitted_at))
+    published_admission(
+        runner,
+        ctx,
+        number,
+        url,
+        head,
+        chain,
+        (handoff_created_at, None),
+    )
+    .map(|admission| admission.approval.map(|approval| approval.submitted_at))
 }
 
 fn published_admission<R: BackendRunner>(
@@ -762,8 +787,9 @@ fn published_admission<R: BackendRunner>(
     url: &str,
     head: &str,
     chain: &review_state::ReviewStateChain,
-    handoff_created_at: Option<&str>,
+    reads: (Option<&str>, Option<test_integrity::Comparison>),
 ) -> Result<Admission, ForgeError> {
+    let (handoff_created_at, validated) = reads;
     let admission = admit_published(
         runner,
         ctx,
@@ -771,7 +797,7 @@ fn published_admission<R: BackendRunner>(
         url,
         head,
         chain,
-        (handoff_created_at, None),
+        (handoff_created_at, None, validated),
     )?;
     admission.require_policy(latest(chain).map(|h| h.approval_policy).unwrap_or_default())?;
     if let Some(c) = &admission.sync_carry_over
@@ -798,9 +824,13 @@ fn admit_published<R: BackendRunner>(
     url: &str,
     head: &str,
     chain: &review_state::ReviewStateChain,
-    reads: (Option<&str>, Option<&inspect_reads::Prefetch<'_>>),
+    reads: (
+        Option<&str>,
+        Option<&inspect_reads::Prefetch<'_>>,
+        Option<test_integrity::Comparison>,
+    ),
 ) -> Result<Admission, ForgeError> {
-    let (handoff_created_at, prefetch) = reads;
+    let (handoff_created_at, prefetch, validated) = reads;
     let Some(handoff) = assigned(chain)? else {
         return Ok(Admission::default());
     };
@@ -976,7 +1006,15 @@ fn admit_published<R: BackendRunner>(
             "awaiting designated review: published passing review for the current head is missing",
         ));
     };
-    test_integrity::ensure(runner, ctx, number, head, &selected.author, &passing_body)?;
+    let comparison = test_integrity::ensure(
+        runner,
+        ctx,
+        number,
+        head,
+        &selected.author,
+        &passing_body,
+        validated,
+    )?;
     Ok(Admission {
         approval: Some(PublishedApproval::from_review(selected, head)),
         sync_carry_over: sync.map(|(_, merge)| SyncCarryOver {
@@ -986,6 +1024,7 @@ fn admit_published<R: BackendRunner>(
             base_commit: merge.base_commit,
             merge_tree: merge.merge_tree,
         }),
+        comparison: Some(comparison),
     })
 }
 
@@ -1150,6 +1189,24 @@ pub fn run(
     format: OutputFormat,
 ) -> Result<i32, ForgeError> {
     let runner = default_runner();
+    // The gates that read a whole pull request carry the provider call
+    // ceiling and core floor (sympoies/nils-cli#4568).
+    let runner = match &args.command {
+        PrReviewHandoffCommand::Check(_) | PrReviewHandoffCommand::Inspect(_) => {
+            runner.with_call_budget()
+        }
+        _ => runner,
+    };
+    let outcome = execute(&runner, global, args, format);
+    call_budget::settle(&runner, outcome)
+}
+
+fn execute(
+    runner: &DefaultRunner,
+    global: &GlobalFlags,
+    args: PrReviewHandoffArgs,
+    format: OutputFormat,
+) -> Result<i32, ForgeError> {
     let ctx = detect(
         global.provider_hint(),
         &global.remote,
@@ -1164,7 +1221,7 @@ pub fn run(
     }
     if let PrReviewHandoffCommand::TestChanges(a) = &args.command {
         return test_integrity::preview(
-            &runner,
+            runner,
             &ctx,
             a.id,
             &a.expected_head,
@@ -1180,7 +1237,7 @@ pub fn run(
         PrReviewHandoffCommand::Surrender(a) => a.id,
         PrReviewHandoffCommand::Recover(a) => a.id,
     };
-    let view = pr_view::compute(&runner, &ctx, id)?;
+    let view = pr_view::compute(runner, &ctx, id)?;
     let repository = super::pr_comments::github_repo_slug_from_url(&view.url).ok_or_else(|| {
         fail(
             "review_assignment_invalid",
@@ -1191,17 +1248,18 @@ pub fn run(
         .head_sha
         .as_deref()
         .ok_or_else(|| fail("review_assignment_invalid", "provider head is missing"))?;
+    let mut validated = None;
     if let PrReviewHandoffCommand::Check(a) = &args.command {
         require_head(head, &a.expected_head)?;
-        test_integrity::validate_for_check(
-            &runner,
+        validated = test_integrity::validate_for_check(
+            runner,
             &ctx,
             id,
             head,
             view.body.as_deref().unwrap_or_default(),
         )?;
     }
-    let state = pr_review::read_review_loop_state_view(&runner, &ctx, &repository, id)?;
+    let state = pr_review::read_review_loop_state_view(runner, &ctx, &repository, id)?;
     let mut chain = state.chain;
     let mut status = match latest(&chain) {
         Some(h) if h.returned_reason.is_some() => "returned-to-coordinator",
@@ -1210,10 +1268,10 @@ pub fn run(
     };
     let (base, base_ref) = match &args.command {
         PrReviewHandoffCommand::Assign(_) => {
-            let (sha, name) = provider_base_scope(&runner, &ctx, id)?;
+            let (sha, name) = provider_base_scope(runner, &ctx, id)?;
             (sha, Some(name))
         }
-        _ => (provider_base(&runner, &ctx, id)?, None),
+        _ => (provider_base(runner, &ctx, id)?, None),
     };
     let mut proposed = None;
     let mut sync_carry_over = None;
@@ -1253,7 +1311,7 @@ pub fn run(
             sync_carry_over = recorded_carry_over(&chain, head).cloned();
             if status == "awaiting-designated-review" {
                 approval = inspection::published(
-                    &runner,
+                    runner,
                     &ctx,
                     id,
                     &view.url,
@@ -1275,13 +1333,13 @@ pub fn run(
                 ));
             }
             let admission = admit_published(
-                &runner,
+                runner,
                 &ctx,
                 id,
                 &view.url,
                 head,
                 &chain,
-                (state.handoff_created_at.as_deref(), None),
+                (state.handoff_created_at.as_deref(), None, validated),
             )?;
             approval_policy = approval_policy.requiring(a.approval_policy);
             admission.require_policy(approval_policy)?;
@@ -1292,7 +1350,7 @@ pub fn run(
                 && !global.dry_run
             {
                 chain = pr_review::append_review_state_payload(
-                    &runner,
+                    runner,
                     &ctx,
                     pr_review::ReviewStateAppend {
                         repository: &repository,
@@ -1511,7 +1569,7 @@ pub fn run(
         };
         if !global.dry_run {
             chain = pr_review::append_review_state_payload(
-                &runner,
+                runner,
                 &ctx,
                 pr_review::ReviewStateAppend {
                     repository: &repository,
@@ -1567,6 +1625,7 @@ pub fn run(
         approval_policy,
         approval,
     };
+    let payload = call_budget::settle(runner, Ok(payload))?;
     Ok(emit_success(schema(), payload, format, |p| {
         if let Some(approval) = &p.approval {
             println!("{} ({}): {}", p.status, approval.state.as_str(), p.url);

@@ -213,17 +213,19 @@ JSON
       echo '{{"sha":"{OLD}"}}'; exit 0
     fi
     cat "${{TEST_INTEGRITY_DIFF:-/dev/null}}"; exit 0 ;;
-  "api repos/acme/widgets/contents/tests/test_sample.py?ref={OLD}")
+  "api repos/acme/widgets/contents/docs/test-changes.md?ref={HEAD}")
+    cat "$TEST_INTEGRITY_FILES_DIR/declaration-content.json"; exit $? ;;
+  "api repos/acme/widgets/contents/"*"?ref={OLD}")
     cat "$TEST_INTEGRITY_FILES_DIR/base-content.json"; exit $? ;;
-  "api repos/acme/widgets/contents/tests/test_sample.py?ref={HEAD}")
+  "api repos/acme/widgets/contents/"*"?ref={HEAD}")
     cat "$TEST_INTEGRITY_FILES_DIR/head-content.json"; exit $? ;;
   "api repos/acme/widgets/git/blobs/"*)
     cat "$TEST_INTEGRITY_FILES_DIR/${{2##*/}}.json"; exit $? ;;
   "api repos/acme/widgets/pulls/7/files?"*)
     if [ -n "${{TEST_INTEGRITY_FILES_DIR:-}}" ]; then
-      case "$2" in
-        *per_page=100*) cat "$TEST_INTEGRITY_FILES_DIR/metadata-page${{2##*page=}}.json" ;;
-        *) cat "$TEST_INTEGRITY_FILES_DIR/patch-page${{2##*page=}}.json" ;;
+      case "$*" in
+        *'$keep'*) cat "$TEST_INTEGRITY_FILES_DIR/patch-page${{2##*page=}}.json" ;;
+        *) cat "$TEST_INTEGRITY_FILES_DIR/metadata-page${{2##*page=}}.json" ;;
       esac
       exit $?
     fi
@@ -2441,6 +2443,9 @@ mod wrong_reviewer;
 mod persistence;
 
 mod current_contract;
+
+#[path = "pr_review_handoff/call_budget.rs"]
+mod call_budget;
 
 #[test]
 fn inspect_long_reply_history_preserves_reads_and_bounded_overlap() {

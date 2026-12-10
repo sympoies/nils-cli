@@ -69,15 +69,18 @@ fn api(ctx: &ProviderContext, endpoint: String, extra: &[&str]) -> BackendCall {
     BackendCall::new(BackendProgram::Gh, argv)
 }
 
-/// Re-read mutable provider metadata after reading the immutable comparison.
-fn comparison<R: BackendRunner>(
+/// A completed comparison. `check` validates it once and admits with it, and
+/// the merge gate's pre-merge recheck reuses the one its gate admitted.
+#[derive(Debug)]
+pub struct Comparison(Subject, String, Vec<diff::Finding>);
+
+fn read_subject<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     number: u64,
-    head: &str,
-) -> Result<(Subject, String, Vec<diff::Finding>), ForgeError> {
+) -> Result<Subject, ForgeError> {
     let repo = ctx.repo.as_deref().ok_or_else(incomplete)?;
-    let subject_call = api(
+    let call = api(
         ctx,
         format!("repos/{repo}/pulls/{number}"),
         &[
@@ -85,11 +88,37 @@ fn comparison<R: BackendRunner>(
             "{head: .head.sha, base: .base.sha, author: .user.login, body: (.body // \"\"), changed_files: .changed_files}",
         ],
     );
-    let read_subject = || -> Result<Subject, ForgeError> {
-        serde_json::from_str(&runner.run(&subject_call).map_err(|_| incomplete())?.stdout)
-            .map_err(|_| incomplete())
-    };
-    let mut subject = read_subject()?;
+    serde_json::from_str(&runner.run(&call).map_err(|_| incomplete())?.stdout)
+        .map_err(|_| incomplete())
+}
+
+/// Refuse when mutable provider metadata moved since `subject` was read.
+fn unchanged<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    number: u64,
+    subject: &Subject,
+) -> Result<(), ForgeError> {
+    let mut fresh = read_subject(runner, ctx, number)?;
+    fresh.file_declaration = subject.file_declaration.clone();
+    if &fresh != subject {
+        return Err(error(
+            "test_changes_incomplete",
+            "PR head, base, author or declaration changed during test-change admission",
+            None,
+        ));
+    }
+    Ok(())
+}
+
+/// Re-read mutable provider metadata after reading the immutable comparison.
+fn comparison<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    number: u64,
+    head: &str,
+) -> Result<(Subject, String, Vec<diff::Finding>), ForgeError> {
+    let mut subject = read_subject(runner, ctx, number)?;
     if subject.head != head
         || !super::valid_sha(head)
         || !super::valid_sha(&subject.base)
@@ -103,15 +132,7 @@ fn comparison<R: BackendRunner>(
     } else {
         provenance::ordinary_comparison(runner, ctx, number, &subject)?
     };
-    let mut fresh = read_subject()?;
-    fresh.file_declaration = subject.file_declaration.clone();
-    if fresh != subject {
-        return Err(error(
-            "test_changes_incomplete",
-            "PR head, base, author or declaration changed during test-change admission",
-            None,
-        ));
-    }
+    unchanged(runner, ctx, number, &subject)?;
     Ok((subject, patch, findings))
 }
 
@@ -195,25 +216,29 @@ pub(super) fn preview<R: BackendRunner>(
 }
 
 /// Validate a malformed declaration against the immutable provider comparison.
+/// The comparison it needed is returned so admission does not repeat it.
 pub(super) fn validate_for_check<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     number: u64,
     head: &str,
     body: &str,
-) -> Result<(), ForgeError> {
+) -> Result<Option<Comparison>, ForgeError> {
     if validate_declarations(body).is_ok()
         && !declarations(body)
             .lines()
             .any(|line| line.trim().starts_with("Declaration file:"))
     {
-        return Ok(());
+        return Ok(None);
     }
-    let (subject, _, findings) = comparison(runner, ctx, number, head)?;
-    validate_subject(&subject, &findings)
+    let (subject, patch, findings) = comparison(runner, ctx, number, head)?;
+    validate_subject(&subject, &findings)?;
+    Ok(Some(Comparison(subject, patch, findings)))
 }
 
 /// Runs only after ordinary designated-review identity, interval and PASS checks.
+/// A comparison already read for `head` is reused once its subject is
+/// confirmed unchanged. The admitted comparison is returned for reuse.
 pub(super) fn ensure<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
@@ -221,15 +246,22 @@ pub(super) fn ensure<R: BackendRunner>(
     head: &str,
     review_author: &str,
     report: &str,
-) -> Result<(), ForgeError> {
-    let (subject, patch, findings) = comparison(runner, ctx, number, head)?;
+    validated: Option<Comparison>,
+) -> Result<Comparison, ForgeError> {
+    let (subject, patch, findings) = match validated {
+        Some(Comparison(subject, patch, findings)) if subject.head == head => {
+            unchanged(runner, ctx, number, &subject)?;
+            (subject, patch, findings)
+        }
+        _ => comparison(runner, ctx, number, head)?,
+    };
     validate_subject(&subject, &findings)?;
     let declarations = combined_declarations(&subject);
     let rows = declared_rows(&declarations);
     let reproduce = test_only_evidence(&subject.body).is_some();
     if findings.is_empty() && provenance::summary(&patch).is_none() && !reproduce {
         warn(&row_warnings(&findings, &rows));
-        return Ok(());
+        return Ok(Comparison(subject, patch, findings));
     }
     let missing: Vec<_> = findings
         .iter()
@@ -319,7 +351,7 @@ pub(super) fn ensure<R: BackendRunner>(
             )),
         ));
     }
-    Ok(())
+    Ok(Comparison(subject, patch, findings))
 }
 
 fn expected_row(path: &str, kind: &str) -> String {

@@ -34,19 +34,28 @@ pub(super) fn files(patch: &str) -> Vec<Value> {
 
 pub(super) fn page(files: &[Value], endpoint: &str, argv: &[String]) -> Value {
     let page: usize = endpoint.rsplit("page=").next().unwrap().parse().unwrap();
-    let size = if endpoint.contains("per_page=1&") {
-        1
-    } else {
-        100
+    let start = (page - 1) * 100;
+    let mut batch = files[start..(start + 100).min(files.len())].to_vec();
+    keep_patches(&mut batch, argv);
+    json!(batch)
+}
+
+/// Emulate gh's `--jq` patch filters: drop every patch, or keep only the
+/// listed `$keep` slots of the page.
+pub(super) fn keep_patches(batch: &mut [Value], argv: &[String]) {
+    let Some(filter) = argv.iter().find(|arg| arg.contains("del(.patch)")) else {
+        return;
     };
-    let start = (page - 1) * size;
-    let mut batch = files[start..(start + size).min(files.len())].to_vec();
-    if argv.iter().any(|arg| arg == "map(del(.patch))") {
-        for file in &mut batch {
+    let keep: Vec<usize> = filter
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .map(|(list, _)| list.split(',').map(|slot| slot.parse().unwrap()).collect())
+        .unwrap_or_default();
+    for (slot, file) in batch.iter_mut().enumerate() {
+        if !keep.contains(&slot) {
             file.as_object_mut().unwrap().remove("patch");
         }
     }
-    json!(batch)
 }
 
 /// Pinned content and blob responses for the small synthetic comparisons.

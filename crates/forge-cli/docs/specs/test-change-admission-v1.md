@@ -275,9 +275,17 @@ also name the affected paths. There is no silent bypass.
 
 Complete PR-file enumeration enforces `provider_file_count` below 3,000 in both
 modes. Ordinary inspection reads 100-file metadata pages with patches removed,
-then requests a bounded single-file patch only when either the old or new path
-has a supported source extension. Missing source patches are reconstructed from
+then rereads each 100-file page that holds a path with a supported source
+extension (old or new) once, keeping bounded patches only for those paths. A
+patch page whose response exceeds the backend ceiling is `diff_bytes` and names
+the page's source paths. Missing source patches are reconstructed from
 verified immutable blobs using the same procedure as residual provenance patches.
+
+`pr review-handoff check` runs this comparison once: when it validates the
+declaration before the review gate, admission reuses that comparison after a
+fresh subject read confirms the PR head, base and body are unchanged; a change
+is `test_changes_incomplete`. Provider calls are bounded per run by the
+[provider call budget](forge-review-state-v1.md#provider-call-budget).
 
 Scoped inspection of modified files reads verified UTF-8 blobs by immutable
 merge-base and head, even when the provider supplies a patch. Whole-file

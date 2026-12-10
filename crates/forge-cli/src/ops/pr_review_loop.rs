@@ -14,6 +14,7 @@ use crate::cli::{
 use crate::envelope::{emit_success, emit_success_with_warnings};
 use crate::error::ForgeError;
 use crate::ops::pr_comments::github_repo_slug_from_url;
+use crate::ops::pr_review_handoff::test_integrity::Comparison as TestChangeComparison;
 use crate::ops::{pr_comment, pr_review, pr_view, review_state};
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
 use crate::rate_limit::default_runner;
@@ -884,6 +885,8 @@ fn emit_extend_dry_run(ctx: &ProviderContext, format: OutputFormat) -> Result<i3
     )
 }
 
+/// `admitted` carries the designated-review test-change comparison from the
+/// merge gate to its pre-merge recheck (see `pr_review_handoff::ensure_published`).
 pub fn ensure_merge_ready<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
@@ -891,6 +894,7 @@ pub fn ensure_merge_ready<R: BackendRunner>(
     number: u64,
     expected_head: &str,
     require_ledger: bool,
+    admitted: &mut Option<TestChangeComparison>,
 ) -> Result<Option<ReviewLoopMergeGate>, ForgeError> {
     let repository = github_repo_slug_from_url(pr_url).ok_or_else(|| {
         ForgeError::software(
@@ -908,6 +912,7 @@ pub fn ensure_merge_ready<R: BackendRunner>(
         expected_head,
         &state_view.chain,
         state_view.handoff_created_at.as_deref(),
+        admitted,
     )?;
     let Some(state) = review_state::latest_review_loop_state(&state_view.chain) else {
         if require_ledger {
@@ -1004,17 +1009,18 @@ pub fn recheck_merge_ready<R: BackendRunner>(
     number: u64,
     expected_head: &str,
     previous: &ReviewLoopMergeGate,
+    admitted: &mut Option<TestChangeComparison>,
 ) -> Result<ReviewLoopMergeGate, ForgeError> {
-    let current = ensure_merge_ready(runner, ctx, pr_url, number, expected_head, true)?
+    let current = ensure_merge_ready(runner, ctx, pr_url, number, expected_head, true, admitted)?
         .ok_or_else(|| {
-            ForgeError::validation(
-                schema_err(),
-                "review_state_conflict",
-                "the review-loop state disappeared before merge; a concurrent ledger write \
+        ForgeError::validation(
+            schema_err(),
+            "review_state_conflict",
+            "the review-loop state disappeared before merge; a concurrent ledger write \
                  raced this delivery, so re-run it to re-read the chain",
-                None,
-            )
-        })?;
+            None,
+        )
+    })?;
     if current.state_tip_digest != previous.state_tip_digest {
         return Err(ForgeError::validation(
             schema_err(),
@@ -3850,6 +3856,7 @@ mod tests {
             PR,
             HEAD,
             false,
+            &mut None,
         )
         .expect("no ledger is allowed when not required");
 
@@ -3866,6 +3873,7 @@ mod tests {
             PR,
             HEAD,
             true,
+            &mut None,
         )
         .expect_err("bounded delivery needs a ledger");
 
@@ -3894,8 +3902,16 @@ mod tests {
     #[test]
     fn merge_gate_rejects_a_pull_request_url_without_a_repo_slug() {
         let runner = FakeGitHub::new(HEAD);
-        let error = ensure_merge_ready(&runner, &github_ctx(), "not-a-url", PR, HEAD, false)
-            .expect_err("unusable URL");
+        let error = ensure_merge_ready(
+            &runner,
+            &github_ctx(),
+            "not-a-url",
+            PR,
+            HEAD,
+            false,
+            &mut None,
+        )
+        .expect_err("unusable URL");
 
         assert_eq!(error.kind(), "software_error");
     }
@@ -3912,6 +3928,7 @@ mod tests {
             PR,
             HEAD,
             true,
+            &mut None,
         )
         .expect_err("hard stop blocks merge");
 
@@ -3935,6 +3952,7 @@ mod tests {
             PR,
             NEXT_HEAD,
             true,
+            &mut None,
         )
         .expect_err("ledger head mismatch");
 
@@ -3966,6 +3984,7 @@ mod tests {
             PR,
             HEAD,
             true,
+            &mut None,
         )
         .expect_err("blocking findings stay open");
 
@@ -4001,6 +4020,7 @@ mod tests {
             PR,
             HEAD,
             true,
+            &mut None,
         )
         .expect("clean ledger")
         .expect("gate present");
@@ -4025,6 +4045,7 @@ mod tests {
             PR,
             HEAD,
             true,
+            &mut None,
         )
         .expect("gate")
         .expect("gate present");
@@ -4036,6 +4057,7 @@ mod tests {
             PR,
             HEAD,
             &previous,
+            &mut None,
         )
         .expect("tip unchanged");
 
@@ -4063,6 +4085,7 @@ mod tests {
             PR,
             HEAD,
             &previous,
+            &mut None,
         )
         .expect_err("tip moved");
 

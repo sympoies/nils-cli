@@ -297,6 +297,37 @@ GitHub's trusted provider ledger; other providers fail closed when assigned.
   that contains the new record kind or a handoff `base_ref`. The fleet must
   run this release before the first live carry-over or assignment writes one.
 
+#### Provider call budget
+
+`inspect`, `check` and `pr merge` count every provider call of one run,
+including REST reads, GraphQL calls and rate-limit retries; the free
+rate-limit probe is not counted. The ceiling is `FORGE_CLI_MAX_PROVIDER_CALLS`
+(default 2000). The call that would exceed it is not sent: the run exits 69 with
+`provider_call_budget_exhausted`, detail
+`calls=<n>; ceiling=<c>; env=FORGE_CLI_MAX_PROVIDER_CALLS; retryable=false`.
+Every later call in that run is refused too, so a merge is never sent after the
+budget runs out, and the refusal replaces any error a caller derived from the
+refused call.
+
+`pr merge` runs the test-change comparison once. Its pre-merge recheck re-reads
+the PR subject and reuses the comparison the gate admitted when the head, base,
+author and body are unchanged. Once every gate has cleared, the budget stops
+counting: the merge, the merge-commit read and any merge-queue wait are not
+counted, so a sent merge is never reported as refused. A refusal recorded before
+that point still blocks the merge.
+
+With the rate-limit gate enabled (`FORGE_CLI_RATE_LIMIT_GATE` not `off`), the
+run reads GitHub's `core` budget before its first counted `gh` call and every 50
+counted calls. At or below `FORGE_CLI_CORE_MIN_REMAINING` (default 1000) it
+stops before the next call with `provider_rate_limit_low` (exit 69), detail
+`remaining=<n>; floor=<f>; reset=<epoch|unknown>;
+env=FORGE_CLI_CORE_MIN_REMAINING; retryable=true`. It never waits: the budget is
+shared by every process on the account. A missing or unreadable probe does not
+block; the ceiling stays the backstop.
+
+The budget only refuses. It never admits a review, changes a finding or skips a
+gate, and commands outside these three keep their existing behaviour.
+
 #### Surrender and recovery
 
 - `surrender <id> --expected-head <sha> --expected-state <digest>` is a

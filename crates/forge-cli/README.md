@@ -651,6 +651,11 @@ It requires a current-head published review and a reviewer-owned closed ledger;
 mailbox verdicts never replace provider evidence. See the
 [handoff contract](docs/specs/forge-cli-spec-v1.md#pr-review-handoff-assign--inspect--check--surrender--recover)
 for assignment, writer fencing, generation-bound surrender/recovery, and privacy boundaries.
+`inspect`, `check` and `pr merge` stop with exit 69 after
+`FORGE_CLI_MAX_PROVIDER_CALLS` (default 2000) provider calls
+(`provider_call_budget_exhausted`) or when GitHub's remaining core budget is at
+or below `FORGE_CLI_CORE_MIN_REMAINING` (default 1000, `provider_rate_limit_low`);
+see the [provider call budget](docs/specs/forge-review-state-v1.md#provider-call-budget).
 
 If the assigned review publisher is unavailable, the recorded coordinator can
 use `recover --reason publisher-unavailable --expected-head <sha> --expected-state
