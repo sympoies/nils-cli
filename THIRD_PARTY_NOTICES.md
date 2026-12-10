@@ -3,7 +3,7 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `d81b39ec90c6e856315445aee200b1b4cbdde6cf2a2b634354fdccf325f38944`
+- Cargo.lock SHA256: `0077cbfe745b32eb29d98bb6a125e996561750ccf4ae6ddecfc64bd1d75eeb39`
 - Third-party crates (`source != null`): 482
 
 ## Notice Extraction Policy
@@ -654,9 +654,9 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### ctrlc 3.5.3
+### ctrlc 3.5.4
 
-- License: `MIT/Apache-2.0`
+- License: `MIT OR Apache-2.0`
 - Source: `crates.io`
 - Notice files: No explicit NOTICE file discovered.
 - License file references:
@@ -1095,7 +1095,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### getrandom 0.4.3
+### getrandom 0.4.4
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -1122,7 +1122,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### graphql-tools 0.5.14
+### graphql-tools 0.5.15
 
 - License: `MIT`
 - Source: `crates.io`
@@ -1502,7 +1502,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `COPYING`
   - `UNLICENSE`
 
-### jiff 1.0.3
+### jiff 1.1.1
 
 - License: `Unlicense OR MIT`
 - Source: `crates.io`
@@ -1522,7 +1522,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `COPYING`
   - `UNLICENSE`
 
-### jiff-core 1.1.0
+### jiff-core 1.1.1
 
 - License: `Unlicense OR MIT`
 - Source: `crates.io`
@@ -1542,7 +1542,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `COPYING`
   - `UNLICENSE`
 
-### jiff-static 1.0.3
+### jiff-static 1.1.1
 
 - License: `Unlicense OR MIT`
 - Source: `crates.io`
@@ -2435,7 +2435,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - Notice files: No explicit NOTICE file discovered.
 - License file reference: none declared
 
-### r-efi 6.0.0
+### r-efi 7.2.0
 
 - License: `MIT OR Apache-2.0 OR LGPL-2.1-or-later`
 - Source: `crates.io`
@@ -2666,7 +2666,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-MIT`
   - `LICENSE-Apache-2.0_WITH_LLVM-exception`
 
-### rustls 0.23.46
+### rustls 0.23.48
 
 - License: `Apache-2.0 OR ISC OR MIT`
 - Source: `crates.io`
@@ -2924,7 +2924,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### sha2 0.11.1
+### sha2 0.11.3
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
