@@ -37,6 +37,13 @@ fn non_object_settings_refuse() {
 }
 
 #[test]
+fn trailing_input_refuses() {
+    for contents in ["{}x", "{}{}"] {
+        assert_refused(contents);
+    }
+}
+
+#[test]
 fn non_object_permissions_refuse() {
     for contents in [
         r#"{"permissions":[]}"#,
