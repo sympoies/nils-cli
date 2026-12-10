@@ -6,36 +6,34 @@ mod provenance_import;
 
 const DIFF: &str = "diff --git a/tests/test_sample.py b/tests/test_sample.py\nindex 1111111..2222222 100644\n--- a/tests/test_sample.py\n+++ b/tests/test_sample.py\n@@ -1,2 +1,3 @@\n-def test_exact():\n-    assert result == 42\n+@pytest.mark.skip(reason='pending')\n+def test_exact():\n+    assert result is not None\n";
 
-fn write_files(stub: &StubEnv, files: &[Value]) {
-    for (index, page) in files.chunks(100).enumerate() {
-        let metadata = page
-            .iter()
-            .cloned()
-            .map(|mut file| {
-                file.as_object_mut().unwrap().remove("patch");
-                file
-            })
-            .collect::<Vec<_>>();
-        fs::write(
-            stub.tempdir
-                .path()
-                .join(format!("metadata-page{}.json", index + 1)),
-            serde_json::to_vec(&metadata).unwrap(),
-        )
-        .unwrap();
-    }
-    for (index, file) in files.iter().enumerate().filter(|(_, file)| {
+/// Serve each page of 100 twice: as metadata without patches, and as the
+/// patch read that keeps only source patches, as gh's `--jq` filter does.
+pub(super) fn write_files(stub: &StubEnv, files: &[Value]) {
+    let source = |file: &Value| {
         file["filename"]
             .as_str()
             .is_some_and(|path| path.ends_with(".py") || path.ends_with(".go"))
-    }) {
-        fs::write(
-            stub.tempdir
-                .path()
-                .join(format!("patch-page{}.json", index + 1)),
-            json!([file]).to_string(),
-        )
-        .unwrap();
+    };
+    for (index, page) in files.chunks(100).enumerate() {
+        for (name, keep) in [("metadata", false), ("patch", true)] {
+            let page = page
+                .iter()
+                .cloned()
+                .map(|mut file| {
+                    if !(keep && source(&file)) {
+                        file.as_object_mut().unwrap().remove("patch");
+                    }
+                    file
+                })
+                .collect::<Vec<_>>();
+            fs::write(
+                stub.tempdir
+                    .path()
+                    .join(format!("{name}-page{}.json", index + 1)),
+                serde_json::to_vec(&page).unwrap(),
+            )
+            .unwrap();
+        }
     }
 }
 
@@ -348,17 +346,13 @@ fn preview_accepts_large_cleanup_without_fetching_non_test_patches() {
     );
     let calls = fs::read_to_string(stub.tempdir.path().join("calls.log")).unwrap();
     assert!(!calls.contains("/compare/"), "{calls}");
+    // One patch read, for the only page that holds the test files.
     let patches = calls
         .lines()
-        .filter(|line| line.contains("per_page=1&"))
+        .filter(|line| line.contains("$keep"))
         .collect::<Vec<_>>();
-    assert_eq!(patches.len(), 4);
-    assert!(
-        patches
-            .iter()
-            .all(|line| (2501..=2504).any(|index| line.contains(&format!("page={index} ")))),
-        "{patches:?}"
-    );
+    assert_eq!(patches.len(), 1, "{calls}");
+    assert!(patches[0].contains("per_page=100&page=26 "), "{patches:?}");
 }
 
 #[test]

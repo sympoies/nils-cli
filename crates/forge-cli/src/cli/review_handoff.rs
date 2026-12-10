@@ -13,10 +13,26 @@ pub enum PrReviewHandoffCommand {
     /// Persist or explicitly reassign review ownership with head/tip CAS.
     Assign(PrReviewHandoffAssignArgs),
     /// Read the persisted handoff without revealing mailbox addresses.
+    ///
+    /// Provider budget: at most FORGE_CLI_MAX_PROVIDER_CALLS (default 2000)
+    /// provider calls per run, then exit 69 with provider_call_budget_exhausted.
+    /// The free GitHub rate-limit endpoint is read before the first call and
+    /// every 50 calls; at or below FORGE_CLI_CORE_MIN_REMAINING (default 1000)
+    /// remaining core requests the run stops with provider_rate_limit_low
+    /// (exit 69) instead of waiting. An unreadable probe does not block, and
+    /// FORGE_CLI_RATE_LIMIT_GATE=off turns the floor off.
     Inspect(PrReviewHandoffInspectArgs),
     /// Print test-change findings and confirmation digest before any review exists.
     TestChanges(PrReviewHandoffTestChangesArgs),
     /// Require a published current-head passing review and closed ledger.
+    ///
+    /// Provider budget: at most FORGE_CLI_MAX_PROVIDER_CALLS (default 2000)
+    /// provider calls per run, then exit 69 with provider_call_budget_exhausted.
+    /// The free GitHub rate-limit endpoint is read before the first call and
+    /// every 50 calls; at or below FORGE_CLI_CORE_MIN_REMAINING (default 1000)
+    /// remaining core requests the run stops with provider_rate_limit_low
+    /// (exit 69) instead of waiting. An unreadable probe does not block, and
+    /// FORGE_CLI_RATE_LIMIT_GATE=off turns the floor off.
     Check(PrReviewHandoffCheckArgs),
     /// Reviewer-owned surrender of the current assignment generation.
     Surrender(PrReviewHandoffSurrenderArgs),

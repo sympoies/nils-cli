@@ -233,6 +233,13 @@ pub trait BackendRunner {
     ) -> Result<BackendOutput, ForgeError> {
         self.run_raw(call)
     }
+
+    /// The refusal a per-invocation provider call budget reached, if any. Ops
+    /// that opt in check it before reporting success, because a refused read
+    /// can be absorbed into an ordinary outcome on its way up.
+    fn call_budget_refusal(&self) -> Option<ForgeError> {
+        None
+    }
 }
 
 /// Blanket impl so a shared reference to a runner is itself a runner. Lets
@@ -262,6 +269,10 @@ impl<T: BackendRunner + ?Sized> BackendRunner for &T {
         timeout: Option<Duration>,
     ) -> Result<BackendOutput, ForgeError> {
         (**self).run_raw_with_timeout(call, timeout)
+    }
+
+    fn call_budget_refusal(&self) -> Option<ForgeError> {
+        (**self).call_budget_refusal()
     }
 }
 

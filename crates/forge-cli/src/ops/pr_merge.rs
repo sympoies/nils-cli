@@ -47,7 +47,7 @@ use crate::ops::repo_view::{self, RepoViewPayload};
 use crate::ops::required_check_gate::{CheckPresence, ensure_required_checks_green};
 use crate::ops::review_convergence::{self, ReviewConvergenceSnapshot};
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
-use crate::rate_limit::default_runner;
+use crate::rate_limit::{call_budget, default_runner};
 use crate::validations::{delivery_base_matches, git_status_porcelain, worktree_clean};
 
 pub const SCHEMA: &str = "pr.merge";
@@ -108,7 +108,9 @@ pub fn run(
     args: PrMergeArgs,
     format: OutputFormat,
 ) -> Result<i32, ForgeError> {
-    let runner = default_runner();
+    // The merge gate reads the whole pull request through the designated
+    // review, so it carries the provider call budget (sympoies/nils-cli#4568).
+    let runner = default_runner().with_call_budget();
     let workdir = std::env::current_dir().map_err(|e| {
         ForgeError::software(
             schema_err(),
@@ -116,7 +118,8 @@ pub fn run(
             Some(e.to_string()),
         )
     })?;
-    run_with(&runner, global, &args, format, &workdir, git_remote_url)
+    let outcome = run_with(&runner, global, &args, format, &workdir, git_remote_url);
+    call_budget::settle(&runner, outcome)
 }
 
 pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
@@ -173,6 +176,7 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
                 args.review_convergence,
             )?;
         }
+        call_budget::settle(runner, Ok(()))?;
         let call = build_dry_run_merge_call(&ctx, args.id, method, delete_branch);
         let payload = DryRunPayload::new(ctx.provider, &call).with_review_convergence(&policy);
         return Ok(emit_success(
@@ -197,7 +201,8 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             review_policy: &policy,
             hold_labels: &cfg.resolve_hold_labels(),
         },
-    )?;
+    );
+    let payload = call_budget::settle(runner, payload)?;
     Ok(emit_success(
         schema_version_for(BINARY, SCHEMA, SCHEMA_VERSION),
         payload,

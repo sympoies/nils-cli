@@ -1,0 +1,252 @@
+//! Provider call ceiling and low core-budget stop for the designated-review
+//! gate (sympoies/nils-cli#4568). Every fixture is a hermetic `gh` stub.
+use super::*;
+use pretty_assertions::assert_eq;
+
+const DECLARATION_FILE: &str = "docs/test-changes.md";
+
+fn calls(stub: &StubEnv) -> Vec<String> {
+    fs::read_to_string(stub.tempdir.path().join("calls.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Content and blob documents for one immutable source image.
+fn write_image(root: &std::path::Path, name: &str, source: &str) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha1::{Digest, Sha1};
+    let mut hash = Sha1::new();
+    hash.update(format!("blob {}\0", source.len()));
+    hash.update(source.as_bytes());
+    let sha = format!("{:x}", hash.finalize());
+    fs::write(
+        root.join(format!("{name}.json")),
+        json!({"type":"file", "sha":sha, "size":source.len()}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join(format!("{sha}.json")),
+        json!({"sha":sha, "size":source.len(), "encoding":"base64", "content":STANDARD.encode(source)})
+            .to_string(),
+    )
+    .unwrap();
+    sha
+}
+
+/// A finally-approved PR that changes `count` ordinary source files and keeps
+/// its test-change declaration in a committed file, so `check` validates the
+/// declaration before the review gate.
+fn large_approved_fixture(count: usize) -> StubEnv {
+    let stub = fixture(
+        HEAD,
+        &records(handoff(None), Some(HEAD)),
+        vec![review(HEAD, "pass")],
+    );
+    let root = stub.tempdir.path().to_path_buf();
+    write_image(&root, "base-content", "value = 1");
+    let head = write_image(&root, "head-content", "value = 2");
+    let declaration = write_image(&root, "declaration-content", "");
+    let mut files = vec![json!({"filename":DECLARATION_FILE, "status":"added",
+        "sha":declaration, "additions":0, "deletions":0})];
+    files.extend((0..count).map(|n| {
+        json!({"filename":format!("src/module{n:03}.py"), "status":"modified", "sha":head,
+            "additions":1, "deletions":1, "patch":"@@ -1 +1 @@\n-value = 1\n+value = 2"})
+    }));
+    super::test_integrity::write_files(&stub, &files);
+    let metadata = root.join("integrity.json");
+    fs::write(
+        &metadata,
+        json!({"head":HEAD, "base":OLD, "author":"contributor",
+            "body":format!("## Test changes\n\nDeclaration file: {DECLARATION_FILE}\n"),
+            "changed_files":files.len()})
+        .to_string(),
+    )
+    .unwrap();
+    let view = root.join("view.json");
+    fs::write(
+        &view,
+        json!({"number":7,"url":"https://github.com/acme/widgets/pull/7","state":"OPEN",
+            "isDraft":false,"title":"example","headRefName":"feat/example","headRefOid":HEAD,
+            "headRepository":{"name":"widgets"},"baseRefName":"main","mergeable":"MERGEABLE",
+            "mergedAt":"","mergeCommit":null,"labels":[],
+            "body":format!("## Test changes\n\nDeclaration file: {DECLARATION_FILE}\n"),
+            "closingIssuesReferences":[]})
+        .to_string(),
+    )
+    .unwrap();
+    stub.env("TEST_INTEGRITY_FILES_DIR", root.to_string_lossy())
+        .env("TEST_INTEGRITY_METADATA", metadata.to_string_lossy())
+        .env("TEST_PR_VIEW", view.to_string_lossy())
+}
+
+#[test]
+fn large_finally_approved_check_reads_each_file_page_and_comparison_once() {
+    let stub = large_approved_fixture(250);
+    let output = check(&stub, HEAD);
+    assert_eq!(output.code, 0, "{} {}", output.stdout, output.stderr);
+    assert_eq!(parse_envelope(&output.stdout)["data"]["status"], "reviewed");
+    let calls = calls(&stub);
+    let file_reads = calls
+        .iter()
+        .filter(|call| call.contains("/pulls/7/files?"))
+        .count();
+    // Declaration file and comparison metadata (3 + 3 pages) plus 3 patch
+    // pages; never one read per file.
+    assert_eq!(file_reads, 9, "{calls:#?}");
+    // Two subject reads bracket the one comparison; admission re-reads the
+    // subject once instead of repeating the comparison.
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.contains("author: .user.login"))
+            .count(),
+        3
+    );
+    // 2528 before sympoies/nils-cli#4568; the four content and blob reads per
+    // source file now dominate.
+    assert_eq!(calls.len(), 1021);
+}
+
+/// A small PR (29 source files) is bounded by the same shape: one metadata
+/// and one patch page, one comparison, and four image reads per modified source
+/// file. Before sympoies/nils-cli#4568 the comparison ran twice with one
+/// single-file read per source file (about ten calls per file).
+#[test]
+fn small_finally_approved_check_makes_one_comparison() {
+    let stub = large_approved_fixture(29);
+    let output = check(&stub, HEAD);
+    assert_eq!(output.code, 0, "{} {}", output.stdout, output.stderr);
+    let calls = calls(&stub);
+    let file_reads = calls
+        .iter()
+        .filter(|call| call.contains("/pulls/7/files?"))
+        .count();
+    assert_eq!(file_reads, 3, "{calls:#?}");
+    // Base and head content reads per source file; each is followed by a blob read.
+    let content_reads = calls
+        .iter()
+        .filter(|call| call.contains("/contents/src/"))
+        .count();
+    assert_eq!(content_reads, 29 * 2, "{calls:#?}");
+    assert_eq!(calls.len(), 131, "{calls:#?}");
+}
+
+#[test]
+fn call_ceiling_stops_large_comparison_with_a_stable_refusal() {
+    let stub = large_approved_fixture(250).env("FORGE_CLI_MAX_PROVIDER_CALLS", "40");
+    let output = check(&stub, HEAD);
+    assert_refusal(&output, 69, "provider_call_budget_exhausted");
+    let error = &parse_envelope(&output.stdout)["error"];
+    assert_eq!(error["code"], "provider_call_budget_exhausted");
+    assert_eq!(
+        error["details"]["detail"],
+        "calls=40; ceiling=40; env=FORGE_CLI_MAX_PROVIDER_CALLS; retryable=false"
+    );
+    assert_eq!(calls(&stub).len(), 40);
+}
+
+/// A provider whose ledger pagination never reaches a terminal page: every
+/// page reports another one behind a fresh cursor.
+fn endless_pagination_stub() -> StubEnv {
+    let stub = StubEnv::new();
+    let log = stub.tempdir.path().join("calls.log");
+    let view = json!({"number":7,"url":"https://github.com/acme/widgets/pull/7","state":"OPEN",
+        "isDraft":false,"title":"example","headRefName":"feat/example","headRefOid":HEAD,
+        "headRepository":{"name":"widgets"},"baseRefName":"main","mergeable":"MERGEABLE",
+        "mergedAt":"","mergeCommit":null,"labels":[],"body":"","closingIssuesReferences":[]});
+    let script = format!(
+        r#"#!/bin/sh
+echo "$*" >> "{log}"
+case "$1 $2" in
+  "pr view") cat <<'JSON'
+{view}
+JSON
+    exit 0 ;;
+  "api graphql")
+    page=$(wc -l < "{log}")
+    printf '{{"data":{{"viewer":{{"login":"review-app[bot]"}},"repository":{{"pullRequest":{{"headRefOid":"{HEAD}","comments":{{"nodes":[],"pageInfo":{{"hasNextPage":true,"endCursor":"cursor-%s"}}}},"reviews":{{"nodes":[],"pageInfo":{{"hasNextPage":true,"endCursor":"cursor-%s"}}}}}}}}}}}}\n' "$page" "$page"
+    exit 0 ;;
+esac
+exit 99
+"#,
+        log = log.display()
+    );
+    stub.gh_stub(&script)
+        .env("AGENT_SESSION_ID", "worker-session")
+        .env("FORGE_CLI_MAX_PROVIDER_CALLS", "25")
+}
+
+#[test]
+fn never_terminating_provider_pagination_hits_the_ceiling() {
+    let stub = endless_pagination_stub();
+    let output = check(&stub, HEAD);
+    assert_refusal(&output, 69, "provider_call_budget_exhausted");
+    let calls = calls(&stub);
+    assert_eq!(calls.len(), 25, "{calls:#?}");
+    // Each page asked for a new cursor: the ceiling, not a repeated page, ends it.
+    assert!(calls[2..].iter().all(|call| call.contains("after=cursor-")));
+}
+
+#[test]
+fn low_core_remaining_stops_before_any_repository_call() {
+    let stub = StubEnv::new();
+    let log = stub.tempdir.path().join("calls.log");
+    let script = format!(
+        r#"#!/bin/sh
+echo "$*" >> "{log}"
+if [ "$1 $2" = "api rate_limit" ]; then
+  echo '{{"resources":{{"core":{{"limit":5000,"remaining":10,"reset":1767225600}},"graphql":{{"limit":5000,"remaining":4000,"reset":1767225600}}}}}}'
+  exit 0
+fi
+exit 99
+"#,
+        log = log.display()
+    );
+    let stub = stub
+        .gh_stub(&script)
+        .env("FORGE_CLI_RATE_LIMIT_GATE", "on")
+        .env("AGENT_SESSION_ID", "worker-session");
+    for command in [
+        &["check", "7", "--expected-head", HEAD][..],
+        &["inspect", "7"],
+    ] {
+        let mut args = vec![
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "--format",
+            "json",
+            "pr",
+            "review-handoff",
+        ];
+        args.extend_from_slice(command);
+        let output = run_forge_cli(&stub, &args);
+        assert_refusal(&output, 69, "provider_rate_limit_low");
+        let error = &parse_envelope(&output.stdout)["error"];
+        assert_eq!(
+            error["details"]["detail"],
+            "remaining=10; floor=1000; reset=1767225600; env=FORGE_CLI_CORE_MIN_REMAINING; retryable=true"
+        );
+    }
+    let calls = calls(&stub);
+    assert!(
+        calls.iter().all(|call| call == "api rate_limit"),
+        "{calls:#?}"
+    );
+}
+
+#[test]
+fn ordinary_finally_approved_check_call_count_is_pinned() {
+    let stub = fixture(
+        HEAD,
+        &records(handoff(None), Some(HEAD)),
+        vec![review(HEAD, "pass")],
+    );
+    let output = check(&stub, HEAD);
+    assert_eq!(output.code, 0, "{} {}", output.stdout, output.stderr);
+    let calls = calls(&stub);
+    assert_eq!(calls.len(), 8, "{calls:#?}");
+}

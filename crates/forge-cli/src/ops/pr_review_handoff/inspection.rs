@@ -41,7 +41,7 @@ pub(super) fn published<R: BackendRunner + Sync>(
         url,
         head,
         chain,
-        (handoff_created_at, Some(&prefetch)),
+        (handoff_created_at, Some(&prefetch), None),
     )
     .and_then(|admission| {
         admission.require_policy(latest(chain).map(|h| h.approval_policy).unwrap_or_default())?;

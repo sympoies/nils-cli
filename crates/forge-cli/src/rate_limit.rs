@@ -56,6 +56,9 @@ use crate::error::ForgeError;
 use crate::ops::pr_wait_checks::{Clock, SystemClock};
 use nils_common::forge_identity::QuotaScope;
 
+pub mod call_budget;
+use call_budget::CallBudget;
+
 /// `error.kind` emitted by the backend when a call is throttled. The gate keys
 /// its reactive retry off this discriminator.
 pub const RATE_LIMITED_KIND: &str = "backend_rate_limited";
@@ -191,7 +194,12 @@ pub struct RateLimitedRunner<R, C> {
     probe_cache: Mutex<HashMap<String, (Instant, u64)>>,
     /// Resolves the identity whose reading other processes may reuse.
     quota_scope: fn(&BackendCall) -> Option<QuotaScope>,
+    /// Per-invocation call ceiling and core floor, for ops that opt in.
+    budget: Option<CallBudget>,
 }
+
+/// The live runner [`default_runner`] builds.
+pub type DefaultRunner = RateLimitedRunner<ProcessRunner, SystemClock>;
 
 /// The default backend runner for every production op `run()` entrypoint, and
 /// the sole sanctioned way to build a live runner. It wraps a real
@@ -205,7 +213,7 @@ pub struct RateLimitedRunner<R, C> {
 /// (and when disabled via `FORGE_CLI_RATE_LIMIT_GATE=off`), so wrapping every
 /// op is safe. A guard test enforces that ops use this factory rather than a
 /// bare runner.
-pub fn default_runner() -> RateLimitedRunner<ProcessRunner, SystemClock> {
+pub fn default_runner() -> DefaultRunner {
     let mut runner = RateLimitedRunner::new(ProcessRunner, SystemClock, GateConfig::from_env());
     runner.quota_scope = crate::identity::quota_scope;
     runner
@@ -219,7 +227,20 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
             config,
             probe_cache: Mutex::new(HashMap::new()),
             quota_scope: |_| None,
+            budget: None,
         }
+    }
+
+    /// Opt this invocation into the provider call ceiling and the core-budget
+    /// floor resolved from the environment (see [`call_budget`]).
+    pub fn with_call_budget(self) -> Self {
+        let budget = CallBudget::from_env(self.config.enabled);
+        self.with_budget(budget)
+    }
+
+    pub fn with_budget(mut self, budget: CallBudget) -> Self {
+        self.budget = Some(budget);
+        self
     }
 
     fn should_gate(&self, call: &BackendCall) -> bool {
@@ -380,6 +401,14 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
         timeout: Option<Duration>,
         run: impl Fn(&BackendCall, Option<Duration>) -> Result<T, ForgeError>,
     ) -> Result<T, ForgeError> {
+        // Every attempt, the reactive retry included, counts against the
+        // opted-in budget; ungated REST calls count too.
+        let run = |call: &BackendCall, timeout: Option<Duration>| {
+            if let Some(budget) = &self.budget {
+                budget.admit(&self.inner, call)?;
+            }
+            run(call, timeout)
+        };
         if !self.should_gate(call) {
             return run(call, timeout);
         }
@@ -434,6 +463,10 @@ impl<R: BackendRunner, C: Clock> BackendRunner for RateLimitedRunner<R, C> {
         self.gated(call, timeout, |c, remaining| {
             self.inner.run_raw_with_timeout(c, remaining)
         })
+    }
+
+    fn call_budget_refusal(&self) -> Option<ForgeError> {
+        self.budget.as_ref().and_then(CallBudget::refusal)
     }
 }
 

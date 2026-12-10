@@ -40,12 +40,17 @@ fn ordinary_cleanup_ignores_large_non_test_deletions() {
     assert!(findings.is_empty());
     let calls = fixture.calls.borrow();
     assert!(!calls.iter().any(|call| call.contains("/compare/")));
+    // 26 metadata pages, then one patch read for the page holding the tests.
+    assert_eq!(
+        calls.iter().filter(|call| call.contains("/files?")).count(),
+        27
+    );
     assert_eq!(
         calls
             .iter()
-            .filter(|call| call.contains("per_page=1&"))
+            .filter(|call| call.ends_with("&page=26"))
             .count(),
-        4
+        2
     );
 }
 
@@ -110,24 +115,15 @@ impl BackendRunner for ImportFixture {
             response.to_string()
         } else if endpoint.contains("/files?") {
             let page: usize = endpoint.rsplit("page=").next().unwrap().parse().unwrap();
-            let size = if endpoint.contains("per_page=1&") {
-                1
-            } else {
-                100
-            };
-            let start = (page - 1) * size;
-            let end = (start + size).min(self.files.len());
+            let start = (page - 1) * 100;
+            let end = (start + 100).min(self.files.len());
             let end = if self.truncate {
                 end.saturating_sub(1).max(start)
             } else {
                 end
             };
             let mut batch = self.files[start.min(end)..end].to_vec();
-            if argv.iter().any(|arg| arg == "map(del(.patch))") {
-                for file in &mut batch {
-                    file.as_object_mut().unwrap().remove("patch");
-                }
-            }
+            ordinary_tests::keep_patches(&mut batch, &argv);
             serde_json::to_string(&batch).unwrap()
         } else if endpoint.contains("/git/commits/") {
             json!({"sha": self.commit, "tree": {"sha": TREE}}).to_string()
@@ -263,7 +259,7 @@ fn complete_large_identical_import_is_admitted_only_after_independent_confirmati
             .any(|call| call.contains("/compare/"))
     );
     assert_eq!(
-        ensure(&fixture, &fixture.ctx(), 7, HEAD, "reviewer", "")
+        ensure(&fixture, &fixture.ctx(), 7, HEAD, "reviewer", "", None)
             .unwrap_err()
             .kind(),
         "test_changes_unconfirmed"
@@ -273,11 +269,19 @@ fn complete_large_identical_import_is_admitted_only_after_independent_confirmati
         digest(&subject, &binding),
         env!("CARGO_PKG_VERSION")
     );
-    ensure(&fixture, &fixture.ctx(), 7, HEAD, "reviewer", &report).unwrap();
+    ensure(&fixture, &fixture.ctx(), 7, HEAD, "reviewer", &report, None).unwrap();
     assert_eq!(
-        ensure(&fixture, &fixture.ctx(), 7, HEAD, "contributor", &report)
-            .unwrap_err()
-            .kind(),
+        ensure(
+            &fixture,
+            &fixture.ctx(),
+            7,
+            HEAD,
+            "contributor",
+            &report,
+            None
+        )
+        .unwrap_err()
+        .kind(),
         "test_changes_unconfirmed"
     );
 }
@@ -306,7 +310,7 @@ fn declared_adaptation_remains_visible_and_needs_normal_declaration() {
         ]
     );
     assert_eq!(
-        ensure(&fixture, &fixture.ctx(), 7, HEAD, "reviewer", "")
+        ensure(&fixture, &fixture.ctx(), 7, HEAD, "reviewer", "", None)
             .unwrap_err()
             .kind(),
         "test_changes_undeclared"
@@ -457,7 +461,7 @@ fn verified_blob_and_declaration_changes_expire_confirmation() {
         original
     );
     assert_eq!(
-        ensure(&fixture, &fixture.ctx(), 7, HEAD, "reviewer", &report)
+        ensure(&fixture, &fixture.ctx(), 7, HEAD, "reviewer", &report, None)
             .unwrap_err()
             .kind(),
         "test_changes_unconfirmed"
@@ -466,7 +470,7 @@ fn verified_blob_and_declaration_changes_expire_confirmation() {
     fixture.tree["tree"][0]["sha"] = json!(BLOB);
     fixture.body.push('\n');
     assert_eq!(
-        ensure(&fixture, &fixture.ctx(), 7, HEAD, "reviewer", &report)
+        ensure(&fixture, &fixture.ctx(), 7, HEAD, "reviewer", &report, None)
             .unwrap_err()
             .kind(),
         "test_changes_unconfirmed"
