@@ -313,6 +313,7 @@ fn catalog_stamp_ancestors_stop_at_provider_root() {
     let transcript = root.join("repo").join(format!("{PROVIDER_ID}.jsonl"));
     fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     fs::write(&transcript, "").unwrap();
+    let _clock = FrozenScanClock::new();
     let scope = IncrementalCatalogStamp::for_root(root.clone());
     let ancestors: Vec<PathBuf> = scope
         .ancestors(&transcript)
