@@ -265,7 +265,12 @@ fn pre_review_test_changes_prints_findings_and_digest_without_a_review_or_writes
     );
     assert_eq!(admitted.code, 0, "{} {}", admitted.stdout, admitted.stderr);
     let log = fs::read_to_string(stub.tempdir.path().join("calls.log")).unwrap();
-    assert!(!log.contains("graphql"), "{log}");
+    // The only GraphQL read is the batched source-image read.
+    assert!(
+        log.lines()
+            .all(|line| !line.contains("graphql") || line.contains("ForgeTestChangeImages")),
+        "{log}"
+    );
     assert!(!log.contains("--method"), "{log}");
     assert!(!log.contains("reviews"), "{log}");
 }

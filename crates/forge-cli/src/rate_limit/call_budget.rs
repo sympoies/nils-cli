@@ -10,6 +10,11 @@
 //!   - `FORGE_CLI_MAX_PROVIDER_CALLS` (default 2000) caps the calls of one
 //!     invocation. The next call is refused with
 //!     `provider_call_budget_exhausted` (exit 69).
+//!   - `FORGE_CLI_MAX_PROVIDER_SECONDS` (default 90) caps the wall-clock time
+//!     of the gate (sympoies/nils-cli#4592). Once it elapsed, the next call is
+//!     refused with `provider_time_budget_exhausted` (exit 69), so a slow
+//!     provider ends with a typed refusal before a caller's external timeout
+//!     instead of silence. A call already in flight is not interrupted.
 //!   - `FORGE_CLI_CORE_MIN_REMAINING` (default 1000) is the floor for the
 //!     GitHub core budget, read from the free `gh api rate_limit` endpoint
 //!     before the first counted call and after every
@@ -29,15 +34,21 @@
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::backend::{BackendCall, BackendProgram, BackendRunner};
 use crate::error::ForgeError;
 
 pub const CALL_BUDGET_EXHAUSTED_KIND: &str = "provider_call_budget_exhausted";
+pub const TIME_BUDGET_EXHAUSTED_KIND: &str = "provider_time_budget_exhausted";
 pub const RATE_LIMIT_LOW_KIND: &str = "provider_rate_limit_low";
 const MAX_CALLS_ENV: &str = "FORGE_CLI_MAX_PROVIDER_CALLS";
+const MAX_SECONDS_ENV: &str = "FORGE_CLI_MAX_PROVIDER_SECONDS";
 const CORE_FLOOR_ENV: &str = "FORGE_CLI_CORE_MIN_REMAINING";
 const DEFAULT_MAX_CALLS: u64 = 2000;
+/// Below the 115 s timeout delivery callers commonly wrap gates in, with room
+/// for one in-flight call and the refusal envelope.
+const DEFAULT_MAX_SECONDS: u64 = 90;
 const DEFAULT_CORE_FLOOR: u64 = 1000;
 /// Counted calls between two core-budget probes.
 pub const CORE_PROBE_INTERVAL: u64 = 50;
@@ -62,8 +73,19 @@ pub fn parse_core_reading(json: &str) -> Option<CoreReading> {
 
 #[derive(Debug, Clone, Copy)]
 enum Stop {
-    Exhausted { calls: u64, ceiling: u64 },
-    Low { reading: CoreReading, floor: u64 },
+    Exhausted {
+        calls: u64,
+        ceiling: u64,
+    },
+    Elapsed {
+        calls: u64,
+        elapsed: Duration,
+        budget: Duration,
+    },
+    Low {
+        reading: CoreReading,
+        floor: u64,
+    },
 }
 
 impl Stop {
@@ -76,6 +98,20 @@ impl Stop {
                 "provider call budget exhausted before the command reached a decision",
                 Some(format!(
                     "calls={calls}; ceiling={ceiling}; env={MAX_CALLS_ENV}; retryable=false"
+                )),
+            ),
+            Stop::Elapsed {
+                calls,
+                elapsed,
+                budget,
+            } => ForgeError::unavailable(
+                schema,
+                TIME_BUDGET_EXHAUSTED_KIND,
+                "provider time budget elapsed before the command reached a decision",
+                Some(format!(
+                    "calls={calls}; elapsed_s={}; budget_s={}; env={MAX_SECONDS_ENV}; retryable=false",
+                    elapsed.as_secs(),
+                    budget.as_secs()
                 )),
             ),
             Stop::Low { reading, floor } => ForgeError::unavailable(
@@ -101,6 +137,9 @@ pub struct CallBudget {
     /// `None` when the core floor is off (rate-limit gate disabled).
     core_floor: Option<u64>,
     calls: AtomicU64,
+    started: Instant,
+    /// `None` leaves the wall clock unbounded.
+    deadline: Option<Duration>,
     stop: OnceLock<Stop>,
     released: AtomicBool,
 }
@@ -111,12 +150,20 @@ impl CallBudget {
             ceiling,
             core_floor,
             calls: AtomicU64::new(0),
+            started: Instant::now(),
+            deadline: None,
             stop: OnceLock::new(),
             released: AtomicBool::new(false),
         }
     }
 
-    /// Resolve the ceiling and floor from the environment. `gate_enabled`
+    /// Refuse every call once `deadline` elapsed since the budget was made.
+    pub fn with_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    /// Resolve the ceiling, deadline and floor from the environment. `gate_enabled`
     /// carries `FORGE_CLI_RATE_LIMIT_GATE`, which also switches the floor.
     pub fn from_env(gate_enabled: bool) -> Self {
         let read = |key: &str| {
@@ -128,6 +175,9 @@ impl CallBudget {
             read(MAX_CALLS_ENV).unwrap_or(DEFAULT_MAX_CALLS),
             gate_enabled.then(|| read(CORE_FLOOR_ENV).unwrap_or(DEFAULT_CORE_FLOOR)),
         )
+        .with_deadline(Duration::from_secs(
+            read(MAX_SECONDS_ENV).unwrap_or(DEFAULT_MAX_SECONDS),
+        ))
     }
 
     /// The sticky refusal, once any call was refused.
@@ -156,6 +206,17 @@ impl CallBudget {
         }
         if self.released.load(Ordering::SeqCst) {
             return Ok(());
+        }
+        if let Some(budget) = self.deadline {
+            let elapsed = self.started.elapsed();
+            if elapsed >= budget {
+                let calls = self.calls.load(Ordering::SeqCst);
+                return Err(self.refuse(Stop::Elapsed {
+                    calls,
+                    elapsed,
+                    budget,
+                }));
+            }
         }
         let ceiling = self.ceiling;
         let previous = match self

@@ -309,6 +309,14 @@ Every later call in that run is refused too, so a merge is never sent after the
 budget runs out, and the refusal replaces any error a caller derived from the
 refused call.
 
+The same runs also have a wall-clock budget, `FORGE_CLI_MAX_PROVIDER_SECONDS`
+(default 90, below the 115 s timeout delivery callers commonly use). Once it has
+elapsed, the next provider call is not sent: the run exits 69 with
+`provider_time_budget_exhausted`, detail
+`calls=<n>; elapsed_s=<s>; budget_s=<b>; env=FORGE_CLI_MAX_PROVIDER_SECONDS; retryable=false`,
+and the refusal is sticky in the same way. A call already in flight is not
+interrupted, so a caller's timeout needs room for one call beyond the budget.
+
 `pr merge` runs the test-change comparison once. Its pre-merge recheck re-reads
 the PR subject and reuses the comparison the gate admitted when the head, base,
 author and body are unchanged. Once every gate has cleared, the budget stops

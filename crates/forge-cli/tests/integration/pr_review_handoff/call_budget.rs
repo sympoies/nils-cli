@@ -76,6 +76,7 @@ fn large_approved_fixture(count: usize) -> StubEnv {
         .to_string(),
     )
     .unwrap();
+    write_image_batches(&stub);
     stub.env("TEST_INTEGRITY_FILES_DIR", root.to_string_lossy())
         .env("TEST_INTEGRITY_METADATA", metadata.to_string_lossy())
         .env("TEST_PR_VIEW", view.to_string_lossy())
@@ -104,15 +105,104 @@ fn large_finally_approved_check_reads_each_file_page_and_comparison_once() {
             .count(),
         3
     );
-    // 2528 before sympoies/nils-cli#4568; the four content and blob reads per
-    // source file now dominate.
-    assert_eq!(calls.len(), 1021);
+    // 2528 before sympoies/nils-cli#4568 and 1021 before sympoies/nils-cli#4592,
+    // when four content and blob reads per source file dominated; the images
+    // now arrive in one read per batch.
+    assert_eq!(calls.len(), 31, "{calls:#?}");
+}
+
+/// Image batch size of the test-change comparison (one GraphQL read).
+const IMAGE_BATCH: usize = 25;
+
+/// Answer every batched image read of `large_approved_fixture`: each base image
+/// is `value = 1` and each head image `value = 2`, keyed by batch size.
+fn write_image_batches(stub: &StubEnv) {
+    use sha1::{Digest, Sha1};
+    let entry = |text: &str| {
+        let mut hash = Sha1::new();
+        hash.update(format!("blob {}\0", text.len()));
+        hash.update(text.as_bytes());
+        json!({"mode":33188, "type":"blob", "oid":format!("{:x}", hash.finalize()),
+            "object":{"byteSize":text.len(), "isBinary":false, "isTruncated":false, "text":text}})
+    };
+    for size in 1..=IMAGE_BATCH {
+        let side = |text: &str| {
+            (0..size)
+                .map(|n| (format!("f{n}"), entry(text)))
+                .collect::<serde_json::Map<_, _>>()
+        };
+        fs::write(
+            stub.tempdir.path().join(format!("images-{size}.json")),
+            json!({"data":{"repository":{"base":side("value = 1"), "head":side("value = 2")}}})
+                .to_string(),
+        )
+        .unwrap();
+    }
+}
+
+/// sympoies/nils-cli#4592: a 283-file PR made four REST image reads per
+/// modified source file (about 1,150 sequential calls, far past a caller's
+/// 115 s timeout and still under the call ceiling). The images now arrive in
+/// one batched read per `IMAGE_BATCH` files.
+#[test]
+fn large_pr_check_and_inspect_read_source_images_in_batches() {
+    for command in [
+        &["check", "7", "--expected-head", HEAD][..],
+        &["inspect", "7"],
+    ] {
+        let stub = large_approved_fixture(283);
+        let mut args = vec![
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "--format",
+            "json",
+            "pr",
+            "review-handoff",
+        ];
+        args.extend_from_slice(command);
+        let output = run_forge_cli(&stub, &args);
+        assert_eq!(output.code, 0, "{} {}", output.stdout, output.stderr);
+        assert_eq!(parse_envelope(&output.stdout)["data"]["status"], "reviewed");
+        let calls = calls(&stub);
+        let content_reads = calls
+            .iter()
+            .filter(|call| call.contains("/contents/src/"))
+            .count();
+        assert_eq!(content_reads, 0, "{command:?}");
+        let batches = calls
+            .iter()
+            .filter(|call| call.contains("ForgeTestChangeImages"))
+            .count();
+        assert_eq!(batches, 283usize.div_ceil(IMAGE_BATCH), "{command:?}");
+        assert!(calls.len() < 60, "{command:?}: {}", calls.len());
+    }
+}
+
+/// The wall-clock budget refuses the next provider call once it elapsed, so a
+/// slow provider ends with a typed refusal instead of silence.
+#[test]
+fn elapsed_time_budget_stops_with_a_stable_refusal() {
+    let stub = large_approved_fixture(29).env("FORGE_CLI_MAX_PROVIDER_SECONDS", "0");
+    let output = check(&stub, HEAD);
+    assert_refusal(&output, 69, "provider_time_budget_exhausted");
+    let detail = parse_envelope(&output.stdout)["error"]["details"]["detail"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        detail.starts_with("calls=0; elapsed_s=0; budget_s=0; env=FORGE_CLI_MAX_PROVIDER_SECONDS;"),
+        "{detail}"
+    );
+    assert!(calls(&stub).is_empty());
 }
 
 /// A small PR (29 source files) is bounded by the same shape: one metadata
-/// and one patch page, one comparison, and four image reads per modified source
-/// file. Before sympoies/nils-cli#4568 the comparison ran twice with one
-/// single-file read per source file (about ten calls per file).
+/// and one patch page, one comparison, and two batched image reads. Before
+/// sympoies/nils-cli#4568 the comparison ran twice with one single-file read
+/// per source file (about ten calls per file); before sympoies/nils-cli#4592
+/// each source file still cost four image reads (131 calls).
 #[test]
 fn small_finally_approved_check_makes_one_comparison() {
     let stub = large_approved_fixture(29);
@@ -124,27 +214,26 @@ fn small_finally_approved_check_makes_one_comparison() {
         .filter(|call| call.contains("/pulls/7/files?"))
         .count();
     assert_eq!(file_reads, 3, "{calls:#?}");
-    // Base and head content reads per source file; each is followed by a blob read.
     let content_reads = calls
         .iter()
         .filter(|call| call.contains("/contents/src/"))
         .count();
-    assert_eq!(content_reads, 29 * 2, "{calls:#?}");
-    assert_eq!(calls.len(), 131, "{calls:#?}");
+    assert_eq!(content_reads, 0, "{calls:#?}");
+    assert_eq!(calls.len(), 17, "{calls:#?}");
 }
 
 #[test]
 fn call_ceiling_stops_large_comparison_with_a_stable_refusal() {
-    let stub = large_approved_fixture(250).env("FORGE_CLI_MAX_PROVIDER_CALLS", "40");
+    let stub = large_approved_fixture(250).env("FORGE_CLI_MAX_PROVIDER_CALLS", "20");
     let output = check(&stub, HEAD);
     assert_refusal(&output, 69, "provider_call_budget_exhausted");
     let error = &parse_envelope(&output.stdout)["error"];
     assert_eq!(error["code"], "provider_call_budget_exhausted");
     assert_eq!(
         error["details"]["detail"],
-        "calls=40; ceiling=40; env=FORGE_CLI_MAX_PROVIDER_CALLS; retryable=false"
+        "calls=20; ceiling=20; env=FORGE_CLI_MAX_PROVIDER_CALLS; retryable=false"
     );
-    assert_eq!(calls(&stub).len(), 40);
+    assert_eq!(calls(&stub).len(), 20);
 }
 
 /// A provider whose ledger pagination never reaches a terminal page: every
@@ -354,6 +443,7 @@ fn large_finally_approved_live_merge_runs_one_comparison() {
     let provider_calls =
         fs::read_to_string(stub.tempdir.path().join("provider-calls.log")).unwrap();
     // About 2040 before the recheck reused the comparison, past the default
-    // ceiling of 2000, so a live merge of this PR was refused.
-    assert_eq!(provider_calls.lines().count(), 1042, "{provider_calls}");
+    // ceiling of 2000, so a live merge of this PR was refused; 1042 before the
+    // source images were read in batches (sympoies/nils-cli#4592).
+    assert_eq!(provider_calls.lines().count(), 52, "{provider_calls}");
 }

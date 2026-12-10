@@ -247,6 +247,10 @@ JSON
 {native_cases}
   "api graphql")
     case "$*" in
+      *ForgeTestChangeImages*)
+        n=0
+        for arg in "$@"; do case "$arg" in h[0-9]*=*) n=$((n + 1)) ;; esac; done
+        cat "${{TEST_INTEGRITY_FILES_DIR:-/nonexistent}}/images-$n.json"; exit $? ;;
       *'states: [PENDING]'*) cat <<'JSON'
 {pending}
 JSON
