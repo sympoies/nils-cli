@@ -22,3 +22,7 @@ mod steer {
 mod wire {
     include!("mailbox_wire.rs");
 }
+
+mod routine_window {
+    include!("mailbox_routine_window.rs");
+}

@@ -2,7 +2,7 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
-fn setup(root: &Path) -> (Arc<ServeState>, String, String, String) {
+pub(super) fn setup(root: &Path) -> (Arc<ServeState>, String, String, String) {
     seed_session_with_runtime(root, "alpha", "codex", "hs-alpha");
     let launch = seed_codex_app_server_session(root, "beta");
     let state = state(root, Some(TOKEN), fixture::composer_tmux(root, &launch));
@@ -22,7 +22,7 @@ fn setup(root: &Path) -> (Arc<ServeState>, String, String, String) {
     (state, launch, sender, recipient)
 }
 
-fn turn(state: &ServeState, launch: &str, working: bool) {
+pub(super) fn turn(state: &ServeState, launch: &str, working: bool) {
     for kind in if working {
         vec!["turn_started"]
     } else {
@@ -269,7 +269,7 @@ async fn mailbox_notice_hook_claim_delivers_typed_counts_once() {
     assert_notice(first["reminder"].as_str().unwrap());
 }
 
-fn claim(state: &ServeState) -> Value {
+pub(super) fn claim(state: &ServeState) -> Value {
     let record = load_session_record(&state.context, "beta").unwrap();
     let capability = crate::coordination::capability_path(
         &state.context,
