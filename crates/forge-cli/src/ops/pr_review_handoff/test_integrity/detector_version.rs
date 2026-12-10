@@ -17,7 +17,7 @@
 
 /// First forge-cli release of each detector version, ascending.
 /// Releases before 1.46.0 did not emit a version-suffixed confirmation.
-const RELEASES: &[((u64, u64, u64), u32)] = &[((1, 46, 0), 1), ((1, 46, 8), 2), ((1, 46, 18), 3)];
+const RELEASES: &[((u64, u64, u64), u32)] = &[((1, 46, 0), 1), ((1, 46, 8), 2), ((1, 47, 0), 3)];
 
 pub(super) const CURRENT: u32 = 3;
 
@@ -93,7 +93,8 @@ mod tests {
     fn maps_releases_by_first_shipping_version() {
         assert_eq!(of_release("1.46.0"), Some(1));
         assert_eq!(of_release("1.46.1"), Some(1));
-        assert_eq!(of_release("1.46.9999"), None);
+        assert_eq!(of_release("1.46.8"), Some(2));
+        assert_eq!(of_release("1.46.16"), Some(2));
         assert_eq!(of_release("2.0.0"), None);
         assert_eq!(of_release("1.45.0"), None);
         assert_eq!(of_release("1.46"), None);
