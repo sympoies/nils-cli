@@ -16,9 +16,10 @@ pub fn write_account_access_only(
 ///
 /// The directory gets the ownership marker, a real `.credentials.json` with
 /// `refreshToken: ""`, and `oauthAccount` in its `.claude.json` (seeded with
-/// `hasCompletedOnboarding` when absent). With a Keychain the item named after
-/// that config dir is written as well. `accounts_dir` must be absolute, since
-/// the Keychain item name is derived from the path.
+/// `hasCompletedOnboarding` and `hasSeenAutoDefaultNotice` when absent). With
+/// a Keychain the item named after that config dir is written as well.
+/// `accounts_dir` must be absolute, since the Keychain item name is derived
+/// from the path.
 pub(crate) fn write_account_publication(
     accounts_dir: &Path,
     name: &str,
@@ -87,6 +88,11 @@ pub(crate) fn write_account_publication(
     let access = access_only_oauth(oauth);
     let mut seed = Map::new();
     seed.insert("hasCompletedOnboarding".to_string(), Value::Bool(true));
+    // Claude Code 2.1.330 shows the "Make auto mode your default permission
+    // mode?" dialog once per config dir when hasCompletedOnboarding is true
+    // but hasSeenAutoDefaultNotice is not; seeding both keeps a fresh account
+    // dir free of the dialog for non-interactive starts.
+    seed.insert("hasSeenAutoDefaultNotice".to_string(), Value::Bool(true));
     let keychain = (|| -> AuthResult<_> {
         store_step(&config_dir, &mut receipt, Store::Credentials, || {
             write_access_credentials(&config_dir.join(".credentials.json"), &access)?;

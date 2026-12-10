@@ -274,9 +274,11 @@ fn auth_remote_pull_all_projects_every_profile_into_its_own_config_dir() {
     }
     let fresh = read_json(&fx.accounts().join("alpha").join(".claude.json"));
     assert_eq!(fresh["hasCompletedOnboarding"], true);
+    assert_eq!(fresh["hasSeenAutoDefaultNotice"], true);
     let kept = read_json(&fx.accounts().join("max").join(".claude.json"));
     assert_eq!(kept["theme"], "dark");
     assert!(kept.get("hasCompletedOnboarding").is_none());
+    assert!(kept.get("hasSeenAutoDefaultNotice").is_none());
     assert_tree_free_of(&fx.accounts(), "refresh-");
     // The default login is not touched by an accounts pull.
     assert!(

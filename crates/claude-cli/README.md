@@ -283,8 +283,8 @@ authority profile, so separate sessions can run as separate accounts with
 - `.credentials.json`: a real file (mode 0600) with the access-only
   `claudeAiOauth` and `"refreshToken": ""`; other entries are kept.
 - `.claude.json`: `oauthAccount` is set; a missing file is created with
-  `{"hasCompletedOnboarding": true}` plus the account, and an existing file
-  keeps everything else.
+  `{"hasCompletedOnboarding": true, "hasSeenAutoDefaultNotice": true}` plus
+  the account, and an existing file keeps everything else.
 - `.claude-cli-account`: the ownership marker.
 - On a Keychain host, the item `Claude Code-credentials-<first 8 hex of
   sha256(<config dir>)>`, the name Claude Code uses for that
