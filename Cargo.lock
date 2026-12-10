@@ -708,9 +708,9 @@ dependencies = [
 
 [[package]]
 name = "ctrlc"
-version = "3.5.3"
+version = "3.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11247e6c4f83c2b15748f4873805483deaa2bbc855e773817c07a9f987f55c62"
+checksum = "9e3856ec917bc75acd6f710368fe26b352b5d274c20642d2c0a3ee620e27f818"
 dependencies = [
  "dispatch2",
  "nix",
@@ -1171,14 +1171,14 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.4.3"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
 dependencies = [
  "cfg-if",
  "js-sys",
  "libc",
- "r-efi 6.0.0",
+ "r-efi 7.2.0",
  "rand_core 0.10.1",
  "wasm-bindgen",
 ]
@@ -1207,9 +1207,9 @@ dependencies = [
 
 [[package]]
 name = "graphql-tools"
-version = "0.5.14"
+version = "0.5.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f22355401040c88bcf1be469bd747294c283d860f567430d2ce882262b2aab65"
+checksum = "338dcd63901b84322da701b8c20cabab77c2d848a4232602e27bbb829c2cd7f1"
 dependencies = [
  "combine",
  "itoa",
@@ -1703,12 +1703,12 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.0.3"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
- "jiff-core 1.1.0",
- "jiff-static 1.0.3",
+ "jiff-core 1.1.1",
+ "jiff-static 1.1.1",
  "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",
@@ -1728,9 +1728,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
 dependencies = [
  "log",
 ]
@@ -1749,11 +1749,11 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.0.3"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
 dependencies = [
- "jiff-core 1.1.0",
+ "jiff-core 1.1.1",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -2145,7 +2145,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "git2",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "libc",
  "nils-build-info",
  "nils-common",
@@ -2240,7 +2240,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "libc",
  "nils-agent-hook",
  "nils-build-info",
@@ -2269,8 +2269,8 @@ version = "1.46.17"
 dependencies = [
  "clap",
  "clap_complete",
- "getrandom 0.4.3",
- "jiff 1.0.3",
+ "getrandom 0.4.4",
+ "jiff 1.1.1",
  "libc",
  "nils-agent-out",
  "nils-build-info",
@@ -2294,7 +2294,7 @@ version = "1.46.17"
 dependencies = [
  "clap",
  "clap_complete",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "nils-common",
  "serde_json",
  "tempfile",
@@ -2458,7 +2458,7 @@ dependencies = [
  "chrono",
  "clap",
  "clap_complete",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "jsonschema",
  "libc",
  "nils-build-info",
@@ -2485,7 +2485,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "clap",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "jsonwebtoken",
  "libc",
  "nils-common",
@@ -2507,7 +2507,7 @@ version = "1.46.17"
 dependencies = [
  "clap",
  "clap_complete",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "nils-build-info",
  "nils-common",
  "nils-test-support",
@@ -2560,7 +2560,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "graphql-tools",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "libc",
  "nils-agent-workflow-primitives",
  "nils-build-info",
@@ -2605,7 +2605,7 @@ dependencies = [
  "anyhow",
  "clap",
  "clap_complete",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "libc",
  "nils-build-info",
  "nils-common",
@@ -2710,7 +2710,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "clap_complete",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "libc",
  "nils-build-info",
  "nils-common",
@@ -2745,7 +2745,7 @@ dependencies = [
 name = "nils-provider-resume"
 version = "1.46.17"
 dependencies = [
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "nils-common",
  "pretty_assertions",
  "serde_json",
@@ -2758,8 +2758,8 @@ version = "1.46.17"
 dependencies = [
  "clap",
  "clap_complete",
- "getrandom 0.4.3",
- "jiff 1.0.3",
+ "getrandom 0.4.4",
+ "jiff 1.1.1",
  "libc",
  "nils-build-info",
  "nils-common",
@@ -2778,7 +2778,7 @@ dependencies = [
  "axum",
  "clap",
  "clap_complete",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "nils-build-info",
  "nils-common",
  "pretty_assertions",
@@ -2866,7 +2866,7 @@ version = "1.46.17"
 dependencies = [
  "clap",
  "clap_complete",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "nils-build-info",
  "nils-common",
  "nils-test-support",
@@ -3575,7 +3575,7 @@ checksum = "2f4bfc015262b9df63c8845072ce59068853ff5872180c2ce2f13038b970e560"
 dependencies = [
  "aws-lc-rs",
  "bytes",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "lru-slab",
  "rand 0.10.2",
  "rand_pcg",
@@ -3621,9 +3621,9 @@ checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
 
 [[package]]
 name = "r-efi"
-version = "6.0.0"
+version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rand"
@@ -3642,7 +3642,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7f5fa3a058cd35567ef9bfa5e75732bee0f9e4c55fa90477bef2dfcdbc4be80"
 dependencies = [
  "chacha20",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "rand_core 0.10.1",
 ]
 
@@ -3911,9 +3911,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
  "aws-lc-rs",
  "once_cell",
@@ -4226,9 +4226,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -4475,7 +4475,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -4977,7 +4977,7 @@ version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "js-sys",
  "serde_core",
  "wasm-bindgen",

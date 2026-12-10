@@ -3,7 +3,7 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `d81b39ec90c6e856315445aee200b1b4cbdde6cf2a2b634354fdccf325f38944`
+- Cargo.lock SHA256: `0077cbfe745b32eb29d98bb6a125e996561750ccf4ae6ddecfc64bd1d75eeb39`
 - Third-party crates (`source != null`): 482
 - Workspace crates (`source == null`, excluded below): 44
 
@@ -17,13 +17,13 @@ This file documents third-party Rust crate licenses used by this workspace.
 
 | License Expression | Crate Count |
 | --- | ---: |
-| MIT OR Apache-2.0 | 223 |
+| MIT OR Apache-2.0 | 224 |
 | MIT | 100 |
 | Apache-2.0 OR MIT | 41 |
 | Zlib OR Apache-2.0 OR MIT | 21 |
 | Unicode-3.0 | 18 |
 | Unlicense OR MIT | 14 |
-| MIT/Apache-2.0 | 12 |
+| MIT/Apache-2.0 | 11 |
 | ISC | 6 |
 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 5 |
 | Apache-2.0 | 4 |
@@ -128,7 +128,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | crossbeam-utils | 0.8.21 | MIT OR Apache-2.0 | crates.io |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 | crates.io |
 | crypto-common | 0.2.2 | MIT OR Apache-2.0 | crates.io |
-| ctrlc | 3.5.3 | MIT/Apache-2.0 | crates.io |
+| ctrlc | 3.5.4 | MIT OR Apache-2.0 | crates.io |
 | darling | 0.24.1 | MIT | crates.io |
 | darling_core | 0.24.1 | MIT | crates.io |
 | darling_macro | 0.24.1 | MIT | crates.io |
@@ -179,10 +179,10 @@ This file documents third-party Rust crate licenses used by this workspace.
 | gethostname | 1.1.0 | Apache-2.0 | crates.io |
 | getrandom | 0.2.17 | MIT OR Apache-2.0 | crates.io |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | crates.io |
-| getrandom | 0.4.3 | MIT OR Apache-2.0 | crates.io |
+| getrandom | 0.4.4 | MIT OR Apache-2.0 | crates.io |
 | gif | 0.14.2 | MIT OR Apache-2.0 | crates.io |
 | git2 | 0.21.0 | MIT OR Apache-2.0 | crates.io |
-| graphql-tools | 0.5.14 | MIT | crates.io |
+| graphql-tools | 0.5.15 | MIT | crates.io |
 | harfrust | 0.15.0 | MIT | crates.io |
 | hashbrown | 0.12.3 | MIT OR Apache-2.0 | crates.io |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 | crates.io |
@@ -227,11 +227,11 @@ This file documents third-party Rust crate licenses used by this workspace.
 | jaq-json | 2.0.3 | MIT | crates.io |
 | jaq-std | 3.0.4 | MIT | crates.io |
 | jiff | 0.2.46 | Unlicense OR MIT | crates.io |
-| jiff | 1.0.3 | Unlicense OR MIT | crates.io |
+| jiff | 1.1.1 | Unlicense OR MIT | crates.io |
 | jiff-core | 0.1.8 | Unlicense OR MIT | crates.io |
-| jiff-core | 1.1.0 | Unlicense OR MIT | crates.io |
+| jiff-core | 1.1.1 | Unlicense OR MIT | crates.io |
 | jiff-static | 0.2.46 | Unlicense OR MIT | crates.io |
-| jiff-static | 1.0.3 | Unlicense OR MIT | crates.io |
+| jiff-static | 1.1.1 | Unlicense OR MIT | crates.io |
 | jiff-tzdb | 0.1.6 | Unlicense OR MIT | crates.io |
 | jiff-tzdb | 1.0.0 | Unlicense OR MIT | crates.io |
 | jiff-tzdb-platform | 0.1.3 | Unlicense OR MIT | crates.io |
@@ -337,7 +337,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | quinn-udp | 0.5.14 | MIT OR Apache-2.0 | crates.io |
 | quote | 1.0.47 | MIT OR Apache-2.0 | crates.io |
 | r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | crates.io |
-| r-efi | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | crates.io |
+| r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | crates.io |
 | rand | 0.10.2 | MIT OR Apache-2.0 | crates.io |
 | rand | 0.9.4 | MIT OR Apache-2.0 | crates.io |
 | rand_chacha | 0.9.0 | MIT OR Apache-2.0 | crates.io |
@@ -363,7 +363,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | rustc-hash | 2.1.2 | Apache-2.0 OR MIT | crates.io |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | crates.io |
 | rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | crates.io |
-| rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT | crates.io |
+| rustls | 0.23.48 | Apache-2.0 OR ISC OR MIT | crates.io |
 | rustls-native-certs | 0.8.4 | Apache-2.0 OR ISC OR MIT | crates.io |
 | rustls-pki-types | 1.14.1 | MIT OR Apache-2.0 | crates.io |
 | rustls-platform-verifier | 0.7.0 | MIT OR Apache-2.0 | crates.io |
@@ -392,7 +392,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | serde_with_macros | 3.24.0 | MIT OR Apache-2.0 | crates.io |
 | serde_yaml_ng | 0.10.0 | MIT | crates.io |
 | sha1 | 0.10.7 | MIT OR Apache-2.0 | crates.io |
-| sha2 | 0.11.1 | MIT OR Apache-2.0 | crates.io |
+| sha2 | 0.11.3 | MIT OR Apache-2.0 | crates.io |
 | sharded-slab | 0.1.7 | MIT | crates.io |
 | shell-words | 1.1.1 | MIT/Apache-2.0 | crates.io |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | crates.io |
