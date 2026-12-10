@@ -701,9 +701,11 @@ for deleted tests, assertion changes and new skips in the PR comparison.
   that head differ from the ledger head; `extend` then requires the provider to
   prove it descends from the ledger head, binds the extension record to the ledger
   head, and leaves the next observation to record the repaired head. Unrelated
-  heads are refused as `review_state_conflict`. A durable hard stop keeps its rule:
-  observation resumes only at the stopped head, so `extend` accepts only the stopped
-  head, and a repaired head needs the signed fast-forward supersession.
+  heads are refused as `review_state_conflict`; when the head was rebased without
+  a content change, record the verified rebase below instead. A durable hard stop
+  keeps its rule: observation resumes only at the stopped head, so `extend` accepts
+  only the stopped head, and a repaired head needs the signed fast-forward
+  supersession.
 - To terminally accept remaining risk after a durable hard stop, use an
   explicit acceptance envelope with `observe --expected-head <stopped-head>
   --expected-state <current-tip> --findings-file acceptance.json`:
@@ -829,6 +831,70 @@ for deleted tests, assertion changes and new skips in the PR comparison.
   No force push or manual ledger edit is needed. Older readers must upgrade before
   reading the new record kind; designated reviewer rebinding remains required
   when the assigned head changes.
+- When a reviewed head A was rebased onto a newer base without a content
+  change, an ordinary observation at the rebased head B would spend a repair
+  round (and stop at the round limit). Record the rebase instead, before any
+  ordinary observation at B, with `observe --expected-head B --expected-state
+  <current-tip> --findings-file rebase.json`:
+
+  ```json
+  {
+    "schema_version": "forge-cli.review-loop-rebase.v1",
+    "rebase": {
+      "from_record": "sha256:<latest-review-loop-record-digest>",
+      "old_base": "<base A was reviewed on>",
+      "new_base": "<base B was rebased onto>"
+    }
+  }
+  ```
+
+  The caller supplies only these three facts:
+
+  - `from_record` must be the latest review-loop record; A is its state head,
+    and B is `--expected-head`, which must equal the provider head. The state
+    must have no hard stop and no open blocking finding. The same
+    designated-writer gate as `observe` applies, and a delivery outcome body is
+    refused.
+  - Neither base is taken from the caller: both are derived, and the envelope's
+    values must equal them. `old_base` is the unique `git merge-base --all` of
+    A and the recorded review base (the latest rebase's `new_base`, else the
+    latest assignment's `base_sha`); `new_base` is the unique merge base of B
+    and the provider base branch tip. A claimed base older than these could
+    re-apply target history the target later reverted.
+  - Rebases chain: when a verified rebase record is newer than the latest
+    assignment, its `new_base` is the recorded review base, because each link
+    was proven by this tool. A second rebase therefore starts from the first
+    rebase's `new_base` and can never rewind below it.
+  - A rebase never retargets: the provider base branch must still be the
+    latest assignment's `base_ref` (`base-ref-changed`), the same rule as the
+    base-sync carry-over. Otherwise another branch's tip could carry an
+    unreviewed commit into the derived `new_base`.
+  - The command then verifies the rebase from the caller's local git objects
+    in an isolated repository: `old_base` is an ancestor of A and of
+    `new_base`, which is an ancestor of B; `old_base` is also the unique merge
+    base of A and `new_base`; the clean three-way replay `git merge-tree
+    --write-tree --merge-base old_base new_base A` equals B's tree; and the
+    aggregate `git patch-id --stable` of `old_base..A` equals that of
+    `new_base..B`.
+  - A conflict-resolved, edited, or otherwise content-changing rebase, a base
+    moving backwards, missing objects, git failures, or a stale or implicit tip
+    (`--auto-state`) fail as `review_rebase_invalid` and append nothing; the
+    detail names the reason token (`rebase_carry=<reason>`). Fetch missing
+    commits and retry, or obtain a new review or open a fresh pull request.
+  - Patch-id equality includes diff context, so a rebase whose new base changed
+    lines next to the reviewed change is refused.
+
+  The appended `review-loop-rebase` record moves only `head_sha` to B. Round,
+  no-progress counter, budgets, findings, extensions, and the absent hard stop
+  stay identical; it is not a review and not a repair round. Its receipt names
+  `from_record`, `from_head`, `to_head`, `old_base`, `new_base`, the replay
+  `tree`, the `patch_id`, and an `equivalence_digest` over those fields. Readback
+  replays the transition from the prior records and rejects any record whose
+  state differs beyond the head. A rebase record is never deduplicated: an
+  identical retry sees the moved tip and is refused. A durable hard stop is
+  never carried; it keeps its approved extension path. A native designated
+  review of B is still required before merge. Older readers must upgrade
+  before reading the new record kind.
 - An observation can only be appended at the current provider head, so history
   cannot be backfilled, and first marking a finding `fixed` requires a repaired head.
   Together those force the observation to precede the repair push: observe the

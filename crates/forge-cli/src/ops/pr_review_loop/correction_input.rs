@@ -6,6 +6,7 @@ pub(super) struct ObservationInput {
     acceptance: Option<review_state::acceptance::AcceptanceRequest>,
     correction: Option<review_state::correction::CorrectionRequest>,
     supersession: Option<review_state::supersession::SupersessionRequest>,
+    rebase: Option<review_state::rebase::RebaseRequest>,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +33,19 @@ impl ObservationInput {
                 acceptance: Some(request),
                 correction: None,
                 supersession: None,
+                rebase: None,
+            });
+        }
+        if value.get("rebase").is_some()
+            || value.get("schema_version").and_then(|v| v.as_str())
+                == Some(review_state::rebase::INPUT_SCHEMA)
+        {
+            return Ok(Self {
+                observations: Vec::new(),
+                acceptance: None,
+                correction: None,
+                supersession: None,
+                rebase: Some(super::rebase_input::parse(value)?),
             });
         }
         if value.get("supersession").is_some()
@@ -53,6 +67,7 @@ impl ObservationInput {
                 acceptance: None,
                 correction: None,
                 supersession: Some(envelope.supersession),
+                rebase: None,
             });
         }
         if value.get("correction").is_some()
@@ -85,6 +100,7 @@ impl ObservationInput {
                 acceptance: None,
                 correction: Some(envelope.correction),
                 supersession: None,
+                rebase: None,
             })
         } else {
             Ok(Self {
@@ -92,6 +108,7 @@ impl ObservationInput {
                 acceptance: None,
                 correction: None,
                 supersession: None,
+                rebase: None,
             })
         }
     }
@@ -114,6 +131,9 @@ impl ObservationInput {
                 request,
                 &self.observations,
             );
+        }
+        if let Some(request) = &self.rebase {
+            return super::rebase_input::transition(runner, ctx, chain, args, request);
         }
         if let Some(request) = &self.supersession {
             if args.body.is_some() || args.body_file.is_some() {

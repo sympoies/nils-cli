@@ -60,7 +60,8 @@ fn state(record: &ReviewStateRecord) -> Option<&ReviewLoopState> {
         ReviewStatePayload::ReviewLoop { state }
         | ReviewStatePayload::ReviewLoopCorrection { state, .. }
         | ReviewStatePayload::ReviewLoopAcceptance { state, .. }
-        | ReviewStatePayload::ReviewLoopSupersession { state, .. } => Some(state),
+        | ReviewStatePayload::ReviewLoopSupersession { state, .. }
+        | ReviewStatePayload::ReviewLoopRebase { state, .. } => Some(state),
         _ => None,
     }
 }
@@ -276,6 +277,7 @@ pub fn apply(
             correction: Some(correction.clone()),
             supersession: None,
             acceptance: None,
+            rebase: None,
         });
     }
     let (target, _) = context(&chain.records, head, request)?;
@@ -315,6 +317,7 @@ pub fn apply(
         correction: Some(correction),
         supersession: None,
         acceptance: None,
+        rebase: None,
     })
 }
 

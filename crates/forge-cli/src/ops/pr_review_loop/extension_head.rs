@@ -61,7 +61,10 @@ fn ensure_descendant<R: BackendRunner>(
     }
     Err(conflict(
         "the provider pull-request head does not descend from the review-loop ledger head",
-        format!("ledger_head={anchor}; expected_head={head}"),
+        format!(
+            "ledger_head={anchor}; expected_head={head}; recovery=if the head was rebased without content change, run forge-cli pr review-loop observe with a {} findings file",
+            review_state::rebase::INPUT_SCHEMA
+        ),
     ))
 }
 
