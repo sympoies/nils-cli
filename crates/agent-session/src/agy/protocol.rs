@@ -101,12 +101,10 @@ pub(super) async fn write_frame(
     writer.write_all(&bytes).await
 }
 
-pub(super) async fn handshake(
+async fn initialize(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
-    cwd: &str,
-    model: Option<&str>,
-) -> Result<Session, CliError> {
+) -> Result<Value, CliError> {
     let initialize = request(
         input,
         output,
@@ -118,6 +116,16 @@ pub(super) async fn handshake(
     if initialize["protocolVersion"].as_u64() != Some(ACP_VERSION) {
         return Err(identity_unverified());
     }
+    Ok(initialize)
+}
+
+pub(super) async fn handshake(
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncBufRead + Unpin),
+    cwd: &str,
+    model: Option<&str>,
+) -> Result<Session, CliError> {
+    initialize(input, output).await?;
     let session = request(
         input,
         output,
@@ -130,8 +138,71 @@ pub(super) async fn handshake(
         .as_str()
         .filter(|id| valid_conversation_id(id))
         .ok_or_else(invalid_frame)?;
+    apply_profile(input, output, &session, conversation, model).await
+}
+
+/// Load the recorded conversation exactly once. Its replay is history: the
+/// notifications are drained without a turn and without reaching the pane.
+pub(super) async fn resume(
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncBufRead + Unpin),
+    cwd: &str,
+    conversation: &str,
+    model: Option<&str>,
+) -> Result<Session, CliError> {
+    let initialize = initialize(input, output).await?;
+    if initialize["agentCapabilities"]["loadSession"] != true {
+        return Err(super::resume_unsupported());
+    }
+    write_request(
+        input,
+        2,
+        "session/load",
+        json!({ "sessionId": conversation, "cwd": cwd, "mcpServers": [] }),
+    )
+    .await?;
+    let other = |message: &Value| {
+        message
+            .get("sessionId")
+            .is_some_and(|id| id.as_str() != Some(conversation))
+    };
+    let loaded = loop {
+        let mut message = provider_frame(output).await?;
+        if message.get("method").is_some() {
+            if other(&message["params"]) {
+                return Err(super::resume::conversation_mismatch());
+            }
+            handle_provider_message(input, &message).await?;
+        } else if message["id"].as_u64() == Some(2) {
+            if message.get("error").is_some() {
+                return Err(super::resume::conversation_mismatch());
+            }
+            break message
+                .as_object_mut()
+                .and_then(|message| message.remove("result"))
+                .filter(Value::is_object)
+                .ok_or_else(invalid_frame)?;
+        } else {
+            return Err(invalid_frame());
+        }
+    };
+    if other(&loaded) {
+        return Err(super::resume::conversation_mismatch());
+    }
+    apply_profile(input, output, &loaded, conversation, model).await
+}
+
+/// Apply the configured model and the restricted mode to a new or loaded
+/// conversation. agy does not persist the mode, so a load applies it again.
+async fn apply_profile(
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncBufRead + Unpin),
+    session: &Value,
+    conversation: &str,
+    model: Option<&str>,
+) -> Result<Session, CliError> {
     if let Some(model) = model {
-        let initial = select_option(&session, "model").ok_or_else(model_unverified)?;
+        let initial = select_option(session, "model").ok_or_else(model_unverified)?;
         if initial["currentValue"].as_str() != Some(model) {
             if !initial["options"].as_array().is_some_and(|options| {
                 options

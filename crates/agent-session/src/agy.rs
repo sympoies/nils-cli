@@ -1,11 +1,15 @@
 //! Managed ACP launch for agy: launch, identity, the initial prompt turn, its
-//! correlated activity, interrupt, guarded standalone send and mailbox wake.
-//! Resume and structured prompts stay withheld.
+//! correlated activity, interrupt, guarded standalone send, mailbox wake and
+//! managed resume of a stopped session's recorded conversation. Structured
+//! prompts, `start --resume`, restart and clear stay withheld.
 
 mod config;
 mod control;
 mod permission;
 mod protocol;
+pub(crate) mod resume;
+#[cfg(test)]
+mod resume_tests;
 mod send;
 #[cfg(test)]
 mod send_tests;
@@ -275,6 +279,16 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
     if socket.symlink_metadata().is_ok() {
         return Err(control::invalid_binding());
     }
+    // A resumed conversation has one writer: take its lock before any
+    // provider can load it, and hold it for the bridge's lifetime.
+    let resumed = record
+        .provider_resume
+        .as_ref()
+        .map(|_| resume::conversation(&record))
+        .transpose()?;
+    let _writer = resumed
+        .map(|id| resume::writer_lock(context, id))
+        .transpose()?;
     protocol::prepare_pane();
     let path = record
         .agent_bin
@@ -318,20 +332,30 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
                 .take()
                 .ok_or_else(protocol::provider_unavailable)?,
         );
-        let session = tokio::time::timeout(
-            START_TIMEOUT / 2,
-            protocol::handshake(
-                &mut input,
-                &mut output,
-                &binding.cwd,
-                crate::runtime_extra_string(&record, MODEL_KEY),
-            ),
-        )
+        let model = crate::runtime_extra_string(&record, MODEL_KEY);
+        let session = tokio::time::timeout(START_TIMEOUT / 2, async {
+            match resumed {
+                Some(id) => {
+                    protocol::resume(&mut input, &mut output, &binding.cwd, id, model).await
+                }
+                None => protocol::handshake(&mut input, &mut output, &binding.cwd, model).await,
+            }
+        })
         .await
         .map_err(|_| protocol::provider_unavailable())??;
-        let _conversation =
-            crate::start_resume::conversation_lock(context, AgentKind::Agy, &session.id)?;
-        let prompt = initial_prompt(&record)?;
+        let _conversation = match resumed {
+            Some(_) => None,
+            None => Some(crate::start_resume::conversation_lock(
+                context,
+                AgentKind::Agy,
+                &session.id,
+            )?),
+        };
+        // A resumed conversation already ran its initial prompt.
+        let prompt = match resumed {
+            Some(_) => None,
+            None => initial_prompt(&record)?,
+        };
         let status = control::BridgeStatus {
             binding,
             conversation_id: session.id,
@@ -422,32 +446,36 @@ fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliEr
         b"agy-acp-identity-unverified" => Some(protocol::identity_unverified()),
         b"agy-acp-permission-unverified" => Some(protocol::permission_unverified()),
         b"agy-initial-prompt-unavailable" => Some(protocol::prompt_unavailable()),
+        b"agy-resume-unsupported" => Some(resume_unsupported()),
+        b"agy-resume-conversation-mismatch" => Some(resume::conversation_mismatch()),
+        b"agy-resume-writer-live" => Some(resume::writer_live()),
         _ => None,
     }
 }
 
 pub(super) fn wait_ready(context: &CliContext, record: &mut SessionRecord) -> Result<(), CliError> {
+    let status = wait_bridge(context, record)?;
+    control::publish(record, &status)?;
+    record.provider_resume = Some(ProviderResume {
+        provider: AgentKind::Agy.as_str().into(),
+        session_id: status.conversation_id,
+        captured_at: jiff::Timestamp::now().to_string(),
+        capture_method: "agy-acp-session-new".into(),
+        resume_args: Vec::new(),
+        extra: Default::default(),
+    });
+    Ok(())
+}
+
+/// Wait for the launched bridge to answer, or for its recorded refusal.
+fn wait_bridge(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<control::BridgeStatus, CliError> {
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
         match control::inspect(context, record) {
-            Ok(status) => {
-                let runtime = record
-                    .runtime
-                    .as_mut()
-                    .ok_or_else(control::invalid_binding)?;
-                runtime
-                    .extra
-                    .insert(PROCESS_KEY.into(), json!(status.processes));
-                record.provider_resume = Some(ProviderResume {
-                    provider: AgentKind::Agy.as_str().into(),
-                    session_id: status.conversation_id,
-                    captured_at: jiff::Timestamp::now().to_string(),
-                    capture_method: "agy-acp-session-new".into(),
-                    resume_args: Vec::new(),
-                    extra: Default::default(),
-                });
-                return Ok(());
-            }
+            Ok(status) => return Ok(status),
             Err(error) if error.code() == "agy-bridge-unavailable" && Instant::now() < deadline => {
                 if let Some(error) = startup_refusal(context, record) {
                     return Err(error);

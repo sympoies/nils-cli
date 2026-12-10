@@ -424,11 +424,11 @@ fn restricted_launch_refuses_check_resume() {
 }
 
 #[test]
-fn restricted_resume_refuses_existing_agy_record() {
+fn restricted_resume_refuses_agy_record_without_recorded_conversation() {
     let f = Scenario::new();
     let record = f.record(None);
     let output = f.command(&["resume", "fixture", "--format", "json"]);
-    assert_eq!(error_code(&output), "agy-resume-unsupported");
+    assert_eq!(error_code(&output), "agy-resume-conversation-mismatch");
     assert!(record.is_file());
     assert!(!f.version_marker().exists());
 }

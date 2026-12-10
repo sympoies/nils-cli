@@ -48,7 +48,8 @@ pub(super) fn resume_session_with_kind(
     tmux_bin: &Path,
     kind: provider_continuity::Kind,
 ) -> Result<ResumeSessionOutcome, CliError> {
-    if crate::agy::is_ours(&record) {
+    let agy = crate::agy::is_ours(&record);
+    if agy && !matches!(kind, provider_continuity::Kind::Resume) {
         return Err(crate::agy::resume_unsupported());
     }
     if session_model::is_retired_dsh_session(&record) {
@@ -93,7 +94,11 @@ pub(super) fn resume_session_with_kind(
         record.provider_resume = Some(provider_resume);
         write_session_record(context, &record)?;
     }
-    let plan = restart::launch_plan(context, &record)?;
+    let plan = if agy {
+        crate::agy::resume::launch_plan(&record)?
+    } else {
+        restart::launch_plan(context, &record)?
+    };
     let (agent, resume_args) = (plan.agent, plan.args.clone());
     if recorded_runtime_is_from_prior_boot(&record) {
         record.extra.remove(DELETE_TMUX_TERMINATION_STATE_KEY);
@@ -153,8 +158,15 @@ pub(super) fn resume_session_with_kind(
             SessionTerminationOperation::Resume,
         ));
     }
-    let (_conversation, _sources) =
-        restart::conversation_guards(context, &record, &plan, tmux_bin)?;
+    let (_conversation, _sources) = if agy {
+        // The resumed bridge takes the conversation lock itself.
+        (
+            None,
+            crate::agy::resume::guard_writers(context, &record, tmux_bin)?,
+        )
+    } else {
+        restart::conversation_guards(context, &record, &plan, tmux_bin)?
+    };
     record.extra.remove(DELETE_TMUX_PRIOR_IDENTITIES_KEY);
     runtime_teardown::retire_confirmed_broker(context, &record, tmux_bin, termination_state)?;
     record.extra.remove(DELETE_TMUX_TERMINATION_STATE_KEY);
@@ -197,6 +209,8 @@ pub(super) fn resume_session_with_kind(
     if agent == AgentKind::Claude {
         claude_account::prepare_launch(&mut record)?;
     }
+    // The bridge socket is named for the new launch id.
+    crate::agy::configure_runtime(context, &mut record)?;
     let bootstrap = plan
         .conversation
         .is_none()
@@ -214,7 +228,7 @@ pub(super) fn resume_session_with_kind(
         let _ = startup_artifacts.restore();
         return Err(error);
     }
-    let launch = if app_server_managed {
+    let launch = if app_server_managed || agy {
         start_interactive_tmux(
             tmux_bin,
             &agent_bin,
@@ -271,7 +285,10 @@ pub(super) fn resume_session_with_kind(
                 context,
                 &record,
                 LaunchKind::for_restore(plan.conversation.is_some()),
-            ) {
+            )
+            .and_then(|()| crate::agy::resume::wait_resumed(context, &mut record))
+            {
+                // The agy bridge waits for the released launch gate.
                 match recover_failed_tmux_launch(
                     context,
                     &mut record,

@@ -62,6 +62,15 @@ pub(super) struct Processes {
     pub(super) child: TmuxProcessIdentity,
 }
 
+/// The processes a launch published once its bridge was ready. The launch id
+/// tells a published generation from one recorded by a prior launch.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Published {
+    launch_id: String,
+    processes: Processes,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BridgeStatus {
@@ -283,9 +292,25 @@ fn processes_match(record: &SessionRecord, processes: &Processes) -> bool {
         })
 }
 
+/// Record the ready bridge's processes for its launch.
+pub(super) fn publish(record: &mut SessionRecord, status: &BridgeStatus) -> Result<(), CliError> {
+    let published = Published {
+        launch_id: status.binding.launch_id.clone(),
+        processes: status.processes.clone(),
+    };
+    let value = serde_json::to_value(published).map_err(|_| invalid_binding())?;
+    record
+        .runtime
+        .as_mut()
+        .ok_or_else(invalid_binding)?
+        .extra
+        .insert(PROCESS_KEY.into(), value);
+    Ok(())
+}
+
 fn recorded_processes(
     record: &SessionRecord,
-) -> Result<Option<Processes>, SessionTerminationFailure> {
+) -> Result<Option<Published>, SessionTerminationFailure> {
     record
         .runtime
         .as_ref()
@@ -301,7 +326,7 @@ pub(crate) fn verify_stopped(record: &SessionRecord) -> Result<(), SessionTermin
     if !super::is_ours(record) || crate::recorded_runtime_is_from_prior_boot(record) {
         return Ok(());
     }
-    let Some(processes) = recorded_processes(record)? else {
+    let Some(Published { processes, .. }) = recorded_processes(record)? else {
         return if record.provider_resume.is_some() {
             Err(SessionTerminationFailure::ProcessIdentityUnavailable)
         } else {
@@ -310,6 +335,8 @@ pub(crate) fn verify_stopped(record: &SessionRecord) -> Result<(), SessionTermin
             Ok(())
         };
     };
+    // Processes recorded by any launch must be gone, including a prior launch
+    // whose successor never published its own.
     for process in [processes.bridge, processes.child] {
         if process_identity(process.pid)?.is_some_and(|current| current == process) {
             return Err(SessionTerminationFailure::ProcessStillRunning);
@@ -330,6 +357,18 @@ fn conversation(record: &SessionRecord) -> Result<Option<&str>, CliError> {
             }
         })
         .transpose()
+}
+
+/// Processes published by this launch must be the live ones. Processes from a
+/// prior launch mean this generation is not published yet, as during resume.
+fn published_for(record: &SessionRecord, binding: &Binding, processes: &Processes) -> bool {
+    match recorded_processes(record) {
+        Ok(Some(published)) if published.launch_id == binding.launch_id => {
+            published.processes == *processes
+        }
+        Ok(Some(_)) => true,
+        Ok(None) | Err(_) => false,
+    }
 }
 
 pub(super) fn inspect(
@@ -386,8 +425,7 @@ async fn inspect_async(
         || expected_conversation.is_some_and(|id| id != status.conversation_id)
         || peer_pid.is_some_and(|pid| pid != status.processes.bridge.pid)
         || status.processes.bridge.pid == status.processes.child.pid
-        || (expected_conversation.is_some()
-            && recorded_processes(record).ok().flatten().as_ref() != Some(&status.processes))
+        || (expected_conversation.is_some() && !published_for(record, &binding, &status.processes))
         || !processes_match(record, &status.processes)
     {
         return Err(invalid_binding());
