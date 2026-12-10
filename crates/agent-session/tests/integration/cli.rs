@@ -8806,7 +8806,7 @@ fn standalone_resume_supports_wrapper_owned_profile_root() {
     assert!(
         new_session
             .iter()
-            .all(|arg| !arg.starts_with("CLAUDE_CONFIG_DIR="))
+            .all(|arg| !arg.starts_with("CLAUDE_CONFIG_DIR=") || arg == "CLAUDE_CONFIG_DIR=")
     );
 }
 

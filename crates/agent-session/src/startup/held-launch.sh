@@ -6,6 +6,9 @@ if [ -n "${AGENT_SESSION_PRIVATE_PROVIDER_ENV:-}" ]; then
   rm -f "$provider_env_file" || exit 78
   unset provider_env_file
 fi
+# Launch clears a server-held CLAUDE_CONFIG_DIR with an empty assignment; an
+# empty value is never a config directory, so the provider sees it unset.
+[ -n "${CLAUDE_CONFIG_DIR-unset}" ] || unset CLAUDE_CONFIG_DIR
 gate=$1; broker_gate=$2; heartbeat=$3; capability=$4; incarnation=$5; generation=$6; broker_bin=$7; shift 7
 done_file="${heartbeat}.done.$$"
 umask 077

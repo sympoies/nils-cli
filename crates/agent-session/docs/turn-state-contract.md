@@ -622,6 +622,9 @@ the research-preview agent view; see
   its own `CLAUDE_CONFIG_DIR` (launch profile or bound account) is read from
   that directory, and a session without one from the default directory. The
   caller's or daemon's own `CLAUDE_CONFIG_DIR` never selects the directory.
+  Launch keeps the pane on the same directory: a Claude pane without a session
+  directory starts with `CLAUDE_CONFIG_DIR` unset, even when the tmux server's
+  global environment holds a value.
   The call is bounded to 1.5 seconds and 1 MiB.
 - **Environment.** The child environment is built explicitly: `HOME`, `PATH`,
   `TMPDIR` and the session's `CLAUDE_CONFIG_DIR` only; without a session

@@ -144,6 +144,13 @@ pub(super) fn add_runtime_tmux_environment(
         }
     }
     if AgentKind::from_name(&record.agent) == Some(AgentKind::Claude) {
+        if session_effective_provider_config_dir(record).is_none() {
+            // The idle probe reads the default registry for a session without
+            // its own directory, so a value held in the tmux server's global
+            // environment must not reach the pane. tmux cannot unset with -e;
+            // held-launch.sh unsets this empty assignment before the provider.
+            command.arg("-e").arg("CLAUDE_CONFIG_DIR=");
+        }
         // Managed panes are attached as plain terminals whose scrollback the
         // client owns, so Claude stays on its main-screen renderer just as
         // Codex gets --no-alt-screen. Without this, Claude Code picks its
@@ -190,3 +197,6 @@ pub(super) fn add_runtime_tmux_environment(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod claude_config_dir_tests;
