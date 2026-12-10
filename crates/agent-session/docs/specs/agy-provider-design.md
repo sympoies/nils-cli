@@ -290,21 +290,26 @@ Resume admits only a managed `agent-session resume` of a stopped
 interactive agy session; `start --agent agy --resume`, restart, clear and
 automatic resume stay refused. Resume loads the conversation the prior
 launch published, and only after it proves that launch's bridge and
-provider stopped. The new bridge takes the
+provider stopped. Resume stays same-host and same-profile, with exact IDs
+throughout.
+
+The new bridge takes the
 [conversation lock](../../src/start_resume.rs) before it spawns the
 provider and holds it for its lifetime, because agy itself admits a second
 writer. A held lock is refused as `agy-resume-writer-live`, and another
-record running the same conversation as `resume-source-live`. Under ACP the
-bridge requires `loadSession`, then sends `session/load` once with that ID
-and the bound working directory. It consumes the replay without opening a
-turn or writing the pane. A replay frame or load result for another
-conversation is refused as `agy-resume-conversation-mismatch`, and missing
-load support as `agy-resume-unsupported`. The bridge then re-applies the
-model and the restricted mode, which agy does not persist, before
-readiness. The published process record carries its launch ID, so readiness
-compares only this launch's processes. Stop proof still checks every
-recorded process. Resume stays same-host and same-profile, with exact IDs
-throughout. [ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup).
+record running the same conversation as `resume-source-live`.
+
+Under ACP the bridge requires `loadSession`, else `agy-resume-unsupported`,
+then sends `session/load` once with that ID and the bound working
+directory. It consumes the replay without opening a turn or writing the
+pane. A replay frame or load result for another conversation is refused as
+`agy-resume-conversation-mismatch`. The bridge then re-applies the model
+and the restricted mode, which agy does not persist, before readiness.
+[ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup).
+
+The published process record carries its launch ID, so readiness compares
+only this launch's processes. Stop proof still checks every recorded
+process.
 
 ## Capability inventory gates
 
