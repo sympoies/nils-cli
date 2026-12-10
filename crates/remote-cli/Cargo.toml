@@ -1,6 +1,6 @@
 [package]
 name = "nils-remote-cli"
-version = "1.46.16"
+version = "1.46.17"
 edition.workspace = true
 license.workspace = true
 description = "CLI crate for nils-remote-cli in the nils-cli workspace."
@@ -16,13 +16,13 @@ clap_complete = { workspace = true }
 getrandom = { workspace = true }
 jiff = { workspace = true }
 libc = { workspace = true }
-nils-build-info = { version = "1.46.16", path = "../nils-build-info" }
-nils-common = { version = "1.46.16", path = "../nils-common" }
+nils-build-info = { version = "1.46.17", path = "../nils-build-info" }
+nils-common = { version = "1.46.17", path = "../nils-common" }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"
 
 [dev-dependencies]
-nils-test-support = { version = "1.46.16", path = "../nils-test-support" }
+nils-test-support = { version = "1.46.17", path = "../nils-test-support" }
 pretty_assertions = { workspace = true }
