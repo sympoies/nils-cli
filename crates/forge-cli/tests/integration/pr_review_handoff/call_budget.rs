@@ -35,10 +35,25 @@ fn write_image(root: &std::path::Path, name: &str, source: &str) -> String {
     sha
 }
 
+/// Fork point of the approved fixtures: the base branch (`OLD`) moved past it,
+/// so a base image read at the base tip instead of the merge base is an
+/// unexpected image request.
+const MERGE_BASE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
 /// A finally-approved PR that changes `count` ordinary source files and keeps
 /// its test-change declaration in a committed file, so `check` validates the
 /// declaration before the review gate.
 fn large_approved_fixture(count: usize) -> StubEnv {
+    approved_fixture(
+        (0..count)
+            .map(|n| (format!("src/module{n:03}.py"), None))
+            .collect(),
+    )
+}
+
+/// `large_approved_fixture` over `(path, previous path)` source files; a file
+/// with a previous path is a rename.
+fn approved_fixture(sources: Vec<(String, Option<String>)>) -> StubEnv {
     let stub = fixture(
         HEAD,
         &records(handoff(None), Some(HEAD)),
@@ -50,11 +65,17 @@ fn large_approved_fixture(count: usize) -> StubEnv {
     let declaration = write_image(&root, "declaration-content", "");
     let mut files = vec![json!({"filename":DECLARATION_FILE, "status":"added",
         "sha":declaration, "additions":0, "deletions":0})];
-    files.extend((0..count).map(|n| {
-        json!({"filename":format!("src/module{n:03}.py"), "status":"modified", "sha":head,
-            "additions":1, "deletions":1, "patch":"@@ -1 +1 @@\n-value = 1\n+value = 2"})
+    files.extend(sources.iter().map(|(path, previous)| {
+        let mut file = json!({"filename":path, "status":"modified", "sha":head,
+            "additions":1, "deletions":1, "patch":"@@ -1 +1 @@\n-value = 1\n+value = 2"});
+        if let Some(previous) = previous {
+            file["status"] = json!("renamed");
+            file["previous_filename"] = json!(previous);
+        }
+        file
     }));
     super::test_integrity::write_files(&stub, &files);
+    write_image_requests(&root, &sources);
     let metadata = root.join("integrity.json");
     fs::write(
         &metadata,
@@ -80,6 +101,27 @@ fn large_approved_fixture(count: usize) -> StubEnv {
     stub.env("TEST_INTEGRITY_FILES_DIR", root.to_string_lossy())
         .env("TEST_INTEGRITY_METADATA", metadata.to_string_lossy())
         .env("TEST_PR_VIEW", view.to_string_lossy())
+        .env("TEST_MERGE_BASE", MERGE_BASE)
+}
+
+/// The image batches the gh stub answers: base images at the merge base from
+/// each file's previous path, head images at the head from its path.
+fn write_image_requests(root: &std::path::Path, sources: &[(String, Option<String>)]) {
+    let requests = sources
+        .chunks(IMAGE_BATCH)
+        .map(|chunk| {
+            let paths = chunk
+                .iter()
+                .enumerate()
+                .map(|(n, (path, previous))| {
+                    format!("b{n}={} h{n}={path}", previous.as_deref().unwrap_or(path))
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("base={MERGE_BASE} head={HEAD} {paths}\n")
+        })
+        .collect::<String>();
+    fs::write(root.join("image-requests.txt"), requests).unwrap();
 }
 
 #[test]
@@ -117,18 +159,10 @@ const IMAGE_BATCH: usize = 25;
 /// Answer every batched image read of `large_approved_fixture`: each base image
 /// is `value = 1` and each head image `value = 2`, keyed by batch size.
 fn write_image_batches(stub: &StubEnv) {
-    use sha1::{Digest, Sha1};
-    let entry = |text: &str| {
-        let mut hash = Sha1::new();
-        hash.update(format!("blob {}\0", text.len()));
-        hash.update(text.as_bytes());
-        json!({"mode":33188, "type":"blob", "oid":format!("{:x}", hash.finalize()),
-            "object":{"byteSize":text.len(), "isBinary":false, "isTruncated":false, "text":text}})
-    };
     for size in 1..=IMAGE_BATCH {
         let side = |text: &str| {
             (0..size)
-                .map(|n| (format!("f{n}"), entry(text)))
+                .map(|n| (format!("f{n}"), image_entry(text)))
                 .collect::<serde_json::Map<_, _>>()
         };
         fs::write(
@@ -138,6 +172,76 @@ fn write_image_batches(stub: &StubEnv) {
         )
         .unwrap();
     }
+}
+
+/// A self-consistent batched image entry: a regular-file blob whose oid is the
+/// git blob sha of `text`.
+fn image_entry(text: &str) -> serde_json::Value {
+    use sha1::{Digest, Sha1};
+    let mut hash = Sha1::new();
+    hash.update(format!("blob {}\0", text.len()));
+    hash.update(text.as_bytes());
+    json!({"mode":33188, "type":"blob", "oid":format!("{:x}", hash.finalize()),
+        "object":{"byteSize":text.len(), "isBinary":false, "isTruncated":false, "text":text}})
+}
+
+/// A batch is answered only for its expected commits and paths (the merge
+/// base, the head, and a rename's previous path), and a batched head image is
+/// used only when it is the PR file-list blob and hashes to its oid. Exactly
+/// the two unverifiable head images take the per-file read.
+#[test]
+fn unverifiable_batched_head_images_fall_back_per_file() {
+    let stub = approved_fixture(vec![
+        ("src/module000.py".into(), None),
+        ("src/module001.py".into(), None),
+        ("src/module002.py".into(), None),
+        ("src/renamed.py".into(), Some("src/original.py".into())),
+    ]);
+    let genuine = image_entry("value = 2");
+    // The genuine oid over altered text of the same length.
+    let mut altered = genuine.clone();
+    altered["object"]["text"] = json!("value = 3");
+    let base = (0..4)
+        .map(|n| (format!("f{n}"), image_entry("value = 1")))
+        .collect::<serde_json::Map<_, _>>();
+    fs::write(
+        stub.tempdir.path().join("images-4.json"),
+        json!({"data":{"repository":{"base":base, "head":{
+            "f0":genuine,
+            // Self-consistent, but not the blob the PR file list names.
+            "f1":image_entry("value = 3"),
+            "f2":altered,
+            "f3":genuine}}}})
+        .to_string(),
+    )
+    .unwrap();
+    let output = check(&stub, HEAD);
+    assert_eq!(output.code, 0, "{} {}", output.stdout, output.stderr);
+    assert_eq!(parse_envelope(&output.stdout)["data"]["status"], "reviewed");
+    let calls = calls(&stub);
+    let batches = calls
+        .iter()
+        .filter(|call| call.contains("ForgeTestChangeImages"))
+        .count();
+    assert_eq!(batches, 1, "{calls:#?}");
+    let mut content_reads = calls
+        .iter()
+        .filter_map(|call| {
+            call.split_whitespace()
+                .find_map(|word| word.strip_prefix("repos/acme/widgets/contents/src/"))
+        })
+        .collect::<Vec<_>>();
+    content_reads.sort_unstable();
+    assert_eq!(
+        content_reads,
+        [
+            format!("module001.py?ref={HEAD}"),
+            format!("module001.py?ref={MERGE_BASE}"),
+            format!("module002.py?ref={HEAD}"),
+            format!("module002.py?ref={MERGE_BASE}"),
+        ],
+        "{calls:#?}"
+    );
 }
 
 /// sympoies/nils-cli#4592: a 283-file PR made four REST image reads per

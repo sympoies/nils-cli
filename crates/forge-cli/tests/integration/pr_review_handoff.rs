@@ -210,12 +210,12 @@ JSON
     fi; exit 0 ;;
   "api repos/acme/widgets/compare/"*)
     if [ -n "${{TEST_INTEGRITY_FILES_DIR:-}}" ] && [ "$3" = "--jq" ]; then
-      echo '{{"sha":"{OLD}"}}'; exit 0
+      echo '{{"sha":"'"${{TEST_MERGE_BASE:-{OLD}}}"'"}}'; exit 0
     fi
     cat "${{TEST_INTEGRITY_DIFF:-/dev/null}}"; exit 0 ;;
   "api repos/acme/widgets/contents/docs/test-changes.md?ref={HEAD}")
     cat "$TEST_INTEGRITY_FILES_DIR/declaration-content.json"; exit $? ;;
-  "api repos/acme/widgets/contents/"*"?ref={OLD}")
+  "api repos/acme/widgets/contents/"*"?ref={OLD}"|"api repos/acme/widgets/contents/"*"?ref=${{TEST_MERGE_BASE:-{OLD}}}")
     cat "$TEST_INTEGRITY_FILES_DIR/base-content.json"; exit $? ;;
   "api repos/acme/widgets/contents/"*"?ref={HEAD}")
     cat "$TEST_INTEGRITY_FILES_DIR/head-content.json"; exit $? ;;
@@ -248,9 +248,16 @@ JSON
   "api graphql")
     case "$*" in
       *ForgeTestChangeImages*)
-        n=0
-        for arg in "$@"; do case "$arg" in h[0-9]*=*) n=$((n + 1)) ;; esac; done
-        cat "${{TEST_INTEGRITY_FILES_DIR:-/nonexistent}}/images-$n.json"; exit $? ;;
+        n=0; request=""
+        for arg in "$@"; do case "$arg" in
+          h[0-9]*=*) n=$((n + 1)); request="$request $arg" ;;
+          base=*|head=*|b[0-9]*=*) request="$request $arg" ;;
+        esac; done
+        # Answer only a batch whose commits and paths the fixture expects.
+        if ! grep -Fxq "${{request# }}" "${{TEST_INTEGRITY_FILES_DIR:-/nonexistent}}/image-requests.txt"; then
+          echo "unexpected image request:$request" >&2; exit 98
+        fi
+        cat "$TEST_INTEGRITY_FILES_DIR/images-$n.json"; exit $? ;;
       *'states: [PENDING]'*) cat <<'JSON'
 {pending}
 JSON
