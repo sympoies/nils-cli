@@ -291,6 +291,14 @@ Scoped inspection of modified files reads verified UTF-8 blobs by immutable
 merge-base and head, even when the provider supplies a patch. Whole-file
 additions and removals can use their complete patches. The backend response
 ceiling also applies to these image reads.
+
+The images of up to 25 files arrive in one GraphQL read of the two commits' tree
+entries. An image is used only when it is a regular-file blob, is neither
+truncated nor binary, its text hashes to the entry's git blob sha, and the head
+entry is the blob the PR file list names. Any other image, and every image of a
+failed batch, is read per file through the contents and blob endpoints with
+their own checks.
+
 File metadata is rechecked before accepting each patch; the confirmation binds
 all enumerated file metadata, inspected patches and any resolved merge base.
 Unrelated assets consume neither the 4 MiB patch budget nor the 300-source-path

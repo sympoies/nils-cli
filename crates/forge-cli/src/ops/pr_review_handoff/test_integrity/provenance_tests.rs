@@ -109,6 +109,10 @@ impl ImportFixture {
 impl BackendRunner for ImportFixture {
     fn run(&self, call: &BackendCall) -> Result<BackendSuccess, ForgeError> {
         let argv = call.plan_argv();
+        // No batched image read: every image takes the per-file read.
+        if argv.iter().any(|arg| arg == "graphql") {
+            return Err(incomplete());
+        }
         let endpoint = argv.iter().find(|arg| arg.starts_with("repos/")).unwrap();
         self.calls.borrow_mut().push(endpoint.clone());
         let stdout = if let Some(response) = self.images.response(endpoint) {

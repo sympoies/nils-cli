@@ -11,6 +11,7 @@ use super::{
 };
 
 mod declaration;
+mod image_batch;
 mod ordinary;
 pub(super) mod residual;
 pub(super) use declaration::parse;
@@ -325,23 +326,55 @@ fn inspect<R: BackendRunner>(
         .iter()
         .map(|file| (file.filename.as_str(), file))
         .collect();
-    diff::detect_with_images(patch, |path| {
-        let file = by_path.get(path).ok_or_else(incomplete)?;
-        if matches!(file.status.as_str(), "added" | "removed")
+    // Modified source files whose base and head images the detector reads.
+    let needs_images = |file: &ChangedFile| {
+        !(matches!(file.status.as_str(), "added" | "removed")
             || (file.additions == 0 && file.deletions == 0)
-            || !(diff::scoped_source(path)
+            || !(diff::scoped_source(&file.filename)
                 || file
                     .previous_filename
                     .as_deref()
-                    .is_some_and(diff::scoped_source))
-        {
+                    .is_some_and(diff::scoped_source)))
+    };
+    // List the files the detector will ask for, so their images arrive in
+    // batches (sympoies/nils-cli#4592). A patch the detector rejects is
+    // rejected again below before any image read.
+    let mut wanted = Vec::new();
+    if diff::detect_with_images(patch, |path| {
+        if let Some(file) = by_path.get(path).filter(|file| needs_images(file)) {
+            wanted.push(*file);
+        }
+        Ok(None)
+    })
+    .is_err()
+    {
+        wanted.clear();
+    }
+    let mut prefetched = image_batch::Images::new();
+    if !wanted.is_empty() {
+        if merge_base.is_none() {
+            *merge_base = Some(residual::merge_base(runner, ctx, subject)?);
+        }
+        prefetched = image_batch::prefetch(
+            runner,
+            ctx,
+            subject,
+            merge_base.as_deref().unwrap(),
+            &wanted,
+        )?;
+    }
+    diff::detect_with_images(patch, |path| {
+        let file = by_path.get(path).ok_or_else(incomplete)?;
+        if !needs_images(file) {
             return Ok(None);
         }
         if merge_base.is_none() {
             *merge_base = Some(residual::merge_base(runner, ctx, subject)?);
         }
-        let (before, after) =
-            residual::images(runner, ctx, subject, merge_base.as_deref().unwrap(), file)?;
+        let (before, after) = match prefetched.remove(path) {
+            Some(images) => images,
+            None => residual::images(runner, ctx, subject, merge_base.as_deref().unwrap(), file)?,
+        };
         let text = |bytes: Vec<u8>| {
             if bytes.contains(&0) {
                 return Err(incomplete());

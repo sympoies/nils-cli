@@ -322,6 +322,10 @@ fn subject(head: &str, base: &str, body: &str) -> serde_json::Value {
 impl BackendRunner for ComparisonRunner {
     fn run(&self, call: &BackendCall) -> Result<crate::backend::BackendSuccess, ForgeError> {
         let argv = call.plan_argv();
+        // No batched image read: every image takes the per-file read.
+        if argv.iter().any(|arg| arg == "graphql") {
+            return Err(error("test_changes_incomplete", "no image batch", None));
+        }
         let endpoint = argv.iter().find(|s| s.starts_with("repos/")).unwrap();
         let stdout = if endpoint.contains("/files?") {
             ordinary_tests::page(&self.files, endpoint, &argv).to_string()

@@ -20,7 +20,9 @@ pub enum PrReviewHandoffCommand {
     /// every 50 calls; at or below FORGE_CLI_CORE_MIN_REMAINING (default 1000)
     /// remaining core requests the run stops with provider_rate_limit_low
     /// (exit 69) instead of waiting. An unreadable probe does not block, and
-    /// FORGE_CLI_RATE_LIMIT_GATE=off turns the floor off.
+    /// FORGE_CLI_RATE_LIMIT_GATE=off turns the floor off. Once
+    /// FORGE_CLI_MAX_PROVIDER_SECONDS (default 90) have elapsed, the next
+    /// provider call is refused with provider_time_budget_exhausted (exit 69).
     Inspect(PrReviewHandoffInspectArgs),
     /// Print test-change findings and confirmation digest before any review exists.
     TestChanges(PrReviewHandoffTestChangesArgs),
@@ -32,7 +34,9 @@ pub enum PrReviewHandoffCommand {
     /// every 50 calls; at or below FORGE_CLI_CORE_MIN_REMAINING (default 1000)
     /// remaining core requests the run stops with provider_rate_limit_low
     /// (exit 69) instead of waiting. An unreadable probe does not block, and
-    /// FORGE_CLI_RATE_LIMIT_GATE=off turns the floor off.
+    /// FORGE_CLI_RATE_LIMIT_GATE=off turns the floor off. Once
+    /// FORGE_CLI_MAX_PROVIDER_SECONDS (default 90) have elapsed, the next
+    /// provider call is refused with provider_time_budget_exhausted (exit 69).
     Check(PrReviewHandoffCheckArgs),
     /// Reviewer-owned surrender of the current assignment generation.
     Surrender(PrReviewHandoffSurrenderArgs),
