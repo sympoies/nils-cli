@@ -1,6 +1,6 @@
 [package]
 name = "nils-agy-cli"
-version = "1.46.16"
+version = "1.46.17"
 edition.workspace = true
 license.workspace = true
 description = "CLI crate for nils-agy-cli in the nils-cli workspace."
@@ -14,7 +14,7 @@ path = "src/main.rs"
 clap = { workspace = true }
 clap_complete = { workspace = true }
 jiff = { workspace = true }
-nils-common = { version = "1.46.16", path = "../nils-common" }
+nils-common = { version = "1.46.17", path = "../nils-common" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
