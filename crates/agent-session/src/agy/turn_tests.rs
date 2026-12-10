@@ -66,7 +66,7 @@ pub(super) struct Harness {
     // tmux server stop, then the scoped tempdir they write into is removed.
     pub(super) tmux: Tmux,
     sessions: Mutex<Vec<String>>,
-    _lock: GlobalStateLock,
+    pub(super) lock: GlobalStateLock,
     _env: Vec<EnvGuard>,
     _dir: nils_test_support::tempdir::ScopedTempDir,
     pub(super) root: std::path::PathBuf,
@@ -182,7 +182,7 @@ pub(super) fn harness_with(provider: &str) -> Harness {
     Harness {
         tmux,
         sessions: Mutex::new(Vec::new()),
-        _lock: lock,
+        lock,
         _env: env,
         _dir: dir,
         root,

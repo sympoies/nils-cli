@@ -4,6 +4,7 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
+use nils_test_support::EnvGuard;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
@@ -18,6 +19,7 @@ const CANARY: &str = "resume-replay-canary";
 /// Every received method is appended to `methods.log`. Switches are files in
 /// the working directory: `no-load` withholds the load capability, `wrong-id`
 /// replays another conversation, `new-other` starts another conversation.
+/// A loaded conversation offers one model option to select.
 const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.22'; exit 0; fi
 [ "$*" = "acp --sandbox" ] || exit 10
@@ -45,7 +47,10 @@ while IFS= read -r line; do
       for kind in user_message_chunk agent_message_chunk; do
         printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"%s","content":{"type":"text","text":"resume-replay-canary"}}}}\n' "$replay" "$kind"
       done
-      printf '{"jsonrpc":"2.0","id":%s,"result":{%s}}\n' "$id" "$MODES" ;;
+      printf '{"jsonrpc":"2.0","id":%s,"result":{%s,"configOptions":[{"id":"model","type":"select","currentValue":"fixture-default","options":[{"value":"fixture-configured"}]}]}}\n' "$id" "$MODES" ;;
+    session/set_config_option)
+      value=$(printf '%s' "$line" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"%s"}]}}\n' "$id" "$value" ;;
     session/set_mode)
       mode=$(printf '%s' "$line" | sed -n 's/.*"modeId":"\([^"]*\)".*/\1/p')
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
@@ -120,6 +125,8 @@ fn refusal(result: Result<(), CliError>) -> (String, Value) {
 fn resume_loads_the_recorded_conversation_once_without_a_turn() {
     let h = harness_with(PROVIDER);
     let before = stopped(&h, ID);
+    // The model configured at resume time is applied to the loaded conversation.
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", "fixture-configured");
     assert_eq!(
         resume(&h, ID).err().map(|error| error.code().to_string()),
         None
@@ -138,10 +145,16 @@ fn resume_loads_the_recorded_conversation_once_without_a_turn() {
         ),
         (SID, "agy-acp-session-new")
     );
-    // One load, no new conversation, no prompt; the mode is applied again.
+    // One load, no new conversation, no prompt; the model and mode are
+    // applied again.
     assert_eq!(
         methods(&h),
-        ["initialize", "session/load", "session/set_mode"]
+        [
+            "initialize",
+            "session/load",
+            "session/set_config_option",
+            "session/set_mode"
+        ]
     );
     let deadline = Instant::now() + Duration::from_secs(10);
     while !pane(&h, &record).contains("agy ACP ready (read-only), mode plan") {
@@ -151,6 +164,13 @@ fn resume_loads_the_recorded_conversation_once_without_a_turn() {
         );
         std::thread::sleep(Duration::from_millis(25));
     }
+    // The running resumed bridge is the conversation's one writer.
+    assert_eq!(
+        crate::start_resume::conversation_lock(&h.context, AgentKind::Agy, SID)
+            .err()
+            .map(|error| error.code().to_string()),
+        Some("coordination-lock-timeout".to_string())
+    );
     // The replay is history, not a turn, and never reaches the pane.
     assert!(!pane(&h, &record).contains(CANARY));
     let state = h.turn_state(ID);
@@ -226,8 +246,10 @@ fn resume_refuses_while_another_record_runs_the_conversation() {
 }
 
 /// Kills the stand-in process before the harness waits for verified stops.
+#[cfg(target_os = "linux")]
 struct Alive(std::process::Child);
 
+#[cfg(target_os = "linux")]
 impl Drop for Alive {
     fn drop(&mut self) {
         let _ = self.0.kill();
