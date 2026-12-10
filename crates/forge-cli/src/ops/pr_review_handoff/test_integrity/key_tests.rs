@@ -41,6 +41,28 @@ fn same_named_rust_tests_in_different_modules_get_separate_rows() {
 }
 
 #[test]
+fn inserting_a_nested_mod_keeps_existing_module_declarations() {
+    let base =
+        "#[cfg(test)]\nmod tests {\n    #[path = \"exact_lookup.rs\"]\n    mod exact_lookup;\n}";
+    let head = "#[cfg(test)]\nmod tests {\n    #[path = \"clear_card.rs\"]\n    mod clear_card;\n    #[path = \"exact_lookup.rs\"]\n    mod exact_lookup;\n}";
+    assert_eq!(
+        kinds(&patch("src/lib.rs", base, head)),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn cfg_test_on_a_module_block_does_not_mark_its_first_helper_as_a_test() {
+    let base =
+        "#[cfg(test)]\nmod tests {\n    fn helper() {}\n    #[test]\n    fn contract() {}\n}";
+    let head = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn contract() {}\n}";
+    assert_eq!(
+        kinds(&patch("src/lib.rs", base, head)),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn a_row_for_one_module_does_not_cover_the_same_name_in_another() {
     let patch = patch("src/lib.rs", TWO_MODULES, FIRST_ONLY);
     for name in ["same", "first::same"] {
