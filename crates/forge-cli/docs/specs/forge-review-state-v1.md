@@ -926,6 +926,25 @@ for deleted tests, assertion changes and new skips in the PR comparison.
   never carried; it keeps its approved extension path. A native designated
   review of B is still required before merge. Older readers must upgrade
   before reading the new record kind.
+
+  Handoff admission (`pr review-handoff check`, and through it `pr merge` and
+  `pr deliver`) never trusts a rebase record:
+
+  - It walks the reviewed head's lineage back through every
+    `review-loop-rebase` link, across assignment boundaries, until a state
+    record names another head. A lineage without a rebase keeps the strict
+    provider-base equality.
+  - For a lineage with a rebase it reads the provider base tip and branch once.
+    The branch must equal the latest assignment's `base_ref` and each link
+    prefix's assigned branch, and the assignment's `base_sha` must be on the
+    target. These checks replace the strict provider-base equality.
+  - It re-runs the rebase verifier above for each link, with the recorded
+    review base of that link's own ledger prefix. The receipt's `tree`,
+    `patch_id` and `equivalence_digest` are audit fields only.
+  - Any failure, including missing objects, is `awaiting_designated_review`
+    with `rebase_carry=<reason>` and a fetch recovery in the detail. Only an
+    `APPROVED` designated review at the admitted head passes; no pre-rebase
+    review becomes a candidate.
 - An observation can only be appended at the current provider head, so history
   cannot be backfilled, and first marking a finding `fixed` requires a repaired head.
   Together those force the observation to precede the repair push: observe the

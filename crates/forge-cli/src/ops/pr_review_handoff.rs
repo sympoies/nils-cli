@@ -20,6 +20,7 @@ mod diagnostics;
 mod inspect_reads;
 mod inspection;
 mod policy;
+mod rebase_admission;
 mod surrender;
 pub mod test_integrity;
 use crate::cli::ApprovalPolicy;
@@ -861,6 +862,9 @@ fn admit_published<R: BackendRunner>(
             )),
         )
     };
+    // A rebased reviewed head is admitted only after every rebase link is
+    // re-verified from git objects; the same read then scopes the sync check.
+    let rebased = rebase_admission::admit(runner, ctx, number, chain, handoff, &state.head_sha)?;
     let sync = if state.head_sha == head {
         None
     } else {
@@ -873,7 +877,10 @@ fn admit_published<R: BackendRunner>(
     if let Some((objects, merge)) = &sync {
         // A sync merge keeps the assigned base branch and moves its tip only
         // forward on the assigned lineage; its base parent is target history.
-        let (base, base_ref) = provider_base_scope(runner, ctx, number)?;
+        let (base, base_ref) = match rebased {
+            Some(scope) => scope,
+            None => provider_base_scope(runner, ctx, number)?,
+        };
         if handoff.base_ref != base_ref {
             return Err(refused("base-ref-changed"));
         }
@@ -888,7 +895,7 @@ fn admit_published<R: BackendRunner>(
         objects
             .verify_on_target(&merge.base_commit, &base)
             .map_err(refused)?;
-    } else if provider_base(runner, ctx, number)? != handoff.base_sha {
+    } else if rebased.is_none() && provider_base(runner, ctx, number)? != handoff.base_sha {
         return Err(fail(
             "review_scope_changed",
             "provider base changed since designated review assignment",

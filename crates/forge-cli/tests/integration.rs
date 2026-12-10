@@ -53,6 +53,7 @@ mod integration {
     mod provider_registry;
     mod rate_limit_gate;
     mod read_metadata;
+    mod rebase_fixture;
     mod release_lifecycle;
     mod repo_bootstrap;
     mod repo_bootstrap_github;
