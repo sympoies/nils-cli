@@ -17,6 +17,7 @@ mod image_provenance;
 mod incremental;
 mod row_classes;
 mod upload_ownership;
+use crate::provider_prompt::row_classes::shell_command::ShellCommand;
 use crate::provider_prompt::row_classes::{Compaction, RowClass};
 #[cfg(test)]
 pub(super) use incremental::read_messages_incremental_from_reader;
@@ -43,6 +44,8 @@ pub(crate) struct HistoryMessage {
     pub(crate) row_class: Option<RowClass>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) compaction: Option<Compaction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) shell_command: Option<ShellCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) timestamp: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -238,7 +241,7 @@ pub(super) fn read_messages(
         if text.trim().is_empty() && images.is_empty() && parts.is_empty() {
             continue;
         }
-        let (text, row_class) = row_classes::text_with_receipts(
+        let (text, row_class, shell_command) = row_classes::text_with_receipts(
             &session.provider,
             &role,
             &text,
@@ -254,14 +257,20 @@ pub(super) fn read_messages(
             text,
             row_class,
             compaction: None,
+            shell_command,
             timestamp,
             human_prompt: human_prompt && row_class.is_none(),
             images,
-            parts: include_parts.then_some(if row_class == Some(RowClass::RuntimeCommand) {
-                Vec::new()
-            } else {
-                parts
-            }),
+            parts: include_parts.then_some(
+                if matches!(
+                    row_class,
+                    Some(RowClass::RuntimeCommand | RowClass::ShellCommand)
+                ) {
+                    Vec::new()
+                } else {
+                    parts
+                },
+            ),
         });
     }
     let next = reader.stream_position().map_err(|_| HistoryError::Io)?;
@@ -406,7 +415,7 @@ fn push_incremental_message_with_notices(
     } else {
         digest_parts(&[base_id.as_bytes(), row_key(&value).as_bytes()])
     };
-    let (text, row_class) = row_classes::text_with_receipts(
+    let (text, row_class, shell_command) = row_classes::text_with_receipts(
         &session.provider,
         &role,
         &text,
@@ -427,6 +436,7 @@ fn push_incremental_message_with_notices(
         text,
         row_class,
         compaction: None,
+        shell_command,
         timestamp,
         human_prompt: human_prompt && row_class.is_none(),
         images,
@@ -513,7 +523,7 @@ pub(super) fn push_reverse_message(
     if text.trim().is_empty() && images.is_empty() && parts.is_empty() {
         return;
     }
-    let (text, row_class) = row_classes::text_with_receipts(
+    let (text, row_class, shell_command) = row_classes::text_with_receipts(
         &session.provider,
         &role,
         &text,
@@ -529,14 +539,20 @@ pub(super) fn push_reverse_message(
         text,
         row_class,
         compaction: None,
+        shell_command,
         timestamp,
         human_prompt: human_prompt && row_class.is_none(),
         images,
-        parts: include_parts.then_some(if row_class == Some(RowClass::RuntimeCommand) {
-            Vec::new()
-        } else {
-            parts
-        }),
+        parts: include_parts.then_some(
+            if matches!(
+                row_class,
+                Some(RowClass::RuntimeCommand | RowClass::ShellCommand)
+            ) {
+                Vec::new()
+            } else {
+                parts
+            },
+        ),
     });
 }
 
@@ -695,6 +711,8 @@ pub(super) fn normalize_message(
                 && image_sources(value).is_empty()
                 && !crate::provider_prompt::row_classes::runtime_command("claude", &command)
                 && !crate::provider_prompt::row_classes::notice::matches("claude", &text, value)
+                && crate::provider_prompt::row_classes::shell_command::parse("claude", &text)
+                    .is_none()
             {
                 return None;
             }
@@ -1517,6 +1535,7 @@ mod image_tests {
             prompt_request: None,
             row_class: None,
             compaction: None,
+            shell_command: None,
             role: "user".to_string(),
             text: "text".to_string(),
             timestamp: None,

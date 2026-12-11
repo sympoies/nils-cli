@@ -905,7 +905,7 @@ fn parse_claude_user_prompt_value(value: &Value, session_id: &str) -> Option<Par
         return None;
     }
     let text = claude_user_message_text(value)?;
-    if !row_classes::human_text("claude", &text) {
+    if !row_classes::human_user_text("claude", &text) {
         return None;
     }
     let mut prompt = bounded_prompt(&text)?;

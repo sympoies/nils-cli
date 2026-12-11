@@ -230,6 +230,7 @@ fn matching_tool_results_set_call_status() {
         prompt_request: None,
         row_class: None,
         compaction: None,
+        shell_command: None,
         role: "assistant".to_string(),
         text: String::new(),
         timestamp: None,

@@ -109,6 +109,7 @@ impl Bindings {
                 prompt_request: None,
                 row_class: Some(crate::provider_prompt::row_classes::RowClass::Notice),
                 compaction: None,
+                shell_command: None,
                 role: "notice".into(),
                 text: binding.1.clone(),
                 timestamp: value
@@ -172,6 +173,7 @@ impl Bindings {
             prompt_request: None,
             row_class: Some(crate::provider_prompt::row_classes::RowClass::Notice),
             compaction: None,
+            shell_command: None,
             role: "notice".into(),
             text: row.text,
             timestamp: row.timestamp,
@@ -219,7 +221,7 @@ fn clear_card_binding(
                 &value,
             )
             && role == "user"
-            && crate::provider_prompt::row_classes::human_text(&session.provider, &text)
+            && crate::provider_prompt::row_classes::human_user_text(&session.provider, &text)
             && !crate::provider_prompt::row_classes::notice::matches(
                 &session.provider,
                 &text,

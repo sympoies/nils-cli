@@ -388,3 +388,146 @@ fn a_human_queued_prompt_ends_the_summary_pairing_in_the_card_preview() {
     assert_ne!(display["row_class"], "compaction");
     assert_eq!(display["text"], "queued human");
 }
+
+#[test]
+fn shell_command_rows_are_display_rows_but_never_human_prompt_events() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("synthetic.jsonl");
+    let initial = json!({"type":"user","sessionId":"synthetic","promptSource":"typed","message":{"role":"user","content":"human prompt"}});
+    fs::write(&path, format!("{initial}\n")).unwrap();
+    let mut warm = ProviderLastPromptTracker::open_path(
+        ProviderKind::Claude,
+        "synthetic",
+        path.clone(),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let rows = [
+        (
+            "<bash-input>ls -la</bash-input>",
+            "ls -la",
+            json!({"phase":"input","command":"ls -la"}),
+        ),
+        (
+            "<bash-stdout>total 0\n</bash-stdout><bash-stderr>warn\n</bash-stderr>",
+            "",
+            json!({"phase":"output","stdout":"total 0\n","stderr":"warn\n","truncated":false}),
+        ),
+        (
+            "<bash-stdout></bash-stdout><bash-stderr>boom</bash-stderr>",
+            "",
+            json!({"phase":"output","stdout":"","stderr":"boom","truncated":false}),
+        ),
+        (
+            "<bash-stdout></bash-stdout><bash-stderr></bash-stderr>",
+            "",
+            json!({"phase":"output","stdout":"","stderr":"","truncated":false}),
+        ),
+    ];
+    for (content, text, object) in rows {
+        let row = json!({"type":"user","sessionId":"synthetic","message":{"role":"user","content":content}});
+        let mut tail = ProviderPromptTail::open_path(
+            ProviderKind::Claude,
+            "synthetic",
+            path.clone(),
+            Duration::ZERO,
+        )
+        .unwrap();
+        writeln!(
+            fs::OpenOptions::new().append(true).open(&path).unwrap(),
+            "{row}"
+        )
+        .unwrap();
+        assert_eq!(tail.poll_submitted_prompts().unwrap(), Vec::<String>::new());
+        let ProviderLastPromptRefresh::Current(Some(prompt)) = warm.refresh() else {
+            panic!("current")
+        };
+        assert_eq!(prompt.text, "human prompt");
+        let display = serde_json::to_value(warm.last_message().unwrap()).unwrap();
+        assert_eq!(display["role"], "user");
+        assert_eq!(display["row_class"], "shell_command");
+        assert_eq!(display["text"], text);
+        assert_eq!(display["shell_command"], object);
+        let mut cold = ProviderLastPromptTracker::open_path(
+            ProviderKind::Claude,
+            "synthetic",
+            path.clone(),
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(
+            cold.refresh(),
+            ProviderLastPromptRefresh::Current(Some(prompt))
+        );
+        assert_eq!(cold.last_message(), warm.last_message());
+    }
+}
+
+/// Documented gap (history-row-classes-v1, "Claude shell-escape rows"): a busy-session
+/// `!cmd` is a bare `queue-operation` enqueue, so it still counts as a human queued prompt.
+/// The later `<bash-input>` row is not a prompt event. No heuristic ties the two.
+#[test]
+fn busy_enqueue_of_shell_command_is_a_documented_gap() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("synthetic.jsonl");
+    let initial = json!({"type":"user","sessionId":"synthetic","promptSource":"typed","message":{"role":"user","content":"human prompt"}});
+    fs::write(&path, format!("{initial}\n")).unwrap();
+    let mut tail = ProviderPromptTail::open_path(
+        ProviderKind::Claude,
+        "synthetic",
+        path.clone(),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"queue-operation","operation":"enqueue","sessionId":"synthetic","content":"ls"})
+    )
+    .unwrap();
+    assert_eq!(tail.poll_queued_prompts().unwrap(), vec!["ls".to_owned()]);
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"user","sessionId":"synthetic","message":{"role":"user","content":"<bash-input>ls</bash-input>"}})
+    )
+    .unwrap();
+    assert_eq!(tail.poll_submitted_prompts().unwrap(), Vec::<String>::new());
+}
+
+/// The shell-escape class only reclassifies Claude `type: "user"` rows. A queue enqueue and the
+/// `last-prompt` marker whose text is exactly shell markup keep their admission, so a prompt typed
+/// with that literal text during a busy turn is still accepted. (A `queued_command` attachment
+/// with `<bash-` text is already rejected by the machine-prompt prefixes and is unchanged.)
+#[test]
+fn exact_shell_markup_in_a_queue_record_stays_a_queued_prompt() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("synthetic.jsonl");
+    let initial = json!({"type":"user","sessionId":"synthetic","promptSource":"typed","message":{"role":"user","content":"human prompt"}});
+    fs::write(&path, format!("{initial}\n")).unwrap();
+    let mut tail = ProviderPromptTail::open_path(
+        ProviderKind::Claude,
+        "synthetic",
+        path.clone(),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let input = "<bash-input>ls</bash-input>";
+    let enqueue = json!({"type":"queue-operation","operation":"enqueue","sessionId":"synthetic","content":input});
+    writeln!(
+        fs::OpenOptions::new().append(true).open(&path).unwrap(),
+        "{enqueue}"
+    )
+    .unwrap();
+    assert_eq!(tail.poll_queued_prompts().unwrap(), vec![input.to_owned()]);
+    let queued_prompt = |value: &Value| {
+        parse_claude_enqueued_prompt_value(value, "synthetic").map(|prompt| prompt.prompt)
+    };
+    assert_eq!(queued_prompt(&enqueue), Some(input.to_owned()));
+    let marker = json!({"type":"last-prompt","sessionId":"synthetic","lastPrompt":input});
+    assert_eq!(
+        parse_claude_last_prompt_value(&marker, "synthetic").map(|prompt| prompt.prompt),
+        Some(input.to_owned())
+    );
+}
