@@ -9273,7 +9273,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__handoff__recover)
-            opts="-h --expected-head --expected-state --reason --coordinator-session --base-sha --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            opts="-h --expected-head --expected-state --reason --coordinator-session --base-sha --board-row-aged-out --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

@@ -1022,3 +1022,6 @@ mod deleted_producer;
 
 #[path = "retired_coordinator/role_supervisor.rs"]
 mod role_supervisor;
+
+#[path = "retired_coordinator/aged_out.rs"]
+mod aged_out;

@@ -69,13 +69,17 @@ pub(super) fn trusted_supervisor_policy(
                 provider_base_sha,
             ));
         }
-        let merge_base = Command::new("git")
+        // Default-branch drift the pull request has not merged is harmless when
+        // the head still merges cleanly onto the cached tip.
+        let branched_at_provider_base = Command::new("git")
             .args(["merge-base", &cached, head])
             .current_dir(&toplevel)
             .output()
             .map_err(|_| diagnostics::checkout_unavailable())?;
-        if !merge_base.status.success()
-            || String::from_utf8_lossy(&merge_base.stdout).trim() != provider_base_sha
+        if !(branched_at_provider_base.status.success()
+            && String::from_utf8_lossy(&branched_at_provider_base.stdout).trim()
+                == provider_base_sha
+            || git_success(&toplevel, &["merge-tree", "--write-tree", &cached, head]))
         {
             return Err(diagnostics::provider_base_behind_cache(
                 remote,

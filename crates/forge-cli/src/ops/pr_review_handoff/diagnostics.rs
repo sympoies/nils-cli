@@ -12,11 +12,17 @@ pub(super) fn unproven(
     next_action: &'static str,
     message: impl Into<String>,
 ) -> ForgeError {
-    ForgeError::validation_with_details(
-        schema(),
-        "review_coordinator_unproven",
-        message,
-        serde_json::json!({
+    unproven_with(prerequisite, retryable, next_action, message, None)
+}
+
+fn unproven_with(
+    prerequisite: &'static str,
+    retryable: bool,
+    next_action: &'static str,
+    message: impl Into<String>,
+    recorded_coordinator: Option<&str>,
+) -> ForgeError {
+    let mut details = serde_json::json!({
             "retryable": retryable,
             "next_action": next_action,
             "prerequisite": prerequisite,
@@ -27,8 +33,11 @@ pub(super) fn unproven(
                 "requires_stale_terminal_activity": true,
                 "requires_exact_head_base_tip": true
             }
-        }),
-    )
+    });
+    if let Some(digest) = recorded_coordinator {
+        details["recorded_coordinator"] = digest.into();
+    }
+    ForgeError::validation_with_details(schema(), "review_coordinator_unproven", message, details)
 }
 
 pub(super) fn board_unavailable() -> ForgeError {
@@ -52,14 +61,19 @@ pub(super) fn board_incomplete() -> ForgeError {
     )
 }
 
-pub(super) fn coordinator_not_on_board() -> ForgeError {
-    unproven(
+pub(super) fn coordinator_not_on_board(recorded_coordinator_digest: &str) -> ForgeError {
+    unproven_with(
         "coordinator_not_on_board",
         false,
-        "request_lifecycle_evidence",
-        "the recorded coordinator has no row on the session board, so its retirement cannot be \
-         proven; `agent-session board --state all --format json` must return a retained stopped \
-         or closed row for it, which only the session-board operator can supply",
+        "attest_board_row_aged_out",
+        format!(
+            "the recorded coordinator {recorded_coordinator_digest} has no row on the session \
+             board (`agent-session board --state all --format json`), so its retirement cannot be \
+             proven; if its row aged out, a repository-configured \
+             supervisor may recover with `--coordinator-session <recorded session id> \
+             --board-row-aged-out`, which is audited in the ledger"
+        ),
+        Some(recorded_coordinator_digest),
     )
 }
 
@@ -200,7 +214,7 @@ pub(super) fn provider_base_behind_cache(
         format!(
             "the provider reports base {}, which is older than the cached tip of \
              refs/remotes/{remote}/{base_ref}; update the pull request branch onto the current \
-             base so the provider base advances, then retry",
+             base so the provider base advances, then retry; the head is not branched at that base and does not merge cleanly onto the cached tip",
             short(provider_base)
         ),
     )
