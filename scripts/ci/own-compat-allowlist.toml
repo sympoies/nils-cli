@@ -6,10 +6,12 @@
 # Expiry is a hard stop, not a scheduled automatic extension.
 # current-contract rows have no removal slice, so they carry a long explicit expiry
 # (2027-11-30) and are re-reviewed then; the one external row keeps the audit's
-# six-month review cap. removal-scheduled rows of the 2.0.0 slices (N4, N5, N6, N8)
-# expire 2026-12-31 and are revisited then. The two N3 gate-resources test rows
-# guard queue-order interoperability with older checkouts that share a host queue;
-# the coordinator chose to keep that scheme, so they also expire 2026-12-31.
+# six-month review cap. Expiries follow the per-slice decision in
+# https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467:
+# 2.0.0 train rows (N4, N5, N6, N8) 2027-06-30; N9, N10, N11, N12 2027-03-31;
+# the external notice row 2027-05-31. The two N3 gate-resources test rows guard
+# queue-order interoperability with older checkouts that share a host queue; that
+# scheme was kept on purpose, so they are current-contract rows (2027-11-30).
 # N3 https://github.com/sympoies/nils-cli/issues/3075
 # N4 https://github.com/sympoies/nils-cli/issues/3076 (2.0.0)
 # N5 https://github.com/sympoies/nils-cli/issues/3077 (2.0.0)
@@ -26,9 +28,9 @@ schema_version = 1
 path = "completions/zsh/_agent-out"
 match = "'path-for:Compatibility allocator for rendered state_out artifact paths' \\"
 kind = "removal-scheduled"
-reason = "Existing path-for allocator and generated/help documentation; N5 migrates the state_out producer and removes this forwarder in the 2.0 train."
+reason = "Existing path-for allocator and generated/help documentation; N5 migrates the state_out producer and removes this forwarder in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3077"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -36,9 +38,9 @@ first_disallowed_release = "2.0.0"
 path = "completions/zsh/_claude-cli"
 match = "'(--format)--json[Hidden alias for \\`--format json\\`]' \\"
 kind = "removal-scheduled"
-reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train."
+reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 14
 first_disallowed_release = "2.0.0"
 
@@ -46,9 +48,9 @@ first_disallowed_release = "2.0.0"
 path = "completions/zsh/_codex-cli"
 match = "'(--format)--json[Hidden alias for \\`--format json\\` (kept for backwards compatibility)]' \\"
 kind = "removal-scheduled"
-reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train."
+reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 16
 first_disallowed_release = "2.0.0"
 
@@ -56,9 +58,9 @@ first_disallowed_release = "2.0.0"
 path = "completions/zsh/_evidence"
 match = "'(--format)--json[Hidden alias for \\`--format json\\` kept for symmetry with neighbouring CLIs]' \\"
 kind = "removal-scheduled"
-reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train."
+reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 12
 first_disallowed_release = "2.0.0"
 
@@ -66,189 +68,189 @@ first_disallowed_release = "2.0.0"
 path = "crates/agent-hook/docs/specs/agent-hook-v1.md"
 match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-hook/src/contract.rs"
 match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 3
 
 [[retention]]
 path = "crates/agent-hook/src/evaluator.rs"
 match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 5
 
 [[retention]]
 path = "crates/agent-hook/src/liveness.rs"
 match = "legacy_classify"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 2
 
 [[retention]]
 path = "crates/agent-hook/src/liveness.rs"
 match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 4
 
 [[retention]]
 path = "crates/agent-hook/src/model.rs"
 match = "default_legacy_ttl"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 2
 
 [[retention]]
 path = "crates/agent-hook/src/model.rs"
 match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-hook/src/setup.rs"
 match = "hooks_legacy"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 2
 
 [[retention]]
 path = "crates/agent-hook/src/setup.rs"
 match = "legacy_before"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 17
 
 [[retention]]
 path = "crates/agent-hook/src/setup.rs"
 match = "legacy_command"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 2
 
 [[retention]]
 path = "crates/agent-hook/src/setup.rs"
 match = "legacy_command_for_policy"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 2
 
 [[retention]]
 path = "crates/agent-hook/src/setup.rs"
 match = "legacy_count"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-hook/src/setup.rs"
 match = "legacy_json_handler"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 3
 
 [[retention]]
 path = "crates/agent-hook/src/setup.rs"
 match = "legacy_markers_repaired"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 2
 
 [[retention]]
 path = "crates/agent-hook/src/setup.rs"
 match = "legacy_residue_count"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 6
 
 [[retention]]
 path = "crates/agent-hook/src/setup.rs"
 match = "legacy_toml_handler"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 3
 
 [[retention]]
 path = "crates/agent-hook/src/setup.rs"
 match = "remove_legacy_toml_handlers"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 2
 
 [[retention]]
 path = "crates/agent-hook/src/setup.rs"
 match = "remove_owned_and_legacy_json"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 3
 
 [[retention]]
 path = "crates/agent-hook/tests/coordination_ingress.rs"
 match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-hook/tests/dsh_ingress.rs"
 match = "legacy_ttl_seconds"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-memory/src/cli.rs"
 match = "#[arg(long, hide = true, conflicts_with = \"format\")]"
 kind = "removal-scheduled"
-reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train."
+reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 13
 first_disallowed_release = "2.0.0"
 
@@ -256,9 +258,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/agent-memory/src/cli.rs"
 match = "/// Hidden alias for `--format json` (kept for convenience)."
 kind = "removal-scheduled"
-reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train."
+reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 4
 first_disallowed_release = "2.0.0"
 
@@ -266,9 +268,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/agent-memory/src/cli.rs"
 match = "/// Hidden alias for `--format json`."
 kind = "removal-scheduled"
-reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train."
+reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 9
 first_disallowed_release = "2.0.0"
 
@@ -294,9 +296,9 @@ count = 1
 path = "crates/agent-out/README.md"
 match = "Compatibility allocator for rendered `state_out(...)` helper calls that emit"
 kind = "removal-scheduled"
-reason = "Existing path-for allocator and generated/help documentation; N5 migrates the state_out producer and removes this forwarder in the 2.0 train."
+reason = "Existing path-for allocator and generated/help documentation; N5 migrates the state_out producer and removes this forwarder in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3077"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -304,9 +306,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/agent-out/src/cli.rs"
 match = "/// Compatibility allocator for rendered state_out artifact paths."
 kind = "removal-scheduled"
-reason = "Existing path-for allocator and generated/help documentation; N5 migrates the state_out producer and removes this forwarder in the 2.0 train."
+reason = "Existing path-for allocator and generated/help documentation; N5 migrates the state_out producer and removes this forwarder in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3077"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -314,18 +316,18 @@ first_disallowed_release = "2.0.0"
 path = "crates/agent-runtime/src/commands/list_skills.rs"
 match = "// surface retained for backward-compatible source roots."
 kind = "removal-scheduled"
-reason = "Existing old Codex identify_skill source-root branches; N11 pairs retirement with current kit plugin layout/K4 proof while preserving current Hermes skill layout and plugin discovery."
+reason = "Existing old Codex identify_skill source-root branches; N11 pairs retirement with current kit plugin layout/K4 proof while preserving current Hermes skill layout and plugin discovery. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-session/docs/runbooks/serve-daemon.md"
 match = "Provider import uses `provider_resume_id` (compatibility alias: `resume_id`)."
 kind = "removal-scheduled"
-reason = "Existing resume_id request alias and owning documentation; N5 migrates to provider_resume_id in the 2.0 train."
+reason = "Existing resume_id request alias and owning documentation; N5 migrates to provider_resume_id in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3077"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -333,90 +335,90 @@ first_disallowed_release = "2.0.0"
 path = "crates/agent-session/docs/specs/broker-evidence-v1.md"
 match = "| Exact terminal state (`completed`, `failed`, `abandoned`, backward-compatible `expired`) | Retire only its unchanged matching private record. |"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-session/docs/specs/serve-history-v1.md"
 match = "within the read budget. `prompt_preview` remains the backward-compatible alias for the first-user"
 kind = "removal-scheduled"
-reason = "Existing HistorySession.prompt_preview duplicate cloned from first_user_prompt_preview; N9 migrates supported readers to authoritative first/last fields before the release-owner-coordinated public cutover."
+reason = "Existing HistorySession.prompt_preview duplicate cloned from first_user_prompt_preview; N9 migrates supported readers to authoritative first/last fields before the release-owner-coordinated public cutover. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-session/docs/specs/serve-session-create-v1.md"
 match = "unconditional updates for backward-compatible clients."
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-session/docs/specs/session-coordination-v1.md"
 match = "`expired` is accepted only as a retained backward-compatible terminal state."
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-session/docs/specs/session-retitle-v2.md"
 match = "legacy_command_provider"
 kind = "removal-scheduled"
-reason = "Retired retitle-v2 readiness protocol surface; N10 owns the paired supported-client cutover."
+reason = "Retired retitle-v2 readiness protocol surface; N10 owns the paired supported-client cutover. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3082"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 2
 
 [[retention]]
 path = "crates/agent-session/src/activity/registration.rs"
 match = "legacy_residue_count"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 2
 
 [[retention]]
 path = "crates/agent-session/src/activity/tests/doctor.rs"
 match = "legacy_residue_count"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-session/src/auto_resume.rs"
 match = "legacy_usage_window_terminal"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 3
 
 [[retention]]
 path = "crates/agent-session/src/auto_resume.rs"
 match = "legacy_usage_window_terminal_is_recovered_only_while_still_eligible"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-session/src/codex_account.rs"
 match = "legacy_queued_intent_mints_identity_before_entering_applying"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
@@ -432,27 +434,27 @@ count = 1
 path = "crates/agent-session/src/coordination/broker.rs"
 match = "legacy_completion_recovery_ms"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-session/src/coordination/broker.rs"
 match = "legacy_registry_only_completion_after_caller_loss_is_drained_by_new_sidecar"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-session/src/coordination/broker.rs"
 match = "legacy_registry_only_drain_reconciles_stale_true_after_empty_observation"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
@@ -477,9 +479,9 @@ count = 1
 path = "crates/agent-session/src/coordination/heartbeat_state.rs"
 match = "unstamped_legacy_index_observes_empty_queue_once_and_preserves_authority"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
@@ -513,54 +515,54 @@ count = 1
 path = "crates/agent-session/src/coordination/remote.rs"
 match = "tagged_remote_ingress_requires_v2_and_keeps_legacy_wire_shape"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-session/src/lib.rs"
 match = "legacy_rendered"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 2
 
 [[retention]]
 path = "crates/agent-session/src/lib.rs"
 match = "legacy_title"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 3
 
 [[retention]]
 path = "crates/agent-session/src/lib.rs"
 match = "render_v122_legacy_session_title_state"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 4
 
 [[retention]]
 path = "crates/agent-session/src/lib.rs"
 match = "structured_title_boundary_accepts_v122_legacy_pairs_during_transition"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-session/src/lib.rs"
 match = "v122_legacy_title_contains_reference"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 2
 
 [[retention]]
@@ -576,27 +578,27 @@ count = 1
 path = "crates/agent-session/src/retitle.rs"
 match = "legacy_command_provider"
 kind = "removal-scheduled"
-reason = "Retired retitle-v2 readiness protocol surface; N10 owns the paired supported-client cutover."
+reason = "Retired retitle-v2 readiness protocol surface; N10 owns the paired supported-client cutover. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3082"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-session/src/serve/tests.rs"
 match = "expected_title_detects_repeated_legacy_writer_changes"
 kind = "removal-scheduled"
-reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized."
+reason = "Existing old session/coordination state reader, writer or positive fixture; N9 owns producer inventory and retirement. Scheduled debt only, no rollback window authorized. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3081"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-session/src/serve_create_body.rs"
 match = "alias = \"resume_id\""
 kind = "removal-scheduled"
-reason = "Existing resume_id request alias and owning documentation; N5 migrates to provider_resume_id in the 2.0 train."
+reason = "Existing resume_id request alias and owning documentation; N5 migrates to provider_resume_id in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3077"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -604,36 +606,36 @@ first_disallowed_release = "2.0.0"
 path = "crates/agent-session/tests/integration/cli.rs"
 match = "legacy_residue_count"
 kind = "removal-scheduled"
-reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11."
+reason = "Existing old hook registration/liveness contract and its owning fixtures; remove with current kit producers and zero-old-registration proof in N11. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3083"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 4
 
 [[retention]]
 path = "crates/agent-session/tests/retitle_readiness_contract.rs"
 match = "legacy_command_provider"
 kind = "removal-scheduled"
-reason = "Retired retitle-v2 readiness protocol surface; N10 owns the paired supported-client cutover."
+reason = "Retired retitle-v2 readiness protocol surface; N10 owns the paired supported-client cutover. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3082"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 2
 
 [[retention]]
 path = "crates/agent-workflow-primitives/README.md"
 match = "independent of the host's current version-pin. The field is backward compatible:"
 kind = "removal-scheduled"
-reason = "Existing pre-producer skill-usage record reader; N12 owns current-producer inventory and retirement while preserving immutable archived evidence bytes."
+reason = "Existing pre-producer skill-usage record reader; N12 owns current-producer inventory and retirement while preserving immutable archived evidence bytes. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3084"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-workflow-primitives/README.md"
 match = "merged input. The older `pr-comment` profile is a compatibility alias to the"
 kind = "removal-scheduled"
-reason = "Existing pr-comment profile alias documentation; N5 migrates callers to provider-review and retires the alias in the 2.0 train."
+reason = "Existing pr-comment profile alias documentation; N5 migrates callers to provider-review and retires the alias in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3077"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -641,27 +643,27 @@ first_disallowed_release = "2.0.0"
 path = "crates/agent-workflow-primitives/src/heuristic_inbox.rs"
 match = "RAW_RECORD_SCHEMA_V1 | RAW_RECORD_SCHEMA_V2"
 kind = "removal-scheduled"
-reason = "Existing pre-producer evidence/skill schema acceptance; N12 inventories current producers and preserves authoritative variants and immutable evidence."
+reason = "Existing pre-producer evidence/skill schema acceptance; N12 inventories current producers and preserves authoritative variants and immutable evidence. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3084"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-workflow-primitives/src/skill_usage.rs"
 match = "/// version-pin moves. Backward compatible: records created before this field"
 kind = "removal-scheduled"
-reason = "Existing pre-producer skill-usage record reader; N12 owns current-producer inventory and retirement while preserving immutable archived evidence bytes."
+reason = "Existing pre-producer skill-usage record reader; N12 owns current-producer inventory and retirement while preserving immutable archived evidence bytes. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3084"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
 path = "crates/agent-workflow-primitives/src/skill_usage.rs"
 match = "RECORD_SCHEMA_VERSION | RECORD_SCHEMA_VERSION_V2"
 kind = "removal-scheduled"
-reason = "Existing pre-producer evidence/skill schema acceptance; N12 inventories current producers and preserves authoritative variants and immutable evidence."
+reason = "Existing pre-producer evidence/skill schema acceptance; N12 inventories current producers and preserves authoritative variants and immutable evidence. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3084"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
@@ -722,9 +724,9 @@ count = 1
 path = "crates/claude-cli/src/cli.rs"
 match = "#[arg(long = \"json\", hide = true, conflicts_with = \"format\")]"
 kind = "removal-scheduled"
-reason = "Existing hidden JSON alias; N4 owns canonical-format migration in the 2.0 train."
+reason = "Existing hidden JSON alias; N4 owns canonical-format migration in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -732,9 +734,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/claude-cli/src/cli.rs"
 match = "/// Hidden alias for `--format json`."
 kind = "removal-scheduled"
-reason = "Existing hidden JSON alias; N4 owns canonical-format migration in the 2.0 train."
+reason = "Existing hidden JSON alias; N4 owns canonical-format migration in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -751,9 +753,9 @@ count = 1
 path = "crates/claude-cli/src/prompt_segment/mod.rs"
 match = "resolve_ttl_prefers_segment_env_before_legacy_env"
 kind = "removal-scheduled"
-reason = "Existing prompt TTL old-name behavior fixture; N6 owns environment-name migration in the 2.0 train."
+reason = "Existing prompt TTL old-name behavior fixture; N6 owns environment-name migration in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3078"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -761,9 +763,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/claude-cli/tests/integration/completion_contract.rs"
 match = "\"'(--format)--json[Hidden alias for \\\\`--format json\\\\`]' \\\\\","
 kind = "removal-scheduled"
-reason = "Existing hidden JSON alias; N4 owns canonical-format migration in the 2.0 train."
+reason = "Existing hidden JSON alias; N4 owns canonical-format migration in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -771,9 +773,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/cli-template/src/main.rs"
 match = "#[arg(long, global = true, hide = true, conflicts_with = \"format\")]"
 kind = "removal-scheduled"
-reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train."
+reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -781,9 +783,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/cli-template/src/main.rs"
 match = "/// Hidden alias for `--format json` (kept for backwards compatibility)."
 kind = "removal-scheduled"
-reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train."
+reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -791,9 +793,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/codex-cli/README.md"
 match = "- `--ephemeral` is a compatibility no-op in isolated mode and keeps its existing"
 kind = "removal-scheduled"
-reason = "Existing isolated-mode wrapper --ephemeral no-op; N5 retires that redundant input in 2.0 while preserving meaningful inherited upstream forwarding after checking its supported external contract/version. No product deletion in this audit batch."
+reason = "Existing isolated-mode wrapper --ephemeral no-op; N5 retires that redundant input in 2.0 while preserving meaningful inherited upstream forwarding after checking its supported external contract/version. No product deletion in this audit batch. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3077"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -801,9 +803,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/codex-cli/src/cli.rs"
 match = "#[arg(long = \"json\", hide = true, conflicts_with = \"format\")]"
 kind = "removal-scheduled"
-reason = "Existing hidden JSON alias or generated-output fixture; N4 removes it with supported callers in the 2.0 train."
+reason = "Existing hidden JSON alias or generated-output fixture; N4 removes it with supported callers in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 2
 first_disallowed_release = "2.0.0"
 
@@ -811,9 +813,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/codex-cli/src/cli.rs"
 match = "/// Hidden alias for `--format json` (kept for backwards compatibility)."
 kind = "removal-scheduled"
-reason = "Existing hidden JSON alias or generated-output fixture; N4 removes it with supported callers in the 2.0 train."
+reason = "Existing hidden JSON alias or generated-output fixture; N4 removes it with supported callers in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 2
 first_disallowed_release = "2.0.0"
 
@@ -821,9 +823,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/codex-cli/tests/integration/completion_contract.rs"
 match = "\"'(--format)--json[Hidden alias for \\\\`--format json\\\\` (kept for backwards compatibility)]' \\\\\","
 kind = "removal-scheduled"
-reason = "Existing hidden JSON alias or generated-output fixture; N4 removes it with supported callers in the 2.0 train."
+reason = "Existing hidden JSON alias or generated-output fixture; N4 removes it with supported callers in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -831,9 +833,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/docker-tools/src/runtime.rs"
 match = "LEGACY_USAGE"
 kind = "removal-scheduled"
-reason = "Existing predecessor Docker usage result or secrets paths key alias; N6 owns canonical-only migration in the 2.0 train."
+reason = "Existing predecessor Docker usage result or secrets paths key alias; N6 owns canonical-only migration in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3078"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 2
 first_disallowed_release = "2.0.0"
 
@@ -887,9 +889,9 @@ count = 1
 path = "crates/forge-cli/src/ops/pr_review_handoff/approval.rs"
 match = "//! Typed admission is separate from the compatibility `reviewed` status."
 kind = "removal-scheduled"
-reason = "Existing duplicate reviewed status beside typed admission; N8 owns canonical output migration in the 2.0 train."
+reason = "Existing duplicate reviewed status beside typed admission; N8 owns canonical output migration in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3080"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -942,9 +944,9 @@ count = 2
 path = "crates/git-cli/docs/specs/git-cli-worktree-convention.md"
 match = "accepted as a compatibility no-op. Removal prevents known collisions; it does"
 kind = "removal-scheduled"
-reason = "Existing worktree --safe no-op and owning help/completion; N5 removes the redundant input with current callers in the 2.0 train."
+reason = "Existing worktree --safe no-op and owning help/completion; N5 removes the redundant input with current callers in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3077"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -1078,9 +1080,9 @@ count = 1
 path = "crates/git-cli/src/completion.rs"
 match = ".help(\"Compatibility no-op\"),"
 kind = "removal-scheduled"
-reason = "Existing worktree --safe no-op and owning help/completion; N5 removes the redundant input with current callers in the 2.0 train."
+reason = "Existing worktree --safe no-op and owning help/completion; N5 removes the redundant input with current callers in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3077"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -1214,9 +1216,9 @@ count = 1
 path = "crates/git-cli/src/worktree.rs"
 match = "\"Removal blocks known foreign holders and fresh Git locks, preserves unsaved work, and uses no network unless --forge-delivery requests merged PR evidence. --safe is a compatibility no-op.\""
 kind = "removal-scheduled"
-reason = "Existing worktree --safe no-op and owning help/completion; N5 removes the redundant input with current callers in the 2.0 train."
+reason = "Existing worktree --safe no-op and owning help/completion; N5 removes the redundant input with current callers in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3077"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -1260,9 +1262,9 @@ count = 1
 path = "crates/macos-agent/src/transport/mod.rs"
 match = "// Absent from older peers; omitted when empty so older clients see the same envelope."
 kind = "removal-scheduled"
-reason = "Existing RemoteError omitted-hints wire shape; N12 owns retirement/classification. No adjacent-release rollback window is granted without release-owner pair/fence evidence."
+reason = "Existing RemoteError omitted-hints wire shape; N12 owns retirement/classification. No adjacent-release rollback window is granted without release-owner pair/fence evidence. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3084"
-expires = "2026-12-31"
+expires = "2027-03-31"
 count = 1
 
 [[retention]]
@@ -1305,9 +1307,9 @@ count = 1
 path = "crates/nils-evidence/src/cli.rs"
 match = "#[arg(long, global = true, hide = true, conflicts_with = \"format\")]"
 kind = "removal-scheduled"
-reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train."
+reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -1315,9 +1317,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/nils-evidence/src/cli.rs"
 match = "/// Hidden alias for `--format json` kept for symmetry with neighbouring"
 kind = "removal-scheduled"
-reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train."
+reason = "Existing hidden JSON selector alias or its advertised fixture; N4 removes it with canonical-format callers in the approved 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -1325,9 +1327,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/secrets/src/store.rs"
 match = "alias = \"paths\""
 kind = "removal-scheduled"
-reason = "Existing predecessor Docker usage result or secrets paths key alias; N6 owns canonical-only migration in the 2.0 train."
+reason = "Existing predecessor Docker usage result or secrets paths key alias; N6 owns canonical-only migration in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3078"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -1335,9 +1337,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/semantic-commit/src/commit.rs"
 match = "\"--json\" => { options.output_format = OutputFormat::Json"
 kind = "removal-scheduled"
-reason = "Existing hand-parsed JSON alias or its generated completion vocabulary; N4 migrates canonical-format callers in the 2.0 train."
+reason = "Existing hand-parsed JSON alias or its generated completion vocabulary; N4 migrates canonical-format callers in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 2
 first_disallowed_release = "2.0.0"
 
@@ -1354,9 +1356,9 @@ count = 1
 path = "crates/semantic-commit/src/completion.rs"
 match = ".help(\"Alias for --format json\")"
 kind = "removal-scheduled"
-reason = "Existing hand-parsed JSON alias or its generated completion vocabulary; N4 migrates canonical-format callers in the 2.0 train."
+reason = "Existing hand-parsed JSON alias or its generated completion vocabulary; N4 migrates canonical-format callers in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 3
 first_disallowed_release = "2.0.0"
 
@@ -1364,9 +1366,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/semantic-commit/src/default_branch/options.rs"
 match = "OptionKind::Json => \"Alias for --format json\","
 kind = "removal-scheduled"
-reason = "Existing hand-parsed JSON alias or its generated completion vocabulary; N4 migrates canonical-format callers in the 2.0 train."
+reason = "Existing hand-parsed JSON alias or its generated completion vocabulary; N4 migrates canonical-format callers in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -1374,9 +1376,9 @@ first_disallowed_release = "2.0.0"
 path = "crates/semantic-commit/src/staged_context.rs"
 match = "\"--json\" => { options.format = OutputFormat::Json"
 kind = "removal-scheduled"
-reason = "Existing hand-parsed JSON alias or its generated completion vocabulary; N4 migrates canonical-format callers in the 2.0 train."
+reason = "Existing hand-parsed JSON alias or its generated completion vocabulary; N4 migrates canonical-format callers in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -1384,9 +1386,9 @@ first_disallowed_release = "2.0.0"
 path = "docs/runbooks/review-specialists-primitive.md"
 match = "- `pr-comment`: compatibility alias to `provider-review`; it cannot render the"
 kind = "removal-scheduled"
-reason = "Existing pr-comment profile alias documentation; N5 owns canonical provider-review migration in the 2.0 train."
+reason = "Existing pr-comment profile alias documentation; N5 owns canonical provider-review migration in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3077"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -1394,9 +1396,9 @@ first_disallowed_release = "2.0.0"
 path = "docs/runbooks/review-specialists-primitive.md"
 match = "its `pr-comment` compatibility alias"
 kind = "removal-scheduled"
-reason = "Existing pr-comment profile alias documentation; N5 owns canonical provider-review migration in the 2.0 train."
+reason = "Existing pr-comment profile alias documentation; N5 owns canonical provider-review migration in the 2.0 train. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3077"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -1404,9 +1406,9 @@ first_disallowed_release = "2.0.0"
 path = "scripts/ci/cli-output-contract-lint.sh"
 match = "The contract requires `--json` to be a hidden alias for `--format json`."
 kind = "removal-scheduled"
-reason = "Existing hidden-selector lint permits the still-implemented JSON aliases; N4 changes this exact lint with the canonical-only producer cutover."
+reason = "Existing hidden-selector lint permits the still-implemented JSON aliases; N4 changes this exact lint with the canonical-only producer cutover. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3076"
-expires = "2026-12-31"
+expires = "2027-06-30"
 count = 1
 first_disallowed_release = "2.0.0"
 
@@ -1440,19 +1442,19 @@ count = 1
 [[retention]]
 path = "scripts/ci/tests/gate-resources.test.py"
 match = "legacy_first_ticket"
-kind = "removal-scheduled"
-reason = "Existing no-op release flag, merge-plan v1 reader or old resource-ticket fixture; N3 owns active producer inventory and retirement."
+kind = "current-contract"
+reason = "Old resource-ticket fixture guarding queue-order interoperability with older checkouts that share a host queue; kept on purpose. Reclassified as current-contract; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3075"
-expires = "2026-12-31"
+expires = "2027-11-30"
 count = 6
 
 [[retention]]
 path = "scripts/ci/tests/gate-resources.test.py"
 match = "test_previous_scanner_preserves_urgent_and_legacy_fifo_and_queue_age"
-kind = "removal-scheduled"
-reason = "Existing no-op release flag, merge-plan v1 reader or old resource-ticket fixture; N3 owns active producer inventory and retirement."
+kind = "current-contract"
+reason = "Old resource-ticket fixture guarding queue-order interoperability with older checkouts that share a host queue; kept on purpose. Reclassified as current-contract; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3075"
-expires = "2026-12-31"
+expires = "2027-11-30"
 count = 1
 
 [[retention]]
@@ -1486,9 +1488,9 @@ count = 1
 path = "crates/agent-session/src/notice.rs"
 match = "// Compatibility fallback for coordinator and monitoring bridge notice CLI integration v1."
 kind = "external"
-reason = "Transitional no-summary occurrence only. Owner: release coordinator with both external sender maintainers. Review 2026-11-30; remove in the first release after both migration confirmations, no later than 2026-12-31."
+reason = "Transitional no-summary occurrence only. Owner: release coordinator with both external sender maintainers. Remove in the first release after both migration confirmations, no later than 2027-05-31. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
 issue = "https://github.com/sympoies/nils-cli/issues/3228"
-expires = "2026-12-31"
+expires = "2027-05-31"
 count = 1
 external_version = "Coordinator notice CLI integration v1 (body-only); monitoring bridge notice CLI integration v1 (body-only)"
 
