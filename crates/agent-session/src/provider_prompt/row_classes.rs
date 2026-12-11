@@ -64,7 +64,13 @@ pub(crate) fn human_text(provider: &str, text: &str) -> bool {
         .then(|| super::claude_slash_command_text(text))
         .flatten();
     !runtime_command(provider, projected.as_deref().unwrap_or(text))
-        && shell_command::parse(provider, text).is_none()
+}
+
+/// `human_text` for a Claude `type: "user"` record. A recognized shell-escape row is
+/// display-only there. Queue enqueues, `queued_command` attachments and the `last-prompt`
+/// marker keep `human_text`, so their queued-prompt admission is unchanged.
+pub(crate) fn human_user_text(provider: &str, text: &str) -> bool {
+    human_text(provider, text) && shell_command::parse(provider, text).is_none()
 }
 
 pub(crate) fn command_text(provider: &str, value: &Value) -> Option<String> {

@@ -221,7 +221,7 @@ fn clear_card_binding(
                 &value,
             )
             && role == "user"
-            && crate::provider_prompt::row_classes::human_text(&session.provider, &text)
+            && crate::provider_prompt::row_classes::human_user_text(&session.provider, &text)
             && !crate::provider_prompt::row_classes::notice::matches(
                 &session.provider,
                 &text,
