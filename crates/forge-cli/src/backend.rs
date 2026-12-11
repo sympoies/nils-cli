@@ -492,6 +492,9 @@ pub(crate) fn output_with_limits(
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     configure_child_group(cmd);
     let mut child = cmd.spawn().map_err(ProcessOutputError::Io)?;
+    // A signal between spawn and registration can leave this child untracked.
+    #[cfg(unix)]
+    let _group = crate::child_signals::register(child.id() as i32);
     let stdout = child
         .stdout
         .take()

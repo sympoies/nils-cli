@@ -141,10 +141,25 @@ pub fn run_forge_cli_in_with_env(
     cwd: Option<&Path>,
     extra_env: &[(&str, &str)],
 ) -> CmdOutput {
+    let (mut cmd, _home) = forge_cli_command(stub, args, cwd, extra_env);
+    let output = cmd.output().expect("spawn forge-cli");
+    CmdOutput {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+fn forge_cli_command(
+    stub: &StubEnv,
+    args: &[&str],
+    cwd: Option<&Path>,
+    extra_env: &[(&str, &str)],
+) -> (Command, nils_test_support::hermetic::HermeticHome) {
     let mut cmd = Command::new(forge_cli_bin());
     // Hermetic base: a cleared environment and per-run homes, so the developer's
     // home, cache, and git config never reach the binary. The overrides below win.
-    let _home = nils_test_support::hermetic::isolate(&mut cmd);
+    let home = nils_test_support::hermetic::isolate(&mut cmd);
     cmd.args(args);
     for key in SCRUBBED_ENV {
         cmd.env_remove(key);
@@ -169,12 +184,27 @@ pub fn run_forge_cli_in_with_env(
         cmd.env(key, value);
     }
     cmd.current_dir(cwd.unwrap_or_else(|| stub.tempdir.path()));
-    let output = cmd.output().expect("spawn forge-cli");
-    CmdOutput {
-        code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    }
+    (cmd, home)
+}
+
+#[allow(dead_code)]
+pub fn spawn_forge_cli(
+    stub: &StubEnv,
+    args: &[&str],
+    configure: impl FnOnce(&mut Command),
+) -> (
+    std::process::Child,
+    nils_test_support::hermetic::HermeticHome,
+) {
+    let (mut cmd, home) = forge_cli_command(stub, args, None, &[]);
+    configure(&mut cmd);
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn forge-cli");
+    (child, home)
 }
 
 /// Run `forge-cli` with controlled stdin.
