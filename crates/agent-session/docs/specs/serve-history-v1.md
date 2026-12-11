@@ -63,9 +63,9 @@ transcript-body scan.
 Retained DSH provider history is not listed or resumed by the serve API. Remove
 retired DSH launch profiles from the daemon configuration.
 
-Rows optionally carry `row_class: "runtime_command"` or `row_class: "compaction"`
-under [History row classes v1](history-row-classes-v1.md). Compactions retain one
-boundary-anchored row, with the bounded summary in `text` and truncation metadata
+Rows optionally carry `row_class: "runtime_command"`, `"shell_command"` or
+`"compaction"` under [History row classes v1](history-row-classes-v1.md).
+Compactions retain one boundary-anchored row, with the bounded summary in `text` and truncation metadata
 in `compaction`; their separate summary record consumes no visible row.
 
 `GET /history/sessions/{history_id}/messages` resolves the opaque history id inside the daemon and
@@ -73,7 +73,9 @@ returns normalized `user`/`assistant` text messages, verified machine `notice` m
 pages. Injected AGENTS and Goal continuation context are excluded. Claude user messages include prompts
 the user sent while a turn was running (`queued_command` attachments); queued task notifications, peer
 messages, auto-continuations, meta or machine-markup prompts, and agent-session mailbox reminders are
-excluded. A slash command that Claude Code records as command markup is shown as typed (`/name args`),
+excluded, except the recognized Claude shell-escape (`!cmd`) rows. Those are shown as `shell_command` rows
+with a `shell_command` object ([contract](history-row-classes-v1.md#claude-shell-escape-rows)).
+A slash command that Claude Code records as command markup is shown as typed (`/name args`),
 once; local-command output and interrupt markers recorded as `user` rows are excluded.
 
 A Claude native notice is a separate `role: "notice"` message only when the
@@ -122,6 +124,9 @@ Codex user messages may include an optional `prompt_request` object with `reques
 receipt. These values match the receipt API; the provider identifier itself is not exposed. Claude
 messages omit this object until a provider-native association is established. Clients must treat absence
 as unbound and must not infer a match from adjacent or identical text.
+
+A busy-session shell-escape command is recorded only as a queue enqueue, so it never becomes a
+`shell_command` row; this is a known gap of the row class contract.
 
 Queue bookkeeping (`queue-operation`) never adds a message, so a queued prompt appears once. The retained
 default `direction=forward` uses `next_cursor` as before. `direction=latest` accepts no cursor, reads one
@@ -294,8 +299,8 @@ per-process token and differs between the CLI and a running daemon.
 transcript order, and `latest` the newest `--rows` rows. Both come from the call
 behind `GET /history/sessions/{id}/messages` with `direction=forward` and
 `direction=latest`, so each row keeps its `role` and `row_class`
-(user, notice, runtime command, compaction). `--parts v1` adds the `parts` shape
-that `?parts=v1` returns. A session without a captured provider session id
+(user, notice, runtime command, shell command, compaction). `--parts v1` adds the
+`parts` shape that `?parts=v1` returns. A session without a captured provider session id
 returns empty `start` and `latest`; an unreadable transcript sets
 `history_error`.
 

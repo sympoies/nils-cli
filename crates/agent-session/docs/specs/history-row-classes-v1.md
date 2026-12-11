@@ -1,8 +1,10 @@
 # History row classes v1
 
 Design contract for [#3225](https://github.com/sympoies/nils-cli/issues/3225),
-[#3226](https://github.com/sympoies/nils-cli/issues/3226) and
-[#3228](https://github.com/sympoies/nils-cli/issues/3228). This design and its
+[#3226](https://github.com/sympoies/nils-cli/issues/3226),
+[#3228](https://github.com/sympoies/nils-cli/issues/3228) and, for the
+`shell_command` class,
+[#4623](https://github.com/sympoies/nils-cli/issues/4623). This design and its
 [schema fixture](fixtures/history-row-classes-v1.json) precede runtime
 implementation. They do not claim that a released daemon emits these fields.
 The current routes, bearer authorization and cursor grammar are owned by
@@ -17,6 +19,7 @@ these values:
 | `row_class` | Meaning |
 | --- | --- |
 | `runtime_command` | A complete recognized provider runtime command, whoever submitted it. |
+| `shell_command` | One recognized Claude shell-escape (`!cmd`) row: the command or its output. |
 | `compaction` | One provider-recorded context replacement, with its summary in `text`. |
 | `notice` | A marked notice, an existing daemon notice event, or a precisely recognized machine text form. |
 
@@ -26,8 +29,9 @@ have no class. An unknown slash command stays an ordinary prompt. Classifying
 text is display data, never proof of authorship, consent, authority or transport
 admission. A person can paste any recognized form.
 
-`role` retains its existing meaning. A runtime command recorded as user input
-keeps `role: "user"`; a marked human input also keeps that role. Receipt-bound
+`role` retains its existing meaning. A runtime command or a shell-escape row
+recorded as user input keeps `role: "user"`; a marked human input also keeps that
+role. Receipt-bound
 native notices and [mailbox read events](mailbox-read-events-v1.md) keep
 `role: "notice"` and gain `row_class: "notice"`. Newly exposed provider
 compaction events use `role: "notice"`, `row_class: "compaction"`. Unmarked
@@ -77,7 +81,7 @@ rows stay filtered. Only older, otherwise visible Codex user frames lacking
 that metadata use the complete context-block recognizers below. Never derive
 a class merely from absent metadata, an unfamiliar kind, or a leading slash.
 
-All three classes are excluded from human outbox acknowledgement, human prompt
+Every class is excluded from human outbox acknowledgement, human prompt
 association, first/last-user previews, stuck/pending reconciliation, attention
 signals and automatic title/semantic-memory input. Existing provider filters
 for sidechains, tool output, unrelated system rows and invalid native notice
@@ -124,6 +128,68 @@ summary belong to that same invocation until the next non-echo logical record
 or boundary. Use the first echo for the command content and suppress later
 echoes. A separate compaction or a command not attached to that pair remains a
 separate invocation, even when its command text is identical.
+
+## Claude shell-escape rows
+
+A user types `!cmd` into the Claude Code prompt to run a shell command without a
+model turn. Claude Code records it as two user rows. This class gives each row a
+display classification so a consumer never parses the harness tags. Like every
+class it is display data only: it never authorizes runtime input, and a person
+can paste any recognized form.
+
+Only a Claude `type: "user"` record of the bound session (not a sidechain or
+meta record) is considered. Its complete logical text must match exactly one of
+two forms. `<tag>` names below are literal, case-sensitive and unspaced.
+
+| Form | Exact recognition rule |
+| --- | --- |
+| Input | The whole text is `<bash-input>` + CMD + `</bash-input>`. CMD is nonempty and contains neither `<bash-input>` nor `</bash-input>`. |
+| Output | The whole text is `<bash-stdout>` + OUT + `</bash-stdout><bash-stderr>` + ERR + `</bash-stderr>`. The separator `</bash-stdout><bash-stderr>` occurs exactly once. OUT does not contain `</bash-stdout>`; ERR does not contain `</bash-stderr>`. OUT and ERR may be empty. |
+
+CMD, OUT and ERR keep their bytes exactly: newlines, leading and trailing
+whitespace are not trimmed and nothing is unescaped. Anything else keeps the
+behavior it had before this class existed, with no `row_class` and no
+`shell_command` field: surrounding prose, a different tag order, whitespace
+between the two output tags, a missing half, nested or repeated tags, an
+empty command, an unclosed tag, and the same text in a Codex or agy transcript.
+Output whose body contains the tag text fails closed in the same way when it
+breaks the rules above. Claude machine-markup rows that are not recognized stay
+excluded from history, as [Serve history v1](serve-history-v1.md) states.
+
+A recognized row carries a `shell_command` object and no other row does. The
+two shapes are closed: no other keys are allowed.
+
+| `phase` | Object | Row `text` |
+| --- | --- | --- |
+| `input` | `{"phase": "input", "command": CMD}` | CMD (bounded) |
+| `output` | `{"phase": "output", "stdout": OUT, "stderr": ERR, "truncated": bool}` | `""` |
+
+The `text` of an output row is empty so the output is sent once, in the object.
+A consumer tells the input row from the output row by `shell_command.phase`.
+`text` never contains the raw `<bash-*>` markup. The row keeps `role: "user"`,
+has no `compaction`, carries no images, and has `parts: []` with `parts=v1`.
+The row id is the usual history id and physical offset; the input row and the
+output row are two separate rows with their own ids.
+
+`command`, `stdout` and `stderr` are each cut to the first 65,536 Unicode scalar
+values, without trimming. `truncated` is `true` only when `stdout` or `stderr`
+lost characters; exactly 65,536 scalars is `false`. `command` is bounded without
+a flag, and the input row `text` equals the bounded `command`.
+
+Forward, latest/older, live transcript and card-preview projections use the same
+recognizer. Normalized ids, class, text and `shell_command` agree. Neither row
+is a human prompt: neither becomes a prompt event, a submitted-prompt record, a
+`last_prompt`, a first/last-user preview, or title input. The card preview may
+report a row as `last_message` with this class, as for `runtime_command`. The
+recognizer changes no send, attach, or queued-prompt matching byte.
+
+Known limit: while a session is busy, Claude Code records the typed `!cmd` only
+as a `queue-operation` enqueue whose `content` is `cmd`, with no shell marker.
+History never shows queue bookkeeping, so the queued text is not a history row.
+No rule ties that enqueue to a later `<bash-input>` row, because equal text does
+not prove it was a shell command. The live card preview can show that text as the
+last prompt until the next human prompt. Codex and agy equivalents are out of
+scope until their transcript shapes are confirmed.
 
 ## Compaction summary and paging
 
@@ -207,8 +273,8 @@ in the daemon. Recognize only logical input or an already-admitted daemon
 notice, after exact provider-wrapper handling, before human preview selection.
 
 Order of classification: admitted compaction metadata, recognized runtime
-command, valid notice envelope/existing daemon notice event, then the forms
-below. Invalid or unsupported notice envelopes do not enter text recognition.
+command, recognized Claude shell-escape row, valid notice envelope/existing
+daemon notice event, then the forms below. Invalid or unsupported notice envelopes do not enter text recognition.
 Never search a later line or a quoted region for a marker. A valid envelope's
 unknown syntactically valid kind still has class `notice`; unknown unmarked
 titles have no class. Recognizing text does not admit excluded provider rows.
@@ -264,7 +330,10 @@ commit and path, and record that SHA in their own contract test. Target:
 No implementation slice starts before the design merges.
 
 Implementation acceptance must exercise synthetic Claude and Codex transcripts
-through the authenticated HTTP history boundary: every command with/without
+through the authenticated HTTP history boundary: every shell-escape input and
+output case in the fixture `shell_commands` list, including stderr-only and empty
+output, malformed lookalikes, the `shell_command_bound` limits, and no human
+prompt event or `last_prompt` from either row; every command with/without
 arguments, identical repeated invocations, one event per compaction, summaries
 on page boundaries, scalar truncation, notice positives and lookalikes,
 metadata admission, plain-text byte preservation, and identical forward/reverse,

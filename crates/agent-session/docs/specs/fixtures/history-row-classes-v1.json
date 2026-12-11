@@ -30,7 +30,8 @@
         "enum": [
           "runtime_command",
           "compaction",
-          "notice"
+          "notice",
+          "shell_command"
         ]
       },
       "compaction": {
@@ -44,6 +45,53 @@
           }
         },
         "additionalProperties": false
+      },
+      "shell_command": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "phase",
+              "command"
+            ],
+            "properties": {
+              "phase": {
+                "const": "input"
+              },
+              "command": {
+                "type": "string",
+                "maxLength": 65536
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "phase",
+              "stdout",
+              "stderr",
+              "truncated"
+            ],
+            "properties": {
+              "phase": {
+                "const": "output"
+              },
+              "stdout": {
+                "type": "string",
+                "maxLength": 65536
+              },
+              "stderr": {
+                "type": "string",
+                "maxLength": 65536
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "additionalProperties": true,
@@ -112,6 +160,56 @@
             "row_class"
           ]
         }
+      },
+      {
+        "if": {
+          "required": [
+            "row_class"
+          ],
+          "properties": {
+            "row_class": {
+              "const": "shell_command"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "shell_command"
+          ],
+          "properties": {
+            "role": {
+              "const": "user"
+            },
+            "text": {
+              "maxLength": 65536
+            }
+          },
+          "if": {
+            "properties": {
+              "shell_command": {
+                "properties": {
+                  "phase": {
+                    "const": "output"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "text": {
+                "const": ""
+              }
+            }
+          }
+        },
+        "else": {
+          "not": {
+            "required": [
+              "shell_command"
+            ]
+          }
+        }
       }
     ]
   },
@@ -152,6 +250,40 @@
       "role": "notice",
       "text": "Stored mailbox event body",
       "row_class": "notice"
+    },
+    {
+      "id": "shell-input",
+      "role": "user",
+      "text": "ls -la",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "input",
+        "command": "ls -la"
+      }
+    },
+    {
+      "id": "shell-output",
+      "role": "user",
+      "text": "",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "output",
+        "stdout": "total 0\n",
+        "stderr": "warning\n",
+        "truncated": false
+      }
+    },
+    {
+      "id": "shell-output-empty",
+      "role": "user",
+      "text": "",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "output",
+        "stdout": "",
+        "stderr": "",
+        "truncated": false
+      }
     }
   ],
   "invalid_rows": [
@@ -206,6 +338,96 @@
       "text": "",
       "compaction": {
         "summary_truncated": false
+      }
+    },
+    {
+      "id": "shell-missing-object",
+      "role": "user",
+      "text": "ls",
+      "row_class": "shell_command"
+    },
+    {
+      "id": "shell-wrong-phase",
+      "role": "user",
+      "text": "ls",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "run",
+        "command": "ls"
+      }
+    },
+    {
+      "id": "shell-extra-key",
+      "role": "user",
+      "text": "ls",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "input",
+        "command": "ls",
+        "cwd": "/workspace"
+      }
+    },
+    {
+      "id": "shell-input-with-output-fields",
+      "role": "user",
+      "text": "ls",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "input",
+        "command": "ls",
+        "stdout": ""
+      }
+    },
+    {
+      "id": "shell-output-missing-truncated",
+      "role": "user",
+      "text": "",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "output",
+        "stdout": "",
+        "stderr": ""
+      }
+    },
+    {
+      "id": "shell-output-with-text",
+      "role": "user",
+      "text": "total 0",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "output",
+        "stdout": "total 0",
+        "stderr": "",
+        "truncated": false
+      }
+    },
+    {
+      "id": "shell-assistant",
+      "role": "assistant",
+      "text": "ls",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "input",
+        "command": "ls"
+      }
+    },
+    {
+      "id": "shell-object-on-command",
+      "role": "user",
+      "text": "/compact",
+      "row_class": "runtime_command",
+      "shell_command": {
+        "phase": "input",
+        "command": "/compact"
+      }
+    },
+    {
+      "id": "shell-object-unclassified",
+      "role": "user",
+      "text": "ls",
+      "shell_command": {
+        "phase": "input",
+        "command": "ls"
       }
     }
   ],
@@ -605,6 +827,269 @@
         "row_class": "runtime_command"
       },
       "runtime_input": "/new keep focus"
+    }
+  ],
+  "shell_commands": [
+    {
+      "name": "input",
+      "provider": "claude",
+      "content": "<bash-input>ls -la</bash-input>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "ls -la",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "input",
+          "command": "ls -la"
+        }
+      }
+    },
+    {
+      "name": "input-multiline",
+      "provider": "claude",
+      "content": "<bash-input>echo a\necho b</bash-input>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "echo a\necho b",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "input",
+          "command": "echo a\necho b"
+        }
+      }
+    },
+    {
+      "name": "input-edge-whitespace-kept",
+      "provider": "claude",
+      "content": "<bash-input>  echo a  </bash-input>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "  echo a  ",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "input",
+          "command": "  echo a  "
+        }
+      }
+    },
+    {
+      "name": "output-stdout-and-stderr",
+      "provider": "claude",
+      "content": "<bash-stdout>total 0\n</bash-stdout><bash-stderr>warning\n</bash-stderr>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "output",
+          "stdout": "total 0\n",
+          "stderr": "warning\n",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "output-stderr-only",
+      "provider": "claude",
+      "content": "<bash-stdout></bash-stdout><bash-stderr>boom\n</bash-stderr>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "output",
+          "stdout": "",
+          "stderr": "boom\n",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "output-stdout-only-with-empty-stderr",
+      "provider": "claude",
+      "content": "<bash-stdout>done\n</bash-stdout><bash-stderr></bash-stderr>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "output",
+          "stdout": "done\n",
+          "stderr": "",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "output-empty",
+      "provider": "claude",
+      "content": "<bash-stdout></bash-stdout><bash-stderr></bash-stderr>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "output",
+          "stdout": "",
+          "stderr": "",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "output-multiline-bytes-kept",
+      "provider": "claude",
+      "content": "<bash-stdout>\n a \n\n</bash-stdout><bash-stderr>\n</bash-stderr>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "output",
+          "stdout": "\n a \n\n",
+          "stderr": "\n",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "output-with-foreign-tags",
+      "provider": "claude",
+      "content": "<bash-stdout><b>x</b> <bash-input>y</bash-input></bash-stdout><bash-stderr></bash-stderr>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "output",
+          "stdout": "<b>x</b> <bash-input>y</bash-input>",
+          "stderr": "",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "malformed-input-unclosed",
+      "provider": "claude",
+      "content": "<bash-input>ls",
+      "expected": null
+    },
+    {
+      "name": "malformed-input-empty",
+      "provider": "claude",
+      "content": "<bash-input></bash-input>",
+      "expected": null
+    },
+    {
+      "name": "malformed-input-leading-prose",
+      "provider": "claude",
+      "content": "run <bash-input>ls</bash-input>",
+      "expected": null
+    },
+    {
+      "name": "malformed-input-trailing-prose",
+      "provider": "claude",
+      "content": "<bash-input>ls</bash-input> done",
+      "expected": null
+    },
+    {
+      "name": "malformed-input-nested-open",
+      "provider": "claude",
+      "content": "<bash-input>a<bash-input>b</bash-input>",
+      "expected": null
+    },
+    {
+      "name": "malformed-input-nested-close",
+      "provider": "claude",
+      "content": "<bash-input>a</bash-input>b</bash-input>",
+      "expected": null
+    },
+    {
+      "name": "malformed-input-doubled",
+      "provider": "claude",
+      "content": "<bash-input>a</bash-input><bash-input>b</bash-input>",
+      "expected": null
+    },
+    {
+      "name": "malformed-output-stdout-only",
+      "provider": "claude",
+      "content": "<bash-stdout>out</bash-stdout>",
+      "expected": null
+    },
+    {
+      "name": "malformed-output-stderr-only",
+      "provider": "claude",
+      "content": "<bash-stderr>err</bash-stderr>",
+      "expected": null
+    },
+    {
+      "name": "malformed-output-reversed",
+      "provider": "claude",
+      "content": "<bash-stderr>err</bash-stderr><bash-stdout>out</bash-stdout>",
+      "expected": null
+    },
+    {
+      "name": "malformed-output-whitespace-between",
+      "provider": "claude",
+      "content": "<bash-stdout>out</bash-stdout>\n<bash-stderr>err</bash-stderr>",
+      "expected": null
+    },
+    {
+      "name": "malformed-output-leading-prose",
+      "provider": "claude",
+      "content": "x <bash-stdout>out</bash-stdout><bash-stderr>err</bash-stderr>",
+      "expected": null
+    },
+    {
+      "name": "malformed-output-trailing-prose",
+      "provider": "claude",
+      "content": "<bash-stdout>out</bash-stdout><bash-stderr>err</bash-stderr>\n",
+      "expected": null
+    },
+    {
+      "name": "malformed-output-doubled-separator",
+      "provider": "claude",
+      "content": "<bash-stdout>a</bash-stdout><bash-stderr>b</bash-stdout><bash-stderr>c</bash-stderr>",
+      "expected": null
+    },
+    {
+      "name": "malformed-output-stdout-contains-close",
+      "provider": "claude",
+      "content": "<bash-stdout>a</bash-stdout>b</bash-stdout><bash-stderr>c</bash-stderr>",
+      "expected": null
+    },
+    {
+      "name": "malformed-output-stderr-contains-close",
+      "provider": "claude",
+      "content": "<bash-stdout>a</bash-stdout><bash-stderr>b</bash-stderr>c</bash-stderr>",
+      "expected": null
+    },
+    {
+      "name": "malformed-output-unclosed",
+      "provider": "claude",
+      "content": "<bash-stdout>out</bash-stdout><bash-stderr>err",
+      "expected": null
+    },
+    {
+      "name": "codex-input-same-text",
+      "provider": "codex",
+      "content": "<bash-input>ls</bash-input>",
+      "expected": null
+    },
+    {
+      "name": "codex-output-same-text",
+      "provider": "codex",
+      "content": "<bash-stdout>out</bash-stdout><bash-stderr>err</bash-stderr>",
+      "expected": null
     }
   ],
   "notice_recognition": [
@@ -1624,6 +2109,28 @@
     },
     "trim": false
   },
+  "shell_command_bound": {
+    "unit": "Unicode scalar values",
+    "limit": 65536,
+    "fields": [
+      "command",
+      "stdout",
+      "stderr"
+    ],
+    "at_limit": {
+      "truncated": false,
+      "output_scalars": 65536
+    },
+    "over_limit": {
+      "truncated": true,
+      "output_scalars": 65536
+    },
+    "command_over_limit": {
+      "output_scalars": 65536,
+      "reports_truncation": false
+    },
+    "trim": false
+  },
   "paging": {
     "provider": "claude",
     "case": "claude-command-and-one-compaction",
@@ -2010,7 +2517,8 @@
     }
   ],
   "known_gaps": [
-    "A private producer bootstrap sentinel has no public recognizer and leaves row_class absent."
+    "A private producer bootstrap sentinel has no public recognizer and leaves row_class absent.",
+    "A busy-session shell-escape command is recorded as a plain queue-operation enqueue whose content has no shell marker. History never shows it, and no heuristic ties it to a later input row. The live card preview can show its text as the last prompt until the next human prompt."
   ],
   "retired_forms": {
     "classification": "ordinary provider input; row_class absent",
