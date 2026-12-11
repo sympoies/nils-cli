@@ -43,12 +43,15 @@ pub(super) fn load<R: BackendRunner>(
     let files = provenance::files(runner, ctx, number, subject, true)?;
     let file = files
         .iter()
-        .find(|file| file.filename == path && matches!(file.status.as_str(), "added" | "modified"))
+        .find(|file| file.filename == path && file.status == "added")
         .ok_or_else(|| {
             error(
                 "test_changes_invalid_declaration_file",
-                "declaration file must be added or modified in this PR",
-                Some(format!("Path: {}", quoted_line(path))),
+                "declaration file must be added in this PR",
+                Some(format!(
+                    "Path: {}\nA declaration file must be new in this PR; rows in an existing file were declared for earlier PRs and would revive.",
+                    quoted_line(path)
+                )),
             )
         })?;
     let bytes = provenance::residual::bytes(runner, ctx, path, &subject.head, Some(&file.sha))

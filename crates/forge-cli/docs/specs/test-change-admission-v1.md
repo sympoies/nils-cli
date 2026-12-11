@@ -131,11 +131,13 @@ same declaration rows and reference it in the section:
 Declaration file: docs/test-change-declarations.txt
 ```
 
-The path is repository-relative, must be added or modified in this PR, and is
-read from the exact reviewed head. Body
-rows and file rows combine. Missing files, paths outside the repository, and
-malformed file rows fail admission. The confirmation digest includes the file
-contents, so rerun the preview and obtain a new confirmation after a change.
+The path is repository-relative, must be added in this PR, and is read from
+the exact reviewed head. An existing file cannot serve as this PR's
+declaration: its rows were declared for earlier PRs and would revive to cover
+findings this PR did not declare. Body rows and file rows combine. Missing
+files, paths outside the repository, and malformed file rows fail admission.
+The confirmation digest includes the file contents, so rerun the preview and
+obtain a new confirmation after a change.
 
 The per-PR allowlist uses the same exact file/kind format with `allow`
 before the path. Use it for intentional removals, quarantines, or false positives:
