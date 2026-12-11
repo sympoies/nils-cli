@@ -3126,7 +3126,7 @@ fn codex_listing_broker(lock: &GlobalStateLock, dir: &Path, accounts: &[&str]) -
 }
 
 pub(super) mod startup_fixtures;
-use startup_fixtures::resume_tmux;
+use startup_fixtures::{PROVIDER_ENV_CONSUME, resume_tmux};
 
 fn fake_agent(dir: &Path, name: &str) -> PathBuf {
     executable(
@@ -13924,7 +13924,7 @@ fn seed_bound_claude_session(state_dir: &Path, id: &str, cwd: &Path, account: &s
 }
 
 /// A tmux fake for a live Claude session whose pane is the pid written to
-/// `pane_pid`; `running` exists while the fake session is up.
+/// `pane_pid`; `running` exists while the fake session is up; its `new-session` consumes the private provider-environment transport.
 fn claude_live_tmux(dir: &Path, log: &Path, running: &Path, pane_pid: &Path) -> PathBuf {
     executable(
         &dir.join("tmux"),
@@ -13937,7 +13937,7 @@ case "$1" in
     printf '%s\n' "can't find session: fixture" >&2
     exit 1
     ;;
-  new-session)
+  new-session) {PROVIDER_ENV_CONSUME}
     : > {running}
     heartbeat=''
     slot=0
