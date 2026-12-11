@@ -53,11 +53,20 @@ pub(super) fn tmux_session_snapshots(tmux_bin: &Path) -> Option<TmuxSessionSnaps
     parse_snapshot(started_at, snapshot_command(tmux_bin).output().ok()?)
 }
 
+const BOUNDED_SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(250);
+
 pub(super) fn bounded_snapshot(tmux_bin: &Path) -> Option<TmuxSessionSnapshots> {
+    bounded_snapshot_with_timeout(tmux_bin, BOUNDED_SNAPSHOT_TIMEOUT)
+}
+
+fn bounded_snapshot_with_timeout(
+    tmux_bin: &Path,
+    timeout: Duration,
+) -> Option<TmuxSessionSnapshots> {
     let started_at = Timestamp::now();
     let output = super::run_output_with_timeout_and_strict_cap(
         snapshot_command(tmux_bin),
-        Duration::from_millis(250),
+        timeout,
         64 * 1024,
     )
     .ok()?;
@@ -159,11 +168,13 @@ mod tests {
         let tmux = dir.path().join("tmux");
         let calls = dir.path().join("calls");
         fs::write(&tmux, format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nprintf 'first|200\\nsecond|100\\nfirst|300\\n'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nprintf 'first|300\\nsecond|100\\nfirst|200\\n'\n",
             shell_words::quote(&calls.to_string_lossy()),
         )).unwrap();
         fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
-        let snapshot = bounded_snapshot(&tmux).unwrap();
+        // The production budget is 250 ms; a loaded host can take longer just to
+        // start the fake script, so this case checks batching with a wide budget.
+        let snapshot = bounded_snapshot_with_timeout(&tmux, Duration::from_secs(30)).unwrap();
 
         assert!(snapshot.contains_key("first"));
         assert!(snapshot.contains_key("second"));
