@@ -13,8 +13,8 @@
 
 ### Why / context
 
-- Consumers received raw harness tags as human prompts; the contract froze in
-  #4625
+- Consumers received raw harness tags as human prompts; the contract was frozen
+  by PR 4625
 
 ### Evidence
 
