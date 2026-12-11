@@ -3,9 +3,14 @@ use super::*;
 use std::io;
 use std::os::unix::fs::FileExt;
 
+#[cfg(test)]
+#[path = "changes_tests.rs"]
+mod tests;
+
 const SAMPLE_BYTES: u64 = 64 * 1024;
 const ANCHOR_BYTES: u64 = 256;
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_REBIND_ATTEMPTS: u8 = 2;
 
 pub(crate) enum WatchError {
     History(HistoryError),
@@ -17,33 +22,60 @@ impl HistoryCatalog {
         if !is_stable_history_id(id) {
             return Err(WatchError::History(HistoryError::NotFound));
         }
-        let mut session = self.change_session(id, false)?;
-        if !session.catalog_stamp.digest.is_empty()
-            && incremental_catalog_generation_changed(std::slice::from_ref(&session))
-        {
+        let started = Instant::now();
+        let mut session = self.change_session(id, None)?;
+        let changed = !session.catalog_stamp.digest.is_empty()
+            && incremental_catalog_generation_changed(std::slice::from_ref(&session));
+        if changed {
             // A rotation while the client was disconnected can predate this
             // watch but still be newer than the catalog used by messages GET.
-            session = self.change_session(id, true)?;
+            session = self.change_session(id, Some(started))?;
         }
-        ChangeWatch::open(self, &session)
+        ChangeWatch::open(self, &session, changed)
     }
 
-    fn change_session(&self, id: &str, refresh: bool) -> Result<HistorySession, WatchError> {
+    fn change_session(
+        &self,
+        id: &str,
+        refresh_after: Option<Instant>,
+    ) -> Result<HistorySession, WatchError> {
         if let Some(session) = self.direct_session(id) {
             return Ok(session);
         }
-        if refresh {
-            self.cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .refreshed_at = None;
-        }
-        self.snapshot()
+        let snapshot = match refresh_after {
+            Some(observed) => self.change_snapshot_after(observed),
+            None => self.snapshot(),
+        };
+        snapshot
             .sessions
             .iter()
             .find(|session| session.id == id)
             .cloned()
             .ok_or(WatchError::History(HistoryError::NotFound))
+    }
+
+    fn change_snapshot_after(&self, observed: Instant) -> Arc<CatalogSnapshot> {
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.refreshed_at.is_some_and(|at| at >= observed)
+            && let Some(snapshot) = &cache.snapshot
+        {
+            return Arc::clone(snapshot);
+        }
+        // Streams broken by the same rotation share the first fresh snapshot.
+        // Publish it atomically for the subsequent ordinary messages GET.
+        let snapshot = Arc::new(scan_catalog(
+            &self.sources,
+            &self.dsh_sources,
+            &self.archives_root,
+            &self.stars_root,
+            self.session_state_dir.as_deref(),
+        ));
+        cache.snapshot = Some(Arc::clone(&snapshot));
+        cache.refreshed_at = Some(Instant::now());
+        snapshot
     }
 }
 
@@ -53,11 +85,18 @@ pub(crate) struct ChangeWatch {
     configured_root: PathBuf,
     directories: Vec<FileStamp>,
     probe: FileProbe,
+    last_probe: Instant,
     retry_after: Option<Instant>,
+    rebind_attempts: u8,
 }
 
 impl ChangeWatch {
-    fn open(catalog: &HistoryCatalog, session: &HistorySession) -> Result<Self, WatchError> {
+    fn open(
+        catalog: &HistoryCatalog,
+        session: &HistorySession,
+        verify_identity: bool,
+    ) -> Result<Self, WatchError> {
+        let last_probe = Instant::now();
         if !matches!(session.provider.as_str(), "claude" | "codex") {
             return Err(WatchError::Unsupported);
         }
@@ -77,44 +116,76 @@ impl ChangeWatch {
         let root = fs::canonicalize(&source.root).map_err(read_failed)?;
         let path = root.join(relative);
         let directories = directory_stamps(&path, &root, &source.root).map_err(read_failed)?;
-        let probe = FileProbe::open(&path).map_err(read_failed)?;
+        let (mut file, stamp) = open_transcript(&path).map_err(read_failed)?;
+        if verify_identity && !matches_session(&path, &mut file, session) {
+            return Err(WatchError::History(HistoryError::NotFound));
+        }
+        let probe = FileProbe::from_open(&file, stamp).map_err(read_failed)?;
         Ok(Self {
             path,
             root,
             configured_root: source.root.clone(),
             directories,
             probe,
+            last_probe,
             retry_after: None,
+            rebind_attempts: 0,
         })
     }
 
-    pub(crate) fn sample(&mut self, catalog: &HistoryCatalog, id: &str) -> bool {
-        let directories = directory_stamps(&self.path, &self.root, &self.configured_root);
-        if directories.as_ref().ok() != Some(&self.directories) {
-            if self.retry_after.is_some_and(|at| Instant::now() < at) {
-                return false;
-            }
-            let replacement = catalog
-                .change_session(id, true)
-                .and_then(|session| Self::open(catalog, &session));
-            let Ok(replacement) = replacement else {
-                // A rotation can leave a gap between the old and new paths.
-                // Retry discovery without rescanning the catalog on every tick.
-                self.retry_after = Some(Instant::now() + RETRY_INTERVAL);
-                return false;
-            };
-            if self.path != replacement.path
-                || !self.probe.stamp.same_file(&replacement.probe.stamp)
-            {
-                *self = replacement;
-                return true;
-            }
-            self.directories = replacement.directories;
-            self.retry_after = None;
+    pub(crate) fn sample(&mut self, catalog: &HistoryCatalog, id: &str) -> Option<bool> {
+        if self.rebind_attempts >= MAX_REBIND_ATTEMPTS {
+            return None;
         }
-        // A concurrent truncate or rename can invalidate an in-flight read.
-        // The probe commits its offsets only after reading the sample.
-        self.probe.sample(&self.path).unwrap_or(false)
+        let started = Instant::now();
+        if let Ok(directories) = directory_stamps(&self.path, &self.root, &self.configured_root)
+            && self.same_configured_root(&directories)
+            && let Ok((file, stamp)) = open_transcript(&self.path)
+            && self.probe.stamp.same_file(&stamp)
+        {
+            // Sibling writes can change directory stamps while the watched
+            // inode stays live. Keep following it without catalog discovery.
+            self.directories = directories;
+            self.last_probe = started;
+            self.retry_after = None;
+            self.rebind_attempts = 0;
+            // Probe offsets commit only after a successful sample.
+            return Some(self.probe.sample(&file, stamp).unwrap_or(false));
+        }
+        if self.retry_after.is_some_and(|at| started < at) {
+            return Some(false);
+        }
+        if let Ok(replacement) = catalog
+            .change_session(id, Some(self.last_probe))
+            .and_then(|session| Self::open(catalog, &session, true))
+        {
+            *self = replacement;
+            return Some(true);
+        }
+        // Give a rotation gap one delayed retry. A stream that loses its
+        // source then ends, so it cannot keep rebuilding an empty catalog.
+        self.rebind_attempts += 1;
+        self.last_probe = Instant::now();
+        self.retry_after = Some(self.last_probe + RETRY_INTERVAL);
+        (self.rebind_attempts < MAX_REBIND_ATTEMPTS).then_some(false)
+    }
+
+    fn same_configured_root(&self, directories: &[FileStamp]) -> bool {
+        self.configured_root == self.root
+            || self
+                .directories
+                .last()
+                .zip(directories.last())
+                .is_some_and(|(previous, latest)| previous.same_file(latest))
+    }
+}
+
+fn matches_session(path: &Path, file: &mut fs::File, session: &HistorySession) -> bool {
+    if session.provider == "codex" {
+        nils_provider_resume::read_codex_resumable_session_meta_from_file(file)
+            .is_some_and(|metadata| metadata.session_id == session.provider_session_id)
+    } else {
+        nils_provider_resume::read_claude_session_cwd(path, &session.provider_session_id).is_some()
     }
 }
 
@@ -177,10 +248,9 @@ struct FileProbe {
 }
 
 impl FileProbe {
-    fn open(path: &Path) -> io::Result<Self> {
-        let (file, stamp) = open_transcript(path)?;
+    fn from_open(file: &fs::File, stamp: FileStamp) -> io::Result<Self> {
         let scanned = stamp.len;
-        let anchor = read_anchor(&file, scanned)?;
+        let anchor = read_anchor(file, scanned)?;
         Ok(Self {
             stamp,
             scanned,
@@ -188,25 +258,19 @@ impl FileProbe {
         })
     }
 
-    fn sample(&mut self, path: &Path) -> io::Result<bool> {
-        let (file, stamp) = open_transcript(path)?;
+    fn sample(&mut self, file: &fs::File, stamp: FileStamp) -> io::Result<bool> {
         if stamp == self.stamp && self.scanned == stamp.len {
-            return Ok(false);
-        }
-        // A replacement must go through catalog rebinding before a signal
-        // can be attributed to this identity.
-        if !stamp.same_file(&self.stamp) {
             return Ok(false);
         }
         let rewritten = stamp.len < self.stamp.len
             || (stamp.len == self.stamp.len && stamp != self.stamp)
-            || read_anchor(&file, self.scanned)? != self.anchor;
+            || read_anchor(file, self.scanned)? != self.anchor;
         let (scanned, changed) = if rewritten {
             (stamp.len, true)
         } else {
-            scan_append(&file, self.scanned, stamp.len)?
+            scan_append(file, self.scanned, stamp.len)?
         };
-        let anchor = read_anchor(&file, scanned)?;
+        let anchor = read_anchor(file, scanned)?;
         *self = Self {
             stamp,
             scanned,

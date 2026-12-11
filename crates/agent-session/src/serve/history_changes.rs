@@ -100,7 +100,7 @@ impl Subscriber {
                 .await
                 .ok()?;
                 self = subscriber;
-                if changed {
+                if changed? {
                     break "changed";
                 }
             }
