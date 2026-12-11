@@ -11,7 +11,8 @@
 #   --list   print the representative test selection and exit
 #
 # Build and test failures also fail the guard. Test output is kept out of the
-# gate log because it may echo fixture data.
+# gate log because it may echo fixture data; only the names of the failing
+# tests are printed.
 #
 # Environment:
 #   ENV_GUARD_CARGO_ARGS  extra arguments for `cargo nextest run` (for example --offline)
@@ -100,6 +101,9 @@ print("\n".join(sorted(rows)))
 PY
 }
 
+# DBUS_SESSION_BUS_ADDRESS is forwarded when set: tests that start a managed
+# tmux runtime reach the systemd user manager through it, as the normal test
+# job's environment provides. It names no state location.
 # Empty RUSTC_WRAPPER overrides Cargo's build.rustc-wrapper config, preventing
 # a user sccache cache from writing under the poisoned XDG_CACHE_HOME sentinel.
 poisoned_env() {
@@ -129,6 +133,7 @@ poisoned_env() {
     XDG_STATE_HOME="$sentinels/xdg-state" \
     XDG_DATA_HOME="$sentinels/xdg-data" \
     XDG_CACHE_HOME="$sentinels/xdg-cache" \
+    ${DBUS_SESSION_BUS_ADDRESS:+"DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"} \
     CODEX_PROXY_AUTH_SYNC_ENABLED=true \
     CODEX_PROXY_AUTH_SYNC_COMMAND="$hit_command" \
     CODEX_AUTH_REMOTE_SSH="$hit_command" \
@@ -176,6 +181,10 @@ for entry in "${SELECTION[@]}"; do
   # Nextest exits 4 when the selection does not match any tests.
   if [[ "$rc" -ne 0 && "$rc" -ne 4 ]]; then
     printf 'env-guard: FAIL: cargo for %s (%s) exited %s (log kept with ENV_GUARD_KEEP=1)\n' "$package" "$target" "$rc" >&2
+    # Nextest names each failing test on a `FAIL [` line, with an optional
+    # `TRY n` prefix for retried attempts; the names carry no fixture data.
+    sed -n 's/^ *\(TRY [0-9]* \)\{0,1\}FAIL \[[^]]*\] *\(([^)]*) *\)\{0,1\}//p' "$scratch/run-$package-$target.log" |
+      sort -u | head -n 50 | sed 's/^/env-guard:   failing test: /' >&2 || true
     status=1
   fi
   # Attribute a change to the selection entry that made it.
