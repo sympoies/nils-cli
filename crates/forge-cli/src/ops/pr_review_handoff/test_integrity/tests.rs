@@ -455,6 +455,63 @@ fn wrong_digest_and_detector_skew_inside_list_items_do_not_confirm() {
 }
 
 #[test]
+fn single_list_marker_boundary_rejects_other_prefix_forms() {
+    let patch = assertion_patch();
+    let metadata = subject(HEAD, BASE, BODY);
+    let confirmed = confirmation(&patch, BASE, HEAD, BODY);
+    let test_only_body = format!(
+        "{BODY}\n\n## Test-only evidence\n\
+         - Base command `cargo test base` pass\n\
+         - Added coverage command `cargo test added` pass\n\
+         - Mutation command `cargo test mutation` pass"
+    );
+    let test_only = subject(HEAD, BASE, &test_only_body);
+    // The test-only digest also binds the evidence section, so derive the
+    // confirmation through the same production comparison and digest path
+    // that ensure() admits against.
+    let test_only_confirmed = {
+        let runner = ComparisonRunner::new(&patch, [test_only.clone(), test_only.clone()]);
+        let (reviewed, comparison_patch, _) = comparison(&runner, &context(), 7, HEAD).unwrap();
+        format!(
+            "Test changes confirmed: {} (forge-cli {})",
+            digest(&reviewed, &comparison_patch),
+            env!("CARGO_PKG_VERSION")
+        )
+    };
+    let reproduced = test_only_confirmed
+        .strip_prefix("Test changes confirmed: ")
+        .and_then(|rest| rest.split_once(" (forge-cli "))
+        .map(|(digest, _)| digest)
+        .expect("confirmation carries its digest");
+    let control = format!("{test_only_confirmed}\nTest-only evidence reproduced: {reproduced}\n");
+    admit(test_only.clone(), test_only.clone(), &patch, &control)
+        .unwrap_or_else(|error| panic!("control report rejected: {error:?}"));
+    for prefix in ["-- ", "+ ", "> ", "> - ", "1. ", "-"] {
+        assert_eq!(
+            admit(
+                metadata.clone(),
+                metadata.clone(),
+                &patch,
+                &format!("{prefix}{confirmed}")
+            )
+            .unwrap_err()
+            .kind(),
+            "test_changes_unconfirmed",
+            "confirmation with prefix {prefix:?}"
+        );
+        let report =
+            format!("{test_only_confirmed}\n{prefix}Test-only evidence reproduced: {reproduced}\n");
+        assert_eq!(
+            admit(test_only.clone(), test_only.clone(), &patch, &report)
+                .unwrap_err()
+                .kind(),
+            "test_changes_unconfirmed",
+            "reproduction with prefix {prefix:?}"
+        );
+    }
+}
+
+#[test]
 fn confirmation_from_previous_detector_requires_reconfirmation() {
     let patch = assertion_patch();
     let metadata = subject(HEAD, BASE, BODY);
