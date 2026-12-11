@@ -9,7 +9,7 @@ fn refusal(stub: &StubEnv, remote: &str, allowlisted: bool, tip: &str) -> Value 
 }
 
 /// A board the supervisor can recover from; each case breaks one prerequisite.
-fn board(mutate: impl FnOnce(&mut Value)) -> Value {
+pub(super) fn board(mutate: impl FnOnce(&mut Value)) -> Value {
     let now = jiff::Timestamp::now();
     let activity = (now - jiff::SignedDuration::from_hours(3)).to_string();
     let mut value = json!({"ok":true,"data":{"mode":"local","board":{

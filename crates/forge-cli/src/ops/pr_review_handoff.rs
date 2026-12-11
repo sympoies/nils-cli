@@ -77,6 +77,9 @@ pub struct CoordinatorRetirementEvidence {
     pub stale_after_seconds: u64,
 }
 
+/// `session_status` of a supervisor-attested retirement whose board row aged out.
+const BOARD_ROW_AGED_OUT: &str = "board-row-aged-out";
+
 #[derive(Serialize)]
 struct HandoffPayload {
     provider: &'static str,
@@ -177,7 +180,10 @@ pub(crate) fn validate_handoff(h: &ReviewHandoff) -> Result<(), ForgeError> {
                     .is_some_and(|a| t.supervisor_digest.is_none() || !a.valid())
                 || t.retirement_evidence.as_ref().is_some_and(|e| {
                     !digest_valid(&e.machine_digest)
-                        || !matches!(e.session_status.as_str(), "stopped" | "deleted")
+                        || !matches!(
+                            e.session_status.as_str(),
+                            "stopped" | "deleted" | BOARD_ROW_AGED_OUT
+                        )
                         || e.last_activity_at.parse::<jiff::Timestamp>().is_err()
                         || e.stale_after_seconds < 60
                 })
@@ -482,6 +488,8 @@ pub(crate) fn ensure_handoff_append(
                 old,
                 Some(&evidence.machine_digest),
                 configured_stale_after,
+                (evidence.session_status == BOARD_ROW_AGED_OUT)
+                    .then_some(evidence.last_activity_at.as_str()),
             )?;
             if current != *evidence || transfer.lifecycle_source_digest != evidence.machine_digest {
                 return Err(fail(
@@ -566,6 +574,7 @@ fn prove_coordinator_retired(
     old: &ReviewHandoff,
     expected_source: Option<&str>,
     stale_after: Duration,
+    aged_out_at: Option<&str>,
 ) -> Result<CoordinatorRetirementEvidence, ForgeError> {
     let executable = std::env::var_os("FORGE_CLI_AGENT_SESSION_BIN")
         .filter(|s| !s.is_empty())
@@ -637,7 +646,33 @@ fn prove_coordinator_retired(
         ));
     }
     if matching.is_empty() {
-        return Err(diagnostics::coordinator_not_on_board());
+        // The supervisor's audited attestation stands in for a board row that
+        // aged out of retention; the board must still show no row for it.
+        let Some(attested_at) = aged_out_at else {
+            return Err(diagnostics::coordinator_not_on_board(
+                &old.coordinator_digest,
+            ));
+        };
+        // No row can also mean a still-running coordinator on an offline source,
+        // so the named source machine must be listed, available and fresh.
+        let source_digest =
+            expected_source.ok_or_else(diagnostics::lifecycle_source_unavailable)?;
+        let listed_and_fresh = machines.iter().any(|m| {
+            m["machine"]
+                .as_str()
+                .is_some_and(|name| review_state::sha256_digest(name.as_bytes()) == source_digest)
+                && m["available"] == true
+                && fresh(&m["last_seen_at"])
+        });
+        if !listed_and_fresh {
+            return Err(diagnostics::lifecycle_source_unavailable());
+        }
+        return Ok(CoordinatorRetirementEvidence {
+            machine_digest: source_digest.to_owned(),
+            session_status: BOARD_ROW_AGED_OUT.into(),
+            last_activity_at: attested_at.to_owned(),
+            stale_after_seconds: stale_after.as_secs(),
+        });
     }
     let sources: std::collections::BTreeSet<_> = matching
         .iter()
@@ -687,7 +722,7 @@ fn prove_coordinator_retired(
             stale_after_seconds: stale_after.as_secs(),
         });
     }
-    evidence.ok_or_else(diagnostics::coordinator_not_on_board)
+    evidence.ok_or_else(|| diagnostics::coordinator_not_on_board(&old.coordinator_digest))
 }
 
 pub(crate) fn ensure_delivery_ready<R: BackendRunner>(
@@ -1523,8 +1558,21 @@ fn execute(
                         Ok(review_state::sha256_digest(machine.as_bytes()))
                     })
                     .transpose()?;
-                let retirement_evidence =
-                    prove_coordinator_retired(&h, source.as_deref(), stale_after)?;
+                if a.board_row_aged_out && source.is_none() {
+                    return Err(fail(
+                        "review_assignment_invalid",
+                        "--board-row-aged-out requires --coordinator-session <id>@<machine>",
+                    ));
+                }
+                let attested_at = a
+                    .board_row_aged_out
+                    .then(|| jiff::Timestamp::now().to_string());
+                let retirement_evidence = prove_coordinator_retired(
+                    &h,
+                    source.as_deref(),
+                    stale_after,
+                    attested_at.as_deref(),
+                )?;
                 h.coordinator_transfer = Some(CoordinatorTransfer {
                     old_coordinator_digest: h.coordinator_digest.clone(),
                     new_coordinator_digest: actor.clone(),
@@ -1539,7 +1587,7 @@ fn execute(
                 h.assigned_head = head.to_string();
                 h.base_ref = view.base.clone();
             } else {
-                if a.coordinator_session.is_some() || a.base_sha.is_some() {
+                if a.coordinator_session.is_some() || a.base_sha.is_some() || a.board_row_aged_out {
                     return Err(fail(
                         "review_assignment_invalid",
                         "takeover selectors require coordinator-retired",

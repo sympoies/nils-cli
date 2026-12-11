@@ -130,6 +130,10 @@ pub struct PrReviewHandoffReturnArgs {
     /// Exact current provider base; required for coordinator-retired only.
     #[arg(long, required_if_eq("reason", "coordinator-retired"))]
     pub base_sha: Option<String>,
+    /// Attest that the recorded coordinator's session-board row aged out;
+    /// requires `--coordinator-session` and is audited in the ledger.
+    #[arg(long, requires = "coordinator_session")]
+    pub board_row_aged_out: bool,
 }
 
 /// Source closure is the compatibility default; final approval is opt-in.

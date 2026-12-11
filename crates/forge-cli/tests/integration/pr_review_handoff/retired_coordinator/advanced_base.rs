@@ -27,6 +27,16 @@ fn recover(
     advance_file: &str,
     changed_head: bool,
 ) -> (super::super::super::support::CmdOutput, StubEnv) {
+    recover_with_provider_drift(advance_file, changed_head, None)
+}
+
+/// With `provider_drift`, the provider base is an intermediate default-branch
+/// commit and the cached tip is one commit further, touching that file.
+fn recover_with_provider_drift(
+    advance_file: &str,
+    changed_head: bool,
+    provider_drift: Option<&str>,
+) -> (super::super::super::support::CmdOutput, StubEnv) {
     let repo = Fixture::new();
     let path = repo.temp_dir().join("repo");
     fs::create_dir(&path).unwrap();
@@ -49,6 +59,15 @@ fn recover(
     fs::write(path.join(advance_file), "default branch change\n").unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-qm", "advance default"]);
+    let base = if let Some(drift_file) = provider_drift {
+        let provider_base = git(&repo, &["rev-parse", "HEAD"]);
+        fs::write(path.join(drift_file), "later default branch change\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "advance default again"]);
+        provider_base
+    } else {
+        base
+    };
     git(
         &repo,
         &[
@@ -137,4 +156,21 @@ fn advanced_disjoint_base_still_refuses_changed_head() {
 fn advanced_base_touching_pr_file_rebinds() {
     let (out, _) = recover("pr.txt", false);
     assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+}
+
+#[test]
+fn provider_base_behind_cache_with_disjoint_drift_rebinds() {
+    let (out, _) = recover_with_provider_drift("journal.txt", false, Some("journal2.txt"));
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+}
+
+#[test]
+fn provider_base_behind_cache_with_conflicting_drift_is_refused() {
+    let (out, _) = recover_with_provider_drift("journal.txt", false, Some("pr.txt"));
+    assert_eq!(out.code, 65, "{} {}", out.stdout, out.stderr);
+    let error = parse_envelope(&out.stdout)["error"].clone();
+    assert_eq!(
+        error["details"]["prerequisite"],
+        "provider_base_behind_cache"
+    );
 }

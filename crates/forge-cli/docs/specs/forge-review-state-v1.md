@@ -444,6 +444,17 @@ gate, and commands outside these three keep their existing behaviour.
   (the provider base predates the cached branch tip and the merge-base proof
   is unavailable or differs; fetch the PR head or update the pull request branch), and `policy_config_invalid`. An empty supervisor list
   is a `review_writer_conflict` that names the missing `[review_handoff].supervisors`.
+- Base drift: a provider base that is an ancestor of the cached branch tip is
+  also accepted when the exact PR head merges cleanly onto the cached tip
+  (`git merge-tree --write-tree`); drift that conflicts is refused with
+  `provider_base_behind_cache`.
+- Aged-out coordinator: `coordinator_not_on_board` names the recorded
+  coordinator digest in its message and `details.recorded_coordinator`. A
+  supervisor may add `--coordinator-session <recorded-session-id>@<machine>
+  --board-row-aged-out` while the board still has no row for it and lists that
+  machine as available and fresh (an offline source is refused); the ledger
+  records `retirement_evidence.session_status` `board-row-aged-out` with the
+  attestation time and the supervisor digest, re-verified at append.
 - Lifecycle prerequisites: `session_board_unavailable`, `session_board_incomplete`,
   `coordinator_not_on_board`, `coordinator_source_ambiguous`,
   `coordinator_source_selector_mismatch` (correct or omit the `@machine`
