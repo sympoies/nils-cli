@@ -326,6 +326,11 @@ includes the diagnostic's exact line in their published passing review report:
 Test changes confirmed: sha256:<digest> (forge-cli <version>)
 ```
 
+The line may also appear as a Markdown list item: one leading `-` or `*`
+marker, each followed by a space, and surrounding whitespace are stripped
+before matching. The `Test-only evidence reproduced` line below is treated
+the same way.
+
 The digest binds the immutable head/base comparison and the declaration section.
 A changed head, base, diff or declaration invalidates confirmation. The ordinary
 handoff gate selects and authenticates the review report first; a PR-body claim,

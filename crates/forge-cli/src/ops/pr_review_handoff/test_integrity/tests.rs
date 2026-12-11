@@ -412,6 +412,49 @@ fn malformed_confirmation_line_is_unconfirmed_not_version_skew() {
 }
 
 #[test]
+fn markdown_list_item_confirmations_are_accepted() {
+    let patch = assertion_patch();
+    let metadata = subject(HEAD, BASE, BODY);
+    let confirmed = confirmation(&patch, BASE, HEAD, BODY);
+    for report in [
+        format!("- {confirmed}"),
+        format!("* {confirmed}"),
+        format!("  - {confirmed}"),
+        format!("## Review Report\n\n- Lens verdict: pass\n- {confirmed}\n"),
+    ] {
+        admit(metadata.clone(), metadata.clone(), &patch, &report)
+            .unwrap_or_else(|error| panic!("{report}: {error:?}"));
+    }
+}
+
+#[test]
+fn wrong_digest_and_detector_skew_inside_list_items_do_not_confirm() {
+    let patch = assertion_patch();
+    let metadata = subject(HEAD, BASE, BODY);
+    let wrong = format!(
+        "- Test changes confirmed: sha256:{} (forge-cli {})",
+        "0".repeat(64),
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(
+        admit(metadata.clone(), metadata.clone(), &patch, &wrong)
+            .unwrap_err()
+            .kind(),
+        "test_changes_unconfirmed"
+    );
+    let skewed = confirmation(&patch, BASE, HEAD, BODY).replace(
+        &format!("(forge-cli {})", env!("CARGO_PKG_VERSION")),
+        "(forge-cli 1.46.0)",
+    );
+    assert_eq!(
+        admit(metadata.clone(), metadata, &patch, &format!("- {skewed}"))
+            .unwrap_err()
+            .kind(),
+        "test_changes_version_mismatch"
+    );
+}
+
+#[test]
 fn confirmation_from_previous_detector_requires_reconfirmation() {
     let patch = assertion_patch();
     let metadata = subject(HEAD, BASE, BODY);

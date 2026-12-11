@@ -390,6 +390,11 @@ fn confirmed_changes_pass_but_author_self_confirmation_does_not() {
         HEAD,
     );
     assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let listed = check(
+        &integrity_fixture(DECLARATIONS, &format!("- {confirmation}"), "contributor"),
+        HEAD,
+    );
+    assert_eq!(listed.code, 0, "{} {}", listed.stdout, listed.stderr);
     let own = check(
         &integrity_fixture(DECLARATIONS, confirmation, "review-app[bot]"),
         HEAD,
@@ -444,6 +449,13 @@ fn fixture_evidence_requires_independent_reproduction_at_the_reviewed_head() {
         reproduced.code, 0,
         "{} {}",
         reproduced.stdout, reproduced.stderr
+    );
+    let listed = format!("- {confirmation}\n- {reproduction}");
+    let listed_reproduced = check(&integrity_fixture(&body, &listed, "contributor"), HEAD);
+    assert_eq!(
+        listed_reproduced.code, 0,
+        "{} {}",
+        listed_reproduced.stdout, listed_reproduced.stderr
     );
     let changed = body.replace("failed the new assertion", "failed a different assertion");
     let stale = check(&integrity_fixture(&changed, &report, "contributor"), HEAD);
