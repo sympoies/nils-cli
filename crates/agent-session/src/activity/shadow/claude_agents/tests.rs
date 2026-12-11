@@ -204,6 +204,19 @@ fn unrecognized_status_is_unavailable_for_that_session_only() {
 }
 
 #[test]
+fn a_running_background_shell_status_is_busy_not_unavailable() {
+    // `shell`: the turn has ended but a background shell task is still
+    // running (observed on Claude Code 2.1.330).
+    let snapshot = parse(
+        json!([{"sessionId": BUSY_ID, "status": "shell", "pid": 1}])
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(snapshot.state(BUSY_ID), Ok(AgentState::Busy));
+}
+
+#[test]
 fn malformed_output_is_unavailable() {
     for output in [MALFORMED, "", "{\"sessionId\": \"x\"}", "[1, 2]"] {
         assert_eq!(

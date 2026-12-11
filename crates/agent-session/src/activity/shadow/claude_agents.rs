@@ -2,12 +2,14 @@
 //!
 //! The installed Claude CLI lists its active sessions with a `state` of
 //! `working`, `blocked`, `done`, `failed` or `stopped` when the provider
-//! reports one, and otherwise with a `status` of `idle`, `busy` or `waiting`
-//! (plus `waitingFor`). The shadow sampler prefers
-//! this provider-owned signal. Unavailability projects unknown and records
-//! why, without sampling the terminal. One call per provider
-//! config directory serves every session within a short window, because each
-//! config directory has its own session registry.
+//! reports one, and otherwise with a `status` of `idle`, `busy`, `waiting`
+//! (plus `waitingFor`) or `shell`, the last meaning the session's turn has
+//! ended while a background shell task still runs (observed on Claude Code
+//! 2.1.330). The shadow sampler prefers this provider-owned signal.
+//! Unavailability projects unknown and records why, without sampling the
+//! terminal. One call per provider config directory serves every session
+//! within a short window, because each config directory has its own
+//! session registry.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -115,6 +117,11 @@ fn entry_state(entry: &serde_json::Map<String, Value>) -> Result<AgentState, Una
             Some("idle") => Ok(AgentState::Idle),
             Some("busy") => Ok(AgentState::Busy),
             Some("waiting") => Ok(waiting()),
+            // `shell` (observed on Claude Code 2.1.330): the turn has ended
+            // but a background shell task is still running. The provider's
+            // own listing reports this state as `busy`; keep it busy so
+            // running background work is never treated as a settled turn.
+            Some("shell") => Ok(AgentState::Busy),
             _ => Err(Unavailable::UnknownState),
         },
     }
