@@ -109,6 +109,7 @@ because BSD-style `-path` lets `*` cross slash boundaries.
 - `crates/agent-session/docs/specs/coordination-schemas-v1.md`
 - `crates/agent-session/docs/specs/serve-accounts-v1.md`
 - `crates/agent-session/docs/specs/serve-history-v1.md`
+- `crates/agent-session/docs/specs/history-change-stream-v1.md`
 - `crates/agent-session/docs/specs/serve-mailbox-automation-v1.md`
 - `crates/agent-session/docs/specs/serve-observation-v1.md`
 - `crates/agent-session/docs/specs/serve-prompt-v1.md`

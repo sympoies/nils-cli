@@ -145,6 +145,9 @@ A replaced or truncated transcript invalidates its old cursors.
 Both history reads require the server bearer because conversation content is more sensitive than the live
 list projection.
 
+[History change stream v1](history-change-stream-v1.md) defines a separate
+authenticated invalidation stream for Claude and Codex history.
+
 Clients may opt into typed transcript parts with `?parts=v1` on the messages route. Each message then
 adds an ordered `parts` array, including an empty array when no typed part is available. Parts include
 visible `text`, `tool_call`, `tool_result`, `image`, `file`, `question`, and recognized `notice` records. Every
