@@ -168,7 +168,7 @@ mod tests {
         let tmux = dir.path().join("tmux");
         let calls = dir.path().join("calls");
         fs::write(&tmux, format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nprintf 'first|300\\nsecond|100\\nfirst|200\\n'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nprintf 'first|200\\nsecond|100\\nfirst|300\\nfirst|150\\n'\n",
             shell_words::quote(&calls.to_string_lossy()),
         )).unwrap();
         fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();

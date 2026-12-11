@@ -5,8 +5,8 @@
 
 - The batching test now runs the bounded snapshot with a wide timeout instead
   of the 250 ms production budget; the production budget is unchanged.
-- Fixture rows are reordered so a last-row-wins or minimum selection fails the
-  test.
+- Fixture rows put the maximum in the middle so first-row-wins, last-row-wins
+  and minimum selection each fail the test.
 
 ### Why / context
 
