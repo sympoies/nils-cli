@@ -121,6 +121,30 @@ if grep -q 'fixture test output' "$work/out" "$work/err"; then
   exit 1
 fi
 
+# A failing run names the failing tests in the gate log, so the cause is
+# visible without a rerun; output other than the names stays out of it.
+write_fake_cargo 'printf "%s\n" "fixture test output" "        FAIL [   0.3s] nils-agent-session agy::resume_tests::some_case" "  TRY 1 FAIL [   0.3s] nils-agent-session agy::resume_tests::retried_case"
+exit 100'
+expect_fail "failing test names are reported" 'nils-agent-session agy::resume_tests::some_case'
+if ! grep -q 'agy::resume_tests::retried_case' "$work/err"; then
+  echo "FAIL: guard did not report a retried failing test" >&2
+  exit 1
+fi
+if grep -q 'fixture test output' "$work/out" "$work/err"; then
+  echo "FAIL: guard exposed test output while naming failures" >&2
+  exit 1
+fi
+
+# The caller's user-manager bus address is infrastructure, not state: tests
+# that start a managed tmux runtime need it to reach the systemd user manager,
+# as the normal test job does. A caller without one gets none.
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/guard-fixture/bus
+write_fake_cargo 'test "${DBUS_SESSION_BUS_ADDRESS-}" = unix:path=/run/user/guard-fixture/bus'
+expect_pass "the user-manager bus address reaches the tests"
+unset DBUS_SESSION_BUS_ADDRESS
+write_fake_cargo 'test -z "${DBUS_SESSION_BUS_ADDRESS+set}"'
+expect_pass "an absent bus address stays absent"
+
 # Cargo keeps CARGO_HOME so its toolchain/config is available, but the guard
 # points XDG_CACHE_HOME at a poison sentinel. Model the configured sccache
 # wrapper writing its cache there when no isolated RUSTC_WRAPPER is supplied.
