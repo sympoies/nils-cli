@@ -221,6 +221,9 @@ as `codex-cli auth remote`, and both use the shared
   If the exchange succeeds but the result cannot be stored as the profile (for
   example, it belongs to another account), the rotated login is kept in
   `<profile>.refresh-quarantine` (mode 0600) instead of being discarded.
+  If `claude auth login` times out or exits non-zero after it already rotated
+  the login, the refresh still fails, but the rotated login is saved to the
+  profile when its recorded account matches, and quarantined otherwise.
   With `--accounts-dir <dir>` (or `CLAUDE_ACCOUNTS_DIR`), each refreshed
   profile is also re-projected access-only into `<dir>/<profile>/` (files
   only); the JSON result lists them in `projected`, and a failed projection is
