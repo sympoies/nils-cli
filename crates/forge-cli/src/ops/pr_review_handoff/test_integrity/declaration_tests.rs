@@ -157,6 +157,47 @@ fn control_characters_in_quoted_lines_are_escaped() {
     );
 }
 
+/// Bidi and zero-width characters are invisible and can reorder or hide
+/// quoted text, so they are escaped like control characters (#4310).
+#[test]
+fn bidi_and_zero_width_characters_in_quoted_lines_are_escaped() {
+    let body = "## Test changes\n\nbad\u{202e}order\u{200b}tail\u{feff}\n";
+    let detail = detail(validate_declarations(body).unwrap_err());
+    assert!(detail.contains("\\u{202e}order"), "{detail:?}");
+    assert!(detail.contains("\\u{200b}tail"), "{detail:?}");
+    assert!(detail.contains("\\u{feff}"), "{detail:?}");
+    assert!(
+        !detail.contains('\u{202e}')
+            && !detail.contains('\u{200b}')
+            && !detail.contains('\u{feff}'),
+        "{detail:?}"
+    );
+}
+
+/// Truncation never splits an escape sequence: 100 `x` plus the 8-character
+/// `\u{202e}` plus 10 `y` fill 118 of the 120-character budget, so the next
+/// escape `\u{200b}` (reaching 126) is backed off whole instead of being
+/// emitted as a broken fragment (#4310).
+#[test]
+fn truncation_backs_off_to_the_last_complete_escape() {
+    let body = format!(
+        "## Test changes\n\n{}\u{202e}{}\u{200b}tail\n",
+        "x".repeat(100),
+        "y".repeat(10)
+    );
+    let detail = detail(validate_declarations(body.as_str()).unwrap_err());
+    let quoted = detail
+        .lines()
+        .find(|line| line.starts_with("  "))
+        .expect("quoted rejected line");
+    assert_eq!(
+        quoted,
+        format!("  {}\\u{{202e}}{}...", "x".repeat(100), "y".repeat(10))
+    );
+    let content = quoted.strip_suffix("...").expect("truncation marker");
+    assert!(content.chars().count() <= MAX_QUOTED_REJECTED_LINE_CHARS);
+}
+
 /// The accepted-forms text must name every form the validator accepts:
 /// the empty section, the standalone `None.`, declared rows and allow rows.
 #[test]

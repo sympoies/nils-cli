@@ -407,29 +407,42 @@ pub(crate) fn validate_body_sections(body: &str) -> Result<(), ForgeError> {
 
 /// Upper bound on how many rejected body lines the diagnostic echoes.
 const MAX_QUOTED_REJECTED_LINES: usize = 5;
-/// Upper bound on the echoed length of a single rejected body line.
+/// Upper bound on the echoed length of a single rejected body line, counted
+/// in escaped characters at escape-sequence boundaries.
 const MAX_QUOTED_REJECTED_LINE_CHARS: usize = 120;
 
-/// Escape control characters to visible form and truncate to a bounded
-/// length so provider body text cannot corrupt the terminal or JSON payload.
+/// Escape characters that could hide or misrender text to visible form and
+/// truncate to a bounded length so provider body text cannot corrupt the
+/// terminal or JSON payload. `escape_debug` passes printable characters
+/// through unchanged and escapes control, bidi, zero-width and other
+/// invisible characters; the visible Debug syntax characters (quote and
+/// backslash) stay plain because diagnostics quote JSON bodies and paths.
+/// Each character contributes its escape sequence as one whole unit, so
+/// truncation never splits a sequence: when the next unit would exceed the
+/// bound, the line backs off to the last complete escape and a truncation
+/// marker.
 fn quoted_line(line: &str) -> String {
-    let mut escaped = String::with_capacity(line.len());
+    let mut escaped = String::with_capacity(MAX_QUOTED_REJECTED_LINE_CHARS);
+    let mut len = 0;
+    let mut truncated = false;
     for c in line.chars() {
-        if c.is_control() {
-            escaped.extend(c.escape_debug());
+        let unit: String = if matches!(c, '"' | '\'' | '\\') {
+            c.to_string()
         } else {
-            escaped.push(c);
+            c.escape_debug().collect()
+        };
+        let unit_len = unit.chars().count();
+        if len + unit_len > MAX_QUOTED_REJECTED_LINE_CHARS {
+            truncated = true;
+            break;
         }
+        escaped.push_str(&unit);
+        len += unit_len;
     }
-    let mut chars = escaped.chars();
-    let head: String = chars
-        .by_ref()
-        .take(MAX_QUOTED_REJECTED_LINE_CHARS)
-        .collect();
-    if chars.next().is_some() {
-        format!("{head}...")
+    if truncated {
+        format!("{escaped}...")
     } else {
-        head
+        escaped
     }
 }
 
