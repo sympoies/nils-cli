@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use chrono::{TimeZone, Utc};
-use nils_common::fs;
+use nils_common::{fs, secret_file_lock};
 use serde_json::{Map, Value};
 use std::path::Path;
 
@@ -43,7 +43,11 @@ pub fn write_weekly(target_file: &Path, usage_json: &Value) -> Result<()> {
 
     let fetched_at_iso = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
 
-    let mut root = json::read_json(target_file).unwrap_or_else(|_| Value::Object(Map::new()));
+    // Re-read under the account writer lock and merge only codex_rate_limits,
+    // so a concurrent refresh is never overwritten. A secret that cannot be
+    // read or parsed is left untouched.
+    let _lock = secret_file_lock::lock(target_file).context("lock secret file")?;
+    let mut root = json::read_json(target_file)?;
     let root_obj = root
         .as_object_mut()
         .ok_or_else(|| anyhow::anyhow!("root not object"))?;
@@ -113,6 +117,7 @@ fn epoch_to_iso(epoch: i64) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{epoch_to_iso, write_weekly};
+    use pretty_assertions::assert_eq;
     use serde_json::{Value, json};
     use std::fs;
     use std::path::Path;
@@ -370,33 +375,117 @@ mod tests {
     }
 
     #[test]
-    fn write_weekly_recovers_from_malformed_existing_json() {
+    fn write_weekly_leaves_invalid_json_secret_untouched() {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let target = dir.path().join("alpha.json");
-        fs::write(&target, b"{ malformed").expect("write malformed json");
+        let original = br#"{"tokens":{"access_token":"tok","refresh_token":"ref"#;
+        fs::write(&target, original).expect("write malformed json");
 
-        write_weekly(&target, &usage_with_weekly_secondary()).expect("write weekly");
-        let written = read_json(&target);
-        let limits = written["codex_rate_limits"]
-            .as_object()
-            .expect("limits object");
+        let result = write_weekly(&target, &usage_with_weekly_secondary());
 
         assert_eq!(
-            limits.get("weekly_reset_at_epoch").and_then(Value::as_i64),
-            Some(1700600000)
+            String::from_utf8_lossy(&fs::read(&target).expect("read secret")),
+            String::from_utf8_lossy(original)
         );
+        let err = result.expect_err("invalid secret json must fail");
+        assert!(err.to_string().contains("invalid json"), "{err:#}");
+    }
+
+    #[test]
+    fn write_weekly_leaves_unreadable_secret_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Root bypasses file permissions, so the file would still be readable.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let target = dir.path().join("alpha.json");
+        let original = br#"{"tokens":{"access_token":"tok","refresh_token":"ref"}}"#;
+        fs::write(&target, original).expect("write secret");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+
+        let result = write_weekly(&target, &usage_with_weekly_secondary());
+
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).expect("chmod 600");
         assert_eq!(
-            limits
-                .get("non_weekly_reset_at_epoch")
-                .and_then(Value::as_i64),
-            Some(1700003600)
+            String::from_utf8_lossy(&fs::read(&target).expect("read secret")),
+            String::from_utf8_lossy(original)
         );
+        let err = result.expect_err("unreadable secret must fail");
+        assert!(err.to_string().contains("failed to read json"), "{err:#}");
+    }
+
+    /// Hold the per-account writer lock the way any other secret writer (for
+    /// example a token refresh) does: an exclusive `flock` on `<secret>.lock`.
+    fn hold_account_writer_lock(secret: &Path) -> fs::File {
+        use std::os::fd::AsRawFd;
+
+        let mut lock_path = secret.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+            .expect("open lock file");
+        // SAFETY: the descriptor stays owned by `file` for the duration of the call.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        assert_eq!(rc, 0, "flock");
+        file
+    }
+
+    #[test]
+    fn write_weekly_keeps_tokens_rotated_by_a_concurrent_writer() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let target = dir.path().join("alpha.json");
+        write_json(
+            &target,
+            &json!({
+                "tokens": { "access_token": "old-access", "refresh_token": "old-refresh" },
+                "last_refresh": "2025-01-01T00:00:00Z"
+            }),
+        );
+        let rotated = json!({
+            "tokens": { "access_token": "new-access", "refresh_token": "new-refresh" },
+            "last_refresh": "2025-01-02T00:00:00Z"
+        });
+
+        // A refresh holds the account writer lock while writeback starts.
+        let refresh_lock = hold_account_writer_lock(&target);
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker_target = target.clone();
+        let worker = std::thread::spawn(move || {
+            let result = write_weekly(&worker_target, &usage_with_weekly_secondary());
+            let _ = done_tx.send(());
+            result
+        });
+        let finished_while_locked = done_rx.recv_timeout(Duration::from_millis(300)).is_ok();
+
+        // The refresh rotates the tokens, then releases the lock.
+        write_json(&target, &rotated);
+        drop(refresh_lock);
+        worker
+            .join()
+            .expect("join writeback")
+            .expect("write weekly");
+
         assert!(
-            limits
-                .get("weekly_fetched_at")
-                .and_then(Value::as_str)
-                .is_some()
+            !finished_while_locked,
+            "writeback wrote the secret while another writer held the account lock"
         );
+        let mut written = read_json(&target);
+        let limits = written
+            .as_object_mut()
+            .expect("root object")
+            .remove("codex_rate_limits")
+            .expect("codex_rate_limits written");
+        assert_eq!(written, rotated);
+        assert_eq!(limits["weekly_reset_at_epoch"].as_i64(), Some(1700600000));
     }
 
     #[test]

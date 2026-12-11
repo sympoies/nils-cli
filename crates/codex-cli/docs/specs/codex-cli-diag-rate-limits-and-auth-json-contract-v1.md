@@ -323,6 +323,11 @@ official Codex auth (`$CODEX_HOME/auth.json`, or `$HOME/.codex/auth.json` when
 still take precedence. Official auth fallback is never written back with
 `codex_rate_limits`; prompt-segment cache writeback remains allowed.
 
+Writeback to a nils-managed secret file holds that account's writer lock (an
+exclusive `flock` on the sibling `<secret file>.lock`), re-reads the file under
+the lock and changes only `codex_rate_limits`. A secret file that cannot be read
+or parsed is left untouched and the account result reports `writeback-failed`.
+
 ### diag rate-limits (command-level failure)
 
 ```json
