@@ -430,7 +430,7 @@ pub fn refresh(
             {
                 return Ok(false);
             }
-            let refreshed = exchange_refresh_token(&name, &profile)?;
+            let refreshed = exchange_refresh_token(&name, &profile, REFRESH_TIMEOUT)?;
             if let Err(mut err) = store::write_profile(&name, &refreshed) {
                 if let Some(path) = store::quarantine(&name, &refreshed.oauth, &refreshed.account) {
                     err.message = format!(
@@ -522,7 +522,7 @@ pub fn refresh(
 
 /// Exchange a profile's refresh token through Claude Code's documented
 /// `CLAUDE_CODE_OAUTH_REFRESH_TOKEN` login path, in an isolated config dir.
-fn exchange_refresh_token(name: &str, profile: &Profile) -> AuthResult<Profile> {
+fn exchange_refresh_token(name: &str, profile: &Profile, timeout: Duration) -> AuthResult<Profile> {
     if keychain::enabled() {
         // Claude Code would store the exchanged login in a Keychain item named
         // after the temporary config dir, not in its credentials file.
@@ -559,28 +559,36 @@ fn exchange_refresh_token(name: &str, profile: &Profile) -> AuthResult<Profile> 
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("ANTHROPIC_AUTH_TOKEN")
         .stdin(Stdio::null());
-    let output =
-        output_with_limits_retry_io(&mut command, REFRESH_TIMEOUT, MAX_REFRESH_OUTPUT_BYTES, 1)
-            .map_err(|err| match err {
-                ProcessOutputError::Io(err) => {
-                    AuthError::runtime("refresh-launch-failed", format!("claude: {err}"))
-                }
-                ProcessOutputError::Timeout => AuthError::runtime(
-                    "refresh-timeout",
-                    "claude auth login did not finish in time",
+    let failure =
+        match output_with_limits_retry_io(&mut command, timeout, MAX_REFRESH_OUTPUT_BYTES, 1) {
+            Ok(output) if output.status.success() => None,
+            Ok(output) => Some(AuthError::runtime(
+                "refresh-rejected",
+                format!(
+                    "claude auth login exited {}",
+                    output.status.code().unwrap_or(-1)
                 ),
-                ProcessOutputError::OutputLimit => AuthError::runtime(
-                    "refresh-output-too-large",
-                    "claude auth login output too large",
-                ),
-            })?;
-    if !output.status.success() {
-        return Err(AuthError::runtime(
-            "refresh-rejected",
-            format!(
-                "claude auth login exited {}",
-                output.status.code().unwrap_or(-1)
-            ),
+            )),
+            Err(ProcessOutputError::Io(err)) => Some(AuthError::runtime(
+                "refresh-launch-failed",
+                format!("claude: {err}"),
+            )),
+            Err(ProcessOutputError::Timeout) => Some(AuthError::runtime(
+                "refresh-timeout",
+                "claude auth login did not finish in time",
+            )),
+            Err(ProcessOutputError::OutputLimit) => Some(AuthError::runtime(
+                "refresh-output-too-large",
+                "claude auth login output too large",
+            )),
+        };
+    if let Some(err) = failure {
+        return Err(keep_rotated_login(
+            name,
+            profile,
+            &scopes,
+            workdir.path(),
+            err,
         ));
     }
 
@@ -611,45 +619,102 @@ fn exchange_refresh_token(name: &str, profile: &Profile) -> AuthResult<Profile> 
 
     // From here the exchange has issued a new login; a later failure keeps it
     // in quarantine instead of dropping a token the server already rotated.
-    let account = (|| -> AuthResult<Map<String, Value>> {
-        let refreshed_account = store::read_json_object(
-            &workdir.path().join(".claude.json"),
-            "refresh-output-invalid",
-        )?
-        .map(|mut config| store::take_object(&mut config, "oauthAccount"))
-        .unwrap_or_default();
-        let mut account = profile.account.clone();
-        if !refreshed_account.is_empty() {
-            let same = match (
-                Identity::from_account(&refreshed_account),
-                profile.identity(),
-            ) {
-                (Some(refreshed), Some(stored)) => refreshed.same_account(&stored),
-                _ => false,
-            };
-            if !same {
-                return Err(AuthError::data(
-                    "refresh-identity-mismatch",
-                    format!("the refreshed login for '{name}' belongs to a different account"),
-                ));
-            }
-            merge(&mut account, refreshed_account);
-        }
-        Ok(account)
-    })();
+    let account = refreshed_account(name, profile, workdir.path())
+        .map(|account| account.unwrap_or_else(|| profile.account.clone()));
     match account {
         Ok(account) => Ok(Profile { oauth, account }),
-        Err(mut err) => {
-            if let Some(path) = store::quarantine(name, &oauth, &profile.account) {
-                err.message = format!(
-                    "{}; the rotated login was kept in {}",
-                    err.message,
-                    path.display()
-                );
-            }
-            Err(err)
-        }
+        Err(err) => Err(quarantine_rotated_login(name, &oauth, profile, err)),
     }
+}
+
+/// The profile's account updated from the exchange's `.claude.json`, `None`
+/// when the exchange recorded no account, or an error when it recorded a
+/// different one.
+fn refreshed_account(
+    name: &str,
+    profile: &Profile,
+    workdir: &Path,
+) -> AuthResult<Option<Map<String, Value>>> {
+    let refreshed_account =
+        store::read_json_object(&workdir.join(".claude.json"), "refresh-output-invalid")?
+            .map(|mut config| store::take_object(&mut config, "oauthAccount"))
+            .unwrap_or_default();
+    if refreshed_account.is_empty() {
+        return Ok(None);
+    }
+    let same = match (
+        Identity::from_account(&refreshed_account),
+        profile.identity(),
+    ) {
+        (Some(refreshed), Some(stored)) => refreshed.same_account(&stored),
+        _ => false,
+    };
+    if !same {
+        return Err(AuthError::data(
+            "refresh-identity-mismatch",
+            format!("the refreshed login for '{name}' belongs to a different account"),
+        ));
+    }
+    let mut account = profile.account.clone();
+    merge(&mut account, refreshed_account);
+    Ok(Some(account))
+}
+
+/// After `claude auth login` failed or timed out, keep a login it already
+/// rotated: the server may have retired the profile's stored refresh token.
+/// A login whose account is verified to be the profile's is saved to it (the
+/// caller holds the store lock); any other is quarantined. `err` is returned.
+fn keep_rotated_login(
+    name: &str,
+    profile: &Profile,
+    scopes: &[String],
+    workdir: &Path,
+    mut err: AuthError,
+) -> AuthError {
+    let Ok(Some(mut credentials)) =
+        store::read_json_object(&workdir.join(".credentials.json"), "refresh-output-invalid")
+    else {
+        return err;
+    };
+    let mut oauth = store::take_object(&mut credentials, "claudeAiOauth");
+    let rotated = store::non_empty_str(oauth.get("refreshToken"));
+    if store::non_empty_str(oauth.get("accessToken")).is_none()
+        || rotated.is_none()
+        || rotated == profile.refresh_token()
+    {
+        return err;
+    }
+    if !oauth.contains_key("scopes") {
+        oauth.insert("scopes".to_string(), json!(scopes));
+    }
+    if let Ok(Some(account)) = refreshed_account(name, profile, workdir) {
+        let refreshed = Profile { oauth, account };
+        if store::write_profile(name, &refreshed).is_ok() {
+            err.message = format!(
+                "{}; the rotated login was saved to profile '{name}'",
+                err.message
+            );
+            return err;
+        }
+        oauth = refreshed.oauth;
+    }
+    quarantine_rotated_login(name, &oauth, profile, err)
+}
+
+fn quarantine_rotated_login(
+    name: &str,
+    oauth: &Map<String, Value>,
+    profile: &Profile,
+    mut err: AuthError,
+) -> AuthError {
+    if let Some(path) = store::quarantine(name, oauth, &profile.account) {
+        err.message = format!(
+            "{}; the rotated login was kept in {}",
+            err.message,
+            path.display()
+        );
+    }
+    err
 }
 
 fn merge(target: &mut Map<String, Value>, source: Map<String, Value>) {
@@ -717,6 +782,64 @@ mod tests {
         assert_eq!(err.code, "overwrite-confirmation-required");
         assert_eq!(err.exit_code, 1);
         assert_eq!(err.details, Some(json!({ "profile": "team" })));
+    }
+
+    #[test]
+    fn a_timed_out_exchange_saves_the_rotated_login_and_leaves_no_temp_files() {
+        use nils_test_support::{EnvGuard, GlobalStateLock};
+        use std::os::unix::fs::PermissionsExt;
+
+        let lock = GlobalStateLock::new();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let secrets = tmp.path().join("secrets");
+        let used_dir_log = tmp.path().join("config-dir.log");
+        let claude = tmp.path().join("claude");
+        // Rotates the login, then hangs past the exchange timeout.
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s' \"$CLAUDE_CONFIG_DIR\" > '{log}'\n\
+                 printf '%s' '{{\"claudeAiOauth\":{{\"accessToken\":\"access-new\",\"refreshToken\":\"refresh-new\",\"expiresAt\":4102444800000}}}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n\
+                 printf '%s' '{{\"oauthAccount\":{{\"accountUuid\":\"beta-uuid\",\"organizationUuid\":\"org-uuid\"}}}}' > \"$CLAUDE_CONFIG_DIR/.claude.json\"\n\
+                 exec sleep 30\n",
+                log = used_dir_log.display()
+            ),
+        )
+        .expect("fake claude");
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let _bin = EnvGuard::set(&lock, "CLAUDE_CLI_BIN", claude.to_str().expect("utf-8"));
+        let _secrets = EnvGuard::set(&lock, "CLAUDE_SECRET_DIR", secrets.to_str().expect("utf-8"));
+        let _keychain = EnvGuard::set(&lock, "CLAUDE_AUTH_KEYCHAIN", "off");
+        let stored = Profile {
+            oauth: json!({
+                "accessToken": "access-old",
+                "refreshToken": "refresh-old",
+                "expiresAt": 1000,
+                "scopes": ["user:inference", "user:profile"]
+            })
+            .as_object()
+            .cloned()
+            .expect("oauth"),
+            account: json!({ "accountUuid": "beta-uuid", "organizationUuid": "org-uuid" })
+                .as_object()
+                .cloned()
+                .expect("account"),
+        };
+        store::write_profile("max", &stored).expect("stored profile");
+
+        let err = exchange_refresh_token("max", &stored, Duration::from_secs(3))
+            .expect_err("a timed-out exchange still fails");
+
+        assert_eq!(err.code, "refresh-timeout");
+        let saved = store::read_profile("max").expect("profile");
+        assert_eq!(saved.refresh_token(), Some("refresh-new"));
+        assert_eq!(saved.oauth["accessToken"], "access-new");
+        let used_dir = std::fs::read_to_string(&used_dir_log).expect("config dir log");
+        assert!(
+            !Path::new(&used_dir).exists(),
+            "the temporary config dir is removed"
+        );
     }
 
     #[test]

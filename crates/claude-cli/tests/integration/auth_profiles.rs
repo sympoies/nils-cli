@@ -596,6 +596,90 @@ fn auth_refresh_failures_leave_the_profile_and_active_login_untouched() {
     }
 }
 
+/// A fake `claude auth login` that rotates the login, optionally records an
+/// account, and then exits 3.
+fn fake_rotating_login_that_fails(fx: &Fixture, account_uuid: Option<&str>) {
+    let account = account_uuid.map_or(String::new(), |uuid| {
+        format!(
+            "cat > \"$CLAUDE_CONFIG_DIR/.claude.json\" <<'JSON'\n{{\"oauthAccount\":{{\"accountUuid\":\"{uuid}\",\"organizationUuid\":\"org-uuid\"}}}}\nJSON\n"
+        )
+    });
+    fx.script(
+        "claude",
+        &format!(
+            "#!/bin/sh\ncat > \"$CLAUDE_CONFIG_DIR/.credentials.json\" <<'JSON'\n{{\"claudeAiOauth\":{{\"accessToken\":\"access-new\",\"refreshToken\":\"refresh-new\",\"expiresAt\":{FUTURE_MS}}}}}\nJSON\n{account}exit 3\n"
+        ),
+    );
+}
+
+#[test]
+fn auth_refresh_saves_a_rotated_login_when_claude_auth_login_fails() {
+    let fx = Fixture::new();
+    fx.write_profile("max", "access-old", "refresh-old", SOON_MS, "beta");
+    fake_rotating_login_that_fails(&fx, Some("beta-uuid"));
+
+    let output = run(
+        &["auth", "refresh", "max", "--format", "json"],
+        &fx.options(),
+    );
+
+    // The original failure is still reported, but the rotated login is kept.
+    assert_exit(&output, 1);
+    let failed = &output.stdout_json()["result"]["failed"][0];
+    assert_eq!(failed["code"], "refresh-rejected");
+    assert!(
+        failed["message"]
+            .as_str()
+            .expect("message")
+            .contains("saved")
+    );
+    let profile = fx.profile("max");
+    assert_eq!(profile["claudeAiOauth"]["accessToken"], "access-new");
+    assert_eq!(profile["claudeAiOauth"]["refreshToken"], "refresh-new");
+    assert_eq!(
+        profile["claudeAiOauth"]["scopes"],
+        json!(["user:inference", "user:profile"])
+    );
+    assert_eq!(profile["oauthAccount"]["emailAddress"], "beta@example.com");
+    assert_eq!(mode(&fx.secret_dir().join("max.json")), 0o600);
+    assert!(!fx.secret_dir().join("max.refresh-quarantine").exists());
+}
+
+#[test]
+fn auth_refresh_quarantines_an_unverified_rotated_login_after_a_failure() {
+    for (case, account_uuid) in [("other-account", Some("other-uuid")), ("no-account", None)] {
+        let fx = Fixture::new();
+        fx.write_profile("max", "access-old", "refresh-old", SOON_MS, "beta");
+        fake_rotating_login_that_fails(&fx, account_uuid);
+        let profile_before = std::fs::read(fx.secret_dir().join("max.json")).expect("profile");
+
+        let output = run(
+            &["auth", "refresh", "max", "--format", "json"],
+            &fx.options(),
+        );
+
+        assert_exit(&output, 1);
+        assert_eq!(
+            output.stdout_json()["result"]["failed"][0]["code"],
+            "refresh-rejected",
+            "{case}"
+        );
+        // A login not proven to be this profile's account never replaces it.
+        assert_eq!(
+            std::fs::read(fx.secret_dir().join("max.json")).expect("profile"),
+            profile_before,
+            "{case}"
+        );
+        let quarantine = fx.secret_dir().join("max.refresh-quarantine");
+        assert_eq!(
+            read_json(&quarantine)["claudeAiOauth"]["refreshToken"],
+            "refresh-new",
+            "{case}"
+        );
+        assert_eq!(mode(&quarantine), 0o600, "{case}");
+    }
+}
+
 #[test]
 fn auth_refresh_refuses_keychain_hosts_before_running_claude() {
     let fx = Fixture::new();
