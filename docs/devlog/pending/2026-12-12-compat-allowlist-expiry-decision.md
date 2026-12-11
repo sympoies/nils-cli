@@ -17,6 +17,6 @@
 
 ### Evidence
 
-- Decision: https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467
+- Decision: <https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467>
 - `bash scripts/ci/tests/own-compat-audit.test.sh` and
   `bash scripts/ci/own-compat-audit.sh` pass with no WARN.
