@@ -96,23 +96,33 @@ impl Marker {
         }
     }
 
-    /// Idempotent: the first compaction sighting records the wait.
+    /// Idempotent: every compaction sighting keeps the wait recorded.
     pub(in crate::serve) fn begin(&self) -> io::Result<()> {
         let path = marker_path(&self.context, &self.receipt);
-        match OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                file.write_all(boot_token().as_bytes())?;
-                file.sync_all()?;
-            }
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-            Err(_) => {}
+        // The marker must appear atomically with its token: a boot sweep reads
+        // markers in the background while the listener already serves, and a
+        // marker without this boot's token ends the claim as abandoned. Stage
+        // the token in a temporary file in the same directory and rename it
+        // into place, so no read ever sees a live attempt's marker without
+        // its token. The staged name keeps the sweep away until the rename.
+        let staged = path.with_extension(format!("waiting-{}", uuid::Uuid::new_v4().simple()));
+        let result = (|| -> io::Result<()> {
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&staged)?;
+            file.write_all(boot_token().as_bytes())?;
+            file.sync_all()?;
+            fs::rename(&staged, &path)
+        })();
+        if result.is_err() {
+            // A failed publish leaves no staged file behind; when staging
+            // never produced it, the removal is a no-op.
+            let _ = fs::remove_file(&staged);
         }
+        result?;
         self.begun.store(true, Ordering::SeqCst);
         Ok(())
     }

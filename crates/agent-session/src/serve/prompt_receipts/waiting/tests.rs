@@ -1,6 +1,10 @@
 use super::*;
 use crate::session_dir;
 use pretty_assertions::assert_eq;
+use std::sync::atomic::AtomicUsize;
+
+/// Marker creations raced by the boot sweep; each round exposes one creation.
+const RACE_ROUNDS: usize = 300;
 
 fn context(temp: &tempfile::TempDir) -> CliContext {
     CliContext {
@@ -89,6 +93,55 @@ fn a_marker_of_this_boot_belongs_to_a_live_attempt() {
 
     assert_eq!(abandon_unfinished(&context), 0);
 
+    assert!(active(&context, &receipt));
+}
+
+#[test]
+fn a_sweep_racing_marker_creation_never_abandons_the_attempt() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = context(&temp);
+    let receipt = claim(&context, "racing");
+    let marker = Marker::new(&context, "waiting-session", "launch-1", "racing");
+
+    // The boot sweep walks the state directory in the background while the
+    // listener already serves, so it can read a marker a live attempt is
+    // still creating. Creation publishes the token atomically with the file,
+    // so no sweep read can mistake a live attempt's marker for a token-less
+    // remnant of a previous boot and abandon the attempt.
+    let stop = Arc::new(AtomicBool::new(false));
+    let abandoned = Arc::new(AtomicUsize::new(0));
+    let sweeper = {
+        let context = context.clone();
+        let stop = stop.clone();
+        let abandoned = abandoned.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                abandoned.fetch_add(abandon_unfinished(&context) as usize, Ordering::SeqCst);
+            }
+        })
+    };
+    for _ in 0..RACE_ROUNDS {
+        // Each round re-creates the marker, exposing a fresh creation to the
+        // sweep exactly as the boot walk races the first compaction sighting.
+        fs::remove_file(marker_path(&context, &receipt)).ok();
+        marker.begin().unwrap();
+    }
+    stop.store(true, Ordering::SeqCst);
+    sweeper.join().unwrap();
+
+    assert_eq!(
+        abandoned.load(Ordering::SeqCst),
+        0,
+        "a sweep racing marker creation must never abandon the attempt"
+    );
+    assert_eq!(
+        store::lookup(&context, &receipt)
+            .unwrap()
+            .unwrap()
+            .receipt
+            .outcome,
+        Outcome::Pending
+    );
     assert!(active(&context, &receipt));
 }
 
