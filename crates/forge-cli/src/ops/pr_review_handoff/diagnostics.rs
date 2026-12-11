@@ -70,7 +70,7 @@ pub(super) fn coordinator_not_on_board(recorded_coordinator_digest: &str) -> For
             "the recorded coordinator {recorded_coordinator_digest} has no row on the session \
              board (`agent-session board --state all --format json`), so its retirement cannot be \
              proven; if its row aged out, a repository-configured \
-             supervisor may recover with `--coordinator-session <recorded session id> \
+             supervisor may recover with `--coordinator-session <recorded session id>@<machine> \
              --board-row-aged-out`, which is audited in the ledger"
         ),
         Some(recorded_coordinator_digest),

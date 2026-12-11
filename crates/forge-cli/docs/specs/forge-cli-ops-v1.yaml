@@ -1183,7 +1183,7 @@ operations:
       - { name: --base-sha, type: string, required: conditional }
       - { name: --reason, type: enum, values: [reviewer-unreachable, reviewer-closed, reviewer-declined, reviewer-timeout, publisher-unavailable, coordinator-retired], required: conditional }
       - { name: --coordinator-session, type: string, required: false, notes: "optional recovery selector; when supplied, must match the recorded coordinator digest" }
-      - { name: --board-row-aged-out, type: bool, required: false, notes: "coordinator-retired only; requires --coordinator-session; a repository-configured supervisor attests that the recorded coordinator's session-board row aged out, audited as retirement_evidence.session_status board-row-aged-out" }
+      - { name: --board-row-aged-out, type: bool, required: false, notes: "coordinator-retired only; requires --coordinator-session <id>@<machine> naming an available, fresh source machine; a repository-configured supervisor attests that the recorded coordinator's session-board row aged out, audited as retirement_evidence.session_status board-row-aged-out" }
     dry_run:
       offline: false
       repo_resolution: "--repo owner/name or recognised GitHub remote"

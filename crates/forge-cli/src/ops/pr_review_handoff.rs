@@ -653,11 +653,22 @@ fn prove_coordinator_retired(
                 &old.coordinator_digest,
             ));
         };
+        // No row can also mean a still-running coordinator on an offline source,
+        // so the named source machine must be listed, available and fresh.
+        let source_digest =
+            expected_source.ok_or_else(diagnostics::lifecycle_source_unavailable)?;
+        let listed_and_fresh = machines.iter().any(|m| {
+            m["machine"]
+                .as_str()
+                .is_some_and(|name| review_state::sha256_digest(name.as_bytes()) == source_digest)
+                && m["available"] == true
+                && fresh(&m["last_seen_at"])
+        });
+        if !listed_and_fresh {
+            return Err(diagnostics::lifecycle_source_unavailable());
+        }
         return Ok(CoordinatorRetirementEvidence {
-            machine_digest: expected_source.map_or_else(
-                || review_state::sha256_digest(BOARD_ROW_AGED_OUT.as_bytes()),
-                str::to_owned,
-            ),
+            machine_digest: source_digest.to_owned(),
             session_status: BOARD_ROW_AGED_OUT.into(),
             last_activity_at: attested_at.to_owned(),
             stale_after_seconds: stale_after.as_secs(),
@@ -1547,6 +1558,12 @@ fn execute(
                         Ok(review_state::sha256_digest(machine.as_bytes()))
                     })
                     .transpose()?;
+                if a.board_row_aged_out && source.is_none() {
+                    return Err(fail(
+                        "review_assignment_invalid",
+                        "--board-row-aged-out requires --coordinator-session <id>@<machine>",
+                    ));
+                }
                 let attested_at = a
                     .board_row_aged_out
                     .then(|| jiff::Timestamp::now().to_string());

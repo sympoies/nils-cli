@@ -450,8 +450,9 @@ gate, and commands outside these three keep their existing behaviour.
   `provider_base_behind_cache`.
 - Aged-out coordinator: `coordinator_not_on_board` names the recorded
   coordinator digest in its message and `details.recorded_coordinator`. A
-  supervisor may add `--coordinator-session <recorded-session-id>
-  --board-row-aged-out` while the board still has no row for it; the ledger
+  supervisor may add `--coordinator-session <recorded-session-id>@<machine>
+  --board-row-aged-out` while the board still has no row for it and lists that
+  machine as available and fresh (an offline source is refused); the ledger
   records `retirement_evidence.session_status` `board-row-aged-out` with the
   attestation time and the supervisor digest, re-verified at append.
 - Lifecycle prerequisites: `session_board_unavailable`, `session_board_incomplete`,
