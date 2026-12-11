@@ -4,7 +4,8 @@ use pretty_assertions::assert_eq;
 use tower::ServiceExt;
 
 const FIXTURE: &str = include_str!("../../docs/specs/fixtures/history-row-classes-v1.json");
-// Shared design merged at f1cacbf8 before this implementation.
+// Shared design merged at f1cacbf8 before this implementation; the shell_command class
+// contract merged at 3023d1fcf (#4625).
 const TOKEN: &str = "history-class-test-token";
 
 struct Fixture {
@@ -1323,4 +1324,203 @@ fn synthetic_large_compaction_page_measurement() {
         bytes < 100_000_000,
         "page repeatedly read the preceding window: {bytes} bytes"
     );
+}
+
+fn shell_fixture_cases(fixture: &Value) -> Vec<Value> {
+    fixture["shell_commands"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn claude_shell_command_rows_follow_the_pinned_fixture_through_http_paging() {
+    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+    let cases = shell_fixture_cases(&fixture)
+        .into_iter()
+        .filter(|case| case["provider"] == "claude" && !case["expected"].is_null())
+        .collect::<Vec<_>>();
+    assert!(cases.len() >= 7);
+    let mut records = vec![user("claude", "human prompt")];
+    records.extend(
+        cases
+            .iter()
+            .map(|case| user("claude", case["content"].as_str().unwrap())),
+    );
+    let f = Fixture::new("claude", &records);
+    let forward = f.all(false, false).await;
+    let ids = |rows: &[Value]| {
+        rows.iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    for (reverse, parts) in [(false, false), (false, true), (true, false), (true, true)] {
+        let rows = f.all(reverse, parts).await;
+        assert_eq!(ids(&rows), ids(&forward), "reverse={reverse} parts={parts}");
+        // The opening human row and the human prompt come first, unclassified.
+        assert_eq!(rows.len(), cases.len() + 2);
+        for human in &rows[..2] {
+            assert!(human.get("row_class").is_none());
+            assert!(human.get("shell_command").is_none());
+        }
+        for (row, case) in rows[2..].iter().zip(&cases) {
+            let expected = &case["expected"];
+            let name = case["name"].as_str().unwrap();
+            assert_eq!(row["row_class"], "shell_command", "{name}");
+            assert_eq!(row["role"], "user", "{name}");
+            assert_eq!(row["text"], expected["text"], "{name}");
+            assert_eq!(row["shell_command"], expected["shell_command"], "{name}");
+            assert!(row.get("compaction").is_none(), "{name}");
+            assert!(!row["text"].as_str().unwrap().contains("<bash-"), "{name}");
+            if parts {
+                assert_eq!(row["parts"], json!([]), "{name}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn shell_command_rows_never_become_human_previews() {
+    let records = vec![
+        user("claude", "<bash-input>ls</bash-input>"),
+        user(
+            "claude",
+            "<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>",
+        ),
+        user("claude", "first ordinary request"),
+        user("claude", "<bash-input>false</bash-input>"),
+        user(
+            "claude",
+            "<bash-stdout></bash-stdout><bash-stderr>boom</bash-stderr>",
+        ),
+    ];
+    let f = Fixture::new("claude", &records);
+    let rows = f.all(false, false).await;
+    let classes = rows
+        .iter()
+        .map(|row| row["row_class"].as_str().unwrap_or("none"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        classes,
+        [
+            "none",
+            "shell_command",
+            "shell_command",
+            "none",
+            "shell_command",
+            "shell_command"
+        ]
+    );
+    let response = f
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/history/sessions")
+                .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let session = body["data"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["id"] == f.history)
+        .unwrap();
+    // The opening row is the transcript's first human prompt; shell rows never replace it.
+    assert_eq!(session["first_user_prompt_preview"], "human opening");
+    assert_eq!(
+        session["last_user_prompt_preview"],
+        "first ordinary request"
+    );
+}
+
+#[tokio::test]
+async fn shell_command_output_bounds_set_truncated() {
+    let scalar = "🌱";
+    let at_limit = scalar.repeat(65_536);
+    let over_limit = format!(" {}", scalar.repeat(65_536));
+    let long_command = "c".repeat(70_000);
+    let long_error = "e".repeat(65_537);
+    let records = vec![
+        user(
+            "claude",
+            &format!("<bash-stdout>{at_limit}</bash-stdout><bash-stderr></bash-stderr>"),
+        ),
+        user(
+            "claude",
+            &format!("<bash-stdout>{over_limit}</bash-stdout><bash-stderr></bash-stderr>"),
+        ),
+        user(
+            "claude",
+            &format!("<bash-stdout></bash-stdout><bash-stderr>{long_error}</bash-stderr>"),
+        ),
+        user(
+            "claude",
+            &format!("<bash-input>{long_command}</bash-input>"),
+        ),
+    ];
+    let f = Fixture::new("claude", &records);
+    let rows = f.all(false, false).await;
+    let shell = rows[1..]
+        .iter()
+        .map(|row| row["shell_command"].clone())
+        .collect::<Vec<_>>();
+    let count = |value: &Value| value.as_str().unwrap().chars().count();
+    assert_eq!(shell[0]["truncated"], false);
+    assert_eq!(shell[0]["stdout"], at_limit);
+    assert_eq!(shell[1]["truncated"], true);
+    assert_eq!(count(&shell[1]["stdout"]), 65_536);
+    // Whitespace is kept, so the bound cuts the final scalar instead of trimming.
+    assert!(shell[1]["stdout"].as_str().unwrap().starts_with(" 🌱"));
+    assert_eq!(shell[2]["truncated"], true);
+    assert_eq!(count(&shell[2]["stderr"]), 65_536);
+    // The command is bounded silently, with no flag, and the row text matches it.
+    assert_eq!(count(&shell[3]["command"]), 65_536);
+    assert!(shell[3].get("truncated").is_none());
+    assert_eq!(rows[4]["text"], shell[3]["command"]);
+}
+
+#[tokio::test]
+async fn malformed_shell_markup_keeps_todays_behavior() {
+    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+    for provider in ["claude", "codex"] {
+        let cases = shell_fixture_cases(&fixture)
+            .into_iter()
+            .filter(|case| case["provider"] == provider && case["expected"].is_null())
+            .collect::<Vec<_>>();
+        assert!(!cases.is_empty());
+        let records = cases
+            .iter()
+            .map(|case| user(provider, case["content"].as_str().unwrap()))
+            .collect::<Vec<_>>();
+        let f = Fixture::new(provider, &records);
+        let rows = f.all(false, false).await;
+        let mut expected = if provider == "claude" {
+            vec!["human opening".to_owned()]
+        } else {
+            Vec::new()
+        };
+        expected.extend(
+            cases
+                .iter()
+                .filter(|case| case["outcome"] == "plain_row")
+                .map(|case| case["content"].as_str().unwrap().to_owned()),
+        );
+        let texts = rows
+            .iter()
+            .map(|row| row["text"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, expected, "{provider}");
+        for row in &rows {
+            assert!(row.get("row_class").is_none(), "{provider}");
+            assert!(row.get("shell_command").is_none(), "{provider}");
+        }
+    }
 }
