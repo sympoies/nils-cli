@@ -951,14 +951,12 @@ fn declaration_file_refusals_name_the_cause_and_bound_the_quoted_row() {
 /// it; the escaping lives in the shared quoted_line helper (#4404 F6).
 #[test]
 fn invisible_characters_in_a_quoted_declaration_row_are_escaped() {
-    let row = format!(
-        "\u{feff}- tests/sample.rs \u{200b}| assertion-change\u{202e} | Replacement retains the supported contract."
-    );
+    let row = "\u{feff}- tests/sample.rs \u{200b}| assertion-change\u{202e} | Replacement retains the supported contract.";
     let err = comparison(
         &file_runner(
             &assertion_patch(),
             "## Test changes\nDeclaration file: declarations.txt",
-            Some(&row),
+            Some(row),
         ),
         &context(),
         7,
