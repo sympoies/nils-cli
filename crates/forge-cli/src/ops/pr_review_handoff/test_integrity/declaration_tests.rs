@@ -14,8 +14,9 @@ fn added_and_modified_tests() -> String {
 }
 
 /// The human-readable detail string, decoded from the structured envelope
-/// exactly as the text and JSON renderers expose it.
-fn detail(error: ForgeError) -> String {
+/// exactly as the text and JSON renderers expose it. Shared with the
+/// declaration-file tests in the parent module.
+pub(super) fn detail(error: ForgeError) -> String {
     let ForgeError::Validation {
         detail: Some(detail),
         ..

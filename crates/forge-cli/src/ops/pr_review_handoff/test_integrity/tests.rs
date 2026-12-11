@@ -801,7 +801,7 @@ fn declaration_file_requires_a_changed_matching_blob() {
     let body = "## Test changes\nDeclaration file: declarations.txt";
     let contents =
         "- tests/sample.rs | assertion-change | Replacement retains the supported contract.";
-    for status in ["removed", "renamed", "changed"] {
+    for status in ["removed", "renamed", "changed", "modified"] {
         let mut runner = file_runner(&assertion_patch(), body, Some(contents));
         let file = runner.files.last_mut().unwrap();
         file["status"] = serde_json::json!(status);
@@ -819,9 +819,6 @@ fn declaration_file_requires_a_changed_matching_blob() {
         comparison(&runner, &context(), 7, HEAD).unwrap_err().kind(),
         "test_changes_declaration_file_unavailable"
     );
-    let mut runner = file_runner(&assertion_patch(), body, Some(contents));
-    runner.files.last_mut().unwrap()["status"] = serde_json::json!("modified");
-    assert!(comparison(&runner, &context(), 7, HEAD).is_ok());
 }
 
 #[test]
@@ -848,33 +845,139 @@ fn declaration_file_errors_identify_the_bad_line_and_reject_invalid_references()
             && detail.contains("# heading"),
         "{detail}"
     );
-    for body in [
-        "## Test changes\nDeclaration file: dir\\file",
-        "## Test changes\nDeclaration file: declarations.txt\nDeclaration file: other.txt",
-    ] {
-        assert_eq!(
-            comparison(
-                &file_runner(&assertion_patch(), body, Some(bad)),
-                &context(),
-                7,
-                HEAD
-            )
-            .unwrap_err()
-            .kind(),
-            "test_changes_invalid_declaration_file"
-        );
-    }
+    let two_references =
+        "## Test changes\nDeclaration file: declarations.txt\nDeclaration file: other.txt";
     assert_eq!(
         validate_for_check(
-            &file_runner(&assertion_patch(), body, Some(bad)),
+            &file_runner(&assertion_patch(), two_references, Some(bad)),
             &context(),
             7,
             HEAD,
-            body
+            two_references
         )
         .unwrap_err()
         .kind(),
         "test_changes_invalid_declaration_file"
+    );
+}
+
+/// A modified declaration file must not revive rows written for an earlier
+/// PR: only a file added in this PR is this PR's declaration, even when its
+/// rows would cover this PR's findings (#4404 F5).
+#[test]
+fn editing_an_old_declaration_file_does_not_revive_earlier_rows() {
+    let body = "## Test changes\nDeclaration file: declarations.txt";
+    let contents =
+        "- tests/sample.rs | assertion-change | Replacement retains the supported contract.";
+    let mut runner = file_runner(&assertion_patch(), body, Some(contents));
+    runner.files.last_mut().unwrap()["status"] = serde_json::json!("modified");
+    let result = comparison(&runner, &context(), 7, HEAD);
+    assert_eq!(
+        result.as_ref().err().map(|error| error.kind()),
+        Some("test_changes_invalid_declaration_file"),
+        "a modified declaration file must not supply this PR's declarations"
+    );
+    let detail = declaration_tests::detail(result.unwrap_err());
+    assert!(detail.contains("declarations.txt"), "{detail}");
+    assert!(detail.contains("revive"), "{detail}");
+}
+
+/// Each declaration-file refusal names its cause, so removing a check fails
+/// this test: a backslash path is refused at path validation rather than by
+/// the later file-list lookup (same kind, different detail), two references
+/// are refused even when the first names a valid file, and a long malformed
+/// row is quoted truncated (#4404 F4).
+#[test]
+fn declaration_file_refusals_name_the_cause_and_bound_the_quoted_row() {
+    let row = "- tests/sample.rs | assertion-change | Replacement retains the supported contract.";
+    let err = comparison(
+        &file_runner(
+            &assertion_patch(),
+            "## Test changes\nDeclaration file: dir\\file",
+            Some(row),
+        ),
+        &context(),
+        7,
+        HEAD,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), "test_changes_invalid_declaration_file");
+    let detail = declaration_tests::detail(err);
+    assert!(
+        detail.contains("repository-relative") && !detail.contains("Path:"),
+        "{detail}"
+    );
+
+    let err = comparison(
+        &file_runner(
+            &assertion_patch(),
+            "## Test changes\nDeclaration file: declarations.txt\nDeclaration file: other.txt",
+            Some(row),
+        ),
+        &context(),
+        7,
+        HEAD,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), "test_changes_invalid_declaration_file");
+    assert!(
+        declaration_tests::detail(err).contains("repository-relative"),
+        "two references must be refused at path validation"
+    );
+
+    let long = format!("junk-start {} junk-end", "x".repeat(200));
+    let err = comparison(
+        &file_runner(
+            &assertion_patch(),
+            "## Test changes\nDeclaration file: declarations.txt",
+            Some(&long),
+        ),
+        &context(),
+        7,
+        HEAD,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), "test_changes_invalid_declaration_file");
+    let detail = declaration_tests::detail(err);
+    assert!(
+        detail.contains("junk-start") && detail.contains("..."),
+        "{detail}"
+    );
+    assert!(!detail.contains("junk-end"), "{detail}");
+}
+
+/// Invisible characters in a rejected declaration-file row are escaped in
+/// the quoted excerpt, so the row cannot look valid while the gate refused
+/// it; the escaping lives in the shared quoted_line helper (#4404 F6).
+#[test]
+fn invisible_characters_in_a_quoted_declaration_row_are_escaped() {
+    let row = format!(
+        "\u{feff}- tests/sample.rs \u{200b}| assertion-change\u{202e} | Replacement retains the supported contract."
+    );
+    let err = comparison(
+        &file_runner(
+            &assertion_patch(),
+            "## Test changes\nDeclaration file: declarations.txt",
+            Some(&row),
+        ),
+        &context(),
+        7,
+        HEAD,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), "test_changes_invalid_declaration_file");
+    let detail = declaration_tests::detail(err);
+    assert!(
+        detail.contains("\\u{feff}")
+            && detail.contains("\\u{200b}")
+            && detail.contains("\\u{202e}"),
+        "{detail:?}"
+    );
+    assert!(
+        !detail.contains('\u{feff}')
+            && !detail.contains('\u{200b}')
+            && !detail.contains('\u{202e}'),
+        "{detail:?}"
     );
 }
 
