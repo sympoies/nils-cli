@@ -52,6 +52,11 @@ args = sys.argv[1:]
 if args[:2] == ['llvm-cov', 'report'] and '--exclude-from-report' in args:
     sys.stderr.write('--exclude-from-report is not supported for subcommand report\\n')
     raise SystemExit(1)
+if args[:2] == ['llvm-cov', 'report'] and '--output-path' in args:
+    out = pathlib.Path(args[args.index('--output-path') + 1])
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text('')
+    raise SystemExit(0)
 if args[:2] != ['llvm-cov', 'nextest']:
     raise SystemExit(subprocess.call([str(pathlib.Path(__file__).with_name('cargo-base')), *args]))
 root = pathlib.Path.cwd()
@@ -66,6 +71,11 @@ with open(os.environ['FAKE_CARGO_LOG'], 'a') as stream:
         'identity_present': 'FORGE_IDENTITY_FIXTURE_MARKER' in os.environ}) + '\\n')
 if os.environ.get(stage + '_FAIL'):
     raise SystemExit(17)
+if '--no-report' in args:
+    profiles = pathlib.Path(os.environ['CARGO_TARGET_DIR']) / 'llvm-cov-target'
+    profiles.mkdir(parents=True, exist_ok=True)
+    (profiles / 'fixture.profraw').write_text('')
+    raise SystemExit(0)
 config = pathlib.Path(args[args.index('--tool-config-file') + 1].split(':', 1)[1])
 store = pathlib.Path(tomllib.loads(config.read_text(encoding='utf-8'))['store']['dir'])
 junit = store / 'ci/junit.xml'
@@ -81,7 +91,11 @@ if '--fail-under-lines' in args and 100 * hit / found < float(args[args.index('-
     raise SystemExit(1)
 ''')
         cargo.chmod(0o755)
+        profdata = self.bin / 'llvm-profdata'
+        profdata.write_text('#!/bin/sh\nexit 0\n')
+        profdata.chmod(0o755)
         self.env.update(NILS_CLI_TEST_RUNNER='llvm-cov', NILS_CLI_SKIP_DOCTESTS='1',
+                        LLVM_PROFDATA=str(self.bin / 'llvm-profdata'),
                         CARGO_TARGET_DIR=str(self.root / 'candidate-target'))
 
     def coverage(self, **env):
@@ -231,7 +245,7 @@ if '--fail-under-lines' in args and 100 * hit / found < float(args[args.index('-
                                        '--base', self.base, 'selected'])
         self.assertEqual([row['stage'] for row in solo], ['BASE', 'HEAD'])
 
-        for path in ('nils-cli-verification.sh', 'lib/node-scope.sh'):
+        for path in ('nils-cli-verification.sh', 'prune-corrupt-profraw.sh', 'lib/node-scope.sh'):
             shutil.copyfile(ROOT / 'scripts/ci' / path, self.repo / 'scripts/ci' / path)
         # This runs the production macOS coverage branch with the fixture's
         # existing fake coverage executor. Cargo resolution happens below.
@@ -261,7 +275,7 @@ if '--fail-under-lines' in args and 100 * hit / found < float(args[args.index('-
                     if option in ('--profile', '--partition', '--output-path',
                                   '--exclude-from-report', '--tool-config-file'):
                         next(options)
-                    elif option not in ('--no-fail-fast', '--lcov'):
+                    elif option not in ('--no-fail-fast', '--lcov', '--no-report'):
                         selection.append(option)
                 listed = subprocess.check_output(
                     [cargo, 'nextest', 'list', '--offline', '--locked', '--message-format', 'json', *selection],
