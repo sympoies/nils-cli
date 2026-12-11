@@ -410,3 +410,38 @@ fn card_after_the_clear_command_rows_is_a_notice_in_history_and_previews() {
     assert_eq!(session.first_user_prompt_preview, None, "first");
     assert_eq!(session.last_user_prompt_preview, None, "last");
 }
+
+/// A shell-escape pair between `/clear` and the card is not a human row, so it must not end
+/// the scan for the card (the card stays bound as a notice).
+#[test]
+fn shell_escape_rows_before_the_card_do_not_unbind_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut rows = claude_after_clear_rows();
+    let shell = |uuid: &str, content: &str| {
+        serde_json::json!({"type":"user","sessionId":PROVIDER_ID,"uuid":uuid,
+            "cwd":"/work/example","isSidechain":false,"version":"2.1.330",
+            "timestamp":"2026-12-01T00:00:00Z","message":{"role":"user","content":content}})
+    };
+    rows.splice(
+        3..3,
+        [
+            shell(
+                "77777777-7777-4777-8777-777777777774",
+                "<bash-input>ls</bash-input>",
+            ),
+            shell(
+                "77777777-7777-4777-8777-777777777775",
+                "<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>",
+            ),
+        ],
+    );
+    let (pages, history) = catalog(temp.path(), "claude", &rows, true);
+    let page = pages
+        .messages_with_parts(&history, None, 20, HistoryMessageDirection::Forward, true)
+        .unwrap();
+    let card = page
+        .messages
+        .iter()
+        .find(|message| message.text == CARD && message.row_class == Some(RowClass::Notice));
+    assert!(card.is_some(), "{:?}", roles(&page));
+}

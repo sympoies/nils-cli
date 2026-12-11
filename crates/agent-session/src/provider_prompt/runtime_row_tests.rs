@@ -495,3 +495,46 @@ fn busy_enqueue_of_shell_command_is_a_documented_gap() {
     .unwrap();
     assert_eq!(tail.poll_submitted_prompts().unwrap(), Vec::<String>::new());
 }
+
+/// The shell-escape class only reclassifies Claude `type: "user"` rows. A queue enqueue or a
+/// human `queued_command` attachment whose text is exactly shell markup keeps its queued-prompt
+/// admission, so a prompt typed with that literal text during a busy turn is still accepted.
+#[test]
+fn exact_shell_markup_in_a_queue_record_stays_a_queued_prompt() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("synthetic.jsonl");
+    let initial = json!({"type":"user","sessionId":"synthetic","promptSource":"typed","message":{"role":"user","content":"human prompt"}});
+    fs::write(&path, format!("{initial}\n")).unwrap();
+    let mut tail = ProviderPromptTail::open_path(
+        ProviderKind::Claude,
+        "synthetic",
+        path.clone(),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let input = "<bash-input>ls</bash-input>";
+    let output = "<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>";
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"queue-operation","operation":"enqueue","sessionId":"synthetic","content":input})
+    )
+    .unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"attachment","sessionId":"synthetic","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":output}})
+    )
+    .unwrap();
+    assert_eq!(
+        tail.poll_queued_prompts().unwrap(),
+        vec![input.to_owned(), output.to_owned()]
+    );
+    // The `last-prompt` marker keeps its admission too.
+    let marker = json!({"type":"last-prompt","sessionId":"synthetic","lastPrompt":input});
+    assert_eq!(
+        parse_claude_last_prompt_value(&marker, "synthetic").map(|prompt| prompt.prompt),
+        Some(input.to_owned())
+    );
+}
