@@ -1397,6 +1397,8 @@ fn command_output_with_timeout(
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     configure_child_group(cmd);
     let mut child = cmd.spawn().map_err(CommandProbeError::Io)?;
+    #[cfg(unix)]
+    let _group = crate::child_signals::register(child.id() as i32);
     let started = Instant::now();
     loop {
         if child.try_wait().map_err(CommandProbeError::Io)?.is_some() {
@@ -1410,14 +1412,12 @@ fn command_output_with_timeout(
         std::thread::sleep(Duration::from_millis(10));
     }
 }
-
 fn configure_child_group(cmd: &mut Command) {
     #[cfg(unix)]
     {
         cmd.process_group(0);
     }
 }
-
 fn kill_child_group(child: &mut Child) {
     #[cfg(unix)]
     unsafe {

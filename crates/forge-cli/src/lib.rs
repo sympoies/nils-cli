@@ -9,6 +9,10 @@
 
 pub mod backend;
 mod caller_site;
+#[cfg(unix)]
+mod child_signals;
+#[cfg(unix)]
+pub use child_signals::install_termination_forwarding;
 pub mod cli;
 pub mod config;
 pub mod envelope;
