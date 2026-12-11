@@ -42,5 +42,5 @@
 
 ### Links
 
-- Issue: <https://github.com/symoies/nils-cli/issues/4580>
+- Issue: <https://github.com/sympoies/nils-cli/issues/4580>
 - Policy: docs/specs/test-temp-directory-policy.md
