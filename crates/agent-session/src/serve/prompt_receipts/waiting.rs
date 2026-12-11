@@ -99,6 +99,16 @@ impl Marker {
     /// Idempotent: every compaction sighting keeps the wait recorded.
     pub(in crate::serve) fn begin(&self) -> io::Result<()> {
         let path = marker_path(&self.context, &self.receipt);
+        // Once the wait is recorded, later compaction polls must stay the
+        // cheap, failure-free no-ops the pre-atomic-publish create-once
+        // guard provided. The receipt is boot-specific, so an existing
+        // marker is this attempt's own recording; re-staging on every poll
+        // would multiply fsyncs and let a transient ENOSPC/EMFILE/EIO abort
+        // an attempt whose marker is already in place.
+        if fs::symlink_metadata(&path).is_ok() {
+            self.begun.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
         // The marker must appear atomically with its token: a boot sweep reads
         // markers in the background while the listener already serves, and a
         // marker without this boot's token ends the claim as abandoned. Stage

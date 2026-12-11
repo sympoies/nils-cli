@@ -1,6 +1,7 @@
 use super::*;
 use crate::session_dir;
 use pretty_assertions::assert_eq;
+use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::AtomicUsize;
 
 /// Marker creations raced by the boot sweep; each round exposes one creation.
@@ -143,6 +144,38 @@ fn a_sweep_racing_marker_creation_never_abandons_the_attempt() {
         Outcome::Pending
     );
     assert!(active(&context, &receipt));
+}
+
+#[test]
+fn a_second_begin_on_a_recorded_wait_writes_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = context(&temp);
+    let receipt = claim(&context, "repeat");
+    let marker = Marker::new(&context, "waiting-session", "launch-1", "repeat");
+    marker.begin().unwrap();
+    let path = marker_path(&context, &receipt);
+    let published = fs::symlink_metadata(&path).unwrap();
+
+    // Every compaction poll calls begin() again while the wait is recorded.
+    // The receipt is boot-specific, so an existing marker is this attempt's
+    // own recording: the repeated call must stay the cheap, failure-free
+    // no-op the pre-atomic-publish create-once guard provided, leaving the
+    // marker active with this boot's token and writing nothing.
+    marker.begin().unwrap();
+    let repeated = fs::symlink_metadata(&path).unwrap();
+
+    assert!(active(&context, &receipt));
+    assert_eq!(fs::read_to_string(&path).unwrap(), boot_token());
+    assert_eq!(
+        published.ino(),
+        repeated.ino(),
+        "the repeated call must not republish the marker"
+    );
+    assert_eq!(
+        published.mtime(),
+        repeated.mtime(),
+        "the repeated call must not touch the marker"
+    );
 }
 
 #[test]
