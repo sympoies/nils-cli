@@ -31,6 +31,24 @@ async fn console_preparation_switch_requires_original_consent_at_final_admission
     }
 }
 
+/// A resume composition completes when the launch environment carries a
+/// provider key: the fixture's `new-session` must read and unlink the private
+/// provider-environment transport like the held launch wrapper, instead of the
+/// launch failing with "provider environment was not consumed". The key set is
+/// deterministic and never depends on the caller's environment: two keys are
+/// set explicitly and the remaining provider keys are removed.
+#[tokio::test]
+async fn console_resume_completes_under_an_ambient_provider_key() {
+    let lock = GlobalStateLock::new();
+    // The allowlisted official endpoint keeps account eligibility unchanged, so
+    // the only behavior this adds is the provider transport handshake.
+    let _endpoint = EnvGuard::set(&lock, "ANTHROPIC_BASE_URL", "https://api.anthropic.com");
+    let _tokens = EnvGuard::set(&lock, "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "131072");
+    let _api_key = EnvGuard::remove(&lock, "ANTHROPIC_API_KEY");
+    let _auth_token = EnvGuard::remove(&lock, "ANTHROPIC_AUTH_TOKEN");
+    exercise(&lock, Case::Deleted("account")).await;
+}
+
 async fn exercise(lock: &GlobalStateLock, case: Case) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("target");
