@@ -1,4 +1,5 @@
 use super::*;
+use pretty_assertions::assert_eq;
 
 /// The automatic retitle loop admits from the live inventory, so a warm shared
 /// snapshot that predates a transition must not be reused by it.
@@ -35,6 +36,29 @@ async fn auto_retitle_loop_refreshes_inventory_instead_of_reusing_the_warm_snaps
     let mut event = claude_turn_started_event(&launch, "event-first", "turn-first");
     event.provider_session_id = Some("provider-first".into());
     crate::activity::ingest_event(&context, "first", event).unwrap();
+    // The live-inventory view the loop polls schedules a detached shadow-sampler
+    // thread, which outlives this test's task abort and can recreate the fixture
+    // while its tempdir drops (class 3 in docs/specs/test-temp-directory-policy.md).
+    // Sampling is incidental here, so do not start it: seed a recent cached
+    // observation so the production cooldown gate in annotate_for_view returns
+    // before it schedules a sampler.
+    fs::write(
+        crate::session_dir(&context, "first").join("activity.shadow.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": "agent-session.activity-shadow.v1",
+            "runtime_id": launch.as_str(),
+            "runtime_generation": 1,
+            "observation": {
+                "observer_version": "claude-agents.v1",
+                "rule_id": "claude_agents_idle",
+                "projection": "waiting",
+                "observed_at": jiff::Timestamp::now().to_string(),
+                "disagrees": false,
+            },
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let inventory = temp.path().join("inventory");
     let calls = temp.path().join("calls");
     fs::write(&inventory, "").unwrap();
@@ -75,5 +99,28 @@ async fn auto_retitle_loop_refreshes_inventory_instead_of_reusing_the_warm_snaps
     assert!(
         refreshed.is_ok(),
         "the retitle loop must probe tmux itself while the shared snapshot is warm"
+    );
+    // The live-inventory view the loop polls schedules a detached shadow-sampler
+    // thread, which outlives this test's task abort and can recreate the fixture
+    // while its tempdir drops (class 3 in docs/specs/test-temp-directory-policy.md).
+    // A spawned sampler creates its lock within milliseconds and never removes it,
+    // so poll briefly for that lock instead of checking once: the seeded cooldown
+    // keeps the sampler from ever being scheduled, and the wait keeps a regressed
+    // schedule from slipping past the check by losing a race.
+    let shadow_lock = crate::session_dir(&context, "first").join(".activity.shadow.lock");
+    let sampled_lock = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if shadow_lock.exists() {
+                return Some(shadow_lock);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    assert_eq!(
+        sampled_lock, None,
+        "the live-inventory view scheduled a detached shadow sampler; it outlives the test and leaks the tempdir"
     );
 }
