@@ -1,6 +1,11 @@
 use super::*;
 use crate::session_dir;
 use pretty_assertions::assert_eq;
+use std::os::unix::fs::MetadataExt;
+use std::sync::atomic::AtomicUsize;
+
+/// Marker creations raced by the boot sweep; each round exposes one creation.
+const RACE_ROUNDS: usize = 300;
 
 fn context(temp: &tempfile::TempDir) -> CliContext {
     CliContext {
@@ -90,6 +95,87 @@ fn a_marker_of_this_boot_belongs_to_a_live_attempt() {
     assert_eq!(abandon_unfinished(&context), 0);
 
     assert!(active(&context, &receipt));
+}
+
+#[test]
+fn a_sweep_racing_marker_creation_never_abandons_the_attempt() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = context(&temp);
+    let receipt = claim(&context, "racing");
+    let marker = Marker::new(&context, "waiting-session", "launch-1", "racing");
+
+    // The boot sweep walks the state directory in the background while the
+    // listener already serves, so it can read a marker a live attempt is
+    // still creating. Creation publishes the token atomically with the file,
+    // so no sweep read can mistake a live attempt's marker for a token-less
+    // remnant of a previous boot and abandon the attempt.
+    let stop = Arc::new(AtomicBool::new(false));
+    let abandoned = Arc::new(AtomicUsize::new(0));
+    let sweeper = {
+        let context = context.clone();
+        let stop = stop.clone();
+        let abandoned = abandoned.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                abandoned.fetch_add(abandon_unfinished(&context) as usize, Ordering::SeqCst);
+            }
+        })
+    };
+    for _ in 0..RACE_ROUNDS {
+        // Each round re-creates the marker, exposing a fresh creation to the
+        // sweep exactly as the boot walk races the first compaction sighting.
+        fs::remove_file(marker_path(&context, &receipt)).ok();
+        marker.begin().unwrap();
+    }
+    stop.store(true, Ordering::SeqCst);
+    sweeper.join().unwrap();
+
+    assert_eq!(
+        abandoned.load(Ordering::SeqCst),
+        0,
+        "a sweep racing marker creation must never abandon the attempt"
+    );
+    assert_eq!(
+        store::lookup(&context, &receipt)
+            .unwrap()
+            .unwrap()
+            .receipt
+            .outcome,
+        Outcome::Pending
+    );
+    assert!(active(&context, &receipt));
+}
+
+#[test]
+fn a_second_begin_on_a_recorded_wait_writes_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = context(&temp);
+    let receipt = claim(&context, "repeat");
+    let marker = Marker::new(&context, "waiting-session", "launch-1", "repeat");
+    marker.begin().unwrap();
+    let path = marker_path(&context, &receipt);
+    let published = fs::symlink_metadata(&path).unwrap();
+
+    // Every compaction poll calls begin() again while the wait is recorded.
+    // The receipt is boot-specific, so an existing marker is this attempt's
+    // own recording: the repeated call must stay the cheap, failure-free
+    // no-op the pre-atomic-publish create-once guard provided, leaving the
+    // marker active with this boot's token and writing nothing.
+    marker.begin().unwrap();
+    let repeated = fs::symlink_metadata(&path).unwrap();
+
+    assert!(active(&context, &receipt));
+    assert_eq!(fs::read_to_string(&path).unwrap(), boot_token());
+    assert_eq!(
+        published.ino(),
+        repeated.ino(),
+        "the repeated call must not republish the marker"
+    );
+    assert_eq!(
+        published.mtime(),
+        repeated.mtime(),
+        "the repeated call must not touch the marker"
+    );
 }
 
 #[test]
