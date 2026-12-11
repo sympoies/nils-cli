@@ -128,11 +128,13 @@ recorded in `sympoies/nils-cli#1409`.
   notice, the same text stays visible. A later queued notice is not covered.
 
   `data.capabilities.last_message: true` advertises an optional `last_message` object:
-  `{ role: "user" | "assistant" | "notice", text, submitted_at?, truncated, row_class?, compaction? }`.
+  `{ role: "user" | "assistant" | "notice", text, submitted_at?, truncated, row_class?, compaction?, shell_command? }`.
   It contains the newest eligible message in transcript order, from the same incremental tracker and cold window.
-  Runtime commands and completed compactions use [History row classes v1](history-row-classes-v1.md),
-  including its exact text, 65,536-scalar bound and compaction metadata. These classes do not update
-  the human `last_prompt` preview or emit human submission events.
+  Runtime commands, Claude shell-escape rows and completed compactions use
+  [History row classes v1](history-row-classes-v1.md), including its exact text, 65,536-scalar bound,
+  compaction metadata and `shell_command` object (an output row has empty `text` and stays eligible).
+  These classes do not update the human `last_prompt` preview or emit human submission events.
+
   Thinking, tool payloads, internal context, and foreign/sidechain Claude messages are excluded.
   Ordinary previews use the 16 KiB UTF-8 text cap, remove unsupported control characters (retaining
   newline and tab), and apply the same image-wrapper hygiene. Timestamps are included only when
