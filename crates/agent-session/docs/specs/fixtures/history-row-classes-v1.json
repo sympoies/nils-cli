@@ -981,115 +981,141 @@
       "name": "malformed-input-unclosed",
       "provider": "claude",
       "content": "<bash-input>ls",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-input-empty",
       "provider": "claude",
       "content": "<bash-input></bash-input>",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-input-leading-prose",
       "provider": "claude",
       "content": "run <bash-input>ls</bash-input>",
-      "expected": null
+      "expected": null,
+      "outcome": "plain_row"
     },
     {
       "name": "malformed-input-trailing-prose",
       "provider": "claude",
       "content": "<bash-input>ls</bash-input> done",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-input-nested-open",
       "provider": "claude",
       "content": "<bash-input>a<bash-input>b</bash-input>",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-input-nested-close",
       "provider": "claude",
       "content": "<bash-input>a</bash-input>b</bash-input>",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-input-doubled",
       "provider": "claude",
       "content": "<bash-input>a</bash-input><bash-input>b</bash-input>",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-output-stdout-only",
       "provider": "claude",
       "content": "<bash-stdout>out</bash-stdout>",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-output-stderr-only",
       "provider": "claude",
       "content": "<bash-stderr>err</bash-stderr>",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-output-reversed",
       "provider": "claude",
       "content": "<bash-stderr>err</bash-stderr><bash-stdout>out</bash-stdout>",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-output-whitespace-between",
       "provider": "claude",
       "content": "<bash-stdout>out</bash-stdout>\n<bash-stderr>err</bash-stderr>",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-output-leading-prose",
       "provider": "claude",
       "content": "x <bash-stdout>out</bash-stdout><bash-stderr>err</bash-stderr>",
-      "expected": null
+      "expected": null,
+      "outcome": "plain_row"
     },
     {
       "name": "malformed-output-trailing-prose",
       "provider": "claude",
       "content": "<bash-stdout>out</bash-stdout><bash-stderr>err</bash-stderr>\n",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-output-doubled-separator",
       "provider": "claude",
       "content": "<bash-stdout>a</bash-stdout><bash-stderr>b</bash-stdout><bash-stderr>c</bash-stderr>",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-output-stdout-contains-close",
       "provider": "claude",
       "content": "<bash-stdout>a</bash-stdout>b</bash-stdout><bash-stderr>c</bash-stderr>",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-output-stderr-contains-close",
       "provider": "claude",
       "content": "<bash-stdout>a</bash-stdout><bash-stderr>b</bash-stderr>c</bash-stderr>",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "malformed-output-unclosed",
       "provider": "claude",
       "content": "<bash-stdout>out</bash-stdout><bash-stderr>err",
-      "expected": null
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-input-leading-whitespace",
+      "provider": "claude",
+      "content": " <bash-input>ls</bash-input>",
+      "expected": null,
+      "outcome": "excluded"
     },
     {
       "name": "codex-input-same-text",
       "provider": "codex",
       "content": "<bash-input>ls</bash-input>",
-      "expected": null
+      "expected": null,
+      "outcome": "plain_row"
     },
     {
       "name": "codex-output-same-text",
       "provider": "codex",
       "content": "<bash-stdout>out</bash-stdout><bash-stderr>err</bash-stderr>",
-      "expected": null
+      "expected": null,
+      "outcome": "plain_row"
     }
   ],
   "notice_recognition": [
@@ -2518,7 +2544,7 @@
   ],
   "known_gaps": [
     "A private producer bootstrap sentinel has no public recognizer and leaves row_class absent.",
-    "A busy-session shell-escape command is recorded as a plain queue-operation enqueue whose content has no shell marker. History never shows it, and no heuristic ties it to a later input row. The live card preview can show its text as the last prompt until the next human prompt."
+    "A busy-session shell-escape command is recorded as a plain queue-operation enqueue whose content has no shell marker. The enqueue is not a history row, and no heuristic ties it to the later input row. It still counts as a human prompt for acceptance matching, last-prompt recovery and the live card preview last_prompt until the next human prompt."
   ],
   "retired_forms": {
     "classification": "ordinary provider input; row_class absent",

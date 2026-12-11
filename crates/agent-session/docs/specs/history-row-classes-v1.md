@@ -147,14 +147,23 @@ two forms. `<tag>` names below are literal, case-sensitive and unspaced.
 | Output | The whole text is `<bash-stdout>` + OUT + `</bash-stdout><bash-stderr>` + ERR + `</bash-stderr>`. The separator `</bash-stdout><bash-stderr>` occurs exactly once. OUT does not contain `</bash-stdout>`; ERR does not contain `</bash-stderr>`. OUT and ERR may be empty. |
 
 CMD, OUT and ERR keep their bytes exactly: newlines, leading and trailing
-whitespace are not trimmed and nothing is unescaped. Anything else keeps the
-behavior it had before this class existed, with no `row_class` and no
-`shell_command` field: surrounding prose, a different tag order, whitespace
-between the two output tags, a missing half, nested or repeated tags, an
-empty command, an unclosed tag, and the same text in a Codex or agy transcript.
-Output whose body contains the tag text fails closed in the same way when it
-breaks the rules above. Claude machine-markup rows that are not recognized stay
-excluded from history, as [Serve history v1](serve-history-v1.md) states.
+whitespace are not trimmed and nothing is unescaped. Claude Code 2.1.330 writes
+both forms exactly so: a plain string, no trailing newline, no `isMeta`, and
+the two output tags adjacent with stdout first and both always present.
+
+Anything else keeps the behavior it had before this class existed, with no
+`row_class` and no `shell_command` field: surrounding prose, a different tag
+order, whitespace between the two output tags, a missing half, nested or
+repeated tags, an empty command, an unclosed tag, an output body that breaks
+the rules above, and the same text in a Codex or agy transcript. That behavior
+has two outcomes, which the fixture records as `outcome` on each malformed case:
+
+| `outcome` | When | Behavior |
+| --- | --- | --- |
+| `excluded` | Claude text whose first non-whitespace characters are `<bash-` | Machine markup: no history row, no prompt event, as [Serve history v1](serve-history-v1.md) states. |
+| `plain_row` | Any other text, including `run <bash-input>ls</bash-input>` and every Codex or agy row | An ordinary user row and human prompt. |
+
+This contract does not change either outcome.
 
 A recognized row carries a `shell_command` object and no other row does. The
 two shapes are closed: no other keys are allowed.
@@ -179,17 +188,22 @@ a flag, and the input row `text` equals the bounded `command`.
 Forward, latest/older, live transcript and card-preview projections use the same
 recognizer. Normalized ids, class, text and `shell_command` agree. Neither row
 is a human prompt: neither becomes a prompt event, a submitted-prompt record, a
-`last_prompt`, a first/last-user preview, or title input. The card preview may
-report a row as `last_message` with this class, as for `runtime_command`. The
-recognizer changes no send, attach, or queued-prompt matching byte.
+`last_prompt`, a first/last-user preview, or title input. The card preview
+reports the newest such row as `last_message` with this class and the same
+`shell_command` object, as for `runtime_command`; an output row is eligible
+although its `text` is empty, because the object is its body. The recognizer
+changes no send, attach, or queued-prompt matching byte.
 
-Known limit: while a session is busy, Claude Code records the typed `!cmd` only
-as a `queue-operation` enqueue whose `content` is `cmd`, with no shell marker.
-History never shows queue bookkeeping, so the queued text is not a history row.
-No rule ties that enqueue to a later `<bash-input>` row, because equal text does
-not prove it was a shell command. The live card preview can show that text as the
-last prompt until the next human prompt. Codex and agy equivalents are out of
-scope until their transcript shapes are confirmed.
+Known limit: while a session is busy, Claude Code records the typed `!cmd` as a
+`queue-operation` enqueue whose `content` is `cmd`, with no shell marker and no
+`queued_command` attachment. When the running turn ends, it writes the
+`<bash-input>` and output rows, which are `shell_command` rows. History never
+shows queue bookkeeping, so only the enqueue is unclassified and is not a row.
+No rule ties it to the later input row, because equal text does not prove it was
+a shell command. The enqueue still counts as a human prompt for acceptance
+matching, last-prompt recovery and the card `last_prompt`, until the next human
+prompt. This class does not fix that. Codex and agy equivalents are out of scope
+until their transcript shapes are confirmed.
 
 ## Compaction summary and paging
 

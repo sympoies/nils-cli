@@ -125,8 +125,9 @@ receipt. These values match the receipt API; the provider identifier itself is n
 messages omit this object until a provider-native association is established. Clients must treat absence
 as unbound and must not infer a match from adjacent or identical text.
 
-A busy-session shell-escape command is recorded only as a queue enqueue, so it never becomes a
-`shell_command` row; this is a known gap of the row class contract.
+A busy-session shell-escape command is first recorded as a queue enqueue, which is not a row. The
+`<bash-input>` row it later produces is a `shell_command` row; the enqueue stays a known gap of the
+row class contract.
 
 Queue bookkeeping (`queue-operation`) never adds a message, so a queued prompt appears once. The retained
 default `direction=forward` uses `next_cursor` as before. `direction=latest` accepts no cursor, reads one
