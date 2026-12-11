@@ -222,3 +222,92 @@ fn replaced_parent_symlink_is_refused_without_writing_outside() {
     assert_eq!(error["details"]["worktree_mutation"], "started");
     assert!(registered(&fixture));
 }
+
+/// Detach at an orphan commit no ref contains, so every cheap reachability
+/// check answers "no" and the full ref scan is the only possible evidence.
+fn orphan_detached_commit(target: &Path) {
+    git(target, &["checkout", "--detach"]);
+    fs::write(target.join("orphan.txt"), "orphan\n").unwrap();
+    git(target, &["add", "."]);
+    git(
+        target,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "orphan",
+        ],
+    );
+}
+
+#[test]
+fn dirty_detached_ancestor_skips_full_ref_scan() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    git(target, &["checkout", "--detach"]);
+    dirty(target);
+    // The cached origin default proves HEAD reachable, so the full scan must
+    // never run and its injected failure must not matter.
+    inject(
+        &fixture,
+        "*\"for-each-ref --contains\"*) echo 'fatal: injected' >&2; exit 128 ;;",
+    );
+    let result = fixture.remove("safe");
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+    assert!(!Path::new(&fixture.target).exists());
+    let reasons = parse_json(&result)["data"]["backup_reasons"]
+        .as_array()
+        .expect("backup_reasons array")
+        .clone();
+    assert!(reasons.iter().any(|reason| reason == "dirty-or-untracked"));
+    assert!(!reasons.iter().any(|reason| reason == "unreachable-head"));
+}
+
+#[test]
+fn full_ref_scan_timeout_reports_reachability_timeout() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    orphan_detached_commit(target);
+    dirty(target);
+    let before = manifest(target);
+    // A slow-but-valid scan must not look like a missing HEAD: the bounded
+    // probe kills this at its deadline and the error names the timeout.
+    inject(&fixture, "*\"for-each-ref --contains\"*) sleep 60 ;;");
+    let error = error_of(&fixture);
+    assert_eq!(error["code"], "removal-backup-failed");
+    assert_eq!(error["details"]["reason"], "reachability-timeout");
+    assert!(
+        error["details"]["ref_count"]
+            .as_u64()
+            .is_some_and(|count| count >= 1)
+    );
+    assert_eq!(error["details"]["phase"], "backup");
+    assert_eq!(error["details"]["worktree_mutation"], "none");
+    assert!(registered(&fixture));
+    assert_eq!(manifest(target).files, before.files);
+    assert_eq!(manifest(target).index, before.index);
+    retried_ok(&fixture);
+}
+
+#[test]
+fn unreachable_detached_head_still_snapshots() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    orphan_detached_commit(target);
+    dirty(target);
+    let result = fixture.remove("safe");
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+    assert!(!Path::new(&fixture.target).exists());
+    let receipt = parse_json(&result);
+    let reasons = receipt["data"]["backup_reasons"]
+        .as_array()
+        .expect("backup_reasons array")
+        .clone();
+    assert!(reasons.iter().any(|reason| reason == "unreachable-head"));
+    assert!(receipt["data"]["backup_ref"].is_string());
+}

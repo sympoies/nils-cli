@@ -187,6 +187,13 @@ observed during the check. Keep other writers idle through removal.
 
 Dirty tracked files, non-ignored untracked files, Git operation state, or HEAD
 unreachable from any local branch, tag, or cached remote ref trigger a snapshot.
+
+Reachability is first probed with cheap `merge-base --is-ancestor` checks
+against the target branch, the cached origin default, and the branch upstream;
+the full `for-each-ref --contains` scan is the fallback, and a fallback that
+exceeds the bounded probe fails with `removal-backup-failed` and reason
+`reachability-timeout`.
+
 A temporary index builds a working-tree commit with parent HEAD; the real index
 is unchanged. Its JSON commit message records the original path, branch, HEAD,
 operation markers, UTC time, and any acknowledged omissions. The commit is

@@ -108,6 +108,115 @@ fn config(target: &Path, key: &str) -> Option<String> {
     git(target, &["config", "--get", key]).ok()
 }
 
+/// Candidate refs for a cheap ancestry pre-check. A candidate may only
+/// conclude "reachable" when the full scan would list it, so every candidate
+/// must sit under the scanned namespaces; lookups that fail are skipped.
+fn reachability_candidates(target: &Path, fence: &Fence) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    let mut push = |candidate: String| {
+        let scanned = candidate.starts_with("refs/heads/")
+            || candidate.starts_with("refs/tags/")
+            || candidate.starts_with("refs/remotes/");
+        if scanned && !candidates.contains(&candidate) {
+            candidates.push(candidate);
+        }
+    };
+    if let Some(branch) = &fence.removed_branch {
+        push(format!("refs/heads/{branch}"));
+    }
+    if let Ok(reference) = git(
+        target,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    ) && reference.starts_with("refs/remotes/")
+    {
+        push(reference.clone());
+        if let Some(name) = reference.strip_prefix("refs/remotes/origin/") {
+            push(format!("refs/heads/{name}"));
+        }
+    }
+    if let Some(branch) = &fence.removed_branch
+        && let Ok(reference) = git(
+            target,
+            &[
+                "rev-parse",
+                "--symbolic-full-name",
+                &format!("{branch}@{{upstream}}"),
+            ],
+        )
+        && (reference.starts_with("refs/remotes/") || reference.starts_with("refs/heads/"))
+    {
+        push(reference);
+    }
+    candidates
+}
+
+/// True only when Git proves `head` is an ancestor of `reference`. A failed
+/// probe, a non-zero exit or an unresolvable reference all answer "no" and
+/// fall through to the full scan.
+fn ancestor_of(target: &Path, head: &str, reference: &str) -> bool {
+    probe(
+        "git",
+        &[
+            "--no-replace-objects",
+            "merge-base",
+            "--is-ancestor",
+            head,
+            &format!("{reference}^{{commit}}"),
+        ],
+        target,
+    )
+    .is_ok_and(|output| output.status.success())
+}
+
+fn cheap_reachable(target: &Path, fence: &Fence) -> bool {
+    reachability_candidates(target, fence)
+        .iter()
+        .any(|reference| ancestor_of(target, &fence.removed_head, reference))
+}
+
+fn probe_timeout(error: &CliError) -> bool {
+    error
+        .details
+        .as_deref()
+        .and_then(|details| details["reason"].as_str())
+        .is_some_and(|reason| reason == lease::DirtyCheckoutErrorKind::Timeout.code())
+}
+
+/// Best-effort ref inventory for the timeout diagnostic. Listing refs without
+/// `--contains` stays cheap even in repositories with many refs.
+fn ref_count(target: &Path) -> Option<usize> {
+    let references = git(
+        target,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/tags",
+            "refs/remotes",
+        ],
+    )
+    .ok()?;
+    Some(references.lines().count())
+}
+
+/// A slow-but-valid full scan must not look like a missing HEAD: a probe
+/// timeout gets its own reason plus a best-effort ref count. Every other
+/// failure keeps the existing unavailable reporting.
+fn reachability_failure(cause: CliError, ref_count: Option<usize>) -> CliError {
+    if !probe_timeout(&cause) {
+        return caused_failure("HEAD reachability unavailable", cause);
+    }
+    let details = match ref_count {
+        Some(count) => json!({"reason": "reachability-timeout", "ref_count": count}),
+        None => json!({"reason": "reachability-timeout"}),
+    };
+    failure("HEAD reachability check timed out")
+        .with_hint(
+            "Target retained; prune merged or stale refs, or retry once the repository is quieter",
+        )
+        .with_details(details)
+}
+
 pub(in crate::worktree) fn capture(
     target: &Path,
     fence: &mut Fence,
@@ -129,19 +238,27 @@ pub(in crate::worktree) fn capture(
     let (retention, _) = retention(target, &mut receipt.warnings);
     receipt.retention = retention;
     // Ref ancestry includes all local branches, tags and cached remote refs;
-    // an unpublished branch already keeps a clean HEAD reachable.
-    let reachable = git(
-        target,
-        &[
-            "for-each-ref",
-            "--contains",
-            &fence.removed_head,
-            "--format=%(refname)",
-            "refs/heads",
-            "refs/tags",
-            "refs/remotes",
-        ],
-    );
+    // an unpublished branch already keeps a clean HEAD reachable. Cheap
+    // merge-base checks against the branch, the cached origin default and the
+    // branch upstream prove the same fact in milliseconds; the full scan is
+    // the fallback when no candidate does.
+    let reachable: Result<bool, CliError> = if cheap_reachable(target, fence) {
+        Ok(true)
+    } else {
+        git(
+            target,
+            &[
+                "for-each-ref",
+                "--contains",
+                &fence.removed_head,
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/tags",
+                "refs/remotes",
+            ],
+        )
+        .map(|references| !references.is_empty())
+    };
     let status = (!eligibility.require_clean).then(|| {
         git(
             target,
@@ -158,8 +275,10 @@ pub(in crate::worktree) fn capture(
     eligibility
         .verify(target, fence)
         .map_err(|error| in_phase(error, "fence", "none"))?;
-    let reachable =
-        reachable.map_err(|error| caused_failure("HEAD reachability unavailable", error))?;
+    let reachable = reachable.map_err(|error| {
+        let count = probe_timeout(&error).then(|| ref_count(target)).flatten();
+        reachability_failure(error, count)
+    })?;
     let status = status
         .transpose()
         .map_err(|error| caused_failure("working tree inventory unavailable", error))?;
@@ -172,7 +291,7 @@ pub(in crate::worktree) fn capture(
     if !fence.operations.is_empty() {
         receipt.reasons.push("git-operation".into());
     }
-    if reachable.is_empty() {
+    if !reachable {
         receipt.reasons.push("unreachable-head".into());
     }
     if receipt.reasons.is_empty() {
@@ -640,5 +759,59 @@ impl ExpiryOutput {
                 .map(|warning| format!("Warning: {warning}")),
         );
         lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn probe_cause(reason: &str) -> CliError {
+        refused(
+            "removal-proof-unavailable",
+            "bounded local probe could not complete",
+        )
+        .with_details(json!({"reason": reason}))
+    }
+
+    #[test]
+    fn reachability_timeout_reports_distinct_reason_with_ref_count() {
+        let error = reachability_failure(
+            probe_cause(lease::DirtyCheckoutErrorKind::Timeout.code()),
+            Some(15800),
+        );
+        assert_eq!(error.code, "removal-backup-failed");
+        assert_eq!(&*error.message, "HEAD reachability check timed out");
+        let details = error.details.as_deref().expect("timeout details");
+        assert_eq!(details["reason"], "reachability-timeout");
+        assert_eq!(details["ref_count"], 15800);
+    }
+
+    #[test]
+    fn reachability_timeout_omits_unknown_ref_count() {
+        let error = reachability_failure(
+            probe_cause(lease::DirtyCheckoutErrorKind::Timeout.code()),
+            None,
+        );
+        assert_eq!(error.code, "removal-backup-failed");
+        let details = error.details.as_deref().expect("timeout details");
+        assert_eq!(details["reason"], "reachability-timeout");
+        assert!(details.get("ref_count").is_none());
+    }
+
+    #[test]
+    fn non_timeout_scan_failure_keeps_unavailable_reporting() {
+        let error = reachability_failure(
+            probe_cause("unrecognized Git diagnostic withheld (exit status: 128)"),
+            Some(3),
+        );
+        assert_eq!(&*error.message, "HEAD reachability unavailable");
+        let details = error.details.as_deref().expect("cause details");
+        assert_eq!(
+            details["reason"],
+            "unrecognized Git diagnostic withheld (exit status: 128)"
+        );
+        assert!(details.get("ref_count").is_none());
     }
 }

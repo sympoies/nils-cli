@@ -201,11 +201,14 @@ fn conditional_removal_rechecks_after_sampling_and_retains_changes() {
         let sampled_head = head(target);
         // The ancestry-only case pauses before the transaction reads its first
         // HEAD. The other cases pause later, after both fences are held and
-        // removal has already sampled HEAD.
+        // removal has already sampled HEAD: the backup-cap config read is the
+        // first Git call of the backup phase, so the pause precedes both the
+        // reachability probe and the eligibility recheck, whether or not a
+        // cheap ancestry probe short-circuits the full containment scan.
         let barrier = if scenario == "unmerged" {
             "rev-parse --verify HEAD"
         } else {
-            "for-each-ref --contains "
+            "config --get worktree.backupMaxBytes"
         };
         inject_git(
             &fixture,
