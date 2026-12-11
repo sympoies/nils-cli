@@ -1,5 +1,6 @@
 use super::*;
 mod display_rows;
+use row_classes::shell_command::ShellCommand;
 use row_classes::{Compaction, CompactionTrigger, RowClass};
 
 /// Response-only previews; never stored in a session record or board entry.
@@ -24,6 +25,8 @@ pub(crate) struct LastMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) compaction: Option<Compaction>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) shell_command: Option<ShellCommand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) submitted_at: Option<String>,
     pub(crate) truncated: bool,
 }
@@ -35,6 +38,7 @@ impl LastMessage {
             role,
             row_class: None,
             compaction: None,
+            shell_command: None,
             text: prompt.text,
             submitted_at: prompt.submitted_at,
             truncated: prompt.truncated,

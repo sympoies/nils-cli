@@ -14,6 +14,7 @@ impl PreviewMessages {
             submitted_at: timestamp,
             truncated: compaction.summary_truncated,
             compaction: Some(compaction),
+            shell_command: None,
         }
     }
 
@@ -156,8 +157,30 @@ impl PreviewMessages {
                 text,
                 row_class: Some(RowClass::RuntimeCommand),
                 compaction: None,
+                shell_command: None,
                 submitted_at: provider_timestamp(value),
                 truncated,
+            });
+            return true;
+        }
+        if provider == ProviderKind::Claude
+            && let Some(shell) = claude_user_message_text(value)
+                .and_then(|text| row_classes::shell_command::parse("claude", &text))
+        {
+            self.last_message = Some(LastMessage {
+                role: "user",
+                text: row_classes::shell_command::display_text(&shell),
+                row_class: Some(RowClass::ShellCommand),
+                compaction: None,
+                truncated: matches!(
+                    shell,
+                    ShellCommand::Output {
+                        truncated: true,
+                        ..
+                    }
+                ),
+                shell_command: Some(shell),
+                submitted_at: provider_timestamp(value),
             });
             return true;
         }
@@ -167,6 +190,7 @@ impl PreviewMessages {
                 text,
                 row_class: Some(RowClass::Notice),
                 compaction: None,
+                shell_command: None,
                 submitted_at: provider_timestamp(value),
                 truncated: false,
             });

@@ -110,16 +110,20 @@ pub(super) fn text_with_receipts(
     text: &str,
     value: &Value,
     legacy_header: bool,
-) -> (String, Option<classes::RowClass>) {
-    let (text, class) = self::text(provider, role, text, value);
+) -> (
+    String,
+    Option<classes::RowClass>,
+    Option<classes::shell_command::ShellCommand>,
+) {
+    let (text, class, shell) = self::text(provider, role, text, value);
     if !legacy_header
         && class == Some(classes::RowClass::Notice)
         && text.starts_with("<!-- agent-notice:")
         && crate::notice::parse_notice(&text).is_some()
     {
-        (truncate_chars(&text, MAX_MESSAGE_CHARS), None)
+        (truncate_chars(&text, MAX_MESSAGE_CHARS), None, None)
     } else {
-        (text, class)
+        (text, class, shell)
     }
 }
 
@@ -128,7 +132,20 @@ pub(super) fn text(
     role: &str,
     text: &str,
     value: &Value,
-) -> (String, Option<classes::RowClass>) {
+) -> (
+    String,
+    Option<classes::RowClass>,
+    Option<classes::shell_command::ShellCommand>,
+) {
+    if role == "user"
+        && let Some(shell) = classes::shell_command::parse(provider, text)
+    {
+        return (
+            classes::shell_command::display_text(&shell),
+            Some(classes::RowClass::ShellCommand),
+            Some(shell),
+        );
+    }
     let class = (role == "user" && classes::runtime_command(provider, text))
         .then_some(classes::RowClass::RuntimeCommand);
     let class = class.or_else(|| {
@@ -136,10 +153,10 @@ pub(super) fn text(
             .then_some(classes::RowClass::Notice)
     });
     if class == Some(classes::RowClass::Notice) {
-        return (text.to_owned(), class);
+        return (text.to_owned(), class, None);
     }
     if class.is_some() {
-        return (classes::bounded_text(text).0, class);
+        return (classes::bounded_text(text).0, class, None);
     }
     // Classify the complete logical input before the history text bound.
     (
@@ -148,5 +165,6 @@ pub(super) fn text(
             MAX_MESSAGE_CHARS,
         ),
         class,
+        None,
     )
 }

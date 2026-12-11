@@ -1,5 +1,6 @@
 //! Display classification only; these tokens never authorize runtime input.
 pub(crate) mod notice;
+pub(crate) mod shell_command;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -7,6 +8,7 @@ use serde_json::Value;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RowClass {
     RuntimeCommand,
+    ShellCommand,
     Compaction,
     Notice,
 }
@@ -62,6 +64,7 @@ pub(crate) fn human_text(provider: &str, text: &str) -> bool {
         .then(|| super::claude_slash_command_text(text))
         .flatten();
     !runtime_command(provider, projected.as_deref().unwrap_or(text))
+        && shell_command::parse(provider, text).is_none()
 }
 
 pub(crate) fn command_text(provider: &str, value: &Value) -> Option<String> {
