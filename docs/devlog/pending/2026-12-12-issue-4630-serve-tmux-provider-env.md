@@ -18,8 +18,8 @@
 
 - Keyed dev/agent hosts fail-fasted the local-fast gate at
   serve::tests::account_cli_claude_switch_queues_busy_refuses_and_restarts_idle
-  with "provider environment was not consumed"; CI runners carry no keys (issue
-  #4630, the follow-up audit recommended by #4629).
+  with "provider environment was not consumed"; CI runners carry no keys.
+  Issue #4630 tracks this; #4629 recommended the follow-up fixture audit.
 
 ### Evidence
 
