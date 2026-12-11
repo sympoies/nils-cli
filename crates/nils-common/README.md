@@ -34,6 +34,9 @@ Workspace-level keep/delete ownership decisions are tracked in
   returns a structured result; callers own error text and retain the RAII guard
   through launch/registration/rollback or deletion. Persistent lock files use
   the shared session state root and must not be unlinked.
+- `secret_file_lock`: per-account advisory writer lock for secret files: an exclusive `flock` on the sibling `<secret file>.lock`,
+  held across a writer's read-modify-write and released on drop. Waits about ten seconds, then fails with `TimedOut`. Lock files are
+  never unlinked. Consumer: `codex-cli` rate-limit writeback.
 - `forge_identity`: optional strict user policy, shared principal/profile resolution, credential actor verification, process-local
   Git identity, dedicated replay-commit authorization/execution, and private metadata audit;
   [contract](docs/specs/forge-identity-policy-v1.md). Replay binds the original branch's remote while detached;
