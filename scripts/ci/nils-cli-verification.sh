@@ -44,6 +44,7 @@ Runs the full CI/parity checks from DEVELOPMENT.md:
   - bash scripts/ci/tests/prepare-private-release-workflow.test.sh
   - bash scripts/ci/tests/prepare-release-bump.test.sh
   - python3 scripts/ci/tests/merge-lcov.test.py
+  - bash scripts/ci/tests/prune-corrupt-profraw.test.sh
   - bash scripts/ci/test-stale-audit.sh --strict
   - bash scripts/ci/file-size-audit.sh --strict
   - bash scripts/ci/docs-prose-audit.sh --strict
@@ -198,9 +199,13 @@ if [[ -n "${NILS_CLI_NEXTEST_PARTITION:-}" ]]; then
   fi
   run rm -rf target/coverage
   run mkdir -p target/coverage
+  # Run and report separately so one unreadable .profraw is dropped (and named)
+  # instead of failing the lane after every test passed.
   run_test cargo llvm-cov nextest --profile ci --workspace --no-fail-fast \
-    --partition "$NILS_CLI_NEXTEST_PARTITION" \
-    --lcov --output-path target/coverage/lcov.info
+    --partition "$NILS_CLI_NEXTEST_PARTITION" --no-report
+  run bash scripts/ci/prune-corrupt-profraw.sh \
+    "${CARGO_LLVM_COV_TARGET_DIR:-${CARGO_TARGET_DIR:-target}/llvm-cov-target}"
+  run cargo llvm-cov report --lcov --output-path target/coverage/lcov.info
   echo "ok: nextest partition $NILS_CLI_NEXTEST_PARTITION passed"
   exit 0
 fi
@@ -235,6 +240,7 @@ run bash scripts/ci/tests/ci-build-guard.test.sh
 run bash scripts/ci/tests/test-env-isolation-guard.test.sh
 run python3 scripts/ci/tests/gate-reports.test.py
 run python3 scripts/ci/tests/merge-lcov.test.py
+run bash scripts/ci/tests/prune-corrupt-profraw.test.sh
 run python3 scripts/ci/assert-import-audit.py
 run python3 scripts/ci/tests/assert-import-audit.test.py
 run python3 scripts/ci/tests/merge-plan-ci.test.py
