@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "history_changes.rs"]
+mod history_changes;
+
 #[derive(Debug, Deserialize)]
 struct HistoryMessagesQuery {
     cursor: Option<String>,
@@ -10,6 +13,7 @@ struct HistoryMessagesQuery {
 
 pub(super) fn routes() -> Router<Arc<ServeState>> {
     Router::new()
+        .merge(history_changes::routes())
         .route(
             "/history/sessions/{id}/messages",
             get(history_messages_handler),
@@ -137,3 +141,7 @@ mod history_row_classes_tests;
 #[cfg(test)]
 #[path = "agy_history_tests.rs"]
 mod agy_history_tests;
+
+#[cfg(test)]
+#[path = "history_change_tests.rs"]
+mod history_change_tests;

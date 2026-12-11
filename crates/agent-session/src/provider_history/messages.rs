@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "messages/changes.rs"]
+pub(crate) mod changes;
 #[path = "messages/mailbox_events.rs"]
 mod mailbox_events;
 

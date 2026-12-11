@@ -161,6 +161,22 @@ fn pair() -> String {
 }
 
 #[tokio::test]
+async fn history_events_report_unsupported_while_agy_messages_stay_available() {
+    let fixture = Fixture::new();
+    fixture.write(ID, &pair());
+    let history = provider_history::stable_history_id("agy", None, ID);
+    let (status, response) = fixture
+        .request(&format!("/history/sessions/{history}/events/v1"), true)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response["error"]["code"], "history-change-unsupported");
+    assert_eq!(
+        fixture.page(ID, "direction=latest").await["messages"][1]["text"],
+        "first answer"
+    );
+}
+
+#[tokio::test]
 async fn agy_transcript_projects_duplicate_step_indices_in_all_page_directions() {
     let fixture = Fixture::new();
     fixture.write(ID, &pair());
