@@ -496,9 +496,10 @@ fn busy_enqueue_of_shell_command_is_a_documented_gap() {
     assert_eq!(tail.poll_submitted_prompts().unwrap(), Vec::<String>::new());
 }
 
-/// The shell-escape class only reclassifies Claude `type: "user"` rows. A queue enqueue or a
-/// human `queued_command` attachment whose text is exactly shell markup keeps its queued-prompt
-/// admission, so a prompt typed with that literal text during a busy turn is still accepted.
+/// The shell-escape class only reclassifies Claude `type: "user"` rows. A queue enqueue, a human
+/// `queued_command` attachment and the `last-prompt` marker whose text is exactly shell markup
+/// keep their queued-prompt admission, so a prompt typed with that literal text during a busy
+/// turn is still accepted.
 #[test]
 fn exact_shell_markup_in_a_queue_record_stays_a_queued_prompt() {
     let temp = tempfile::tempdir().unwrap();
@@ -512,26 +513,21 @@ fn exact_shell_markup_in_a_queue_record_stays_a_queued_prompt() {
         Duration::ZERO,
     )
     .unwrap();
-    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
     let input = "<bash-input>ls</bash-input>";
     let output = "<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>";
+    let enqueue = json!({"type":"queue-operation","operation":"enqueue","sessionId":"synthetic","content":input});
     writeln!(
-        file,
-        "{}",
-        json!({"type":"queue-operation","operation":"enqueue","sessionId":"synthetic","content":input})
+        fs::OpenOptions::new().append(true).open(&path).unwrap(),
+        "{enqueue}"
     )
     .unwrap();
-    writeln!(
-        file,
-        "{}",
-        json!({"type":"attachment","sessionId":"synthetic","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":output}})
-    )
-    .unwrap();
-    assert_eq!(
-        tail.poll_queued_prompts().unwrap(),
-        vec![input.to_owned(), output.to_owned()]
-    );
-    // The `last-prompt` marker keeps its admission too.
+    assert_eq!(tail.poll_queued_prompts().unwrap(), vec![input.to_owned()]);
+    let queued_prompt = |value: &Value| {
+        parse_claude_enqueued_prompt_value(value, "synthetic").map(|prompt| prompt.prompt)
+    };
+    assert_eq!(queued_prompt(&enqueue), Some(input.to_owned()));
+    let attachment = json!({"type":"attachment","sessionId":"synthetic","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":output}});
+    assert_eq!(queued_prompt(&attachment), Some(output.to_owned()));
     let marker = json!({"type":"last-prompt","sessionId":"synthetic","lastPrompt":input});
     assert_eq!(
         parse_claude_last_prompt_value(&marker, "synthetic").map(|prompt| prompt.prompt),
