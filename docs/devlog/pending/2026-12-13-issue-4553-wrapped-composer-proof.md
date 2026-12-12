@@ -19,6 +19,10 @@
 - A paste that differs from a hard-wrapped composer by the one space a word
   wrap would have consumed is refused: a filled non-final row is the evidence
   of a hard break, so the space-joined read is not a read of that break.
+- The same break evidence gates the newline-joined read: a hard break consumes
+  neither a space nor a newline, so a multiline paste whose newline lands on a
+  filled hard break is not proven by the row structure and is refused instead
+  of matched.
 
 ### Why / context
 
@@ -44,6 +48,19 @@
   paste the verbatim read reproduces exactly. The verbatim read now stands
   unless a short pre-break row proves a word wrap, and the real-tmux
   swallowed-Enter regression test passes again with both hard-wrap fixtures.
+- Review round 2: a multiline paste whose newline lands on a hard break was
+  matched by the ungated newline-joined read (red fixtures recorded first for
+  both reviewer shapes: the 78-x paste at its hard break and the short
+  narrow-pane paste at its wrap). Both refusals are now proven by the filled-row
+  break evidence, and the full guarded_send target passes with the whole suite
+  re-run at the repaired head.
+- The filled-row evidence measures the box rule's width, not the widest row:
+  on a capture that trims padding, the longest row is filled to its own length
+  by definition, so a rule-width measurement is what proves a break. The real
+  pane corpus (Claude Code 2.1.296, `capture-pane -p -e -N -T`) shows the rule
+  spanning the pane with composer rows padded to the same width, and the send
+  fixtures' rules now span the pane they declare; the real-tmux queued and
+  stuck multiline sends pass again under the measurement.
 
 ### Links
 

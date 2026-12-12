@@ -1,5 +1,5 @@
 //! Recognize Claude Code 2.1.317 opaque paste markers after empty admission.
-use super::{DIALOG_HINTS, claude_composer, styled_text};
+use super::{DIALOG_HINTS, claude_box, claude_composer, styled_text};
 
 pub(crate) fn claude_paste_placeholder(pane: &str) -> Option<String> {
     let input = claude_single_row_input(pane)?;
@@ -71,10 +71,14 @@ pub(crate) fn claude_wrapped_raw_input(pane: &str) -> Option<String> {
 }
 
 /// Whether the region's breaks are terminal hard wraps: every non-final row
-/// filled to the pane's content width. A word wrap leaves the row short
-/// because the next word did not fit, so a filled non-final row is the
-/// evidence that its break consumed no space. `None` when the region cannot
-/// be read or holds a single row.
+/// filled to the box's content width. The width is the rule above the region
+/// minus the two-column prompt prefix: the rule is drawn across the whole box
+/// and carries no trailing spaces, so neither row padding nor capture
+/// trimming distorts it. The widest row's own length is not that width - on
+/// a capture that trims, the longest row is filled to its own length by
+/// definition. A word wrap leaves the row short because the next word did not
+/// fit, so a filled non-final row is the evidence that its break consumed no
+/// space. `None` when the region cannot be read or holds a single row.
 pub(crate) fn claude_hard_wrapped(pane: &str) -> Option<bool> {
     let (plain, _) = styled_text(pane)?;
     let lines: Vec<_> = plain.lines().collect();
@@ -88,12 +92,10 @@ pub(crate) fn claude_hard_wrapped(pane: &str) -> Option<bool> {
     }) {
         return None;
     }
-    let capacity = region
-        .iter()
-        .map(|row| row.chars().count())
-        .max()?
-        .checked_sub(2)?;
+    let (top, _) = claude_box(&lines)?;
+    let capacity = lines[top].trim().chars().count().checked_sub(2)?;
     let last = region.len() - 1;
+    let mut filled = true;
     for (index, row) in region.iter().enumerate() {
         if index == last {
             break;
@@ -107,10 +109,10 @@ pub(crate) fn claude_hard_wrapped(pane: &str) -> Option<bool> {
             row.strip_prefix("  ")?
         };
         if content.trim_end_matches(' ').chars().count() != capacity {
-            return Some(false);
+            filled = false;
         }
     }
-    Some(true)
+    Some(filled)
 }
 
 fn claude_input_rows(pane: &str, allow_wrapped: bool) -> Option<String> {

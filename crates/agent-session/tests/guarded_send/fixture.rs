@@ -318,7 +318,9 @@ elif command == 'capture-pane':
         rows = ''.join('  ' + row + (' ' * (78 - len(row)) if provider == 'claude' else '') + '\n' for row in chunks[1:])
     footer = '\x1b]8;;https://example.invalid/\x1b\\status\x1b]8;;\x1b\\' if native else 'status'
     suggestion = (root / 'suggestion').read_text() if (root / 'suggestion').exists() else None
-    top = '─── a long session title that fills the width of the pane ─' if (root / 'titled-border').exists() else '────────────────────────────'
+    # The box rules span the full 80-column pane, as Claude draws them: the
+    # rule width is the one measurement neither padding nor trimming distorts.
+    top = '─── a long session title that fills the width of the pane ─' if (root / 'titled-border').exists() else '────────────────────────────────────────────────────────────────────────────────'
     # Live Claude: a long title leaves no border dashes, and every composer row
     # is padded with written spaces that -N and -T keep.
     if (root / 'long-title').exists(): top = ' a deliberately long session title for the composer border lookup… ─'
@@ -331,7 +333,7 @@ elif command == 'capture-pane':
         # Claude styles every suggestion word on its own; the spaces stay plain.
         if (root / 'suggestion-words').exists() and '-e' in args: shown = ' '.join('\x1b[2m' + w + '\x1b[0m' for w in suggestion.split(' '))
         if (root / 'suggestion-padding').exists(): shown += (root / 'suggestion-padding').read_text()
-        if provider == 'claude': print(top + '\n❯\u00a0' + pad(shown) + '\n────────────────────────────\n  ' + footer)
+        if provider == 'claude': print(top + '\n❯\u00a0' + pad(shown) + '\n────────────────────────────────────────────────────────────────────────────────\n  ' + footer)
         else: print('› ' + shown + '\n\n  ' + footer)
         sys.exit(0)
     if provider == 'claude':
@@ -350,9 +352,9 @@ elif command == 'capture-pane':
                     else:
                         physical_rows.append(('  ' + chunk) if chunk else '')
             physical_rows[-1] = pad(physical_rows[-1])
-            print(top + '\n❯\u00a0' + physical_rows[0] + '\n' + '\n'.join(physical_rows[1:]) + '\n────────────────────────────\n  ' + footer)
+            print(top + '\n❯\u00a0' + physical_rows[0] + '\n' + '\n'.join(physical_rows[1:]) + '\n────────────────────────────────────────────────────────────────────────────────\n  ' + footer)
         else:
-            print(top + '\n❯\u00a0' + pad(shown) + '\n' + rows + '────────────────────────────\n  ' + footer)
+            print(top + '\n❯\u00a0' + pad(shown) + '\n' + rows + '────────────────────────────────────────────────────────────────────────────────\n  ' + footer)
     else:
         shown = occupied + padding if text else ('\x1b[2mAsk Codex to do anything\x1b[22m' if '-e' in args else 'Ask Codex to do anything')
         if (root / 'notice-mode').exists() and text:

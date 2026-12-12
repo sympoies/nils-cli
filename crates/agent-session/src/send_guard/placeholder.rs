@@ -215,6 +215,12 @@ fn submit(
                         // of a hard break - a word wrap leaves the row short
                         // because the next word did not fit - so the
                         // space-joined read is not a read of a filled break.
+                        // The same filled rows gate the newline-joined read:
+                        // a hard break consumes neither a space nor a
+                        // newline, so when every non-final row is filled the
+                        // paste's newline at a filled break is not proven by
+                        // the row structure and the paste's own lines cannot
+                        // be read there.
                         // The verbatim read stays available unless a short
                         // pre-break row proves a word wrap: a terminal's own
                         // character-level wrap leaves continuation rows
@@ -229,7 +235,12 @@ fn submit(
                         let reproduced = rows.as_ref().is_some_and(|rows| {
                             (hard_wrapped != Some(true)
                                 && send_submit::composer_holds("claude", &rows.join(" "), text))
-                                || send_submit::composer_holds("claude", &rows.join("\n"), text)
+                                || (hard_wrapped != Some(true)
+                                    && send_submit::composer_holds(
+                                        "claude",
+                                        &rows.join("\n"),
+                                        text,
+                                    ))
                         }) || (hard_wrapped != Some(false)
                             && verbatim.as_deref().is_some_and(|joined| {
                                 send_submit::composer_holds("claude", joined, text)

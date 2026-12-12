@@ -150,3 +150,121 @@ fn hard_wrapped_composer_refuses_a_paste_differing_by_a_wrap_space() {
     assert!(submissions(&fixture).is_empty());
     assert_eq!(enter_presses(&fixture), 0);
 }
+
+/// A newline is not proven by a hard break either: the composer is held at
+/// P+y while the send pastes P + LF + y. The multiline paste joins the rows
+/// into the paste only by mistaking the filled hard break for a newline, so
+/// the newline-joined read is excluded by the same break evidence and the
+/// send is refused: zero Enter.
+#[test]
+fn hard_wrapped_composer_refuses_a_multiline_paste_at_its_hard_break() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer", "wrap-80"]);
+    // Hold the composer at P+y (78 x's then y) while the paste is P + LF + y.
+    std::fs::write(
+        fixture.root().join("paste-replacement"),
+        format!("{}y", "x".repeat(78)),
+    )
+    .unwrap();
+    let text = format!("{}\n{}", "x".repeat(78), "y");
+    let output = fixture.send_text(Some(&text), &[]);
+    let value = fixture.refused(&output, "send-composer-mismatch");
+    assert_eq!(value["error"]["details"]["pasted"], true);
+    assert!(submissions(&fixture).is_empty());
+    assert_eq!(enter_presses(&fixture), 0);
+}
+
+/// The short form of the same hole: on a narrow pane the composer holds
+/// `alphabeta` hard wrapped over two filled-capacity rows, and the send
+/// pastes `alpha` + LF + `beta`. Joining the rows by a newline reproduces the
+/// paste only by mistaking the hard break for a newline, so the evidence of
+/// the break excludes that read and the send is refused: zero Enter.
+#[test]
+fn hard_wrapped_composer_refuses_a_short_multiline_paste_at_its_wrap() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer"]);
+    // Hold the composer at `alphabeta` while the paste is `alpha` + LF + `beta`.
+    std::fs::write(fixture.root().join("paste-replacement"), "alphabeta").unwrap();
+    // A seven-column pane: the widest unpadded rows set the content width to
+    // five, so the first row is filled to it - the evidence of a hard break.
+    let pane = "───────\n❯ alpha\n  beta \n───────\n  status";
+    std::fs::write(
+        fixture.root().join("captured-layout"),
+        serde_json::to_vec(&serde_json::json!({
+            "input": "alphabeta", "pane": pane, "start": [2, 1],
+            "before_end": [5, 2], "prefix_end": [6, 2]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = fixture.send_text(Some("alpha\nbeta"), &[]);
+    let value = fixture.refused(&output, "send-composer-mismatch");
+    assert_eq!(value["error"]["details"]["pasted"], true);
+    assert!(submissions(&fixture).is_empty());
+    assert_eq!(enter_presses(&fixture), 0);
+}
+
+/// The paired exact case at the same narrow geometry: the paste lands as the
+/// hard-wrapped `alphabeta` the composer shows, and the verbatim read proves
+/// it - one Enter.
+#[test]
+fn hard_wrapped_composer_holding_a_short_pasted_text_submits_once() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer"]);
+    // The same seven-column pane as the refusal above: `alphabeta` hard wrapped.
+    let pane = "───────\n❯ alpha\n  beta \n───────\n  status";
+    std::fs::write(
+        fixture.root().join("captured-layout"),
+        serde_json::to_vec(&serde_json::json!({
+            "input": "alphabeta", "pane": pane, "start": [2, 1],
+            "before_end": [5, 2], "prefix_end": [6, 2]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = fixture.send_text(Some("alphabeta"), &[]);
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["data"]["submission"]["outcome"],
+        "submitted"
+    );
+    assert_eq!(
+        submissions(&fixture),
+        [serde_json::to_string("alphabeta").unwrap()]
+    );
+    assert_eq!(composer(&fixture), "");
+    assert_eq!(enter_presses(&fixture), 1);
+}
+
+/// A multiline paste keeps its own rows: the paste lands as two short rows on
+/// a wide pane, no filled row proves a hard break, and the newline-joined read
+/// is the read of the paste's own lines - one Enter.
+#[test]
+fn multiline_paste_holding_its_own_rows_submits_once() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer"]);
+    // A wide pane: both rows are short, so no filled row proves a hard break.
+    let pane =
+        "────────────────────────────\n❯ alpha\n  beta\n────────────────────────────\n  status";
+    std::fs::write(
+        fixture.root().join("captured-layout"),
+        serde_json::to_vec(&serde_json::json!({
+            "input": "alpha\nbeta", "pane": pane, "start": [2, 1],
+            "before_end": [5, 2], "prefix_end": [6, 2]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = fixture.send_text(Some("alpha\nbeta"), &[]);
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["data"]["submission"]["outcome"],
+        "submitted"
+    );
+    assert_eq!(
+        submissions(&fixture),
+        [serde_json::to_string("alpha\nbeta").unwrap()]
+    );
+    assert_eq!(composer(&fixture), "");
+    assert_eq!(enter_presses(&fixture), 1);
+}
