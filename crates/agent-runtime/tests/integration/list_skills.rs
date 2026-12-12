@@ -21,10 +21,17 @@ fn write(path: &Path, content: &str) {
 }
 
 fn write_min_runtime_roots(root: &Path) {
-    write(
-        &root.join("manifests/runtime-roots.yaml"),
-        "schema_version: 1\nproducts: {}\n",
-    );
+    for file in ["runtime-roots.yaml", "product-capabilities.yaml"] {
+        write(
+            &root.join("manifests").join(file),
+            &fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/render-determinism/manifests")
+                    .join(file),
+            )
+            .unwrap(),
+        );
+    }
 }
 
 fn make_codex_fixture() -> TempDir {

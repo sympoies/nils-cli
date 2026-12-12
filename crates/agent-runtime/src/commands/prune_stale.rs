@@ -73,12 +73,6 @@ pub fn run_with_owned_source_roots(
     args: PruneStaleArgs,
     owned_source_roots: &[PathBuf],
 ) -> anyhow::Result<u8> {
-    if args.product != "claude" && args.product != "codex" && args.product != "hermes" {
-        anyhow::bail!(
-            "agent-runtime prune-stale: unknown --product `{}` (expected one of: claude, codex, hermes)",
-            args.product
-        );
-    }
     if !args.live_home.is_absolute() {
         anyhow::bail!(
             "agent-runtime prune-stale: --live-home must be absolute (got: {})",
@@ -233,10 +227,17 @@ mod tests {
         // `skills/` / `plugins/` (no `.hermes/` prefix).
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
-        write(
-            &root.join("manifests/runtime-roots.yaml"),
-            "schema_version: 1\nproducts: {}\n",
-        );
+        for file in ["runtime-roots.yaml", "product-capabilities.yaml"] {
+            write(
+                &root.join("manifests").join(file),
+                &fs::read_to_string(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("tests/fixtures/render-determinism/manifests")
+                        .join(file),
+                )
+                .unwrap(),
+            );
+        }
         write(
             &root.join("targets/hermes/link-map.yaml"),
             r#"schema_version: 1

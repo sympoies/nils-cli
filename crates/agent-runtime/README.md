@@ -25,7 +25,12 @@ binary name (`agent-runtime`) for installed-binary invocations.
 Core runtime-kit operations:
 
 - `render` — render `core/` + `targets/<product>/` into `build/<product>/`;
-  `--target home-prompt` renders only `AGENT_HOME.md`.
+  Codex and Claude are required. Declare Hermes in both
+  `product-capabilities.yaml` and `runtime-roots.yaml` to enable it.
+  `render --target home-prompt` defaults to neutral. Add `--product agy`
+  to select the `product == "agy"` template branch and write
+  `build/agy/AGENT_HOME.md` from `AGENT_HOME.md` alone. This prompt-only
+  target has no install or prune operation.
 - `install` — activate rendered output against a product's runtime home.
 - `prune-stale` — remove stale managed symlinks and the directories they empty;
   repeat `--owned-source-root <absolute-path>` for explicit prior source

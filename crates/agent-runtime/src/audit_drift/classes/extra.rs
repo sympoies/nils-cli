@@ -7,7 +7,7 @@
 use crate::audit_drift::{DriftReport, Finding, Severity};
 use crate::install::link_map::{LinkMap, LinkMapError};
 use crate::live_surface;
-use crate::render::manifest::{ManifestSet, ProductRoot, RuntimeRootsManifest, SourceRoot};
+use crate::render::manifest::{ManifestSet, ProductRoot, SourceRoot};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -23,7 +23,7 @@ pub fn check(
     let Some(manifests) = manifests else {
         return Ok(());
     };
-    let Some(product_root) = product_root(&manifests.runtime_roots, product) else {
+    let Some(product_root) = manifests.runtime_roots.products.get(product) else {
         return Ok(());
     };
     let live_home = resolve_live_home(product_root);
@@ -61,17 +61,6 @@ pub fn check(
     }
 
     Ok(())
-}
-
-fn product_root<'a>(
-    runtime_roots: &'a RuntimeRootsManifest,
-    product: &str,
-) -> Option<&'a ProductRoot> {
-    match product {
-        "codex" => Some(&runtime_roots.products.codex),
-        "claude" => Some(&runtime_roots.products.claude),
-        _ => None,
-    }
 }
 
 fn resolve_live_home(root: &ProductRoot) -> PathBuf {

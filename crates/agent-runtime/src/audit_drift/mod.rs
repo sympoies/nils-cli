@@ -29,8 +29,6 @@ pub mod source_manifest;
 pub mod unsafe_score;
 pub mod walk;
 
-pub const PRODUCTS: &[&str] = &["codex", "claude"];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
@@ -127,7 +125,12 @@ pub fn run(root: &SourceRoot) -> Result<DriftReport> {
 
     let manifests = source_manifest::check(root, &mut report)?;
 
-    for product in PRODUCTS {
+    let products = manifests
+        .as_ref()
+        .map_or(crate::render::manifest::REQUIRED_PRODUCTS, |m| {
+            m.runtime_roots.products.names()
+        });
+    for product in products {
         rendered_target::check(root, manifests.as_deref(), product, &mut report)?;
         agent_home_leak::check_product_build(root, product, &mut report)?;
         docs_home::check(root, product, &mut report)?;
@@ -136,7 +139,7 @@ pub fn run(root: &SourceRoot) -> Result<DriftReport> {
     classes::intentional::check(root, manifests.as_deref(), &mut report)?;
     classes::plugin_manifest_skills::check(root, manifests.as_deref(), &mut report)?;
     agent_home_leak::check_source_tree(root, &mut report)?;
-    unsafe_score::check(root, &mut report)?;
+    unsafe_score::check(root, products, &mut report)?;
     allowlist.apply(&mut report);
 
     report.sort();
