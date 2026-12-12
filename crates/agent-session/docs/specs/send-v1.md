@@ -73,8 +73,8 @@ Each option is independent:
   Codex app-server runtimes verify the exact attached, loaded thread is `idle`
   through the native protocol. Outstanding activity attention still refuses,
   including when `--allow-blocked` is present.
-  A stopped Claude turn can also use the fresh structured provider idle
-  evidence described below without asserting that its prior turn completed.
+  A stopped Claude turn can also use the structured provider idle or quiet
+  Stop evidence described below.
 - `--require-empty-composer` requires an observable empty composer before paste.
   A fresh draft is refused without paste or Enter. On screen-based terminal
   routes, an eligible stale draft uses [saved draft admission](stale-drafts-v1.md)
@@ -596,15 +596,19 @@ observation must be less than 30 seconds old and cannot be future-dated. The
 stored provider-hook turn must still match that Stop, with observed confidence
 and no pending attention, open tool call, or intervening accepted event. When
 the stored idle observation is missing or expired, preclaim admission requests
-a bounded provider sample. Busy, blocked, unavailable, stale or mismatched
-observations cannot authorize admission; neither elapsed time nor an empty
-composer alone proves idle. Codex keeps its existing native idle observation.
+a bounded provider sample.
+
+After 300 seconds of quiet, a Claude Stop may also admit guarded input when it
+is bound to the exact turn and conversation and reports an empty background task list. Open tools, pending activity or
+attention, and conflicting provider evidence prevent this admission.
+See the [turn-state contract](../turn-state-contract.md#normalized-turn-event).
 
 After claim, age alone does not revoke the proof admitted by this same bounded
 send attempt. Claimed and submit checks still require the exact admitted runtime,
-generation, revision, turn and Stop, with current structured idle and no pending
-ingress. A newer idle sample may replace the sample at that same binding; a
-backwards/future sample, busy, attention, newer work or changed binding refuses.
+generation, revision, turn and Stop, with the admitted idle evidence and no
+pending ingress. A newer idle sample may replace the sample at that same
+binding. A backwards or future sample, busy provider, attention, newer work,
+or changed binding refuses.
 The ephemeral proof never transfers to another attempt or releases a consumed
 key. Post-claim refusals require the per-attempt read-back above before any recovery.
 

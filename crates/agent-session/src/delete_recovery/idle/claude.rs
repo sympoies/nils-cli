@@ -2,7 +2,9 @@ use super::{
     ActivityFence, Confidence, SourceKind, TurnPhase, acquire_activity, active, check_composer,
     unknown,
 };
-use crate::activity::{bound_claude_state, pending, shadow::claude_agents};
+use crate::activity::{
+    self, bound_claude_state, pending, shadow::claude_agents, state_view::claude_quiet,
+};
 use crate::{
     CliContext, CliError, PANE_OBSERVATION_COMMAND_TIMEOUT, SessionRecord, exact_tmux_target,
     run_output_with_timeout,
@@ -13,10 +15,22 @@ use std::{path::Path, process::Command, time::Instant};
 /// Requires the caller to hold the record, activity, and ingress fences.
 /// Both captures bracket the final native query so that newly rendered work
 /// or a draft observed during admission cannot be missed.
-pub(crate) fn check_idle_and_composer(
+pub(crate) fn check_clear_idle_and_composer(
     context: &CliContext,
     record: &SessionRecord,
     deadline: Option<Instant>,
+    check_composer: impl Fn() -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    let quiet_stop = activity::state_for_view(context, record)
+        .is_some_and(|state| claude_quiet::is_resolved(&state));
+    check_idle_and_composer(context, record, deadline, quiet_stop, check_composer)
+}
+
+fn check_idle_and_composer(
+    context: &CliContext,
+    record: &SessionRecord,
+    deadline: Option<Instant>,
+    quiet_stop: bool,
     check_composer: impl Fn() -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     match pending::claude_unsettled(context, record).ok_or_else(|| unknown(record))? {
@@ -24,11 +38,16 @@ pub(crate) fn check_idle_and_composer(
         Some(pending::ClaudeUnsettled::ProviderEvent) => {
             return Err(active(record, "provider-event-pending"));
         }
+        Some(pending::ClaudeUnsettled::CompletionEvidence) if quiet_stop => {}
         Some(pending::ClaudeUnsettled::CompletionEvidence) => {
             return Err(active(record, "completion-evidence-pending"));
         }
     }
-    require_waiting(context, record)?;
+    if quiet_stop {
+        require_no_open_tools(context, record)?;
+    } else {
+        require_waiting(context, record)?;
+    }
     require_native_idle(record, deadline)?;
     check_composer()?;
     require_native_idle(record, deadline)?;
@@ -61,7 +80,7 @@ pub(crate) fn acquire(
 ) -> Result<Guard, CliError> {
     let activity = acquire_activity(context, record)?;
     let deadline = Instant::now() + crate::send::guarded_hold_budget(record, false);
-    check_idle_and_composer(context, record, None, || {
+    check_idle_and_composer(context, record, None, false, || {
         check_composer(context, record, tmux, deadline)
     })?;
     require_detached(tmux, record)?;

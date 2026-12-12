@@ -25,7 +25,10 @@ pub(super) fn blocking_reason(
 }
 
 fn turn_blocking_reason(context: &CliContext, record: &SessionRecord) -> Option<&'static str> {
-    match crate::activity::state_for_view(context, record).map(|state| state.phase) {
+    let phase = crate::activity::state_for_view(context, record)
+        .filter(|state| !crate::activity::state_view::claude_quiet::is_resolved(state))
+        .map(|state| state.phase);
+    match phase {
         Some(crate::activity::TurnPhase::Waiting) => None,
         Some(crate::activity::TurnPhase::Working) => Some("turn_busy"),
         Some(crate::activity::TurnPhase::NeedsInput) => Some("turn_needs_input"),

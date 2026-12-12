@@ -93,3 +93,33 @@ pub(super) fn observe_stop(document: &mut ActivityDocument, event: &TurnEvent, a
         });
     }
 }
+
+pub(super) fn exact_stop(state: &TurnState, document: &ActivityDocument) -> bool {
+    let Some(turn) = state.current_turn.as_ref() else {
+        return false;
+    };
+    state.phase == TurnPhase::Working
+        && turn.attention.is_none()
+        && state.source.kind == SourceKind::ProviderHook
+        && state.source.confidence == Confidence::Observed
+        && state
+            .diagnostic
+            .as_ref()
+            .is_some_and(|d| d.reason == "completion_evidence_pending")
+        && document.state.revision == state.revision
+        && document.last_provider_event_kind == Some(TurnEventKind::StopObserved)
+        && document.last_provider_event_provider.as_deref() == Some("claude")
+        && document.last_provider_event_turn_id == turn.provider_turn_id
+        && document.last_event_at == document.last_provider_event_at
+        && document.pending_attention.is_empty()
+        && document.overflow_attention.is_none()
+        // An interrupted or manually denied tool emits no result hook. A
+        // qualifying Stop of this turn still takes the live sample, which
+        // records the turn-end closure (#4369); background-task Stops do not.
+        && (document.open_tool_calls.is_empty()
+            || document.pending_completion.as_ref().is_some_and(|pending| {
+                pending.event.completion_candidate
+                    && pending.event.provider_turn_id.is_some()
+                    && pending.event.provider_turn_id == turn.provider_turn_id
+            }))
+}

@@ -196,8 +196,9 @@ A caller running in the target's current turn needs a separate worker so that
 the turn can finish.
 
 Before sending terminal input, clear checks provider attention, the mailbox, and
-the exact composer. For Claude, either new option also requires fresh native
-idle observations and checks the composer again before sending input. A
+the exact composer. An eligible quiet Claude Stop can satisfy the activity
+check. For Claude, either option also requires fresh native idle observations
+and checks the composer again before sending input. A
 `--wait-idle` clear that finds a Claude Stop without a post-Stop idle sample
 takes its own bounded sample, reused for one sampler interval, because serve
 samples only while a client polls.
@@ -325,18 +326,25 @@ matching id.
 `stop_hook_active_invalid`, `background_tasks_present`,
 `background_tasks_missing`, or `background_tasks_invalid`. Only `candidate`
 may accompany `completion_candidate: true`. Missing fields do not prove the
-absence of continuing hooks or background work. New producers and consumers
-must be upgraded together before using this optional event field.
+absence of continuing hooks or background work.
+`stop_hook_active_no_background_tasks` records a continuation Stop with an
+explicitly empty task list. `stop_hook_active` records active-hook evidence
+without a classified task list.
 
-When completion evidence remains pending for 300 seconds after the latest Stop
-or provider progress, every harness projects `phase: unknown`, inferred
-confidence, and diagnostic reason `completion_evidence_missing` in read views.
-The diagnostic includes the bounded quiet threshold, evidence timestamp, signal
-name, and optional candidate reason. Pending attention takes precedence.
-Reads leave activity snapshots, journals, revision, and completion history
-unchanged; control admission and lease renewal retain the stored working state.
-Fresh progress removes this uncertainty, and an admitted completion still
-produces normal waiting state. This rule does not infer completion or attention.
+After 300 seconds from the later of an accepted Stop or provider progress, read
+views project unresolved completion evidence as `phase: unknown` with inferred
+confidence and `completion_evidence_missing`. An observed Claude Stop for the
+exact runtime, generation, provider conversation, and open turn instead projects
+inferred `waiting` with `resolved_after_quiet_threshold` when either qualifying
+Stop classification proves an empty background task list. It requires no newer
+accepted activity, pending or overflow attention, open tool calls, unfinished
+activity transaction, or conflicting post-Stop provider observation.
+
+Both diagnostics include the bounded threshold, evidence timestamp, signal name,
+and optional candidate reason. Reads preserve the snapshot, journal, revision,
+and completion history. Fresh progress invalidates the inference. Guarded wake
+and clear can use the same evidence under their existing admission checks.
+Controller, deletion, and lease operations require their own evidence.
 
 Current idleness and prior turn outcome are separate facts. A stopped Claude
 turn may retain `completion_evidence_missing` or `claude_turn_outcome_unknown`
@@ -344,9 +352,9 @@ while a fresh structured provider idle observation permits a guarded wake.
 This requires the exact current runtime launch, generation and activity
 revision, an observation after the matching latest accepted Stop, age less
 than 30 seconds, no future timestamp and no pending attention or newer event.
-The observer must report `claude_agents_idle` / `waiting`; composer emptiness
-and quiet time cannot substitute. This send-only admission does not close the
-turn, change its outcome, write activity or relax controller/lease state.
+The observation path requires `claude_agents_idle` / `waiting`. The
+quiet-Stop path above can also admit guarded input. Both paths preserve the
+stored turn, its outcome, and controller and lease state.
 
 A tool call left open by an interrupt or manual denial does not prevent the
 admission sample when the Stop is a completion candidate for the current turn.
@@ -356,10 +364,10 @@ background tasks stays refused.
 
 Within the same bounded send attempt, an admitted idle proof survives aging at
 claimed/submit checks. Those checks still re-read the admitted runtime,
-generation, activity revision, turn and Stop, the current structured idle sample
-and ingress state. New busy/attention, newer work or a changed binding revokes
-admission; an earlier or future sample cannot replace it. The proof is ephemeral,
-never shared with another attempt and never evidence of prior turn completion.
+generation, activity revision, turn and Stop, the admitted evidence and
+ingress state. Busy or blocked provider evidence, newer work, attention, or a
+changed binding revokes admission. Each attempt gets its own ephemeral proof.
+A provider completion event supplies the prior turn outcome.
 
 See [guarded send recovery](specs/send-v1.md) for admission rechecks and the
 explicit preclaim `safe_to_retry` refusal metadata. A later accepted completion
@@ -583,10 +591,11 @@ Optional `diagnostic.reason` values are producer-owned allowlisted codes:
 `provider_projection_unavailable`, `runtime_activity_unhealthy`,
 `activity_state_unavailable`, `claude_turn_outcome_unknown`,
 `interrupted_suspected` (Codex only), `codex_progress_quiet`,
-`codex_startup_idle_unverified`, and `completion_evidence_missing`. Quiet diagnostics include only bounded
+`codex_startup_idle_unverified`, `completion_evidence_missing`, and
+`resolved_after_quiet_threshold`. Quiet diagnostics include only bounded
 `quiet_threshold_seconds`, `quiet_since`, and `quiet_signal` fields described
-above, plus the optional allowlisted `completion_candidate_reason`. They never
-prove completion, clear attention, or authorize input.
+above, plus the optional allowlisted `completion_candidate_reason`. Guards
+verify the underlying evidence under their admission fences.
 Free-form provider or runtime errors never cross the session-view or stream
 boundary.
 
@@ -811,8 +820,9 @@ callback to active parent work; a late background callback must not resurrect a
 genuinely waiting parent turn. Positive progress never clears pending attention.
 
 Completion candidates use Claude `Stop` with explicit `stop_hook_active: false`
-and an empty `background_tasks` array. Missing/malformed fields, active Stop
-hooks and background tasks remain non-final.
+and an empty `background_tasks` array. A continuation Stop with
+`stop_hook_active: true` and an empty array qualifies for quiet inference only.
+Missing or malformed fields and reported background tasks preclude inference.
 
 A candidate completes only with a fresh `claude-agents.v1`
 `claude_agents_idle` observation in the same runtime launch, generation and
@@ -827,20 +837,16 @@ the next accepted event materializes the same settled state before reduction.
 A guarded admission that finds the exact Stop without a stored post-Stop idle
 sample takes one live sample itself, because serve schedules sampling only while
 a client polls its session list. The sample is stored under the same runtime and
-revision fences and reused for one sampler interval; a busy, waiting,
-unavailable or unmatched result keeps the refusal.
+revision fences and reused for one sampler interval. A busy, blocked, or
+conflicting result rules out a quiet Stop.
 
 Later accepted work or a reentrant/parallel Stop invalidates the earlier revision.
 
 Busy, blocked, unavailable, stale, pre-Stop or mismatched observations never
-settle the candidate. With no structured idle, the turn stays open/pending until
-fresh matching idle, `StopFailure`, `Notification(idle_prompt)`, the next prompt
-or a runtime boundary. `StopFailure` and `idle_prompt` retain immediate completion.
-A raw Stop alone cannot prove other concurrently running Stop hooks will not
-continue the turn. Hooks from plugins, settings and skills are not enumerated
-or treated as proof of finality. These rules are covered with structured fixtures,
-including continued work and parallel/reentrant Stop hooks; no new live probe
-is claimed.
+settle the candidate. The stored turn stays open until matching idle,
+`StopFailure`, `Notification(idle_prompt)`, the next prompt, or a runtime
+boundary. `StopFailure` and `idle_prompt` complete immediately. A Stop with
+no later activity may support quiet inference after the five-minute window.
 
 A synchronous Claude `PostToolUse` hook can return `continue: false` to end
 the turn without a `Stop` callback. The stopping hook returns its decision to

@@ -1,6 +1,66 @@
 use super::test_clock::TestClock;
 use super::*;
+use crate::activity::state_view::claude_quiet::fixture;
 use pretty_assertions::assert_eq;
+
+#[test]
+fn claude_blocking_stop_continuation_resolves_after_quiet_threshold() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::freeze();
+    let (context, created) = test_session_for_agent(&tmp, AgentKind::Claude);
+    let record = &created.record;
+    activate_runtime(&context, record).unwrap();
+    fixture::blocking_stop(&context, record, &clock, false);
+
+    let dir = session_dir(&context, &record.id);
+    let snapshot = fs::read(dir.join(ACTIVITY_FILE)).unwrap();
+    let journal = fs::read(dir.join(ACTIVITY_JOURNAL_FILE)).unwrap();
+    clock.advance(Duration::from_secs(299));
+    let pending = state_for_view(&context, record).unwrap();
+    assert_eq!(pending.phase, TurnPhase::Working);
+    assert_eq!(
+        pending.diagnostic.unwrap().reason,
+        "completion_evidence_pending"
+    );
+
+    clock.advance(Duration::from_secs(1));
+    let waiting = activity_status(&context, &record.id).unwrap().turn_state;
+    assert_eq!(waiting.phase, TurnPhase::Waiting);
+    assert_eq!(waiting.source.confidence, Confidence::Inferred);
+    assert!(waiting.current_turn.is_none());
+    assert!(waiting.last_turn.is_none());
+    assert_eq!(waiting.revision, pending.revision);
+    assert_eq!(waiting.phase_changed_at, now());
+    let full = serde_json::to_value(&waiting).unwrap();
+    let stream = serde_json::to_value(stream_projection(&waiting)).unwrap();
+    let board = diagnostic_for_board(full["diagnostic"].as_object().unwrap()).unwrap();
+    for diagnostic in [&full["diagnostic"], &stream["diagnostic"], &board] {
+        assert_eq!(diagnostic["reason"], "resolved_after_quiet_threshold");
+        assert_eq!(diagnostic["quiet_threshold_seconds"], 300);
+        assert_eq!(
+            diagnostic["completion_candidate_reason"],
+            "stop_hook_active_no_background_tasks"
+        );
+    }
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(state_for_view(&context, record).unwrap(), waiting);
+    assert_eq!(fs::read(dir.join(ACTIVITY_FILE)).unwrap(), snapshot);
+    assert_eq!(fs::read(dir.join(ACTIVITY_JOURNAL_FILE)).unwrap(), journal);
+
+    assert_eq!(
+        controller_state_for_record(&context, record).unwrap().phase,
+        TurnPhase::Working
+    );
+    fixture::hook(
+        &context,
+        record,
+        json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"}),
+    );
+    assert_eq!(
+        state_for_view(&context, record).unwrap().phase,
+        TurnPhase::Working
+    );
+}
 
 #[test]
 fn missing_completion_has_uniform_read_only_uncertainty() {
@@ -79,7 +139,19 @@ fn claude_stop_diagnoses_safe_candidate_rejection_fields() {
         ),
         (
             json!({"stop_hook_active": true, "background_tasks": []}),
-            "stop_hook_active",
+            "stop_hook_active_no_background_tasks",
+        ),
+        (
+            json!({"stop_hook_active": true}),
+            "background_tasks_missing",
+        ),
+        (
+            json!({"stop_hook_active": true, "background_tasks": null}),
+            "background_tasks_invalid",
+        ),
+        (
+            json!({"stop_hook_active": true, "background_tasks": [{"description": "private-task-canary"}]}),
+            "background_tasks_present",
         ),
         (
             json!({"stop_hook_active": false}),
@@ -123,7 +195,11 @@ fn claude_stop_diagnoses_safe_candidate_rejection_fields() {
         assert_eq!(board["completion_candidate_reason"], reason);
         clock.advance(Duration::from_secs(301));
         let later = state_for_view(&context, &created.record).unwrap();
-        assert_eq!(later.phase, TurnPhase::Unknown);
+        let expected = match reason {
+            "candidate" | "stop_hook_active_no_background_tasks" => TurnPhase::Waiting,
+            _ => TurnPhase::Unknown,
+        };
+        assert_eq!(later.phase, expected);
         assert!(
             later.last_turn.is_none(),
             "Stop without structured idle cannot complete"

@@ -1735,7 +1735,8 @@ fn blocked_claim_is_eligible(
     crate::activity::state_for_view(context, record)
         .as_ref()
         .is_some_and(|activity| {
-            activity.phase == crate::activity::TurnPhase::Waiting
+            !crate::activity::state_view::claude_quiet::is_resolved(activity)
+                && activity.phase == crate::activity::TurnPhase::Waiting
                 && activity.revision == state.blocked_revision.unwrap_or_default()
                 && activity
                     .current_turn

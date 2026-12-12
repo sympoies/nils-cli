@@ -417,6 +417,33 @@ pub(super) fn completion_observed_at(
     Some(cached.observation.observed_at)
 }
 
+/// A same-revision provider observation can veto elapsed-time inference.
+pub(super) fn claude_stop_conflicts(
+    context: &CliContext,
+    record: &SessionRecord,
+    revision: u64,
+    stopped: Timestamp,
+    at: Timestamp,
+) -> bool {
+    let path = session_dir(context, &record.id).join(SHADOW_FILE);
+    let Some(cached) =
+        read_current(&path, record).filter(|cached| cached.activity_revision == Some(revision))
+    else {
+        return false;
+    };
+    let observation = cached.observation;
+    let Ok(observed) = observation.observed_at.parse::<Timestamp>() else {
+        return true;
+    };
+    let active = matches!(observation.projection.as_str(), "working" | "needs_input");
+    let conflicting = observation
+        .extra
+        .get(claude_agents::UNAVAILABLE_KEY)
+        .and_then(serde_json::Value::as_str)
+        == Some(claude_agents::Unavailable::ConflictingEntries.code());
+    observed > at || (observed >= stopped && (active || conflicting))
+}
+
 pub(super) fn turn_end_closure_recorded(
     context: &CliContext,
     record: &SessionRecord,

@@ -1529,7 +1529,9 @@ fn controller_activity_supersedes_lease(
     activity: &crate::activity::TurnState,
     lease_activity_identity_digest: &str,
 ) -> bool {
-    if activity_identity_digest(activity) == lease_activity_identity_digest {
+    if crate::activity::state_view::claude_quiet::is_resolved(activity)
+        || activity_identity_digest(activity) == lease_activity_identity_digest
+    {
         return false;
     }
     match activity.phase {

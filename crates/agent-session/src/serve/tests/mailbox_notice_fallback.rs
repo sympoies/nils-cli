@@ -11,6 +11,54 @@ pub(super) fn bind_idle(fixture: &WakeFixture) {
 }
 
 #[tokio::test]
+async fn quiet_blocking_stop_allows_one_mailbox_wake_only_without_an_open_tool() {
+    use crate::activity::state_view::claude_quiet::fixture::quiet_blocking_stop;
+
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
+    for (pending_tool, statuses, expect_wake) in [
+        (true, &[][..], false),
+        (false, &[][..], true),
+        (false, &["busy"][..], false),
+        (false, &["busy", "idle"][..], false),
+    ] {
+        let fixture = WakeFixture::new(AgentKind::Claude).await;
+        bind_transcript(&fixture);
+        let record = load_session_record(&fixture.state.context, "beta").unwrap();
+        activity::activate_runtime(&fixture.state.context, &record).unwrap();
+        quiet_blocking_stop(&fixture.state.context, &record, pending_tool);
+        let provider = fixture.temp.path().join("fake-claude");
+        let script = if statuses.is_empty() {
+            // An unavailable listing leaves the decision to Stop evidence.
+            "#!/bin/sh\nexit 1\n"
+        } else {
+            let listing: Vec<_> = statuses.iter()
+                .map(|status| json!({"sessionId": "provider-beta", "status": status}))
+                .collect();
+            fs::write(fixture.temp.path().join("listing.json"), json!(listing).to_string())
+                .unwrap();
+            "#!/bin/sh\nexec cat \"${0%/*}/listing.json\"\n"
+        };
+        fs::write(&provider, script).unwrap();
+        fs::set_permissions(&provider, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let _claude = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_BIN", provider.to_str().unwrap());
+
+        drain_coordination_notifications(fixture.state.clone()).await;
+        let receipt = notification_fixture(fixture.temp.path());
+        if !expect_wake {
+            assert_eq!(receipt["attempted_generation"], 0, "{receipt}");
+            fixture.assert_no_input("");
+        } else {
+            assert_eq!(receipt["state"], "prompt_submitted", "{receipt}");
+            dispatch_wake(&fixture).await;
+            let submissions = fs::read_to_string(fixture.temp.path().join("submissions")).unwrap();
+            assert_eq!(submissions.lines().count(), 1);
+        }
+    }
+}
+
+#[tokio::test]
 async fn claude_configuration_fallback_preserves_drafts_and_delivers_once() {
     use crate::send::claude_notice::attach::{self, Reason};
     let lock = GlobalStateLock::new();

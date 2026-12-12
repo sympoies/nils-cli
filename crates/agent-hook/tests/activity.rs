@@ -512,6 +512,28 @@ fn claude_prompt_id_is_correlated_as_the_provider_turn_id() {
         assert!(!stop_event.contains(secret), "leaked {secret}");
     }
 
+    let continuation = fixture.run_with_env(
+        &["dispatch", "--product", "claude", "--format", "json"],
+        Some(
+            r#"{"hook_event_name":"Stop","session_id":"claude-session-secret","prompt_id":"claude-prompt-secret","stop_hook_active":true,"background_tasks":[]}"#,
+        ),
+        &envs,
+    );
+    assert_eq!(
+        continuation.code,
+        0,
+        "stderr={}",
+        continuation.stderr_text()
+    );
+    let continued: serde_json::Value =
+        serde_json::from_slice(&fs::read(&input_path).unwrap()).unwrap();
+    assert_eq!(continued["provider_turn_id"], stop_json["provider_turn_id"]);
+    assert_ne!(continued["completion_candidate"], true);
+    assert_eq!(
+        continued["completion_candidate_reason"],
+        "stop_hook_active_no_background_tasks"
+    );
+
     // An explicit `turn_id` still wins, so a provider that grows the documented
     // field keeps its own identity instead of the fallback.
     let explicit = fixture.run_with_env(

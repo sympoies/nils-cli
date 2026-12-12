@@ -15,23 +15,49 @@ pub(crate) fn claude_stalled(
         })
 }
 
+pub(in crate::activity) const QUIET_SECONDS: i64 = 300;
+
+pub(in crate::activity) struct QuietWindow {
+    pub(super) since: jiff::Timestamp,
+    pub(super) deadline: jiff::Timestamp,
+    signal: &'static str,
+}
+
+impl QuietWindow {
+    pub(super) fn apply(self, state: &mut TurnState, phase: TurnPhase, reason: &str) {
+        let diagnostic = state.diagnostic.as_mut().expect("pending diagnostic");
+        diagnostic.reason = reason.into();
+        diagnostic.extra.extend([
+            ("quiet_threshold_seconds".into(), json!(QUIET_SECONDS)),
+            ("quiet_since".into(), json!(self.since.to_string())),
+            ("quiet_signal".into(), json!(self.signal)),
+        ]);
+        state.phase = phase;
+        state.phase_changed_at = self.deadline.to_string();
+        state.source.confidence = Confidence::Inferred;
+    }
+}
+
 /// Presentation only: a missing completion never grants control authority.
 pub(super) fn project(state: &mut TurnState, at: &str) {
+    if let Some(window) = at.parse().ok().and_then(|at| elapsed_window(state, at)) {
+        window.apply(state, TurnPhase::Unknown, "completion_evidence_missing");
+    }
+}
+
+pub(super) fn elapsed_window(state: &TurnState, at: jiff::Timestamp) -> Option<QuietWindow> {
     if state.phase != TurnPhase::Working
         || !state
             .diagnostic
             .as_ref()
             .is_some_and(|diagnostic| diagnostic.reason == "completion_evidence_pending")
     {
-        return;
+        return None;
     }
-    let Some(current) = state
+    let current = state
         .current_turn
         .as_ref()
-        .filter(|turn| turn.attention.is_none())
-    else {
-        return;
-    };
+        .filter(|turn| turn.attention.is_none())?;
     let mut since = current
         .last_progress_at
         .as_deref()
@@ -51,26 +77,13 @@ pub(super) fn project(state: &mut TurnState, at: &str) {
         since = &stop.observed_at;
         signal = "semantic_event.observed_at";
     }
-    let (Ok(since), Ok(at)) = (
-        since.parse::<jiff::Timestamp>(),
-        at.parse::<jiff::Timestamp>(),
-    ) else {
-        return;
-    };
-    let Ok(deadline) = since.checked_add(jiff::SignedDuration::from_secs(300)) else {
-        return;
-    };
-    if at < deadline {
-        return;
-    }
-    let diagnostic = state.diagnostic.as_mut().expect("pending diagnostic");
-    diagnostic.reason = "completion_evidence_missing".into();
-    diagnostic.extra.extend([
-        ("quiet_threshold_seconds".into(), json!(300)),
-        ("quiet_since".into(), json!(since.to_string())),
-        ("quiet_signal".into(), json!(signal)),
-    ]);
-    state.phase = TurnPhase::Unknown;
-    state.phase_changed_at = deadline.to_string();
-    state.source.confidence = Confidence::Inferred;
+    let since = since.parse::<jiff::Timestamp>().ok()?;
+    let deadline = since
+        .checked_add(jiff::SignedDuration::from_secs(QUIET_SECONDS))
+        .ok()?;
+    (at >= deadline).then_some(QuietWindow {
+        since,
+        deadline,
+        signal,
+    })
 }
