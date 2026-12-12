@@ -189,15 +189,56 @@ fn submit(
                     "paste placeholder changed or has adjacent input",
                     None,
                 ));
-            } else if let Ok(input) = send_submit::direct_composer_observation("claude", &pane)
-                && !input.is_empty()
-                && !send_submit::composer_holds("claude", &input, text)
-            {
-                return Err(CliError::runtime(
-                    "send-composer-mismatch",
-                    "composer contains different input",
-                    None,
-                ));
+            } else {
+                match send_submit::direct_composer_observation("claude", &pane) {
+                    Ok(input)
+                        if input.is_empty()
+                            || send_submit::composer_holds("claude", &input, text) => {}
+                    Ok(_) => {
+                        return Err(CliError::runtime(
+                            "send-composer-mismatch",
+                            "composer contains different input",
+                            None,
+                        ));
+                    }
+                    Err(send_submit::Unobserved::RegionNotSingleRow) => {
+                        // A multi-row composer is legitimate: a long paste
+                        // wraps over rows, and a multiline paste keeps its
+                        // own rows. Enter needs the region to reproduce the
+                        // pasted text exactly under one of the reads - the
+                        // indented rows joined by one space (a word wrap
+                        // replaces one space), the same rows joined by a
+                        // newline (the paste's own lines), or the rows
+                        // concatenated verbatim (a terminal hard wrap
+                        // consumes no space). A region that reproduces none
+                        // of them proves nothing.
+                        let rows = send_submit::claude_wrapped_input_rows(&pane);
+                        let verbatim = send_submit::claude_wrapped_raw_input(&pane);
+                        let reproduced = rows.as_ref().is_some_and(|rows| {
+                            send_submit::composer_holds("claude", &rows.join(" "), text)
+                                || send_submit::composer_holds("claude", &rows.join("\n"), text)
+                        }) || verbatim.as_deref().is_some_and(|joined| {
+                            send_submit::composer_holds("claude", joined, text)
+                        });
+                        if !reproduced {
+                            let (code, message) = if rows.is_some() || verbatim.is_some() {
+                                (
+                                    "send-composer-mismatch",
+                                    "composer contains different input",
+                                )
+                            } else {
+                                (
+                                    "send-composer-unobservable",
+                                    "multi-row composer cannot be read exactly; send or clear the draft first",
+                                )
+                            };
+                            return Err(CliError::runtime(code, message, None));
+                        }
+                    }
+                    // Other observation failures keep their current
+                    // behavior: only the multi-row gap is in scope here.
+                    Err(_) => {}
+                }
             }
             enter().map(|()| false)
         },

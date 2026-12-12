@@ -28,7 +28,54 @@ fn claude_wrapped_input(pane: &str) -> Option<String> {
     claude_input_rows(pane, true)
 }
 
+/// The logical composer rows of a wrapped region as the composer indents
+/// them: the first row after its prompt glyph and one separating space, and
+/// each continuation row after its two-space prefix, with trailing spaces
+/// trimmed. A word wrap replaces one space at the break, so these rows
+/// joined by one space are the pasted text; a multiline paste keeps its
+/// own rows, so joined by a newline they are the pasted text. A blank
+/// continuation row or a dialog footer makes the region unreadable.
+pub(crate) fn claude_wrapped_input_rows(pane: &str) -> Option<Vec<String>> {
+    claude_input_row_list(pane, true)
+}
+
+/// The region's rows concatenated exactly as the pane holds them. A
+/// terminal hard wrap splits the logical line across rows without a prefix
+/// and without consuming a space, and the styled capture preserves the
+/// occupied trailing spaces, so the verbatim rows are the pasted text
+/// itself when they reproduce it. Trailing spaces are Claude's padding, not
+/// input (the same tolerance `composer_holds` applies to the pasted text),
+/// so they are trimmed. A blank continuation row makes the region
+/// unreadable.
+pub(crate) fn claude_wrapped_raw_input(pane: &str) -> Option<String> {
+    let (plain, _) = styled_text(pane)?;
+    let lines: Vec<_> = plain.lines().collect();
+    let (region, footer) = claude_composer(&lines)?;
+    if footer.iter().any(|line| {
+        let lower = line.to_lowercase();
+        DIALOG_HINTS.iter().any(|hint| lower.contains(hint))
+    }) {
+        return None;
+    }
+    let after = region[0].trim_start().strip_prefix('❯')?;
+    let mut input = after
+        .strip_prefix([' ', '\u{a0}', '\u{2007}', '\u{202f}'])
+        .unwrap_or(after)
+        .to_owned();
+    for row in &region[1..] {
+        if row.trim().is_empty() {
+            return None;
+        }
+        input.push_str(row);
+    }
+    Some(input.trim_end_matches(' ').to_owned())
+}
+
 fn claude_input_rows(pane: &str, allow_wrapped: bool) -> Option<String> {
+    claude_input_row_list(pane, allow_wrapped).map(|rows| rows.join(" "))
+}
+
+fn claude_input_row_list(pane: &str, allow_wrapped: bool) -> Option<Vec<String>> {
     let (plain, _) = styled_text(pane)?;
     let lines: Vec<_> = plain.lines().collect();
     let (region, footer) = claude_composer(&lines)?;
@@ -41,20 +88,21 @@ fn claude_input_rows(pane: &str, allow_wrapped: bool) -> Option<String> {
         return None;
     }
     let after = region[0].trim_start().strip_prefix('❯')?;
-    let mut input = after
-        .strip_prefix([' ', '\u{a0}', '\u{2007}', '\u{202f}'])
-        .unwrap_or(after)
-        .trim_end_matches(' ')
-        .to_owned();
+    let mut rows = vec![
+        after
+            .strip_prefix([' ', '\u{a0}', '\u{2007}', '\u{202f}'])
+            .unwrap_or(after)
+            .trim_end_matches(' ')
+            .to_owned(),
+    ];
     for row in &region[1..] {
         let text = row.strip_prefix("  ")?.trim_end_matches(' ');
         if text.trim().is_empty() {
             return None;
         }
-        input.push(' ');
-        input.push_str(text);
+        rows.push(text.to_owned());
     }
-    Some(input)
+    Some(rows)
 }
 
 /// The extra-line count of one complete `[Pasted text #M +K lines]` marker, or
