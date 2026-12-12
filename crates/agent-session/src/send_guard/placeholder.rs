@@ -215,15 +215,22 @@ fn submit(
                         // of a hard break - a word wrap leaves the row short
                         // because the next word did not fit - so the
                         // space-joined read is not a read of a filled break.
+                        // The verbatim read stays available unless a short
+                        // pre-break row proves a word wrap: a terminal's own
+                        // character-level wrap leaves continuation rows
+                        // without the layout indentation, so the break
+                        // evidence cannot be read there and only the verbatim
+                        // read can reproduce a break that consumed no space.
                         // A region that reproduces none of the supported
                         // reads proves nothing.
                         let rows = send_submit::claude_wrapped_input_rows(&pane);
                         let verbatim = send_submit::claude_wrapped_raw_input(&pane);
-                        let hard = send_submit::claude_hard_wrapped(&pane) == Some(true);
+                        let hard_wrapped = send_submit::claude_hard_wrapped(&pane);
                         let reproduced = rows.as_ref().is_some_and(|rows| {
-                            (!hard && send_submit::composer_holds("claude", &rows.join(" "), text))
+                            (hard_wrapped != Some(true)
+                                && send_submit::composer_holds("claude", &rows.join(" "), text))
                                 || send_submit::composer_holds("claude", &rows.join("\n"), text)
-                        }) || (hard
+                        }) || (hard_wrapped != Some(false)
                             && verbatim.as_deref().is_some_and(|joined| {
                                 send_submit::composer_holds("claude", joined, text)
                             }));
