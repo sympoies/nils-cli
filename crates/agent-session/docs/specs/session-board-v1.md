@@ -97,14 +97,22 @@ Every board surface carries records with this shape. The record has no
   "reasoning_effort": null,
   "title": "Specify the session board",
   "title_state": {"activity": "Drafting the closed-ledger section"},
+  "codex_account": {
+    "state": "applied",
+    "selected_account": "acct-a",
+    "revision": 4,
+    "applied_runtime_id": "runtime-launch-id",
+    "next": {"account": "acct-b", "revision": 5, "state": "queued", "blocking_reason": "turn_active"}
+  },
   "turn_state": {
     "phase": "working",
     "phase_changed_at": "2030-01-01T00:00:00Z",
     "current_turn": {
+      "provider_turn_id": "turn-1",
       "last_progress_at": "2030-01-01T00:04:00Z",
       "attention": null
     },
-    "last_turn": {"outcome": "completed"},
+    "last_turn": {"provider_turn_id": "t0", "completed_at": "2030-01-01T00:00:00Z", "outcome": "completed"},
     "source": {"confidence": "authoritative"}
   },
   "state": "live",
@@ -172,16 +180,18 @@ the extension. A session with lineage and work looks like this:
 | Model | `reasoning_effort` | string or null | `SessionView.reasoning_effort`; `null` means unknown. |
 | Doing | `title` | string or null | `SessionView.title`. |
 | Doing | `title_state.activity` | string or null | `SessionView.title_state.activity`. `title_state` is `null` when retitle is disabled or unavailable (`SessionView.title_state` absent); otherwise it contains only `activity`. |
+| Progress | `codex_account` | object or null | `SessionView.codex_account`, projected like the `list` row member to `state`, `revision`, optional `selected_account` and `applied_runtime_id`, and optional `next` (`account`, `revision`, `state`, `blocking_reason`). Failure text is excluded. `null` when the view has none. |
 | Progress | `turn_state` | object or null | `SessionView.turn_state` (the [turn-state contract](../turn-state-contract.md)), projected to the allowlisted fields below. `null` when the session has no turn state. |
 | Progress | `turn_state.phase` | string | `TurnState.phase`: `starting`, `working`, `waiting`, `needs_input`, `unresponsive`, or `unknown`. |
 | Progress | `pane_response` | optional object | Latest `agent-session.pane-response.v1` event: `event: pane_unresponsive`, `operation: submit` or `clear`, `session_id`, `session_incarnation`, `started_at`, `observed_at`, and positive `bound_seconds`. Metadata only; retained after status clears. See [composer response observation](stale-drafts-v1.md#unresponsive-pane-observation). |
 | Progress | `unsubmitted_attempt` | optional true | The latest retained guarded or structured prompt may remain in the live composer, which is observably occupied or cannot be observed. JSON list rows expose the same signal. See [attempt read-back](send-v1.md#read-back-a-guarded-attempt). |
 | Progress | `turn_state.phase_changed_at` | string | `TurnState.phase_changed_at`. |
 | Progress | `turn_state.diagnostic` | optional object | Bounded reasons `completion_evidence_pending`, `completion_evidence_missing`, `codex_progress_quiet`, `codex_startup_idle_unverified`, or `codex_runtime_stopped`. The startup condition carries only its reason. Quiet reasons include `quiet_threshold_seconds: 300`, parseable `quiet_since`, and `quiet_signal` (`current_turn.last_progress_at`, `current_turn.started_at`, or `semantic_event.observed_at`). Completion reasons may include the allowlisted `completion_candidate_reason` enum. Unknown members are excluded. |
-| Progress | `turn_state.current_turn` | object or null | `TurnState.current_turn`, projected to `last_progress_at` and `attention`. |
+| Progress | `turn_state.current_turn` | object or null | `TurnState.current_turn`, projected to `provider_turn_id`, `last_progress_at` and `attention`. |
+| Progress | `turn_state.current_turn.provider_turn_id` | string or null | `CurrentTurn.provider_turn_id`. |
 | Progress | `turn_state.current_turn.last_progress_at` | string or null | `CurrentTurn.last_progress_at`. |
 | Progress | `turn_state.current_turn.attention` | object or null | `CurrentTurn.attention`, projected to `kind`, `requested_at`, optional nonnegative integer `pending_count`, and optional `certainty` (`exact` or `conservative`). Older inputs omit the new fields. |
-| Progress | `turn_state.last_turn` | object or null | `TurnState.last_turn`, projected to `outcome` and an optional allowlisted `provider_failure_kind` (`authentication`, `provider_capacity`, or `usage_exhausted`). |
+| Progress | `turn_state.last_turn` | object or null | `TurnState.last_turn`, projected to `provider_turn_id`, `completed_at`, `outcome` and an optional allowlisted `provider_failure_kind` (`authentication`, `provider_capacity`, or `usage_exhausted`). |
 | Progress | `auth_incident` | optional object | Typed provider authentication incident and notification receipts, bound to the current runtime directly or through a carried `auto_settle` schedule; see the [turn-state contract](../turn-state-contract.md#provider-authentication-incidents). Absent before an incident is observed. |
 | Progress | `auth_recovery` | optional object | Claude generation recovery outcome: `account`, `generation`, `state` (`re_verified`, `deferred_until_idle`, `restarted`, or `still_failing`), `provider_verified`, and optional `reason`. |
 | Progress | `auth_detection_health` | optional string | `structured`, `degraded_terminal_fallback`, `degraded_source_unavailable`, `degraded_store_unavailable`, or `degraded_queue_capacity`; absent before observation. Unrecognized values are omitted. |
@@ -201,10 +211,16 @@ the extension. A session with lineage and work looks like this:
 | Work | `work` | object or null | `SessionView.work`, projected to `{program, issues, inherited}` (provider references `{provider, repository, number}`); `null` for a session with no program or issue. The revision is not exposed. See [session-lineage-work-v1](session-lineage-work-v1.md#work). |
 | Reserved | `summary` | string or null | Reserved for the `agent-session.work-context.v1` `summary` (at most 240 UTF-8 bytes). v1 producers always emit `null`; v1 consumers accept a string or `null` and must not depend on it. |
 
+No `extensions` token advertises `codex_account` or the added `turn_state`
+identifiers (`current_turn.provider_turn_id`, `last_turn.provider_turn_id`,
+`last_turn.completed_at`). A producer predating them omits those members
+entirely; read that as unknown. A closed-ledger entry stored by an older
+producer is served by a current one with those members set to `null`.
+
 Any `SessionView` field not in this table is excluded, in particular
 `last_prompt`, transcripts, pane content, `attach_command`,
 `ssh_attach_command`, `tmux_session`, `prompt_file`, `log_file`, provider
-resume identity, Codex account data, work-context scopes and claims, mailbox
+resume identity, Codex failure text and credentials, work-context scopes and claims, mailbox
 counts and capabilities. The bounded `role`,
 `lineage`, and `work` objects above replace none of these: they name
 sessions and public provider references only. Unknown upstream

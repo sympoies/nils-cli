@@ -349,6 +349,11 @@ pub(crate) fn project_record(
         "reasoning_effort": nullable("reasoning_effort"),
         "title": nullable("title"),
         "title_state": title_state,
+        "codex_account": view
+            .get("codex_account")
+            .and_then(Value::as_object)
+            .map(project_codex_account)
+            .unwrap_or(Value::Null),
         "turn_state": turn_state,
         "state": state,
         "runtime_status": status,
@@ -519,6 +524,32 @@ fn project_work(view: &Map<String, Value>) -> Value {
     })
 }
 
+/// Allowlisted `codex_account` subset, shaped like the `list` row member: the
+/// optional members are omitted when absent. Failure text is never projected.
+fn project_codex_account(account: &Map<String, Value>) -> Value {
+    let copy = |projected: &mut Value, source: &Map<String, Value>, key: &str| {
+        if let Some(value) = source.get(key).filter(|value| value.is_string()) {
+            projected[key] = value.clone();
+        }
+    };
+    let mut projected = json!({
+        "state": account.get("state").filter(|value| value.is_string()).cloned().unwrap_or(Value::Null),
+        "revision": account.get("revision").filter(|value| value.is_u64()).cloned().unwrap_or(Value::Null),
+    });
+    copy(&mut projected, account, "selected_account");
+    copy(&mut projected, account, "applied_runtime_id");
+    if let Some(next) = account.get("next").and_then(Value::as_object) {
+        let mut next_projected = json!({
+            "revision": next.get("revision").filter(|value| value.is_u64()).cloned().unwrap_or(Value::Null),
+        });
+        for key in ["account", "state", "blocking_reason"] {
+            copy(&mut next_projected, next, key);
+        }
+        projected["next"] = next_projected;
+    }
+    projected
+}
+
 /// Allowlisted `turn_state` subset; unknown upstream fields are dropped.
 fn project_turn_state(turn_state: &Map<String, Value>) -> Value {
     let pick = |object: &Map<String, Value>, key: &str| {
@@ -534,6 +565,7 @@ fn project_turn_state(turn_state: &Map<String, Value>) -> Value {
     let current_turn = object(turn_state, "current_turn")
         .map(|current| {
             json!({
+                "provider_turn_id": pick(&current, "provider_turn_id"),
                 "last_progress_at": pick(&current, "last_progress_at"),
                 "attention": object(&current, "attention")
                     .map(|attention| {
@@ -555,7 +587,11 @@ fn project_turn_state(turn_state: &Map<String, Value>) -> Value {
         .unwrap_or(Value::Null);
     let last_turn = object(turn_state, "last_turn")
         .map(|last| {
-            let mut projected = json!({ "outcome": pick(&last, "outcome") });
+            let mut projected = json!({
+                "provider_turn_id": pick(&last, "provider_turn_id"),
+                "completed_at": pick(&last, "completed_at"),
+                "outcome": pick(&last, "outcome"),
+            });
             if let Some(kind @ ("authentication" | "provider_capacity" | "usage_exhausted")) =
                 last.get("provider_failure_kind").and_then(Value::as_str)
             {
@@ -611,10 +647,11 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
-    const RECORD_KEYS: [&str; 25] = [
+    const RECORD_KEYS: [&str; 26] = [
         "agent_profile",
         "close_reason",
         "closed_at",
+        "codex_account",
         "created_at",
         "cwd",
         "last_terminal_activity_at",
@@ -679,7 +716,6 @@ mod tests {
             "last_prompt_continuity": "token",
             "startup": {"state": "ready"},
             "auto_resume": {"enabled": false},
-            "codex_account": {"state": "unsupported"},
             "work_context_state": "claimed",
             "claim_id": "claim",
             "claim_expires_at": "2030-01-01T01:00:00Z",
@@ -687,6 +723,19 @@ mod tests {
             "coordination_conflict_severity": "warning",
             "coordination_available": true,
             "orchestration": {"group": "g"}
+        });
+        view["codex_account"] = json!({
+            "schema_version": "agent-session.codex-account.v1",
+            "supported": true,
+            "applicable": true,
+            "state": "applied",
+            "selected_account": "acct-a",
+            "effective_account": "acct-a",
+            "selection_source": "explicit",
+            "revision": 4,
+            "applied_runtime_id": "runtime-launch-id",
+            "failure_reason": "hidden",
+            "next": {"account": "acct-b", "revision": 5, "state": "queued", "failure_reason": "hidden", "blocking_reason": "turn_active"}
         });
         view["last_message"] = json!({"role": "assistant", "text": "synthetic response"});
         view["turn_state"] = json!({
@@ -698,7 +747,7 @@ mod tests {
             "semantic_event": {"kind": "tool"},
             "diagnostic": {"code": "x"},
             "current_turn": {
-                "provider_turn_id": "turn-secret",
+                "provider_turn_id": "turn-1",
                 "started_at": "2030-01-01T00:00:00Z",
                 "last_progress_at": "2030-01-01T00:04:00Z",
                 "attention": {"kind": "approval", "requested_at": "2030-01-01T00:03:00Z", "pending_count": 2, "certainty": "exact"},
@@ -751,14 +800,22 @@ mod tests {
                 "reasoning_effort": null,
                 "title": "Specify the session board",
                 "title_state": {"activity": "Drafting the closed-ledger section"},
+                "codex_account": {
+                    "state": "applied",
+                    "selected_account": "acct-a",
+                    "revision": 4,
+                    "applied_runtime_id": "runtime-launch-id",
+                    "next": {"account": "acct-b", "revision": 5, "state": "queued", "blocking_reason": "turn_active"}
+                },
                 "turn_state": {
                     "phase": "working",
                     "phase_changed_at": "2030-01-01T00:00:00Z",
                     "current_turn": {
+                        "provider_turn_id": "turn-1",
                         "last_progress_at": "2030-01-01T00:04:00Z",
                         "attention": {"kind": "approval", "requested_at": "2030-01-01T00:03:00Z", "pending_count": 2, "certainty": "exact"}
                     },
-                    "last_turn": {"outcome": "completed"},
+                    "last_turn": {"provider_turn_id": "t0", "completed_at": "2030-01-01T00:00:00Z", "outcome": "completed"},
                     "source": {"confidence": "authoritative"}
                 },
                 "state": "live",
