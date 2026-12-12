@@ -13,6 +13,8 @@ include!(concat!(
 #[path = "../../../tests/guarded_send/native_composer.rs"]
 mod native_composer;
 
+mod cleanup_budget;
+
 struct Budget {
     _scope: crate::send::test_budget::Scope,
     retry: Duration,
