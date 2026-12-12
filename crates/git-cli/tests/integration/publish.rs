@@ -1,6 +1,7 @@
 use crate::common;
 use common::{GitCliHarness, git, init_bare_remote, init_repo};
 use nils_test_support::cmd::{CmdOutput, run_with};
+use nils_test_support::fs::write_executable;
 use nils_test_support::git::{commit_file, git_output};
 use pretty_assertions::{assert_eq, assert_ne};
 use serde_json::Value;
@@ -525,7 +526,10 @@ fn push_explicit_lease_refuses_when_remote_moved_even_after_fetch() {
             "json",
         ],
     );
-    assert_ne!(output.code, 0, "the stale-lease push must be refused");
+    assert_eq!(
+        output.code, 65,
+        "the stale-lease push must be refused with exit 65"
+    );
 
     let json = parse_json(&output);
     assert_eq!(json["ok"], false);
@@ -545,7 +549,7 @@ fn push_explicit_lease_refuses_when_remote_moved_even_after_fetch() {
         repo.path(),
         &["push", &format!("--force-with-lease=feat/topic:{expected}")],
     );
-    assert_ne!(text.code, 0);
+    assert_eq!(text.code, 65);
     let stderr = text.stderr_text();
     assert!(
         stderr.contains(&moved),
@@ -579,7 +583,10 @@ fn push_explicit_lease_refuses_when_the_remote_ref_is_absent() {
             "json",
         ],
     );
-    assert_ne!(output.code, 0, "the stale-lease push must be refused");
+    assert_eq!(
+        output.code, 65,
+        "the stale-lease push must be refused with exit 65"
+    );
 
     let json = parse_json(&output);
     assert_eq!(json["ok"], false);
@@ -606,7 +613,7 @@ fn push_explicit_lease_refuses_when_the_remote_ref_is_absent() {
         repo.path(),
         &["push", &format!("--force-with-lease=feat/topic:{expected}")],
     );
-    assert_ne!(text.code, 0);
+    assert_eq!(text.code, 65);
     let stderr = text.stderr_text();
     assert!(
         stderr.contains("absent"),
@@ -615,6 +622,46 @@ fn push_explicit_lease_refuses_when_the_remote_ref_is_absent() {
     assert!(
         stderr.contains(&expected),
         "text-mode stderr names the expected SHA, got: {stderr}"
+    );
+}
+
+#[test]
+fn push_explicit_lease_other_failures_stay_git_push_failed() {
+    let harness = GitCliHarness::new();
+    let (repo, remote) = repo_with_published_main();
+    let expected = publish_then_amend(repo.path(), "feat/topic");
+    // The remote still holds the expected value, so the lease matches and Git
+    // attempts the update; a server-side pre-receive hook refuses it. The
+    // post-failure read then sees the expected value again: a readable remote
+    // holding the expected value is not a lease mismatch, so the failure keeps
+    // the generic push code instead of being reclassified.
+    write_executable(
+        &remote.path().join("hooks").join("pre-receive"),
+        "#!/bin/sh\necho 'refused by the test pre-receive hook' >&2\nexit 1\n",
+    );
+
+    let output = harness.run(
+        repo.path(),
+        &[
+            "push",
+            &format!("--force-with-lease=feat/topic:{expected}"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_ne!(output.code, 0, "the hook refusal must fail the push");
+
+    let json = parse_json(&output);
+    assert_eq!(json["ok"], false);
+    assert_eq!(
+        json["error"]["code"], "git-push-failed",
+        "a hook refusal while the remote holds the expected value stays the \
+         generic push failure, got: {json}"
+    );
+    assert_eq!(
+        rev_parse(remote.path(), "refs/heads/feat/topic"),
+        expected,
+        "the refused push leaves the remote where it is"
     );
 }
 

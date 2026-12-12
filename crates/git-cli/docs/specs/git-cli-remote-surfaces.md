@@ -145,10 +145,13 @@ and refuses with `lease-expected-mismatch` only when the observed value
 really differs. `observed` is the value read after the rejection, not
 necessarily the value at rejection time; it is `null` when the ref no longer
 exists, and `null` details plus the generic `git-push-failed` when the remote
-cannot be read at all. A push that fails for any other reason — a hook,
-authentication, or the network — stays `git-push-failed` even when the remote
-moved. The expected value must be a full 40- or 64-character hex object id;
-an abbreviated SHA is ambiguous locally and may not resolve on the remote.
+cannot be read at all. The attribution does not depend on the reason for the
+failure: a push refused by a hook, by authentication, or by the network is
+reported as `lease-expected-mismatch` when the remote is readable and holds a
+value other than the expected one, and as `git-push-failed` when the remote
+still holds the expected value or cannot be read. The expected value must be
+a full 40- or 64-character hex object id; an abbreviated SHA is ambiguous
+locally and may not resolve on the remote.
 
 The result gains `expected_remote_sha`: the normalized SHA for the explicit
 form, including on dry runs, and `null` for the bare form and for no lease.
