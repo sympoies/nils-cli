@@ -25,7 +25,8 @@ commands close that gap by making the safe cases provable rather than inferred.
 ## `git-cli push`
 
 ```text
-git-cli push [--remote <name>] [--bootstrap] [--force-with-lease]
+git-cli push [--remote <name>] [--bootstrap]
+             [--force-with-lease[=<ref>:<expected-sha>]]
              [--dry-run] [--format text|json]
 ```
 
@@ -64,6 +65,12 @@ Refusals:
 | `remote-has-no-branches` | the remote advertises no refs, so `--bootstrap` is the route |
 | `bootstrap-remote-not-empty` | `--bootstrap` was passed but the remote already has refs |
 | `bootstrap-conflicting-flag` | `--bootstrap` was combined with `--force-with-lease` |
+| `lease-missing-expected` | `--force-with-lease=<ref>` was passed without the `:<expected-sha>` part |
+| `lease-ref-invalid` | the explicit lease's `<ref>` is empty |
+| `lease-sha-invalid` | the expected value is not a full 40- or 64-character hex object id |
+| `lease-conflicting-flag` | both lease forms were passed, or the same form twice |
+| `lease-ref-mismatch` | the explicit lease's `<ref>` does not name the checked-out branch |
+| `lease-expected-mismatch` | Git rejected the explicit lease and the remote was read to hold a different value |
 | `remote-unreadable` | `--bootstrap` could not list the remote's refs, so emptiness is unproven |
 | `unknown-remote` | `<remote>` is not configured |
 
@@ -113,6 +120,42 @@ ignored. `default_branch` is `null` in the result, and `bootstrapped` is `true`.
 When the ordinary path fails only because the remote is empty, the refusal is
 `remote-has-no-branches` and names this flag, instead of the generic hint to
 cache a remote head that cannot exist yet.
+
+### Explicit lease
+
+`--force-with-lease=<ref>:<expected-sha>` pins the push to one exact remote
+value. The bare form compares the remote against the local remote-tracking
+ref, and that ref moves whenever a concurrent `git fetch` runs: a reviewer-
+gated workflow grants a push "with lease pinned to `<expected-sha>`", but an
+implicit lease enforces whatever the tracking ref holds at push time, which is
+not necessarily the value that was approved. The explicit form is the same
+fence the raw-git wording already uses.
+
+`<ref>` declares the caller's intent only: it must name the checked-out
+branch — `<branch>` or `refs/heads/<branch>` — and is refused otherwise
+(`lease-ref-mismatch`) before any network call or mutation. It never chooses
+the destination: the refspec stays
+`refs/heads/<branch>:refs/heads/<branch>`, and Git receives the normalized
+`--force-with-lease=refs/heads/<branch>:<sha>` with the lowercase full SHA,
+which Git's own compare-and-swap enforces. The command never pre-checks the
+lease and never parses Git's rejection prose to decide the lease was stale.
+
+When Git rejects the explicit lease, the command reads the remote once more
+and refuses with `lease-expected-mismatch` only when the observed value
+really differs. `observed` is the value read after the rejection, not
+necessarily the value at rejection time; it is `null` when the ref no longer
+exists, and `null` details plus the generic `git-push-failed` when the remote
+cannot be read at all. A push that fails for any other reason — a hook,
+authentication, or the network — stays `git-push-failed` even when the remote
+moved. The expected value must be a full 40- or 64-character hex object id;
+an abbreviated SHA is ambiguous locally and may not resolve on the remote.
+
+The result gains `expected_remote_sha`: the normalized SHA for the explicit
+form, including on dry runs, and `null` for the bare form and for no lease.
+`forced` stays `true` for both lease forms, and the bare form still passes
+the literal `--force-with-lease` to Git. The empty expected value (`<ref>:`)
+is the bootstrap create-only lease and is refused here as `lease-sha-invalid`;
+offering it in this form would need its own design.
 
 ## `git-cli sync-default`
 
@@ -209,8 +252,11 @@ The commands accept `--format text|json` and use the shared workspace envelope:
 
 `push` returns `branch`, `remote`, `remote_branch`, `refspec`, `head`,
 `default_branch`, `pushed`, `dry_run`, `created_remote_branch`, `bootstrapped`,
-`upstream`, and `forced`. `default_branch` is `null` exactly when
-`bootstrapped` is `true`.
+`upstream`, `forced`, and `expected_remote_sha`. `default_branch` is `null`
+exactly when `bootstrapped` is `true`. `expected_remote_sha` is always
+present: it is `null` for the bare form and for no lease, and the normalized
+lowercase expected SHA for `--force-with-lease=<ref>:<expected-sha>`,
+including on dry runs.
 
 `sync-default` returns `default_branch`, `remote`, `remote_ref`,
 `previous_head`, `new_head`, `strategy`, `already_current`, `fast_forward`,

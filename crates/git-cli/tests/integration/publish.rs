@@ -2,7 +2,7 @@ use crate::common;
 use common::{GitCliHarness, git, init_bare_remote, init_repo};
 use nils_test_support::cmd::{CmdOutput, run_with};
 use nils_test_support::git::{commit_file, git_output};
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 use serde_json::Value;
 use std::path::Path;
 use tempfile::TempDir;
@@ -443,6 +443,288 @@ fn push_still_refuses_the_default_branch_once_the_head_is_cached() {
     assert_eq!(
         parse_json(&refused)["error"]["code"],
         "refuse-default-branch"
+    );
+}
+
+// ---------------------------------------------------- explicit push lease
+
+/// Publish `branch`, then amend the local head so a plain push would be
+/// refused as non-fast-forward and only a forced push can move the remote
+/// branch. Returns the published head that the lease pins.
+fn publish_then_amend(repo: &Path, branch: &str) -> String {
+    publish_branch(repo, branch);
+    let published = rev_parse(repo, "HEAD");
+    commit_file(repo, "topic.txt", "one\n", "add topic");
+    git(repo, &["commit", "--amend", "-q", "-m", "amend topic"]);
+    assert_ne!(
+        rev_parse(repo, "HEAD"),
+        published,
+        "the amend moved the head"
+    );
+    published
+}
+
+#[test]
+fn push_explicit_lease_overwrites_when_remote_matches() {
+    let harness = GitCliHarness::new();
+    let (repo, remote) = repo_with_published_main();
+    let published = publish_then_amend(repo.path(), "feat/topic");
+
+    let output = harness.run(
+        repo.path(),
+        &[
+            "push",
+            &format!("--force-with-lease=feat/topic:{published}"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(output.code, 0, "stderr: {}", output.stderr_text());
+
+    let json = parse_json(&output);
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["data"]["forced"], true);
+    assert!(
+        json["data"].get("expected_remote_sha").is_some(),
+        "the field is always present, got: {}",
+        json["data"]
+    );
+    assert_eq!(json["data"]["expected_remote_sha"], published);
+    assert_eq!(
+        rev_parse(remote.path(), "refs/heads/feat/topic"),
+        rev_parse(repo.path(), "HEAD"),
+        "the lease matched, so the amended head overwrote the remote branch"
+    );
+}
+
+#[test]
+fn push_explicit_lease_refuses_when_remote_moved_even_after_fetch() {
+    let harness = GitCliHarness::new();
+    let (repo, remote) = repo_with_published_main();
+    publish_branch(repo.path(), "feat/topic");
+    let expected = rev_parse(repo.path(), "HEAD");
+    // The remote moves to a new head while this checkout has not fetched.
+    let moved = advance_remote_branch(remote.path(), "feat/topic");
+    assert_ne!(expected, moved);
+    // A concurrent fetch moves the tracking ref that the implicit lease reads,
+    // so a bare `--force-with-lease` would now accept overwriting the moved
+    // head. The explicit form must still pin the caller's value.
+    git(repo.path(), &["fetch", "origin"]);
+    commit_file(repo.path(), "topic.txt", "one\n", "add topic");
+    git(
+        repo.path(),
+        &["commit", "--amend", "-q", "-m", "amend topic"],
+    );
+
+    let output = harness.run(
+        repo.path(),
+        &[
+            "push",
+            &format!("--force-with-lease=feat/topic:{expected}"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_ne!(output.code, 0, "the stale-lease push must be refused");
+
+    let json = parse_json(&output);
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["error"]["code"], "lease-expected-mismatch");
+    assert_eq!(json["error"]["details"]["ref"], "refs/heads/feat/topic");
+    assert_eq!(json["error"]["details"]["expected"], expected);
+    assert_eq!(json["error"]["details"]["observed"], moved);
+    assert_eq!(
+        rev_parse(remote.path(), "refs/heads/feat/topic"),
+        moved,
+        "the refused push leaves the remote where it is"
+    );
+
+    // Text mode prints only message and hint, so the message itself must name
+    // the observed remote SHA.
+    let text = harness.run(
+        repo.path(),
+        &["push", &format!("--force-with-lease=feat/topic:{expected}")],
+    );
+    assert_ne!(text.code, 0);
+    let stderr = text.stderr_text();
+    assert!(
+        stderr.contains(&moved),
+        "text-mode stderr names the observed remote SHA, got: {stderr}"
+    );
+    assert!(
+        stderr.contains(&expected),
+        "text-mode stderr names the expected SHA, got: {stderr}"
+    );
+}
+
+#[test]
+fn push_explicit_lease_refuses_when_the_remote_ref_is_absent() {
+    let harness = GitCliHarness::new();
+    let (repo, remote) = repo_with_published_main();
+    let expected = publish_then_amend(repo.path(), "feat/topic");
+    // The remote branch is deleted while this checkout still holds the lease's
+    // expected value. The post-failure remote read then reports the ref as
+    // absent, and `observed` is null rather than a stale SHA.
+    git(
+        remote.path(),
+        &["update-ref", "-d", "refs/heads/feat/topic"],
+    );
+
+    let output = harness.run(
+        repo.path(),
+        &[
+            "push",
+            &format!("--force-with-lease=feat/topic:{expected}"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_ne!(output.code, 0, "the stale-lease push must be refused");
+
+    let json = parse_json(&output);
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["error"]["code"], "lease-expected-mismatch");
+    assert_eq!(json["error"]["details"]["ref"], "refs/heads/feat/topic");
+    assert_eq!(json["error"]["details"]["expected"], expected);
+    assert_eq!(
+        json["error"]["details"]["observed"],
+        Value::Null,
+        "the remote ref no longer exists, so observed is null"
+    );
+    let remote_ref = git_output(
+        remote.path(),
+        &["rev-parse", "--verify", "refs/heads/feat/topic"],
+    );
+    assert!(
+        !remote_ref.status.success(),
+        "the refused push does not recreate the deleted remote branch"
+    );
+
+    // Text mode prints only message and hint; the absent form names both the
+    // word "absent" and the expected SHA.
+    let text = harness.run(
+        repo.path(),
+        &["push", &format!("--force-with-lease=feat/topic:{expected}")],
+    );
+    assert_ne!(text.code, 0);
+    let stderr = text.stderr_text();
+    assert!(
+        stderr.contains("absent"),
+        "text-mode stderr reports the absent ref, got: {stderr}"
+    );
+    assert!(
+        stderr.contains(&expected),
+        "text-mode stderr names the expected SHA, got: {stderr}"
+    );
+}
+
+#[test]
+fn push_explicit_lease_refuses_a_ref_other_than_the_checked_out_branch() {
+    let harness = GitCliHarness::new();
+    let (repo, remote) = repo_with_published_main();
+    publish_branch(repo.path(), "feat/topic");
+    let published = rev_parse(repo.path(), "HEAD");
+    commit_file(repo.path(), "topic.txt", "one\n", "add topic");
+
+    let output = harness.run(
+        repo.path(),
+        &[
+            "push",
+            &format!("--force-with-lease=other:{published}"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_ne!(output.code, 0);
+
+    let json = parse_json(&output);
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["error"]["code"], "lease-ref-mismatch");
+    assert_eq!(json["error"]["details"]["lease_ref"], "other");
+    assert_eq!(json["error"]["details"]["branch"], "feat/topic");
+    assert_eq!(
+        rev_parse(remote.path(), "refs/heads/feat/topic"),
+        published,
+        "the refusal happens before any push"
+    );
+}
+
+#[test]
+fn push_bare_lease_still_uses_the_tracking_ref() {
+    let harness = GitCliHarness::new();
+    let (repo, remote) = repo_with_published_main();
+    let published = publish_then_amend(repo.path(), "feat/topic");
+
+    let output = harness.run(
+        repo.path(),
+        &["push", "--force-with-lease", "--format", "json"],
+    );
+    assert_eq!(output.code, 0, "stderr: {}", output.stderr_text());
+
+    let json = parse_json(&output);
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["data"]["forced"], true);
+    assert!(
+        json["data"].get("expected_remote_sha").is_some(),
+        "the field is always present, even for the bare form"
+    );
+    assert_eq!(json["data"]["expected_remote_sha"], Value::Null);
+    assert_eq!(
+        rev_parse(remote.path(), "refs/heads/feat/topic"),
+        rev_parse(repo.path(), "HEAD"),
+        "the tracking ref still matched, so the bare lease overwrote the branch"
+    );
+    assert_ne!(rev_parse(repo.path(), "HEAD"), published);
+}
+
+#[test]
+fn push_dry_run_explicit_lease_reports_without_contacting_the_remote() {
+    let harness = GitCliHarness::new();
+    let (repo, remote) = repo_with_published_main();
+    publish_branch(repo.path(), "feat/topic");
+    let published = rev_parse(repo.path(), "HEAD");
+    commit_file(repo.path(), "topic.txt", "one\n", "add topic");
+
+    let output = harness.run(
+        repo.path(),
+        &[
+            "push",
+            &format!("--force-with-lease=feat/topic:{published}"),
+            "--dry-run",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(output.code, 0, "stderr: {}", output.stderr_text());
+
+    let json = parse_json(&output);
+    assert_eq!(json["data"]["dry_run"], true);
+    assert_eq!(json["data"]["pushed"], false);
+    assert_eq!(json["data"]["forced"], true);
+    assert_eq!(json["data"]["expected_remote_sha"], published);
+    assert_eq!(
+        rev_parse(remote.path(), "refs/heads/feat/topic"),
+        published,
+        "a dry run publishes nothing"
+    );
+}
+
+#[test]
+fn push_help_shows_the_explicit_lease_form() {
+    let harness = GitCliHarness::new();
+    let (repo, _remote) = repo_with_published_main();
+
+    let output = harness.run(repo.path(), &["push", "--help"]);
+    assert_eq!(output.code, 0, "stderr: {}", output.stderr_text());
+
+    let stdout = output.stdout_text();
+    assert!(
+        stdout.contains("--force-with-lease=<ref>:<expected-sha>"),
+        "help shows the explicit form, got: {stdout}"
+    );
+    assert!(
+        stdout.contains("Example:"),
+        "help shows an example, got: {stdout}"
     );
 }
 
