@@ -4,8 +4,8 @@
 ### Result
 
 - The pending fragment of #4429 (2026-12-12, git-cli push force-with-lease)
-  reports 537/537 local-fast git-cli tests, but the retained gate record in PR
-  #4660 reports 538/538 at both the feature and repair heads; this entry
+  reports 537/537 local-fast git-cli tests, but the retained gate record in
+  PR #4660 reports 538/538 at both the feature and repair heads; this entry
   records the correction because a fragment already on the default branch is
   immutable in a PR.
 
