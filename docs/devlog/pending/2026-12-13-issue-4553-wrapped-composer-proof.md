@@ -7,22 +7,15 @@
   proves the wrapped logical text reproduces the pasted text before Enter; a
   composer holding different input, or one that cannot be read, is refused
   instead of receiving Enter.
-- Three exact reads cover the legitimate multi-row shapes, each gated by the
-  break evidence: indented rows joined by one space (a word wrap, which leaves
-  the pre-break row short because the next word did not fit), the same rows
-  joined by a newline (a multiline paste), and the rows concatenated verbatim
-  with the two-space layout prefix stripped (a terminal hard wrap, whose break
-  consumed no space; this read stands unless a short pre-break row proves a
-  word wrap, so a terminal's own character-level wrap - whose continuation rows
-  carry no layout prefix - is still proven exactly); trailing padding is not
-  input.
-- A paste that differs from a hard-wrapped composer by the one space a word
-  wrap would have consumed is refused: a filled non-final row is the evidence
-  of a hard break, so the space-joined read is not a read of that break.
-- The same break evidence gates the newline-joined read: a hard break consumes
-  neither a space nor a newline, so a multiline paste whose newline lands on a
-  filled hard break is not proven by the row structure and is refused instead
-  of matched.
+- The logical text of a multi-row composer is read from the terminal itself:
+  `capture-pane -J` rejoins wrapped rows and keeps the written trailing
+  spaces, so in the joined capture a row break is the input's own newline and
+  a space at a row edge is real input. No break has to be inferred from the
+  padded row structure, where an indented word wrap, a hard break, and a real
+  space at a wrap edge are the same bytes. Enter needs the joined read to
+  reproduce the pasted text exactly; a capture that cannot be read exactly, or
+  that holds different input, is refused - a false refusal is acceptable, a
+  false accept is not.
 
 ### Why / context
 
@@ -61,6 +54,21 @@
   spanning the pane with composer rows padded to the same width, and the send
   fixtures' rules now span the pane they declare; the real-tmux queued and
   stuck multiline sends pass again under the measurement.
+- Review round 3 replaced the row-structure reads with the terminal's own
+  join. An isolated tmux 3.6 probe showed a styled `-p -e -N -T` capture
+  cannot tell a terminal wrap from a hard break: the wrap of one logical line
+  `P` + two real spaces + `y` and an explicit newline with indentation are
+  byte-identical rows, and a short row cannot establish a word wrap when both
+  words fit. `-p -J` distinguishes them - it joins the wrap and preserves the
+  two real spaces. The red fixtures for both reviewer shapes (the real-space
+  wrap paste missing its two spaces; the wide short rows matched by a
+  space-joined read of an input whose own newline separates them) were
+  recorded against the previous head first; the joined read refuses both and
+  still submits the paired exact pastes once. The send fixtures now model the
+  terminal's own wrap geometry and what a `-J` capture reports for a stated
+  pane. False-refusal classes that would need more heuristics (claude-drawn
+  wraps, leading spaces on continuation rows, real trailing spaces against
+  padding) are follow-up issue material, not this PR.
 
 ### Links
 

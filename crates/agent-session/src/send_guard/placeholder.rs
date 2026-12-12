@@ -1,5 +1,5 @@
 //! Ownership is local to one paste after an observed empty admission.
-use super::{Admission, GuardArgs, capture_styled, observation};
+use super::{Admission, GuardArgs, capture_joined, capture_styled, observation};
 use crate::{CliContext, CliError, SessionRecord, send_submit};
 use serde_json::json;
 use std::{
@@ -204,49 +204,29 @@ fn submit(
                     Err(send_submit::Unobserved::RegionNotSingleRow) => {
                         // A multi-row composer is legitimate: a long paste
                         // wraps over rows, and a multiline paste keeps its
-                        // own rows. Enter needs the region to reproduce the
-                        // pasted text exactly under a read the break
-                        // evidence supports - the indented rows joined by
-                        // one space (a word wrap replaces one space), the
-                        // same rows joined by a newline (the paste's own
-                        // lines), or the rows concatenated verbatim (a
-                        // terminal hard wrap consumes no space). A non-final
-                        // row filled to the content width is the evidence
-                        // of a hard break - a word wrap leaves the row short
-                        // because the next word did not fit - so the
-                        // space-joined read is not a read of a filled break.
-                        // The same filled rows gate the newline-joined read:
-                        // a hard break consumes neither a space nor a
-                        // newline, so when every non-final row is filled the
-                        // paste's newline at a filled break is not proven by
-                        // the row structure and the paste's own lines cannot
-                        // be read there.
-                        // The verbatim read stays available unless a short
-                        // pre-break row proves a word wrap: a terminal's own
-                        // character-level wrap leaves continuation rows
-                        // without the layout indentation, so the break
-                        // evidence cannot be read there and only the verbatim
-                        // read can reproduce a break that consumed no space.
-                        // A region that reproduces none of the supported
-                        // reads proves nothing.
-                        let rows = send_submit::claude_wrapped_input_rows(&pane);
-                        let verbatim = send_submit::claude_wrapped_raw_input(&pane);
-                        let hard_wrapped = send_submit::claude_hard_wrapped(&pane);
-                        let reproduced = rows.as_ref().is_some_and(|rows| {
-                            (hard_wrapped != Some(true)
-                                && send_submit::composer_holds("claude", &rows.join(" "), text))
-                                || (hard_wrapped != Some(true)
-                                    && send_submit::composer_holds(
-                                        "claude",
-                                        &rows.join("\n"),
-                                        text,
-                                    ))
-                        }) || (hard_wrapped != Some(false)
-                            && verbatim.as_deref().is_some_and(|joined| {
-                                send_submit::composer_holds("claude", joined, text)
-                            }));
+                        // own rows. The terminal's own join is the only
+                        // source that reads it: `capture-pane -J` rejoins
+                        // wrapped rows and preserves the written spaces, so
+                        // the joined region's rows are the composer's logical
+                        // rows - a row break there is the input's own newline,
+                        // and the spaces a wrap left at a row edge are real
+                        // input. Row structure inferred from a padded capture
+                        // cannot make that distinction: an indented word wrap
+                        // and a hard break are the same bytes, and a real
+                        // space at a wrap edge is indistinguishable from the
+                        // layout indentation. So Enter needs the joined read
+                        // to reproduce the pasted text exactly; a capture
+                        // that cannot be read, or that holds different input,
+                        // is refused - a false refusal is acceptable, a false
+                        // accept is not.
+                        let joined = capture_joined(tmux, &target, navigation.remaining())
+                            .as_deref()
+                            .and_then(send_submit::claude_joined_input);
+                        let reproduced = joined.as_deref().is_some_and(|input| {
+                            send_submit::composer_holds("claude", input, text)
+                        });
                         if !reproduced {
-                            let (code, message) = if rows.is_some() || verbatim.is_some() {
+                            let (code, message) = if joined.is_some() {
                                 (
                                     "send-composer-mismatch",
                                     "composer contains different input",

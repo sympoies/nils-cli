@@ -32,10 +32,14 @@ fn wrapped_layout(fixture: &Fixture, width: usize, input: &str) {
         pane.push_str(&format!("{row:<cells$}\n", cells = width - 2));
     }
     pane.push_str(&format!("{border}\n  status"));
+    // The terminal's own joined view of the same state: the wrapped rows
+    // rejoin into the logical input, and the input's own newlines stay as
+    // row breaks. A -J capture reports this view, not the padded image.
+    let joined = format!("{border}\n❯ {input}\n{border}\n  status");
     std::fs::write(
         fixture.root().join("captured-layout"),
         serde_json::to_vec(&serde_json::json!({
-            "input": input, "pane": pane, "start": [2, 1],
+            "input": input, "pane": pane, "joined": joined, "start": [2, 1],
             "before_end": [1 + rows.last().unwrap().len(), rows.len()],
             "prefix_end": [2 + rows.last().unwrap().len(), rows.len()]
         }))
@@ -92,11 +96,22 @@ fn unreadable_wrapped_composer_is_refused_without_enter() {
     live(&fixture, &["bare-composer"]);
     wrapped_layout(&fixture, 80, TEXT);
     // A blank row inside the region makes the wrapped logical text unreadable.
+    // The corruption lives in the pane itself, so the terminal's joined view
+    // of the same state carries it too: -J rejoins flagged wrap continuations,
+    // it does not erase a blank row.
     let path = fixture.root().join("captured-layout");
     let mut snapshot: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let pane = snapshot["pane"].as_str().unwrap().to_string();
     snapshot["pane"] = pane.replacen("\n  ", "\n  \n  ", 1).into();
+    let mut joined: Vec<String> = snapshot["joined"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    joined.insert(1, String::new());
+    snapshot["joined"] = serde_json::Value::String(joined.join("\n"));
     std::fs::write(path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
     let output = fixture.send_text(Some(TEXT), &[]);
     let value = fixture.refused(&output, "send-composer-unobservable");
@@ -174,6 +189,54 @@ fn hard_wrapped_composer_refuses_a_multiline_paste_at_its_hard_break() {
     assert_eq!(enter_presses(&fixture), 0);
 }
 
+/// The reviewer's isolated tmux 3.6 probe, as a fixture: one logical line
+/// `P + TWO REAL SPACES + y` (P = 78 x's) that the terminal wraps at the
+/// 80-column boundary, with no layout prefix on the continuation row - the
+/// continuation's leading spaces are real input. Under `-p -e -N -T` this
+/// state and an explicit newline with indentation are byte-identical, and a
+/// row-structure read cannot tell them apart. The terminal's own join
+/// (`capture-pane -J`) is the only source that distinguishes them, so a
+/// paste missing the two real spaces is refused with zero Enter.
+#[test]
+fn real_space_wrap_composer_refuses_a_paste_missing_the_real_spaces() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer", "wrap-80", "raw-wrap"]);
+    // Hold the composer at P + two real spaces + y while the paste is P+y.
+    std::fs::write(
+        fixture.root().join("paste-replacement"),
+        format!("{}  y", "x".repeat(78)),
+    )
+    .unwrap();
+    let text = format!("{}y", "x".repeat(78));
+    let output = fixture.send_text(Some(&text), &[]);
+    let value = fixture.refused(&output, "send-composer-mismatch");
+    assert_eq!(value["error"]["details"]["pasted"], true);
+    assert!(submissions(&fixture).is_empty());
+    assert_eq!(enter_presses(&fixture), 0);
+}
+
+/// The paired one-Enter case at the same terminal-wrap geometry: the paste
+/// holds the two real spaces the composer shows, and the joined capture
+/// reproduces the paste exactly - one Enter.
+#[test]
+fn real_space_wrap_composer_holding_its_paste_submits_once() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer", "wrap-80", "raw-wrap"]);
+    let text = format!("{}  y", "x".repeat(78));
+    let output = fixture.send_text(Some(&text), &[]);
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["data"]["submission"]["outcome"],
+        "submitted"
+    );
+    assert_eq!(
+        submissions(&fixture),
+        [serde_json::to_string(&text).unwrap()]
+    );
+    assert_eq!(composer(&fixture), "");
+    assert_eq!(enter_presses(&fixture), 1);
+}
+
 /// The short form of the same hole: on a narrow pane the composer holds
 /// `alphabeta` hard wrapped over two filled-capacity rows, and the send
 /// pastes `alpha` + LF + `beta`. Joining the rows by a newline reproduces the
@@ -191,7 +254,9 @@ fn hard_wrapped_composer_refuses_a_short_multiline_paste_at_its_wrap() {
     std::fs::write(
         fixture.root().join("captured-layout"),
         serde_json::to_vec(&serde_json::json!({
-            "input": "alphabeta", "pane": pane, "start": [2, 1],
+            "input": "alphabeta", "pane": pane,
+            "joined": "───────\n❯ alphabeta\n───────\n  status",
+            "start": [2, 1],
             "before_end": [5, 2], "prefix_end": [6, 2]
         }))
         .unwrap(),
@@ -216,7 +281,9 @@ fn hard_wrapped_composer_holding_a_short_pasted_text_submits_once() {
     std::fs::write(
         fixture.root().join("captured-layout"),
         serde_json::to_vec(&serde_json::json!({
-            "input": "alphabeta", "pane": pane, "start": [2, 1],
+            "input": "alphabeta", "pane": pane,
+            "joined": "───────\n❯ alphabeta\n───────\n  status",
+            "start": [2, 1],
             "before_end": [5, 2], "prefix_end": [6, 2]
         }))
         .unwrap(),
@@ -267,4 +334,36 @@ fn multiline_paste_holding_its_own_rows_submits_once() {
     );
     assert_eq!(composer(&fixture), "");
     assert_eq!(enter_presses(&fixture), 1);
+}
+
+/// A short row cannot establish a word wrap when both words fit: on the wide
+/// pane the two short rows are the input's own newline, so a space-joined
+/// read fabricates input the composer never held. The paste `alpha` +
+/// space + `beta` against composer `alpha` + LF + `beta` is refused with
+/// zero Enter; the paired one-Enter case is the multiline paste above.
+#[test]
+fn wide_rows_composer_refuses_a_paste_joined_with_a_space() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer"]);
+    // The same wide pane as the paired submission: both rows short.
+    let pane =
+        "────────────────────────────\n❯ alpha\n  beta\n────────────────────────────\n  status";
+    std::fs::write(
+        fixture.root().join("captured-layout"),
+        serde_json::to_vec(&serde_json::json!({
+            "input": "alpha\nbeta", "pane": pane, "start": [2, 1],
+            "before_end": [5, 2], "prefix_end": [6, 2]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    // The composer keeps its own `alpha` + LF + `beta` while the send pastes
+    // `alpha` + space + `beta`: the space-joined read of the two short rows
+    // would fabricate the paste from input the composer never held.
+    std::fs::write(fixture.root().join("paste-replacement"), "alpha\nbeta").unwrap();
+    let output = fixture.send_text(Some("alpha beta"), &[]);
+    let value = fixture.refused(&output, "send-composer-mismatch");
+    assert_eq!(value["error"]["details"]["pasted"], true);
+    assert!(submissions(&fixture).is_empty());
+    assert_eq!(enter_presses(&fixture), 0);
 }

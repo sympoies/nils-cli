@@ -1,7 +1,6 @@
 //! Exact composer observation, retaining dim styling for native empty hints.
 use super::{
-    CLAUDE_QUEUED_HINT, DIALOG_HINTS, PASTE_PLACEHOLDERS, claude_box, claude_composer,
-    codex_composer, compact,
+    CLAUDE_QUEUED_HINT, DIALOG_HINTS, PASTE_PLACEHOLDERS, claude_composer, codex_composer, compact,
 };
 use unicode_width::UnicodeWidthChar;
 
