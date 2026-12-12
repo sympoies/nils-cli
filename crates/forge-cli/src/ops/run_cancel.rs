@@ -17,11 +17,13 @@ const READ_TIMEOUT: Duration = Duration::from_secs(15);
 struct Run {
     id: u64,
     head_sha: String,
-    head_branch: String,
+    // A deleted fork nulls the run head fields; the fence refuses them as an
+    // ownership mismatch, not as an invalid response.
+    head_branch: Option<String>,
     status: String,
     conclusion: Option<String>,
     html_url: String,
-    head_repository: Repo,
+    head_repository: Option<Repo>,
     pull_requests: Vec<Pr>,
 }
 #[derive(Deserialize)]
@@ -156,8 +158,11 @@ fn fence(run: &Run, pr: &Value, args: &RunCancelArgs) -> Result<(), ForgeError> 
     }
     if run.id != args.run_id
         || pr_repo.is_empty()
-        || !run.head_repository.full_name.eq_ignore_ascii_case(pr_repo)
-        || run.head_branch != pr_ref
+        || !run
+            .head_repository
+            .as_ref()
+            .is_some_and(|repo| repo.full_name.eq_ignore_ascii_case(pr_repo))
+        || run.head_branch.as_deref() != Some(pr_ref)
         || (!run.pull_requests.is_empty() && !run.pull_requests.iter().any(|p| p.number == args.pr))
     {
         return Err(invalid(

@@ -480,7 +480,9 @@ head matches `--expected-head` (`pr_head_mismatch`), the run belongs to that
 pull request's head repository and branch (`run_pr_mismatch`), and the run
 head differs from the expected head (`run_is_current_head`: only a superseded
 run can be cancelled, with no override). A run that already completed is a
-no-op success with outcome `already_completed`.
+no-op success with outcome `already_completed`. A run from a deleted fork,
+where the provider reports a null head repository or branch, is refused by the
+same ownership fence rather than as an invalid response.
 
 The guard is not atomic with the write: the pull request is read after the
 run and immediately before the single `POST .../actions/runs/<run-id>/cancel`
