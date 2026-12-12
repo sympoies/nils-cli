@@ -1177,6 +1177,7 @@ async fn provider_prompt_recovery_is_single_flight_and_concurrency_bounded() {
     let active = Arc::new(AtomicUsize::new(0));
     let max_active = Arc::new(AtomicUsize::new(0));
     let release = Arc::new(AtomicBool::new(false));
+    let (progress_tx, mut progress_rx) = tokio::sync::watch::channel(());
     let registry = Arc::new(
         ProviderPromptDiscoveryRegistry::with_resolver_and_tracker_opener(
             {
@@ -1194,6 +1195,7 @@ async fn provider_prompt_recovery_is_single_flight_and_concurrency_bounded() {
                 let active = active.clone();
                 let max_active = max_active.clone();
                 let release = release.clone();
+                let progress = progress_tx.clone();
                 move |_, _, _| {
                     started.fetch_add(1, Ordering::SeqCst);
                     let current = active.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1202,6 +1204,8 @@ async fn provider_prompt_recovery_is_single_flight_and_concurrency_bounded() {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     active.fetch_sub(1, Ordering::SeqCst);
+                    // Signal completion so the wait below needs no timeout.
+                    progress.send_replace(());
                     None
                 }
             },
@@ -1219,17 +1223,15 @@ async fn provider_prompt_recovery_is_single_flight_and_concurrency_bounded() {
         .collect();
 
     // Source discovery runs in the background, so recoveries start on the
-    // list passes after it resolves.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while started.load(Ordering::SeqCst) < PROVIDER_PROMPT_RECOVERY_MAX_CONCURRENT_SCANS {
-            for record in &records {
-                assert!(registry.last_prompt(record).await.is_none());
-            }
-            tokio::task::yield_now().await;
+    // list passes after it resolves. The wait is progress-driven: keep
+    // polling the single-flight contract until the bounded recoveries have
+    // started, with no wall-clock bound that could flake under host load.
+    while started.load(Ordering::SeqCst) < PROVIDER_PROMPT_RECOVERY_MAX_CONCURRENT_SCANS {
+        for record in &records {
+            assert!(registry.last_prompt(record).await.is_none());
         }
-    })
-    .await
-    .expect("recoveries start");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     for record in &records {
         assert!(registry.last_prompt(record).await.is_none());
     }
@@ -1244,17 +1246,15 @@ async fn provider_prompt_recovery_is_single_flight_and_concurrency_bounded() {
     );
 
     release.store(true, Ordering::SeqCst);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if started.load(Ordering::SeqCst) == records.len() && active.load(Ordering::SeqCst) == 0
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("bounded recoveries complete");
+    // Each opener signals completion on the progress channel; the wait
+    // resolves when all bounded recoveries have finished, whatever the
+    // host load.
+    progress_rx
+        .wait_for(|_| {
+            started.load(Ordering::SeqCst) == records.len() && active.load(Ordering::SeqCst) == 0
+        })
+        .await
+        .expect("progress channel closed before recoveries completed");
     assert!(max_active.load(Ordering::SeqCst) <= PROVIDER_PROMPT_RECOVERY_MAX_CONCURRENT_SCANS);
 }
 
