@@ -258,19 +258,33 @@ fn codex_notice_wrapped_header_cleans_owned_paste_after_idle_conflict() {
 }
 
 #[test]
-fn codex_notice_wrapped_header_preserves_paste_when_cleanup_budget_expires() {
+fn codex_notice_wrapped_header_preserves_paste_when_cleanup_is_slow() {
     let (fixture, input) = wrapped_notice_fixture(false);
     fs::write(fixture.root().join("start-after-paste"), "").unwrap();
     fs::write(fixture.root().join("slow-cleanup-roundtrip"), "").unwrap();
-    let started = std::time::Instant::now();
+    // The slow cleanup makes the hold budget expire mid-cleanup and the paste
+    // must survive the refusal. The deterministic budget-expiry receipt is
+    // pinned by codex_notice_cleanup_with_expired_budget_preserves_paste in
+    // src/send_guard/tests/transaction/cleanup_budget.rs; this test keeps the
+    // end-to-end coverage without a wall-clock floor.
     let output = fixture.notice(&[]);
-    assert!(started.elapsed() >= std::time::Duration::from_secs(15));
     let receipt = fixture.refused(&output, "send-session-not-idle");
     assert_eq!(receipt["error"]["details"]["cleared"], false);
     assert_eq!(composer(&fixture), input);
     assert!(!fixture.root().join("submissions").exists());
+    let calls = fixture.calls();
+    let first_paste = calls
+        .iter()
+        .position(|call| call[0] == "paste-buffer")
+        .expect("the guarded send pastes the notice");
     assert!(
-        fixture.calls().iter().all(|call| {
+        calls[first_paste..]
+            .iter()
+            .any(|call| call[0] == "capture-pane"),
+        "the cleanup must attempt an observation after the paste"
+    );
+    assert!(
+        calls.iter().all(|call| {
             call[0] != "send-keys" || call.last().is_none_or(|key| key != "BSpace")
         })
     );

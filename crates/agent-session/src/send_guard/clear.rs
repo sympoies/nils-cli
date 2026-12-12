@@ -61,15 +61,29 @@ impl Admission<'_> {
     }
 
     pub(super) fn clear_pasted(&self, text: &str, observed_paste: bool) -> (Option<String>, bool) {
+        let deadline = Instant::now()
+            + if self.record.agent == "codex" && self.args.notice_envelope {
+                // The wrapped notice proof needs multiple cursor observations.
+                crate::send::guarded_hold_budget(self.record, true)
+            } else {
+                CLEAR_BUDGET
+            };
+        self.clear_pasted_until(text, observed_paste, deadline)
+    }
+
+    /// Run one cleanup against an explicit hold deadline, so tests can pin the
+    /// budget-expiry receipt with an already-expired deadline instead of racing
+    /// a wall-clock floor. [`Self::clear_pasted`] forwards here with the
+    /// shipped budget selection.
+    pub(super) fn clear_pasted_until(
+        &self,
+        text: &str,
+        observed_paste: bool,
+        deadline: Instant,
+    ) -> (Option<String>, bool) {
         let cleanup = Admission {
             stopped_idle: &Default::default(),
-            deadline: Instant::now()
-                + if self.record.agent == "codex" && self.args.notice_envelope {
-                    // The wrapped notice proof needs multiple cursor observations.
-                    crate::send::guarded_hold_budget(self.record, true)
-                } else {
-                    CLEAR_BUDGET
-                },
+            deadline,
             context: self.context,
             record: self.record,
             args: self.args,
