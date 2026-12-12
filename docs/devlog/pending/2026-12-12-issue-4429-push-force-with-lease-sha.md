@@ -3,13 +3,13 @@
 
 ### Result
 
-- git-cli push accepts --force-with-lease=<ref>:<expected-sha>, pinning the
+- git-cli push accepts `--force-with-lease=<ref>:<expected-sha>`, pinning the
   lease to one exact remote value; the bare --force-with-lease form is
   byte-for-byte unchanged.
 - <ref> must name the checked-out branch; anything else refuses as
   lease-ref-mismatch before any network call, and the destination refspec is
   always refs/heads/<branch>:refs/heads/<branch>.
-- Git enforces the fence via --force-with-lease=refs/heads/<branch>:<sha>; a
+- Git enforces the fence via `--force-with-lease=refs/heads/<branch>:<sha>`; a
   stale lease refuses as lease-expected-mismatch (exit 65) with details {ref,
   expected, observed} after a confirmed post-failure remote read.
 - The push JSON result always includes expected_remote_sha (the normalized
