@@ -45,7 +45,7 @@ pub(in crate::activity) fn resolution(
     let stopped = document.last_provider_event_at.as_deref()?.parse().ok()?;
     if document.provider_session_id.as_ref() != Some(&conversation)
         || document.last_provider_event_turn_id.as_ref() != Some(turn_id)
-        || super::super::claude_attention::tool_calls_overflowed(turn)
+        || super::super::claude_attention::tool_call_tracking_incomplete(turn)
         || super::super::shadow::claude_stop_conflicts(context, record, state.revision, stopped, at)
     {
         return None;

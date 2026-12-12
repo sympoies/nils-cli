@@ -6,7 +6,9 @@ pub(crate) use crate::activity::tests::test_clock::TestClock;
 pub(crate) fn hook(context: &CliContext, record: &SessionRecord, mut raw: Value) {
     let runtime_id = &record.runtime.as_ref().unwrap().launch_id;
     raw["session_id"] = json!(record.provider_resume.as_ref().unwrap().session_id);
-    raw["prompt_id"] = json!("blocking-stop-turn");
+    if raw.get("prompt_id").is_none() {
+        raw["prompt_id"] = json!("blocking-stop-turn");
+    }
     let input = normalize_provider_hook(AgentKind::Claude, None, runtime_id, &raw)
         .unwrap()
         .unwrap();

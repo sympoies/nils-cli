@@ -173,6 +173,57 @@ async fn quiet_stop_does_not_wake_after_an_unmatched_tool_was_evicted() {
 }
 
 #[tokio::test]
+async fn quiet_stop_does_not_wake_after_late_progress_drops_an_unmatched_tool() {
+    use crate::activity::state_view::claude_quiet::fixture::{TestClock, hook, quiet_blocking_stop};
+
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
+    let fixture = WakeFixture::new(AgentKind::Claude).await;
+    bind_transcript(&fixture);
+    let context = &fixture.state.context;
+    let record = load_session_record(context, "beta").unwrap();
+    activity::activate_runtime(context, &record).unwrap();
+    let before = jiff::Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_secs(305))
+        .unwrap();
+    {
+        let clock = TestClock::freeze_at(&before.to_string());
+        let ingest = |raw| hook(context, &record, raw);
+        ingest(json!({"hook_event_name": "UserPromptSubmit", "prompt_id": "prompt-a"}));
+        ingest(json!({"hook_event_name": "Stop", "prompt_id": "prompt-a",
+            "stop_hook_active": false, "background_tasks": []}));
+        clock.advance(Duration::from_secs(2));
+        ingest(json!({"hook_event_name": "PreToolUse", "prompt_id": "prompt-a",
+            "tool_name": "Bash", "tool_use_id": "call-a1", "tool_input": {"command": "true"}}));
+        ingest(json!({"hook_event_name": "PreToolUse", "prompt_id": "prompt-b",
+            "tool_name": "Bash", "tool_use_id": "call-b1", "tool_input": {"command": "true"}}));
+        ingest(json!({"hook_event_name": "PostToolUse", "prompt_id": "prompt-b",
+            "tool_name": "Bash", "tool_use_id": "call-b1"}));
+        clock.advance(Duration::from_secs(2));
+        ingest(json!({"hook_event_name": "Stop", "prompt_id": "prompt-a",
+            "stop_hook_active": true, "background_tasks": []}));
+    }
+    let provider = fixture.temp.path().join("fake-claude");
+    fs::write(&provider, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&provider, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let _claude = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_BIN", provider.to_str().unwrap());
+
+    drain_coordination_notifications(fixture.state.clone()).await;
+    let receipt = notification_fixture(fixture.temp.path());
+    assert_eq!(receipt["attempted_generation"], 0, "{receipt}");
+    fixture.assert_no_input("");
+    assert_ne!(
+        activity::state_for_view(context, &record).unwrap().phase,
+        activity::TurnPhase::Waiting
+    );
+    quiet_blocking_stop(context, &record, false);
+    assert_eq!(
+        activity::state_for_view(context, &record).unwrap().phase,
+        activity::TurnPhase::Waiting
+    );
+}
+
+#[tokio::test]
 async fn claude_configuration_fallback_preserves_drafts_and_delivers_once() {
     use crate::send::claude_notice::attach::{self, Reason};
     let lock = GlobalStateLock::new();
