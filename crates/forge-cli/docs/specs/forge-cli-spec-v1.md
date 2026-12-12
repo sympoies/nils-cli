@@ -471,6 +471,25 @@ refused with `run-not-awaiting-approval`; GitLab is unsupported.
 See [workflow run reruns](forge-run-rerun-v1.md) for identity-scoped GitHub
 reruns, current PR-head fencing, single-write semantics, and attempt/job receipts.
 
+### `run cancel`
+
+`run cancel <run-id> --pr <number> --expected-head <sha>` cancels one
+superseded GitHub workflow run. Before requesting cancellation it reads the
+run and then the pull request, and refuses unless the pull request's current
+head matches `--expected-head` (`pr_head_mismatch`), the run belongs to that
+pull request's head repository and branch (`run_pr_mismatch`), and the run
+head differs from the expected head (`run_is_current_head`: only a superseded
+run can be cancelled, with no override). A run that already completed is a
+no-op success with outcome `already_completed`.
+
+The guard is not atomic with the write: the pull request is read after the
+run and immediately before the single `POST .../actions/runs/<run-id>/cancel`
+request, but a push landing between that read and the write cannot be
+excluded. The command requests `/cancel` only, never `/force-cancel`, and
+never replays the write; a failed receipt read within
+`--receipt-timeout-secs` (default 10) is reported in the receipt and never
+fails the command. GitLab and local targets are unsupported.
+
 ### `workflow dispatch`
 
 See [publication and administration](forge-publication-admin-v1.md#workflow-dispatch) for this contract.

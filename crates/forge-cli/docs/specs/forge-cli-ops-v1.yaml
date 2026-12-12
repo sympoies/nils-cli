@@ -416,6 +416,21 @@ operations:
     output:
       data: { provider: github, repository: string, run_id: integer, head_sha: string, actor: string, selection: "enum<all|failed|job>", selected_job: nullable<integer>, previous_attempt: integer, rerun_requested: bool, receipt_status: "enum<observed|pending|superseded>", receipt_error: nullable<string>, attempt: nullable<integer>, url: string, attempt_url: nullable<string>, jobs: "list<{id,name,html_url}>" }
 
+  - id: run.cancel
+    schema_version: cli.forge-cli.run.cancel.v1
+    summary: Cancel one superseded GitHub workflow run fenced by the PR and its current head.
+    inputs:
+      - { name: run-id, type: positive-integer, required: true }
+      - { name: --pr, type: positive-integer, required: true }
+      - { name: --expected-head, type: full-sha, required: true }
+      - { name: --receipt-timeout-secs, type: integer, default: 10 }
+    validations: []
+    backends:
+      github:
+        - { program: gh, argv: [api, "repos/<repo>/actions/runs/<run-id>/cancel", --method, POST], notes: "Reads the run then the PR, then fences the PR current head, run ownership (branch, repository, association), and that the run is superseded. Only /cancel is used, never /force-cancel. One write, never replayed; a completed run is a no-op; bounded receipt reads never replay it and a failed receipt read never fails the command." }
+    output:
+      data: { provider: github, repository: string, run_id: integer, pr: integer, run_head_sha: string, current_head: string, prior_status: string, status: string, conclusion: nullable<string>, outcome: "enum<cancelled|completed|pending|already_completed>", cancel_requested: bool, receipt_error: nullable<string>, url: string }
+
   - id: workflow.dispatch
     schema_version: cli.forge-cli.workflow.dispatch.v1
     summary: Dispatch a GitHub workflow with literal string inputs and explicit ref.

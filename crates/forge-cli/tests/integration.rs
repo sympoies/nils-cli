@@ -64,6 +64,7 @@ mod integration {
     mod repo_security;
     mod repo_view;
     mod required_check_gate;
+    mod run_cancel;
     mod run_rerun;
     mod search;
     mod security_code_scanning;

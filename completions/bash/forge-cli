@@ -529,6 +529,9 @@ _forge__cli() {
             forge__cli__help__run,approve)
                 cmd="forge__cli__help__run__approve"
                 ;;
+            forge__cli__help__run,cancel)
+                cmd="forge__cli__help__run__cancel"
+                ;;
             forge__cli__help__run,rerun)
                 cmd="forge__cli__help__run__rerun"
                 ;;
@@ -1420,6 +1423,9 @@ _forge__cli() {
             forge__cli__run,approve)
                 cmd="forge__cli__run__approve"
                 ;;
+            forge__cli__run,cancel)
+                cmd="forge__cli__run__cancel"
+                ;;
             forge__cli__run,help)
                 cmd="forge__cli__run__help"
                 ;;
@@ -1428,6 +1434,9 @@ _forge__cli() {
                 ;;
             forge__cli__run__help,approve)
                 cmd="forge__cli__run__help__approve"
+                ;;
+            forge__cli__run__help,cancel)
+                cmd="forge__cli__run__help__cancel"
                 ;;
             forge__cli__run__help,help)
                 cmd="forge__cli__run__help__help"
@@ -4137,7 +4146,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__run)
-            opts="rerun approve"
+            opts="rerun approve cancel"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4151,6 +4160,20 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__run__approve)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__help__run__cancel)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -12667,7 +12690,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__run)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help rerun approve help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help rerun approve cancel help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12762,8 +12785,62 @@ _forge__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        forge__cli__run__cancel)
+            opts="-h --pr --expected-head --receipt-timeout-secs --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --pr)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --expected-head)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --receipt-timeout-secs)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --remote)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --provider)
+                    COMPREPLY=($(compgen -W "github gitlab local" -- "${cur}"))
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --repo)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         forge__cli__run__help)
-            opts="rerun approve help"
+            opts="rerun approve cancel help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12777,6 +12854,20 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__run__help__approve)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__run__help__cancel)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
