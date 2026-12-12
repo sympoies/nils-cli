@@ -15,6 +15,7 @@ pub(super) fn project(diagnostic: &ActivityDiagnosticView) -> Option<StreamActiv
         diagnostic.reason.as_str(),
         "completion_evidence_pending"
             | "completion_evidence_missing"
+            | super::state_view::claude_quiet::RESOLVED
             | "attention_authority_mismatch"
             | "provider_projection_unavailable"
             | "runtime_activity_unhealthy"

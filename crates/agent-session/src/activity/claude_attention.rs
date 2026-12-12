@@ -48,6 +48,11 @@ pub(super) fn late_claude_attention_for_closed_turn(
 // interrupt emit no hook at all, so they end only the same way.
 
 const MAX_OPEN_TOOL_CALLS: usize = 64;
+const TOOL_CALL_TRACKING_INCOMPLETE: &str = "tool_call_tracking_incomplete";
+
+pub(super) fn tool_call_tracking_incomplete(turn: &CurrentTurn) -> bool {
+    turn.extra.get(TOOL_CALL_TRACKING_INCOMPLETE) == Some(&Value::Bool(true))
+}
 
 /// `PreToolUse` calls of the current turn that have no result yet.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -108,10 +113,26 @@ pub(super) fn observe_tool_progress(document: &mut ActivityDocument, event: &Tur
     ) {
         (ToolCallPhase::Started, Some(call_id), Some(input_digest)) => {
             let calls = &mut document.open_tool_calls.0;
-            calls.retain(|open| &open.turn_id == turn && &open.call_id != call_id);
-            let evicted = (calls.len() >= MAX_OPEN_TOOL_CALLS)
-                .then(|| calls.remove(0).approval_id)
-                .flatten();
+            let mut tracking_incomplete = false;
+            calls.retain(|open| {
+                let same_turn = &open.turn_id == turn;
+                tracking_incomplete |= !same_turn;
+                same_turn && &open.call_id != call_id
+            });
+            let evicted = if calls.len() >= MAX_OPEN_TOOL_CALLS {
+                tracking_incomplete = true;
+                calls.remove(0).approval_id
+            } else {
+                None
+            };
+            // An unmatched call can be lost by cross-prompt progress or by
+            // capacity eviction. Draining the retained calls then cannot
+            // prove this turn is idle.
+            if tracking_incomplete && let Some(current) = document.state.current_turn.as_mut() {
+                current
+                    .extra
+                    .insert(TOOL_CALL_TRACKING_INCOMPLETE.into(), json!(true));
+            }
             calls.push(OpenToolCall {
                 turn_id: turn.clone(),
                 call_id: call_id.clone(),

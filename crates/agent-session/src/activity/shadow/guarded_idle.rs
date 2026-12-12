@@ -1,7 +1,7 @@
 //! Current provider idleness can admit input without inventing a turn outcome.
 use super::*;
 use crate::activity::{
-    ActivityDocument, Confidence, SourceKind, TurnEventKind, controller_state_for_record,
+    claude_completion::exact_stop, controller_state_for_record, state_view::claude_quiet,
 };
 
 /// Ephemeral proof for one bounded Admission, never a persisted turn outcome.
@@ -12,7 +12,7 @@ pub(crate) struct StoppedIdle {
     revision: u64,
     turn_id: Option<String>,
     stopped_at: String,
-    observed_at: Timestamp,
+    observed_at: Option<Timestamp>,
 }
 
 /// Take the bounded live sample a waiting caller needs when no client polls
@@ -66,13 +66,12 @@ pub(crate) fn stopped_claude_idle(
     let cached = completion_observed_at(context, record, state.revision, stopped_at)
         .filter(|observed_at| admitted.is_some() || fresh(observed_at, at));
     let observed_at = match cached {
-        Some(observed_at) => observed_at,
+        Some(observed_at) => Some(observed_at),
         // A lost `idle_prompt` can leave a missing or expired idle sample
         // while no client polls serve. Bound rechecks only read stored proof.
         None if admitted.is_none() && record.agent == "claude" => {
             // The sample is bounded by the provider listing's 1.5 s fetch
-            // limit; a timeout or any failure stores an unavailable sample and
-            // the admission refuses as before.
+            // limit; a timeout or any failure stores an unavailable sample.
             super::take_sample(context, record, Path::new(""), &state);
             // The new sample may have settled a completion candidate, or the
             // revision may have changed. Let the caller read the current state.
@@ -82,21 +81,35 @@ pub(crate) fn stopped_claude_idle(
                 return None;
             }
             at = Timestamp::now();
-            completion_observed_at(context, record, state.revision, stopped_at)?
+            completion_observed_at(context, record, state.revision, stopped_at)
+                .filter(|observed_at| fresh(observed_at, at))
         }
-        None => return None,
+        None => None,
     };
+    // Recheck the kind of evidence that authorized this attempt. A quiet
+    // Stop can outlive an unavailable sample, but current busy/blocked wins.
+    let observed_at =
+        if admitted.is_some_and(|old| old.observed_at.is_none()) || observed_at.is_none() {
+            claude_quiet::resolution(context, record, &document, &state, at)?;
+            None
+        } else {
+            let observed_at = observed_at?.parse().ok()?;
+            if observed_at > at {
+                return None;
+            }
+            Some(observed_at)
+        };
     let proof = StoppedIdle {
         runtime_id: runtime.launch_id.clone(),
         generation: runtime.generation,
         revision: state.revision,
         turn_id: state.current_turn.as_ref()?.provider_turn_id.clone(),
         stopped_at: stopped_at.to_owned(),
-        observed_at: observed_at.parse().ok()?,
+        observed_at,
     };
     // Age alone cannot revoke this attempt after claim. Re-read the exact Stop
-    // and current structured idle every time: newer work, busy/attention or a
-    // changed binding still revokes. Never accept a backwards/future sample.
+    // and its evidence every time: newer work, busy/attention or a changed
+    // binding still revokes. Never accept a backwards/future sample.
     let bound = admitted.is_some_and(|old| {
         proof.runtime_id == old.runtime_id
             && proof.generation == old.generation
@@ -105,43 +118,7 @@ pub(crate) fn stopped_claude_idle(
             && proof.stopped_at == old.stopped_at
             && proof.observed_at >= old.observed_at
     });
-    (proof.observed_at <= at
-        && if admitted.is_some() {
-            bound
-        } else {
-            fresh(&observed_at, at)
-        })
-    .then_some(proof)
-}
-
-fn exact_stop(state: &TurnState, document: &ActivityDocument) -> bool {
-    let Some(turn) = state.current_turn.as_ref() else {
-        return false;
-    };
-    state.phase == TurnPhase::Working
-        && turn.attention.is_none()
-        && state.source.kind == SourceKind::ProviderHook
-        && state.source.confidence == Confidence::Observed
-        && state
-            .diagnostic
-            .as_ref()
-            .is_some_and(|d| d.reason == "completion_evidence_pending")
-        && document.state.revision == state.revision
-        && document.last_provider_event_kind == Some(TurnEventKind::StopObserved)
-        && document.last_provider_event_provider.as_deref() == Some("claude")
-        && document.last_provider_event_turn_id == turn.provider_turn_id
-        && document.last_event_at == document.last_provider_event_at
-        && document.pending_attention.is_empty()
-        && document.overflow_attention.is_none()
-        // An interrupted or manually denied tool emits no result hook. A
-        // qualifying Stop of this turn still takes the live sample, which
-        // records the turn-end closure (#4369); background-task Stops do not.
-        && (document.open_tool_calls.is_empty()
-            || document.pending_completion.as_ref().is_some_and(|pending| {
-                pending.event.completion_candidate
-                    && pending.event.provider_turn_id.is_some()
-                    && pending.event.provider_turn_id == turn.provider_turn_id
-            }))
+    (admitted.is_none() || bound).then_some(proof)
 }
 
 fn fresh(observed_at: &str, at: Timestamp) -> bool {

@@ -1,4 +1,6 @@
 use super::*;
+#[path = "claude_quiet.rs"]
+pub(crate) mod claude_quiet;
 #[path = "completion_uncertainty.rs"]
 pub(crate) mod completion_uncertainty;
 #[path = "runtime_stopped.rs"]
@@ -88,11 +90,23 @@ fn read_state(context: &CliContext, record: &SessionRecord, quiet: bool) -> Opti
                 &mut document,
             );
             if quiet {
-                session_ready::project_unverified(record, &mut document.state, &now());
-                completion_uncertainty::project(&mut document.state, &now());
-                super::codex_quiet::project(record, &mut document.state, &now());
-                crate::send_guard::response::project(context, record, &mut document.state);
-                super::shadow::project_claude_observation(context, record, &mut document.state);
+                let at = now();
+                if let Some(window) = at.parse().ok().and_then(|at| {
+                    claude_quiet::resolution(context, record, &document, &document.state, at)
+                }) {
+                    window.apply(
+                        &mut document.state,
+                        TurnPhase::Waiting,
+                        claude_quiet::RESOLVED,
+                    );
+                    document.state.current_turn = None;
+                } else {
+                    session_ready::project_unverified(record, &mut document.state, &at);
+                    completion_uncertainty::project(&mut document.state, &at);
+                    super::codex_quiet::project(record, &mut document.state, &at);
+                    crate::send_guard::response::project(context, record, &mut document.state);
+                    super::shadow::project_claude_observation(context, record, &mut document.state);
+                }
             }
             runtime_stopped::project(context, record, &mut document.state);
             Some(document.state)

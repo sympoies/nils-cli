@@ -199,8 +199,9 @@ observer metadata, and outcome.
 Forward-compatible unknown fields from durable snapshots are deliberately
 excluded.
 
-For `diagnostic.reason: codex_progress_quiet` or `completion_evidence_missing`, the diagnostic object may
-include `quiet_threshold_seconds` (exactly 300), `quiet_since` (a parseable
+For `diagnostic.reason` values `codex_progress_quiet`,
+`completion_evidence_missing`, and `resolved_after_quiet_threshold`, the diagnostic
+object may include `quiet_threshold_seconds` (exactly 300), `quiet_since` (a parseable
 timestamp), and `quiet_signal` (`current_turn.last_progress_at` or
 `current_turn.started_at` or `semantic_event.observed_at`). These fields are
 omitted if incomplete or outside the bounds. Completion diagnostics may also
@@ -208,8 +209,8 @@ include the closed `completion_candidate_reason` enum from the
 [turn-state contract](../turn-state-contract.md); other fields are excluded.
 `codex_startup_idle_unverified` is retained as a reason-only diagnostic when
 managed Codex startup has no verified idle evidence after 30 seconds.
-Quiet metadata is diagnostic
-uncertainty and never proves completion, clears attention, or authorizes input.
+Quiet metadata describes the projection. Guarded admission checks the
+underlying Stop evidence independently.
 
 Prompt, response, command, tool payload, terminal output, transcript/config
 paths or contents, and credentials are forbidden. By default provider hook

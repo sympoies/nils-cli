@@ -310,9 +310,18 @@ fn persist_locked(
     })
 }
 
-fn require_idle(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
+fn require_idle(
+    context: &CliContext,
+    record: &SessionRecord,
+    allow_quiet_stop: bool,
+) -> Result<(), CliError> {
     match activity::state_for_view(context, record) {
-        Some(turn) if turn.phase == activity::TurnPhase::Waiting && turn.current_turn.is_none() => {
+        Some(turn)
+            if turn.phase == activity::TurnPhase::Waiting
+                && turn.current_turn.is_none()
+                && (allow_quiet_stop
+                    || !activity::state_view::claude_quiet::is_resolved(&turn)) =>
+        {
             Ok(())
         }
         _ => Err(error(
@@ -327,7 +336,7 @@ fn require_claude_recovery_idle(
     context: &CliContext,
     record: &SessionRecord,
 ) -> Result<(), CliError> {
-    if require_idle(context, record).is_ok() {
+    if require_idle(context, record, false).is_ok() {
         return Ok(());
     }
     // A crash after projection commit but before record commit leaves exactly
@@ -344,9 +353,9 @@ fn require_claude_recovery_idle(
     if let Some(resume) = projected.provider_resume.as_mut() {
         resume.session_id = observation.session_id;
     } else {
-        return require_idle(context, record);
+        return require_idle(context, record, false);
     }
-    require_idle(context, &projected)
+    require_idle(context, &projected, false)
 }
 
 pub(crate) enum Operation {
@@ -594,7 +603,7 @@ fn transition(
     } else if !clear && agent == AgentKind::Claude {
         require_claude_recovery_idle(context, &current)?;
     } else {
-        require_idle(context, &current)?;
+        require_idle(context, &current, false)?;
     }
     if !clear {
         persist_locked(context, &current, &session_id, true, None)?;
@@ -741,7 +750,7 @@ fn admit_clear(
         "resolve the provider prompt before retrying clear",
     )?;
     if !shared_claude_admission {
-        require_idle(context, current)?;
+        require_idle(context, current, true)?;
         if !codex {
             crate::delete_recovery::idle::claude::require_no_open_tools(context, current)?;
         }
@@ -786,7 +795,7 @@ fn admit_clear(
                 ),
             ));
         }
-        crate::delete_recovery::check_claude_idle_and_composer(
+        crate::delete_recovery::idle::claude::check_clear_idle_and_composer(
             context,
             current,
             deadline,

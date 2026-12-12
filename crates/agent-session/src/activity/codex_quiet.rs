@@ -15,8 +15,10 @@ pub(super) fn metadata(diagnostic: &ActivityDiagnosticView) -> Option<QuietMetad
 }
 
 fn metadata_fields(reason: &str, fields: &Map<String, Value>) -> Option<QuietMetadata> {
-    if !matches!(reason, REASON | "completion_evidence_missing")
-        || fields.get("quiet_threshold_seconds")?.as_u64()? != QUIET_SECONDS as u64
+    if !matches!(
+        reason,
+        REASON | "completion_evidence_missing" | super::state_view::claude_quiet::RESOLVED
+    ) || fields.get("quiet_threshold_seconds")?.as_u64()? != QUIET_SECONDS as u64
     {
         return None;
     }

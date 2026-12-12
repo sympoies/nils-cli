@@ -853,6 +853,46 @@ async fn clear_after_a_claude_stop(status: &str, wait: &str) -> (i32, String) {
     (result, submissions)
 }
 
+#[test]
+fn clear_wait_idle_accepts_quiet_blocking_stop_with_no_open_tool() {
+    use crate::activity::state_view::claude_quiet::fixture::quiet_blocking_stop;
+
+    let lock = GlobalStateLock::new();
+    for (status, pending_tool, expected) in [
+        ("idle", false, None),
+        ("idle", true, Some("provider-tool-pending")),
+        ("busy", false, Some("working")),
+    ] {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (context, record, tmux, _claude) = claude_stop_fixture(&lock, &tmp, status);
+        quiet_blocking_stop(&context, &record, pending_tool);
+        let error = operation(
+            &context,
+            ConversationArgs {
+                id: record.id.clone(),
+                expect_idle: true,
+                timeout: 1,
+                tmux_bin: Some(tmux),
+                format: crate::OutputFormat::Json,
+            },
+            Operation::Clear(ClearOptions {
+                wait_idle: Some(1),
+                ..Default::default()
+            }),
+        )
+        .unwrap_err();
+        let submissions = fs::read_to_string(tmp.path().join("submissions")).unwrap_or_default();
+        if let Some(state) = expected {
+            assert_eq!(error.code(), "conversation-idle-timeout");
+            assert_eq!(error.details().unwrap()["state"], state);
+            assert_eq!(submissions, "");
+        } else {
+            // The fake provider never confirms a new conversation.
+            assert_eq!(submissions, "/clear\n");
+        }
+    }
+}
+
 #[tokio::test]
 async fn clear_wait_idle_samples_idle_itself_after_a_claude_stop() {
     // No serve poller and no hand-written proof: the clear takes its own sample,
