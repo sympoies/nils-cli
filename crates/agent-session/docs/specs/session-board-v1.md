@@ -180,7 +180,7 @@ the extension. A session with lineage and work looks like this:
 | Model | `reasoning_effort` | string or null | `SessionView.reasoning_effort`; `null` means unknown. |
 | Doing | `title` | string or null | `SessionView.title`. |
 | Doing | `title_state.activity` | string or null | `SessionView.title_state.activity`. `title_state` is `null` when retitle is disabled or unavailable (`SessionView.title_state` absent); otherwise it contains only `activity`. |
-| Progress | `codex_account` | object or null | Added after the other v1 members, with no `extensions` token: records and closed-ledger entries written by older producers carry `null` here and `null` for the added `turn_state` identifiers. `SessionView.codex_account`, projected like the `list` row member to `state`, `revision`, optional `selected_account` and `applied_runtime_id`, and optional `next` (`account`, `revision`, `state`, `blocking_reason`). Failure text is excluded. `null` when the view has none. |
+| Progress | `codex_account` | object or null | `SessionView.codex_account`, projected like the `list` row member to `state`, `revision`, optional `selected_account` and `applied_runtime_id`, and optional `next` (`account`, `revision`, `state`, `blocking_reason`). Failure text is excluded. `null` when the view has none. |
 | Progress | `turn_state` | object or null | `SessionView.turn_state` (the [turn-state contract](../turn-state-contract.md)), projected to the allowlisted fields below. `null` when the session has no turn state. |
 | Progress | `turn_state.phase` | string | `TurnState.phase`: `starting`, `working`, `waiting`, `needs_input`, `unresponsive`, or `unknown`. |
 | Progress | `pane_response` | optional object | Latest `agent-session.pane-response.v1` event: `event: pane_unresponsive`, `operation: submit` or `clear`, `session_id`, `session_incarnation`, `started_at`, `observed_at`, and positive `bound_seconds`. Metadata only; retained after status clears. See [composer response observation](stale-drafts-v1.md#unresponsive-pane-observation). |
@@ -210,6 +210,12 @@ the extension. A session with lineage and work looks like this:
 | Lineage | `lineage` | object or null | `SessionView.lineage` and `SessionView.lineage_adoption`, projected to `{parent, effective_parent, root, depth, starter, budget}`; `null` for a session started before lineage existed. References are `{machine, session_id, session_created_at}` and never carry an incarnation. `parent` is `null` for a root; `effective_parent` is the adopting steward when `lineage adopt` named one, otherwise `parent`; `root` is the session itself for a root. Service-board views may redact any out-of-grant `parent`, `effective_parent`, or `root` to `null`; `depth` is 0 for a root; `starter` is `{kind, via}`; `budget` is the stored subtree budget, or `null`. See [session-lineage-work-v1](session-lineage-work-v1.md#lineage). |
 | Work | `work` | object or null | `SessionView.work`, projected to `{program, issues, inherited}` (provider references `{provider, repository, number}`); `null` for a session with no program or issue. The revision is not exposed. See [session-lineage-work-v1](session-lineage-work-v1.md#work). |
 | Reserved | `summary` | string or null | Reserved for the `agent-session.work-context.v1` `summary` (at most 240 UTF-8 bytes). v1 producers always emit `null`; v1 consumers accept a string or `null` and must not depend on it. |
+
+No `extensions` token advertises `codex_account` or the added `turn_state`
+identifiers (`current_turn.provider_turn_id`, `last_turn.provider_turn_id`,
+`last_turn.completed_at`). A producer predating them omits those members
+entirely; read that as unknown. A closed-ledger entry stored by an older
+producer is served by a current one with those members set to `null`.
 
 Any `SessionView` field not in this table is excluded, in particular
 `last_prompt`, transcripts, pane content, `attach_command`,

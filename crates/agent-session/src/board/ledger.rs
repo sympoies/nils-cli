@@ -715,14 +715,14 @@ mod tests {
         append(&context, old).expect("append pre-upgrade");
         let all = read(&context, None).expect("read");
         let projected = &all["entries"][0]["record"];
-        assert_eq!(projected["codex_account"], Value::Null);
+        assert_eq!(projected.get("codex_account"), Some(&Value::Null));
         assert_eq!(
             projected["turn_state"]["last_turn"],
             json!({"outcome": "completed", "provider_turn_id": null, "completed_at": null})
         );
         assert_eq!(
-            projected["turn_state"]["current_turn"]["provider_turn_id"],
-            Value::Null
+            projected["turn_state"]["current_turn"].get("provider_turn_id"),
+            Some(&Value::Null)
         );
         let stored: Value =
             serde_json::from_slice(&fs::read(ledger_path(&context)).unwrap()).unwrap();
