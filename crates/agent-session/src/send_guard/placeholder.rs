@@ -205,21 +205,28 @@ fn submit(
                         // A multi-row composer is legitimate: a long paste
                         // wraps over rows, and a multiline paste keeps its
                         // own rows. Enter needs the region to reproduce the
-                        // pasted text exactly under one of the reads - the
-                        // indented rows joined by one space (a word wrap
-                        // replaces one space), the same rows joined by a
-                        // newline (the paste's own lines), or the rows
-                        // concatenated verbatim (a terminal hard wrap
-                        // consumes no space). A region that reproduces none
-                        // of them proves nothing.
+                        // pasted text exactly under a read the break
+                        // evidence supports - the indented rows joined by
+                        // one space (a word wrap replaces one space), the
+                        // same rows joined by a newline (the paste's own
+                        // lines), or the rows concatenated verbatim (a
+                        // terminal hard wrap consumes no space). A non-final
+                        // row filled to the content width is the evidence
+                        // of a hard break - a word wrap leaves the row short
+                        // because the next word did not fit - so the
+                        // space-joined read is not a read of a filled break.
+                        // A region that reproduces none of the supported
+                        // reads proves nothing.
                         let rows = send_submit::claude_wrapped_input_rows(&pane);
                         let verbatim = send_submit::claude_wrapped_raw_input(&pane);
+                        let hard = send_submit::claude_hard_wrapped(&pane) == Some(true);
                         let reproduced = rows.as_ref().is_some_and(|rows| {
-                            send_submit::composer_holds("claude", &rows.join(" "), text)
+                            (!hard && send_submit::composer_holds("claude", &rows.join(" "), text))
                                 || send_submit::composer_holds("claude", &rows.join("\n"), text)
-                        }) || verbatim.as_deref().is_some_and(|joined| {
-                            send_submit::composer_holds("claude", joined, text)
-                        });
+                        }) || (hard
+                            && verbatim.as_deref().is_some_and(|joined| {
+                                send_submit::composer_holds("claude", joined, text)
+                            }));
                         if !reproduced {
                             let (code, message) = if rows.is_some() || verbatim.is_some() {
                                 (

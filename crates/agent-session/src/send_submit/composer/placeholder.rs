@@ -39,14 +39,13 @@ pub(crate) fn claude_wrapped_input_rows(pane: &str) -> Option<Vec<String>> {
     claude_input_row_list(pane, true)
 }
 
-/// The region's rows concatenated exactly as the pane holds them. A
-/// terminal hard wrap splits the logical line across rows without a prefix
-/// and without consuming a space, and the styled capture preserves the
-/// occupied trailing spaces, so the verbatim rows are the pasted text
-/// itself when they reproduce it. Trailing spaces are Claude's padding, not
-/// input (the same tolerance `composer_holds` applies to the pasted text),
-/// so they are trimmed. A blank continuation row makes the region
-/// unreadable.
+/// The region's rows concatenated without a separator: the read of a
+/// terminal hard wrap, which splits the logical line across rows without
+/// consuming a space. Every continuation row carries the two-space layout
+/// prefix, which is indentation rather than input, so the read strips it;
+/// trailing spaces are Claude's padding, not input (the same tolerance
+/// `composer_holds` applies to the pasted text), so they are trimmed. A
+/// blank continuation row makes the region unreadable.
 pub(crate) fn claude_wrapped_raw_input(pane: &str) -> Option<String> {
     let (plain, _) = styled_text(pane)?;
     let lines: Vec<_> = plain.lines().collect();
@@ -66,9 +65,52 @@ pub(crate) fn claude_wrapped_raw_input(pane: &str) -> Option<String> {
         if row.trim().is_empty() {
             return None;
         }
-        input.push_str(row);
+        input.push_str(row.strip_prefix("  ").unwrap_or(row));
     }
     Some(input.trim_end_matches(' ').to_owned())
+}
+
+/// Whether the region's breaks are terminal hard wraps: every non-final row
+/// filled to the pane's content width. A word wrap leaves the row short
+/// because the next word did not fit, so a filled non-final row is the
+/// evidence that its break consumed no space. `None` when the region cannot
+/// be read or holds a single row.
+pub(crate) fn claude_hard_wrapped(pane: &str) -> Option<bool> {
+    let (plain, _) = styled_text(pane)?;
+    let lines: Vec<_> = plain.lines().collect();
+    let (region, footer) = claude_composer(&lines)?;
+    if region.len() < 2 {
+        return None;
+    }
+    if footer.iter().any(|line| {
+        let lower = line.to_lowercase();
+        DIALOG_HINTS.iter().any(|hint| lower.contains(hint))
+    }) {
+        return None;
+    }
+    let capacity = region
+        .iter()
+        .map(|row| row.chars().count())
+        .max()?
+        .checked_sub(2)?;
+    let last = region.len() - 1;
+    for (index, row) in region.iter().enumerate() {
+        if index == last {
+            break;
+        }
+        let content = if index == 0 {
+            let after = row.trim_start().strip_prefix('❯')?;
+            after
+                .strip_prefix([' ', '\u{a0}', '\u{2007}', '\u{202f}'])
+                .unwrap_or(after)
+        } else {
+            row.strip_prefix("  ")?
+        };
+        if content.trim_end_matches(' ').chars().count() != capacity {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 fn claude_input_rows(pane: &str, allow_wrapped: bool) -> Option<String> {

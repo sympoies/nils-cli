@@ -104,3 +104,49 @@ fn unreadable_wrapped_composer_is_refused_without_enter() {
     assert!(submissions(&fixture).is_empty());
     assert_eq!(enter_presses(&fixture), 0);
 }
+
+/// A paste with no break space hard wraps: the terminal splits the logical
+/// line across rows consuming no space, and each continuation carries the
+/// two-space layout prefix. The rows concatenated verbatim (layout prefix
+/// stripped) are the pasted text, so the identical paste must submit once.
+#[test]
+fn hard_wrapped_composer_holding_the_pasted_text_submits_once() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer", "wrap-80"]);
+    let text = format!("{}y", "x".repeat(78));
+    let output = fixture.send_text(Some(&text), &[]);
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["data"]["submission"]["outcome"],
+        "submitted"
+    );
+    assert_eq!(
+        submissions(&fixture),
+        [serde_json::to_string(&text).unwrap()]
+    );
+    assert_eq!(composer(&fixture), "");
+    assert_eq!(enter_presses(&fixture), 1);
+}
+
+/// The same hard-wrapped region must not accept a paste that differs by the
+/// one space a word wrap would have consumed: a non-final row filled to the
+/// content width is the evidence of a hard break, so the space-joined read
+/// is not a read of that break. The composer is held at P+y while the send
+/// pastes P + one space + y: different input, zero Enter.
+#[test]
+fn hard_wrapped_composer_refuses_a_paste_differing_by_a_wrap_space() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer", "wrap-80"]);
+    // Hold the composer at P+y (78 x's then y) while the paste is P + " " + y.
+    std::fs::write(
+        fixture.root().join("paste-replacement"),
+        format!("{}y", "x".repeat(78)),
+    )
+    .unwrap();
+    let text = format!("{} y", "x".repeat(78));
+    let output = fixture.send_text(Some(&text), &[]);
+    let value = fixture.refused(&output, "send-composer-mismatch");
+    assert_eq!(value["error"]["details"]["pasted"], true);
+    assert!(submissions(&fixture).is_empty());
+    assert_eq!(enter_presses(&fixture), 0);
+}
