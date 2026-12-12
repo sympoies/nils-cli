@@ -699,6 +699,18 @@ and PR must match the expected head, and the run must be awaiting approval. A
 repeat after the run moves on is refused with `run-not-awaiting-approval`.
 GitLab is unsupported. Use `--dry-run` to check the fences without approving.
 
+Cancel a GitHub Actions run that a newer PR push has superseded:
+
+```bash
+forge-cli --repo example/widget run cancel 42 --pr 7 --expected-head "$EXPECTED_HEAD"
+```
+
+Only a superseded run can be cancelled; the command refuses while the run is
+still at the expected head. A run that already completed is a no-op, the single
+cancel request is never replayed, and a failed receipt read never fails the
+command. GitLab is unsupported. Use `--dry-run` to check the fences without
+cancelling.
+
 For fenced CI reruns and attempt/job receipts, see the
 [run rerun contract](docs/specs/forge-run-rerun-v1.md).
 

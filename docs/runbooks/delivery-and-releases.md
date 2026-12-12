@@ -22,6 +22,9 @@ validation caller runs daily at **05:23 UTC**, or through `workflow_dispatch`
 on `main`, using [`full-validation.yml`](../../.github/workflows/full-validation.yml).
 Scheduled and manual full runs share one concurrency group; newer PR pushes
 cancel their superseded run, while merge-group runs remain independent.
+For manual cancellation, `forge-cli run cancel <run-id> --pr <n>
+--expected-head <sha>` cancels one superseded run and refuses unless it is
+fenced as superseded by that pull request's current head.
 
 The daily full run checks macOS after merge. Both test partitions run on the
 scheduled `main` commit. A failed partition fails full validation and opens

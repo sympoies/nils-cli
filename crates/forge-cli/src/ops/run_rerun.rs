@@ -72,10 +72,10 @@ pub(super) fn read<T: serde::de::DeserializeOwned>(
     serde_json::from_str(&output.stdout).map_err(|_| {
         invalid(
             op,
-            if op == OP {
-                "rerun_response_invalid"
-            } else {
-                "approval_response_invalid"
+            match op {
+                OP => "rerun_response_invalid",
+                "run.cancel" => "cancel_response_invalid",
+                _ => "approval_response_invalid",
             },
             "provider returned an invalid workflow response",
         )
@@ -185,6 +185,7 @@ pub fn run(
     let args = match command {
         RunCommand::Rerun(args) => args,
         RunCommand::Approve(args) => return super::run_approve::run(global, args, format),
+        RunCommand::Cancel(args) => return super::run_cancel::run(global, args, format),
     };
     let ctx = write::target(global, OP)?;
     if args.run_id == 0 || args.job == Some(0) {
