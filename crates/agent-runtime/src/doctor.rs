@@ -16,7 +16,7 @@ pub mod version_alignment;
 use crate::install::link_map::{LinkMap, LinkMapError};
 use crate::install::overlay::{self, LinkMapOverlay, OverlaySummary};
 use crate::install::plan::{InstallPlan, PlanError};
-use crate::render::manifest::{ProductRoot, RuntimeRootsManifest, SCHEMA_VERSION};
+use crate::render::manifest::{ProductRoot, RuntimeRootsManifest, load_products};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -55,7 +55,7 @@ pub enum DoctorClass {
 #[derive(Debug, Error)]
 pub enum DoctorError {
     #[error("runtime-roots: {0}")]
-    RuntimeRoots(#[from] RuntimeRootsError),
+    RuntimeRoots(#[from] crate::render::manifest::ManifestError),
     #[error("link-map: {0}")]
     LinkMap(#[from] LinkMapError),
     #[error("plan: {0}")]
@@ -66,32 +66,8 @@ pub enum DoctorError {
     VersionAlignment(#[from] version_alignment::VersionAlignmentError),
     #[error("installed-runtime: {0}")]
     InstalledRuntime(#[from] installed_runtime::InstalledRuntimeError),
-    #[error("unknown product `{product}`; expected `codex`, `claude`, or `hermes`")]
+    #[error("unknown product `{product}` in runtime-roots.yaml")]
     UnknownProduct { product: String },
-}
-
-#[derive(Debug, Error)]
-pub enum RuntimeRootsError {
-    #[error("missing runtime-roots manifest: {path}")]
-    Missing { path: PathBuf },
-    #[error("schema_version mismatch in {file}: expected {expected}, got {found}")]
-    SchemaVersion {
-        file: PathBuf,
-        expected: u32,
-        found: u32,
-    },
-    #[error("parse error in {file}: {source}")]
-    Parse {
-        file: PathBuf,
-        #[source]
-        source: serde_yaml_ng::Error,
-    },
-    #[error("io error reading {file}: {source}")]
-    Io {
-        file: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -228,7 +204,7 @@ pub fn run(
         );
     }
 
-    let runtime_roots = load_runtime_roots(source_root)?;
+    let runtime_roots = load_products(source_root)?.1;
     let product_root = product_root(&runtime_roots, product)?;
     let resolved_roots = resolve_runtime_roots(
         product,
@@ -333,7 +309,7 @@ pub fn resolve_runtime_roots_for_product(
     live_home_override: Option<&Path>,
     state_home_override: Option<&Path>,
 ) -> Result<ResolvedRuntimeRoots, DoctorError> {
-    let runtime_roots = load_runtime_roots(source_root)?;
+    let runtime_roots = load_products(source_root)?.1;
     let product_root = product_root(&runtime_roots, product)?;
     Ok(resolve_runtime_roots(
         product,
@@ -532,42 +508,16 @@ fn load_effective_link_map(
     Ok(Some(link_map))
 }
 
-fn load_runtime_roots(source_root: &Path) -> Result<RuntimeRootsManifest, RuntimeRootsError> {
-    let file = source_root.join("manifests").join("runtime-roots.yaml");
-    if !file.exists() {
-        return Err(RuntimeRootsError::Missing { path: file });
-    }
-    let raw = std::fs::read_to_string(&file).map_err(|source| RuntimeRootsError::Io {
-        file: file.clone(),
-        source,
-    })?;
-    let parsed: RuntimeRootsManifest =
-        serde_yaml_ng::from_str(&raw).map_err(|source| RuntimeRootsError::Parse {
-            file: file.clone(),
-            source,
-        })?;
-    if parsed.schema_version != SCHEMA_VERSION {
-        return Err(RuntimeRootsError::SchemaVersion {
-            file,
-            expected: SCHEMA_VERSION,
-            found: parsed.schema_version,
-        });
-    }
-    Ok(parsed)
-}
-
 fn product_root<'a>(
     runtime_roots: &'a RuntimeRootsManifest,
     product: &str,
 ) -> Result<&'a ProductRoot, DoctorError> {
-    match product {
-        "codex" => Ok(&runtime_roots.products.codex),
-        "claude" => Ok(&runtime_roots.products.claude),
-        "hermes" => Ok(&runtime_roots.products.hermes),
-        other => Err(DoctorError::UnknownProduct {
-            product: other.to_string(),
-        }),
-    }
+    runtime_roots
+        .products
+        .get(product)
+        .ok_or_else(|| DoctorError::UnknownProduct {
+            product: product.to_owned(),
+        })
 }
 
 fn resolve_runtime_roots(

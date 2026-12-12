@@ -85,19 +85,19 @@ products:
     recommended_version: \"0.0.0\"
     min_version_effective_from: \"2099-01-01\"
     version_probe: \"{version_probe}\"
-  hermes:
-    live_home: \"{home}\"
-    docs_home: \"{home}\"
-    state_home: \"{state_home}\"
-    min_version: \"0.0.0\"
-    recommended_version: \"0.0.0\"
-    min_version_effective_from: \"2099-01-01\"
-    version_probe: \"{version_probe}\"
 ",
         home = home.display(),
         state_home = state_home.display(),
         version_probe = bin.display(),
     );
+    fs::write(
+        root.join("manifests/product-capabilities.yaml"),
+        include_str!("../fixtures/render-determinism/manifests/product-capabilities.yaml")
+            .split_once("  hermes:")
+            .unwrap()
+            .0,
+    )
+    .unwrap();
     fs::write(
         root.join("manifests").join("runtime-roots.yaml"),
         runtime_roots,

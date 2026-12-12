@@ -24,6 +24,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Error)]
 pub enum LinkMapError {
+    #[error(transparent)]
+    Product(#[from] crate::render::manifest::ManifestError),
     #[error("missing link-map: {path}")]
     Missing { path: PathBuf },
     #[error("schema_version mismatch in {file}: expected {expected}, got {found}")]
@@ -163,6 +165,7 @@ impl LinkMap {
     /// Load and validate the link-map at the conventional location:
     /// `<source_root>/targets/<product>/link-map.yaml`.
     pub fn load(source_root: &Path, product: &str) -> Result<Self, LinkMapError> {
+        crate::render::manifest::require_product(source_root, product)?;
         let file = source_root
             .join("targets")
             .join(product)

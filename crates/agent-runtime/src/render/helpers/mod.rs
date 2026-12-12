@@ -190,7 +190,7 @@ mod test_support {
                 products: ProductCapabilitiesProducts {
                     codex: product_capability(),
                     claude: product_capability(),
-                    hermes: product_capability(),
+                    hermes: Some(product_capability()),
                 },
                 plugin_manifest_diff: None,
             },
@@ -199,7 +199,7 @@ mod test_support {
                 products: RuntimeRootsProducts {
                     codex: product_root(),
                     claude: product_root(),
-                    hermes: product_root(),
+                    hermes: Some(product_root()),
                 },
                 host_profiles: IndexMap::new(),
             },

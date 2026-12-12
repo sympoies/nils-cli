@@ -27,7 +27,7 @@ pub struct RenderArgs {
     /// Render target. Defaults to the product skill tree.
     #[arg(long, value_enum, default_value_t = RenderTarget::Product)]
     pub target: RenderTarget,
-    /// Product to render (`codex` or `claude`). Defaults to `codex` for
+    /// Declared product, or `agy` for home prompts only. Defaults to `codex` for
     /// product renders and to the neutral fallback for `--target home-prompt`.
     #[arg(
         long,
@@ -65,6 +65,9 @@ pub fn run(args: RenderArgs) -> anyhow::Result<u8> {
 
     if args.target == RenderTarget::HomePrompt {
         let product = home_prompt_product(&args.product)?;
+        if product == "hermes" {
+            manifest::require_product(root.path(), product)?;
+        }
         let report = writer::write_home_prompt(&root, product, true)?;
         eprintln!(
             "agent-runtime render: target=home-prompt product={} output={} rendered={}",
@@ -106,10 +109,12 @@ pub fn run(args: RenderArgs) -> anyhow::Result<u8> {
 
 fn home_prompt_product(product: &str) -> anyhow::Result<&str> {
     match product {
-        value @ ("codex" | "claude" | "hermes") => Ok(value),
+        value @ ("codex" | "claude" | "hermes" | "agy") => Ok(value),
         value if value == writer::NEUTRAL_HOME_PRODUCT => Ok(value),
         value => {
-            anyhow::bail!("unknown product `{value}`; expected codex, claude, hermes, or neutral")
+            anyhow::bail!(
+                "unknown product `{value}`; expected codex, claude, hermes, agy, or neutral"
+            )
         }
     }
 }
