@@ -105,12 +105,6 @@ pub struct SkillWarning {
 }
 
 pub fn run(args: ListSkillsArgs) -> anyhow::Result<u8> {
-    if args.product != "claude" && args.product != "codex" && args.product != "hermes" {
-        anyhow::bail!(
-            "agent-runtime list-skills: unknown --product `{}` (expected one of: claude, codex, hermes)",
-            args.product
-        );
-    }
     if let Some(path) = args.live_home.as_deref()
         && !path.is_absolute()
     {
@@ -369,12 +363,17 @@ mod tests {
     }
 
     fn write_min_runtime_roots(root: &Path) {
-        write(
-            &root.join("manifests/runtime-roots.yaml"),
-            r#"schema_version: 1
-products: {}
-"#,
-        );
+        for file in ["runtime-roots.yaml", "product-capabilities.yaml"] {
+            write(
+                &root.join("manifests").join(file),
+                &fs::read_to_string(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("tests/fixtures/render-determinism/manifests")
+                        .join(file),
+                )
+                .unwrap(),
+            );
+        }
     }
 
     fn make_codex_source_root() -> TempDir {

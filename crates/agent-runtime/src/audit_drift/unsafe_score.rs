@@ -20,7 +20,7 @@
 //! uppercase / `+` / `=`, or have segments far longer than a word.
 
 use crate::audit_drift::walk;
-use crate::audit_drift::{DriftReport, Finding, PRODUCTS, Severity};
+use crate::audit_drift::{DriftReport, Finding, Severity};
 use crate::render::manifest::SourceRoot;
 use anyhow::{Context, Result};
 use std::fs;
@@ -49,8 +49,8 @@ const KEYWORDS: &[&str] = &[
     "private_key",
 ];
 
-pub fn check(root: &SourceRoot, report: &mut DriftReport) -> Result<()> {
-    for product in PRODUCTS {
+pub fn check(root: &SourceRoot, products: &[&str], report: &mut DriftReport) -> Result<()> {
+    for product in products {
         let build_dir = root.path().join("build").join(product);
         scan_tree(root, &build_dir, Some((*product).to_string()), report)?;
     }

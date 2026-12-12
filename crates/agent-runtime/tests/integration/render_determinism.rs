@@ -165,3 +165,206 @@ fn cross_process_render_is_byte_identical_for_claude() {
 fn cross_process_support_matrix_render_is_byte_identical() {
     assert_support_matrix_cross_process_byte_equal();
 }
+
+mod declared_products {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn omit(root: &Path, name: &str) {
+        let path = root.join(format!("manifests/{name}.yaml"));
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(
+            path,
+            text.split_once("hermes:").unwrap().0.trim_end().to_owned() + "\n",
+        )
+        .unwrap();
+    }
+
+    fn pair() -> TempDir {
+        let tmp = copy_fixture_to_tempdir();
+        for name in ["product-capabilities", "runtime-roots", "surfaces"] {
+            omit(tmp.path(), name);
+        }
+        tmp
+    }
+
+    #[test]
+    fn render_matrix_and_audit() {
+        for (tmp, products) in [
+            (pair(), &["codex", "claude"][..]),
+            (
+                copy_fixture_to_tempdir(),
+                &["codex", "claude", "hermes"][..],
+            ),
+        ] {
+            let root = tmp.path().to_str().unwrap();
+            for product in products {
+                let out = run(&["render", "--source-root", root, "--product", product]);
+                assert_eq!(out.code, 0, "{}", out.stderr_text());
+            }
+            let matrix = run(&[
+                "render",
+                "--source-root",
+                root,
+                "--target",
+                "support-matrix",
+            ]);
+            assert_eq!(matrix.code, 0, "{}", matrix.stderr_text());
+            assert!(
+                matrix
+                    .stderr_text()
+                    .contains(&format!("rows={}", products.len()))
+            );
+            let md = fs::read_to_string(tmp.path().join("build/shared/SUPPORT_MATRIX.md")).unwrap();
+            assert_eq!(md.to_lowercase().contains("hermes"), products.len() == 3);
+            if products.len() == 2 {
+                let stale = tmp.path().join("build/hermes");
+                assert!(!stale.exists());
+                fs::create_dir_all(&stale).unwrap();
+                fs::write(stale.join("old.md"), "$AGENT_HOME").unwrap();
+            }
+            let out = run(&["audit-drift", "--source-root", root]);
+            assert_eq!(out.code, 0, "{} {}", out.stdout_text(), out.stderr_text());
+        }
+    }
+
+    #[test]
+    fn paired_declarations() {
+        for name in ["product-capabilities", "runtime-roots"] {
+            let tmp = copy_fixture_to_tempdir();
+            omit(tmp.path(), name);
+            let out = run(&["render", "--source-root", tmp.path().to_str().unwrap()]);
+            assert_eq!(out.code, 2);
+            assert!(
+                out.stderr_text().contains(name) && out.stderr_text().contains("hermes"),
+                "{}",
+                out.stderr_text()
+            );
+            assert!(!tmp.path().join("build").exists());
+            let audit = run(&["audit-drift", "--source-root", tmp.path().to_str().unwrap()]);
+            assert_eq!(audit.code, 1);
+            assert!(
+                format!("{}{}", audit.stdout_text(), audit.stderr_text())
+                    .contains("source-manifest")
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_roots_and_surface_membership() {
+        for (key, replacement, expected) in [
+            ("codex", "", "codex"),
+            ("claude", "", "claude"),
+            ("codex", "codez", "codez"),
+        ] {
+            let tmp = pair();
+            let path = tmp.path().join("manifests/runtime-roots.yaml");
+            let mut text = fs::read_to_string(&path).unwrap();
+            let start = text.find(&format!("  {key}:")).unwrap();
+            if replacement.is_empty() {
+                let end = text
+                    .find("  claude:")
+                    .filter(|&i| i > start)
+                    .unwrap_or(text.len());
+                text.replace_range(start..end, "");
+            } else {
+                text = text.replacen(key, replacement, 1);
+            }
+            fs::write(path, text).unwrap();
+            let out = run(&["render", "--source-root", tmp.path().to_str().unwrap()]);
+            assert_eq!(out.code, 2);
+            assert!(
+                out.stderr_text().contains("runtime-roots.yaml")
+                    && out.stderr_text().contains(expected),
+                "{}",
+                out.stderr_text()
+            );
+        }
+        let tmp = copy_fixture_to_tempdir();
+        omit(tmp.path(), "surfaces");
+        let out = run(&[
+            "render",
+            "--source-root",
+            tmp.path().to_str().unwrap(),
+            "--target",
+            "support-matrix",
+        ]);
+        assert_eq!(out.code, 2);
+        assert!(out.stderr_text().contains("hermes"));
+        assert!(!tmp.path().join("build").exists());
+    }
+
+    #[test]
+    fn prompt_only() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(
+            tmp.path().join("AGENT_HOME.md"),
+            r#"{% if product == "agy" %}AGY{% else %}other{% endif %}"#,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let out = run(&[
+                "render",
+                "--source-root",
+                tmp.path().to_str().unwrap(),
+                "--target",
+                "home-prompt",
+                "--product",
+                "agy",
+                "--update-golden",
+            ]);
+            assert_eq!(out.code, 0, "{}", out.stderr_text());
+            for dir in ["build", "tests/golden"] {
+                assert_eq!(
+                    fs::read_to_string(tmp.path().join(dir).join("agy/AGENT_HOME.md")).unwrap(),
+                    "AGY"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unavailable_products_cannot_use_stray_targets() {
+        let tmp = pair();
+        let root = tmp.path().to_str().unwrap();
+        for product in ["agy", "hermes"] {
+            let target = tmp.path().join("targets").join(product);
+            fs::create_dir_all(&target).unwrap();
+            fs::write(
+                target.join("link-map.yaml"),
+                "schema_version: 1
+entries:
+  - id: sample
+    kind: symlinked-file
+    source: manifests/skills.yaml
+    destination: skills/sample/SKILL.md
+",
+            )
+            .unwrap();
+            let stale = tmp.path().join("live/skills/old/SKILL.md");
+            fs::create_dir_all(stale.parent().unwrap()).unwrap();
+            if !stale.exists() {
+                std::os::unix::fs::symlink(tmp.path().join("manifests/skills.yaml"), &stale)
+                    .unwrap();
+            }
+            let before = snapshot(tmp.path());
+            let home = format!("{root}/live");
+            let state = format!("{root}/state");
+            for op in ["install", "prune-stale", "list-skills", "doctor", "render"] {
+                let mut args = vec![op, "--source-root", root, "--product", product];
+                if matches!(op, "install" | "prune-stale") {
+                    args.extend(["--apply", "--no-overlay", "--live-home", &home]);
+                }
+                if op == "install" {
+                    args.extend(["--state-home", &state]);
+                }
+                let out = run(&args);
+                assert_eq!(out.code, 2, "{op} {product}: {}", out.stderr_text());
+                assert!(out.stderr_text().contains(product), "{}", out.stderr_text());
+                assert_eq!(snapshot(tmp.path()), before);
+                assert!(stale.is_symlink());
+                assert!(!tmp.path().join("state").exists());
+            }
+        }
+    }
+}

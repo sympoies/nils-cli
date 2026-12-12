@@ -41,6 +41,11 @@ fn write_source_root(
     )
     .unwrap();
     fs::write(
+        root.join("manifests/product-capabilities.yaml"),
+        include_str!("../fixtures/render-determinism/manifests/product-capabilities.yaml"),
+    )
+    .unwrap();
+    fs::write(
         root.join("manifests").join("runtime-roots.yaml"),
         format!(
             "\

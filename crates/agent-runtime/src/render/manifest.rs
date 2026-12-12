@@ -16,6 +16,8 @@ pub const SKILLS_SCHEMA_VERSIONS: &[u32] = &[1, 2];
 
 #[derive(Debug, Error)]
 pub enum ManifestError {
+    #[error("{file}: {message}")]
+    Product { file: PathBuf, message: String },
     #[error("missing manifest: {path} (source root: {root})")]
     Missing { path: PathBuf, root: PathBuf },
     #[error("schema_version mismatch in {file}: expected {expected}, got {found}")]
@@ -108,23 +110,28 @@ pub struct ManifestSet {
     pub agents: AgentsManifest,
 }
 
+mod products;
+pub(crate) use products::{REQUIRED_PRODUCTS, load_products, require_product};
+
 /// Read and validate every Phase 1 manifest under
 /// `<source_root>/manifests/`. Manifest families default to
 /// [`SCHEMA_VERSION`]; skills additionally support their additive v2 contract.
 pub fn load_all(root: &SourceRoot) -> Result<ManifestSet, ManifestError> {
     let dir = root.manifests_dir();
-    Ok(ManifestSet {
-        skills: load::<SkillsManifest>(&dir.join("skills.yaml"), &root.path)?,
-        plugins: load::<PluginsManifest>(&dir.join("plugins.yaml"), &root.path)?,
-        product_capabilities: load::<ProductCapabilitiesManifest>(
-            &dir.join("product-capabilities.yaml"),
-            &root.path,
-        )?,
-        runtime_roots: load::<RuntimeRootsManifest>(&dir.join("runtime-roots.yaml"), &root.path)?,
+    let skills = load::<SkillsManifest>(&dir.join("skills.yaml"), &root.path)?;
+    let plugins = load::<PluginsManifest>(&dir.join("plugins.yaml"), &root.path)?;
+    let (product_capabilities, runtime_roots) = load_products(root.path())?;
+    let set = ManifestSet {
+        skills,
+        plugins,
+        product_capabilities,
+        runtime_roots,
         cli_tools: load::<CliToolsManifest>(&dir.join("cli-tools.yaml"), &root.path)?,
         agents: load_optional::<AgentsManifest>(&dir.join("agents.yaml"), &root.path)?
             .unwrap_or_default(),
-    })
+    };
+    set.validate_products(&dir)?;
+    Ok(set)
 }
 
 trait WithSchemaVersion {
@@ -635,7 +642,7 @@ impl WithSchemaVersion for ProductCapabilitiesManifest {
 pub struct ProductCapabilitiesProducts {
     pub codex: ProductCapability,
     pub claude: ProductCapability,
-    pub hermes: ProductCapability,
+    pub hermes: Option<ProductCapability>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -709,7 +716,7 @@ impl WithSchemaVersion for RuntimeRootsManifest {
 pub struct RuntimeRootsProducts {
     pub codex: ProductRoot,
     pub claude: ProductRoot,
-    pub hermes: ProductRoot,
+    pub hermes: Option<ProductRoot>,
 }
 
 #[derive(Debug, Deserialize)]

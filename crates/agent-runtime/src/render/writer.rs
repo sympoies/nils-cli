@@ -845,14 +845,14 @@ fn validate_render_to(skill_id: &str, product: &str, render_to: &str) -> Result<
 }
 
 fn require_known_product(manifests: &ManifestSet, product: &str) -> Result<()> {
-    match product {
-        "codex" | "claude" | "hermes" => Ok(()),
-        other => Err(anyhow!(
-            "unknown --product {other:?}; supported: codex, claude, hermes. \
-             schema_version={}",
-            manifests.product_capabilities.schema_version
-        )),
+    let products = &manifests.runtime_roots.products;
+    if products.get(product).is_none() {
+        return Err(anyhow!(
+            "unknown --product {product:?}; supported: {}",
+            products.names().join(", ")
+        ));
     }
+    Ok(())
 }
 
 fn render_template(
