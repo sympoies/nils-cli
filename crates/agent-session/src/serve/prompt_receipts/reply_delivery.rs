@@ -142,6 +142,9 @@ fn observe(context: &CliContext, tmux: &Path, id: &str, expected: &str, deadline
     let store = Store::new(context, &record.id, expected, &lock);
     match probe(context, &record, tmux, deadline, &store) {
         Ok(observation) if Instant::now() < deadline => {
+            // Best-effort refresh: fresh evidence that cannot re-establish the
+            // stored watermark refuses with a named reason and the record stays
+            // invalidated; the observer intentionally discards that result.
             let _ = store.observe(observation);
         }
         _ => {

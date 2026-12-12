@@ -183,11 +183,20 @@ fn idle_ready_boundary_requires_turn_progress_after_consumption() {
     let rebound = idle_observation("control-two", 1, "turn-one");
     assert_eq!(store.observe(rebound).unwrap(), None);
     let regressed = idle_observation("control-one", 0, "previous-turn");
-    assert_eq!(store.observe(regressed).unwrap(), None);
+    assert_eq!(
+        store.observe(regressed).unwrap_err().code(),
+        "idle-ready-boundary-inconsistent"
+    );
     let non_advancing = idle_observation("control-one", 1, "different-turn");
-    assert_eq!(store.observe(non_advancing).unwrap(), None);
+    assert_eq!(
+        store.observe(non_advancing).unwrap_err().code(),
+        "idle-ready-boundary-inconsistent"
+    );
     let backwards_same_turn = idle_observation("control-one", 0, "turn-one");
-    assert_eq!(store.observe(backwards_same_turn).unwrap(), None);
+    assert_eq!(
+        store.observe(backwards_same_turn).unwrap_err().code(),
+        "idle-ready-boundary-inconsistent"
+    );
 
     let completed = idle_observation("control-two", 2, "turn-two");
     let second = store.observe(completed.clone()).unwrap().unwrap();
@@ -341,4 +350,70 @@ fn claude_prior_position_requires_matching_identity_turn_and_forward_time() {
     ] {
         assert_eq!(store.prior_position(&observation).unwrap(), None);
     }
+}
+
+#[test]
+fn idle_ready_boundary_refuses_inconsistent_fresh_evidence() {
+    use idle_boundary::{Store, projected};
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let context = boundary_context(&temp);
+    let id = "boundary-fixture";
+    let lock = crate::acquire_session_record_lock(&context, id).unwrap();
+    let store = Store::new(&context, id, "runtime-one", &lock);
+    let prior = idle_observation("control-one", 10, "turn-one");
+    let boundary = store.observe(prior.clone()).unwrap().unwrap();
+    store.invalidate().unwrap();
+    assert_eq!(
+        projected(&context, id, "runtime-one", &prior.binding).unwrap(),
+        None
+    );
+
+    // A later completion of the same turn moves its position: the fresh
+    // evidence neither reuses nor advances the stored watermark, so the
+    // refresh refuses with a named, actionable reason instead of silently
+    // invalidating the boundary.
+    let moved = idle_observation("control-one", 20, "turn-one");
+    let refused = store.observe(moved);
+    assert_eq!(
+        refused.as_ref().err().map(|error| error.code()),
+        Some("idle-ready-boundary-inconsistent")
+    );
+    let refusal = refused.unwrap_err();
+    assert!(
+        refusal
+            .clone()
+            .into_inner()
+            .hint
+            .is_some_and(|hint| !hint.is_empty()),
+        "the refusal must carry an actionable hint"
+    );
+    assert_eq!(
+        projected(&context, id, "runtime-one", &prior.binding).unwrap(),
+        None
+    );
+    assert_eq!(
+        store.check(&boundary.token).unwrap_err().code(),
+        "stale-idle-ready-boundary"
+    );
+
+    // A regressed position for the same turn and a successor turn whose
+    // position does not advance the watermark refuse the same way.
+    let backwards = idle_observation("control-one", 5, "turn-one");
+    assert_eq!(
+        store.observe(backwards).unwrap_err().code(),
+        "idle-ready-boundary-inconsistent"
+    );
+    let stalled = idle_observation("control-one", 3, "turn-two");
+    assert_eq!(
+        store.observe(stalled).unwrap_err().code(),
+        "idle-ready-boundary-inconsistent"
+    );
+
+    // Consistent fresh evidence still re-establishes the boundary with a
+    // fresh generation; the refused observations never wrote a record.
+    let advanced = idle_observation("control-one", 30, "turn-two");
+    let renewed = store.observe(advanced).unwrap().unwrap();
+    assert_eq!(renewed.generation, "2");
+    assert_ne!(renewed.token, boundary.token);
 }
