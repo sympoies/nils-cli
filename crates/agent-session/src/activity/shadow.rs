@@ -43,6 +43,9 @@ struct ShadowDocument {
     activity_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     interrupt_since: Option<String>,
+    /// Last conflicting provider observation carried across an inconclusive refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retained_claude_conflict_at: Option<String>,
 }
 
 struct ShadowLock(fs::File);
@@ -302,6 +305,21 @@ fn take_sample(context: &CliContext, record: &SessionRecord, tmux_bin: &Path, st
             .and_then(|previous| previous.interrupt_since.clone())
             .unwrap_or_else(|| observation.observed_at.clone())
     });
+    let retained_claude_conflict_at = previous
+        .as_ref()
+        .filter(|previous| {
+            record.agent == "claude" && previous.activity_revision == Some(state.revision)
+        })
+        .and_then(claude_conflict_at)
+        .filter(|conflict| {
+            !(observation.rule_id == "claude_agents_idle"
+                && observation.projection == "waiting"
+                && observation
+                    .observed_at
+                    .parse::<Timestamp>()
+                    .is_ok_and(|observed| observed > *conflict))
+        })
+        .map(|conflict| conflict.to_string());
     let document = ShadowDocument {
         schema_version: SHADOW_DOCUMENT_VERSION.to_string(),
         runtime_id: runtime.launch_id.clone(),
@@ -309,6 +327,7 @@ fn take_sample(context: &CliContext, record: &SessionRecord, tmux_bin: &Path, st
         observation,
         activity_revision: Some(state.revision),
         interrupt_since,
+        retained_claude_conflict_at,
     };
     if let Ok(bytes) = serde_json::to_vec_pretty(&document) {
         let _ = write_atomic(&path, &bytes, SECRET_FILE_MODE);
@@ -402,6 +421,7 @@ pub(super) fn completion_observed_at(
     stopped_at: &str,
 ) -> Option<String> {
     let cached = read_current(&session_dir(context, &record.id).join(SHADOW_FILE), record)?;
+    let observed = cached.observation.observed_at.parse::<Timestamp>().ok()?;
     if record.agent != "claude"
         || cached.activity_revision != Some(revision)
         || cached.observation.observer_version != claude_agents::OBSERVER_VERSION
@@ -409,8 +429,8 @@ pub(super) fn completion_observed_at(
         || cached.observation.projection != "waiting"
         // Post-Stop evidence at this exact revision remains proof after the
         // sampling interval; aging it out would reopen an already completed turn.
-        || cached.observation.observed_at.parse::<Timestamp>().ok()?
-            < stopped_at.parse::<Timestamp>().ok()?
+        || observed < stopped_at.parse::<Timestamp>().ok()?
+        || claude_conflict_at(&cached).is_some_and(|conflict| conflict >= observed)
     {
         return None;
     }
@@ -431,17 +451,29 @@ pub(super) fn claude_stop_conflicts(
     else {
         return false;
     };
-    let observation = cached.observation;
-    let Ok(observed) = observation.observed_at.parse::<Timestamp>() else {
+    let Ok(observed) = cached.observation.observed_at.parse::<Timestamp>() else {
         return true;
     };
+    observed > at || claude_conflict_at(&cached).is_some_and(|conflict| conflict >= stopped)
+}
+
+fn claude_conflict_at(cached: &ShadowDocument) -> Option<Timestamp> {
+    let observation = &cached.observation;
     let active = matches!(observation.projection.as_str(), "working" | "needs_input");
     let conflicting = observation
         .extra
         .get(claude_agents::UNAVAILABLE_KEY)
         .and_then(serde_json::Value::as_str)
         == Some(claude_agents::Unavailable::ConflictingEntries.code());
-    observed > at || (observed >= stopped && (active || conflicting))
+    let retained = cached
+        .retained_claude_conflict_at
+        .as_deref()
+        .and_then(|at| at.parse().ok());
+    if active || conflicting {
+        retained.max(observation.observed_at.parse().ok())
+    } else {
+        retained
+    }
 }
 
 pub(super) fn turn_end_closure_recorded(
@@ -1098,6 +1130,7 @@ mod tests {
             runtime_generation: 1,
             activity_revision: None,
             interrupt_since: None,
+            retained_claude_conflict_at: None,
             observation: ShadowObservationView {
                 observer_version: SHADOW_VERSION.to_string(),
                 rule_id: "codex_prompt_visible".to_string(),

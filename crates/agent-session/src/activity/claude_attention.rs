@@ -48,6 +48,11 @@ pub(super) fn late_claude_attention_for_closed_turn(
 // interrupt emit no hook at all, so they end only the same way.
 
 const MAX_OPEN_TOOL_CALLS: usize = 64;
+const TOOL_CALLS_OVERFLOWED: &str = "tool_calls_overflowed";
+
+pub(super) fn tool_calls_overflowed(turn: &CurrentTurn) -> bool {
+    turn.extra.get(TOOL_CALLS_OVERFLOWED) == Some(&Value::Bool(true))
+}
 
 /// `PreToolUse` calls of the current turn that have no result yet.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -109,9 +114,18 @@ pub(super) fn observe_tool_progress(document: &mut ActivityDocument, event: &Tur
         (ToolCallPhase::Started, Some(call_id), Some(input_digest)) => {
             let calls = &mut document.open_tool_calls.0;
             calls.retain(|open| &open.turn_id == turn && &open.call_id != call_id);
-            let evicted = (calls.len() >= MAX_OPEN_TOOL_CALLS)
-                .then(|| calls.remove(0).approval_id)
-                .flatten();
+            let evicted = if calls.len() >= MAX_OPEN_TOOL_CALLS {
+                // The retained calls can now all finish with an unmatched
+                // call still present. Keep that uncertainty on this turn.
+                if let Some(current) = document.state.current_turn.as_mut() {
+                    current
+                        .extra
+                        .insert(TOOL_CALLS_OVERFLOWED.into(), json!(true));
+                }
+                calls.remove(0).approval_id
+            } else {
+                None
+            };
             calls.push(OpenToolCall {
                 turn_id: turn.clone(),
                 call_id: call_id.clone(),

@@ -24,6 +24,7 @@ pub(in crate::activity) fn resolution(
     if record.agent != "claude" {
         return None;
     }
+    let window = elapsed_window(state, at)?;
     let diagnostic = state.diagnostic.as_ref()?;
     if !matches!(
         super::super::completion_diagnostic::candidate_reason(&diagnostic.extra)?,
@@ -39,15 +40,17 @@ pub(in crate::activity) fn resolution(
     }
     let runtime = record.runtime.as_ref()?;
     let conversation = provider_session_for_runtime(record, &runtime.launch_id).ok()??;
-    let turn = state.current_turn.as_ref()?.provider_turn_id.as_ref()?;
+    let turn = state.current_turn.as_ref()?;
+    let turn_id = turn.provider_turn_id.as_ref()?;
     let stopped = document.last_provider_event_at.as_deref()?.parse().ok()?;
     if document.provider_session_id.as_ref() != Some(&conversation)
-        || document.last_provider_event_turn_id.as_ref() != Some(turn)
+        || document.last_provider_event_turn_id.as_ref() != Some(turn_id)
+        || super::super::claude_attention::tool_calls_overflowed(turn)
         || super::super::shadow::claude_stop_conflicts(context, record, state.revision, stopped, at)
     {
         return None;
     }
-    elapsed_window(state, at)
+    Some(window)
 }
 
 #[cfg(test)]

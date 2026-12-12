@@ -338,7 +338,10 @@ exact runtime, generation, provider conversation, and open turn instead projects
 inferred `waiting` with `resolved_after_quiet_threshold` when either qualifying
 Stop classification proves an empty background task list. It requires no newer
 accepted activity, pending or overflow attention, open tool calls, unfinished
-activity transaction, or conflicting post-Stop provider observation.
+activity transaction, or conflicting post-Stop provider observation. A
+provider conflict at that revision persists through an inconclusive refresh
+until a newer idle observation or a new activity binding. Evicting an
+unmatched call from the bounded tracker prevents quiet inference for that turn.
 
 Both diagnostics include the bounded threshold, evidence timestamp, signal name,
 and optional candidate reason. Reads preserve the snapshot, journal, revision,

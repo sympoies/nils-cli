@@ -59,6 +59,120 @@ async fn quiet_blocking_stop_allows_one_mailbox_wake_only_without_an_open_tool()
 }
 
 #[tokio::test]
+async fn quiet_stop_does_not_wake_after_busy_sample_and_failed_refresh() {
+    use crate::activity::state_view::claude_quiet::fixture::quiet_blocking_stop;
+
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
+    let fixture = WakeFixture::new(AgentKind::Claude).await;
+    bind_transcript(&fixture);
+    let context = &fixture.state.context;
+    let record = load_session_record(context, "beta").unwrap();
+    activity::activate_runtime(context, &record).unwrap();
+    quiet_blocking_stop(context, &record, false);
+    let revision = activity::state_for_view(context, &record).unwrap().revision;
+    let runtime = record.runtime.as_ref().unwrap();
+    let observed = jiff::Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_secs(16))
+        .unwrap();
+    let shadow = session_dir(context, "beta").join("activity.shadow.json");
+    fs::write(
+        &shadow,
+        json!({
+            "schema_version": "agent-session.activity-shadow.v1",
+            "runtime_id": runtime.launch_id, "runtime_generation": runtime.generation,
+            "activity_revision": revision,
+            "observation": {"observer_version": "claude-agents.v1", "rule_id": "claude_agents_busy",
+                "projection": "working", "observed_at": observed.to_string(), "disagrees": false}
+        }).to_string(),
+    )
+    .unwrap();
+    let provider = fixture.temp.path().join("fake-claude");
+    fs::write(&provider, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&provider, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let _claude = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_BIN", provider.to_str().unwrap());
+
+    drain_coordination_notifications(fixture.state.clone()).await;
+    let mut sampled: Value = serde_json::from_slice(&fs::read(&shadow).unwrap()).unwrap();
+    assert_eq!(sampled["observation"]["rule_id"], "claude_agents_unavailable");
+    let receipt = notification_fixture(fixture.temp.path());
+    assert_eq!(receipt["attempted_generation"], 0, "{receipt}");
+    fixture.assert_no_input("");
+    assert_ne!(
+        activity::state_for_view(context, &record).unwrap().phase,
+        activity::TurnPhase::Waiting
+    );
+
+    // Age the refresh receipt to admit another probe without sleeping. A
+    // distinct executable avoids reusing the failed provider lookup.
+    sampled["observation"]["observed_at"] = json!(observed.to_string());
+    fs::write(&shadow, sampled.to_string()).unwrap();
+    let idle_provider = fixture.temp.path().join("idle-claude");
+    fs::write(
+        &idle_provider,
+        "#!/bin/sh\nprintf '%s' '[{\"sessionId\":\"provider-beta\",\"status\":\"idle\"}]'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&idle_provider, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let _idle = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_BIN", idle_provider.to_str().unwrap());
+    assert!(!activity::shadow::sample_claude_idle(context, &record));
+    assert_eq!(
+        activity::state_for_view(context, &record).unwrap().phase,
+        activity::TurnPhase::Waiting
+    );
+}
+
+#[tokio::test]
+async fn quiet_stop_does_not_wake_after_an_unmatched_tool_was_evicted() {
+    use crate::activity::state_view::claude_quiet::fixture::{TestClock, hook};
+
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
+    let fixture = WakeFixture::new(AgentKind::Claude).await;
+    bind_transcript(&fixture);
+    let context = &fixture.state.context;
+    let record = load_session_record(context, "beta").unwrap();
+    activity::activate_runtime(context, &record).unwrap();
+    let before = jiff::Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_secs(305))
+        .unwrap();
+    {
+        let clock = TestClock::freeze_at(&before.to_string());
+        let ingest = |raw| hook(context, &record, raw);
+        ingest(json!({"hook_event_name": "UserPromptSubmit"}));
+        ingest(json!({"hook_event_name": "Stop", "stop_hook_active": false, "background_tasks": []}));
+        clock.advance(Duration::from_secs(2));
+        for id in 1..=65 {
+            ingest(json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                "tool_use_id": format!("fixture-call-{id}"), "tool_input": {"command": "true"}}));
+        }
+        for id in 2..=65 {
+            ingest(json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                "tool_use_id": format!("fixture-call-{id}")}));
+        }
+        clock.advance(Duration::from_secs(2));
+        ingest(json!({"hook_event_name": "Stop", "stop_hook_active": true, "background_tasks": []}));
+    }
+    let snapshot: Value = serde_json::from_slice(
+        &fs::read(session_dir(context, "beta").join("activity.json")).unwrap()
+    ).unwrap();
+    assert!(snapshot.get("open_tool_calls").is_none(), "the fixture must lose call 1");
+    let provider = fixture.temp.path().join("fake-claude");
+    fs::write(&provider, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&provider, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let _claude = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_BIN", provider.to_str().unwrap());
+
+    drain_coordination_notifications(fixture.state.clone()).await;
+    let receipt = notification_fixture(fixture.temp.path());
+    assert_eq!(receipt["attempted_generation"], 0, "{receipt}");
+    fixture.assert_no_input("");
+    assert_ne!(
+        activity::state_for_view(context, &record).unwrap().phase,
+        activity::TurnPhase::Waiting
+    );
+}
+
+#[tokio::test]
 async fn claude_configuration_fallback_preserves_drafts_and_delivers_once() {
     use crate::send::claude_notice::attach::{self, Reason};
     let lock = GlobalStateLock::new();

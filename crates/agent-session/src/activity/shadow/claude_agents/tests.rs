@@ -719,6 +719,7 @@ fn assert_unavailable_activity(reason: &str) {
         runtime_generation: 1,
         activity_revision: Some(before.revision),
         interrupt_since: None,
+        retained_claude_conflict_at: None,
         observation,
     };
     fs::write(sampled.path(), serde_json::to_vec(&document).unwrap()).unwrap();
@@ -846,6 +847,7 @@ fn pre_stop_cached_idle_is_not_retimestamped_as_completion_evidence() {
             runtime_generation: 1,
             activity_revision: Some(stopped.turn_state.revision),
             interrupt_since: None,
+            retained_claude_conflict_at: None,
             observation: cached,
         };
         fs::write(sampled.path(), serde_json::to_vec(&document).unwrap()).unwrap();

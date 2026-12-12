@@ -43,6 +43,7 @@ fn unresolved_outcome(name: &str) {
             runtime_generation: 1,
             activity_revision: Some(durable.revision),
             interrupt_since: None,
+            retained_claude_conflict_at: None,
             observation: observation(
                 parse(fixture["listing"].to_string().as_bytes())
                     .unwrap()
@@ -139,6 +140,7 @@ fn idle_before_stop_does_not_prevent_later_completion() {
             runtime_generation: 1,
             activity_revision: Some(revision),
             interrupt_since: None,
+            retained_claude_conflict_at: None,
             observation: observation(AgentState::Idle, &activity::TurnPhase::Working),
         };
         let first = cached(durable.revision);
