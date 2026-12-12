@@ -3,7 +3,7 @@
 
 ### Result
 
-- forge-cli run cancel <run-id> --pr <n> --expected-head <sha> cancels one
+- `forge-cli run cancel <run-id> --pr <n> --expected-head <sha>` cancels one
   superseded GitHub workflow run, fenced by the PR current head
   (pr_head_mismatch), run ownership (run_pr_mismatch), and a superseded-only
   check (run_is_current_head, no override). A run that already completed is a
