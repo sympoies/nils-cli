@@ -17,7 +17,8 @@ if path == 'user':
 with open(root + '/calls', 'a') as f: f.write(('POST ' if post else 'GET ') + path + '\n')
 posted = os.path.exists(root + '/posted')
 lag = bool(os.environ.get('CANCEL_LAG'))
-run = {'id': 42, 'head_sha': 'a' * 40, 'head_branch': os.environ.get('RUN_BRANCH', 'feature'), 'status': ('completed' if posted and not lag else os.environ.get('RUN_STATUS', 'in_progress')), 'conclusion': ('cancelled' if posted and not lag else os.environ.get('RUN_CONCLUSION')), 'html_url': 'https://github.com/example/widget/actions/runs/42', 'head_repository': {'full_name': os.environ.get('RUN_REPO', 'example/widget')}, 'pull_requests': json.loads(os.environ.get('RUN_PRS', '[{"number": 7}]'))}
+null_head = bool(os.environ.get('RUN_NULL_HEAD'))
+run = {'id': 42, 'head_sha': 'a' * 40, 'head_branch': (None if null_head else os.environ.get('RUN_BRANCH', 'feature')), 'status': ('completed' if posted and not lag else os.environ.get('RUN_STATUS', 'in_progress')), 'conclusion': ('cancelled' if posted and not lag else os.environ.get('RUN_CONCLUSION')), 'html_url': 'https://github.com/example/widget/actions/runs/42', 'head_repository': (None if null_head else {'full_name': os.environ.get('RUN_REPO', 'example/widget')}), 'pull_requests': json.loads(os.environ.get('RUN_PRS', '[{"number": 7}]'))}
 if post:
     with open(root + '/posted', 'a') as f: f.write(path + '\n')
     if os.environ.get('POST_FAIL'):
@@ -26,6 +27,8 @@ if post:
 if '/pulls/' in path:
     print(json.dumps({'number': int(path.rsplit('/', 1)[-1]), 'head': {'sha': os.environ.get('PR_HEAD', 'b' * 40), 'ref': os.environ.get('PR_REF', 'feature'), 'repo': {'full_name': os.environ.get('PR_REPO', 'example/widget')}}}))
 elif path.endswith('/runs/42'):
+    if posted and os.environ.get('RECEIPT_FAIL'):
+        print('provider unavailable', file=sys.stderr); sys.exit(1)
     print(json.dumps(run))
 else:
     print('unexpected fixture request: ' + path, file=sys.stderr); sys.exit(9)
@@ -137,6 +140,18 @@ fn run_cancel_refuses_runs_of_another_pr_branch_or_fork() {
         posts(&stub),
         "repos/example/widget/actions/runs/42/cancel\n"
     );
+}
+
+#[test]
+fn run_cancel_refuses_a_deleted_fork_run_without_head_fields() {
+    // A run from a deleted fork reports null head fields. The ownership
+    // fence refuses it fail closed, before any write; it is not an invalid
+    // response.
+    let stub = fixture().env("RUN_NULL_HEAD", "1");
+    let out = invoke(&stub, &[]);
+    assert_eq!(out.code, 65, "{} {}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("run_pr_mismatch"));
+    assert!(posts(&stub).is_empty());
 }
 
 #[test]
@@ -410,5 +425,19 @@ fn run_cancel_dry_run_and_single_write() {
     assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
     let data = parse_envelope(&out.stdout)["data"].clone();
     assert_eq!(data["outcome"], "pending");
+    assert_eq!(posts(&stub).lines().count(), 1);
+}
+
+#[test]
+fn run_cancel_records_a_failed_receipt_read_without_failing() {
+    // The write already succeeded: a failed receipt read is recorded in the
+    // receipt and never fails the command or invites a second write.
+    let stub = fixture().env("RECEIPT_FAIL", "1");
+    let out = invoke(&stub, &[]);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let data = parse_envelope(&out.stdout)["data"].clone();
+    assert_eq!(data["outcome"], "pending");
+    assert_eq!(data["cancel_requested"], true);
+    assert_eq!(data["receipt_error"], "backend_error");
     assert_eq!(posts(&stub).lines().count(), 1);
 }
