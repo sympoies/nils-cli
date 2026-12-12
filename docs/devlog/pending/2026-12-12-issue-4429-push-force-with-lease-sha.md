@@ -28,7 +28,7 @@
   recorded red against the unimplemented change, then turned green; a seventh
   integration test pins the absent-remote-ref branch (observed null).
 - Local gate: bash scripts/ci/nils-cli-checks-entrypoint.sh --local-fast
-  passes 538/538 git-cli tests.
+  passes 537/537 git-cli tests.
 
 ### Links
 
