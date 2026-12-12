@@ -79,6 +79,11 @@ impl<'a> Store<'a> {
     }
 
     /// Accept only a fresh, positive observation under the same record lock.
+    ///
+    /// Fresh evidence that can neither repeat nor advance the stored turn
+    /// watermark refuses with `idle-ready-boundary-inconsistent` after
+    /// invalidating the record. A duplicate against a spent (consumed)
+    /// watermark still returns `Ok(None)` and never re-arms the boundary.
     pub(crate) fn observe(
         &self,
         observation: IdleObservation,
@@ -94,7 +99,10 @@ impl<'a> Store<'a> {
                 observation.position > prior.position && observation.turn != prior.turn;
             if !advanced_turn && (!unchanged_turn || current.state == State::Consumed) {
                 self.invalidate_record(current)?;
-                return Ok(None);
+                if unchanged_turn && current.state == State::Consumed {
+                    return Ok(None);
+                }
+                return Err(inconsistent_evidence());
             }
             if current.state == State::Available && prior == &observation {
                 return Ok(Some(current.boundary()));
@@ -250,4 +258,13 @@ fn unavailable() -> CliError {
         "idle-ready boundary storage is unavailable",
         None,
     )
+}
+
+fn inconsistent_evidence() -> CliError {
+    CliError::runtime(
+        "idle-ready-boundary-inconsistent",
+        "fresh idle evidence is inconsistent with the stored turn watermark",
+        None,
+    )
+    .with_hint("the boundary stays invalidated until fresh evidence repeats or advances the stored turn watermark; wait for a later turn to complete or re-verify the session's turn state")
 }

@@ -366,3 +366,50 @@ fn repeated_claude_completion_preserves_same_turn_start() {
         Some("2026-01-01T00:00:00Z")
     );
 }
+
+fn last_turn_document(provider_turn_id: Option<&str>) -> ActivityDocument {
+    let mut document = document();
+    document.state.last_turn = Some(LastTurn {
+        provider_turn_id: provider_turn_id.map(str::to_owned),
+        started_at: Some("2026-01-01T00:00:00Z".into()),
+        completed_at: "2026-01-01T00:00:01Z".into(),
+        outcome: "completed".into(),
+        extra: Map::new(),
+    });
+    document
+}
+
+// The negative cases for the carried-start filters in `close_turn`: each one
+// fails when its filter is dropped, so the Claude-only carry can never leak a
+// recorded start across providers, unidentified turns or different turns.
+
+#[test]
+fn non_claude_completion_never_carries_the_last_turn_start() {
+    let mut document = last_turn_document(Some("turn-one"));
+    let mut completion = event(TurnEventKind::TurnCompleted, "other-provider-completion");
+    completion.provider = "codex".into();
+    completion.provider_turn_id = Some("turn-one".into());
+    completion_admission::close_turn(&mut document, &completion, "2026-01-01T00:00:02Z");
+    assert_eq!(document.state.last_turn.unwrap().started_at, None);
+}
+
+#[test]
+fn unidentified_completion_never_carries_the_last_turn_start() {
+    // Two unidentified turns matching on None is not a turn identity.
+    let mut document = last_turn_document(None);
+    let mut completion = event(TurnEventKind::TurnCompleted, "unidentified-completion");
+    completion.provider = "claude".into();
+    completion.provider_turn_id = None;
+    completion_admission::close_turn(&mut document, &completion, "2026-01-01T00:00:02Z");
+    assert_eq!(document.state.last_turn.unwrap().started_at, None);
+}
+
+#[test]
+fn different_turn_completion_never_carries_the_last_turn_start() {
+    let mut document = last_turn_document(Some("turn-one"));
+    let mut completion = event(TurnEventKind::TurnCompleted, "successor-completion");
+    completion.provider = "claude".into();
+    completion.provider_turn_id = Some("turn-two".into());
+    completion_admission::close_turn(&mut document, &completion, "2026-01-01T00:00:02Z");
+    assert_eq!(document.state.last_turn.unwrap().started_at, None);
+}
