@@ -486,7 +486,9 @@ fn single_list_marker_boundary_rejects_other_prefix_forms() {
     let control = format!("{test_only_confirmed}\nTest-only evidence reproduced: {reproduced}\n");
     admit(test_only.clone(), test_only.clone(), &patch, &control)
         .unwrap_or_else(|error| panic!("control report rejected: {error:?}"));
-    for prefix in ["-- ", "+ ", "> ", "> - ", "1. ", "-"] {
+    for prefix in [
+        "-- ", "+ ", "> ", "> - ", "1. ", "-", "- - ", "* - ", "- * ",
+    ] {
         assert_eq!(
             admit(
                 metadata.clone(),
