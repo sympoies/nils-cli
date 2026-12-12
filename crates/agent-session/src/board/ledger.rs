@@ -355,8 +355,30 @@ fn project_entry(ledger: &Ledger, entry: &Entry, machine: &str) -> Result<Value,
         return Err(unavailable());
     }
     object.insert("machine".to_string(), Value::String(machine.to_string()));
-    for key in ["role", "lineage", "work", "model", "reasoning_effort"] {
+    for key in [
+        "role",
+        "lineage",
+        "work",
+        "model",
+        "reasoning_effort",
+        "codex_account",
+    ] {
         object.entry(key).or_insert(Value::Null);
+    }
+    // Turn identifiers were added to retained `turn_state` objects later.
+    for (turn, keys) in [
+        ("last_turn", &["provider_turn_id", "completed_at"][..]),
+        ("current_turn", &["provider_turn_id"][..]),
+    ] {
+        if let Some(turn) = object
+            .get_mut("turn_state")
+            .and_then(|state| state.get_mut(turn))
+            .and_then(Value::as_object_mut)
+        {
+            for key in keys {
+                turn.entry(*key).or_insert(Value::Null);
+            }
+        }
     }
     Ok(json!({ "cursor": cursor(&ledger.ledger_id, entry.seq), "record": record }))
 }
@@ -680,6 +702,31 @@ mod tests {
             serde_json::from_slice(&fs::read(ledger_path(&context)).unwrap()).unwrap();
         assert_eq!(stored["entries"][0]["record"].get("model"), None);
         assert_eq!(stored["entries"][0]["record"].get("reasoning_effort"), None);
+    }
+
+    #[test]
+    fn pre_upgrade_closed_records_expose_nullable_codex_account_and_turn_ids() {
+        let (_tmp, context) = fresh();
+        let mut old = record("pre-upgrade");
+        old["turn_state"] = json!({
+            "current_turn": {"last_progress_at": null},
+            "last_turn": {"outcome": "completed"}
+        });
+        append(&context, old).expect("append pre-upgrade");
+        let all = read(&context, None).expect("read");
+        let projected = &all["entries"][0]["record"];
+        assert_eq!(projected["codex_account"], Value::Null);
+        assert_eq!(
+            projected["turn_state"]["last_turn"],
+            json!({"outcome": "completed", "provider_turn_id": null, "completed_at": null})
+        );
+        assert_eq!(
+            projected["turn_state"]["current_turn"]["provider_turn_id"],
+            Value::Null
+        );
+        let stored: Value =
+            serde_json::from_slice(&fs::read(ledger_path(&context)).unwrap()).unwrap();
+        assert_eq!(stored["entries"][0]["record"].get("codex_account"), None);
     }
 
     #[test]

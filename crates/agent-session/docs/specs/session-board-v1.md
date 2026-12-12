@@ -180,7 +180,7 @@ the extension. A session with lineage and work looks like this:
 | Model | `reasoning_effort` | string or null | `SessionView.reasoning_effort`; `null` means unknown. |
 | Doing | `title` | string or null | `SessionView.title`. |
 | Doing | `title_state.activity` | string or null | `SessionView.title_state.activity`. `title_state` is `null` when retitle is disabled or unavailable (`SessionView.title_state` absent); otherwise it contains only `activity`. |
-| Progress | `codex_account` | object or null | `SessionView.codex_account`, projected like the `list` row member to `state`, `revision`, optional `selected_account` and `applied_runtime_id`, and optional `next` (`account`, `revision`, `state`, `blocking_reason`). Failure text is excluded. `null` when the view has none. |
+| Progress | `codex_account` | object or null | Added after the other v1 members, with no `extensions` token: records and closed-ledger entries written by older producers carry `null` here and `null` for the added `turn_state` identifiers. `SessionView.codex_account`, projected like the `list` row member to `state`, `revision`, optional `selected_account` and `applied_runtime_id`, and optional `next` (`account`, `revision`, `state`, `blocking_reason`). Failure text is excluded. `null` when the view has none. |
 | Progress | `turn_state` | object or null | `SessionView.turn_state` (the [turn-state contract](../turn-state-contract.md)), projected to the allowlisted fields below. `null` when the session has no turn state. |
 | Progress | `turn_state.phase` | string | `TurnState.phase`: `starting`, `working`, `waiting`, `needs_input`, `unresponsive`, or `unknown`. |
 | Progress | `pane_response` | optional object | Latest `agent-session.pane-response.v1` event: `event: pane_unresponsive`, `operation: submit` or `clear`, `session_id`, `session_incarnation`, `started_at`, `observed_at`, and positive `bound_seconds`. Metadata only; retained after status clears. See [composer response observation](stale-drafts-v1.md#unresponsive-pane-observation). |
@@ -214,7 +214,7 @@ the extension. A session with lineage and work looks like this:
 Any `SessionView` field not in this table is excluded, in particular
 `last_prompt`, transcripts, pane content, `attach_command`,
 `ssh_attach_command`, `tmux_session`, `prompt_file`, `log_file`, provider
-resume identity, Codex account data, work-context scopes and claims, mailbox
+resume identity, Codex failure text and credentials, work-context scopes and claims, mailbox
 counts and capabilities. The bounded `role`,
 `lineage`, and `work` objects above replace none of these: they name
 sessions and public provider references only. Unknown upstream
