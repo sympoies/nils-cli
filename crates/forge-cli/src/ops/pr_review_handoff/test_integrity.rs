@@ -236,6 +236,14 @@ pub(super) fn validate_for_check<R: BackendRunner>(
     Ok(Some(Comparison(subject, patch, findings)))
 }
 
+/// Strip one optional Markdown list marker so a confirmation published as a
+/// list item parses like the column-0 line the preview prints.
+fn strip_list_marker(line: &str) -> &str {
+    line.strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))
+        .unwrap_or(line)
+}
+
 /// Runs only after ordinary designated-review identity, interval and PASS checks.
 /// A comparison already read for `head` is reused once its subject is
 /// confirmed unchanged. The admitted comparison is returned for reuse.
@@ -296,8 +304,7 @@ pub(super) fn ensure<R: BackendRunner>(
     let mut confirmed = false;
     let mut skew = None;
     for line in report.lines() {
-        let Some((line_digest, version)) = line
-            .trim()
+        let Some((line_digest, version)) = strip_list_marker(line.trim())
             .strip_prefix(prefix)
             .and_then(|line| line.split_once(" (forge-cli "))
             .and_then(|(digest, version)| version.strip_suffix(')').map(|v| (digest, v)))
@@ -334,7 +341,10 @@ pub(super) fn ensure<R: BackendRunner>(
     }
     if subject.author.eq_ignore_ascii_case(review_author)
         || !confirmed
-        || (reproduce && !report.lines().any(|line| line.trim() == reproduction))
+        || (reproduce
+            && !report
+                .lines()
+                .any(|line| strip_list_marker(line.trim()) == reproduction))
     {
         let evidence_hint = if reproduce {
             format!(
