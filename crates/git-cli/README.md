@@ -140,8 +140,11 @@ from the primary checkout or from inside any linked worktree.
   unresolvable remote default (`default-branch-unresolved`).
   `--bootstrap` publishes the first branch of a remote proven to have no refs at all, which is
   the one case the default-branch checks can never satisfy.
-  Options: `--remote <name>`, `--bootstrap`, `--force-with-lease`, `--dry-run`,
-  `--format text|json`.
+  `--force-with-lease` pins the push to the remote-tracking ref, and
+  `--force-with-lease=<ref>:<expected-sha>` pins it to one exact remote value; a stale explicit
+  lease refuses with `lease-expected-mismatch` and reports the observed remote head.
+  Options: `--remote <name>`, `--bootstrap`, `--force-with-lease[=<ref>:<expected-sha>]`,
+  `--dry-run`, `--format text|json`.
 
 ### sync-default
 

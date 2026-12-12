@@ -43,10 +43,45 @@ const PUSH_DEFAULT_HINT: &str = "pushing the default branch is a delivery decisi
      `forge-cli repo push-default` with the expected base and reason file when \
      direct-main delivery was explicitly authorized";
 
+/// How the push fences overwriting a branch that already exists on the
+/// remote.
+#[derive(Debug)]
+enum Lease {
+    /// No lease flag: the push is an ordinary refspec push.
+    None,
+    /// The bare `--force-with-lease`: Git compares the remote against the
+    /// local remote-tracking ref. A concurrent fetch that moves that ref
+    /// silently moves the fence with it.
+    Implicit,
+    /// `--force-with-lease=<ref>:<sha>`: the caller declares the exact value
+    /// the remote must hold. `<ref>` only names the caller's intent; the
+    /// checked-out branch still chooses the destination.
+    Explicit { ref_name: String, sha: String },
+}
+
+impl Lease {
+    /// Whether the lease makes the push a forced push. Both lease forms are:
+    /// Git needs `--force-with-lease` to admit a non-fast-forward at all.
+    fn forced(&self) -> bool {
+        !matches!(self, Lease::None)
+    }
+
+    /// The caller-declared expected remote value for the output contract:
+    /// `Some` for the explicit form, `None` for the bare form and for no
+    /// lease. The field is always present in the output, so this is the only
+    /// place the two spellings can diverge.
+    fn expected_remote_sha(&self) -> Option<String> {
+        match self {
+            Lease::Explicit { sha, .. } => Some(sha.clone()),
+            Lease::Implicit | Lease::None => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct PushArgs {
     remote: String,
-    force_with_lease: bool,
+    lease: Lease,
     bootstrap: bool,
     dry_run: bool,
     format: OutputFormat,
@@ -76,6 +111,11 @@ struct PushOutput {
     bootstrapped: bool,
     upstream: String,
     forced: bool,
+    /// The caller-declared expected remote SHA of the explicit lease form.
+    /// Always present: `null` for the bare form and for no lease, the
+    /// normalized lowercase SHA for `--force-with-lease=<ref>:<sha>`,
+    /// including on dry runs.
+    expected_remote_sha: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -210,6 +250,37 @@ fn push_branch(args: &PushArgs) -> Result<PushOutput, CliError> {
         })));
     }
 
+    // The explicit lease's `<ref>` only declares what the caller means the
+    // remote to hold; it never chooses the destination. Normalizing it
+    // against the checked-out branch here — before any push, dry run, or
+    // remote read — keeps a lease on one ref from sitting next to a push to
+    // another.
+    let lease_full_ref: Option<String> = match &args.lease {
+        Lease::Explicit { ref_name, .. } => {
+            let own_ref = format!("refs/heads/{branch}");
+            if ref_name == &branch || ref_name == &own_ref {
+                Some(own_ref)
+            } else {
+                return Err(CliError::data(
+                    "lease-ref-mismatch",
+                    format!(
+                        "the lease ref '{ref_name}' does not name the checked-out branch '{branch}'"
+                    ),
+                )
+                .with_hint(
+                    "the lease ref must name the checked-out branch, either <branch> or \
+                     refs/heads/<branch>; it declares the expected remote value, it never \
+                     chooses the destination",
+                )
+                .with_details(json!({
+                    "lease_ref": ref_name,
+                    "branch": branch,
+                })));
+            }
+        }
+        Lease::Implicit | Lease::None => None,
+    };
+
     let head = git_stdout_trimmed(&["rev-parse", "HEAD"]).map_err(|err| {
         CliError::runtime("head-unresolved", summarize_git_error(&err.to_string()))
     })?;
@@ -240,13 +311,28 @@ fn push_branch(args: &PushArgs) -> Result<PushOutput, CliError> {
             created_remote_branch,
             bootstrapped: false,
             upstream,
-            forced: args.force_with_lease,
+            forced: args.lease.forced(),
+            expected_remote_sha: args.lease.expected_remote_sha(),
         });
     }
 
+    // The explicit lease argument is a formatted String that must outlive
+    // `argv`; the bare form keeps the literal flag byte-for-byte.
+    let explicit_lease_arg: Option<String> = match (&args.lease, lease_full_ref.as_deref()) {
+        (Lease::Explicit { sha, .. }, Some(full_ref)) => {
+            Some(format!("--force-with-lease={full_ref}:{sha}"))
+        }
+        _ => None,
+    };
     let mut argv: Vec<&str> = vec!["push", "--quiet"];
-    if args.force_with_lease {
-        argv.push("--force-with-lease");
+    match &args.lease {
+        Lease::Implicit => argv.push("--force-with-lease"),
+        Lease::Explicit { .. } => argv.push(
+            explicit_lease_arg
+                .as_deref()
+                .expect("the explicit lease argument is built above"),
+        ),
+        Lease::None => {}
     }
     // Set the upstream whenever it is not already this branch's own ref on this
     // remote. "Has an upstream" is not good enough: a branch created before
@@ -258,6 +344,32 @@ fn push_branch(args: &PushArgs) -> Result<PushOutput, CliError> {
     argv.push(&args.remote);
     argv.push(&refspec);
     git_output(&argv).map_err(|err| {
+        // A push can fail for reasons other than a stale lease — a hook,
+        // authentication, or the network — so the mismatch attribution comes
+        // from reading the remote after the rejection, never from parsing
+        // git's prose. Only a confirmed difference becomes a lease refusal;
+        // a remote that still holds the expected value, or an unreadable
+        // remote, stays the generic push failure.
+        if let Lease::Explicit { sha, .. } = &args.lease
+            && let Some(full_ref) = lease_full_ref.as_deref()
+            && let Some(observed) = remote_ref_sha(&args.remote, full_ref)
+            && observed.as_deref() != Some(sha.as_str())
+        {
+            let message = match observed.as_deref() {
+                Some(observed) => format!("remote {full_ref} is at {observed}, expected {sha}"),
+                None => format!("remote {full_ref} is absent, expected {sha}"),
+            };
+            return CliError::data("lease-expected-mismatch", message)
+                .with_hint(
+                    "the remote branch no longer holds the expected value; \
+                 re-review the new remote head before pushing again",
+                )
+                .with_details(json!({
+                    "ref": full_ref,
+                    "expected": sha,
+                    "observed": observed,
+                }));
+        }
         CliError::runtime("git-push-failed", summarize_git_error(&err.to_string()))
     })?;
     ensure_pushed_upstream(&args.remote, &branch)?;
@@ -274,7 +386,8 @@ fn push_branch(args: &PushArgs) -> Result<PushOutput, CliError> {
         created_remote_branch,
         bootstrapped: false,
         upstream,
-        forced: args.force_with_lease,
+        forced: args.lease.forced(),
+        expected_remote_sha: args.lease.expected_remote_sha(),
     })
 }
 
@@ -289,6 +402,41 @@ fn remote_has_no_refs(remote: &str) -> Option<bool> {
     // unfetched one.
     let output = git_output_optional(&["ls-remote", "--quiet", remote])?;
     Some(String::from_utf8_lossy(&output.stdout).trim().is_empty())
+}
+
+/// The current value of `<full_ref>` on `remote`, read after a rejected push.
+///
+/// `Some(None)` proves the ref is absent; `None` means the remote could not
+/// be read, which the caller must not read as either answer — it falls back
+/// to the generic push failure instead. The value is read after the
+/// rejection, so it is the remote's head now, not necessarily the head at
+/// the moment of rejection.
+///
+/// `git ls-remote --exit-code` maps "no ref matched" to exit 2, which is the
+/// only failure this reads as an answer; `git_output_optional` cannot tell
+/// that apart from any other failure, so the exit status is inspected
+/// directly here.
+fn remote_ref_sha(remote: &str, full_ref: &str) -> Option<Option<String>> {
+    let output =
+        nils_common::git::run_output(&["ls-remote", "--exit-code", "--", remote, full_ref]).ok()?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    if output.status.success() {
+        let mut rows = stdout.lines().filter(|line| !line.trim().is_empty());
+        let row = rows.next()?;
+        if rows.next().is_some() {
+            return None;
+        }
+        let mut fields = row.split('\t');
+        let sha = fields.next()?.trim();
+        if fields.next() != Some(full_ref) {
+            return None;
+        }
+        Some(Some(sha.to_ascii_lowercase()))
+    } else if output.status.code() == Some(2) && stdout.trim().is_empty() {
+        Some(None)
+    } else {
+        None
+    }
 }
 
 /// The refusal to raise when a push failed to resolve a default branch only
@@ -376,6 +524,9 @@ fn bootstrap_branch(args: &PushArgs, branch: String) -> Result<PushOutput, CliEr
             bootstrapped: true,
             upstream,
             forced: false,
+            // A bootstrap carries the create-only lease of its own, never a
+            // caller-declared expected value.
+            expected_remote_sha: None,
         });
     }
 
@@ -405,6 +556,7 @@ fn bootstrap_branch(args: &PushArgs, branch: String) -> Result<PushOutput, CliEr
         upstream,
         // The lease can only create, never overwrite, so nothing was forced.
         forced: false,
+        expected_remote_sha: None,
     })
 }
 
@@ -871,7 +1023,7 @@ fn parse_push_args(args: &[String]) -> Result<PushArgs, CliError> {
     let mut rest: Vec<String> = args.to_vec();
     let format = take_format(&mut rest)?;
     let mut remote = DEFAULT_REMOTE.to_string();
-    let mut force_with_lease = false;
+    let mut lease = Lease::None;
     let mut bootstrap = false;
     let mut dry_run = false;
 
@@ -887,7 +1039,17 @@ fn parse_push_args(args: &[String]) -> Result<PushArgs, CliError> {
                 index += 1;
             }
             "--force-with-lease" => {
-                force_with_lease = true;
+                if !matches!(lease, Lease::None) {
+                    return Err(lease_conflict_error());
+                }
+                lease = Lease::Implicit;
+                index += 1;
+            }
+            value if value.starts_with("--force-with-lease=") => {
+                if !matches!(lease, Lease::None) {
+                    return Err(lease_conflict_error());
+                }
+                lease = explicit_lease(value.trim_start_matches("--force-with-lease="))?;
                 index += 1;
             }
             "--bootstrap" => {
@@ -916,8 +1078,8 @@ fn parse_push_args(args: &[String]) -> Result<PushArgs, CliError> {
     }
     // A bootstrap publish creates the remote's first ref and has no prior value
     // to lease against, so a caller-supplied force is a contradiction rather
-    // than a no-op.
-    if bootstrap && force_with_lease {
+    // than a no-op. Both lease forms contradict it the same way.
+    if bootstrap && !matches!(lease, Lease::None) {
         return Err(CliError::usage(
             "bootstrap-conflicting-flag",
             "--bootstrap cannot be combined with --force-with-lease",
@@ -931,10 +1093,75 @@ fn parse_push_args(args: &[String]) -> Result<PushArgs, CliError> {
     Ok(PushArgs {
         remote,
         bootstrap,
-        force_with_lease,
+        lease,
         dry_run,
         format,
     })
+}
+
+/// The two `--force-with-lease` forms are alternatives, not a sequence: one
+/// pins the push to the remote-tracking ref, the other to a caller-declared
+/// value. Passing both, in either order, or the same form twice, is a
+/// contradiction; nothing is first-wins or last-wins.
+fn lease_conflict_error() -> CliError {
+    CliError::usage(
+        "lease-conflicting-flag",
+        "--force-with-lease was passed more than once with conflicting forms",
+    )
+    .with_hint(
+        "pass either the bare --force-with-lease or one \
+         --force-with-lease=<ref>:<expected-sha>, never both",
+    )
+}
+
+/// Parse the text after `--force-with-lease=` into an explicit lease. Branch
+/// names cannot contain `:`, so the last `:` separates the ref from the
+/// expected SHA.
+fn explicit_lease(value: &str) -> Result<Lease, CliError> {
+    let (ref_name, sha) = value.rsplit_once(':').ok_or_else(|| {
+        CliError::usage(
+            "lease-missing-expected",
+            format!("--force-with-lease={value} is missing the expected SHA"),
+        )
+        .with_hint(
+            "the explicit form is --force-with-lease=<ref>:<expected-sha>, for \
+             example --force-with-lease=feat/topic:0123456789abcdef0123456789abcdef01234567 \
+             (a full 40-hex SHA); a lease without an expected value is not supported",
+        )
+    })?;
+    if ref_name.is_empty() {
+        return Err(CliError::usage(
+            "lease-ref-invalid",
+            "--force-with-lease=<ref>:<expected-sha> needs a non-empty <ref>",
+        )
+        .with_hint(
+            "the <ref> must name the checked-out branch, either <branch> or \
+             refs/heads/<branch>",
+        ));
+    }
+    if !is_object_id(sha) {
+        return Err(CliError::usage(
+            "lease-sha-invalid",
+            format!(
+                "the expected value '{sha}' is not a full 40- or 64-character hexadecimal object id"
+            ),
+        )
+        .with_hint(
+            "an abbreviated SHA is ambiguous locally and may not exist on the \
+             remote; pass the full object id of the expected remote head",
+        ));
+    }
+    Ok(Lease::Explicit {
+        ref_name: ref_name.to_string(),
+        sha: sha.to_ascii_lowercase(),
+    })
+}
+
+/// The same object-id shape the worktree removal eligibility check requires:
+/// a full 40- or 64-character hex string. Git would try to resolve an
+/// abbreviated lease value locally, which is ambiguous and may not exist.
+fn is_object_id(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
@@ -1002,12 +1229,18 @@ fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliEr
 
 fn print_push_help() {
     println!(
-        "Usage: git-cli push [--remote <name>] [--bootstrap] [--force-with-lease] [--dry-run] [--format text|json]"
+        "Usage: git-cli push [--remote <name>] [--bootstrap] [--force-with-lease[=<ref>:<expected-sha>]] [--dry-run] [--format text|json]"
     );
     println!("  Publish the checked-out branch to its own branch on <remote> (default: origin).");
     println!("  Refuses the remote's default branch; that is `forge-cli repo push-default`'s job.");
     println!("  Sets the upstream on first publish, so the branch tracks its own ref.");
     println!("  --bootstrap publishes the first branch of a remote proven to have no refs at all.");
+    println!(
+        "  --force-with-lease=<ref>:<expected-sha> overwrites only if the remote branch is exactly <expected-sha>; <ref> must name the checked-out branch."
+    );
+    println!(
+        "  Example: git-cli push --force-with-lease=feat/topic:0123456789abcdef0123456789abcdef01234567"
+    );
 }
 
 fn print_sync_help() {
@@ -1062,9 +1295,59 @@ mod tests {
     fn push_args_default_to_origin_and_no_mutation_modifiers() {
         let parsed = parse_push_args(&[]).expect("parse");
         assert_eq!(parsed.remote, "origin");
-        assert!(!parsed.force_with_lease);
+        assert!(matches!(parsed.lease, Lease::None));
         assert!(!parsed.dry_run);
         assert!(!parsed.bootstrap);
+    }
+
+    /// The explicit form is accepted in both ref spellings, normalizes the
+    /// SHA to lowercase, and admits a full 64-hex value. The parsed ref only
+    /// declares intent; `push_branch` is what pins the destination.
+    #[test]
+    fn push_args_accept_explicit_lease() {
+        let parsed = parse_push_args(&[
+            "--force-with-lease=feat/topic:0123456789ABCDEF0123456789ABCDEF01234567".to_string(),
+        ])
+        .expect("parse");
+        assert!(parsed.lease.forced());
+        match parsed.lease {
+            Lease::Explicit { ref_name, sha } => {
+                assert_eq!(ref_name, "feat/topic");
+                assert_eq!(sha, "0123456789abcdef0123456789abcdef01234567");
+            }
+            other => panic!("expected an explicit lease, got {other:?}"),
+        }
+
+        let parsed = parse_push_args(&[
+            "--force-with-lease=refs/heads/feat/topic:0123456789abcdef0123456789abcdef01234567"
+                .to_string(),
+        ])
+        .expect("parse");
+        match parsed.lease {
+            Lease::Explicit { ref_name, sha } => {
+                assert_eq!(ref_name, "refs/heads/feat/topic");
+                assert_eq!(sha, "0123456789abcdef0123456789abcdef01234567");
+            }
+            other => panic!("expected an explicit lease, got {other:?}"),
+        }
+
+        let hex64 = "0123456789abcdef".repeat(4);
+        let parsed =
+            parse_push_args(&[format!("--force-with-lease=feat/topic:{hex64}")]).expect("parse");
+        match parsed.lease {
+            Lease::Explicit { sha, .. } => assert_eq!(sha, hex64),
+            other => panic!("expected an explicit lease, got {other:?}"),
+        }
+    }
+
+    /// The bare form stays the implicit lease: the same literal flag, `forced`
+    /// true, and no caller-declared expected value.
+    #[test]
+    fn push_args_bare_lease_is_implicit() {
+        let parsed = parse_push_args(&["--force-with-lease".to_string()]).expect("parse");
+        assert!(matches!(parsed.lease, Lease::Implicit));
+        assert!(parsed.lease.forced());
+        assert_eq!(parsed.lease.expected_remote_sha(), None);
     }
 
     #[test]
@@ -1094,6 +1377,72 @@ mod tests {
     fn push_args_reject_unknown_flags() {
         let err = parse_push_args(&["--force".into()]).expect_err("reject");
         assert_eq!(err.code, "unknown-argument");
+    }
+
+    /// Every malformed explicit lease is refused with its own usage code
+    /// before any network call. Until the explicit form exists, each of
+    /// these collapses into `unknown-argument`.
+    #[test]
+    fn push_args_reject_malformed_lease() {
+        let cases = [
+            (
+                vec!["--force-with-lease=feat/topic".to_string()],
+                "lease-missing-expected",
+            ),
+            (
+                vec!["--force-with-lease=feat/topic:".to_string()],
+                "lease-sha-invalid",
+            ),
+            (
+                vec!["--force-with-lease=feat/topic:abc123".to_string()],
+                "lease-sha-invalid",
+            ),
+            (
+                vec![
+                    "--force-with-lease=feat/topic:0123456789abcdef0123456789abcdef0123456g"
+                        .to_string(),
+                ],
+                "lease-sha-invalid",
+            ),
+            (
+                vec!["--force-with-lease=:0123456789abcdef0123456789abcdef01234567".to_string()],
+                "lease-ref-invalid",
+            ),
+        ];
+        for (argv, expected) in cases {
+            let err = parse_push_args(&argv).expect_err("reject");
+            assert_eq!(err.code, expected, "argv: {argv:?}");
+        }
+    }
+
+    /// The two lease forms are alternatives, not a sequence, and neither
+    /// accompanies `--bootstrap`. Nothing is first-wins or last-wins.
+    #[test]
+    fn push_args_reject_conflicting_leases() {
+        let explicit =
+            "--force-with-lease=feat/topic:0123456789abcdef0123456789abcdef01234567".to_string();
+        let cases = [
+            (
+                vec!["--force-with-lease".to_string(), explicit.clone()],
+                "lease-conflicting-flag",
+            ),
+            (
+                vec![explicit.clone(), "--force-with-lease".to_string()],
+                "lease-conflicting-flag",
+            ),
+            (
+                vec![explicit.clone(), explicit.clone()],
+                "lease-conflicting-flag",
+            ),
+            (
+                vec!["--bootstrap".to_string(), explicit],
+                "bootstrap-conflicting-flag",
+            ),
+        ];
+        for (argv, expected) in cases {
+            let err = parse_push_args(&argv).expect_err("reject");
+            assert_eq!(err.code, expected, "argv: {argv:?}");
+        }
     }
 
     #[test]
