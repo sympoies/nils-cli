@@ -55,6 +55,8 @@ def print_cursor():
     if (root / 'raw-wrap').exists():
         y, x = divmod(2 + cell_width(text[:cursor]), 80)
         y += 1
+        if x == 0 and (root / 'wrap-pending').exists(): x, y = 80, y - 1
+        if (root / 'false-wrap').exists() and cursor == len(text): x, y = 0, y + 1
     elif (root / 'notice-mode').exists():
         prefix = text[:cursor]
         logical_rows = prefix.split('\n')

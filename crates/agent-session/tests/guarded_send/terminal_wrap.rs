@@ -77,9 +77,33 @@ fn terminal_wrap_submits_once_with_exact_boundary_spaces() {
 }
 
 #[test]
+fn terminal_row_boundaries_submit_once() {
+    for (length, markers) in [
+        (157, &[][..]),
+        (158, &[]),
+        (159, &[]),
+        (237, &[]),
+        (238, &[]),
+        (239, &[]),
+        (158, &["wrap-pending"]),
+    ] {
+        let f = setup(markers);
+        let out = send(&f, &"x".repeat(length), KEY);
+        assert_eq!(out.code, 0, "length {length}: {}", out.stdout_text());
+        assert_eq!(enter_count(&f), 1);
+    }
+}
+
+#[test]
 fn withheld_enter_clears_and_allows_next_guarded_send() {
+    for length in [90, 158] {
+        check_cleanup(length);
+    }
+}
+
+fn check_cleanup(length: usize) {
     let f = setup(&["lose-submit"]);
-    let out = send(&f, &"x".repeat(90), KEY);
+    let out = send(&f, &"x".repeat(length), KEY);
     let result = out.stdout_json();
     assert!(
         matches!(
@@ -103,8 +127,14 @@ fn withheld_enter_clears_and_allows_next_guarded_send() {
 
 #[test]
 fn retained_wrap_recovers_once_without_repaste() {
+    for length in [90, 238] {
+        check_recovery(length);
+    }
+}
+
+fn check_recovery(length: usize) {
     let f = setup(&["start-after-paste", "backspace-ignored"]);
-    let text = "x".repeat(90);
+    let text = "x".repeat(length);
     f.refused(&send(&f, &text, KEY), "send-session-not-idle");
     f.idle();
     let before = f.calls().len();
@@ -159,6 +189,7 @@ fn unproven_terminal_wrap_preserves_composer() {
     let text = "x".repeat(90);
     for (marker, input) in [
         ("cursor-not-at-start", text.clone()),
+        ("false-wrap", text.clone()),
         ("fail-capture-after-paste", text.clone()),
         ("replace-on-home", text.clone()),
         ("changed", format!("{text} draft")),

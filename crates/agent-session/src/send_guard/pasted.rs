@@ -94,7 +94,16 @@ impl Admission<'_> {
         if input != text {
             return Some(input);
         }
-        self.prove_layout(text, stage, layout, true)
+        self.prove_layout(
+            text,
+            stage,
+            send_submit::WrappedLayout {
+                input,
+                end: layout.end,
+                checkpoints: Vec::new(),
+            },
+            true,
+        )
     }
 
     pub(crate) fn terminal_sample(
@@ -108,13 +117,14 @@ impl Admission<'_> {
             multiline::capture(self.tmux_bin, &target, self.timeout(stage).ok()?)?;
         let input = send_submit::claude_joined_input(&logical)?;
         // A readable change is a veto, even if its geometry is no longer usable.
-        if input == text
-            && (send_submit::exact_composer_input("claude", &logical)? != text
-                || send_submit::terminal_layout(&physical, text)?.end != end)
-        {
+        if input != text {
+            return Some((input, physical, cursor));
+        }
+        let layout = send_submit::terminal_layout(&physical, text)?;
+        if send_submit::exact_composer_input("claude", &logical)? != text || layout.end != end {
             return None;
         }
-        Some((input, physical, cursor))
+        Some((input, physical, layout.normalize_cursor(cursor)))
     }
 
     fn prove_layout(
