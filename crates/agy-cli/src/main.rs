@@ -1,3 +1,5 @@
+mod keychain;
+
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -223,7 +225,7 @@ fn auth() -> ResultValue {
     let version = match invoke(&["--version"]) {
         Err(("not-installed", _, _)) => {
             return Ok(
-                json!({"installed": false, "version": null, "logged_in": null, "email": null}),
+                json!({"installed": false, "version": null, "logged_in": null, "login_state": null, "email": null, "provider": null, "hint": null}),
             );
         }
         result => result?,
@@ -237,16 +239,62 @@ fn auth() -> ResultValue {
     if version.is_empty() || version.lines().count() != 1 {
         return Err(("invalid-output", "agy returned an invalid version", 65));
     }
-    match checked(&["usage", "--json"]) {
-        Err(("logged-out", _, _)) => {
-            Ok(json!({"installed": true, "version": version, "logged_in": false, "email": null}))
+    let usage = invoke(&["usage", "--json"])?;
+    if !usage.status.success() {
+        if !combined_text(&usage).contains("Please sign in") {
+            return Err(("provider-failed", "agy command failed", 1));
         }
-        result => {
-            let value = parse_usage(&result?)?;
-            let email = value.get("email").and_then(Value::as_str);
-            Ok(json!({"installed": true, "version": version, "logged_in": true, "email": email}))
+        if keychain::locked_by_ssh() {
+            return Ok(auth_value(
+                version,
+                None,
+                "keychain-locked",
+                None,
+                Some(LOCKED_HINT),
+            ));
         }
+        let hint = keychain::enabled().then_some(LOGGED_OUT_HINT);
+        return Ok(auth_value(version, Some(false), "logged-out", None, hint));
     }
+    parse_usage(&usage)?;
+    // `agy login --status` reports the account; the token file is never opened.
+    let account = invoke(&["login", "--status"])
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| parse_signed_in(&combined_text(&output)));
+    Ok(auth_value(version, Some(true), "logged-in", account, None))
+}
+const LOCKED_HINT: &str = "The login Keychain is locked over ssh; unlock it or run locally.";
+const LOGGED_OUT_HINT: &str =
+    "On macOS agy reports signed out when the login Keychain is locked; check locally.";
+fn auth_value(
+    version: &str,
+    logged_in: Option<bool>,
+    state: &str,
+    account: Option<(String, String)>,
+    hint: Option<&str>,
+) -> Value {
+    let (email, provider) = account.unzip();
+    json!({"installed": true, "version": version, "logged_in": logged_in, "login_state": state,
+        "email": email, "provider": provider, "hint": hint})
+}
+pub(crate) fn combined_text(output: &Output) -> String {
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+/// The email and provider of the `Signed in as <email> (<provider>).` line.
+/// Other lines, such as glog-style `W<MMDD> ...` keyring warnings, are ignored.
+pub(crate) fn parse_signed_in(text: &str) -> Option<(String, String)> {
+    text.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("Signed in as ")?;
+        let (email, provider) = rest.split_once(" (")?;
+        let provider = provider.trim_end().strip_suffix(").")?;
+        (email.contains('@') && !email.contains(char::is_whitespace) && !provider.is_empty())
+            .then(|| (email.to_string(), provider.to_string()))
+    })
 }
 fn models() -> ResultValue {
     let output = checked(&["models"])?;
@@ -413,7 +461,16 @@ fn print_text(name: &str, value: &Value) {
                     None => "unknown",
                 }
             );
+            if value["login_state"] == "keychain-locked" {
+                println!("Keychain: locked");
+            }
             println!("Email: {}", value["email"].as_str().unwrap_or("unknown"));
+            if let Some(provider) = value["provider"].as_str() {
+                println!("Provider: {provider}");
+            }
+            if let Some(hint) = value["hint"].as_str() {
+                println!("Hint: {hint}");
+            }
         }
         "models" => {
             if value["models"].is_null() {
@@ -468,6 +525,15 @@ fn print_text(name: &str, value: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_in_line_is_parsed_past_the_keyring_warning() {
+        let text = "W1214 05:39:23.550393       1 composite_token_storage.go:699] Failed to load stored token from keyring, falling back to file: The name org.freedesktop.secrets was not provided by any .service files\nSigned in as user@example.invalid (Google OAuth).\n";
+        assert_eq!(
+            parse_signed_in(text),
+            Some(("user@example.invalid".into(), "Google OAuth".into()))
+        );
+        assert_eq!(parse_signed_in("Not signed in\n"), None);
+    }
     #[test]
     fn redaction_keeps_usage_counts_and_masks_nested_credentials() {
         let mut value = json!({"token_usage":{"input_tokens":12}, "API-Key":"secret", "nested":[{"Cookie":"secret"}]});

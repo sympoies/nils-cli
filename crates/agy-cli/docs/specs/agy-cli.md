@@ -4,12 +4,24 @@
 `--format json` and uses the workspace envelope with schema
 `cli.agy-cli.<command>.v1`, where command is `auth.status`, `models`, or `usage`.
 
-Authentication status includes `installed`, `version`, `logged_in`, and `email`;
-unknown values are null. A missing binary is a successful status with
-`installed: false`. Login is inferred from the usage command's success or its
-sign-in diagnostic; other failures are errors. An exit-zero usage object with a
-non-null `error` field fails closed. Email is included only when supplied as a
-top-level usage field.
+Authentication status includes `installed`, `version`, `logged_in`, `login_state`,
+`email`, `provider` and `hint`; unknown values are null. A missing binary is a
+successful status with `installed: false`. Login is inferred from the usage
+command's success or its sign-in diagnostic; other failures are errors. An
+exit-zero usage object with a non-null `error` field fails closed.
+
+When logged in, `agy login --status` supplies the account: only its
+`Signed in as <email> (<provider>).` line is read. Other output, such as a
+glog-style `W<MMDD> ...` keyring warning, is ignored, and a missing line leaves
+`email` and `provider` null. The token file is never opened.
+
+`login_state` is `logged-in`, `logged-out` or `keychain-locked`. On macOS over
+ssh the login Keychain is locked and agy reports signed out even for a signed-in
+user, so a sign-in diagnostic on a Keychain host (`AGY_AUTH_KEYCHAIN=on|off`
+overrides the macOS default) inside an ssh session (`SSH_CONNECTION` or
+`SSH_TTY`) is `keychain-locked` with `logged_in` null. Without ssh on such a
+host it is `logged-out` with a `hint`. The Linux signed-out text has not been
+captured; any sign-in diagnostic is `logged-out`.
 
 Model output contains `models` entries with `id` and `display_name` for
 tab-separated lines and `unparsed_lines` for everything else. If no model line
