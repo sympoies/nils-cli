@@ -300,25 +300,47 @@ elif command == 'capture-pane':
     if (root / 'captured-layout').exists():
         snapshot = json.loads((root / 'captured-layout').read_text())
         if text == snapshot['input']:
-            print(snapshot['pane'] if '-e' in args else re.sub(r'\x1b\[[0-9;]*m', '', snapshot['pane']))
+            # A -J capture reports the terminal's own joined logical rows:
+            # wrapped rows rejoin and real newlines stay. A static pane image
+            # cannot show which of its breaks tmux flagged as wraps, so a
+            # snapshot that wraps a single logical row over padded rows
+            # carries its joined view in 'joined'; without one the physical
+            # pane is reported as-is.
+            pane = snapshot['pane']
+            if '-J' in args and snapshot.get('joined'):
+                pane = snapshot['joined']
+            print(pane if '-e' in args else re.sub(r'\x1b\[[0-9;]*m', '', pane))
             sys.exit(0)
     # Native capture trims occupied spaces without -N; -T excludes unused cells.
     occupied = text if '-N' in args else text.rstrip(' ')
-    padding = ' ' * 8 if '-N' in args and '-T' not in args else ''
+    padding = ' ' * 8 if '-N' in args and '-T' not in args and not (root / 'raw-wrap').exists() else ''
     native = (root / 'native-layout').exists()
     rows = ''
     # An 80-column pane leaves 78 cells after the prompt/continuation prefix.
     if (root / 'wrap-80').exists() and len(occupied) > 78 and '-J' not in args and not ((root / 'notice-mode').exists() and provider == 'claude'):
-        chunks = [occupied[i:i + 78] for i in range(0, len(occupied), 78)]
-        if (root / 'word-wrap').exists():
-            chunks = textwrap.wrap(occupied, width=78, drop_whitespace=False)
-            # Preserve spaces belonging to the logical input as well as padding.
-            chunks = [row.ljust(78) for row in chunks[:-1]] + chunks[-1:]
-        occupied = chunks[0]
-        rows = ''.join('  ' + row + (' ' * (78 - len(row)) if provider == 'claude' else '') + '\n' for row in chunks[1:])
+        if (root / 'raw-wrap').exists():
+            # A terminal's own character wrap: the prompt takes two columns,
+            # so the first row holds 78 content characters and every
+            # continuation row holds 80, with no layout prefix and no
+            # padding - exactly what tmux does to one long logical line in
+            # an 80-column pane. The leading spaces of a continuation row
+            # are then real input, not indentation.
+            chunks = [occupied[:78]] + [occupied[i:i + 80] for i in range(78, len(occupied), 80)]
+            occupied = chunks[0]
+            rows = ''.join(row + '\n' for row in chunks[1:])
+        else:
+            chunks = [occupied[i:i + 78] for i in range(0, len(occupied), 78)]
+            if (root / 'word-wrap').exists():
+                chunks = textwrap.wrap(occupied, width=78, drop_whitespace=False)
+                # Preserve spaces belonging to the logical input as well as padding.
+                chunks = [row.ljust(78) for row in chunks[:-1]] + chunks[-1:]
+            occupied = chunks[0]
+            rows = ''.join('  ' + row + (' ' * (78 - len(row)) if provider == 'claude' else '') + '\n' for row in chunks[1:])
     footer = '\x1b]8;;https://example.invalid/\x1b\\status\x1b]8;;\x1b\\' if native else 'status'
     suggestion = (root / 'suggestion').read_text() if (root / 'suggestion').exists() else None
-    top = '─── a long session title that fills the width of the pane ─' if (root / 'titled-border').exists() else '────────────────────────────'
+    # The box rules span the full 80-column pane, as Claude draws them: the
+    # rule width is the one measurement neither padding nor trimming distorts.
+    top = '─── a long session title that fills the width of the pane ─' if (root / 'titled-border').exists() else '────────────────────────────────────────────────────────────────────────────────'
     # Live Claude: a long title leaves no border dashes, and every composer row
     # is padded with written spaces that -N and -T keep.
     if (root / 'long-title').exists(): top = ' a deliberately long session title for the composer border lookup… ─'
@@ -331,7 +353,7 @@ elif command == 'capture-pane':
         # Claude styles every suggestion word on its own; the spaces stay plain.
         if (root / 'suggestion-words').exists() and '-e' in args: shown = ' '.join('\x1b[2m' + w + '\x1b[0m' for w in suggestion.split(' '))
         if (root / 'suggestion-padding').exists(): shown += (root / 'suggestion-padding').read_text()
-        if provider == 'claude': print(top + '\n❯\u00a0' + pad(shown) + '\n────────────────────────────\n  ' + footer)
+        if provider == 'claude': print(top + '\n❯\u00a0' + pad(shown) + '\n────────────────────────────────────────────────────────────────────────────────\n  ' + footer)
         else: print('› ' + shown + '\n\n  ' + footer)
         sys.exit(0)
     if provider == 'claude':
@@ -350,9 +372,9 @@ elif command == 'capture-pane':
                     else:
                         physical_rows.append(('  ' + chunk) if chunk else '')
             physical_rows[-1] = pad(physical_rows[-1])
-            print(top + '\n❯\u00a0' + physical_rows[0] + '\n' + '\n'.join(physical_rows[1:]) + '\n────────────────────────────\n  ' + footer)
+            print(top + '\n❯\u00a0' + physical_rows[0] + '\n' + '\n'.join(physical_rows[1:]) + '\n────────────────────────────────────────────────────────────────────────────────\n  ' + footer)
         else:
-            print(top + '\n❯\u00a0' + pad(shown) + '\n' + rows + '────────────────────────────\n  ' + footer)
+            print(top + '\n❯\u00a0' + pad(shown) + '\n' + rows + '────────────────────────────────────────────────────────────────────────────────\n  ' + footer)
     else:
         shown = occupied + padding if text else ('\x1b[2mAsk Codex to do anything\x1b[22m' if '-e' in args else 'Ask Codex to do anything')
         if (root / 'notice-mode').exists() and text:
