@@ -726,8 +726,10 @@ fn deliver_call_ceiling_stops_before_the_merge() {
         error["details"]["detail"],
         "calls=20; ceiling=20; env=FORGE_CLI_MAX_PROVIDER_CALLS; retryable=false"
     );
-    // Review F1: the refusal record is the deliver envelope, so it carries the
-    // delivery payload (data.pr, data.steps), not just the settled error.
+    // Review F1: the refusal record is the deliver envelope, so it keeps the
+    // deliver schema and the typed error and carries the delivery payload
+    // (data.pr, data.steps), not the generic error envelope.
+    assert_eq!(record["schema_version"], "cli.forge-cli.pr.deliver.v1");
     assert!(
         record["data"]["pr"].is_object(),
         "refusal record must carry data.pr: {record}"
@@ -775,8 +777,10 @@ exit 99
         error["details"]["detail"],
         "remaining=10; floor=1000; reset=1767225600; env=FORGE_CLI_CORE_MIN_REMAINING; retryable=true"
     );
-    // Review F1: the refusal record is the deliver envelope, so it carries the
-    // delivery payload (data.pr, data.steps), not just the settled error.
+    // Review F1: the refusal record is the deliver envelope, so it keeps the
+    // deliver schema and the typed error and carries the delivery payload
+    // (data.pr, data.steps), not the generic error envelope.
+    assert_eq!(record["schema_version"], "cli.forge-cli.pr.deliver.v1");
     assert!(
         record["data"]["pr"].is_object(),
         "refusal record must carry data.pr: {record}"
