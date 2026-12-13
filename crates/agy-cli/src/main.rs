@@ -223,7 +223,7 @@ fn auth() -> ResultValue {
     let version = match invoke(&["--version"]) {
         Err(("not-installed", _, _)) => {
             return Ok(
-                json!({"installed": false, "version": null, "logged_in": null, "email": null}),
+                json!({"installed": false, "version": null, "logged_in": null, "login_state": null, "email": null}),
             );
         }
         result => result?,
@@ -237,16 +237,56 @@ fn auth() -> ResultValue {
     if version.is_empty() || version.lines().count() != 1 {
         return Err(("invalid-output", "agy returned an invalid version", 65));
     }
-    match checked(&["usage", "--json"]) {
-        Err(("logged-out", _, _)) => {
-            Ok(json!({"installed": true, "version": version, "logged_in": false, "email": null}))
-        }
-        result => {
-            let value = parse_usage(&result?)?;
-            let email = value.get("email").and_then(Value::as_str);
-            Ok(json!({"installed": true, "version": version, "logged_in": true, "email": email}))
-        }
+    let usage = invoke(&["usage", "--json"])?;
+    let usage_text = combined_text(&usage);
+    if !usage.status.success() && is_keychain_locked(&usage_text) {
+        return Ok(auth_value(version, None, "keychain-locked", None));
     }
+    if !usage.status.success() && usage_text.contains("Please sign in") {
+        return Ok(auth_value(version, Some(false), "logged-out", None));
+    }
+    if !usage.status.success() {
+        return Err(("provider-failed", "agy command failed", 1));
+    }
+    parse_usage(&usage)?;
+    // `agy login --status` reports the account; the token file is never opened.
+    let email = invoke(&["login", "--status"])
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| find_email(&combined_text(&output)));
+    Ok(auth_value(version, Some(true), "logged-in", email))
+}
+fn auth_value(version: &str, logged_in: Option<bool>, state: &str, email: Option<String>) -> Value {
+    json!({"installed": true, "version": version, "logged_in": logged_in, "login_state": state, "email": email})
+}
+fn combined_text(output: &Output) -> String {
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+/// A locked macOS login Keychain (for example over ssh) is a reportable state.
+fn is_keychain_locked(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("keychain") && (text.contains("locked") || text.contains("user interaction"))
+}
+/// First `local@domain.tld` word in provider status text.
+fn find_email(text: &str) -> Option<String> {
+    text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>' | ',' | ';' | '"' | '\'')
+    })
+    .map(|word| word.trim_end_matches(['.', ':']))
+    .find(|word| {
+        word.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && !domain.contains('@')
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+        })
+    })
+    .map(str::to_string)
 }
 fn models() -> ResultValue {
     let output = checked(&["models"])?;
@@ -413,6 +453,9 @@ fn print_text(name: &str, value: &Value) {
                     None => "unknown",
                 }
             );
+            if value["login_state"] == "keychain-locked" {
+                println!("Keychain: locked");
+            }
             println!("Email: {}", value["email"].as_str().unwrap_or("unknown"));
         }
         "models" => {

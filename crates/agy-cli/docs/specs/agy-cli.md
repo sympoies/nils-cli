@@ -4,12 +4,15 @@
 `--format json` and uses the workspace envelope with schema
 `cli.agy-cli.<command>.v1`, where command is `auth.status`, `models`, or `usage`.
 
-Authentication status includes `installed`, `version`, `logged_in`, and `email`;
-unknown values are null. A missing binary is a successful status with
-`installed: false`. Login is inferred from the usage command's success or its
-sign-in diagnostic; other failures are errors. An exit-zero usage object with a
-non-null `error` field fails closed. Email is included only when supplied as a
-top-level usage field.
+Authentication status includes `installed`, `version`, `logged_in`, `login_state`
+and `email`; unknown values are null. A missing binary is a successful status
+with `installed: false`. Login is inferred from the usage command's success or
+its sign-in diagnostic; `login_state` is `logged-in`, `logged-out`, or
+`keychain-locked` (a locked macOS login Keychain, for example over ssh, which
+leaves `logged_in` null); other failures are errors. An exit-zero usage object
+with a non-null `error` field fails closed. The email is the first address in
+the output of `agy login --status`, run only when logged in; it is null when
+that command fails or prints no address.
 
 Model output contains `models` entries with `id` and `display_name` for
 tab-separated lines and `unparsed_lines` for everything else. If no model line

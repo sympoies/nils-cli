@@ -15,7 +15,8 @@ esac
 case "$1" in
   --version) printf '%s\n' "${FAKE_VERSION:-1.5.22}" ;;
   models) if [ "$FAKE_LOGOUT" = 1 ]; then echo "Error: Please sign in to view models." >&2; exit 1; fi; printf '%s\n' "$FAKE_MODELS" ;;
-  usage) if [ "$FAKE_LOGOUT" = 1 ]; then echo 'Error: Please sign in to view usage. Launch the CLI without arguments to sign in.' >&2; exit 1; fi; printf '%s\n' "$FAKE_USAGE" ;;
+  login) if [ "$FAKE_LOGOUT" = 1 ]; then echo 'Please sign in' >&2; exit 1; fi; printf '%s\n' "$FAKE_LOGIN_STATUS" ;;
+  usage) if [ "$FAKE_USAGE" = LOCKED ]; then echo 'keychain is locked: user interaction is not allowed' >&2; exit 1; fi; if [ "$FAKE_LOGOUT" = 1 ]; then echo 'Error: Please sign in to view usage. Launch the CLI without arguments to sign in.' >&2; exit 1; fi; printf '%s\n' "$FAKE_USAGE" ;;
 esac
 "##).unwrap();
     fs::set_permissions(fake, fs::Permissions::from_mode(0o755)).unwrap();
@@ -27,6 +28,10 @@ fn run(dir: &TempDir, args: &[&str], usage: &str, logout: bool) -> (i32, Value) 
         .env("HOME", dir.path())
         .env("AGY_CLI_BIN", dir.path().join("agy"))
         .env("FAKE_USAGE", usage)
+        .env(
+            "FAKE_LOGIN_STATUS",
+            "Signed in as test@example.invalid (Example plan)",
+        )
         .env("FAKE_LOGOUT", if logout { "1" } else { "0" })
         .env("FAKE_MODELS", "example-model\tExample Model\nOther line")
         .args(args)
@@ -41,18 +46,18 @@ fn run(dir: &TempDir, args: &[&str], usage: &str, logout: bool) -> (i32, Value) 
 #[test]
 fn auth_states_and_missing_binary() {
     let dir = setup();
-    let (code, value) = run(
-        &dir,
-        &["auth", "status"],
-        r#"{"email":"test@example.invalid"}"#,
-        false,
-    );
+    let (code, value) = run(&dir, &["auth", "status"], "{}", false);
     assert_eq!(code, 0);
+    assert_eq!(value["data"]["login_state"], "logged-in");
     assert_eq!(value["data"]["logged_in"], true);
     assert_eq!(value["data"]["version"], "1.5.22");
     assert_eq!(value["data"]["email"], "test@example.invalid");
     let (_, value) = run(&dir, &["auth", "status"], "{}", true);
     assert_eq!(value["data"]["logged_in"], false);
+    let (code, value) = run(&dir, &["auth", "status"], "LOCKED", false);
+    assert_eq!(code, 0);
+    assert_eq!(value["data"]["login_state"], "keychain-locked");
+    assert!(value["data"]["logged_in"].is_null());
     fs::remove_file(dir.path().join("agy")).unwrap();
     let (_, value) = run(&dir, &["auth", "status"], "{}", false);
     assert_eq!(value["data"]["installed"], false);
