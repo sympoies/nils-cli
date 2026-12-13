@@ -61,6 +61,13 @@ as `(unknown)` in text; both are `null` in JSON). `WHEN`
 is an RFC 3339 timestamp or an age such as `30m`, `24h` or `7d`; the window is
 `[since, until)` and defaults to the last 24 hours.
 
+## User language policy
+
+The [language policy reference](docs/specs/forge-cli-spec-v1.md#language_check--user-language-policy)
+shows how to select English for an organization and Han text for a specific
+repository. The policy defaults to off. This configuration and scanner alone
+do not enforce restrictions on provider writes.
+
 ## PR body section headings
 
 Use `--kind test` with a `## Test changes` section for additive test coverage

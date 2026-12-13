@@ -104,7 +104,7 @@ pub fn strip_code_segments(markdown: &str) -> String {
 /// If `line` is a fenced-code delimiter (its first non-whitespace content is a
 /// run of three or more backticks or tildes), return the fence character and the
 /// run length; otherwise `None`.
-fn fence_marker(line: &str) -> Option<(char, usize)> {
+pub fn fence_marker(line: &str) -> Option<(char, usize)> {
     let trimmed = line.trim_start();
     let fence_char = trimmed.chars().next()?;
     if fence_char != '`' && fence_char != '~' {
