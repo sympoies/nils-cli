@@ -76,6 +76,7 @@ crates/forge-cli/tests/integration/pr_create.rs	git	let out = Command::new("git"
 crates/forge-cli/tests/integration/pr_deliver_chain.rs	git	let out = Command::new("git")	2	Existing fixture to migrate under #4172.
 crates/forge-cli/tests/integration/pr_deliver_chain.rs	git	let output = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/forge-cli/tests/integration/pr_merge.rs	git	let out = Command::new("git")	5	Existing fixture to migrate under #4172.
+crates/forge-cli/tests/integration/pr_review_handoff/call_budget.rs	git	let out = std::process::Command::new("git")	1	Deliver call-budget fixture raw git for branch/upstream setup; pending #4172 isolation migration.
 crates/forge-cli/tests/integration/pr_review_handoff/retired_coordinator.rs	git	Command::new("git")	9	Existing fixture to migrate under #4172.
 crates/forge-cli/tests/integration/pr_review_handoff_sync.rs	git	Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/forge-cli/tests/integration/read_metadata.rs	git	std::process::Command::new("git")	2	Existing fixture to migrate under #4172.

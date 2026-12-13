@@ -48,7 +48,7 @@ use crate::ops::{
     pr_wait_checks, repo_view,
 };
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
-use crate::rate_limit::default_runner;
+use crate::rate_limit::{call_budget, default_runner};
 use crate::validations::{
     BodyHeadings, PreflightInputs, RuleVerdict, body_sections, branch_kind_matches, branch_name,
     branch_pushed, delivery_base_matches, git_branch_state, git_current_branch,
@@ -117,10 +117,17 @@ pub fn run(
     args: PrDeliverArgs,
     format: OutputFormat,
 ) -> Result<i32, ForgeError> {
-    let runner = default_runner();
+    // The delivery macro reads the whole pull request through the designated
+    // review and the merge it drives, so it carries the provider call ceiling
+    // and the core-budget floor (sympoies/nils-cli#4568). Deliver waits for CI
+    // up to its own `--timeout`, so it uses the no-deadline budget: the wall
+    // clock must not cut off a slow but healthy provider, while the ceiling and
+    // floor still bound the reads before any merge is sent.
+    let runner = default_runner().with_call_budget_no_deadline();
     let clock = SystemClock;
     let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    run_with(&runner, &clock, global, args, format, &workdir)
+    let outcome = run_with(&runner, &clock, global, args, format, &workdir);
+    call_budget::settle(&runner, outcome)
 }
 
 pub fn run_with<R: BackendRunner, C: Clock>(
@@ -517,6 +524,9 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
         }
     }
 
+    // The test-change comparison the delivery gate admits, carried into the
+    // merge below so `pr deliver` runs it once instead of twice (#4575).
+    let carried_comparison;
     {
         let current_view = match pr_view::compute(runner, ctx, pr_number) {
             Ok(view) => view,
@@ -571,18 +581,24 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
         }
         // Discover persisted ownership even after a restarted session loses its
         // assignment environment; keep unassigned delivery outcomes unchanged.
-        if let Err(err) =
-            super::super::ops::pr_review_handoff::ensure_delivery_ready(runner, ctx, &current_view)
-        {
-            return Ok(emit_chain_failure(
-                steps,
-                args,
-                ctx,
-                Some((pr_number, pr_url)),
-                &err,
-                format,
-            ));
-        }
+        // The admitted comparison is kept so the merge gate reuses it.
+        carried_comparison = match super::super::ops::pr_review_handoff::ensure_delivery_ready(
+            runner,
+            ctx,
+            &current_view,
+        ) {
+            Ok(comparison) => comparison,
+            Err(err) => {
+                return Ok(emit_chain_failure(
+                    steps,
+                    args,
+                    ctx,
+                    Some((pr_number, pr_url)),
+                    &err,
+                    format,
+                ));
+            }
+        };
     }
 
     if args.no_merge {
@@ -662,20 +678,26 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
                 .map(|subject| subject.head_sha.clone())
         });
     let merge_args = build_merge_args(args, pr_number, expected_head_sha, expected_base.clone());
-    let merge_payload =
-        match pr_merge::compute_with_clock(runner, clock, global, &merge_args, workdir) {
-            Ok(p) => p,
-            Err(err) => {
-                return Ok(emit_chain_failure(
-                    steps,
-                    args,
-                    ctx,
-                    Some((pr_number, pr_url)),
-                    &err,
-                    format,
-                ));
-            }
-        };
+    let merge_payload = match pr_merge::compute_with_clock(
+        runner,
+        clock,
+        global,
+        &merge_args,
+        workdir,
+        carried_comparison,
+    ) {
+        Ok(p) => p,
+        Err(err) => {
+            return Ok(emit_chain_failure(
+                steps,
+                args,
+                ctx,
+                Some((pr_number, pr_url)),
+                &err,
+                format,
+            ));
+        }
+    };
     merge_sha = Some(merge_payload.merge_sha.clone());
     merged = true;
     steps.push(Step {

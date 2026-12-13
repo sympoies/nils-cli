@@ -1,11 +1,14 @@
 //! Per-invocation provider call ceiling and GitHub core-budget floor
 //! (sympoies/nils-cli#4568).
 //!
-//! Gates that read a whole pull request (`pr review-handoff check|inspect`
-//! and the `pr merge` review gate) opt in through
-//! [`super::RateLimitedRunner::with_call_budget`]. Every provider call the
-//! runner issues, including REST passthrough calls and the single reactive
-//! retry, then counts against one shared ceiling:
+//! Gates that read a whole pull request (`pr review-handoff check|inspect`,
+//! the `pr merge` review gate, and the `pr deliver` macro) opt in through
+//! [`super::RateLimitedRunner::with_call_budget`], or — for `pr deliver`, which
+//! legitimately waits on CI for minutes — through
+//! [`super::RateLimitedRunner::with_call_budget_no_deadline`], which counts
+//! calls against the ceiling and the core floor but leaves the wall clock
+//! unbounded. Every provider call the runner issues, including REST passthrough
+//! calls and the single reactive retry, then counts against one shared ceiling:
 //!
 //!   - `FORGE_CLI_MAX_PROVIDER_CALLS` (default 2000) caps the calls of one
 //!     invocation. The next call is refused with
@@ -14,7 +17,10 @@
 //!     of the gate (sympoies/nils-cli#4592). Once it elapsed, the next call is
 //!     refused with `provider_time_budget_exhausted` (exit 69), so a slow
 //!     provider ends with a typed refusal before a caller's external timeout
-//!     instead of silence. A call already in flight is not interrupted.
+//!     instead of silence. A call already in flight is not interrupted. The
+//!     `pr deliver` no-deadline budget leaves this unset: deliver waits for CI
+//!     up to its own `--timeout`, so a wall-clock cutoff would misread a slow
+//!     but healthy provider as exhausted.
 //!   - `FORGE_CLI_CORE_MIN_REMAINING` (default 1000) is the floor for the
 //!     GitHub core budget, read from the free `gh api rate_limit` endpoint
 //!     before the first counted call and after every
@@ -144,6 +150,14 @@ pub struct CallBudget {
     released: AtomicBool,
 }
 
+/// Read a non-negative integer environment variable, or `None` when it is
+/// unset, blank, or not a `u64`.
+fn env_u64(key: &str) -> Option<u64> {
+    std::env::var(key)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+}
+
 impl CallBudget {
     pub fn new(ceiling: u64, core_floor: Option<u64>) -> Self {
         Self {
@@ -163,20 +177,24 @@ impl CallBudget {
         self
     }
 
+    /// Resolve the ceiling and the core floor from the environment, with no
+    /// wall-clock deadline. `gate_enabled` carries `FORGE_CLI_RATE_LIMIT_GATE`,
+    /// which also switches the floor. Gates that wait on a provider for minutes
+    /// — `pr deliver` waits for CI up to its `--timeout` — count calls against
+    /// the ceiling and the floor but must not be cut off by the wall clock, so
+    /// they use this constructor instead of [`CallBudget::from_env`].
+    pub fn from_env_counting(gate_enabled: bool) -> Self {
+        Self::new(
+            env_u64(MAX_CALLS_ENV).unwrap_or(DEFAULT_MAX_CALLS),
+            gate_enabled.then(|| env_u64(CORE_FLOOR_ENV).unwrap_or(DEFAULT_CORE_FLOOR)),
+        )
+    }
+
     /// Resolve the ceiling, deadline and floor from the environment. `gate_enabled`
     /// carries `FORGE_CLI_RATE_LIMIT_GATE`, which also switches the floor.
     pub fn from_env(gate_enabled: bool) -> Self {
-        let read = |key: &str| {
-            std::env::var(key)
-                .ok()
-                .and_then(|value| value.trim().parse::<u64>().ok())
-        };
-        Self::new(
-            read(MAX_CALLS_ENV).unwrap_or(DEFAULT_MAX_CALLS),
-            gate_enabled.then(|| read(CORE_FLOOR_ENV).unwrap_or(DEFAULT_CORE_FLOOR)),
-        )
-        .with_deadline(Duration::from_secs(
-            read(MAX_SECONDS_ENV).unwrap_or(DEFAULT_MAX_SECONDS),
+        Self::from_env_counting(gate_enabled).with_deadline(Duration::from_secs(
+            env_u64(MAX_SECONDS_ENV).unwrap_or(DEFAULT_MAX_SECONDS),
         ))
     }
 

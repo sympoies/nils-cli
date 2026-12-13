@@ -659,6 +659,9 @@ remaining core budget is at or below `FORGE_CLI_CORE_MIN_REMAINING` (default
 1000, `provider_rate_limit_low`);
 see the [provider call budget](docs/specs/forge-review-state-v1.md#provider-call-budget).
 
+`pr deliver` carries the same call ceiling and core floor, but waits for CI up
+to its own `--timeout`, so it has no wall-clock cutoff.
+
 If the assigned review publisher is unavailable, the recorded coordinator can
 use `recover --reason publisher-unavailable --expected-head <sha> --expected-state
 <digest>`. This audited recovery advances the generation and releases the
