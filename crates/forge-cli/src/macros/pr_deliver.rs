@@ -126,8 +126,10 @@ pub fn run(
     let runner = default_runner().with_call_budget_no_deadline();
     let clock = SystemClock;
     let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let outcome = run_with(&runner, &clock, global, args, format, &workdir);
-    call_budget::settle(&runner, outcome)
+    // run_with settles the budget before rendering either envelope, so a
+    // budget refusal prints exactly one record instead of a chain envelope
+    // followed by the settled error (sympoies/nils-cli#4575 review F1).
+    run_with(&runner, &clock, global, args, format, &workdir)
 }
 
 pub fn run_with<R: BackendRunner, C: Clock>(
@@ -209,7 +211,7 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
     let auth_payload = match auth_status::compute(runner, global, git_remote_url) {
         Ok(p) => p,
         Err(err) => {
-            return Ok(emit_chain_failure(steps, args, ctx, None, &err, format));
+            return emit_chain_failure(runner, steps, args, ctx, None, &err, format);
         }
     };
     steps.push(Step {
@@ -223,7 +225,7 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
     let repo_payload = match repo_view::compute(runner, ctx) {
         Ok(p) => p,
         Err(err) => {
-            return Ok(emit_chain_failure(steps, args, ctx, None, &err, format));
+            return emit_chain_failure(runner, steps, args, ctx, None, &err, format);
         }
     };
     steps.push(Step {
@@ -248,21 +250,21 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
         None => match git_current_branch(workdir) {
             Ok(b) => b,
             Err(err) => {
-                return Ok(emit_chain_failure(steps, args, ctx, None, &err, format));
+                return emit_chain_failure(runner, steps, args, ctx, None, &err, format);
             }
         },
     };
     let resolved_head = match resolve_head_ref(ctx.provider, &head) {
         Ok(resolved) => resolved,
-        Err(err) => return Ok(emit_chain_failure(steps, args, ctx, None, &err, format)),
+        Err(err) => return emit_chain_failure(runner, steps, args, ctx, None, &err, format),
     };
     let qualified_subject = if resolved_head.github_user.is_some() {
         if let Err(err) = branch_pushed(workdir, resolved_head.local_branch, git_branch_state) {
-            return Ok(emit_chain_failure(steps, args, ctx, None, &err, format));
+            return emit_chain_failure(runner, steps, args, ctx, None, &err, format);
         }
         match qualified_head_subject_for_workdir(ctx, resolved_head, workdir) {
             Ok(subject) => subject,
-            Err(err) => return Ok(emit_chain_failure(steps, args, ctx, None, &err, format)),
+            Err(err) => return emit_chain_failure(runner, steps, args, ctx, None, &err, format),
         }
     } else {
         None
@@ -273,12 +275,12 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
             match select_adoptable(payload.items, resolved_head, qualified_subject.as_ref()) {
                 Ok(existing) => existing,
                 Err(err) => {
-                    return Ok(emit_chain_failure(steps, args, ctx, None, &err, format));
+                    return emit_chain_failure(runner, steps, args, ctx, None, &err, format);
                 }
             }
         }
         Err(err) => {
-            return Ok(emit_chain_failure(steps, args, ctx, None, &err, format));
+            return emit_chain_failure(runner, steps, args, ctx, None, &err, format);
         }
     };
 
@@ -287,14 +289,15 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
         let view = match pr_view::compute(runner, ctx, found.number) {
             Ok(v) => v,
             Err(err) => {
-                return Ok(emit_chain_failure(
+                return emit_chain_failure(
+                    runner,
                     steps,
                     args,
                     ctx,
                     Some((found.number, found.url.clone())),
                     &err,
                     format,
-                ));
+                );
             }
         };
         let number = view.number;
@@ -315,14 +318,15 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
         ) {
             Ok(policy) => policy,
             Err(err) => {
-                return Ok(emit_chain_failure(
+                return emit_chain_failure(
+                    runner,
                     steps,
                     args,
                     ctx,
                     Some((number, url)),
                     &err,
                     format,
-                ));
+                );
             }
         };
         let gate_applies = test_first_policy.required_for(args.kind.into_kind());
@@ -355,27 +359,21 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
                     schema_version: schema_version_for(BINARY, "pr.view", 1),
                     payload: to_value(&view),
                 });
-                return Ok(emit_chain_failure(
+                return emit_chain_failure(
+                    runner,
                     steps,
                     args,
                     ctx,
                     Some((number, url)),
                     &err,
                     format,
-                ));
+                );
             }
         };
         if let Err(err) =
             validate_provider_subject_head(verified_subject.as_ref(), view.head_sha.as_deref())
         {
-            return Ok(emit_chain_failure(
-                steps,
-                args,
-                ctx,
-                Some((number, url)),
-                &err,
-                format,
-            ));
+            return emit_chain_failure(runner, steps, args, ctx, Some((number, url)), &err, format);
         }
         steps.push(Step {
             step: "adopt",
@@ -397,7 +395,7 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
         ) {
             Ok(result) => result,
             Err(err) => {
-                return Ok(emit_chain_failure(steps, args, ctx, None, &err, format));
+                return emit_chain_failure(runner, steps, args, ctx, None, &err, format);
             }
         };
         let create_payload = create_result.payload;
@@ -456,14 +454,15 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
                 schema_version: schema_version_for(BINARY, "pr.checks", 1),
                 payload: to_value(&snapshot),
             });
-            return Ok(emit_chain_failure(
+            return emit_chain_failure(
+                runner,
                 steps,
                 args,
                 ctx,
                 Some((pr_number, pr_url)),
                 &err,
                 format,
-            ));
+            );
         }
         Ok(WaitOutcome::NotRegistered(snapshot, cause)) => {
             let err = ForgeError::validation(
@@ -481,14 +480,15 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
                 schema_version: schema_version_for(BINARY, "pr.checks", 1),
                 payload: to_value(&snapshot),
             });
-            return Ok(emit_chain_failure(
+            return emit_chain_failure(
+                runner,
                 steps,
                 args,
                 ctx,
                 Some((pr_number, pr_url)),
                 &err,
                 format,
-            ));
+            );
         }
         Ok(WaitOutcome::TimedOut(snapshot)) => {
             let err = ForgeError::unavailable(
@@ -503,24 +503,26 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
                 schema_version: schema_version_for(BINARY, "pr.checks", 1),
                 payload: to_value(&snapshot),
             });
-            return Ok(emit_chain_failure(
+            return emit_chain_failure(
+                runner,
                 steps,
                 args,
                 ctx,
                 Some((pr_number, pr_url)),
                 &err,
                 format,
-            ));
+            );
         }
         Err(err) => {
-            return Ok(emit_chain_failure(
+            return emit_chain_failure(
+                runner,
                 steps,
                 args,
                 ctx,
                 Some((pr_number, pr_url)),
                 &err,
                 format,
-            ));
+            );
         }
     }
 
@@ -531,38 +533,41 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
         let current_view = match pr_view::compute(runner, ctx, pr_number) {
             Ok(view) => view,
             Err(err) => {
-                return Ok(emit_chain_failure(
+                return emit_chain_failure(
+                    runner,
                     steps,
                     args,
                     ctx,
                     Some((pr_number, pr_url)),
                     &err,
                     format,
-                ));
+                );
             }
         };
         if let Err(err) = delivery_base_matches(&expected_base, &current_view.base) {
-            return Ok(emit_chain_failure(
+            return emit_chain_failure(
+                runner,
                 steps,
                 args,
                 ctx,
                 Some((pr_number, pr_url)),
                 &err,
                 format,
-            ));
+            );
         }
         if let Err(err) = validate_provider_subject_head(
             verified_subject.as_ref(),
             current_view.head_sha.as_deref(),
         ) {
-            return Ok(emit_chain_failure(
+            return emit_chain_failure(
+                runner,
                 steps,
                 args,
                 ctx,
                 Some((pr_number, pr_url)),
                 &err,
                 format,
-            ));
+            );
         }
         if let Err(err) = validate_qualified_provider_subject(
             qualified_subject.as_ref(),
@@ -570,14 +575,15 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
             current_view.head_sha.as_deref(),
             current_view.head_repository.as_deref(),
         ) {
-            return Ok(emit_chain_failure(
+            return emit_chain_failure(
+                runner,
                 steps,
                 args,
                 ctx,
                 Some((pr_number, pr_url)),
                 &err,
                 format,
-            ));
+            );
         }
         // Discover persisted ownership even after a restarted session loses its
         // assignment environment; keep unassigned delivery outcomes unchanged.
@@ -589,14 +595,15 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
         ) {
             Ok(comparison) => comparison,
             Err(err) => {
-                return Ok(emit_chain_failure(
+                return emit_chain_failure(
+                    runner,
                     steps,
                     args,
                     ctx,
                     Some((pr_number, pr_url)),
                     &err,
                     format,
-                ));
+                );
             }
         };
     }
@@ -604,9 +611,9 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
     if args.no_merge {
         // Macro ends after wait-checks when --no-merge is set; outer exit
         // code matches `pr.wait-checks` success (0).
-        return Ok(emit_success_envelope(
-            steps, args, ctx, pr_number, pr_url, merged, merge_sha, format,
-        ));
+        return emit_success_envelope(
+            runner, steps, args, ctx, pr_number, pr_url, merged, merge_sha, format,
+        );
     }
 
     // 5. pr.ready
@@ -614,37 +621,40 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
         match pr_ready::compute(runner, ctx, pr_number, workdir, git_status_porcelain) {
             Ok(p) => p,
             Err(err) => {
-                return Ok(emit_chain_failure(
+                return emit_chain_failure(
+                    runner,
                     steps,
                     args,
                     ctx,
                     Some((pr_number, pr_url)),
                     &err,
                     format,
-                ));
+                );
             }
         };
     if let Err(err) = delivery_base_matches(&expected_base, &ready_payload.base) {
-        return Ok(emit_chain_failure(
+        return emit_chain_failure(
+            runner,
             steps,
             args,
             ctx,
             Some((pr_number, pr_url)),
             &err,
             format,
-        ));
+        );
     }
     if let Err(err) =
         validate_provider_subject_head(verified_subject.as_ref(), ready_payload.head_sha.as_deref())
     {
-        return Ok(emit_chain_failure(
+        return emit_chain_failure(
+            runner,
             steps,
             args,
             ctx,
             Some((pr_number, pr_url)),
             &err,
             format,
-        ));
+        );
     }
     if let Err(err) = validate_qualified_provider_subject(
         qualified_subject.as_ref(),
@@ -652,14 +662,15 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
         ready_payload.head_sha.as_deref(),
         ready_payload.head_repository.as_deref(),
     ) {
-        return Ok(emit_chain_failure(
+        return emit_chain_failure(
+            runner,
             steps,
             args,
             ctx,
             Some((pr_number, pr_url)),
             &err,
             format,
-        ));
+        );
     }
     steps.push(Step {
         step: "ready",
@@ -688,14 +699,15 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
     ) {
         Ok(p) => p,
         Err(err) => {
-            return Ok(emit_chain_failure(
+            return emit_chain_failure(
+                runner,
                 steps,
                 args,
                 ctx,
                 Some((pr_number, pr_url)),
                 &err,
                 format,
-            ));
+            );
         }
     };
     merge_sha = Some(merge_payload.merge_sha.clone());
@@ -717,9 +729,9 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
         steps.push(closeout_step);
     }
 
-    Ok(emit_success_envelope(
-        steps, args, ctx, pr_number, pr_url, merged, merge_sha, format,
-    ))
+    emit_success_envelope(
+        runner, steps, args, ctx, pr_number, pr_url, merged, merge_sha, format,
+    )
 }
 
 fn build_merge_args(
@@ -1210,7 +1222,8 @@ fn pr_issue_closeout_dry_plan(ctx: &ProviderContext) -> Vec<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_success_envelope(
+fn emit_success_envelope<R: BackendRunner>(
+    runner: &R,
     steps: Vec<Step>,
     args: &PrDeliverArgs,
     ctx: &ProviderContext,
@@ -1219,7 +1232,11 @@ fn emit_success_envelope(
     merged: bool,
     merge_sha: Option<String>,
     format: OutputFormat,
-) -> i32 {
+) -> Result<i32, ForgeError> {
+    // A budget refusal is the run's final outcome, not a step result: settle
+    // it before rendering so exactly one record reaches stdout
+    // (sympoies/nils-cli#4575 review F1).
+    call_budget::settle(runner, Ok(()))?;
     let payload = PrDeliverPayload {
         kind: args.kind.as_str(),
         provider: ctx.provider.as_str(),
@@ -1233,17 +1250,22 @@ fn emit_success_envelope(
     };
     let envelope = Envelope::success(schema_version_for(BINARY, SCHEMA, SCHEMA_VERSION), payload);
     write_envelope(&envelope, format);
-    nils_common::cli_contract::exit::SUCCESS
+    Ok(nils_common::cli_contract::exit::SUCCESS)
 }
 
-fn emit_chain_failure(
+fn emit_chain_failure<R: BackendRunner>(
+    runner: &R,
     steps: Vec<Step>,
     args: &PrDeliverArgs,
     ctx: &ProviderContext,
     pr: Option<(u64, String)>,
     err: &ForgeError,
     format: OutputFormat,
-) -> i32 {
+) -> Result<i32, ForgeError> {
+    // A budget refusal is the run's final outcome, not a step failure: settle
+    // it before rendering so exactly one record reaches stdout
+    // (sympoies/nils-cli#4575 review F1).
+    call_budget::settle(runner, Ok(()))?;
     let (number, url) = pr.unwrap_or((0, String::new()));
     let payload = PrDeliverPayload {
         kind: args.kind.as_str(),
@@ -1269,7 +1291,7 @@ fn emit_chain_failure(
         error: Some(envelope_error),
     };
     write_envelope(&envelope, format);
-    err.exit_code()
+    Ok(err.exit_code())
 }
 
 fn write_envelope<T: Serialize>(envelope: &Envelope<T>, format: OutputFormat) {

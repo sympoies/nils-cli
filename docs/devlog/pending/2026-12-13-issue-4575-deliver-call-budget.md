@@ -10,6 +10,9 @@
 - The test-change comparison the delivery gate admits now carries into the
   merge pr deliver drives, so a 250-source-file delivery runs the comparison
   once instead of twice.
+- A budget refusal is settled before the delivery envelope is rendered, so a
+  refused delivery prints exactly one JSON record on stdout instead of the
+  chain envelope followed by the settled error.
 
 ### Why / context
 
@@ -35,6 +38,10 @@
   and no merge; floor: exit 69 provider_rate_limit_low with only the rate-limit
   probe), alongside the 13-test call_budget module and the pr_merge and
   pr_review_handoff suites.
+- The two-record refusal output found in review was repaired test-first: both
+  refusal tests now parse the whole stdout as one JSON record, failed with
+  "trailing characters at line 2" on the pre-repair head, and pass after the
+  settle moved before the envelope render.
 
 ### Links
 

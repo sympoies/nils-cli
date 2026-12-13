@@ -704,6 +704,14 @@ fn large_finally_approved_live_deliver_runs_one_comparison() {
     assert!(provider_calls.lines().count() < 2000, "{provider_calls}");
 }
 
+/// Parse stdout as exactly one JSON record. Both budget refusals must print a
+/// single envelope; a second record after the first fails this parse
+/// (sympoies/nils-cli#4575 review F1).
+fn single_record(stdout: &str) -> serde_json::Value {
+    serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("stdout is not one JSON record: {e}; stdout={stdout:?}"))
+}
+
 #[test]
 fn deliver_call_ceiling_stops_before_the_merge() {
     use crate::integration::support::run_forge_cli_in;
@@ -712,7 +720,7 @@ fn deliver_call_ceiling_stops_before_the_merge() {
     let stub = large_approved_deliver_fixture(250).env("FORGE_CLI_MAX_PROVIDER_CALLS", "20");
     let output = run_forge_cli_in(&stub, &DELIVER_ARGS, Some(&repo_path));
     assert_refusal(&output, 69, "provider_call_budget_exhausted");
-    let error = &parse_envelope(&output.stdout)["error"];
+    let error = &single_record(&output.stdout)["error"];
     assert_eq!(
         error["details"]["detail"],
         "calls=20; ceiling=20; env=FORGE_CLI_MAX_PROVIDER_CALLS; retryable=false"
@@ -750,7 +758,7 @@ exit 99
         .env("AGENT_SESSION_ID", "worker-session");
     let output = run_forge_cli_in(&stub, &DELIVER_ARGS, Some(&repo_path));
     assert_refusal(&output, 69, "provider_rate_limit_low");
-    let error = &parse_envelope(&output.stdout)["error"];
+    let error = &single_record(&output.stdout)["error"];
     assert_eq!(
         error["details"]["detail"],
         "remaining=10; floor=1000; reset=1767225600; env=FORGE_CLI_CORE_MIN_REMAINING; retryable=true"
