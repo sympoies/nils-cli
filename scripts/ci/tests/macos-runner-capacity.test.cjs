@@ -26,7 +26,7 @@ test('only the complete hosted acquisition signature is capacity', () => {
   ]) {
     assert.equal(capacityReason([{ ...unacquired(), ...change }]), '', JSON.stringify(change));
   }
-  assert.match(capacityReason([{ ...unacquired(), name: 'macos_clippy', labels: ['macos-latest'] }]),
+  assert.match(capacityReason([{ ...unacquired(), name: 'macos_clippy', labels: ['macos-15'] }]),
     /hosted runner capacity \(not acquired\): macos_clippy/);
 });
 
@@ -79,7 +79,7 @@ test('API failures cannot manufacture a capacity classification', async () => {
 });
 
 const clippy = { ...unacquired(), name: 'full_validation / macos_clippy',
-  conclusion: 'success', labels: ['macos-latest'] };
+  conclusion: 'success', labels: ['macos-15'] };
 
 test('only the capacity-missed partition is scheduled for one retry', async () => {
   const missed = unacquired();

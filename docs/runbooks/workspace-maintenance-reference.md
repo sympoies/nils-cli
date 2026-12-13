@@ -639,7 +639,7 @@ total line counts by cross multiplication.
 
 PR and merge-group tests use affected-scope Linux checks with a full Linux
 fallback. Every merge group additionally runs affected-package
-`macos_clippy` on `macos-latest` with `--all-targets --all-features -- -D warnings`,
+`macos_clippy` on `macos-15` with `--all-targets --all-features -- -D warnings`,
 including integration test crates. It uses workspace scope on uncertain or
 empty selection, with no test execution or coverage. PRs skip this check
 successfully and are exempt from this job.
