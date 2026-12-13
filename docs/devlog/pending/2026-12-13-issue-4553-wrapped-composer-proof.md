@@ -69,6 +69,22 @@
   pane. False-refusal classes that would need more heuristics (claude-drawn
   wraps, leading spaces on continuation rows, real trailing spaces against
   padding) are follow-up issue material, not this PR.
+- Review round 4: a reviewer counterexample exposed a normalization gap in the
+  joined read - the composer held `alpha` plus two real spaces plus a newline
+  plus `beta` while the paste held the same text without the spaces, and the
+  read trimmed spaces at every row end, so the dropped-space paste passed
+  (a false accept). A tmux 3.6 probe confirmed `-J` preserves written spaces
+  exactly and tmux pads no captured row, but the real pane corpus shows Claude
+  itself writes trailing padding after the input. The joined read now keeps a
+  space before an internal row break - the input's own, so a paste that drops
+  it is refused - and drops only trailing spaces at the very end of the input,
+  the same padding convention `observe_input` and `composer_holds` already
+  apply to a single-row composer and to the paste side. The red fixtures were
+  recorded against the previous head first (trailing spaces before a newline:
+  refused when the paste drops them, submitted when the paste holds them),
+  each paired with leading-space coverage on a continuation row, and the full
+  guarded_send target plus the real-tmux swallowed-Enter regression pass at the
+  repaired head.
 
 ### Links
 

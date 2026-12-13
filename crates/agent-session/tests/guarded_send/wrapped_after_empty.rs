@@ -56,6 +56,35 @@ fn enter_presses(fixture: &Fixture) -> usize {
         .count()
 }
 
+/// Render a multiline input as an already-pasted composer over one row per
+/// logical row: the prompt row holds the first row and every continuation
+/// carries the two-space layout prefix. The rules span the declared 80-column
+/// pane and the composer rows carry no padding, as the real pane corpus shows.
+/// There is no soft wrap, so the terminal's joined view is the same rows and
+/// the snapshot carries no separate `joined` field - a `-J` capture reports
+/// the pane as-is. The cursor fields follow the narrow-pane fixtures'
+/// convention.
+fn multiline_layout(fixture: &Fixture, rows: &[&str]) {
+    let input = rows.join("\n");
+    let border = "─".repeat(80);
+    let mut pane = format!("{border}\n❯ {}\n", rows[0]);
+    for row in &rows[1..] {
+        pane.push_str(&format!("  {row}\n"));
+    }
+    pane.push_str(&format!("{border}\n  status"));
+    let last = rows.last().unwrap();
+    std::fs::write(
+        fixture.root().join("captured-layout"),
+        serde_json::to_vec(&serde_json::json!({
+            "input": input, "pane": pane, "start": [2, 1],
+            "before_end": [1 + last.chars().count(), rows.len()],
+            "prefix_end": [2 + last.chars().count(), rows.len()]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn wrapped_composer_holding_the_pasted_text_submits_once() {
     let fixture = Fixture::new("claude");
@@ -366,4 +395,89 @@ fn wide_rows_composer_refuses_a_paste_joined_with_a_space() {
     assert_eq!(value["error"]["details"]["pasted"], true);
     assert!(submissions(&fixture).is_empty());
     assert_eq!(enter_presses(&fixture), 0);
+}
+
+/// The reviewer's round-4 counterexample, as a fixture. The composer holds
+/// `alpha` + two real spaces + LF + `beta`, and tmux 3.6 `-p -e -N -T -J`
+/// preserves both spaces in the joined capture (probe r4: a written trailing
+/// space survives `-N` and the join). The joined read must therefore keep them
+/// too: a paste missing the two spaces is different input and is refused with
+/// zero Enter. The pre-repair read trimmed them before the internal newline and
+/// accepted the paste.
+#[test]
+fn trailing_spaces_before_a_newline_are_refused_when_the_paste_drops_them() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer"]);
+    multiline_layout(&fixture, &["alpha  ", "beta"]);
+    // The composer keeps `alpha` + two spaces + LF + `beta` while the send
+    // pastes `alpha` + LF + `beta`.
+    std::fs::write(fixture.root().join("paste-replacement"), "alpha  \nbeta").unwrap();
+    let output = fixture.send_text(Some("alpha\nbeta"), &[]);
+    let value = fixture.refused(&output, "send-composer-mismatch");
+    assert_eq!(value["error"]["details"]["pasted"], true);
+    assert!(submissions(&fixture).is_empty());
+    assert_eq!(enter_presses(&fixture), 0);
+}
+
+/// The paired one-Enter case at the same geometry: the paste holds the two
+/// real spaces the composer shows before its own newline, and the joined read
+/// reproduces the paste exactly - one Enter. The pre-repair read trimmed the
+/// spaces and refused this exact paste.
+#[test]
+fn trailing_spaces_before_a_newline_submit_when_the_paste_holds_them() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer"]);
+    multiline_layout(&fixture, &["alpha  ", "beta"]);
+    let output = fixture.send_text(Some("alpha  \nbeta"), &[]);
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["data"]["submission"]["outcome"],
+        "submitted"
+    );
+    assert_eq!(
+        submissions(&fixture),
+        [serde_json::to_string("alpha  \nbeta").unwrap()]
+    );
+    assert_eq!(composer(&fixture), "");
+    assert_eq!(enter_presses(&fixture), 1);
+}
+
+/// A leading space on a continuation row is real input once the two-space
+/// layout prefix is removed (probe r4: a written leading space survives `-N`
+/// and the join). The composer holds `alpha` + LF + ` beta` (its continuation
+/// row carries the prefix plus one real space), so a paste missing that real
+/// space is refused. This is a regression guard for the swept normalization:
+/// only the layout prefix is removed, never the input's own leading spaces.
+#[test]
+fn leading_space_on_a_continuation_is_refused_when_the_paste_drops_it() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer"]);
+    multiline_layout(&fixture, &["alpha", " beta"]);
+    std::fs::write(fixture.root().join("paste-replacement"), "alpha\n beta").unwrap();
+    let output = fixture.send_text(Some("alpha\nbeta"), &[]);
+    let value = fixture.refused(&output, "send-composer-mismatch");
+    assert_eq!(value["error"]["details"]["pasted"], true);
+    assert!(submissions(&fixture).is_empty());
+    assert_eq!(enter_presses(&fixture), 0);
+}
+
+/// The paired one-Enter case: the paste holds the real leading space the
+/// continuation row shows after its layout prefix - one Enter.
+#[test]
+fn leading_space_on_a_continuation_submits_when_the_paste_holds_it() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer"]);
+    multiline_layout(&fixture, &["alpha", " beta"]);
+    let output = fixture.send_text(Some("alpha\n beta"), &[]);
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["data"]["submission"]["outcome"],
+        "submitted"
+    );
+    assert_eq!(
+        submissions(&fixture),
+        [serde_json::to_string("alpha\n beta").unwrap()]
+    );
+    assert_eq!(composer(&fixture), "");
+    assert_eq!(enter_presses(&fixture), 1);
 }
