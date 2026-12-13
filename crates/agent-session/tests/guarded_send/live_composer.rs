@@ -414,3 +414,6 @@ mod codex_wrapped;
 
 #[path = "multiline_submit.rs"]
 mod multiline_submit;
+
+#[path = "wrapped_after_empty.rs"]
+mod wrapped_after_empty;
