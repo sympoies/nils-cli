@@ -442,6 +442,21 @@ esac
             "{}",
             String::from_utf8_lossy(&out.stdout)
         );
+        let out = f
+            .bare_command()
+            .current_dir(f.home.path())
+            .args(["search", "refs-to", "sandbox/widget#7"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["data"]["repo"], "sandbox/widget");
+        assert_eq!(result["data"]["reference_number"], 7);
         git(&[
             "remote",
             "set-url",
