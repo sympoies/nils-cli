@@ -1263,9 +1263,11 @@ fn emit_chain_failure<R: BackendRunner>(
     format: OutputFormat,
 ) -> Result<i32, ForgeError> {
     // A budget refusal is the run's final outcome, not a step failure: settle
-    // it before rendering so exactly one record reaches stdout
-    // (sympoies/nils-cli#4575 review F1).
-    call_budget::settle(runner, Ok(()))?;
+    // it into the envelope rendered here so the one record that reaches stdout
+    // is this deliver envelope (carrying data.pr and data.steps) instead of a
+    // second settled error (sympoies/nils-cli#4575 review F1).
+    let refusal = runner.call_budget_refusal();
+    let effective: &ForgeError = refusal.as_ref().unwrap_or(err);
     let (number, url) = pr.unwrap_or((0, String::new()));
     let payload = PrDeliverPayload {
         kind: args.kind.as_str(),
@@ -1278,8 +1280,8 @@ fn emit_chain_failure<R: BackendRunner>(
         },
         steps,
     };
-    let envelope_error = EnvelopeError::new(err.kind(), err.to_string());
-    let envelope_error = match err.detail() {
+    let envelope_error = EnvelopeError::new(effective.kind(), effective.to_string());
+    let envelope_error = match effective.detail() {
         Some(detail) => envelope_error.with_details(serde_json::json!({ "detail": detail })),
         None => envelope_error,
     };
@@ -1291,7 +1293,7 @@ fn emit_chain_failure<R: BackendRunner>(
         error: Some(envelope_error),
     };
     write_envelope(&envelope, format);
-    Ok(err.exit_code())
+    Ok(effective.exit_code())
 }
 
 fn write_envelope<T: Serialize>(envelope: &Envelope<T>, format: OutputFormat) {

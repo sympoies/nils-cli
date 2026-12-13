@@ -720,10 +720,21 @@ fn deliver_call_ceiling_stops_before_the_merge() {
     let stub = large_approved_deliver_fixture(250).env("FORGE_CLI_MAX_PROVIDER_CALLS", "20");
     let output = run_forge_cli_in(&stub, &DELIVER_ARGS, Some(&repo_path));
     assert_refusal(&output, 69, "provider_call_budget_exhausted");
-    let error = &single_record(&output.stdout)["error"];
+    let record = single_record(&output.stdout);
+    let error = &record["error"];
     assert_eq!(
         error["details"]["detail"],
         "calls=20; ceiling=20; env=FORGE_CLI_MAX_PROVIDER_CALLS; retryable=false"
+    );
+    // Review F1: the refusal record is the deliver envelope, so it carries the
+    // delivery payload (data.pr, data.steps), not just the settled error.
+    assert!(
+        record["data"]["pr"].is_object(),
+        "refusal record must carry data.pr: {record}"
+    );
+    assert!(
+        record["data"]["steps"].is_array(),
+        "refusal record must carry data.steps: {record}"
     );
     assert!(
         !stub.tempdir.path().join("merged").exists(),
@@ -758,10 +769,21 @@ exit 99
         .env("AGENT_SESSION_ID", "worker-session");
     let output = run_forge_cli_in(&stub, &DELIVER_ARGS, Some(&repo_path));
     assert_refusal(&output, 69, "provider_rate_limit_low");
-    let error = &single_record(&output.stdout)["error"];
+    let record = single_record(&output.stdout);
+    let error = &record["error"];
     assert_eq!(
         error["details"]["detail"],
         "remaining=10; floor=1000; reset=1767225600; env=FORGE_CLI_CORE_MIN_REMAINING; retryable=true"
+    );
+    // Review F1: the refusal record is the deliver envelope, so it carries the
+    // delivery payload (data.pr, data.steps), not just the settled error.
+    assert!(
+        record["data"]["pr"].is_object(),
+        "refusal record must carry data.pr: {record}"
+    );
+    assert!(
+        record["data"]["steps"].is_array(),
+        "refusal record must carry data.steps: {record}"
     );
     let calls = calls(&stub);
     assert!(
