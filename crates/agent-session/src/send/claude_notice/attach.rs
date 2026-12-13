@@ -14,6 +14,8 @@ use crate::{CliContext, CliError, SessionRecord};
 
 const SCHEMA: &str = "agent-session.claude-notice-attach.v1";
 const STATE: &str = "not-attached";
+const STATE_ATTACHED: &str = "attached";
+const STATE_MOUNTED_NOT_READY: &str = "mounted-not-ready";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Reason {
@@ -119,7 +121,8 @@ fn read(context: &CliContext, session: &SessionRecord) -> Option<Recorded> {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Diagnostic {
     state: &'static str,
-    reason: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
 }
 
 pub(crate) fn diagnostic(context: &CliContext, session: &SessionRecord) -> Option<Diagnostic> {
@@ -128,13 +131,49 @@ pub(crate) fn diagnostic(context: &CliContext, session: &SessionRecord) -> Optio
     }
     read(context, session).map(|recorded| Diagnostic {
         state: STATE,
-        reason: recorded.reason.as_str(),
+        reason: Some(recorded.reason.as_str()),
+    })
+}
+
+/// The per-incarnation native notice verdict the board, list, start and resume
+/// views report: the recorded launch absence when the launch recorded one,
+/// else what the readiness check notice admission uses says about the mounted
+/// module. A session that never mounted a module carries no verdict.
+pub(crate) fn verdict(context: &CliContext, session: &SessionRecord) -> Option<Diagnostic> {
+    if session.agent != "claude" {
+        return None;
+    }
+    if let Some(recorded) = read(context, session) {
+        return Some(Diagnostic {
+            state: STATE,
+            reason: Some(recorded.reason.as_str()),
+        });
+    }
+    crate::coordination::incarnation(session).ok()?;
+    if runtime::readiness(context, session).is_some() {
+        return Some(Diagnostic {
+            state: STATE_ATTACHED,
+            reason: None,
+        });
+    }
+    let error = mounted_not_ready(context, session)?;
+    let reason = match error.details()?.get("reason")?.as_str()? {
+        "module-binding-mismatch" => "module-binding-mismatch",
+        "module-readiness-unavailable" => "module-readiness-unavailable",
+        _ => return None,
+    };
+    Some(Diagnostic {
+        state: STATE_MOUNTED_NOT_READY,
+        reason: Some(reason),
     })
 }
 
 impl Diagnostic {
     pub(crate) fn text(&self) -> String {
-        format!("native_notice: {} ({})\n", self.state, self.reason)
+        match self.reason {
+            Some(reason) => format!("native_notice: {} ({reason})\n", self.state),
+            None => format!("native_notice: {}\n", self.state),
+        }
     }
 }
 

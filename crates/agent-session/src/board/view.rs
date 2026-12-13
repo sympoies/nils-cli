@@ -560,8 +560,30 @@ fn render_text(data: &Value, caller: Option<&Caller>, local_machine: &str) -> St
                 ));
             }
         }
-        if let Some(reason) = record["native_notice"]["reason"].as_str() {
-            out.push_str(&format!("  native_notice: not-attached ({reason})"));
+        match (
+            record["native_notice"]["state"].as_str(),
+            record["native_notice"]["reason"].as_str(),
+        ) {
+            (
+                Some("not-attached"),
+                Some(
+                    reason @ ("host-rule-disabled"
+                    | "provider-version-unsupported"
+                    | "provider-version-unreadable"),
+                ),
+            ) => {
+                out.push_str(&format!("  native_notice: not-attached ({reason})"));
+            }
+            (
+                Some("mounted-not-ready"),
+                Some(reason @ ("module-binding-mismatch" | "module-readiness-unavailable")),
+            ) => {
+                out.push_str(&format!("  native_notice: mounted-not-ready ({reason})"));
+            }
+            (Some("attached"), None) => {
+                out.push_str("  native_notice: attached");
+            }
+            _ => {}
         }
         if record["auth_recovery"]["state"].is_string() {
             out.push_str(&format!(

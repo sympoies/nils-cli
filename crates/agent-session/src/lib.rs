@@ -5877,7 +5877,7 @@ fn session_view_from_parts(
     let (auth_incident, auth_detection_health, auth_recovery) =
         auth_incident::projection(context, record);
     SessionView {
-        native_notice: send::claude_notice::attach::diagnostic(context, record),
+        native_notice: send::claude_notice::attach::verdict(context, record),
         launch_notice: None,
         origin: origin::Fields::of(record),
         context_usage,

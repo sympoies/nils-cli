@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use nils_test_support::cmd::{CmdOptions, CmdOutput, run_resolved};
 use pretty_assertions::{assert_eq, assert_ne};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const TOKEN: &str = "board-operator-token";
 const MACHINE: &str = "board-host";
@@ -1223,4 +1224,344 @@ fn the_programs_route_serves_the_lanes_of_the_programs_sessions_name() {
             "phase": null, "after": [], "notes": null
         }])
     );
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) {
+    fs::write(path, bytes).expect("write module file");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("module file mode");
+}
+
+/// A launched record: an incarnation and a provider resume, the shape a real
+/// running session carries.
+fn write_launched_record(
+    state_dir: &Path,
+    id: &str,
+    cwd: &Path,
+    agent: &str,
+    provider_session_id: &str,
+) {
+    fs::create_dir_all(cwd).expect("record cwd");
+    write_record(state_dir, id, cwd, &ago(60));
+    let path = state_dir.join("sessions").join(id).join("session.json");
+    let mut record: Value =
+        serde_json::from_slice(&fs::read(&path).expect("record")).expect("record json");
+    record["agent"] = json!(agent);
+    record["runtime"] = json!({
+        "kind": "tmux",
+        "tmux_session": format!("agent-{id}"),
+        "generation": 1,
+        "started_at": "2030-01-01T00:00:00Z",
+        "launch_id": format!("incarnation-{id}"),
+    });
+    record["provider_resume"] = json!({
+        "provider": agent,
+        "session_id": provider_session_id,
+        "captured_at": "2030-01-01T00:00:00Z",
+        "capture_method": "fixture",
+        "resume_args": ["--resume", provider_session_id],
+    });
+    fs::write(
+        &path,
+        serde_json::to_vec_pretty(&record).expect("record json"),
+    )
+    .expect("write record");
+}
+
+/// Mount the native notice module directory for `id`'s incarnation. With
+/// `tampered_provider_session` set, the ready binding names that other
+/// provider conversation, so the readiness check refuses the mounted module
+/// as a binding mismatch. With `omit_ready`, the ready file is never written:
+/// the module is mounted but cannot prove readiness. Returns the socket path
+/// and module hash the fixture wrote, for the leak assertions.
+fn mount_native_module(
+    socket_root: &Path,
+    state_dir: &Path,
+    id: &str,
+    provider_session_id: &str,
+    tampered_provider_session: Option<&str>,
+    omit_ready: bool,
+) -> (PathBuf, String) {
+    let incarnation = format!("incarnation-{id}");
+    let dir = state_dir
+        .join("sessions")
+        .join(id)
+        .join("claude-notice")
+        .join(&incarnation);
+    fs::create_dir_all(dir.join("hooks")).expect("module dir");
+    for path in [&dir, &dir.join("hooks")] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("module dir mode");
+    }
+    // The socket file itself need not exist: the readiness check only
+    // verifies the socket path shape and its two parent directories.
+    let socket_parent = socket_root.join("agent-session");
+    fs::create_dir_all(&socket_parent).expect("socket parent");
+    for path in [socket_root, &socket_parent] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("socket dir mode");
+    }
+    let namespace =
+        hex_digest(format!("{}\0{}\0{}", state_dir.display(), id, incarnation).as_bytes());
+    let socket = socket_parent.join(format!("cn-{}.sock", &namespace[..16]));
+    let module_bytes = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/send/claude_notice/register.js"
+    ))
+    .expect("module source");
+    let module_sha256 = hex_digest(&module_bytes);
+    let launch = json!({
+        "session_id": id,
+        "incarnation": incarnation,
+        "generation": 1,
+        "profile": null,
+    });
+    let nonce = "a".repeat(64);
+    let binding = json!({
+        "launch": launch,
+        "provider": "claude",
+        "provider_session_id": tampered_provider_session.unwrap_or(provider_session_id),
+        "provider_version": "2.1.296",
+        "module_sha256": module_sha256,
+    });
+    let bootstrap = json!({
+        "schema_version": "agent-session.claude-notice-runtime.v1",
+        "launch": launch,
+        "module_sha256": module_sha256,
+        "provider_version": "2.1.296",
+        "socket_path": socket,
+        "nonce": nonce,
+    });
+    write_private_file(
+        &dir.join("bootstrap.json"),
+        &serde_json::to_vec(&bootstrap).expect("bootstrap json"),
+    );
+    if !omit_ready {
+        let ready = json!({
+            "schema_version": "agent-session.claude-notice-ready.v1",
+            "binding": binding,
+            "nonce": nonce,
+            "terminal": true,
+            "timer_started": true,
+        });
+        write_private_file(
+            &dir.join("ready.json"),
+            &serde_json::to_vec(&ready).expect("ready json"),
+        );
+    }
+    write_private_file(&dir.join("hooks/register.js"), &module_bytes);
+    (socket, module_sha256)
+}
+
+#[test]
+fn the_board_and_list_report_the_native_notice_verdict_per_incarnation() {
+    let fixture = fixture();
+    // The readiness check caps the socket path at 96 bytes, so the socket
+    // directory must not live under the (possibly long) test root.
+    let (socket_root, _) = nils_test_support::short_socket_path("socket");
+    // A mounted module bound to another provider conversation.
+    write_launched_record(
+        &fixture.state_dir,
+        "20300101-000000-b",
+        &fixture.home.join("Project/board-repo"),
+        "claude",
+        "provider-b",
+    );
+    let (socket, module_sha256) = mount_native_module(
+        socket_root.path(),
+        &fixture.state_dir,
+        "20300101-000000-b",
+        "provider-b",
+        Some("other-conversation"),
+        false,
+    );
+    // A mounted module with no ready file: readiness cannot be proven.
+    write_launched_record(
+        &fixture.state_dir,
+        "20300101-000000-g",
+        &fixture.home.join("Project/upgraded"),
+        "claude",
+        "provider-g",
+    );
+    mount_native_module(
+        socket_root.path(),
+        &fixture.state_dir,
+        "20300101-000000-g",
+        "provider-g",
+        None,
+        true,
+    );
+    // A launched session that never mounted a module carries no verdict.
+    write_launched_record(
+        &fixture.state_dir,
+        "20300101-000000-a",
+        &fixture.home.join("Project/other-repo"),
+        "claude",
+        "provider-a",
+    );
+    // A mounted module that is bound and ready.
+    write_launched_record(
+        &fixture.state_dir,
+        "20300101-000000-e",
+        &fixture.home.join("Project/two-days"),
+        "claude",
+        "provider-e",
+    );
+    mount_native_module(
+        socket_root.path(),
+        &fixture.state_dir,
+        "20300101-000000-e",
+        "provider-e",
+        None,
+        false,
+    );
+    // A non-Claude session never carries a Claude native notice verdict.
+    write_launched_record(
+        &fixture.state_dir,
+        "20300101-000000-f",
+        &fixture.home.join("Project/codex"),
+        "codex",
+        "provider-f",
+    );
+
+    // The verdict read changes no session state: pin the inputs first.
+    let module_dir = fixture
+        .state_dir
+        .join("sessions/20300101-000000-b/claude-notice/incarnation-20300101-000000-b");
+    let pinned: Vec<(PathBuf, Vec<u8>)> = [
+        fixture
+            .state_dir
+            .join("sessions/20300101-000000-b/session.json"),
+        module_dir.join("bootstrap.json"),
+        module_dir.join("ready.json"),
+        module_dir.join("hooks/register.js"),
+    ]
+    .into_iter()
+    .map(|path| (path.clone(), fs::read(&path).expect("pinned input")))
+    .collect();
+
+    let output = cli_board(&fixture, &["--format", "json"]);
+    assert_eq!(output.code, 0, "stderr={}", output.stderr_text());
+    let records = output.stdout_json()["data"]["board"]["records"]
+        .as_array()
+        .expect("records")
+        .clone();
+    let record = |id: &str| {
+        records
+            .iter()
+            .find(|record| record["session_id"] == json!(id))
+            .unwrap_or_else(|| panic!("missing board record {id}"))
+            .clone()
+    };
+    assert_eq!(
+        record("20300101-000000-b")["native_notice"],
+        json!({"state": "mounted-not-ready", "reason": "module-binding-mismatch"}),
+        "a mounted module bound to another conversation is mounted-not-ready"
+    );
+    assert_eq!(
+        record("20300101-000000-g")["native_notice"],
+        json!({"state": "mounted-not-ready", "reason": "module-readiness-unavailable"}),
+        "a mounted module without proof of readiness is not ready"
+    );
+    assert_eq!(
+        record("20300101-000000-e")["native_notice"],
+        json!({"state": "attached"}),
+        "a bound, ready module is attached"
+    );
+    assert!(
+        record("20300101-000000-a").get("native_notice").is_none(),
+        "a session that never mounted a module carries no verdict"
+    );
+    assert!(
+        record("20300101-000000-f").get("native_notice").is_none(),
+        "a non-Claude session carries no native notice verdict"
+    );
+
+    // The verdict carries fixed tokens only: no module path, file name or
+    // content beyond the state and reason.
+    let serialized = record("20300101-000000-b").to_string();
+    for token in [
+        "claude-notice",
+        "register.js",
+        "bootstrap.json",
+        "ready.json",
+        socket.to_string_lossy().as_ref(),
+        module_sha256.as_str(),
+    ] {
+        assert!(
+            !serialized.contains(token),
+            "module internals leaked into the board record: {token}"
+        );
+    }
+
+    // list --format json carries the same per-incarnation verdict.
+    let tmux = fake_tmux(&fixture.root).to_string_lossy().to_string();
+    let state = fixture.state_dir.to_string_lossy().to_string();
+    let listed = run(
+        &fixture.root,
+        &["--state-dir", &state, "list", "--format", "json"],
+        &[
+            ("AGENT_SESSION_TMUX_BIN", tmux.as_str()),
+            ("AGENT_SESSION_MACHINE", MACHINE),
+        ],
+    );
+    assert_eq!(listed.code, 0, "stderr={}", listed.stderr_text());
+    let listed_data = listed.stdout_json()["data"].clone();
+    let listed = listed_data.as_array().expect("list data");
+    let listed_record = |id: &str| {
+        listed
+            .iter()
+            .find(|record| record["id"] == json!(id))
+            .unwrap_or_else(|| panic!("missing list record {id}"))
+            .clone()
+    };
+    assert_eq!(
+        listed_record("20300101-000000-b")["native_notice"],
+        json!({"state": "mounted-not-ready", "reason": "module-binding-mismatch"})
+    );
+    assert_eq!(
+        listed_record("20300101-000000-g")["native_notice"],
+        json!({"state": "mounted-not-ready", "reason": "module-readiness-unavailable"})
+    );
+    assert_eq!(
+        listed_record("20300101-000000-e")["native_notice"],
+        json!({"state": "attached"})
+    );
+    assert!(
+        listed_record("20300101-000000-a")
+            .get("native_notice")
+            .is_none()
+    );
+    assert!(
+        listed_record("20300101-000000-f")
+            .get("native_notice")
+            .is_none()
+    );
+
+    // The board text view names the verdict.
+    let text = cli_board(&fixture, &["--format", "text"]);
+    assert_eq!(text.code, 0, "stderr={}", text.stderr_text());
+    assert!(
+        text.stdout_text()
+            .contains("native_notice: mounted-not-ready (module-binding-mismatch)"),
+        "{}",
+        text.stdout_text()
+    );
+
+    // The reads changed no pinned input: no side effect, nothing sent.
+    for (path, bytes) in pinned {
+        assert_eq!(
+            fs::read(&path).expect("pinned input unchanged"),
+            bytes,
+            "the verdict read changed {}",
+            path.display()
+        );
+    }
 }

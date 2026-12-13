@@ -368,20 +368,31 @@ pub(crate) fn project_record(
         "work": project_work(view),
         "launch_env": crate::launch_env::projection(view.get("launch_env")),
     });
-    if let Some(
-        reason @ ("host-rule-disabled"
-        | "provider-version-unsupported"
-        | "provider-version-unreadable"),
-    ) = view
-        .get("native_notice")
-        .and_then(|notice| notice.get("reason"))
-        .and_then(Value::as_str)
-        && view
-            .get("native_notice")
+    let native_notice = match (
+        view.get("native_notice")
             .and_then(|notice| notice.get("state"))
-            == Some(&json!("not-attached"))
-    {
-        projected["native_notice"] = json!({"state":"not-attached", "reason":reason});
+            .and_then(Value::as_str),
+        view.get("native_notice")
+            .and_then(|notice| notice.get("reason"))
+            .and_then(Value::as_str),
+    ) {
+        (
+            Some("not-attached"),
+            Some(
+                reason @ ("host-rule-disabled"
+                | "provider-version-unsupported"
+                | "provider-version-unreadable"),
+            ),
+        ) => Some(json!({"state":"not-attached", "reason":reason})),
+        (
+            Some("mounted-not-ready"),
+            Some(reason @ ("module-binding-mismatch" | "module-readiness-unavailable")),
+        ) => Some(json!({"state":"mounted-not-ready", "reason":reason})),
+        (Some("attached"), None) => Some(json!({"state":"attached"})),
+        _ => None,
+    };
+    if let Some(native_notice) = native_notice {
+        projected["native_notice"] = native_notice;
     }
     if let Some(receipt) = view.get("boot_recovery") {
         projected["boot_recovery"] = receipt.clone();
