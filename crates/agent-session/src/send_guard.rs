@@ -733,29 +733,6 @@ pub(crate) fn capture_styled(tmux_bin: &Path, target: &str, timeout: Duration) -
     String::from_utf8(output.stdout).ok()
 }
 
-/// The pane as the terminal itself joins it: `-J` rejoins wrapped rows and
-/// preserves written trailing spaces (it implies `-T`). This is the one
-/// capture that tells a soft wrap apart from real spaces and newlines, so a
-/// multi-row composer's logical text is read from here, never inferred from
-/// row structure.
-pub(crate) fn capture_joined(tmux_bin: &Path, target: &str, timeout: Duration) -> Option<String> {
-    #[cfg(all(test, target_os = "linux"))]
-    if let Some(pane) = crate::restart::test_control::capture(tmux_bin) {
-        return pane;
-    }
-    #[cfg(test)]
-    let timeout = crate::send::test_budget::current().unwrap_or(timeout);
-    let mut command = std::process::Command::new(tmux_bin);
-    command.args(["capture-pane", "-p", "-e", "-N", "-T", "-J", "-t", target]);
-    let output =
-        run_output_with_timeout_and_strict_cap(command, timeout, PANE_OBSERVATION_MAX_OUTPUT_BYTES)
-            .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout).ok()
-}
-
 fn capture_notice_pane(
     tmux_bin: &Path,
     target: &str,

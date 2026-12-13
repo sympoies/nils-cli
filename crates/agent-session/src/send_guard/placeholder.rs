@@ -1,5 +1,5 @@
 //! Ownership is local to one paste after an observed empty admission.
-use super::{Admission, GuardArgs, capture_joined, capture_styled, observation};
+use super::{Admission, GuardArgs, capture_styled, observation};
 use crate::{CliContext, CliError, SessionRecord, send_submit};
 use serde_json::json;
 use std::{
@@ -189,68 +189,15 @@ fn submit(
                     "paste placeholder changed or has adjacent input",
                     None,
                 ));
-            } else {
-                match send_submit::direct_composer_observation("claude", &pane) {
-                    Ok(input)
-                        if input.is_empty()
-                            || send_submit::composer_holds("claude", &input, text) => {}
-                    Ok(_) => {
-                        return Err(CliError::runtime(
-                            "send-composer-mismatch",
-                            "composer contains different input",
-                            None,
-                        ));
-                    }
-                    Err(send_submit::Unobserved::RegionNotSingleRow) => {
-                        // A multi-row composer is legitimate: a long paste
-                        // wraps over rows, and a multiline paste keeps its
-                        // own rows. The terminal's own join is the only
-                        // source that reads it: `capture-pane -J` rejoins
-                        // wrapped rows and preserves the written spaces, so
-                        // the joined region's rows are the composer's logical
-                        // rows - a row break there is the input's own newline,
-                        // and the spaces a wrap left at a row edge are real
-                        // input. Row structure inferred from a padded capture
-                        // cannot make that distinction: an indented word wrap
-                        // and a hard break are the same bytes, and a real
-                        // space at a wrap edge is indistinguishable from the
-                        // layout indentation. So Enter needs the joined read
-                        // to reproduce the pasted text exactly; a capture
-                        // that cannot be read, or that holds different input,
-                        // is refused - a false refusal is acceptable, a false
-                        // accept is not.
-                        let joined = capture_joined(tmux, &target, navigation.remaining())
-                            .as_deref()
-                            .and_then(send_submit::claude_joined_input);
-                        // Lead contract 4026f393 item 2: refuse a paste that ends
-                        // in whitespace. The joined read trims end padding, so a
-                        // trimmed comparison cannot prove a whitespace-terminated
-                        // paste is reproduced exactly.
-                        let paste_ends_in_whitespace =
-                            text.chars().last().is_some_and(char::is_whitespace);
-                        let reproduced = !paste_ends_in_whitespace
-                            && joined.as_deref().is_some_and(|input| {
-                                send_submit::composer_holds("claude", input, text)
-                            });
-                        if !reproduced {
-                            let (code, message) = if joined.is_some() {
-                                (
-                                    "send-composer-mismatch",
-                                    "composer contains different input",
-                                )
-                            } else {
-                                (
-                                    "send-composer-unobservable",
-                                    "multi-row composer cannot be read exactly; send or clear the draft first",
-                                )
-                            };
-                            return Err(CliError::runtime(code, message, None));
-                        }
-                    }
-                    // Other observation failures keep their current
-                    // behavior: only the multi-row gap is in scope here.
-                    Err(_) => {}
-                }
+            } else if let Ok(input) = send_submit::direct_composer_observation("claude", &pane)
+                && !input.is_empty()
+                && !send_submit::composer_holds("claude", &input, text)
+            {
+                return Err(CliError::runtime(
+                    "send-composer-mismatch",
+                    "composer contains different input",
+                    None,
+                ));
             }
             enter().map(|()| false)
         },
