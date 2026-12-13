@@ -222,9 +222,16 @@ fn submit(
                         let joined = capture_joined(tmux, &target, navigation.remaining())
                             .as_deref()
                             .and_then(send_submit::claude_joined_input);
-                        let reproduced = joined.as_deref().is_some_and(|input| {
-                            send_submit::composer_holds("claude", input, text)
-                        });
+                        // Lead contract 4026f393 item 2: refuse a paste that ends
+                        // in whitespace. The joined read trims end padding, so a
+                        // trimmed comparison cannot prove a whitespace-terminated
+                        // paste is reproduced exactly.
+                        let paste_ends_in_whitespace =
+                            text.chars().last().is_some_and(char::is_whitespace);
+                        let reproduced = !paste_ends_in_whitespace
+                            && joined.as_deref().is_some_and(|input| {
+                                send_submit::composer_holds("claude", input, text)
+                            });
                         if !reproduced {
                             let (code, message) = if joined.is_some() {
                                 (

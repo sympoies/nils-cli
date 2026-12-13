@@ -85,6 +85,18 @@
   each paired with leading-space coverage on a continuation row, and the full
   guarded_send target plus the real-tmux swallowed-Enter regression pass at the
   repaired head.
+- Review round 5 implemented the lead's 4026f393 contract: (1) end-trim the
+  joined input only (already done in round 4), (2) refuse a paste ending in
+  whitespace with zero Enter because the trimmed comparison cannot prove it,
+  and (3) accept the documented residual where composer trailing padding meets
+  a clean paste and one Enter is sent. Two new fixtures cover item 2 (paste
+  ending in whitespace: zero Enter) and item 3 (composer trailing padding vs
+  clean paste: one Enter, labelled as the documented residual). The
+  swallowed-Enter regression test's `long_line` was updated to drop the
+  incidental trailing space from the repeat unit so the paste does not end in
+  whitespace; the test exercises Enter-swallowing retry behavior, not trailing
+  whitespace. All 18 wrapped_after_empty fixtures and the full guarded_send
+  target (250 tests) pass at the repaired head.
 
 ### Links
 

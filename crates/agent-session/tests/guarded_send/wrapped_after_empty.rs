@@ -481,3 +481,46 @@ fn leading_space_on_a_continuation_submits_when_the_paste_holds_it() {
     assert_eq!(composer(&fixture), "");
     assert_eq!(enter_presses(&fixture), 1);
 }
+
+/// Lead contract 4026f393 item 2 (reverse case): refuse a paste that ends in
+/// whitespace. The joined read trims end padding, so a trimmed comparison
+/// cannot prove a whitespace-terminated paste is reproduced exactly. Composer
+/// holds `alpha` LF `beta`, paste is `alpha` LF `beta` with two trailing
+/// spaces: zero Enter.
+#[test]
+fn paste_ending_in_whitespace_is_refused_with_zero_enter() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer"]);
+    multiline_layout(&fixture, &["alpha", "beta"]);
+    let output = fixture.send_text(Some("alpha\nbeta  "), &[]);
+    let value = fixture.refused(&output, "send-composer-mismatch");
+    assert_eq!(value["error"]["details"]["pasted"], true);
+    assert!(submissions(&fixture).is_empty());
+    assert_eq!(enter_presses(&fixture), 0);
+}
+
+/// Lead contract 4026f393 item 3 (documented residual): composer holds `alpha`
+/// LF `beta` with two trailing spaces (Claude padding), paste is `alpha` LF
+/// `beta` (no trailing whitespace). The joined read trims the end padding and
+/// the comparison passes, sending one Enter. This is the accepted residual: the
+/// only possible difference is inert trailing whitespace after the last
+/// character, which changes nothing the receiving agent reads. Distinguishing
+/// real trailing spaces from padding stays in #4678.
+#[test]
+fn composer_trailing_padding_vs_clean_paste_sends_one_enter_documented_residual() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer"]);
+    multiline_layout(&fixture, &["alpha", "beta  "]);
+    let output = fixture.send_text(Some("alpha\nbeta"), &[]);
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["data"]["submission"]["outcome"],
+        "submitted"
+    );
+    assert_eq!(
+        submissions(&fixture),
+        [serde_json::to_string("alpha\nbeta").unwrap()]
+    );
+    assert_eq!(composer(&fixture), "");
+    assert_eq!(enter_presses(&fixture), 1);
+}

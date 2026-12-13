@@ -11295,7 +11295,7 @@ fn send_retries_a_swallowed_enter_through_real_tmux() {
     let state_dir = tmp.path().join("state");
     let long_line = format!(
         "Long single line {}",
-        "filler words to make this long ".repeat(26)
+        "filler words to make this long".repeat(26).trim_end()
     );
     for (agent, text) in [
         ("claude", "first line\nsecond line".to_string()),
