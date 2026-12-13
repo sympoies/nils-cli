@@ -32,6 +32,8 @@ use toml::Value;
 
 use crate::cli::parse_duration;
 
+mod language_check;
+pub use language_check::{Language, LanguageCheck, LanguageRule};
 mod test_first;
 pub use test_first::TestFirstPolicy;
 
@@ -176,6 +178,7 @@ where
 /// this field are unset.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ForgeConfig {
+    pub language_check: LanguageCheck,
     pub merge_method: Option<MergeMethod>,
     pub merge_delete_branch: Option<bool>,
     /// Additional hold labels; compatibility defaults cannot be removed.
@@ -343,7 +346,7 @@ impl ForgeConfig {
         };
         match toml::from_str::<Value>(&contents) {
             Ok(value) => {
-                let mut cfg = parse_value(&value);
+                let mut cfg = parse_global(&value);
                 cfg.source_path = Some(path);
                 cfg
             }
@@ -458,6 +461,7 @@ impl ForgeConfig {
                 .review_convergence_timeout
                 .or(self.review_convergence_timeout),
             review_convergence_bots,
+            language_check: self.language_check,
             review_handoff_supervisors: top
                 .review_handoff_supervisors
                 .or(self.review_handoff_supervisors),
@@ -680,6 +684,14 @@ fn canonical_or_path(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
+fn parse_global(value: &Value) -> ForgeConfig {
+    let mut cfg = parse_value(value);
+    if let Some(section) = value.get("language_check") {
+        cfg.language_check = LanguageCheck::parse(section, &mut cfg.warnings);
+    }
+    cfg
+}
+
 fn parse_value(value: &Value) -> ForgeConfig {
     let mut cfg = ForgeConfig::default();
     let Value::Table(table) = value else {
@@ -688,6 +700,10 @@ fn parse_value(value: &Value) -> ForgeConfig {
         return cfg;
     };
     for (section, section_value) in table {
+        // Only parse this section in the user-global loader.
+        if section == "language_check" {
+            continue;
+        }
         if !KNOWN_SECTIONS.contains(&section.as_str()) {
             cfg.warnings.push(format!("unknown-config-key:{section}"));
             continue;
@@ -1875,3 +1891,6 @@ timeout = 42
 
 #[cfg(test)]
 mod body_heading_tests;
+
+#[cfg(test)]
+mod language_check_tests;

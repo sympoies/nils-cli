@@ -2576,6 +2576,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+ "unicode-script",
  "url",
  "uuid",
 ]

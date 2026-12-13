@@ -15,6 +15,7 @@
 //! user-visible failure is identical.
 
 mod body_headings;
+pub mod language_check;
 
 use std::path::Path;
 use std::process::Command;

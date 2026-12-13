@@ -1554,6 +1554,39 @@ global config > default, subject to the enabled-global safety exception.
 Disabling this feature never disables the existing unresolved-thread gate.
 `pr close` has no convergence flag and remains unchanged.
 
+### `[language_check]` — user language policy
+
+Only `${XDG_CONFIG_HOME:-$HOME/.config}/forge-cli/config.toml` supplies this
+policy. A repository cannot enable it or change a user rule. The defaults
+are `enabled = false` and `default = "any"`.
+
+```toml
+[language_check]
+enabled = true
+default = "any"
+
+[[language_check.rules]]
+match = "example/*"
+language = "en"
+
+[[language_check.rules]]
+match = "example/docs"
+language = "zh-Hant"
+```
+
+An exact repository name (or local store slug) wins over an owner wildcard,
+then the default applies. The first rule wins within a specificity level.
+An explicit `any` removes the restriction. Invalid rules produce warnings
+and are skipped.
+
+The local scanner evaluates each field separately. It skips Markdown lines
+starting with `>` after whitespace and matching backtick or tilde fences
+including their contents. Inline code counts. The `en` policy flags Han,
+Hiragana, Katakana and Hangul. For `zh-Hant`, Han must account for more than
+half of alphabetic characters. A field with no eligible letters passes.
+This heuristic cannot distinguish Traditional and Simplified Chinese.
+The scanner reports the first conflicting line using one-based source lines.
+
 ### `[review_handoff]` — retired coordinator takeover
 
 Read `.forge-cli.toml` at the exact provider base; require the selected remote host/repository
