@@ -233,6 +233,17 @@ before Enter. Every character must be one cursor step one or two cells wide,
 so wide (for example CJK) text counts steps in characters and endpoints in
 cells. Padding and omitted word separators alone are insufficient proof.
 
+When the terminal itself soft-wraps a Claude line, continuation rows can
+start at column zero. The guarded send checks the physical rows against the
+known paste and requires a joined tmux capture (`capture-pane -J`) to show
+the same single line, including real spaces across the break. This proof
+rejects trailing whitespace and hard line breaks. It repeats alongside
+cursor checks before Enter or counted cleanup. A failed submission can
+therefore leave a verified empty composer or a retained paste that
+`attempt status --text-stdin` can identify as `wrapped_match`. Explicit
+recovery repeats the active proof. If observations remain unavailable,
+the refusal reports uncertainty and leaves the input alone.
+
 Both providers' captures may omit final logical ASCII spaces as well as spaces
 at word wraps; the cursor endpoint must still include every pasted cell.
 Claude's padding normalization does not remove those cells from the known

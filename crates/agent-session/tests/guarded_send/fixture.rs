@@ -52,7 +52,10 @@ def cell_width(value):
 def print_cursor():
     text = (root / 'composer').read_text()
     cursor = int((root / 'cursor').read_text()) if (root / 'cursor').exists() else len(text)
-    if (root / 'notice-mode').exists():
+    if (root / 'raw-wrap').exists():
+        y, x = divmod(2 + cell_width(text[:cursor]), 80)
+        y += 1
+    elif (root / 'notice-mode').exists():
         prefix = text[:cursor]
         logical_rows = prefix.split('\n')
         active_row = logical_rows[-1]
@@ -119,6 +122,9 @@ if command == 'has-session':
         p.write_text(json.dumps(d))
     sys.exit(0)
 if command == 'show-environment':
+    # Cleanup batches the three identity checks after submit has refused.
+    if ';' in args and (root / 'paste-completed').exists() and (root / 'lose-submit').exists():
+        (root / 'lose-submit').unlink()
     commands = []
     for arg in args:
         if arg == ';': commands.append([])
@@ -289,6 +295,7 @@ elif command == 'capture-pane':
             (root / 'composer').write_text(snapshot['input'])
             (root / 'captured-layout').write_text(json.dumps(snapshot))
     if (root / 'fail-second-capture').exists() and count == 2: sys.exit(1)
+    if (root / 'lose-submit').exists() and (root / 'paste-completed').exists(): sys.exit(1)
     if (root / 'capture-fails').exists(): sys.exit(1)
     if (root / 'capture-oversize').exists():
         if provider == 'claude': print('────────────────────────────\n❯ \x1b[2mTry \"edit <filepath> to...\"\x1b[22m\n────────────────────────────')
@@ -314,6 +321,14 @@ elif command == 'capture-pane':
     # Native capture trims occupied spaces without -N; -T excludes unused cells.
     occupied = text if '-N' in args else text.rstrip(' ')
     padding = ' ' * 8 if '-N' in args and '-T' not in args and not (root / 'raw-wrap').exists() else ''
+    if args.count('capture-pane') == 2 and (root / 'raw-wrap').exists():
+        marker = next(arg for arg in args if arg.startswith('nils-multiline-'))
+        border = '─' * 80
+        print(f'{border}\n❯ {occupied}\n{border}\n  status\n{marker}')
+        atexit.register(print, marker)
+        args.remove('-J')
+    if (root / 'raw-wrap').exists() and '-J' not in args and occupied[78:79] == '\n':
+        occupied = occupied[:78] + occupied[79:]
     native = (root / 'native-layout').exists()
     rows = ''
     # An 80-column pane leaves 78 cells after the prompt/continuation prefix.

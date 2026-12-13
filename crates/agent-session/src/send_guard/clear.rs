@@ -104,20 +104,38 @@ impl Admission<'_> {
 
     fn clear(&self, text: &str, observed_paste: bool, exact_draft: bool) -> Option<(String, bool)> {
         let target = format!("{}:0.0", self.record.tmux_session);
-        let observe = |stage: &str| {
+        let observe = |stage: &str, navigate: bool| {
             if !exact_draft && self.record.agent == "codex" && self.args.notice_envelope {
-                return self.codex_notice_input(text, stage);
+                return Some((self.codex_notice_input(text, stage)?, false));
             }
             let pane = capture_styled(self.tmux_bin, &target, self.timeout(stage).ok()?)?;
-            send_submit::cleanup_composer_input(&self.record.agent, &pane, Some(text))
+            if let Some(input) =
+                send_submit::cleanup_composer_input(&self.record.agent, &pane, Some(text))
+            {
+                return Some((input, false));
+            }
+            if exact_draft
+                || self.record.agent != "claude"
+                || !self.args.require_empty_composer
+                || self.args.notice_envelope
+            {
+                return None;
+            }
+            if navigate {
+                let input = self.prove_terminal_wrap(&pane, text, stage)?;
+                (input == text).then_some((input, true))
+            } else {
+                let layout = send_submit::terminal_layout(&pane, text)?;
+                Some((self.terminal_sample(text, stage, layout.end)?.0, false))
+            }
         };
         self.identity("cleanup").ok()?;
-        let mut input = observe("cleanup")?;
+        let (mut input, mut terminal_proven) = observe("cleanup", true)?;
         if input.is_empty() {
             // A paste can still be rendering: only a second empty read proves it gone.
             self.timeout("cleanup").ok()?;
             thread::sleep(CLEAR_SETTLE);
-            input = observe("cleanup")?;
+            (input, terminal_proven) = observe("cleanup", true)?;
             if input.is_empty() {
                 return Some((input, true));
             }
@@ -146,8 +164,8 @@ impl Admission<'_> {
         // including pasted-only input. Verify both the start and the endpoint
         // reached by walking exactly the known prefix length before deleting.
         // This also verifies spaces omitted by the word-wrapped rendering.
-        let single_row_exact =
-            capture_styled(self.tmux_bin, &target, self.timeout("cleanup").ok()?)
+        let ready_to_delete = terminal_proven
+            || capture_styled(self.tmux_bin, &target, self.timeout("cleanup").ok()?)
                 .and_then(|pane| send_submit::exact_composer_input(&self.record.agent, &pane))
                 .is_some_and(|current| {
                     if exact_draft {
@@ -162,7 +180,7 @@ impl Admission<'_> {
             return Some((input, false));
         }
         let forward = exact_draft
-            || !single_row_exact
+            || !ready_to_delete
                 && self.record.agent == "claude"
                 && send_submit::cleanup_cursor_cells(&input).is_some();
         if forward {
@@ -313,7 +331,7 @@ impl Admission<'_> {
             if self.timeout("cleanup").is_err() {
                 return last_observed.map(|input| (input, false));
             }
-            let remaining = observe("cleanup");
+            let remaining = observe("cleanup", false).map(|(input, _)| input);
             // A timeout cannot invalidate an earlier post-key observation:
             // no further keys were issued. Other unreadable captures do.
             if remaining.is_none() && self.timeout("cleanup").is_err() {

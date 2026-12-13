@@ -3,7 +3,7 @@ use super::{CmdOutput, Fixture, fs};
 use nils_test_support::cmd::{CmdOptions, run_resolved};
 use pretty_assertions::{assert_eq, assert_ne};
 
-const KEY: &str = "long-paste-attempt";
+pub(super) const KEY: &str = "long-paste-attempt";
 const GUARDS: &[&str] = &[
     "--require-idle",
     "--require-empty-composer",
@@ -54,7 +54,7 @@ fn delay_paste(fixture: &Fixture, first_chunk: usize) {
     fs::write(fixture.root().join("late-render"), "").unwrap();
 }
 
-fn enter_count(fixture: &Fixture) -> usize {
+pub(super) fn enter_count(fixture: &Fixture) -> usize {
     fixture
         .calls()
         .iter()
@@ -163,7 +163,7 @@ fn long_paste_never_submits_a_preexisting_human_draft() {
     }
 }
 
-fn attempt(fixture: &Fixture, action: &str, text: &str) -> CmdOutput {
+pub(super) fn attempt(fixture: &Fixture, action: &str, text: &str) -> CmdOutput {
     run_resolved(
         "agent-session",
         &[

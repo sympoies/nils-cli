@@ -8,6 +8,7 @@ mod codex_notice;
 pub(crate) use codex_notice::codex_notice_cursor_path;
 mod command_ui;
 pub(super) mod placeholder;
+pub(super) mod terminal_wrap;
 pub(crate) use command_ui::observed as command_ui_observed;
 mod unobserved;
 pub(crate) use unobserved::Unobserved;
