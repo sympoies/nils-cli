@@ -54,7 +54,7 @@ class DeliveryTests(unittest.TestCase):
     def test_macos_clippy_runs_on_every_queue_group(self):
         macos = job(workflow('full-validation.yml'), 'macos_clippy')
         self.assertIn("if: github.event_name == 'merge_group'", macos)
-        self.assertIn(macos_runner('macos-latest'), macos)
+        self.assertIn(macos_runner('macos-15'), macos)
         self.assertIn('ref: ${{ github.sha }}', macos)
         self.assertIn('fetch-depth: 0', macos)
         self.assertIn('components: clippy', macos)
@@ -76,7 +76,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn('reportMacosCapacity', plan)
         self.assertIn("allowRetry: process.env.NON_MACOS_PASSED === 'true'", plan)
         for primary, retry, anchor, runner, output_condition in (
-            ('macos_clippy', 'macos_clippy_retry', 'macos_clippy_steps', 'macos-latest', "retry_clippy == 'true'"),
+            ('macos_clippy', 'macos_clippy_retry', 'macos_clippy_steps', 'macos-15', "retry_clippy == 'true'"),
             ('test_macos_partition', 'test_macos_partition_retry', 'macos_partition_steps', 'macos-15', "retry_partitions != '[]'"),
         ):
             self.assertIn(f'steps: &{anchor}', job(full, primary))

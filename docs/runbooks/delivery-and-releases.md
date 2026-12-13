@@ -55,7 +55,7 @@ change stays on the planner. The release workflow still requires full validation
 of the tag, fresh or by verified reuse. Docs-only PRs run substantive
 documentation audits.
 
-Every merge group runs `macos_clippy` on `macos-latest` (see
+Every merge group runs `macos_clippy` on `macos-15` (see
 [the self-hosted option](#self-hosted-macos-runner-opt-in)), using the same
 trusted-base planner and exact candidate binding. It runs
 `cargo clippy --locked --all-targets --all-features -p <package> -- -D warnings`
@@ -91,7 +91,7 @@ the full Linux jobs and enforce the macOS coverage floor.
 Hosted macOS capacity can block a merge group or release although no test
 failed. The repository variable `NILS_MACOS_RUNNER` moves the macOS jobs of
 [`full-validation.yml`](../../.github/workflows/full-validation.yml) to another
-runner. Unset, the jobs use `macos-latest` and `macos-15`.
+runner. Unset, the jobs use `macos-15`.
 
 The value is the JSON form of `runs-on`. The intended value is:
 

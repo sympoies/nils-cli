@@ -8,7 +8,7 @@ function unassignedMacosJob(job) {
   return /(?:^| \/ )(?:macos_clippy(?:_retry)?|test_macos_partition(?:_retry)? \([12]\/2\))$/.test(job.name || '') &&
     job.conclusion === 'cancelled' && Array.isArray(job.steps) && job.steps.length === 0 &&
     job.runner_id === 0 && job.runner_name === '' &&
-    job.labels?.some(label => ['macos-latest', 'macos-15', 'self-hosted'].includes(label));
+    job.labels?.some(label => ['macos-15', 'self-hosted'].includes(label));
 }
 
 function capacityReason(jobs = []) {
@@ -54,7 +54,7 @@ async function reportMacosCapacity({ github, context, core, runner, clippy, part
   const clippyName = `macos_clippy${suffix}`;
   const partitionName = partition => `test_macos_partition${suffix} (${partition}/2)`;
   const expected = partitions.map(partition => [partitionName(partition), 'macos-15']);
-  if (clippy) expected.push([clippyName, 'macos-latest']);
+  if (clippy) expected.push([clippyName, 'macos-15']);
   if (!expected.length) throw new Error('Missing required macOS jobs');
 
   const jobs = await collectMacosJobs({ github, context, expected, runner });

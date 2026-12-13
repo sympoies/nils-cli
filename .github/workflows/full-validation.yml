@@ -355,7 +355,7 @@ jobs:
   # Every merge group compiles and lints the candidate, including prose-only groups.
   macos_clippy:
     if: github.event_name == 'merge_group'
-    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-latest"') }}
+    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -569,7 +569,7 @@ jobs:
   macos_clippy_retry:
     needs: macos_retry_plan
     if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan.result == 'success' && needs.macos_retry_plan.outputs.retry_clippy == 'true' }}
-    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-latest"') }}
+    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
     timeout-minutes: 30
     permissions:
       contents: read

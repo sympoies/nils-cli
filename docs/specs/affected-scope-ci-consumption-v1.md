@@ -80,7 +80,7 @@ reconstructed source and the actual combined tree uses full fallback rather
 than granting scoped credit.
 
 The macOS consumer `scripts/ci/nils-cli-macos-clippy.py` reuses the same
-input binding and trusted-base planner on `macos-latest`. Nonempty SCOPED
+input binding and trusted-base planner on `macos-15`. Nonempty SCOPED
 selection runs `cargo clippy --locked --all-targets --all-features` for affected
 packages and reverse dependencies, ending with `-- -D warnings`. All targets
 include integration tests and test-only helpers. FULL, empty, and unavailable
