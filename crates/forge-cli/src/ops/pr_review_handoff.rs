@@ -725,24 +725,29 @@ fn prove_coordinator_retired(
     evidence.ok_or_else(|| diagnostics::coordinator_not_on_board(&old.coordinator_digest))
 }
 
+/// Run the delivery review gate and return the test-change comparison it
+/// admitted, so the merge `pr deliver` drives can reuse it instead of running
+/// the comparison a second time. `None` when the gate has nothing to admit (no
+/// designated review, or a non-GitHub provider).
 pub(crate) fn ensure_delivery_ready<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     view: &pr_view::PrViewPayload,
-) -> Result<(), ForgeError> {
+) -> Result<Option<test_integrity::Comparison>, ForgeError> {
     if ctx.provider != Provider::GitHub {
-        return Ok(());
+        return Ok(None);
     }
     let repository = super::pr_comments::github_repo_slug_from_url(&view.url)
         .ok_or_else(|| fail("repo_required", "delivery review requires a repository"))?;
     let state = pr_review::read_review_loop_state_view(runner, ctx, &repository, view.number)?;
     if !is_assigned(&state.chain) {
-        return Ok(());
+        return Ok(None);
     }
     let head = view
         .head_sha
         .as_deref()
         .ok_or_else(|| fail("awaiting_designated_review", "provider head is missing"))?;
+    let mut admitted = None;
     ensure_published(
         runner,
         ctx,
@@ -751,9 +756,9 @@ pub(crate) fn ensure_delivery_ready<R: BackendRunner>(
         head,
         &state.chain,
         state.handoff_created_at.as_deref(),
-        &mut None,
-    )
-    .map(|_| ())
+        &mut admitted,
+    )?;
+    Ok(admitted)
 }
 
 /// Merge gates admit a carried PASS only after `check` recorded it, so every

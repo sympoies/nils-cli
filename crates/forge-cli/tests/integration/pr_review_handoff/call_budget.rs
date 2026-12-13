@@ -551,3 +551,247 @@ fn large_finally_approved_live_merge_runs_one_comparison() {
     // source images were read in batches (sympoies/nils-cli#4592).
     assert_eq!(provider_calls.lines().count(), 52, "{provider_calls}");
 }
+
+/// A checkout whose `feat/example` branch has an upstream at the same commit,
+/// so the adopt path's local push guard passes. The push guard is local-only;
+/// the provider head is scripted by the fixture.
+fn deliver_repo_with_head() -> tempfile::TempDir {
+    use crate::integration::pr_merge::make_github_repo;
+    let repo = make_github_repo(None);
+    let repo_path = repo.path().join("repo");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo_path)
+            .args(args)
+            .output()
+            .expect("git spawn");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    };
+    git(&["checkout", "-q", "-b", "feat/example"]);
+    let head = String::from_utf8(git(&["rev-parse", "HEAD"]).stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    let upstream = repo_path.join(".git/refs/remotes/origin/feat/example");
+    fs::create_dir_all(upstream.parent().unwrap()).unwrap();
+    fs::write(&upstream, format!("{head}\n")).unwrap();
+    git(&[
+        "branch",
+        "-q",
+        "--set-upstream-to=origin/feat/example",
+        "feat/example",
+    ]);
+    repo
+}
+
+/// `pr deliver` of the fixture's PR: adopt the existing open PR, wait for its
+/// checks, and drive the merge.
+const DELIVER_ARGS: [&str; 18] = [
+    "--provider",
+    "github",
+    "--repo",
+    "acme/widgets",
+    "--format",
+    "json",
+    "pr",
+    "deliver",
+    "--kind",
+    "feature",
+    "--title",
+    "feat: deliver the 250-file fixture",
+    "--head",
+    "feat/example",
+    "--base",
+    "main",
+    "--timeout",
+    "5s",
+];
+
+/// The merge fixture plus the deliver-only chain calls (`auth status`, the
+/// adopt lookup, `pr ready`) and an adoptable PR body. The adopted body
+/// carries the sections the adopt gate requires; the comparison still reads
+/// its declaration from the integrity metadata, not this view.
+fn large_approved_deliver_fixture(count: usize) -> StubEnv {
+    let stub = large_approved_merge_fixture(count);
+    let root = stub.tempdir.path().to_path_buf();
+    let view = root.join("view.json");
+    let mut pr: Value = serde_json::from_str(&fs::read_to_string(&view).unwrap()).unwrap();
+    pr["body"] = json!(
+        "## Summary\n\nDeliver the 250-file fixture.\n\n## Test plan\n\n- [x] hermetic fixture\n"
+    );
+    fs::write(&view, pr.to_string()).unwrap();
+    let pr_list = json!([{"number":7,"url":"https://github.com/acme/widgets/pull/7",
+        "state":"OPEN","title":"example","headRefName":"feat/example",
+        "author":{"login":"contributor"}}])
+    .to_string();
+    stub.write_stub(
+        "deliver-gh",
+        &format!(
+            r#"#!/bin/sh
+case "$1 $2" in
+  "auth status")
+    cat <<'EOF' 1>&2
+github.com
+  ✓ Logged in to github.com account testuser-gh (keyring)
+  - Token scopes: 'repo', 'read:org'
+EOF
+    exit 0 ;;
+  "pr list")
+    echo '{pr_list}'
+    exit 0 ;;
+  "pr ready")
+    exit 0 ;;
+esac
+exec "{root}/merge-gh" "$@"
+"#,
+            pr_list = pr_list,
+            root = root.display(),
+        ),
+    );
+    stub.write_stub(
+        "gh",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> \"{root}/provider-calls.log\"\nexec \"{root}/deliver-gh\" \"$@\"\n",
+            root = root.display()
+        ),
+    );
+    stub
+}
+
+#[test]
+fn large_finally_approved_live_deliver_runs_one_comparison() {
+    use crate::integration::support::run_forge_cli_in;
+    let repo = deliver_repo_with_head();
+    let repo_path = repo.path().join("repo");
+    let stub = large_approved_deliver_fixture(250);
+    let output = run_forge_cli_in(&stub, &DELIVER_ARGS, Some(&repo_path));
+    assert_eq!(
+        output.code,
+        0,
+        "{} {} {:#?}",
+        output.stdout,
+        output.stderr,
+        calls(&stub)
+    );
+    assert!(stub.tempdir.path().join("merged").exists());
+    let calls = calls(&stub);
+    let file_reads = calls
+        .iter()
+        .filter(|call| call.contains("/pulls/7/files?"))
+        .count();
+    // The delivery gate's comparison carries into the merge gate: the same
+    // file pages as `check`, never a second comparison.
+    assert_eq!(file_reads, 9, "{calls:#?}");
+    // The delivery-gate comparison reads the subject twice (the read and its
+    // unchanged re-read); the merge gate and its recheck each confirm the
+    // carried comparison unchanged once.
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.contains("author: .user.login"))
+            .count(),
+        4
+    );
+    let provider_calls =
+        fs::read_to_string(stub.tempdir.path().join("provider-calls.log")).unwrap();
+    // The delivery fits the default ceiling of 2000 with room to spare.
+    assert!(provider_calls.lines().count() < 2000, "{provider_calls}");
+}
+
+/// Parse stdout as exactly one JSON record. Both budget refusals must print a
+/// single envelope; a second record after the first fails this parse
+/// (sympoies/nils-cli#4575 review F1).
+fn single_record(stdout: &str) -> serde_json::Value {
+    serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("stdout is not one JSON record: {e}; stdout={stdout:?}"))
+}
+
+#[test]
+fn deliver_call_ceiling_stops_before_the_merge() {
+    use crate::integration::support::run_forge_cli_in;
+    let repo = deliver_repo_with_head();
+    let repo_path = repo.path().join("repo");
+    let stub = large_approved_deliver_fixture(250).env("FORGE_CLI_MAX_PROVIDER_CALLS", "20");
+    let output = run_forge_cli_in(&stub, &DELIVER_ARGS, Some(&repo_path));
+    assert_refusal(&output, 69, "provider_call_budget_exhausted");
+    let record = single_record(&output.stdout);
+    let error = &record["error"];
+    assert_eq!(
+        error["details"]["detail"],
+        "calls=20; ceiling=20; env=FORGE_CLI_MAX_PROVIDER_CALLS; retryable=false"
+    );
+    // Review F1: the refusal record is the deliver envelope, so it keeps the
+    // deliver schema and the typed error and carries the delivery payload
+    // (data.pr, data.steps), not the generic error envelope.
+    assert_eq!(record["schema_version"], "cli.forge-cli.pr.deliver.v1");
+    assert!(
+        record["data"]["pr"].is_object(),
+        "refusal record must carry data.pr: {record}"
+    );
+    assert!(
+        record["data"]["steps"].is_array(),
+        "refusal record must carry data.steps: {record}"
+    );
+    assert!(
+        !stub.tempdir.path().join("merged").exists(),
+        "a delivery refused by the call ceiling must not send a merge"
+    );
+    let provider_calls =
+        fs::read_to_string(stub.tempdir.path().join("provider-calls.log")).unwrap();
+    assert_eq!(provider_calls.lines().count(), 20, "{provider_calls}");
+}
+
+#[test]
+fn deliver_low_core_remaining_stops_before_any_repository_call() {
+    use crate::integration::support::run_forge_cli_in;
+    let repo = deliver_repo_with_head();
+    let repo_path = repo.path().join("repo");
+    let stub = StubEnv::new();
+    let log = stub.tempdir.path().join("calls.log");
+    let script = format!(
+        r#"#!/bin/sh
+echo "$*" >> "{log}"
+if [ "$1 $2" = "api rate_limit" ]; then
+  echo '{{"resources":{{"core":{{"limit":5000,"remaining":10,"reset":1767225600}},"graphql":{{"limit":5000,"remaining":4000,"reset":1767225600}}}}}}'
+  exit 0
+fi
+exit 99
+"#,
+        log = log.display()
+    );
+    let stub = stub
+        .gh_stub(&script)
+        .env("FORGE_CLI_RATE_LIMIT_GATE", "on")
+        .env("AGENT_SESSION_ID", "worker-session");
+    let output = run_forge_cli_in(&stub, &DELIVER_ARGS, Some(&repo_path));
+    assert_refusal(&output, 69, "provider_rate_limit_low");
+    let record = single_record(&output.stdout);
+    let error = &record["error"];
+    assert_eq!(
+        error["details"]["detail"],
+        "remaining=10; floor=1000; reset=1767225600; env=FORGE_CLI_CORE_MIN_REMAINING; retryable=true"
+    );
+    // Review F1: the refusal record is the deliver envelope, so it keeps the
+    // deliver schema and the typed error and carries the delivery payload
+    // (data.pr, data.steps), not the generic error envelope.
+    assert_eq!(record["schema_version"], "cli.forge-cli.pr.deliver.v1");
+    assert!(
+        record["data"]["pr"].is_object(),
+        "refusal record must carry data.pr: {record}"
+    );
+    assert!(
+        record["data"]["steps"].is_array(),
+        "refusal record must carry data.steps: {record}"
+    );
+    let calls = calls(&stub);
+    assert!(
+        calls.iter().all(|call| call == "api rate_limit"),
+        "{calls:#?}"
+    );
+}

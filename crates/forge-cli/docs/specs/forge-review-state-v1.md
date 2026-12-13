@@ -299,8 +299,8 @@ GitHub's trusted provider ledger; other providers fail closed when assigned.
 
 #### Provider call budget
 
-`inspect`, `check` and `pr merge` count every provider call of one run,
-including REST reads, GraphQL calls and rate-limit retries; the free
+`inspect`, `check`, `pr merge` and `pr deliver` count every provider call of one
+run, including REST reads, GraphQL calls and rate-limit retries; the free
 rate-limit probe is not counted. The ceiling is `FORGE_CLI_MAX_PROVIDER_CALLS`
 (default 2000). The call that would exceed it is not sent: the run exits 69 with
 `provider_call_budget_exhausted`, detail
@@ -316,13 +316,19 @@ elapsed, the next provider call is not sent: the run exits 69 with
 `calls=<n>; elapsed_s=<s>; budget_s=<b>; env=FORGE_CLI_MAX_PROVIDER_SECONDS; retryable=false`,
 and the refusal is sticky in the same way. A call already in flight is not
 interrupted, so a caller's timeout needs room for one call beyond the budget.
+`pr deliver` is the exception: it waits for CI up to its own `--timeout`, so its
+budget counts calls against the ceiling and the core floor but leaves the wall
+clock unbounded, and a slow but healthy provider is never mistaken for an
+exhausted one.
 
 `pr merge` runs the test-change comparison once. Its pre-merge recheck re-reads
 the PR subject and reuses the comparison the gate admitted when the head, base,
-author and body are unchanged. Once every gate has cleared, the budget stops
-counting: the merge, the merge-commit read and any merge-queue wait are not
-counted, so a sent merge is never reported as refused. A refusal recorded before
-that point still blocks the merge.
+author and body are unchanged. `pr deliver` carries the comparison its delivery
+gate admitted into the merge it drives, so a delivery runs the comparison once as
+well. Once every gate has cleared, the budget stops counting: the merge, the
+merge-commit read and any merge-queue wait are not counted, so a sent merge is
+never reported as refused. A refusal recorded before that point still blocks the
+merge.
 
 With the rate-limit gate enabled (`FORGE_CLI_RATE_LIMIT_GATE` not `off`), the
 run reads GitHub's `core` budget before its first counted `gh` call and every 50
@@ -334,7 +340,7 @@ shared by every process on the account. A missing or unreadable probe does not
 block; the ceiling stays the backstop.
 
 The budget only refuses. It never admits a review, changes a finding or skips a
-gate, and commands outside these three keep their existing behaviour.
+gate, and commands outside this budget keep their existing behaviour.
 
 #### Surrender and recovery
 

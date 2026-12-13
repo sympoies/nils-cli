@@ -202,6 +202,7 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             review_policy: &policy,
             hold_labels: &cfg.resolve_hold_labels(),
         },
+        None,
     );
     let payload = call_budget::settle(runner, payload)?;
     Ok(emit_success(
@@ -223,17 +224,20 @@ pub fn compute<R: BackendRunner>(
     workdir: &std::path::Path,
 ) -> Result<PrMergePayload, ForgeError> {
     let clock = SystemClock;
-    compute_with_clock(runner, &clock, global, args, workdir)
+    compute_with_clock(runner, &clock, global, args, workdir, None)
 }
 
 /// Clock-injected merge entry point used by `pr deliver` so its test clock
-/// also drives the review quiet window deterministically.
+/// also drives the review quiet window deterministically. `carried` seeds the
+/// review gate with the test-change comparison `pr deliver`'s delivery gate
+/// already admitted, so the merge reuses it instead of recomputing it.
 pub fn compute_with_clock<R: BackendRunner, C: Clock>(
     runner: &R,
     clock: &C,
     global: &GlobalFlags,
     args: &PrMergeArgs,
     workdir: &std::path::Path,
+    carried: Option<super::pr_review_handoff::test_integrity::Comparison>,
 ) -> Result<PrMergePayload, ForgeError> {
     let ctx = detect(
         global.provider_hint(),
@@ -262,6 +266,7 @@ pub fn compute_with_clock<R: BackendRunner, C: Clock>(
             review_policy: &policy,
             hold_labels: &cfg.resolve_hold_labels(),
         },
+        carried,
     )
 }
 
@@ -419,6 +424,7 @@ pub(crate) fn declared_no_checks_reason_on_base(
         .map(str::to_string)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_lockdown_chain<R: BackendRunner, C: Clock>(
     runner: &R,
     clock: &C,
@@ -427,6 +433,7 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
     args: &PrMergeArgs,
     workdir: &std::path::Path,
     settings: ResolvedMergeSettings<'_>,
+    carried: Option<super::pr_review_handoff::test_integrity::Comparison>,
 ) -> Result<PrMergePayload, ForgeError> {
     super::pr_review_handoff::ensure_provider(ctx)?;
     if global.dry_run {
@@ -525,8 +532,10 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
     // independent quiet-convergence flag. Enforced convergence additionally
     // requires an explicit genesis observation before merge.
     // The test-change comparison the gate admitted; the pre-merge recheck
-    // reuses it once the PR subject is confirmed unchanged (#4568).
-    let mut admitted = None;
+    // reuses it once the PR subject is confirmed unchanged (#4568). `pr
+    // deliver` seeds it with the comparison its delivery gate already
+    // admitted, so the merge does not run the comparison a second time.
+    let mut admitted = carried;
     let mut review_loop = if ctx.provider == Provider::GitHub
         && (pr.head_sha.is_some() || settings.review_policy.require)
     {

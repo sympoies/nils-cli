@@ -238,6 +238,16 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
         self.with_budget(budget)
     }
 
+    /// Opt this invocation into the provider call ceiling and the core-budget
+    /// floor without the wall-clock deadline (see [`call_budget`]). The `pr
+    /// deliver` macro uses this: it waits for CI up to its own `--timeout`, so a
+    /// wall-clock cutoff would misread a slow but healthy provider as exhausted,
+    /// while the call ceiling and core floor still bound its reads.
+    pub fn with_call_budget_no_deadline(self) -> Self {
+        let budget = CallBudget::from_env_counting(self.config.enabled);
+        self.with_budget(budget)
+    }
+
     pub fn with_budget(mut self, budget: CallBudget) -> Self {
         self.budget = Some(budget);
         self
