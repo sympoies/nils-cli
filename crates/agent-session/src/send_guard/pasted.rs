@@ -1,5 +1,5 @@
 //! Prove a complete wrapped paste before Enter, including hidden separators.
-use super::{Admission, observation};
+use super::{Admission, multiline, observation};
 use crate::{run_status_with_timeout, send_submit};
 use std::{
     process::Command,
@@ -74,11 +74,72 @@ impl Admission<'_> {
         }
         let text = pasted?;
         let agent = self.record.agent.as_str();
+        if let Some(layout) = send_submit::wrapped_layout(agent, pane, text, stage == "recovery") {
+            return self.prove_layout(text, stage, layout, false);
+        }
+        if agent != "claude" || self.args.notice_envelope {
+            return None;
+        }
+        self.prove_terminal_wrap(pane, text, stage)
+    }
+
+    pub(super) fn prove_terminal_wrap(
+        &self,
+        pane: &str,
+        text: &str,
+        stage: &str,
+    ) -> Option<String> {
+        let layout = send_submit::terminal_layout(pane, text)?;
+        let (input, _, _) = self.terminal_sample(text, stage, layout.end)?;
+        if input != text {
+            return Some(input);
+        }
+        self.prove_layout(
+            text,
+            stage,
+            send_submit::WrappedLayout {
+                input,
+                end: layout.end,
+                checkpoints: Vec::new(),
+            },
+            true,
+        )
+    }
+
+    pub(crate) fn terminal_sample(
+        &self,
+        text: &str,
+        stage: &str,
+        end: (usize, usize),
+    ) -> Option<(String, String, (usize, usize))> {
+        let target = format!("{}:0.0", self.record.tmux_session);
+        let (logical, physical, cursor) =
+            multiline::capture(self.tmux_bin, &target, self.timeout(stage).ok()?)?;
+        let input = send_submit::claude_joined_input(&logical)?;
+        // A readable change is a veto, even if its geometry is no longer usable.
+        if input != text {
+            return Some((input, physical, cursor));
+        }
+        let layout = send_submit::terminal_layout(&physical, text)?;
+        if send_submit::exact_composer_input("claude", &logical)? != text || layout.end != end {
+            return None;
+        }
+        Some((input, physical, layout.normalize_cursor(cursor)))
+    }
+
+    fn prove_layout(
+        &self,
+        text: &str,
+        stage: &str,
+        layout: send_submit::WrappedLayout,
+        terminal: bool,
+    ) -> Option<String> {
+        let agent = self.record.agent.as_str();
         let send_submit::WrappedLayout {
             input,
             end,
             checkpoints,
-        } = send_submit::wrapped_layout(agent, pane, text, stage == "recovery")?;
+        } = layout;
         if !send_submit::composer_holds(agent, &input, text) {
             // The wrapped composer is readable, but does not contain only our
             // paste. Preserve the mismatch as an immediate refusal instead of
@@ -92,8 +153,8 @@ impl Admission<'_> {
         // A visual layout may omit or pad spaces. Check the logical length:
         // N-1 characters must stop one character before the known endpoint,
         // and one more must reach it. This rejects both extra and missing separators.
-        // A matched final row contains a nonempty paste remainder, so its
-        // endpoint is past column 2 and the preceding cell is defined.
+        // A terminal continuation starts at column zero.
+        let before = (end.0.checked_sub(last_cells)?, end.1);
         let mut navigation = vec![(&["C-a"][..], 1, None)];
         let mut bytes = 0;
         let mut advanced = 0;
@@ -111,13 +172,13 @@ impl Admission<'_> {
             (
                 &["Right"][..],
                 steps.checked_sub(advanced + 1)?,
-                Some((end.0 - last_cells, end.1)),
+                Some(before),
             ),
             (&["Right"][..], 1, Some(end)),
             // Both renderers can hide an owner-appended blank. Right then
             // Left must return to N-1 only when N is the actual logical end.
             // The changed position also rejects a stale cursor observation.
-            (&["Right", "Left"][..], 1, Some((end.0 - last_cells, end.1))),
+            (&["Right", "Left"][..], 1, Some(before)),
             (&["Right"][..], 1, Some(end)),
         ]);
         for (keys, count, endpoint) in navigation {
@@ -128,16 +189,20 @@ impl Admission<'_> {
             run_status_with_timeout(command, "tmux send-keys", self.timeout(stage).ok()?).ok()?;
             let until = Instant::now() + crate::POST_PASTE_KEY_SETTLE_DELAY;
             loop {
-                let (current, cursor) = observation::pane_and_cursor(
-                    self.tmux_bin,
-                    &target,
-                    self.timeout(stage).ok()?,
-                )?;
-                match classify_wrapped_proof(
-                    &input,
-                    send_submit::wrapped_composer_layout(agent, &current, text)
-                        .map(|(input, _)| input),
-                ) {
+                let (observed, current, cursor) = if terminal {
+                    let (value, pane, cursor) = self.terminal_sample(text, stage, end)?;
+                    (Some(value), pane, cursor)
+                } else {
+                    let (pane, cursor) = observation::pane_and_cursor(
+                        self.tmux_bin,
+                        &target,
+                        self.timeout(stage).ok()?,
+                    )?;
+                    let value = send_submit::wrapped_composer_layout(agent, &pane, text)
+                        .map(|(input, _)| input);
+                    (value, pane, cursor)
+                };
+                match classify_wrapped_proof(&input, observed) {
                     WrappedProofObservation::Exact(_) => {}
                     WrappedProofObservation::Mismatch(input) => return Some(input),
                     WrappedProofObservation::Unobservable => return None,

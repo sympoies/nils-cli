@@ -393,7 +393,16 @@ fn observe_retained<'a>(
         }
         None => {
             let text = original?;
-            let (input, _) = send_submit::wrapped_composer_layout(agent, &pane, text)?;
+            let input = if let Some((input, _)) =
+                send_submit::wrapped_composer_layout(agent, &pane, text)
+            {
+                input
+            } else if agent == "claude" {
+                let layout = send_submit::terminal_layout(&pane, text)?;
+                admission.terminal_sample(text, "cleanup", layout.end)?.0
+            } else {
+                return None;
+            };
             if input != text {
                 return None;
             }

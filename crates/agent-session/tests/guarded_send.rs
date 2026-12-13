@@ -23,6 +23,8 @@ mod permission;
 mod placeholder;
 #[path = "guarded_send/repair.rs"]
 mod repair;
+#[path = "guarded_send/terminal_wrap.rs"]
+mod terminal_wrap;
 use nils_test_support::cmd::{CmdOptions, run_resolved};
 use pretty_assertions::assert_eq;
 include!("guarded_send/fixture.rs");

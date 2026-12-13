@@ -25,6 +25,7 @@ pub(crate) use composer::placeholder::{
     claude_joined_input, claude_marked_composer, claude_paste_placeholder,
     has_claude_paste_placeholder, paste_marker_lines,
 };
+pub(crate) use composer::terminal_wrap::terminal_layout;
 pub(crate) use composer::{
     Unobserved, composer_holds, direct_composer_observation, exact_composer_input,
     exact_composer_observation, known_multiline_cursor_holds, known_multiline_input,
