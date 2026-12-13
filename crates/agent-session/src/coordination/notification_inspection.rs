@@ -17,6 +17,9 @@ pub(super) struct NotificationInspection {
     attempted_at_epoch: Option<i64>,
     updated_at_epoch: Option<i64>,
     next_attempt_at_epoch: Option<i64>,
+    routine_interval_seconds: i64,
+    routine_last_submitted_at_epoch: Option<i64>,
+    urgent_generation: u64,
     last_reason: Option<String>,
     attempt_history: Vec<notification::NotificationAttempt>,
     live_unread_count: usize,
@@ -188,6 +191,9 @@ fn inspect(
         attempted_at_epoch: timestamp_or_none(receipt.attempted_at_epoch),
         updated_at_epoch: timestamp_or_none(receipt.updated_at_epoch),
         next_attempt_at_epoch: timestamp_or_none(receipt.next_attempt_at_epoch),
+        routine_interval_seconds: receipt.routine_interval_seconds,
+        routine_last_submitted_at_epoch: timestamp_or_none(receipt.routine_last_submitted_at_epoch),
+        urgent_generation: receipt.urgent_generation,
         last_reason: receipt
             .last_reason
             .as_deref()
