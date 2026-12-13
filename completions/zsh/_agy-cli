@@ -50,6 +50,45 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
+(save)
+_arguments "${_arguments_options[@]}" : \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'-y[]' \
+'--yes[]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':name:_default' \
+&& ret=0
+;;
+(use)
+_arguments "${_arguments_options[@]}" : \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':target:_default' \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'-y[]' \
+'--yes[]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':name:_default' \
+&& ret=0
+;;
+(current)
+_arguments "${_arguments_options[@]}" : \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 ":: :_agy-cli__subcmd__auth__subcmd__help_commands" \
@@ -63,6 +102,22 @@ _arguments "${_arguments_options[@]}" : \
         curcontext="${curcontext%:*:*}:agy-cli-auth-help-command-$line[1]:"
         case $line[1] in
             (status)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(save)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(use)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(current)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -93,6 +148,72 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
+;;
+(prompt-segment)
+_arguments "${_arguments_options[@]}" : \
+'--ttl=[Cache TTL]:TTL:_default' \
+'--time-format=[Reset time format (local time)]:TIME_FORMAT:_default' \
+'--no-5h[Hide the 5h window output]' \
+'--show-timezone[Show timezone offset in the default reset time display]' \
+'--refresh[Force a blocking refresh]' \
+'--is-enabled[Exit 0 if prompt-segment output is enabled and the active login is usable]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_agy-cli__subcmd__prompt-segment_commands" \
+"*::: :->prompt-segment" \
+&& ret=0
+
+    case $state in
+    (prompt-segment)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:agy-cli-prompt-segment-command-$line[1]:"
+        case $line[1] in
+            (check)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_agy-cli__subcmd__prompt-segment__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:agy-cli-prompt-segment-help-command-$line[1]:"
+        case $line[1] in
+            (check)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
 ;;
 (completion)
 _arguments "${_arguments_options[@]}" : \
@@ -129,6 +250,22 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(save)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(use)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(current)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
         esac
     ;;
 esac
@@ -140,6 +277,30 @@ _arguments "${_arguments_options[@]}" : \
 (usage)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
+;;
+(prompt-segment)
+_arguments "${_arguments_options[@]}" : \
+":: :_agy-cli__subcmd__help__subcmd__prompt-segment_commands" \
+"*::: :->prompt-segment" \
+&& ret=0
+
+    case $state in
+    (prompt-segment)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:agy-cli-help-prompt-segment-command-$line[1]:"
+        case $line[1] in
+            (check)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
 ;;
 (completion)
 _arguments "${_arguments_options[@]}" : \
@@ -164,6 +325,7 @@ _agy-cli_commands() {
 'auth:Report installation and login state' \
 'models:List models reported by agy' \
 'usage:Report account usage' \
+'prompt-segment:Show the active account'\''s rate limits as one prompt line' \
 'completion:Generate shell completion' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -172,33 +334,81 @@ _agy-cli_commands() {
 (( $+functions[_agy-cli__subcmd__auth_commands] )) ||
 _agy-cli__subcmd__auth_commands() {
     local commands; commands=(
-'status:' \
+'status:Report installation and login state' \
+'save:Save the live login as a named profile in AGY_SECRET_DIR' \
+'use:Install a saved profile (name, name.json, email or email local part)' \
+'remove:Remove a saved profile' \
+'current:Report which saved profile the live login matches' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'agy-cli auth commands' commands "$@"
 }
+(( $+functions[_agy-cli__subcmd__auth__subcmd__current_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__current_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth current commands' commands "$@"
+}
 (( $+functions[_agy-cli__subcmd__auth__subcmd__help_commands] )) ||
 _agy-cli__subcmd__auth__subcmd__help_commands() {
     local commands; commands=(
-'status:' \
+'status:Report installation and login state' \
+'save:Save the live login as a named profile in AGY_SECRET_DIR' \
+'use:Install a saved profile (name, name.json, email or email local part)' \
+'remove:Remove a saved profile' \
+'current:Report which saved profile the live login matches' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'agy-cli auth help commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__help__subcmd__current_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__help__subcmd__current_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth help current commands' commands "$@"
 }
 (( $+functions[_agy-cli__subcmd__auth__subcmd__help__subcmd__help_commands] )) ||
 _agy-cli__subcmd__auth__subcmd__help__subcmd__help_commands() {
     local commands; commands=()
     _describe -t commands 'agy-cli auth help help commands' commands "$@"
 }
+(( $+functions[_agy-cli__subcmd__auth__subcmd__help__subcmd__remove_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__help__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth help remove commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__help__subcmd__save_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__help__subcmd__save_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth help save commands' commands "$@"
+}
 (( $+functions[_agy-cli__subcmd__auth__subcmd__help__subcmd__status_commands] )) ||
 _agy-cli__subcmd__auth__subcmd__help__subcmd__status_commands() {
     local commands; commands=()
     _describe -t commands 'agy-cli auth help status commands' commands "$@"
 }
+(( $+functions[_agy-cli__subcmd__auth__subcmd__help__subcmd__use_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__help__subcmd__use_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth help use commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__remove_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth remove commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__save_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__save_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth save commands' commands "$@"
+}
 (( $+functions[_agy-cli__subcmd__auth__subcmd__status_commands] )) ||
 _agy-cli__subcmd__auth__subcmd__status_commands() {
     local commands; commands=()
     _describe -t commands 'agy-cli auth status commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__use_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__use_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth use commands' commands "$@"
 }
 (( $+functions[_agy-cli__subcmd__completion_commands] )) ||
 _agy-cli__subcmd__completion_commands() {
@@ -211,6 +421,7 @@ _agy-cli__subcmd__help_commands() {
 'auth:Report installation and login state' \
 'models:List models reported by agy' \
 'usage:Report account usage' \
+'prompt-segment:Show the active account'\''s rate limits as one prompt line' \
 'completion:Generate shell completion' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -219,14 +430,38 @@ _agy-cli__subcmd__help_commands() {
 (( $+functions[_agy-cli__subcmd__help__subcmd__auth_commands] )) ||
 _agy-cli__subcmd__help__subcmd__auth_commands() {
     local commands; commands=(
-'status:' \
+'status:Report installation and login state' \
+'save:Save the live login as a named profile in AGY_SECRET_DIR' \
+'use:Install a saved profile (name, name.json, email or email local part)' \
+'remove:Remove a saved profile' \
+'current:Report which saved profile the live login matches' \
     )
     _describe -t commands 'agy-cli help auth commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__auth__subcmd__current_commands] )) ||
+_agy-cli__subcmd__help__subcmd__auth__subcmd__current_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli help auth current commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__auth__subcmd__remove_commands] )) ||
+_agy-cli__subcmd__help__subcmd__auth__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli help auth remove commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__auth__subcmd__save_commands] )) ||
+_agy-cli__subcmd__help__subcmd__auth__subcmd__save_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli help auth save commands' commands "$@"
 }
 (( $+functions[_agy-cli__subcmd__help__subcmd__auth__subcmd__status_commands] )) ||
 _agy-cli__subcmd__help__subcmd__auth__subcmd__status_commands() {
     local commands; commands=()
     _describe -t commands 'agy-cli help auth status commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__auth__subcmd__use_commands] )) ||
+_agy-cli__subcmd__help__subcmd__auth__subcmd__use_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli help auth use commands' commands "$@"
 }
 (( $+functions[_agy-cli__subcmd__help__subcmd__completion_commands] )) ||
 _agy-cli__subcmd__help__subcmd__completion_commands() {
@@ -243,6 +478,24 @@ _agy-cli__subcmd__help__subcmd__models_commands() {
     local commands; commands=()
     _describe -t commands 'agy-cli help models commands' commands "$@"
 }
+(( $+functions[_agy-cli__subcmd__help__subcmd__prompt-segment_commands] )) ||
+_agy-cli__subcmd__help__subcmd__prompt-segment_commands() {
+    local commands; commands=(
+'check:Exit 0 when Starship should run the prompt segment' \
+'status:Report prompt-segment readiness without exposing secrets' \
+    )
+    _describe -t commands 'agy-cli help prompt-segment commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__prompt-segment__subcmd__check_commands] )) ||
+_agy-cli__subcmd__help__subcmd__prompt-segment__subcmd__check_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli help prompt-segment check commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__prompt-segment__subcmd__status_commands] )) ||
+_agy-cli__subcmd__help__subcmd__prompt-segment__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli help prompt-segment status commands' commands "$@"
+}
 (( $+functions[_agy-cli__subcmd__help__subcmd__usage_commands] )) ||
 _agy-cli__subcmd__help__subcmd__usage_commands() {
     local commands; commands=()
@@ -252,6 +505,49 @@ _agy-cli__subcmd__help__subcmd__usage_commands() {
 _agy-cli__subcmd__models_commands() {
     local commands; commands=()
     _describe -t commands 'agy-cli models commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__prompt-segment_commands] )) ||
+_agy-cli__subcmd__prompt-segment_commands() {
+    local commands; commands=(
+'check:Exit 0 when Starship should run the prompt segment' \
+'status:Report prompt-segment readiness without exposing secrets' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'agy-cli prompt-segment commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__prompt-segment__subcmd__check_commands] )) ||
+_agy-cli__subcmd__prompt-segment__subcmd__check_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli prompt-segment check commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__prompt-segment__subcmd__help_commands] )) ||
+_agy-cli__subcmd__prompt-segment__subcmd__help_commands() {
+    local commands; commands=(
+'check:Exit 0 when Starship should run the prompt segment' \
+'status:Report prompt-segment readiness without exposing secrets' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'agy-cli prompt-segment help commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__prompt-segment__subcmd__help__subcmd__check_commands] )) ||
+_agy-cli__subcmd__prompt-segment__subcmd__help__subcmd__check_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli prompt-segment help check commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__prompt-segment__subcmd__help__subcmd__help_commands] )) ||
+_agy-cli__subcmd__prompt-segment__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli prompt-segment help help commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__prompt-segment__subcmd__help__subcmd__status_commands] )) ||
+_agy-cli__subcmd__prompt-segment__subcmd__help__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli prompt-segment help status commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__prompt-segment__subcmd__status_commands] )) ||
+_agy-cli__subcmd__prompt-segment__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli prompt-segment status commands' commands "$@"
 }
 (( $+functions[_agy-cli__subcmd__usage_commands] )) ||
 _agy-cli__subcmd__usage_commands() {

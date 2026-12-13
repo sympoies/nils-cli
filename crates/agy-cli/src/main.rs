@@ -1,4 +1,7 @@
+mod account;
 mod keychain;
+mod prompt_segment;
+mod store;
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -6,7 +9,7 @@ use std::time::Duration;
 
 use nils_common::bounded_process::{ProcessOutputError, output_with_limits};
 
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use nils_common::cli_contract::{Envelope, EnvelopeError, OutputFormat, emit_parse_error};
 use nils_common::rate_limits::schema::{
     RateLimitResult, RateLimitSummary, RateLimitWindow, TargetIdentity,
@@ -40,6 +43,8 @@ enum Commands {
         #[arg(long, value_enum, default_value_t)]
         format: OutputFormat,
     },
+    /// Show the active account's rate limits as one prompt line.
+    PromptSegment(PromptSegmentArgs),
     /// Generate shell completion.
     Completion {
         #[arg(value_enum)]
@@ -48,6 +53,69 @@ enum Commands {
 }
 #[derive(Subcommand)]
 enum Auth {
+    /// Report installation and login state.
+    Status {
+        #[arg(long, value_enum, default_value_t)]
+        format: OutputFormat,
+    },
+    /// Save the live login as a named profile in AGY_SECRET_DIR.
+    Save {
+        #[arg(short = 'y', long)]
+        yes: bool,
+        #[arg(long, value_enum, default_value_t)]
+        format: OutputFormat,
+        name: String,
+    },
+    /// Install a saved profile (name, name.json, email or email local part).
+    Use {
+        #[arg(long, value_enum, default_value_t)]
+        format: OutputFormat,
+        target: String,
+    },
+    /// Remove a saved profile.
+    Remove {
+        #[arg(short = 'y', long)]
+        yes: bool,
+        #[arg(long, value_enum, default_value_t)]
+        format: OutputFormat,
+        name: String,
+    },
+    /// Report which saved profile the live login matches.
+    Current {
+        #[arg(long, value_enum, default_value_t)]
+        format: OutputFormat,
+    },
+}
+
+#[derive(Args)]
+struct PromptSegmentArgs {
+    #[command(subcommand)]
+    command: Option<PromptSegmentCommand>,
+    /// Hide the 5h window output
+    #[arg(long = "no-5h")]
+    no_5h: bool,
+    /// Cache TTL
+    #[arg(long)]
+    ttl: Option<String>,
+    /// Reset time format (local time)
+    #[arg(long)]
+    time_format: Option<String>,
+    /// Show timezone offset in the default reset time display
+    #[arg(long)]
+    show_timezone: bool,
+    /// Force a blocking refresh
+    #[arg(long)]
+    refresh: bool,
+    /// Exit 0 if prompt-segment output is enabled and the active login is usable
+    #[arg(long, hide = true)]
+    is_enabled: bool,
+}
+
+#[derive(Subcommand)]
+enum PromptSegmentCommand {
+    /// Exit 0 when Starship should run the prompt segment
+    Check,
+    /// Report prompt-segment readiness without exposing secrets
     Status {
         #[arg(long, value_enum, default_value_t)]
         format: OutputFormat,
@@ -107,6 +175,8 @@ fn main() {
         Commands::Auth {
             command: Auth::Status { format },
         } => ("auth.status", format, auth()),
+        Commands::Auth { command } => std::process::exit(run_account(command)),
+        Commands::PromptSegment(args) => std::process::exit(run_prompt_segment(args)),
         Commands::Models { format } => ("models", format, models()),
         Commands::Usage { format } => ("usage", format, usage()),
         Commands::Completion { shell } => {
@@ -179,8 +249,39 @@ fn main() {
     }
 }
 
+fn run_account(command: Auth) -> i32 {
+    let result = match command {
+        Auth::Status { .. } => unreachable!("handled before dispatch"),
+        Auth::Save { yes, format, name } => account::save(&name, yes, format.is_json()),
+        Auth::Use { format, target } => account::use_profile(&target, format.is_json()),
+        Auth::Remove { yes, format, name } => account::remove(&name, yes, format.is_json()),
+        Auth::Current { format } => account::current(format.is_json()),
+    };
+    result.unwrap_or_else(|error| {
+        eprintln!("agy-cli: {error}");
+        1
+    })
+}
+
+fn run_prompt_segment(args: PromptSegmentArgs) -> i32 {
+    if args.is_enabled {
+        return prompt_segment::check();
+    }
+    match args.command {
+        Some(PromptSegmentCommand::Check) => prompt_segment::check(),
+        Some(PromptSegmentCommand::Status { format }) => prompt_segment::status(format.is_json()),
+        None => prompt_segment::run(&prompt_segment::PromptSegmentOptions {
+            no_5h: args.no_5h,
+            ttl: args.ttl,
+            time_format: args.time_format,
+            show_timezone: args.show_timezone,
+            refresh: args.refresh,
+        }),
+    }
+}
+
 type ResultValue = Result<Value, (&'static str, &'static str, i32)>;
-fn invoke(args: &[&str]) -> Result<Output, (&'static str, &'static str, i32)> {
+pub(crate) fn invoke(args: &[&str]) -> Result<Output, (&'static str, &'static str, i32)> {
     let bin = std::env::var_os("AGY_CLI_BIN")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "agy".into());
@@ -319,7 +420,7 @@ fn models() -> ResultValue {
     };
     Ok(json!({"models": models, "unparsed_lines": raw}))
 }
-fn usage() -> ResultValue {
+pub(crate) fn usage() -> ResultValue {
     let mut raw = parse_usage(&checked(&["usage", "--json"])?)?;
     let mut windows = Vec::new();
     let mut unknown = 0_u64;
