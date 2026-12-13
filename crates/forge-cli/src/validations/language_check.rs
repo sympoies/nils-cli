@@ -1,5 +1,9 @@
 //! Local script checks for one title or body. Preserve original line numbers.
-use crate::config::Language;
+use crate::backend::redact_tokens;
+use crate::cli::BINARY;
+use crate::config::{ForgeConfig, Language};
+use crate::error::ForgeError;
+use nils_common::cli_contract::schema_version_for;
 use nils_common::markdown::fence_marker;
 use unicode_script::{Script, UnicodeScript};
 
@@ -44,6 +48,107 @@ pub fn offending_line(language: Language, text: &str) -> Option<usize> {
         }
     }
     if han > other { None } else { first_other }
+}
+
+/// Check the authored `fields` of one provider write against the user-global
+/// language policy for `repo`. A mismatch stops the write unless `reason`
+/// carries an intentional bypass; the validated reason is returned so the
+/// caller can report it. `record` appends the private audit event.
+pub fn check_write(
+    repo: Option<&str>,
+    fields: &[(&str, &str)],
+    reason: Option<&str>,
+    command: &str,
+    record: bool,
+) -> Result<Option<String>, ForgeError> {
+    let reason = reason.map(validated_reason).transpose()?;
+    let policy = ForgeConfig::load_global().language_check;
+    let Some(repo) = repo else { return Ok(None) };
+    let Some((rule, language)) = policy.resolve(repo) else {
+        return Ok(None);
+    };
+    let found = fields
+        .iter()
+        .find_map(|(name, text)| offending_line(language, text).map(|line| (*name, *text, line)));
+    let Some((field, text, line)) = found else {
+        return Ok(None);
+    };
+    let Some(reason) = reason else {
+        return Err(mismatch(repo, rule, language, field, text, line));
+    };
+    if record
+        && let Err(error) =
+            nils_common::forge_identity::audit_language_bypass(command, repo, rule, &reason)
+    {
+        return Err(ForgeError::validation(
+            schema_version_for(BINARY, "error", 1),
+            error.code,
+            error.to_string(),
+            None,
+        ));
+    }
+    Ok(Some(reason))
+}
+
+/// The success-envelope warning that reports an intentional bypass.
+pub fn bypass_warnings(reason: &Option<String>) -> Vec<String> {
+    reason
+        .iter()
+        .map(|reason| format!("language_mismatch_allowed: {reason}"))
+        .collect()
+}
+
+fn validated_reason(reason: &str) -> Result<String, ForgeError> {
+    let reason = reason.trim();
+    let invalid = |message: &str| {
+        ForgeError::validation(
+            schema_version_for(BINARY, "error", 1),
+            "language_mismatch_reason_invalid",
+            message,
+            None,
+        )
+    };
+    if reason.is_empty() || reason.len() > 2000 {
+        return Err(invalid("reason must contain 1 to 2000 bytes"));
+    }
+    if redact_tokens(reason) != reason {
+        return Err(invalid("reason must not contain credentials"));
+    }
+    Ok(reason.to_owned())
+}
+
+fn mismatch(
+    repo: &str,
+    rule: &str,
+    language: Language,
+    field: &str,
+    text: &str,
+    line: usize,
+) -> ForgeError {
+    let expected = if language == Language::English {
+        "en"
+    } else {
+        "zh-Hant"
+    };
+    let excerpt: String = redact_tokens(text.lines().nth(line - 1).unwrap_or_default().trim())
+        .chars()
+        .take(80)
+        .collect();
+    let fix = format!(
+        "rewrite the {field} in {expected}, or pass --allow-language-mismatch \"<reason>\" \
+         if the other language is intentional (i18n, quoted text)"
+    );
+    ForgeError::validation_with_details(
+        schema_version_for(BINARY, "error", 1),
+        "language_mismatch",
+        format!(
+            "{field} line {line} does not match {expected} required for {repo} by rule {rule}; {fix}"
+        ),
+        serde_json::json!({
+            "repo": repo, "rule": rule, "language": expected, "field": field,
+            "line": line, "excerpt": excerpt, "fix": fix,
+        }),
+    )
 }
 
 #[cfg(test)]

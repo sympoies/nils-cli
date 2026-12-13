@@ -25,6 +25,7 @@ mod integration {
     mod kind_parity;
     mod label_hold_compatibility;
     mod label_ops;
+    mod language_check;
     mod ledger_blank_comment_probe;
     mod local_ops;
     mod local_path_guard;

@@ -840,7 +840,7 @@ count = 2
 first_disallowed_release = "2.0.0"
 
 [[retention]]
-path = "crates/forge-cli/src/cli.rs"
+path = "crates/forge-cli/src/cli/write_args.rs"
 match = "alias = \"label\""
 kind = "current-contract"
 reason = "Current label command vocabulary synonym; not a retired command-name migration."

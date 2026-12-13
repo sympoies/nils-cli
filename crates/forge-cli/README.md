@@ -65,8 +65,9 @@ is an RFC 3339 timestamp or an age such as `30m`, `24h` or `7d`; the window is
 
 The [language policy reference](docs/specs/forge-cli-spec-v1.md#language_check--user-language-policy)
 shows how to select English for an organization and Han text for a specific
-repository. The policy defaults to off. This configuration and scanner alone
-do not enforce restrictions on provider writes.
+repository. The policy defaults to off. When it is on, a mismatching provider
+write stops before any provider call; pass `--allow-language-mismatch "<reason>"`
+when the other language is intentional (i18n strings, quoted text).
 
 ## PR body section headings
 

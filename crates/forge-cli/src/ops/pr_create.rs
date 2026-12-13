@@ -29,7 +29,7 @@ use tempfile::NamedTempFile;
 use crate::backend::{BackendCall, BackendProgram, BackendRunner, BackendSuccess, DryRunPayload};
 use crate::cli::{BINARY, GlobalFlags, PrCreateArgs};
 use crate::config::{ForgeConfig, TestFirstPolicy};
-use crate::envelope::emit_success;
+use crate::envelope::{emit_success, emit_success_with_warnings};
 use crate::error::ForgeError;
 use crate::ops::label::{LabelTarget, validate_label_inputs};
 use crate::ops::repo_view;
@@ -37,8 +37,8 @@ use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
 use crate::rate_limit::default_runner;
 use crate::validations::{
     BodyHeadings, PrKind, body_sections, branch_kind_matches, branch_name, branch_pushed,
-    delivery_base_matches, git_branch_state, git_status_porcelain, no_agent_attribution,
-    no_local_path, title_length, worktree_clean,
+    delivery_base_matches, git_branch_state, git_status_porcelain, language_check,
+    no_agent_attribution, no_local_path, title_length, worktree_clean,
 };
 
 mod supersede;
@@ -697,6 +697,17 @@ pub fn run_with<R: BackendRunner>(
         |r| (env.remote_url)(r),
     )?;
 
+    // Resolve the body first so a configured-language mismatch stops the
+    // write before any base lookup reaches the backend.
+    let body = read_body(args.body.as_deref(), args.body_file.as_deref())?;
+    let language_mismatch_reason = language_check::check_write(
+        ctx.repo.as_deref(),
+        &[("title", &args.title), ("body", &body)],
+        args.language.allow_language_mismatch.as_deref(),
+        "pr create",
+        !global.dry_run,
+    )?;
+
     // 1. Resolve head + base.
     let head = match args.head.clone() {
         Some(h) => h,
@@ -711,7 +722,6 @@ pub fn run_with<R: BackendRunner>(
     //    set — clap rejects that at parse time with USAGE 64. If neither is
     //    provided, the body is empty and the body_summary check will fail
     //    with DATA 65 (body_missing_summary), which matches the spec.
-    let body = read_body(args.body.as_deref(), args.body_file.as_deref())?;
 
     // 3. Validation chain — order matches spec §"pr create" so the most
     //    obvious failure (bad branch name) is reported first.
@@ -823,7 +833,13 @@ pub fn run_with<R: BackendRunner>(
         payload.head_repository.as_deref(),
     )?;
     validate_provider_subject_head(verified_subject.as_ref(), payload.head_sha.as_deref())?;
-    Ok(emit_success(schema_ok(), payload, format, render_text))
+    Ok(emit_success_with_warnings(
+        schema_ok(),
+        payload,
+        language_check::bypass_warnings(&language_mismatch_reason),
+        format,
+        render_text,
+    ))
 }
 
 /// Macro-facing entry point: run the full validation chain + backend create +
@@ -1539,6 +1555,7 @@ mod tests {
             strict_labels: false,
             test_first_evidence: None,
             supersedes: None,
+            language: Default::default(),
         }
     }
 

@@ -16,12 +16,12 @@ use serde::Serialize;
 
 use crate::backend::{BackendCall, BackendProgram, BackendRunner, DryRunPayload};
 use crate::cli::{BINARY, GlobalFlags, PrCommentArgs};
-use crate::envelope::emit_success;
+use crate::envelope::{emit_success, emit_success_with_warnings};
 use crate::error::ForgeError;
 use crate::ops::pr_view;
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
 use crate::rate_limit::default_runner;
-use crate::validations::{no_agent_attribution, no_local_path};
+use crate::validations::{language_check, no_agent_attribution, no_local_path};
 
 const SCHEMA: &str = "pr.comment";
 const SCHEMA_VERSION: u32 = 1;
@@ -66,6 +66,13 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     }
     no_local_path(&body, "comment")?;
     no_agent_attribution(&body, "comment")?;
+    let language_mismatch_reason = language_check::check_write(
+        ctx.repo.as_deref(),
+        &[("body", &body)],
+        args.language.allow_language_mismatch.as_deref(),
+        "pr comment",
+        !global.dry_run,
+    )?;
     let call = build_comment_call(&ctx, args.id, &body);
 
     if global.dry_run {
@@ -85,13 +92,14 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     let view_call = pr_view_call(&ctx, args.id);
     let view_output = runner.run(&view_call)?;
     let view = pr_view::parse_view_output(&ctx, &view_output)?;
-    Ok(emit_success(
+    Ok(emit_success_with_warnings(
         schema_version_for(BINARY, SCHEMA, SCHEMA_VERSION),
         PrCommentPayload {
             provider: view.provider,
             number: view.number,
             url: view.url,
         },
+        language_check::bypass_warnings(&language_mismatch_reason),
         format,
         render_text,
     ))
@@ -228,6 +236,7 @@ mod tests {
             id,
             body: body.map(str::to_string),
             body_file: body_file.map(str::to_string),
+            language: Default::default(),
         }
     }
 
