@@ -236,6 +236,126 @@ fn inspection_distinguishes_drained_mail_from_submitted_prompt_and_sanitizes_inv
 }
 
 #[test]
+fn inspection_exposes_the_admitted_routine_coalescing_receipt_fields() {
+    let now = now_epoch();
+    #[derive(Clone, Copy)]
+    struct Scenario {
+        name: &'static str,
+        state: &'static str,
+        generation: u64,
+        notified: u64,
+        interval: i64,
+        submitted: i64,
+        attempted: i64,
+        urgent: u64,
+    }
+    let scenarios = [
+        // A queued generation inside the admitted window: the wake controller
+        // can tell the receipt defers the routine reminder.
+        Scenario {
+            name: "queued-in-window",
+            state: "queued",
+            generation: 2,
+            notified: 1,
+            interval: 600,
+            submitted: now,
+            attempted: 90,
+            urgent: 1,
+        },
+        // The window elapsed since the last routine submission and attempt:
+        // the same fields let the controller treat the generation as due.
+        Scenario {
+            name: "due-window-elapsed",
+            state: "queued",
+            generation: 2,
+            notified: 1,
+            interval: 600,
+            submitted: now - 1000,
+            attempted: now - 1000,
+            urgent: 1,
+        },
+        // An unnotified urgent generation bypasses the window.
+        Scenario {
+            name: "urgent",
+            state: "queued",
+            generation: 2,
+            notified: 1,
+            interval: 600,
+            submitted: now - 1000,
+            attempted: now - 1000,
+            urgent: 2,
+        },
+        // The queued generation is already notified: submitted, not deferred.
+        Scenario {
+            name: "submitted",
+            state: "prompt_submitted",
+            generation: 1,
+            notified: 1,
+            interval: 600,
+            submitted: now,
+            attempted: now,
+            urgent: 1,
+        },
+        // Coalescing was never admitted: disabled and never submitted.
+        Scenario {
+            name: "never-admitted",
+            state: "queued",
+            generation: 2,
+            notified: 0,
+            interval: 0,
+            submitted: 0,
+            attempted: 0,
+            urgent: 0,
+        },
+    ];
+    for scenario in scenarios {
+        let Scenario {
+            name,
+            state,
+            generation,
+            notified,
+            interval,
+            submitted,
+            attempted,
+            urgent,
+        } = scenario;
+        let mut stored = receipt(state, "current");
+        stored["generation"] = json!(generation);
+        stored["notified_generation"] = json!(notified);
+        stored["routine_interval_seconds"] = json!(interval);
+        stored["routine_last_submitted_at_epoch"] = json!(submitted);
+        stored["attempted_at_epoch"] = json!(attempted);
+        stored["urgent_generation"] = json!(urgent);
+        if submitted == 0 {
+            stored["attempted_generation"] = json!(0);
+        }
+        let (_dir, context) = fixture(
+            json!({"current": stored}),
+            json!([message("current", "unread", i64::MAX)]),
+        );
+        let value = inspect(&context);
+        let notification = &value["notification"];
+        assert_eq!(notification["routine_interval_seconds"], interval, "{name}");
+        assert_eq!(
+            notification["routine_last_submitted_at_epoch"],
+            if submitted > 0 {
+                Value::from(submitted)
+            } else {
+                Value::Null
+            },
+            "{name}"
+        );
+        assert_eq!(notification["urgent_generation"], urgent, "{name}");
+        assert_eq!(notification["generation"], generation, "{name}");
+        assert_eq!(notification["notified_generation"], notified, "{name}");
+        assert!(
+            !value.to_string().contains("synthetic-private-content"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn authenticated_inspection_preserves_registry_and_refuses_wrong_capability() {
     let (_dir, context) = fixture(
         json!({"current": receipt("attempt_unknown", "current")}),
