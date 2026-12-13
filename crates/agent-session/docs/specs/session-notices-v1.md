@@ -331,8 +331,12 @@ why in a private `attach.json` beside the incarnation (`state` `not-attached`,
 `reason`, the observed `provider_version` or null, and the `supported_min` /
 `supported_max` in force at launch). Reasons are `host-rule-disabled`,
 `provider-version-unsupported` and `provider-version-unreadable`. The record is
-diagnostic only and grants nothing. Restart and resume output and board and
-glance views expose the recorded `native_notice` state and reason.
+diagnostic only and grants nothing. Restart and glance views expose the
+recorded `native_notice` launch state and reason; resume, start, `list` and
+board views report the per-incarnation verdict from the same readiness check
+notice admission uses: the recorded `not-attached` state and reason,
+`mounted-not-ready` with `module-binding-mismatch` or
+`module-readiness-unavailable`, or `attached`.
 
 Admitted Claude notices without matching candidate module readiness are refused
 with `guard=transport`, `stage=admission`, `atomic=false`, `pasted=false` and
