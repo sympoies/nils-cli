@@ -358,6 +358,8 @@ fn run_github_refs_to<R: BackendRunner>(
             format,
         ));
     }
+    let repo = format!("{}/{}", target.owner, target.name);
+    let _scope = crate::identity::api_read_scope(&ctx.host, &repo)?;
     let mut call = call;
     let mut items = Vec::new();
     let mut cursors = HashSet::new();
@@ -430,7 +432,7 @@ fn run_github_refs_to<R: BackendRunner>(
     let payload = RefsToPayload {
         provider: ctx.provider.as_str(),
         host: ctx.host.clone(),
-        repo: format!("{}/{}", target.owner, target.name),
+        repo,
         reference_number: target.number,
         limit: limit.unwrap_or(0),
         item_count: items.len(),
