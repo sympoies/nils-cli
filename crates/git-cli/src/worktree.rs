@@ -145,6 +145,10 @@ struct RemoveOutput {
     backup_max_bytes: u64,
     backup_omitted_bytes: u64,
     backup_omissions: Vec<removal::backup::Omission>,
+    backup_ignored_files: Vec<removal::backup::Omission>,
+    backup_ignored_bytes: u64,
+    backup_ignored_file_count: u64,
+    backup_ignored_files_truncated: bool,
     delivered: bool,
     delivery_proof: Option<removal::DeliveryProof>,
     build_dir: Option<String>,
@@ -274,6 +278,18 @@ fn render_removal(output: &RemoveOutput) -> String {
         text.push_str(&format!(
             "\nOmitted: {} ({} bytes)",
             omission.path, omission.bytes
+        ));
+    }
+    if output.backup_ignored_file_count > 0 {
+        text.push_str(&format!(
+            "\nListed only (ignored, not backed up): {} files, {} bytes{}",
+            output.backup_ignored_file_count,
+            output.backup_ignored_bytes,
+            if output.backup_ignored_files_truncated {
+                " (listing truncated)"
+            } else {
+                ""
+            }
         ));
     }
     if output.build_dir_removed
@@ -757,6 +773,10 @@ fn remove_worktree(args: &RemoveArgs) -> Result<RemoveOutput, CliError> {
         backup_max_bytes: backup.max_bytes,
         backup_omitted_bytes: backup.omitted_bytes,
         backup_omissions: backup.omissions,
+        backup_ignored_files: backup.ignored_files,
+        backup_ignored_bytes: backup.ignored_bytes,
+        backup_ignored_file_count: backup.ignored_file_count,
+        backup_ignored_files_truncated: backup.ignored_files_truncated,
         delivered: fence.delivered,
         delivery_proof: fence.delivery_proof,
         build_dir: build.as_deref().map(display_path),

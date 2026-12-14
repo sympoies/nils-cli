@@ -9,9 +9,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
+    os::unix::{io::AsRawFd, process::CommandExt},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, Output, Stdio},
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,6 +21,12 @@ pub(in crate::worktree) struct Omission {
     pub(in crate::worktree) path: String,
     pub(in crate::worktree) bytes: u64,
 }
+
+/// Bound on the ignored-path listing embedded in the receipt and the snapshot
+/// metadata, so the record stays far under the bounded-read limit that reads
+/// it back. The aggregate ignored count and byte total are always recorded in
+/// full; only the enumerated paths are truncated.
+const IGNORED_LISTING_LIMIT: usize = 128;
 
 #[derive(Serialize, Deserialize)]
 struct Metadata {
@@ -35,6 +43,19 @@ struct Metadata {
     backup_max_bytes: u64,
     #[serde(default)]
     backup_omitted_bytes: u64,
+    #[serde(default)]
+    ignored_files: Vec<Omission>,
+    #[serde(default)]
+    ignored_bytes: u64,
+    #[serde(default)]
+    ignored_file_count: u64,
+    #[serde(default)]
+    ignored_files_truncated: bool,
+    /// True when the ignored inventory could not be read, so the counts above
+    /// describe nothing rather than "no ignored files". Old records predate
+    /// this field and deserialize with the false default.
+    #[serde(default)]
+    ignored_inventory_unavailable: bool,
 }
 
 #[derive(Default)]
@@ -44,6 +65,11 @@ pub(in crate::worktree) struct Receipt {
     pub(in crate::worktree) bytes: u64,
     pub(in crate::worktree) omitted_bytes: u64,
     pub(in crate::worktree) omissions: Vec<Omission>,
+    pub(in crate::worktree) ignored_files: Vec<Omission>,
+    pub(in crate::worktree) ignored_bytes: u64,
+    pub(in crate::worktree) ignored_file_count: u64,
+    pub(in crate::worktree) ignored_files_truncated: bool,
+    pub(in crate::worktree) ignored_inventory_unavailable: bool,
     pub(in crate::worktree) max_bytes: u64,
     pub(in crate::worktree) warnings: Vec<String>,
     pub(in crate::worktree) retention: String,
@@ -106,6 +132,181 @@ fn indexed(target: &Path, index: &Path, args: &[&str]) -> Result<String, CliErro
 
 fn config(target: &Path, key: &str) -> Option<String> {
     git(target, &["config", "--get", key]).ok()
+}
+
+fn nul_paths(output: &[u8]) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    output
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(std::ffi::OsString::from_vec(path.to_vec())))
+        .collect()
+}
+
+/// Read-only NUL-separated inventory. Probe errors and Git failures keep the
+/// existing bounded diagnostics; the raw bytes preserve non-UTF-8 paths, which
+/// the trimming string helper would corrupt.
+fn inventory(target: &Path, args: &[&str], context: &str) -> Result<Vec<u8>, CliError> {
+    let output = probe("git", args, target)
+        .map_err(|error| caused_failure(&format!("{context} unavailable"), error))?;
+    if !output.status.success() {
+        return Err(failure(&format!("{context} failed"))
+            .with_details(json!({"reason": git_error_reason(&output)})));
+    }
+    Ok(output.stdout)
+}
+
+/// Stream the staged index and stop at the first gitlink entry.
+///
+/// The aggregate-limited probe cannot read this listing: a large repository's
+/// stage output exceeds its 8 MiB bound, and buffering the whole index would
+/// refuse removal in exactly the repositories the gitlink check must protect.
+/// The scan is bounded by a deadline and a per-record cap instead of a byte
+/// count, and every failure fails closed.
+fn index_has_gitlink(target: &Path) -> Result<bool, CliError> {
+    const DEADLINE: Duration = Duration::from_secs(15);
+    const CHUNK: usize = 64 * 1024;
+    const MAX_RECORD: usize = 1024 * 1024;
+
+    let mut command = Command::new("git");
+    command
+        .args(["ls-files", "--stage", "-z"])
+        .current_dir(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    lease::sanitize_git_environment(&mut command);
+    command
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "");
+    // The child leads its own process group: killing the group reaps every
+    // descendant that inherited the output pipes, so a holder cannot stall
+    // the scan past its deadline. A direct-child kill would not.
+    command.process_group(0);
+    let mut child = command
+        .spawn()
+        .map_err(|error| io_failure("index inventory unavailable", error))?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    // Drain stderr concurrently: a failing Git can fill the pipe buffer and
+    // deadlock a sequential reader. The buffer crosses a channel so every
+    // wait for the drain stays bounded by the scan deadline; dropping the
+    // handle detaches the thread, which a holder may keep running past them.
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stderr
+            .take(u64::try_from(MAX_RECORD).unwrap_or(u64::MAX))
+            .read_to_end(&mut buffer);
+        let _ = stderr_tx.send(buffer);
+    });
+    let deadline = Instant::now() + DEADLINE;
+    let mut carry: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; CHUNK];
+    let scan = 'scan: loop {
+        let now = Instant::now();
+        if now >= deadline {
+            kill_scan_group(&mut child);
+            let _ = child.wait();
+            let _ = join_stderr_drain(&stderr_rx, deadline);
+            return Err(failure("index inventory unavailable")
+                .with_details(json!({"reason": "index scan deadline exceeded"})));
+        }
+        let remaining = deadline
+            .saturating_duration_since(now)
+            .as_millis()
+            .min(i32::MAX as u128) as libc::c_int;
+        let mut poll_fd = libc::pollfd {
+            fd: stdout.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // A non-positive result (deadline lapse or interruption) loops back to
+        // the deadline check, so a silent child still fails closed in time.
+        if unsafe { libc::poll(&mut poll_fd, 1, remaining) } <= 0 {
+            continue;
+        }
+        match stdout.read(&mut chunk) {
+            Ok(0) => {
+                // End of input: an unterminated remainder would be a record
+                // the separator never closed; it still gets the gitlink check.
+                break 'scan Ok(carry.starts_with(b"160000 "));
+            }
+            Ok(read) => {
+                carry.extend_from_slice(&chunk[..read]);
+                // Consume complete records from a moving offset and compact
+                // once; draining per record would be quadratic in a chunk.
+                let mut start = 0;
+                while let Some(offset) = carry[start..].iter().position(|byte| *byte == 0) {
+                    let position = start + offset;
+                    if carry[start..position].starts_with(b"160000 ") {
+                        break 'scan Ok(true);
+                    }
+                    start = position + 1;
+                }
+                if start > 0 {
+                    carry.drain(..start);
+                }
+                if carry.len() > MAX_RECORD {
+                    break 'scan Err(failure("index inventory unavailable").with_details(
+                        json!({"reason": "index record exceeded the streaming scan bound"}),
+                    ));
+                }
+            }
+            Err(error) => break 'scan Err(io_failure("index inventory unavailable", error)),
+        }
+    };
+    match scan {
+        Ok(true) => {
+            kill_scan_group(&mut child);
+            let _ = child.wait();
+            let _ = join_stderr_drain(&stderr_rx, deadline);
+            Ok(true)
+        }
+        Ok(false) => {
+            // EOF without a gitlink: the exit status decides, so a failing Git
+            // cannot masquerade as a clean index.
+            let status = child
+                .wait()
+                .map_err(|error| io_failure("index inventory unavailable", error))?;
+            if !status.success() {
+                let stderr = join_stderr_drain(&stderr_rx, deadline);
+                return Err(failure("index inventory failed").with_details(json!({
+                    "reason": git_error_reason(&Output {
+                        status,
+                        stdout: Vec::new(),
+                        stderr,
+                    })
+                })));
+            }
+            // Success abandons the drain thread: its stderr is unused, and a
+            // descendant still holding the pipe must not extend the removal.
+            Ok(false)
+        }
+        Err(error) => {
+            kill_scan_group(&mut child);
+            let _ = child.wait();
+            let _ = join_stderr_drain(&stderr_rx, deadline);
+            Err(error)
+        }
+    }
+}
+
+/// Kill the scan child's whole process group. The child leads the group, so
+/// this reaps the descendants that inherited the output pipes; a
+/// direct-child kill would leave them holding the streams — and with them
+/// the removal's deadline and lifecycle lock.
+fn kill_scan_group(child: &mut Child) {
+    let pid = child.id() as libc::pid_t;
+    let _ = unsafe { libc::kill(-pid, libc::SIGKILL) };
+}
+
+/// Collect the stderr drain's buffer, bounded by the scan deadline. A holder
+/// that outlives the deadline is abandoned: at worst the failure detail loses
+/// the stderr text, and the scan itself stays fail-closed.
+fn join_stderr_drain(rx: &std::sync::mpsc::Receiver<Vec<u8>>, deadline: Instant) -> Vec<u8> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    rx.recv_timeout(remaining).unwrap_or_default()
 }
 
 /// Candidate refs for a cheap ancestry pre-check. A candidate may only
@@ -223,6 +424,17 @@ pub(in crate::worktree) fn capture(
     acknowledge: bool,
     eligibility: &Predicates,
 ) -> Result<Receipt, CliError> {
+    // Fail closed on every gitlink: a submodule's Git directory lives under
+    // the target and removal deletes it, so refs that exist only inside the
+    // submodule would be lost even when the parent worktree records nothing
+    // unique. Proving a submodule holds nothing unique is not attempted. The
+    // scan streams the index: a large repository's stage listing exceeds the
+    // bounded probe, and refusing there would break removal entirely.
+    if index_has_gitlink(target)? {
+        return Err(failure(
+            "snapshot does not preserve nested repositories or submodules",
+        ));
+    }
     let mut receipt = Receipt {
         max_bytes: 50 * 1024 * 1024,
         ..Receipt::default()
@@ -259,17 +471,30 @@ pub(in crate::worktree) fn capture(
         )
         .map(|references| !references.is_empty())
     };
-    let status = (!eligibility.require_clean).then(|| {
-        git(
-            target,
-            &[
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
-                "--untracked-files=all",
-            ],
-        )
-    });
+    // Classify the content removal would discard. Tracked files that differ
+    // from HEAD and untracked non-ignored files are the only unique content;
+    // ignored files are regenerable and are only listed in the record.
+    // Renames stay off so a rename reports its two plain paths instead of a
+    // pair needing special parsing; the deleted side has no worktree content.
+    let modified = inventory(
+        target,
+        &[
+            "--no-optional-locks",
+            "-c",
+            "diff.renames=false",
+            "diff",
+            "--ignore-submodules=none",
+            "--name-only",
+            "-z",
+            "HEAD",
+        ],
+        "working tree inventory",
+    );
+    let untracked = inventory(
+        target,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+        "working tree inventory",
+    );
     // Recheck against current state after the read-only backup inventory and
     // before writing snapshot objects or releasing the checkout lease.
     eligibility
@@ -279,10 +504,9 @@ pub(in crate::worktree) fn capture(
         let count = probe_timeout(&error).then(|| ref_count(target)).flatten();
         reachability_failure(error, count)
     })?;
-    let status = status
-        .transpose()
-        .map_err(|error| caused_failure("working tree inventory unavailable", error))?;
-    if status.is_some_and(|status| !status.is_empty()) {
+    let modified = modified?;
+    let untracked = untracked?;
+    if !modified.is_empty() || !untracked.is_empty() {
         receipt.reasons.push("dirty-or-untracked".into());
         receipt
             .warnings
@@ -297,26 +521,101 @@ pub(in crate::worktree) fn capture(
     if receipt.reasons.is_empty() {
         return Ok(receipt);
     }
-    let output = probe(
-        "git",
+    // Ignored files are listed by name and size in the record. They are
+    // regenerable: never copied, never counted toward the cap, and never
+    // subject to acknowledgment. The inventory is best-effort — a probe
+    // overflow, timeout or Git failure degrades to a warning instead of
+    // refusing removal — and the enumerated list is bounded so the snapshot
+    // metadata stays far under the bounded-read limit that reads it back.
+    let ignored = match inventory(
+        target,
         &[
             "ls-files",
-            "--cached",
             "--others",
+            "--ignored",
             "--exclude-standard",
             "-z",
         ],
-        target,
-    )
-    .map_err(|error| caused_failure("snapshot file inventory unavailable", error))?;
-    if !output.status.success() {
-        return Err(failure("snapshot file inventory failed")
-            .with_details(json!({"reason": git_error_reason(&output)})));
+        "ignored file inventory",
+    ) {
+        Ok(output) => output,
+        Err(_) => {
+            // The durable record must not read as "no ignored files" when the
+            // inventory merely could not be read; the flag says so explicitly.
+            receipt.ignored_inventory_unavailable = true;
+            receipt
+                .warnings
+                .push("ignored file inventory unavailable; ignored files are not listed".into());
+            Vec::new()
+        }
+    };
+    let mut ignored_bytes = 0u64;
+    let mut ignored_bytes_saturated = false;
+    for path in nul_paths(&ignored) {
+        let metadata = match fs::symlink_metadata(target.join(&path)) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                receipt.warnings.push(format!(
+                    "ignored file metadata unavailable: {}",
+                    path.display()
+                ));
+                continue;
+            }
+        };
+        if metadata.is_file() || metadata.file_type().is_symlink() {
+            receipt.ignored_file_count += 1;
+            match ignored_bytes.checked_add(metadata.len()) {
+                Some(total) => ignored_bytes = total,
+                None => {
+                    ignored_bytes = u64::MAX;
+                    ignored_bytes_saturated = true;
+                }
+            }
+            // Non-UTF-8 names render lossily: an ignored listing must never
+            // refuse removal, and the replacement characters keep the
+            // snapshot metadata valid UTF-8 for the bounded readers.
+            receipt.ignored_files.push(Omission {
+                path: path.to_string_lossy().into_owned(),
+                bytes: metadata.len(),
+            });
+        }
     }
+    receipt
+        .ignored_files
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    receipt.ignored_bytes = ignored_bytes;
+    receipt.ignored_files_truncated = receipt.ignored_files.len() > IGNORED_LISTING_LIMIT;
+    if receipt.ignored_files_truncated {
+        receipt.ignored_files.truncate(IGNORED_LISTING_LIMIT);
+    }
+    if receipt.ignored_file_count > 0 {
+        receipt.warnings.push(
+            "ignored files are listed only; ignored content is regenerable and is not preserved"
+                .into(),
+        );
+    }
+    if receipt.ignored_files_truncated {
+        receipt.warnings.push(format!(
+            "ignored listing truncated: the first {} of {} ignored paths are listed",
+            IGNORED_LISTING_LIMIT, receipt.ignored_file_count
+        ));
+    }
+    if ignored_bytes_saturated {
+        receipt
+            .warnings
+            .push("ignored size total saturated; the reported byte total is a lower bound".into());
+    }
+
+    // Only unique content counts toward the cap: tracked modifications and
+    // untracked non-ignored files. Unchanged tracked content stays preserved
+    // through HEAD and is not inventoried here.
+    let mut paths = nul_paths(&modified);
+    paths.extend(nul_paths(&untracked));
+    paths.sort();
+    paths.dedup();
     let mut files = Vec::new();
-    for bytes in output.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-        use std::os::unix::ffi::OsStringExt;
-        let path = PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec()));
+    for path in paths {
         let metadata = match fs::symlink_metadata(target.join(&path)) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -402,6 +701,11 @@ pub(in crate::worktree) fn capture(
         backup_bytes: receipt.bytes,
         backup_max_bytes: receipt.max_bytes,
         backup_omitted_bytes: receipt.omitted_bytes,
+        ignored_files: receipt.ignored_files.clone(),
+        ignored_bytes: receipt.ignored_bytes,
+        ignored_file_count: receipt.ignored_file_count,
+        ignored_files_truncated: receipt.ignored_files_truncated,
+        ignored_inventory_unavailable: receipt.ignored_inventory_unavailable,
     };
     let message =
         serde_json::to_string(&metadata).map_err(|_| failure("snapshot metadata unavailable"))?;

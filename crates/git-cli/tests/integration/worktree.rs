@@ -1750,6 +1750,322 @@ fn safe_removal_backup_cap_requires_acknowledgment_and_records_omissions() {
     assert!(!Path::new(&fixture.target).join("large.bin").exists());
 }
 
+#[test]
+fn safe_removal_ignored_directory_listed_unique_content_backed_up_without_acknowledgment() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    // A committed tracked dataset above the cap reproduces a stale worktree
+    // whose inventory is dominated by content HEAD already preserves.
+    let dataset = vec![b'd'; 4096];
+    fs::write(target.join("dataset.bin"), &dataset).unwrap();
+    git(target, &["add", "dataset.bin"]);
+    git(
+        target,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "dataset",
+        ],
+    );
+    git(
+        fixture.repo.path(),
+        &["config", "worktree.backupMaxBytes", "64"],
+    );
+    fs::write(target.join(".gitignore"), "build/\n").unwrap();
+    fs::create_dir(target.join("build")).unwrap();
+    fs::write(target.join("build/artifact.bin"), vec![b'a'; 4096]).unwrap();
+    fs::write(target.join("note.txt"), "preserve-me\n").unwrap();
+
+    // The ignored artifact and the tracked tree both exceed the cap, but
+    // neither is unique content: removal proceeds without acknowledgment.
+    let result = fixture.remove("safe");
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+    let receipt = parse_json(&result);
+    let backup = receipt["data"]["backup_ref"].as_str().unwrap();
+    assert!(backup.starts_with("refs/worktree-backup/safe/"));
+    assert!(
+        receipt["data"]["backup_omissions"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "non-unique content must not be omitted: {}",
+        result.stdout_text()
+    );
+    assert!(receipt["data"]["backup_bytes"].as_u64().unwrap() <= 64);
+    let ignored = receipt["data"]["backup_ignored_files"].as_array().unwrap();
+    assert_eq!(ignored.len(), 1);
+    assert_eq!(ignored[0]["path"], "build/artifact.bin");
+    assert_eq!(ignored[0]["bytes"], 4096);
+    assert_eq!(
+        receipt["data"]["backup_ignored_bytes"].as_u64().unwrap(),
+        4096
+    );
+    assert!(
+        receipt["data"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning
+                .as_str()
+                .is_some_and(|warning| warning.contains("listed only"))),
+        "the ignored listing must be explained: {}",
+        result.stdout_text()
+    );
+
+    // The removal record states what was backed up, what was listed only,
+    // and the listed-only sizes.
+    let message = git(fixture.repo.path(), &["show", "-s", "--format=%B", backup]);
+    let record: Value = serde_json::from_str(message.trim()).unwrap();
+    assert_eq!(record["schema"], "git-cli.worktree-backup.v1");
+    assert!(record["omissions"].as_array().unwrap().is_empty());
+    assert_eq!(record["ignored_bytes"].as_u64().unwrap(), 4096);
+    assert!(
+        record["ignored_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["path"] == "build/artifact.bin" && row["bytes"] == 4096)
+    );
+
+    let restored = fixture.restore(backup, None);
+    assert_eq!(restored.code, 0, "{}", restored.stdout_text());
+    assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
+    assert_eq!(fs::read(target.join(".gitignore")).unwrap(), b"build/\n");
+    assert_eq!(fs::read(target.join("dataset.bin")).unwrap(), dataset);
+    assert!(
+        !target.join("build").exists(),
+        "ignored content is listed only and is never restored"
+    );
+}
+
+#[test]
+fn safe_removal_ignored_listing_is_bounded_and_the_record_restores() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    fs::write(target.join(".gitignore"), "build/\n").unwrap();
+    fs::create_dir(target.join("build")).unwrap();
+    fs::write(target.join("note.txt"), "preserve-me\n").unwrap();
+    // Enough ignored paths that the embedded listing alone exceeds the 8 MiB
+    // bounded-read limit `worktree restore` enforces on the snapshot record,
+    // while the raw inventory itself stays under the same bound.
+    let count = 40_000usize;
+    for index in 0..count {
+        let name = format!("{index:05}{}.bin", "x".repeat(180));
+        fs::write(target.join("build").join(&name), b"x").unwrap();
+    }
+
+    let result = fixture.remove("safe");
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+
+    // The record must read back through the bounded probe: an unbounded
+    // listing makes the snapshot commit message unreadable and fails the
+    // restore with removal-proof-unavailable.
+    let backup = parse_json(&result)["data"]["backup_ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let restored = fixture.restore(&backup, None);
+    assert_eq!(restored.code, 0, "{}", restored.stdout_text());
+    assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
+
+    // The receipt carries the aggregate count and bytes plus a bounded list,
+    // and says the list is truncated.
+    let receipt = parse_json(&result);
+    assert_eq!(
+        receipt["data"]["backup_ignored_file_count"].as_u64(),
+        Some(count as u64)
+    );
+    assert_eq!(
+        receipt["data"]["backup_ignored_bytes"].as_u64(),
+        Some(count as u64)
+    );
+    assert_eq!(
+        receipt["data"]["backup_ignored_files_truncated"].as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        receipt["data"]["backup_ignored_files"]
+            .as_array()
+            .unwrap()
+            .len(),
+        128
+    );
+    assert!(
+        receipt["data"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning
+                .as_str()
+                .is_some_and(|warning| warning.contains("truncated"))),
+        "the truncated listing must be explained: {}",
+        result.stdout_text()
+    );
+
+    // The snapshot-commit metadata carries the same aggregate and bound.
+    let message = git(fixture.repo.path(), &["show", "-s", "--format=%B", &backup]);
+    let record: Value = serde_json::from_str(message.trim()).unwrap();
+    assert_eq!(record["ignored_file_count"].as_u64(), Some(count as u64));
+    assert_eq!(record["ignored_bytes"].as_u64(), Some(count as u64));
+    assert_eq!(record["ignored_files_truncated"].as_bool(), Some(true));
+    assert_eq!(record["ignored_files"].as_array().unwrap().len(), 128);
+    assert!(
+        !target.join("build").exists(),
+        "ignored content is listed only and is never restored"
+    );
+}
+
+// macOS refuses non-UTF-8 path bytes at the syscall layer (EILSEQ), so the
+// fixture cannot create the name; Linux-gated like the adoption tests.
+#[cfg(target_os = "linux")]
+#[test]
+fn safe_removal_non_utf8_ignored_path_is_listed_lossily() {
+    use std::os::unix::ffi::OsStringExt;
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    fs::write(target.join(".gitignore"), "build/\n").unwrap();
+    fs::create_dir(target.join("build")).unwrap();
+    let bad = std::ffi::OsString::from_vec(b"build/bad\xff\xfe.bin".to_vec());
+    fs::write(target.join(&bad), b"x").unwrap();
+    fs::write(target.join("note.txt"), "preserve-me\n").unwrap();
+
+    // A non-UTF-8 ignored name must not refuse the removal: the listed path
+    // is rendered lossily and the unique content is still preserved.
+    let result = fixture.remove("safe");
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+    let receipt = parse_json(&result);
+    let listed = receipt["data"]["backup_ignored_files"].as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["path"], "build/bad\u{fffd}\u{fffd}.bin");
+    assert_eq!(
+        receipt["data"]["backup_ignored_file_count"].as_u64(),
+        Some(1)
+    );
+    let backup = receipt["data"]["backup_ref"].as_str().unwrap().to_owned();
+    let restored = fixture.restore(&backup, None);
+    assert_eq!(restored.code, 0, "{}", restored.stdout_text());
+    assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
+}
+
+fn commit_with_test_identity(dir: &Path, message: &str) {
+    git(
+        dir,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            message,
+        ],
+    );
+}
+
+#[test]
+fn safe_removal_refuses_submodule_whose_side_branch_holds_commits() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    // A nested repository at its recorded commit plus a side branch whose
+    // commit exists only inside the nested Git directory. Removal deletes
+    // that directory with the target, so any gitlink must fail closed.
+    let dep = target.join("dep");
+    fs::create_dir(&dep).unwrap();
+    git(&dep, &["init", "-q"]);
+    git(&dep, &["checkout", "-q", "-b", "main"]);
+    fs::write(dep.join("a.txt"), "a\n").unwrap();
+    git(&dep, &["add", "a.txt"]);
+    commit_with_test_identity(&dep, "nested-a");
+    git(&dep, &["checkout", "-q", "-b", "side"]);
+    fs::write(dep.join("b.txt"), "b\n").unwrap();
+    git(&dep, &["add", "b.txt"]);
+    commit_with_test_identity(&dep, "nested-b");
+    git(&dep, &["checkout", "-q", "main"]);
+    let side = git(&dep, &["rev-parse", "refs/heads/side"]);
+    // The parent records the gitlink at the nested default branch's commit.
+    fixture.commit();
+    fs::write(target.join("note.txt"), "preserve-me\n").unwrap();
+
+    let result = fixture.remove("safe");
+    assert_ne!(result.code, 0, "{}", result.stdout_text());
+    let error = parse_json(&result);
+    assert_eq!(error["error"]["code"], "removal-backup-failed");
+    // The target and the nested side branch survive the refusal intact.
+    assert!(Path::new(&fixture.target).exists());
+    assert_eq!(git(&dep, &["rev-parse", "refs/heads/side"]), side);
+    assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
+}
+
+fn write_large_tracked_tree(target: &Path, count: usize) {
+    for index in 0..count {
+        let name = format!("{index:05}{}.bin", "x".repeat(180));
+        fs::write(target.join(&name), b"x").unwrap();
+    }
+    git(target, &["add", "-A"]);
+    commit_with_test_identity(target, "large tracked tree");
+}
+
+#[test]
+fn safe_removal_large_tracked_index_dirty_worktree_is_not_refused() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    // 36,000 stage entries of ~240 bytes each put the `ls-files --stage -z`
+    // listing over the 8 MiB aggregate limit the removal probe enforces.
+    write_large_tracked_tree(target, 36_000);
+    let stage = git(target, &["ls-files", "--stage", "-z"]);
+    assert!(
+        stage.len() > 8 * 1024 * 1024,
+        "premise: the stage listing must exceed the probe bound, got {} bytes",
+        stage.len()
+    );
+    fs::write(target.join("note.txt"), "preserve-me\n").unwrap();
+
+    // A large tracked tree must not refuse the removal: the gitlink scan
+    // streams the index instead of buffering it through the bounded probe,
+    // and the dirty worktree is still backed up and restorable.
+    let result = fixture.remove("safe");
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+    let receipt = parse_json(&result);
+    let backup = receipt["data"]["backup_ref"].as_str().unwrap().to_owned();
+    let restored = fixture.restore(&backup, None);
+    assert_eq!(restored.code, 0, "{}", restored.stdout_text());
+    assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
+}
+
+#[test]
+fn safe_removal_large_tracked_index_clean_worktree_is_not_refused() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    write_large_tracked_tree(target, 36_000);
+    let stage = git(target, &["ls-files", "--stage", "-z"]);
+    assert!(
+        stage.len() > 8 * 1024 * 1024,
+        "premise: the stage listing must exceed the probe bound, got {} bytes",
+        stage.len()
+    );
+
+    // A clean, reachable worktree over the probe bound is still removed
+    // without a backup: the gitlink scan runs before the early return, so
+    // it must not buffer the whole staged index through the bounded probe.
+    let result = fixture.remove("safe");
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+    let receipt = parse_json(&result);
+    assert!(
+        receipt["data"]["backup_ref"].is_null(),
+        "a clean reachable worktree makes no backup: {}",
+        result.stdout_text()
+    );
+    assert!(!Path::new(&fixture.target).exists());
+}
+
 fn write_oversize_omissions(target: &Path, count: usize) -> Vec<String> {
     let mut paths = Vec::with_capacity(count);
     for index in 0..count {
@@ -1785,7 +2101,9 @@ fn safe_removal_large_omission_metadata_uses_bounded_git_input() {
     assert_eq!(result.code, 0, "{}", result.stdout_text());
     let receipt = parse_json(&result);
     let omissions = receipt["data"]["backup_omissions"].as_array().unwrap();
-    assert_eq!(omissions.len(), paths.len());
+    // The cap covers unique content only: with a 1-byte cap one written file
+    // fits, so every other written file is omitted.
+    assert_eq!(omissions.len(), paths.len() - 1);
     let omitted_paths = omissions
         .iter()
         .filter_map(|row| row["path"].as_str())
@@ -1835,7 +2153,9 @@ fn safe_removal_large_omission_set_uses_bounded_git_arguments() {
     assert_eq!(result.code, 0, "{}", result.stdout_text());
     let receipt = parse_json(&result);
     let omissions = receipt["data"]["backup_omissions"].as_array().unwrap();
-    assert_eq!(omissions.len(), paths.len());
+    // The cap covers unique content only: with a 1-byte cap one written file
+    // fits, so every other written file is omitted.
+    assert_eq!(omissions.len(), paths.len() - 1);
     let omitted_paths = omissions
         .iter()
         .filter_map(|row| row["path"].as_str())
