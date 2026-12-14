@@ -392,7 +392,8 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
                 conversation,
                 control.view.clone(),
             ),
-        );
+        )
+        .guard_settings(home.to_path_buf());
         let mut frames = protocol::spawn_reader(output);
         let listener = control::Listener::bind(&socket)?;
         // The only command the restricted profile runs is this recipient's own inbox read.

@@ -143,8 +143,11 @@ is admitted only as `false`.
 Google AI credits stay off by admission, not by an override: `agy acp` in
 1.5.30 has no per-process settings flag or credits option, and the launcher
 never writes the provider's settings. A settings file with `useG1Credits: true`
-is refused at launch and again in the held bridge, and an absent key keeps the
-vendor default of off. A started session records the verified state as
+is refused at launch, again in the held bridge, and before every prompt the
+bridge forwards (the initial prompt and each guarded send), so a later edit to
+true stops the bridge before that prompt is written. An absent key keeps the
+vendor default of off. The check reads the saved file, so a setting changed only in
+provider memory without being saved is a residual risk. A started session records the verified state as
 `agy_acp_credits: "disabled"` in the runtime record, and the launch publishes
 no other value.
 

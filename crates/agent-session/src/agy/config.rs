@@ -84,6 +84,12 @@ fn verify_home(home: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Admit the settings file again while a bridge runs, before each prompt.
+/// agy rewrites it itself, and `useG1Credits: true` must never reach a prompt.
+pub(super) fn reverify_settings(home: &Path) -> Result<(), CliError> {
+    settings::verify(&home.join(".gemini/antigravity-cli/settings.json"))
+}
+
 fn optional_metadata(path: &Path) -> Result<Option<Metadata>, CliError> {
     match path.symlink_metadata() {
         Ok(metadata) => Ok(Some(metadata)),

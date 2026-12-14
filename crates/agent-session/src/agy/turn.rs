@@ -7,6 +7,7 @@
 //! a response is never proof of idle by itself.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -408,6 +409,8 @@ pub(super) struct Turns<'a> {
     tracker: Tracker,
     commands: mpsc::Receiver<Command>,
     sink: Sink<'a>,
+    /// Provider home whose settings are re-admitted before every prompt.
+    settings_home: Option<PathBuf>,
 }
 
 impl<'a> Turns<'a> {
@@ -416,6 +419,19 @@ impl<'a> Turns<'a> {
             tracker,
             commands,
             sink,
+            settings_home: None,
+        }
+    }
+
+    pub(super) fn guard_settings(mut self, home: PathBuf) -> Self {
+        self.settings_home = Some(home);
+        self
+    }
+
+    fn settings_admitted(&self) -> Result<(), CliError> {
+        match &self.settings_home {
+            Some(home) => super::config::reverify_settings(home),
+            None => Ok(()),
         }
     }
 
@@ -451,6 +467,7 @@ impl<'a> Turns<'a> {
         conversation: &str,
         text: &str,
     ) -> Result<(), CliError> {
+        self.settings_admitted()?;
         let Some((request, observation)) = self.tracker.begin() else {
             return Err(protocol::provider_unavailable());
         };
@@ -471,6 +488,12 @@ impl<'a> Turns<'a> {
         text: &str,
         reply: SendReply,
     ) -> Result<(), CliError> {
+        if let Err(error) = self.settings_admitted() {
+            // Nothing was written. The bridge ends, so no later prompt can
+            // reach agy while its settings are unverified.
+            let _ = reply.send(Err(SendRefusal::Unavailable));
+            return Err(error);
+        }
         let Some((request, observation)) = self.tracker.begin() else {
             let _ = reply.send(Err(self.tracker.refusal()));
             return Ok(());
