@@ -11,7 +11,7 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
 use super::tests::{BEARER, Tmux, executable, launch_serve};
-use crate::{CliContext, cli};
+use crate::{CliContext, CliError, cli};
 
 /// Switches are files in the working directory: `finish` ends the turn,
 /// `open-tool` leaves a tool call without a terminal status, `late-update`
@@ -209,6 +209,17 @@ impl Harness {
         for switch in switches {
             self.touch(switch);
         }
+        self.launch_with(id, &[], initial_prompt)
+            .unwrap_or_else(|error| panic!("start failed: {}", error.code()))
+    }
+
+    /// Start with extra `start` arguments; a refusal is returned, not asserted.
+    pub(super) fn launch_with(
+        &self,
+        id: &str,
+        extra: &[&str],
+        initial_prompt: bool,
+    ) -> Result<Value, CliError> {
         let provider = self.root.join("fake-agy");
         let mut argv = vec![
             "agent-session",
@@ -227,6 +238,7 @@ impl Harness {
         if initial_prompt {
             argv.extend(["--prompt", "synthetic prompt"]);
         }
+        argv.extend(extra);
         let cli = cli::Cli::try_parse_from(argv).unwrap();
         let cli::Command::Start(args) = cli.command else {
             panic!("start command")
@@ -236,12 +248,12 @@ impl Harness {
             *args,
             crate::StartFailureDisposition::ReturnError,
         );
-        assert_eq!(started.as_ref().err().map(crate::CliError::code), None);
+        let started = started?;
         self.sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(id.to_string());
-        serde_json::to_value(started.unwrap().result).unwrap()
+        Ok(serde_json::to_value(started.result).unwrap())
     }
 
     pub(super) fn turn_state(&self, id: &str) -> Value {

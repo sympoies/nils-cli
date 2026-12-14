@@ -3,8 +3,13 @@
 //! managed resume of a stopped session's recorded conversation. Structured
 //! prompts, `start --resume`, restart and clear stay withheld.
 
+mod approval;
+#[cfg(test)]
+mod approval_tests;
 mod config;
 mod control;
+#[cfg(test)]
+mod delivery_tests;
 mod launch_probe;
 mod permission;
 mod protocol;
@@ -139,7 +144,7 @@ pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
     if args.resume.is_some() {
         return Err(resume_unsupported());
     }
-    if !args.agent_args.is_empty() || !args.launch_env.is_empty() {
+    if !args.agent_args.is_empty() {
         return Err(CliError::usage(
             "agy-launch-overrides-unsupported",
             "agy launch uses the verified restricted provider profile",
@@ -323,6 +328,9 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
     let cwd = Path::new(&record.cwd);
     config::verify(context, cwd, home)?;
     let mut provider = child_command(path, cwd, home);
+    // The record's launch env passed the shared non-secret allowlist at start
+    // and is checked again here; nothing else is added to the child.
+    provider.envs(crate::launch_env::from_record(&record)?);
     provider.args(["acp", "--sandbox"]);
     let mut child = tokio::process::Command::from(provider)
         .current_dir(&record.cwd)
@@ -400,14 +408,20 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         .guard_settings(home.to_path_buf());
         let mut frames = protocol::spawn_reader(output);
         let listener = control::Listener::bind(&socket)?;
-        // The only command the restricted profile runs is this recipient's own inbox read.
-        let inbox_read = crate::coordination::mailbox_read_command(&record.id);
+        // The restricted profile runs only this recipient's own inbox read and
+        // the scoped delivery commands of the approval policy.
+        let policy = approval::Policy::load(
+            context,
+            &record.id,
+            cwd,
+            crate::coordination::mailbox_read_command(&record.id),
+        )?;
         println!("agy ACP ready (read-only), mode {}", session.mode);
         tokio::select! {
             biased;
             result = protocol::drain(
                 &mut input, &mut frames, &status.conversation_id, session.mode,
-                &mut turns, prompt.as_deref(), inbox_read.as_deref(),
+                &mut turns, prompt.as_deref(), &policy,
             ) => result,
             _ = child.wait() => Err(protocol::provider_unavailable()),
             result = listener.serve(context, &record.id, &status, &control) => result,

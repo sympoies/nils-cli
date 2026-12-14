@@ -77,7 +77,7 @@ async fn either_provider_mode_update_can_fence_a_ready_bridge() {
             "plan",
             &mut turns,
             None,
-            None,
+            &crate::agy::approval::Policy::deny_all(),
         )
         .await
         .unwrap_err();

@@ -19,7 +19,7 @@ const BODY: &str = "synthetic-private-mailbox-body";
 /// the permission in `permission-request` if present, and ends when `finish`
 /// appears. Each permission reply is recorded in `replies`. `silent` leaves a
 /// prompt without any provider evidence.
-const PROVIDER: &str = r#"#!/bin/sh
+pub(super) const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
 [ "$*" = "acp --sandbox" ] || exit 10
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
@@ -56,7 +56,7 @@ fn harness() -> Harness {
     harness_with(PROVIDER)
 }
 
-fn prompts(h: &Harness) -> Vec<String> {
+pub(super) fn prompts(h: &Harness) -> Vec<String> {
     fs::read_to_string(h.root.join("prompts"))
         .map(|text| text.lines().map(str::to_owned).collect())
         .unwrap_or_default()
@@ -68,7 +68,7 @@ fn registry_path(h: &Harness) -> std::path::PathBuf {
 
 /// One unread message for the recipient's current incarnation, with a live
 /// broker, so the mailbox queues exactly one generation.
-fn queue_wake(h: &Harness, id: &str) -> NotificationCandidate {
+pub(super) fn queue_wake(h: &Harness, id: &str) -> NotificationCandidate {
     let record = crate::load_session_record(&h.context, id).unwrap();
     let launch = record.runtime.as_ref().unwrap().launch_id.clone();
     crate::coordination::provision(&h.context, &record).expect("provision coordination");
@@ -130,7 +130,7 @@ fn receipt(h: &Harness) -> Value {
         .clone()
 }
 
-fn wake(h: &Harness, id: &str, candidate: &NotificationCandidate) -> Outcome {
+pub(super) fn wake(h: &Harness, id: &str, candidate: &NotificationCandidate) -> Outcome {
     let record = crate::load_session_record(&h.context, id).unwrap();
     attempt(&h.context, &h.tmux.0, &record, candidate, 1)
 }
@@ -197,7 +197,7 @@ fn an_unconfirmed_write_retains_the_claim_and_is_never_replayed() {
     assert_eq!(receipt(&h)["state"], "attempt_unknown");
 }
 
-fn permission_request(command: &str) -> String {
+pub(super) fn permission_request(command: &str) -> String {
     json!({
         "jsonrpc": "2.0", "method": "session/request_permission", "id": 900,
         "params": {
@@ -212,7 +212,7 @@ fn permission_request(command: &str) -> String {
     .to_string()
 }
 
-fn replies(h: &Harness) -> Vec<Value> {
+pub(super) fn replies(h: &Harness) -> Vec<Value> {
     fs::read_to_string(h.root.join("replies"))
         .unwrap_or_default()
         .lines()

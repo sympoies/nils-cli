@@ -35,7 +35,7 @@ fn verify_workspace(context: &CliContext, cwd: &Path) -> Result<(), CliError> {
     }
     for directory in cwd.ancestors() {
         for name in WORKSPACE_CUSTOMIZATIONS {
-            require_absent(&directory.join(name))?;
+            verify_customization_dir(&directory.join(name))?;
         }
         if let Some(marker) = optional_metadata(&directory.join(".git"))? {
             if !(marker.is_dir() || marker.is_file()) {
@@ -54,6 +54,42 @@ fn verify_workspace(context: &CliContext, cwd: &Path) -> Result<(), CliError> {
     require_absent(&cwd.join(".gemini/config.json"))
 }
 
+/// A workspace customization directory may hold what agy reads as
+/// instructions (`AGENTS.md`, `rules/`, `skills/`, and other files it ignores).
+/// It must not hold what adds hooks, MCP servers, plugins or agents: the same
+/// entries the personal configuration may not hold.
+fn verify_customization_dir(path: &Path) -> Result<(), CliError> {
+    let Some(metadata) = optional_metadata(path)? else {
+        return Ok(());
+    };
+    if !metadata.is_dir() {
+        return Err(unverified());
+    }
+    for name in GLOBAL_CUSTOMIZATIONS {
+        require_absent(&path.join(name))?;
+    }
+    for name in GLOBAL_EXTENSION_DIRS {
+        require_empty_or_absent_dir(&path.join(name))?;
+    }
+    Ok(())
+}
+
+fn require_empty_or_absent_dir(path: &Path) -> Result<(), CliError> {
+    let Some(metadata) = optional_metadata(path)? else {
+        return Ok(());
+    };
+    if metadata.is_dir()
+        && fs::read_dir(path)
+            .map_err(|_| unverified())?
+            .next()
+            .is_none()
+    {
+        Ok(())
+    } else {
+        Err(unverified())
+    }
+}
+
 fn verify_home(home: &Path) -> Result<(), CliError> {
     require_owned_directory(home)?;
     let gemini = home.join(".gemini");
@@ -67,13 +103,8 @@ fn verify_home(home: &Path) -> Result<(), CliError> {
         }
         for name in GLOBAL_EXTENSION_DIRS {
             let path = global.join(name);
-            if optional_owned_directory(&path)?
-                && fs::read_dir(&path)
-                    .map_err(|_| unverified())?
-                    .next()
-                    .is_some()
-            {
-                return Err(unverified());
+            if optional_owned_directory(&path)? {
+                require_empty_or_absent_dir(&path)?;
             }
         }
     }

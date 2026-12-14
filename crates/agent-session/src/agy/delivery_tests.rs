@@ -1,0 +1,190 @@
+//! Env channel and scoped approval against a scripted stdio provider.
+
+use std::fs;
+
+use pretty_assertions::assert_eq;
+use serde_json::{Value, json};
+use sha2::Digest;
+
+use super::turn_tests::{Harness, harness_with};
+use super::wake::Outcome;
+use super::wake_tests::{PROVIDER, permission_request, queue_wake, replies, wake};
+
+const PRINCIPAL: &str = "synthetic-principal";
+const VALIDATION: &str = "cargo test --workspace --quiet";
+
+/// The provider records the environment it was started with.
+fn probing_provider() -> String {
+    PROVIDER.replacen(
+        "#!/bin/sh\n",
+        "#!/bin/sh\nprintenv FORGE_IDENTITY_PRINCIPAL > env-principal\nenv | cut -d= -f1 | sort > env-names\n",
+        1,
+    )
+}
+
+#[test]
+fn the_allowlisted_env_reaches_the_provider_and_nothing_else_does() {
+    let h = harness_with(&probing_provider());
+    h.launch_with(
+        "agy-env",
+        &["--env", &format!("FORGE_IDENTITY_PRINCIPAL={PRINCIPAL}")],
+        false,
+    )
+    .expect("allowlisted env is admitted");
+    h.wait_file("env-names");
+    assert_eq!(
+        fs::read_to_string(h.root.join("env-principal"))
+            .unwrap()
+            .trim(),
+        PRINCIPAL
+    );
+    let names = fs::read_to_string(h.root.join("env-names")).unwrap();
+    assert!(
+        !names.lines().any(|name| name.starts_with("AGENT_SESSION")),
+        "{names}"
+    );
+}
+
+#[test]
+fn secret_like_and_unlisted_env_names_are_refused() {
+    let h = harness_with(PROVIDER);
+    for assignment in [
+        "FORGE_IDENTITY_TOKEN=x",
+        "FORGE_IDENTITY_SECRET=x",
+        "GITHUB_TOKEN=x",
+        "FORGE_OTHER=x",
+    ] {
+        let error = h
+            .launch_with("agy-env", &["--env", assignment], false)
+            .unwrap_err();
+        assert_eq!(error.code(), "launch-env-key-refused", "{assignment}");
+    }
+}
+
+fn audit(h: &Harness, id: &str) -> Vec<Value> {
+    fs::read_to_string(
+        h.context
+            .state_dir
+            .join(format!("agy-approvals/{id}.jsonl")),
+    )
+    .unwrap_or_default()
+    .lines()
+    .map(|line| serde_json::from_str(line).unwrap())
+    .collect()
+}
+
+/// One wake whose turn asks permission for `command`; returns the reply.
+fn ask(command: &str) -> (Harness, Value) {
+    let h = harness_with(PROVIDER);
+    fs::write(
+        h.root.join("VALIDATION.toml"),
+        format!("[[validation]]\ncontext = \"project-dev\"\ncommands = [\"{VALIDATION}\"]\n"),
+    )
+    .unwrap();
+    h.start_idle("agy-approve");
+    fs::write(
+        h.root.join("permission-request"),
+        permission_request(command),
+    )
+    .unwrap();
+    let candidate = queue_wake(&h, "agy-approve");
+    assert_eq!(wake(&h, "agy-approve", &candidate), Outcome::Submitted);
+    h.wait_file("replies");
+    let reply = replies(&h).remove(0);
+    (h, reply["result"]["outcome"].clone())
+}
+
+#[test]
+fn allowlisted_commands_are_approved_and_recorded_without_their_text() {
+    for (command, program, subcommand) in [
+        ("git status --short", "git", Some("status")),
+        ("forge-cli pr view 12", "forge-cli", None),
+        (VALIDATION, "validation", None),
+    ] {
+        let (h, outcome) = ask(command);
+        assert_eq!(
+            outcome,
+            json!({"outcome": "selected", "optionId": "allow"}),
+            "{command}: {:?}",
+            audit(&h, "agy-approve")
+        );
+        h.wait_denials("agy-approve", 0);
+        let rows = audit(&h, "agy-approve");
+        assert_eq!(rows.len(), 1, "{command}");
+        assert_eq!(rows[0]["decision"], "approve");
+        assert_eq!(rows[0]["program"], program);
+        assert_eq!(rows[0]["subcommand"], json!(subcommand));
+        let digest: String = sha2::Sha256::digest(command.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(rows[0]["command_sha256"], digest);
+        let raw = fs::read_to_string(h.context.state_dir.join("agy-approvals/agy-approve.jsonl"))
+            .unwrap();
+        assert!(
+            !raw.contains("status --short") && !raw.contains("pr view"),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn unlisted_commands_are_rejected_counted_and_recorded() {
+    for command in ["cargo build", "git status; id", "rm -rf x"] {
+        let (h, outcome) = ask(command);
+        assert_eq!(
+            outcome,
+            json!({"outcome": "selected", "optionId": "reject"}),
+            "{command}"
+        );
+        h.wait_denials("agy-approve", 1);
+        let rows = audit(&h, "agy-approve");
+        assert_eq!(rows.len(), 1, "{command}");
+        assert_eq!(rows[0]["decision"], "deny");
+    }
+}
+
+/// `.agents/` content agy interprets as instructions only is admitted; the
+/// entries that can run code or add tools keep the launch refused.
+#[test]
+fn a_workspace_agents_dir_is_admitted_only_without_executable_customizations() {
+    let h = harness_with(PROVIDER);
+    let agents = h.root.join(".agents");
+    fs::create_dir_all(agents.join("skills/example")).unwrap();
+    fs::write(agents.join("skills/example/SKILL.md"), "skill").unwrap();
+    fs::write(agents.join("policy.md"), "policy").unwrap();
+    fs::create_dir_all(agents.join("scripts")).unwrap();
+    fs::create_dir_all(agents.join("plugins")).unwrap();
+    let mut launches = 0;
+    let mut launch = || {
+        launches += 1;
+        h.launch_with(&format!("agy-agents-{launches}"), &[], false)
+    };
+    launch().expect("instruction-only .agents is admitted");
+    for (dir, entry) in [
+        (".agents", "hooks.json"),
+        (".agents", "mcp_config.json"),
+        (".agents", "plugins.json"),
+        (".agents", "agents.json"),
+        (".agent", "hooks.json"),
+        ("_agents", "mcp_config.json"),
+    ] {
+        let path = h.root.join(dir);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join(entry), "{}").unwrap();
+        let error = launch().unwrap_err();
+        assert_eq!(
+            error.code(),
+            "agy-restricted-config-unverified",
+            "{dir}/{entry}"
+        );
+        fs::remove_file(path.join(entry)).unwrap();
+    }
+    for (dir, sub) in [(".agents", "plugins/p"), (".agents", "agents/a")] {
+        let path = h.root.join(dir).join(sub);
+        fs::create_dir_all(&path).unwrap();
+        let error = launch().unwrap_err();
+        assert_eq!(error.code(), "agy-restricted-config-unverified", "{sub}");
+        fs::remove_dir_all(h.root.join(dir).join(sub.split('/').next().unwrap())).unwrap();
+    }
+}

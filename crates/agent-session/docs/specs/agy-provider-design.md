@@ -104,7 +104,7 @@ directory and pins it for the bridge and its child. The bridge
 reapplies and verifies the restricted ACP mode and selects `AGENT_SESSION_AGY_MODEL`
 through the session's model option when configured. The pane reports the
 verified mode. A mode change in either ACP update shape fences bridge control.
-It selects the provider's `reject_once` option on permission requests and supplies no client filesystem,
+It selects the provider's `reject_once` option on permission requests, except for the scoped approvals below, and supplies no client filesystem,
 terminal or MCP capabilities. The sandbox flag has no runtime readback.
 See [the capability inventory](https://github.com/sympoies/nils-cli/issues/4391#issuecomment-7353341108)
 and [the launch decision](https://github.com/sympoies/nils-cli/issues/4392).
@@ -114,8 +114,9 @@ the held bridge before ACP starts. An unverified configuration returns
 `agy-restricted-config-unverified`. The checked surfaces for agy 1.5.30 are
 
 - Workspace directories from the canonical caller cwd through the nearest Git
-  root, or through the filesystem root outside a checkout. The launch refuses `.agents`, `.agent`, `_agents`, and
-  `_agent`, plus the repository's `.gemini/config.json` discovery redirect.
+  root, or through the filesystem root outside a checkout. The launch refuses executable customizations in `.agents`, `.agent`,
+  `_agents` and `_agent` (see [`.agents/` workspaces](#agents-workspaces)), and
+  the repository's `.gemini/config.json` discovery redirect.
   [Customization discovery](https://antigravity.google/docs/customization-discovery?tab=cli)
 - Personal hooks and MCP configuration at `~/.gemini/config/hooks.json` and
   `~/.gemini/config/mcp_config.json`. The launch requires absent plugin and
@@ -224,6 +225,70 @@ That allowed read is provider work, not a restricted denial. Every other
 request is rejected and counted as before. The bridge and the wake derive that
 command from the same trusted helper, so both must resolve the same executable.
 [Mailbox notification contract](coordination-mailbox-v1.md#notification-ownership).
+
+## Scoped delivery policy
+
+An agy author must deliver work (git, forge-cli, validation) without opening
+general shell execution. Three decisions, tracked in
+[#4758](https://github.com/sympoies/nils-cli/issues/4758).
+
+### Environment channel
+
+`agent-session start --agent agy` admits `--env KEY=VALUE` through the shared
+launch-env allowlist (`launch_env.rs`); `--agent-arg` stays refused. The
+allowlist is non-secret by construction: names are upper-case, at most 128
+bytes, matched against the secret-word deny list, and limited to the
+`AGENT_RUNTIME_` switches plus exactly `FORGE_IDENTITY_PRINCIPAL`. A secret-like
+or unlisted name is refused at start and again when the bridge reloads the
+record. The bridge's `env_clear` child receives the record's validated values
+on top of `HOME` and `PATH`. Nothing else is inherited.
+
+### Scoped approval
+
+The bridge keeps rejecting every permission request except an `execute`
+request whose `rawInput.CommandLine` is one of
+
+1. the recipient's exact inbox read (unchanged);
+2. a plain `git` or `forge-cli` invocation: one command, no pipes, lists,
+   redirects, substitutions, globbing or newlines (single-quoted text is
+   literal; double-quoted text may not contain `$`, a backtick or a
+   backslash). For `git`, only a fixed list of delivery subcommands is
+   accepted (no aliases, `config`, `submodule`), only `--no-pager`,
+   `--no-optional-locks` and `-P` may precede it, and options that run another
+   program or write a named file (`--exec`, `-x`, `--upload-pack`,
+   `--receive-pack`, `--open-files-in-pager`, `-O`, `--output`) are refused;
+3. exactly one command string declared in the workspace Git root's
+   `VALIDATION.toml` (`[[validation]] commands`), read once when the bridge
+   starts (private regular file, at most 64 KiB).
+
+Approvals use the request's single `allow_once` option and are not scoped to a
+turn. Allowed commands are provider work, not restricted denials. Everything
+else is rejected as before and counted in `restricted_denial_count`.
+
+### Audit record
+
+Every decision (approve or deny) appends one JSON line to a private file next
+to the bridge socket: timestamp, session id, decision, reason code, tool kind,
+program and git subcommand when classified, and the SHA-256 of the command
+line. The command text itself is never recorded because it may carry
+arguments the operator did not intend to retain.
+
+### `.agents/` workspaces
+
+Decision: admit a workspace whose customization directories (`.agents`,
+`.agent`, `_agents`, `_agent`, from the cwd up to the Git root) hold only
+what agy reads as instructions, and keep refusing the rest. Per the
+[customization discovery](https://antigravity.google/docs/customization-discovery?tab=cli)
+pages, agy loads `AGENTS.md`/`GEMINI.md`, `rules/*.md`, `skills/*/SKILL.md`
+and manifests from these directories, plus `hooks.json` ([hooks](https://antigravity.google/docs/hooks)),
+`mcp_config.json` ([MCP](https://antigravity.google/docs/mcp)), `plugins/` and
+`agents/`. Instructions only steer the model; hooks, MCP servers, plugins and
+agents add code or tools outside the permission bridge. So the launch refuses
+a directory containing `hooks.json`, `mcp_config.json`, `plugins.json`,
+`agents.json`, or a non-empty `plugins/` or `agents/`, the same entries the
+personal configuration may not hold. The repository's `.gemini/config.json`
+redirect stays refused. Skills and rules in an admitted directory are loaded
+by agy as written by the repository owner.
 
 ## Activity, completion and interrupt
 

@@ -214,7 +214,7 @@ fn managed_launch_reconnects_to_one_bridge_and_fences_oversized_provider_frames(
     executable(
         &tmux.0,
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = new-session ]; then\n  if [ -f {inject} ]; then mkdir -p {config}; fi\n  if [ -f {replace} ]; then printf '\n# fixture binary changed\n' >> {provider}; fi\nfi\nexec {tmux} -S {socket} -f /dev/null \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = new-session ]; then\n  if [ -f {inject} ]; then mkdir -p {config}; : > {config}/hooks.json; fi\n  if [ -f {replace} ]; then printf '\n# fixture binary changed\n' >> {provider}; fi\nfi\nexec {tmux} -S {socket} -f /dev/null \"$@\"\n",
             inject = shell_words::quote(root.join("inject-config").to_str().unwrap()),
             config = shell_words::quote(root.join(".agents").to_str().unwrap()),
             replace = shell_words::quote(root.join("replace-provider").to_str().unwrap()),

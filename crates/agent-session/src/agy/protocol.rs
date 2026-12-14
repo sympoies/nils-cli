@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use crate::CliError;
 
 use super::CONTROL_TIMEOUT;
-use super::permission;
+use super::approval::Policy;
 use super::turn::Turns;
 
 const ACP_VERSION: u64 = 1;
@@ -425,7 +425,7 @@ pub(super) async fn drain(
     mode: &str,
     turns: &mut Turns<'_>,
     initial_prompt: Option<&str>,
-    inbox_read: Option<&str>,
+    policy: &Policy,
 ) -> Result<(), CliError> {
     if let Some(text) = initial_prompt {
         turns.prompt(input, conversation, text).await?;
@@ -440,9 +440,10 @@ pub(super) async fn drain(
                     return Err(mode_unverified());
                 }
                 let method = message["method"].as_str();
-                let allowed = message
-                    .get("id")
-                    .and(permission::inbox_read_option(&message, conversation, inbox_read));
+                let allowed = (method == Some("session/request_permission")
+                    && message.get("id").is_some())
+                .then(|| policy.decide(&message, conversation))
+                .flatten();
                 if let Some(option) = allowed {
                     turns.permitted();
                     allow_once(input, &message["id"], option).await?;
