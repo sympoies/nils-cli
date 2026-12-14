@@ -66,6 +66,21 @@ pub(crate) fn paste_inner(text: &str) -> Option<&str> {
     rest.strip_suffix(&suffix)
 }
 
+/// The card text a row carries for a receipt of `bytes` and `sha256`. Claude's paste
+/// wrapper adds a newline after card text that has none, so a pasted row may match with
+/// exactly that one trailing newline removed.
+pub(crate) fn receipt_text<'a>(text: &'a str, bytes: usize, sha256_hex: &str) -> Option<&'a str> {
+    let exact = |t: &str| t.len() == bytes && sha256(t.as_bytes()) == sha256_hex;
+    let (inner, pasted) = paste_inner(text).map_or((text, false), |inner| (inner, true));
+    if exact(inner) {
+        return Some(inner);
+    }
+    let bare = inner
+        .strip_suffix('\n')
+        .filter(|t| pasted && !t.ends_with('\n'))?;
+    exact(bare).then_some(bare)
+}
+
 fn unwrap_paste(text: &str) -> Option<&str> {
     if super::parse_notice(text).is_some() {
         return Some(text);

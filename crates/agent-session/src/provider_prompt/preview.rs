@@ -71,11 +71,10 @@ struct CardGate {
 
 impl CardGate {
     fn matches<'a>(&self, prompt: &'a ParsedPrompt) -> Option<&'a str> {
-        let text = crate::notice::launch::paste_inner(&prompt.prompt).unwrap_or(&prompt.prompt);
-        (!prompt.truncated
-            && text.len() == self.bytes
-            && crate::send::claude_notice::sha256(text.as_bytes()) == self.sha256)
-            .then_some(text)
+        if prompt.truncated {
+            return None;
+        }
+        crate::notice::launch::receipt_text(&prompt.prompt, self.bytes, &self.sha256)
     }
 }
 
