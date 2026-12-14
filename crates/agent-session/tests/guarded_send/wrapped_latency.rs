@@ -45,20 +45,44 @@ fn slow_tmux_refuses_a_short_wide_character_prompt_before_pasting() {
     assert_refused_before_pasting(&fixture, &text, 400);
 }
 
+/// A one-row prompt of `cells` display cells in an 80-column pane.
+fn one_row_prompt(cells: usize) -> String {
+    format!("Generic {}", "x".repeat(cells - "Generic ".len()))
+}
+
 /// A prompt that fits the first row of the pane needs no wrapped-paste proof,
-/// so a slow tmux must not refuse it before pasting.
+/// so a slow tmux must not refuse it before pasting. 74 cells is the widest
+/// prompt the gate treats as one row of an 80-column pane.
 #[test]
 fn slow_tmux_still_submits_a_prompt_that_fits_one_row() {
-    let text = "Generic prompt that fits one row of the pane".to_string();
+    for text in ["inspect the workspace".to_string(), one_row_prompt(74)] {
+        let (fixture, text) = wrapped_fixture_with(80, "", text, REAL_FOOTER);
+        std::fs::write(fixture.root().join("tmux-latency-ms"), "200").unwrap();
+        let output = guarded_text(&fixture, &text);
+        assert_eq!(output.code, 0, "{text}: {}", output.stdout_text());
+        assert_eq!(
+            submissions(&fixture),
+            [serde_json::to_string(&text).unwrap()]
+        );
+        assert_eq!(composer(&fixture), "");
+    }
+}
+
+/// One cell over the row limit, the gate prices the prompt as wrapped.
+#[test]
+fn slow_tmux_refuses_a_prompt_one_cell_over_the_row_before_pasting() {
+    let (fixture, text) = wrapped_fixture_with(80, "", one_row_prompt(75), REAL_FOOTER);
+    assert_refused_before_pasting(&fixture, &text, 200);
+}
+
+/// Without a readable pane width the gate cannot tell a one-row prompt from a
+/// wrapped one, so it keeps pricing the prompt.
+#[test]
+fn slow_tmux_refuses_a_prompt_when_the_pane_width_is_unreadable() {
+    let text = "inspect the workspace".to_string();
     let (fixture, text) = wrapped_fixture_with(80, "", text, REAL_FOOTER);
-    std::fs::write(fixture.root().join("tmux-latency-ms"), "200").unwrap();
-    let output = guarded_text(&fixture, &text);
-    assert_eq!(output.code, 0, "{}", output.stdout_text());
-    assert_eq!(
-        submissions(&fixture),
-        [serde_json::to_string(&text).unwrap()]
-    );
-    assert_eq!(composer(&fixture), "");
+    std::fs::remove_file(fixture.root().join("pane-width")).unwrap();
+    assert_refused_before_pasting(&fixture, &text, 200);
 }
 
 /// Admission measures one round trip, but a loaded host can slow down after
