@@ -62,7 +62,10 @@ JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 - `auth use <name|name.json|email|local-part>` first writes a refreshed live
   login back to its profile, keeps the previous login as
   `.previous-login.json`, installs the profile and verifies it, restoring the
-  previous login on failure.
+  previous login on failure. A profile in the old v1 format, which could hold a
+  Keychain login, is refused with `profile-outdated`; sign in with agy and run
+  `auth save` again. A login agy kept in the Keychain is not read, so sign in
+  again once the file store is forced.
 - `auth remove <name> [--yes]` deletes a profile; non-interactive use needs `--yes`.
 - `auth current` reports the matching profile: `exact` for identical bytes, `identity` when agy refreshed the login and the email matches.
 

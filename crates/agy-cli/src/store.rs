@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 
 pub const SECRET_DIR_ENV: &str = "AGY_SECRET_DIR";
 const PROFILE_SCHEMA: &str = "agy-cli.profile.v2";
+/// The schema that could hold a Keychain login; it is refused with a re-save hint.
+const OUTDATED_PROFILE_SCHEMA: &str = "agy-cli.profile.v1";
 /// The previous live login, kept restorable after `auth use`.
 pub const PREVIOUS_FILE: &str = ".previous-login.json";
 
@@ -116,6 +118,12 @@ pub fn read_profile(path: &Path) -> StoreResult<Profile> {
         StoreError::new("profile-read-failed", "the saved profile could not be read")
     })?;
     let value: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
+    if value["schema"] == OUTDATED_PROFILE_SCHEMA {
+        return Err(StoreError::new(
+            "profile-outdated",
+            "the saved profile uses an old format; sign in with agy and run `agy-cli auth save` again",
+        ));
+    }
     if value["schema"] != PROFILE_SCHEMA {
         return Err(invalid());
     }

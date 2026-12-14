@@ -311,3 +311,28 @@ fn a_failed_file_install_leaves_the_previous_login() {
     );
     assert_eq!(fs::read_to_string(env.token()).unwrap(), TOKEN_A);
 }
+
+#[test]
+fn an_old_format_profile_is_refused_with_a_resave_hint() {
+    let env = Env::new();
+    fs::write(env.token(), TOKEN_A).unwrap();
+    fs::create_dir_all(env.secrets()).unwrap();
+    // A profile saved before the file store was forced (it could hold a Keychain login).
+    fs::write(
+        env.secrets().join("old.json"),
+        r#"{"schema":"agy-cli.profile.v1","storage":"keychain","account":null,"email":null,"payload":"00"}"#,
+    )
+    .unwrap();
+    let (code, value) = env.json(&["auth", "use", "old"]);
+    assert_eq!(
+        (code, value["error"]["code"].clone()),
+        (1, "profile-outdated".into())
+    );
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("auth save")
+    );
+    assert_eq!(fs::read_to_string(env.token()).unwrap(), TOKEN_A);
+}
