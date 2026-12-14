@@ -55,3 +55,23 @@ pub(crate) fn ready(
         )
     })
 }
+
+/// The guarded same-account restart an operator recheck performs: the
+/// `restart` route without `--force` (idle, empty composer, sealed `/exit`),
+/// fenced to the runtime the recheck evaluated. Returns the new incarnation.
+pub(crate) fn same_account(
+    context: &CliContext,
+    id: &str,
+    launch: &str,
+    tmux: &Path,
+) -> Result<Option<String>, CliError> {
+    let args = RestartArgs {
+        id: id.to_string(),
+        force: false,
+        stop_timeout: DEFAULT_STOP_TIMEOUT_SECS,
+        ready_timeout: DEFAULT_READY_TIMEOUT_SECS,
+        tmux_bin: Some(tmux.to_path_buf()),
+        format: nils_common::cli_contract::OutputFormat::Json,
+    };
+    restart_expecting(context, &args, Some(launch)).map(|receipt| receipt.new.session_incarnation)
+}

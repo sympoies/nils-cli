@@ -75,8 +75,19 @@ fn refused(reason: &'static str) -> CliError {
     )
 }
 
+/// A validated publication and its `last_published` time, normalized to
+/// RFC 3339 UTC. The time is display evidence only, never recovery identity.
+pub(crate) struct Observed {
+    pub publication: Publication,
+    pub published_at: String,
+}
+
 /// Validate only evidence used for recovery; never retain arbitrary broker fields.
 pub(crate) fn decode(value: &Value, account: &str) -> Result<Option<Publication>, CliError> {
+    Ok(observe(value, account)?.map(|observed| observed.publication))
+}
+
+fn observe(value: &Value, account: &str) -> Result<Option<Observed>, CliError> {
     let bad = || refused("invalid_response");
     let state = &value["state"];
     let authority = &state["authority"];
@@ -97,6 +108,9 @@ pub(crate) fn decode(value: &Value, account: &str) -> Result<Option<Publication>
         return Ok(None);
     }
     let receipt = &p["last_published"];
+    let published_at = receipt["published_at"]
+        .as_str()
+        .and_then(|s| s.parse::<jiff::Timestamp>().ok());
     let publication = Publication {
         host_id: value["host_id"].as_str().ok_or_else(bad)?.into(),
         account: account.into(),
@@ -120,10 +134,7 @@ pub(crate) fn decode(value: &Value, account: &str) -> Result<Option<Publication>
         || p["policy_revision"] != receipt["policy_revision"]
         || !receipt["policy_revision"].as_str().is_some_and(counter)
         || p["published_at"] != receipt["published_at"]
-        || receipt["published_at"]
-            .as_str()
-            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-            .is_none()
+        || published_at.is_none()
         || !p["failure"].is_null()
         || stores.len() != kinds.len()
         || !kinds
@@ -160,10 +171,17 @@ pub(crate) fn decode(value: &Value, account: &str) -> Result<Option<Publication>
     {
         return Err(bad());
     }
-    Ok(Some(publication))
+    Ok(published_at.map(|at| Observed {
+        publication,
+        published_at: at.to_string(),
+    }))
 }
 
 pub(crate) fn published(account: &str) -> Result<Option<Publication>, CliError> {
+    Ok(published_observed(account)?.map(|observed| observed.publication))
+}
+
+pub(crate) fn published_observed(account: &str) -> Result<Option<Observed>, CliError> {
     let list = BROKER.call("list", &[], TIMEOUT)?;
     if list["schema_version"] != BROKER_SCHEMA_VERSION
         || list["provider"] != "claude"
@@ -173,7 +191,7 @@ pub(crate) fn published(account: &str) -> Result<Option<Publication>, CliError> 
     {
         return Err(refused("capability_missing"));
     }
-    decode(
+    observe(
         &BROKER.call("credential-state", &["--account", account], TIMEOUT)?,
         account,
     )

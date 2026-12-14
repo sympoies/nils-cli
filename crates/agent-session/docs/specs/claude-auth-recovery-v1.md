@@ -49,10 +49,23 @@ rechecks verify credential publication without claiming resident adoption.
 queues nothing; on a quarantined session it re-runs the broker credential
 preflight and, when the failed launch's publication is known, requires a newer
 publication for that account. A failed resident runtime is not settled by
-publication alone: recheck returns `runtime_adoption_required` with
-`next_action: restart_same_account`, `credential_materialized: true`,
-`runtime_adoption: unconfirmed` and `provider_request: unverified`. It preserves
-every incident and receipt.
+publication alone.
+
+With a strictly newer publication, the operator recheck
+performs the guarded same-account restart and returns `state: restarted` once
+the replacement is ready (see
+[Recheck restart and waiting contract](#recheck-restart-and-waiting-contract-v1-additive));
+the scheduled recheck never restarts and records `runtime_adoption_required`.
+A refused or failed restart returns `runtime_adoption_required` or
+`same_account_restart_failed` with `next_action: restart_same_account`,
+`credential_materialized: true`, `runtime_adoption: unconfirmed` and
+`provider_request: unverified` as applicable. A restart preserves every incident
+and receipt.
+
+A failed runtime launched without a publication checkpoint has no baseline, so
+no publication can prove it newer. The operator recheck does not restart it and
+refuses `runtime_adoption_required` with `state: provider_verification_required`
+and `last_published_at: null`; the guarded manual restart remains available.
 
 The existing automatic recovery controller remains
 primary while eligible; otherwise the operator can preserve any draft and use
@@ -86,8 +99,10 @@ refuses settlement and leaves every incident receipt and the input quarantine
 unchanged. Revoked, missing, partial, invalid, older and identity-mismatched
 publications retain `credentials_not_republished`; materialization failures
 retain their credential preflight refusal. A strictly newer matching publication
-returns the distinct `runtime_adoption_required` refusal while the failed
-resident remains current; a carried predecessor can settle as described above.
+for a failed current resident leads the operator recheck to the guarded
+same-account restart, and the scheduled recheck to the distinct
+`runtime_adoption_required` refusal; a carried predecessor can settle as
+described above.
 
 The operator can preserve any draft, wait for an idle empty composer, and run
 `agent-session restart <session>` on the same account. This existing guarded
@@ -159,6 +174,83 @@ the original incident identity and failed-publication proof. Its projection stay
 visible with the schedule's current runtime selectors. Rebuilding the daemon
 without replacing the runtime preserves the consumed budget. An unrelated
 replacement that is no longer quarantined gets no schedule.
+
+## Recheck restart and waiting contract (v1, additive)
+
+Status: client contract frozen for nils-cli#4720. The operator recheck result
+is implemented; the Automatic restart below is not implemented yet, so the
+daemon neither restarts on publication nor reports its projection additions.
+Clients must tolerate the new
+fields being absent on older releases. Every field and value here is additive;
+existing fields, reasons and exit behaviour keep their meaning.
+
+When the current runtime is the failed one and a strictly newer matching
+publication exists for the same account (as defined in Publication
+prerequisite), the operator recheck and the daemon perform the existing guarded
+same-account restart instead of only returning `runtime_adoption_required`. The
+restart is the same lifecycle route as `agent-session restart <session>`: it runs
+only when the runtime is idle with an empty composer, never with `--force`, and
+a composer draft is preserved by not restarting. Readiness of the replacement
+releases the quarantine. Carried-only quarantine keeps the settlement described
+in Operator recheck. An unchanged publication keeps
+`provider_verification_required` and is never restarted by this route.
+
+### Operator recheck result
+
+The operator recheck is `account switch` to the account the Claude session is
+already bound to. Its outcome carries one `state` value:
+
+| `state` | Envelope | Quarantine | Meaning |
+| --- | --- | --- | --- |
+| `released` | success | released | Carried-only quarantine settled (`credentials_refreshed`); no restart. |
+| `restarted` | success | released | Guarded same-account restart performed; the replacement runtime is ready. |
+| `waiting_for_credential_sync` | refusal, `reason: credentials_not_republished` | unchanged | No newer complete publication for the account yet; nothing is restarted. |
+| `restart_deferred` | refusal, `reason: runtime_adoption_required` | unchanged | Newer publication exists, but the runtime is not idle or the composer is not empty; the daemon restarts it later (below). |
+| `restart_failed` | refusal, `reason: same_account_restart_failed` | unchanged | Restart was attempted and did not reach readiness; the existing restart diagnostic applies. |
+| `provider_verification_required` | refusal, `reason: provider_verification_required` | unchanged | Unchanged publication (existing behaviour). |
+| `recovery_in_progress` | refusal, `reason: recovery_in_progress` | unchanged | A controller operation owns the incident (existing behaviour). |
+| `preflight_refused` | refusal, `reason`: the existing preflight code | unchanged | Credential preflight refused (existing behaviour). |
+
+Success results gain an `auth_recheck` object. Refusals keep the error code
+`claude-account-recheck-refused` and their existing details (`id`, `reason`,
+and where present `next_action`, `credential_materialized`, `runtime_adoption`,
+`provider_request`), and add the same fields to the details:
+
+- `state`: one value from the table.
+- `restart_performed`: boolean; `true` only for `restarted` and `restart_failed`.
+- `last_published_at`: RFC 3339 UTC string of the latest complete publication
+  known for the bound account, or `null` when none is known or it could not be
+  read. Clients show it with `waiting_for_credential_sync`.
+- `blocking_reason`: present only with `restart_deferred`; one of the existing
+  idle-gate values `turn_busy`, `turn_needs_input`, `turn_starting`,
+  `turn_state_unavailable`, `session_status_unknown`, or `composer_not_empty`.
+- `runtime_incarnation`: present only on success; the incarnation that is
+  current after the recheck (the replacement for `restarted`).
+
+A recheck with no owned quarantine keeps today's plain success and has no
+`auth_recheck` object.
+
+### Automatic restart
+
+The daemon performs the same guarded restart without an operator recheck when a
+strictly newer matching publication appears for the account of a quarantined
+failed current runtime. It reuses the existing `same_account_recovery`
+operation and its stages; no second controller is added. A `restart_deferred`
+outcome waits for the idle guard as `deferred_until_idle` does. Attempts are
+bounded by the existing scheduled-recheck budget (three attempts per incident);
+after the last failed or deferred attempt the existing final-result
+notification is sent with `recovery_result: restart_exhausted` and
+`recovery_action: restart_same_account`.
+
+Projection additions, for clients that render the state without a click:
+
+- `auth_incident.same_account_recovery.last_published_at`: same meaning as
+  above, present in every stage (`null` allowed). In `waiting_generation` it is
+  the time a client shows as "waiting for credential sync".
+- `auth_incident.auto_settle.attempts[].result` gains `restarted`,
+  `restart_deferred` and `restart_failed`.
+
+No credential value, token, broker detail or path enters any of these fields.
 
 ## Ordinary replacement and evidence limits
 

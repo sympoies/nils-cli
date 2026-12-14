@@ -1594,7 +1594,7 @@ pub struct RestartArgs {
     pub stop_timeout: u64,
 
     /// Bound the wait for the relaunched provider's ready prompt, in seconds.
-    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=600))]
+    #[arg(long, default_value_t = crate::restart::DEFAULT_READY_TIMEOUT_SECS, value_parser = clap::value_parser!(u64).range(1..=600))]
     pub ready_timeout: u64,
 
     /// tmux binary override.

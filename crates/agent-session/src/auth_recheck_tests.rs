@@ -5,6 +5,8 @@ use pretty_assertions::{assert_eq, assert_ne};
 
 #[path = "auth_recheck_publication_tests.rs"]
 mod publication_tests;
+#[path = "auth_recheck_restart_tests.rs"]
+mod restart_tests;
 
 /// A real `StopFailure` hook leaves both the incident and the failed turn that
 /// quarantine the runtime. Recovery then exhausts and the failover refuses for
@@ -50,75 +52,14 @@ fn incident_store(context: &CliContext) -> Value {
 }
 
 fn recheck(context: &CliContext, record: &SessionRecord, tmux: &Path) -> Result<(), CliError> {
-    crate::session_account::claude_switch_locked(
+    crate::session_account::switch_unjournaled(
         context,
         ID,
         "alpha",
-        &launch_id(record).unwrap(),
+        Some(&launch_id(record).unwrap()),
         tmux,
-        true,
     )
     .map(|_| ())
-}
-
-#[test]
-fn auth_recheck_requires_runtime_adoption_after_credentials_are_republished() {
-    let lock = GlobalStateLock::new();
-    let tmp = tempfile::tempdir().unwrap();
-    let _broker = broker(tmp.path(), &lock);
-    let context = context(tmp.path());
-    let tmux = fake_tmux(tmp.path());
-    let record = quarantined(&context, tmp.path(), &tmux);
-    crate::auth_incident::tick(
-        &context,
-        &record,
-        &tmux,
-        "fixture",
-        &mut crate::auth_incident::TerminalObservation::Absent,
-    )
-    .unwrap();
-    publish(tmp.path(), 2);
-    let before = log(tmp.path());
-    let path = crate::session_dir(&context, ID).join("auth-incidents.json");
-    let incidents_before = fs::read(&path).unwrap();
-    let error = recheck(&context, &record, &tmux).unwrap_err();
-    let details = error.details().unwrap();
-    assert_eq!(details["reason"], "runtime_adoption_required");
-    assert_eq!(details["next_action"], "restart_same_account");
-    assert_eq!(details["credential_materialized"], true);
-    assert_eq!(details["runtime_adoption"], "unconfirmed");
-    assert_eq!(details["provider_request"], "unverified");
-    assert_eq!(fs::read(&path).unwrap(), incidents_before);
-    let store = incident_store(&context);
-    assert_eq!(store["incidents"][0]["status"], "auth_failed", "{store}");
-    let current = load_session_record(&context, ID).unwrap();
-    assert_eq!(launch_id(&current), launch_id(&record));
-    assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &current).is_err());
-    let effects = &log(tmp.path())[before.len()..];
-    assert!(!effects.contains("kill-session"));
-    assert!(!effects.contains("new-session"));
-    assert!(!effects.contains("paste-buffer"));
-
-    let watcher = on_relaunched_prompt(&context, tmp.path(), &launch_id(&record).unwrap());
-    let result = restart(&context, &restart_args(&tmux, false, 10));
-    watcher.join().unwrap();
-    assert_eq!(result.unwrap().outcome, "ready");
-    let replacement = load_session_record(&context, ID).unwrap();
-    assert_ne!(launch_id(&replacement), launch_id(&record));
-    assert_eq!(
-        crate::claude_account::generation::baseline(&replacement)
-            .unwrap()
-            .version
-            .generation,
-        "2"
-    );
-    assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &replacement).is_ok());
-    assert_eq!(
-        incident_store(&context)["incidents"][0]["status"],
-        "auth_failed"
-    );
-    super::guarded_send::assert_submitted(&context, tmp.path(), &tmux, &replacement);
-    super::guarded_send::assert_retained_after_tick(&context, &tmux, &replacement);
 }
 
 #[test]
@@ -145,6 +86,9 @@ fn auth_recheck_unchanged_valid_publication_requires_independent_provider_proof(
     assert_eq!(error.code(), "claude-account-recheck-refused");
     let details = error.details().unwrap();
     assert_eq!(details["reason"], "provider_verification_required");
+    assert_eq!(details["state"], "provider_verification_required");
+    assert_eq!(details["restart_performed"], false);
+    assert_eq!(details["last_published_at"], "2030-01-01T00:00:00Z");
     assert_eq!(details["next_action"], "restart_same_account");
     assert_eq!(details["credential_materialized"], true);
     assert_eq!(details["runtime_adoption"], "unconfirmed");
