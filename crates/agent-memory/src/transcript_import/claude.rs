@@ -51,7 +51,9 @@ pub(super) fn parse(
             Some("user") => {
                 if row["isMeta"].as_bool() == Some(true)
                     || row["isCompactSummary"].as_bool() == Some(true)
-                    || row["origin"]["kind"].as_str() != Some("human")
+                    // Rows with no origin are human prompts (spec); a stated
+                    // origin other than human is not.
+                    || row["origin"]["kind"].as_str().is_some_and(|k| k != "human")
                 {
                     continue;
                 }

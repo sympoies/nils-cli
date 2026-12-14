@@ -445,3 +445,58 @@ fn a_final_with_new_text_supersedes_an_empty_interrupt_row() {
     let second = import(&sources, &options(&dir, false), redact).unwrap();
     assert_eq!(second.total_written(), 0);
 }
+
+/// Ids published in the spec's `expected-keys.json` (spec fixtures copied
+/// verbatim; the transcripts are synthetic).
+#[test]
+fn ids_match_the_spec_expected_keys() {
+    let spec = |name: &str| {
+        fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/spec")
+                .join(name),
+        )
+        .unwrap()
+    };
+    let expected: Value = serde_json::from_str(&spec("expected-keys.json")).unwrap();
+    let id_of = |name: &str| {
+        expected["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let claude = parse(
+        Harness::Claude,
+        &[&spec("claude-transcript.jsonl")],
+        &owner(),
+        redact,
+    );
+    let codex = parse(
+        Harness::Codex,
+        &[&spec("codex-rollout.jsonl")],
+        &owner(),
+        redact,
+    );
+    let ids = |rows: &[Row]| rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        ids(&claude),
+        vec![
+            id_of("claude-human"),
+            id_of("claude-human-queued"),
+            id_of("claude-final")
+        ]
+    );
+    assert_eq!(
+        ids(&codex),
+        vec![
+            id_of("codex-human"),
+            id_of("codex-human-added"),
+            id_of("codex-final")
+        ]
+    );
+}
