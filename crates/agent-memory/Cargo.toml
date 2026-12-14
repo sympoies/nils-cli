@@ -1,0 +1,25 @@
+[package]
+name = "nils-agent-memory"
+version = "1.47.2"
+edition.workspace = true
+license.workspace = true
+
+description = "Append-only conversation archive writer and reader for nils-cli agent sessions."
+repository = "https://github.com/sympoies/nils-cli"
+
+[lib]
+name = "agent_memory"
+path = "src/lib.rs"
+
+[dependencies]
+jiff = { workspace = true }
+libc = "0.2"
+nils-scrub = { version = "1.47.2", path = "../nils-scrub" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+tempfile = "3"
