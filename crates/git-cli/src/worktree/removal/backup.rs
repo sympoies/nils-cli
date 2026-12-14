@@ -35,6 +35,10 @@ struct Metadata {
     backup_max_bytes: u64,
     #[serde(default)]
     backup_omitted_bytes: u64,
+    #[serde(default)]
+    ignored_files: Vec<Omission>,
+    #[serde(default)]
+    ignored_bytes: u64,
 }
 
 #[derive(Default)]
@@ -44,6 +48,8 @@ pub(in crate::worktree) struct Receipt {
     pub(in crate::worktree) bytes: u64,
     pub(in crate::worktree) omitted_bytes: u64,
     pub(in crate::worktree) omissions: Vec<Omission>,
+    pub(in crate::worktree) ignored_files: Vec<Omission>,
+    pub(in crate::worktree) ignored_bytes: u64,
     pub(in crate::worktree) max_bytes: u64,
     pub(in crate::worktree) warnings: Vec<String>,
     pub(in crate::worktree) retention: String,
@@ -106,6 +112,28 @@ fn indexed(target: &Path, index: &Path, args: &[&str]) -> Result<String, CliErro
 
 fn config(target: &Path, key: &str) -> Option<String> {
     git(target, &["config", "--get", key]).ok()
+}
+
+fn nul_paths(output: &[u8]) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    output
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(std::ffi::OsString::from_vec(path.to_vec())))
+        .collect()
+}
+
+/// Read-only NUL-separated inventory. Probe errors and Git failures keep the
+/// existing bounded diagnostics; the raw bytes preserve non-UTF-8 paths, which
+/// the trimming string helper would corrupt.
+fn inventory(target: &Path, args: &[&str], context: &str) -> Result<Vec<u8>, CliError> {
+    let output = probe("git", args, target)
+        .map_err(|error| caused_failure(&format!("{context} unavailable"), error))?;
+    if !output.status.success() {
+        return Err(failure(&format!("{context} failed"))
+            .with_details(json!({"reason": git_error_reason(&output)})));
+    }
+    Ok(output.stdout)
 }
 
 /// Candidate refs for a cheap ancestry pre-check. A candidate may only
@@ -259,17 +287,30 @@ pub(in crate::worktree) fn capture(
         )
         .map(|references| !references.is_empty())
     };
-    let status = (!eligibility.require_clean).then(|| {
-        git(
-            target,
-            &[
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
-                "--untracked-files=all",
-            ],
-        )
-    });
+    // Classify the content removal would discard. Tracked files that differ
+    // from HEAD and untracked non-ignored files are the only unique content;
+    // ignored files are regenerable and are only listed in the record.
+    // Renames stay off so a rename reports its two plain paths instead of a
+    // pair needing special parsing; the deleted side has no worktree content.
+    let modified = inventory(
+        target,
+        &[
+            "--no-optional-locks",
+            "-c",
+            "diff.renames=false",
+            "diff",
+            "--ignore-submodules=none",
+            "--name-only",
+            "-z",
+            "HEAD",
+        ],
+        "working tree inventory",
+    );
+    let untracked = inventory(
+        target,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+        "working tree inventory",
+    );
     // Recheck against current state after the read-only backup inventory and
     // before writing snapshot objects or releasing the checkout lease.
     eligibility
@@ -279,10 +320,9 @@ pub(in crate::worktree) fn capture(
         let count = probe_timeout(&error).then(|| ref_count(target)).flatten();
         reachability_failure(error, count)
     })?;
-    let status = status
-        .transpose()
-        .map_err(|error| caused_failure("working tree inventory unavailable", error))?;
-    if status.is_some_and(|status| !status.is_empty()) {
+    let modified = modified?;
+    let untracked = untracked?;
+    if !modified.is_empty() || !untracked.is_empty() {
         receipt.reasons.push("dirty-or-untracked".into());
         receipt
             .warnings
@@ -297,26 +337,66 @@ pub(in crate::worktree) fn capture(
     if receipt.reasons.is_empty() {
         return Ok(receipt);
     }
-    let output = probe(
-        "git",
+    // Ignored files are listed by name and size in the record. They are
+    // regenerable: never copied, never counted toward the cap, and never
+    // subject to acknowledgment.
+    let ignored = inventory(
+        target,
         &[
             "ls-files",
-            "--cached",
             "--others",
+            "--ignored",
             "--exclude-standard",
             "-z",
         ],
-        target,
-    )
-    .map_err(|error| caused_failure("snapshot file inventory unavailable", error))?;
-    if !output.status.success() {
-        return Err(failure("snapshot file inventory failed")
-            .with_details(json!({"reason": git_error_reason(&output)})));
+        "ignored file inventory",
+    )?;
+    for path in nul_paths(&ignored) {
+        let metadata = match fs::symlink_metadata(target.join(&path)) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                receipt.warnings.push(format!(
+                    "ignored file metadata unavailable: {}",
+                    path.display()
+                ));
+                continue;
+            }
+        };
+        if metadata.is_file() || metadata.file_type().is_symlink() {
+            receipt.ignored_files.push(Omission {
+                path: path
+                    .to_str()
+                    .ok_or_else(|| failure("ignored snapshot path is not UTF-8"))?
+                    .to_owned(),
+                bytes: metadata.len(),
+            });
+        }
     }
+    receipt
+        .ignored_files
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    receipt.ignored_bytes = receipt
+        .ignored_files
+        .iter()
+        .try_fold(0u64, |total, row| total.checked_add(row.bytes))
+        .ok_or_else(|| failure("ignored size overflow"))?;
+    if !receipt.ignored_files.is_empty() {
+        receipt.warnings.push(
+            "ignored files are listed only; ignored content is regenerable and is not preserved"
+                .into(),
+        );
+    }
+
+    // Only unique content counts toward the cap: tracked modifications and
+    // untracked non-ignored files. Unchanged tracked content stays preserved
+    // through HEAD and is not inventoried here.
+    let mut paths = nul_paths(&modified);
+    paths.extend(nul_paths(&untracked));
+    paths.sort();
+    paths.dedup();
     let mut files = Vec::new();
-    for bytes in output.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-        use std::os::unix::ffi::OsStringExt;
-        let path = PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec()));
+    for path in paths {
         let metadata = match fs::symlink_metadata(target.join(&path)) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -402,6 +482,8 @@ pub(in crate::worktree) fn capture(
         backup_bytes: receipt.bytes,
         backup_max_bytes: receipt.max_bytes,
         backup_omitted_bytes: receipt.omitted_bytes,
+        ignored_files: receipt.ignored_files.clone(),
+        ignored_bytes: receipt.ignored_bytes,
     };
     let message =
         serde_json::to_string(&metadata).map_err(|_| failure("snapshot metadata unavailable"))?;

@@ -1750,6 +1750,100 @@ fn safe_removal_backup_cap_requires_acknowledgment_and_records_omissions() {
     assert!(!Path::new(&fixture.target).join("large.bin").exists());
 }
 
+#[test]
+fn safe_removal_ignored_directory_listed_unique_content_backed_up_without_acknowledgment() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    // A committed tracked dataset above the cap reproduces a stale worktree
+    // whose inventory is dominated by content HEAD already preserves.
+    let dataset = vec![b'd'; 4096];
+    fs::write(target.join("dataset.bin"), &dataset).unwrap();
+    git(target, &["add", "dataset.bin"]);
+    git(
+        target,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "dataset",
+        ],
+    );
+    git(
+        fixture.repo.path(),
+        &["config", "worktree.backupMaxBytes", "64"],
+    );
+    fs::write(target.join(".gitignore"), "build/\n").unwrap();
+    fs::create_dir(target.join("build")).unwrap();
+    fs::write(target.join("build/artifact.bin"), vec![b'a'; 4096]).unwrap();
+    fs::write(target.join("note.txt"), "preserve-me\n").unwrap();
+
+    // The ignored artifact and the tracked tree both exceed the cap, but
+    // neither is unique content: removal proceeds without acknowledgment.
+    let result = fixture.remove("safe");
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+    let receipt = parse_json(&result);
+    let backup = receipt["data"]["backup_ref"].as_str().unwrap();
+    assert!(backup.starts_with("refs/worktree-backup/safe/"));
+    assert!(
+        receipt["data"]["backup_omissions"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "non-unique content must not be omitted: {}",
+        result.stdout_text()
+    );
+    assert!(receipt["data"]["backup_bytes"].as_u64().unwrap() <= 64);
+    let ignored = receipt["data"]["backup_ignored_files"].as_array().unwrap();
+    assert_eq!(ignored.len(), 1);
+    assert_eq!(ignored[0]["path"], "build/artifact.bin");
+    assert_eq!(ignored[0]["bytes"], 4096);
+    assert_eq!(
+        receipt["data"]["backup_ignored_bytes"].as_u64().unwrap(),
+        4096
+    );
+    assert!(
+        receipt["data"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning
+                .as_str()
+                .is_some_and(|warning| warning.contains("listed only"))),
+        "the ignored listing must be explained: {}",
+        result.stdout_text()
+    );
+
+    // The removal record states what was backed up, what was listed only,
+    // and the listed-only sizes.
+    let message = git(fixture.repo.path(), &["show", "-s", "--format=%B", backup]);
+    let record: Value = serde_json::from_str(message.trim()).unwrap();
+    assert_eq!(record["schema"], "git-cli.worktree-backup.v1");
+    assert!(record["omissions"].as_array().unwrap().is_empty());
+    assert_eq!(record["ignored_bytes"].as_u64().unwrap(), 4096);
+    assert!(
+        record["ignored_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["path"] == "build/artifact.bin" && row["bytes"] == 4096)
+    );
+
+    let restored = fixture.restore(backup, None);
+    assert_eq!(restored.code, 0, "{}", restored.stdout_text());
+    assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
+    assert_eq!(fs::read(target.join(".gitignore")).unwrap(), b"build/\n");
+    assert_eq!(fs::read(target.join("dataset.bin")).unwrap(), dataset);
+    assert!(
+        !target.join("build").exists(),
+        "ignored content is listed only and is never restored"
+    );
+}
+
 fn write_oversize_omissions(target: &Path, count: usize) -> Vec<String> {
     let mut paths = Vec::with_capacity(count);
     for index in 0..count {
@@ -1785,7 +1879,9 @@ fn safe_removal_large_omission_metadata_uses_bounded_git_input() {
     assert_eq!(result.code, 0, "{}", result.stdout_text());
     let receipt = parse_json(&result);
     let omissions = receipt["data"]["backup_omissions"].as_array().unwrap();
-    assert_eq!(omissions.len(), paths.len());
+    // The cap covers unique content only: with a 1-byte cap one written file
+    // fits, so every other written file is omitted.
+    assert_eq!(omissions.len(), paths.len() - 1);
     let omitted_paths = omissions
         .iter()
         .filter_map(|row| row["path"].as_str())
@@ -1835,7 +1931,9 @@ fn safe_removal_large_omission_set_uses_bounded_git_arguments() {
     assert_eq!(result.code, 0, "{}", result.stdout_text());
     let receipt = parse_json(&result);
     let omissions = receipt["data"]["backup_omissions"].as_array().unwrap();
-    assert_eq!(omissions.len(), paths.len());
+    // The cap covers unique content only: with a 1-byte cap one written file
+    // fits, so every other written file is omitted.
+    assert_eq!(omissions.len(), paths.len() - 1);
     let omitted_paths = omissions
         .iter()
         .filter_map(|row| row["path"].as_str())

@@ -196,9 +196,11 @@ exceeds the bounded probe fails with `removal-backup-failed` and reason
 
 A temporary index builds a working-tree commit with parent HEAD; the real index
 is unchanged. Its JSON commit message records the original path, branch, HEAD,
-operation markers, UTC time, and any acknowledged omissions. The commit is
+operation markers, UTC time, any acknowledged omissions, and the ignored-file
+listing (paths and sizes). The commit is
 anchored in `refs/worktree-backup/<slug>/<UTC-timestamp>` in the common repository.
-The local branch stays intact. Ignored untracked content is not preserved.
+The local branch stays intact. Ignored untracked content is never preserved; it
+is only listed by name and size in the record.
 Snapshots describe the working tree; staging distinctions and Git operation
 control files are not replayed. Nested repository/submodule content that cannot
 be captured retains the target with `removal-backup-failed`.
@@ -207,10 +209,15 @@ Configuration is ordinary repository Git configuration:
 
 | Key | Default | Behavior |
 | --- | --- | --- |
-| `worktree.backupMaxBytes` | `52428800` (50 MiB) | Total non-ignored regular-file/symlink bytes in a snapshot; largest paths are omitted first until under the cap |
+| `worktree.backupMaxBytes` | `52428800` (50 MiB) | Total unique-content bytes (tracked modifications plus untracked non-ignored regular files/symlinks) in a snapshot; largest paths are omitted first until under the cap. Ignored files are listed in the record but never counted toward the cap |
 | `worktree.backupRetention` | `30d` | Expiry age (`30d`, `1h`, `60s`, etc.); `keep` disables expiry |
 
-An over-cap backup refuses with `removal-backup-acknowledgment-required` and
+The cap applies only to unique content: tracked modifications and untracked
+non-ignored files. Ignored files are regenerable, so they are listed by name and
+size in the removal record without acknowledgment and never trigger a refusal.
+
+An over-cap backup of unique content refuses with
+`removal-backup-acknowledgment-required` and
 lists paths/sizes before any deletion. Review the omissions and explicitly pass
 `--acknowledge-backup-omissions` to permit their loss. An omitted tracked edit
 restores the file's HEAD content; an omitted untracked file is absent on restore.
@@ -223,7 +230,8 @@ The JSON removal receipt includes `repo_root` (the resolved owning
 repository), `removed_path`, `removed_branch`,
 `removed_head`, `pruned`, `backup_ref` (or null), `backup_reasons`,
 `backup_retention`, `backup_bytes`, `backup_max_bytes`, `backup_omitted_bytes`,
-`backup_omissions` (path/bytes), `warnings`, and informational `delivered`.
+`backup_omissions` (path/bytes), `backup_ignored_files` (path/bytes, listed only,
+never backed up), `backup_ignored_bytes`, `warnings`, and informational `delivered`.
 `delivered` only tests ancestry against the cached `refs/remotes/origin/HEAD`
 default branch. It is false when that local default is unavailable; no remote
 probe, fetch, or provider call occurs. The retained `delivery_proof` field is null

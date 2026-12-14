@@ -101,9 +101,11 @@ fn proof_failure_reports_phase_without_mutation_and_retries() {
     let target = Path::new(&fixture.target);
     dirty(target);
     let before = manifest(target);
+    // Fault the backup inventory's tracked-modification diff, a call unique
+    // to the backup capture, before any destructive step.
     inject(
         &fixture,
-        "*\"status --porcelain\"*) echo 'fatal: injected' >&2; exit 128 ;;",
+        "*\"diff.renames=false\"*) echo 'fatal: injected' >&2; exit 128 ;;",
     );
     let error = error_of(&fixture);
     assert_eq!(error["code"], "removal-backup-failed");
