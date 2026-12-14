@@ -49,10 +49,23 @@ rechecks verify credential publication without claiming resident adoption.
 queues nothing; on a quarantined session it re-runs the broker credential
 preflight and, when the failed launch's publication is known, requires a newer
 publication for that account. A failed resident runtime is not settled by
-publication alone: recheck returns `runtime_adoption_required` with
-`next_action: restart_same_account`, `credential_materialized: true`,
-`runtime_adoption: unconfirmed` and `provider_request: unverified`. It preserves
-every incident and receipt.
+publication alone.
+
+With a strictly newer publication, the operator recheck
+performs the guarded same-account restart and returns `state: restarted` once
+the replacement is ready (see
+[Recheck restart and waiting contract](#recheck-restart-and-waiting-contract-v1-additive));
+the scheduled recheck never restarts and records `runtime_adoption_required`.
+A refused or failed restart returns `runtime_adoption_required` or
+`same_account_restart_failed` with `next_action: restart_same_account`,
+`credential_materialized: true`, `runtime_adoption: unconfirmed` and
+`provider_request: unverified` as applicable. A restart preserves every incident
+and receipt.
+
+A failed runtime launched without a publication checkpoint has no baseline, so
+no publication can prove it newer. The operator recheck does not restart it and
+refuses `runtime_adoption_required` with `state: provider_verification_required`
+and `last_published_at: null`; the guarded manual restart remains available.
 
 The existing automatic recovery controller remains
 primary while eligible; otherwise the operator can preserve any draft and use
@@ -86,8 +99,10 @@ refuses settlement and leaves every incident receipt and the input quarantine
 unchanged. Revoked, missing, partial, invalid, older and identity-mismatched
 publications retain `credentials_not_republished`; materialization failures
 retain their credential preflight refusal. A strictly newer matching publication
-returns the distinct `runtime_adoption_required` refusal while the failed
-resident remains current; a carried predecessor can settle as described above.
+for a failed current resident leads the operator recheck to the guarded
+same-account restart, and the scheduled recheck to the distinct
+`runtime_adoption_required` refusal; a carried predecessor can settle as
+described above.
 
 The operator can preserve any draft, wait for an idle empty composer, and run
 `agent-session restart <session>` on the same account. This existing guarded
@@ -162,8 +177,10 @@ replacement that is no longer quarantined gets no schedule.
 
 ## Recheck restart and waiting contract (v1, additive)
 
-Status: client contract frozen for nils-cli#4720; the behaviour below is not
-implemented until that issue's change lands. Clients must tolerate the new
+Status: client contract frozen for nils-cli#4720. The operator recheck result
+is implemented; the Automatic restart below is not implemented yet, so the
+daemon neither restarts on publication nor reports its projection additions.
+Clients must tolerate the new
 fields being absent on older releases. Every field and value here is additive;
 existing fields, reasons and exit behaviour keep their meaning.
 

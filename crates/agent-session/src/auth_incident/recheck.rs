@@ -1,14 +1,70 @@
 //! Same-account credential preflight for operator and scheduled Claude rechecks.
-//! Publication alone cannot settle the failed resident runtime.
+//! Publication alone cannot settle the failed resident runtime; only the
+//! operator recheck performs the guarded same-account restart it requires.
 use super::*;
 use crate::claude_account::generation;
+
+const UNCONFIRMED: &str = "the account credentials could not be confirmed; the authentication quarantine was left unchanged";
 
 pub(super) fn refused(record: &SessionRecord, reason: &str) -> CliError {
     CliError::data(
         "claude-account-recheck-refused",
-        "the account credentials could not be confirmed; the authentication quarantine was left unchanged",
+        UNCONFIRMED,
         Some(serde_json::json!({"id":record.id,"reason":reason})),
     )
+}
+
+/// A recheck refusal with its fixed recheck `state`. Nothing was restarted.
+pub(crate) fn refusal(
+    id: &str,
+    reason: &str,
+    state: &str,
+    last_published_at: Option<&str>,
+) -> CliError {
+    CliError::data(
+        "claude-account-recheck-refused",
+        UNCONFIRMED,
+        Some(serde_json::json!({
+            "id": id,
+            "reason": reason,
+            "state": state,
+            "restart_performed": false,
+            "last_published_at": last_published_at,
+        })),
+    )
+}
+
+/// The failed resident runtime has not adopted the credentials. `blocking_reason`
+/// accompanies only `restart_deferred`.
+pub(crate) fn adoption_required(
+    id: &str,
+    state: &str,
+    last_published_at: Option<&str>,
+    blocking_reason: Option<&str>,
+) -> CliError {
+    let mut details = serde_json::json!({
+        "id": id,
+        "reason": "runtime_adoption_required",
+        "state": state,
+        "restart_performed": false,
+        "last_published_at": last_published_at,
+        "next_action": "restart_same_account",
+        "credential_materialized": true,
+        "runtime_adoption": "unconfirmed",
+        "provider_request": "unverified",
+    });
+    if let Some(reason) = blocking_reason {
+        details["blocking_reason"] = reason.into();
+    }
+    CliError::data(
+        "claude-account-recheck-refused",
+        "account credentials were materialized, but the failed runtime has not confirmed adoption; preserve any draft and restart on the same account when idle with an empty composer",
+        Some(details),
+    )
+    .with_hint(format!(
+        "use `{} restart <session>` after preserving any draft if automatic recovery is no longer eligible; readiness does not prove a successful provider request",
+        crate::command_identity::executable()
+    ))
 }
 
 /// A recovery deferred on the idle guard has no deadline of its own, so a
@@ -35,21 +91,51 @@ pub(super) fn quarantining(incident: &AuthIncident, record: &SessionRecord) -> b
         || recovery::fences(incident, record)
 }
 
+/// How a same-account recheck that passed its preflight leaves the quarantine.
+/// `last_published_at` is the normalized time of the publication it read.
+pub(crate) enum Outcome {
+    /// Nothing quarantines this runtime.
+    Clear,
+    /// Carried predecessor incidents settled as `credentials_refreshed`.
+    Released { last_published_at: Option<String> },
+    /// The current runtime failed and a strictly newer publication exists for
+    /// its launch's account; only a guarded same-account restart adopts it.
+    RestartRequired { last_published_at: Option<String> },
+}
+
 /// Settle carried predecessor incidents after the selected account passes
 /// credential preflight and publication checks. A current failed runtime stays
 /// quarantined until lifecycle recovery or observed health. An operation the
 /// controller owns is never overridden, and refusal leaves the store unchanged.
+/// The scheduled recheck never restarts, so it refuses `runtime_adoption_required`.
 pub(crate) fn settle(
     context: &CliContext,
     record: &SessionRecord,
     account: &str,
 ) -> Result<(), CliError> {
+    match evaluate(context, record, account)? {
+        Outcome::RestartRequired { last_published_at } => Err(adoption_required(
+            &record.id,
+            "restart_deferred",
+            last_published_at.as_deref(),
+            None,
+        )),
+        Outcome::Clear | Outcome::Released { .. } => Ok(()),
+    }
+}
+
+/// [`settle`]'s proof, reporting a required restart instead of refusing it.
+pub(crate) fn evaluate(
+    context: &CliContext,
+    record: &SessionRecord,
+    account: &str,
+) -> Result<Outcome, CliError> {
     let mut store = read(context, record)?;
     let owned: Vec<usize> = (0..store.incidents.len())
         .filter(|&i| quarantining(&store.incidents[i], record))
         .collect();
     if owned.is_empty() {
-        return Ok(());
+        return Ok(Outcome::Clear);
     }
     if owned.iter().any(|&i| {
         let incident = &store.incidents[i];
@@ -62,9 +148,15 @@ pub(crate) fn settle(
                 .as_ref()
                 .is_some_and(|r| recovery_blocks_recheck(r, jiff::Timestamp::now().as_second()))
     }) {
-        return Err(refused(record, "recovery_in_progress"));
+        return Err(refusal(
+            &record.id,
+            "recovery_in_progress",
+            "recovery_in_progress",
+            None,
+        ));
     }
-    crate::claude_account::materialize(account).map_err(|e| refused(record, e.code()))?;
+    crate::claude_account::materialize(account)
+        .map_err(|e| refusal(&record.id, e.code(), "preflight_refused", None))?;
     // Materialization is never evidence of repair: when the failed launch's
     // publication is known, a newer one must exist for the same account.
     let receipt_baseline = |i: usize| {
@@ -91,8 +183,11 @@ pub(crate) fn settle(
         // the replacement's publication is not itself evidence of a new fault.
         owned.iter().copied().find_map(receipt_baseline)
     };
+    let mut last_published_at = None;
     if let Some(baseline) = baseline {
-        let published = generation::published(account).ok().flatten();
+        let observed = generation::published_observed(account).ok().flatten();
+        last_published_at = observed.as_ref().map(|o| o.published_at.clone());
+        let published = observed.map(|o| o.publication);
         if published.as_ref() == Some(&baseline) {
             // A complete unchanged publication can still be usable after an
             // auth-typed transient rejection. The broker offers no independent
@@ -104,6 +199,9 @@ pub(crate) fn settle(
                 Some(serde_json::json!({
                     "id": record.id,
                     "reason": "provider_verification_required",
+                    "state": "provider_verification_required",
+                    "restart_performed": false,
+                    "last_published_at": last_published_at,
                     "next_action": "restart_same_account",
                     "credential_materialized": true,
                     "runtime_adoption": "unconfirmed",
@@ -115,29 +213,29 @@ pub(crate) fn settle(
             )));
         }
         if !published.is_some_and(|published| published.newer_than(&baseline)) {
-            return Err(refused(record, "credentials_not_republished"));
+            return Err(refusal(
+                &record.id,
+                "credentials_not_republished",
+                "waiting_for_credential_sync",
+                last_published_at.as_deref(),
+            ));
         }
-    }
-    if current_failed {
-        // Claude Code 2.1.317 has no supported reread acknowledgement in this
-        // adapter. A publication cannot prove adoption by the failed resident
-        // runtime. Keep quarantine so the existing lifecycle controller can
-        // consume it, or an operator can use its guarded same-account restart.
-        return Err(CliError::data(
-            "claude-account-recheck-refused",
-            "account credentials were materialized, but the failed runtime has not confirmed adoption; preserve any draft and restart on the same account when idle with an empty composer",
-            Some(serde_json::json!({
-                "id": record.id,
-                "reason": "runtime_adoption_required",
-                "next_action": "restart_same_account",
-                "credential_materialized": true,
-                "runtime_adoption": "unconfirmed",
-                "provider_request": "unverified",
-            })),
-        ).with_hint(format!(
-            "use `{} restart <session>` after preserving any draft if automatic recovery is no longer eligible; readiness does not prove a successful provider request",
-            crate::command_identity::executable()
-        )));
+        if current_failed {
+            // Claude Code 2.1.317 has no supported reread acknowledgement in
+            // this adapter. A publication cannot prove adoption by the failed
+            // resident runtime; a fresh process on the same account adopts it.
+            return Ok(Outcome::RestartRequired { last_published_at });
+        }
+    } else if current_failed {
+        // A launch without a publication checkpoint cannot prove that any
+        // publication is newer than the one that failed, so it is never
+        // restarted on publication alone (a documented contract gap).
+        return Err(adoption_required(
+            &record.id,
+            "provider_verification_required",
+            None,
+            None,
+        ));
     }
     let at = jiff::Timestamp::now().to_string();
     for i in owned {
@@ -152,7 +250,8 @@ pub(crate) fn settle(
         incident.settle(PATH_CREDENTIAL_RECHECK, "credentials_refreshed", &at);
         incident.recovery_notification = Notification::default();
     }
-    save(context, record, &store)
+    save(context, record, &store)?;
+    Ok(Outcome::Released { last_published_at })
 }
 
 pub(crate) struct CodexSnapshot {

@@ -11,8 +11,8 @@ use tokio::task::JoinSet;
 use super::super::tmux_cache::Mutation;
 use super::super::{ServeState, envelope_err, envelope_ok, join_err};
 
-/// See [`crate::session_account::claude_switch_locked`]. The stop and resume
-/// are a write boundary for the shared read cache.
+/// See [`crate::session_account::claude_switch`]. The stop and resume are a
+/// write boundary for the shared read cache.
 pub(in crate::serve) async fn switch(
     state: &ServeState,
     id: String,
@@ -25,7 +25,7 @@ pub(in crate::serve) async fn switch(
     match tokio::task::spawn_blocking(move || {
         let _mutation = mutation;
         let _journal_owner = crate::lifecycle::ServeGuard::enter("account-switch");
-        crate::session_account::claude_switch_locked(
+        crate::session_account::claude_switch(
             &context,
             &id,
             &account,
@@ -36,11 +36,17 @@ pub(in crate::serve) async fn switch(
     })
     .await
     {
-        Ok(Ok((session_incarnation, view))) => envelope_ok(json!({
-            "machine": state.machine,
-            "session_incarnation": session_incarnation,
-            "claude_account": view,
-        })),
+        Ok(Ok(switch)) => {
+            let mut body = json!({
+                "machine": state.machine,
+                "session_incarnation": switch.session_incarnation,
+                "claude_account": switch.view,
+            });
+            if let Some(recheck) = switch.auth_recheck {
+                body["auth_recheck"] = json!(recheck);
+            }
+            envelope_ok(body)
+        }
         Ok(Err(err)) => envelope_err(err),
         Err(_) => join_err(),
     }

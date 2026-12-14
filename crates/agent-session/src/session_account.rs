@@ -15,6 +15,7 @@ use crate::{
     render_single_success, resolve_tmux_bin, write_session_record,
 };
 
+pub(crate) mod auth_recheck;
 pub(crate) mod claude_idle;
 
 const SHOW_COMMAND: &str = "account-show";
@@ -30,6 +31,23 @@ pub(crate) struct SessionAccount {
     codex_account: Option<CodexAccountView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     claude_account: Option<ClaudeAccountView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth_recheck: Option<auth_recheck::AuthRecheck>,
+}
+
+/// A Claude switch result: the runtime it is fenced to, the account view and,
+/// when a same-account recheck owned an authentication quarantine, its outcome.
+pub(crate) struct ClaudeSwitch {
+    pub(crate) session_incarnation: Option<String>,
+    pub(crate) view: Option<ClaudeAccountView>,
+    pub(crate) auth_recheck: Option<auth_recheck::AuthRecheck>,
+}
+
+/// Where `claude_switch_locked` left the switch. A required restart writes
+/// nothing under the record lock; it runs after the lock is released.
+pub(crate) enum Step {
+    Done(Box<ClaudeSwitch>),
+    Restart { last_published_at: Option<String> },
 }
 
 pub(crate) fn run_account(context: &CliContext, args: AccountArgs) -> i32 {
@@ -107,7 +125,7 @@ pub(crate) fn switch_unjournaled(
         // switch between its stop and its resume, so from inside the session
         // the switch only queues.
         let inside_session = std::env::var("AGENT_SESSION_ID").is_ok_and(|id| id == record.id);
-        let (session_incarnation, view) = claude_switch_locked(
+        let switch = claude_switch(
             context,
             &record.id,
             account,
@@ -115,8 +133,9 @@ pub(crate) fn switch_unjournaled(
             tmux_bin,
             !inside_session,
         )?;
-        let mut result = session_account(&record, session_incarnation);
-        result.claude_account = view;
+        let mut result = session_account(&record, switch.session_incarnation);
+        result.claude_account = switch.view;
+        result.auth_recheck = switch.auth_recheck;
         return Ok(result);
     }
     let launch_id = codex_switch_precheck(&record, &expected, account)?;
@@ -130,15 +149,45 @@ pub(crate) fn switch_unjournaled(
 /// intent applied by a restart plus `--resume` in the new account directory.
 /// The restart happens now only when the running session is idle; otherwise
 /// the intent stays queued for the daemon's next idle check. A stopped session
-/// applies it on its next explicit resume.
-pub(crate) fn claude_switch_locked(
+/// applies it on its next explicit resume. Requesting the bound account again
+/// is a recheck; one that needs the guarded same-account restart runs it here.
+pub(crate) fn claude_switch(
     context: &CliContext,
     id: &str,
     account: &str,
     expected_session_incarnation: &str,
     tmux_bin: &Path,
     may_restart: bool,
-) -> Result<(Option<String>, Option<ClaudeAccountView>), CliError> {
+) -> Result<ClaudeSwitch, CliError> {
+    match claude_switch_locked(
+        context,
+        id,
+        account,
+        expected_session_incarnation,
+        tmux_bin,
+        may_restart,
+    )? {
+        Step::Done(switch) => Ok(*switch),
+        Step::Restart { last_published_at } => auth_recheck::restart(
+            context,
+            id,
+            account,
+            expected_session_incarnation,
+            tmux_bin,
+            may_restart,
+            last_published_at,
+        ),
+    }
+}
+
+fn claude_switch_locked(
+    context: &CliContext,
+    id: &str,
+    account: &str,
+    expected_session_incarnation: &str,
+    tmux_bin: &Path,
+    may_restart: bool,
+) -> Result<Step, CliError> {
     let _record_lock = crate::acquire_session_record_lock(context, id)?;
     let mut record = load_session_record(context, id)?;
     let launch_id = launch_id(&record);
@@ -149,12 +198,38 @@ pub(crate) fn claude_switch_locked(
             Some(json!({ "id": id })),
         ));
     }
+    let stored = record.extra.clone();
     crate::claude_account::queue_next(&mut record, account)?;
+    let mut auth_recheck = None;
     if !crate::claude_account::has_queued_next(&record) {
         // The bound account was requested again, so nothing is switched. A
         // quarantine left by an authentication failure is settled only after
         // the credential preflight passes; a refusal writes nothing.
-        crate::auth_incident::recheck::settle(context, &record, account)?;
+        match crate::auth_incident::recheck::evaluate(context, &record, account)? {
+            crate::auth_incident::recheck::Outcome::Clear => {}
+            crate::auth_incident::recheck::Outcome::Released { last_published_at } => {
+                auth_recheck = Some(auth_recheck::AuthRecheck::released(
+                    last_published_at,
+                    launch_id.clone(),
+                ));
+            }
+            crate::auth_incident::recheck::Outcome::RestartRequired { last_published_at } => {
+                let step = auth_recheck::admit(
+                    context,
+                    &record,
+                    tmux_bin,
+                    may_restart,
+                    last_published_at,
+                )?;
+                // Re-selecting the bound account cancelled any queued switch.
+                // Persist that first, so the relaunch keeps the bound account.
+                if record.extra != stored {
+                    record.updated_at = jiff::Timestamp::now().to_string();
+                    write_session_record(context, &record)?;
+                }
+                return Ok(step);
+            }
+        }
     }
     let reason = claude_idle::blocking_reason(context, &record, tmux_bin, may_restart);
     let idle = crate::claude_account::has_queued_next(&record) && reason.is_none();
@@ -168,10 +243,16 @@ pub(crate) fn claude_switch_locked(
     let now = jiff::Timestamp::now().to_string();
     record.updated_at = now;
     write_session_record(context, &record)?;
-    if !idle {
-        return Ok((launch_id, crate::claude_account::view_for_record(&record)));
-    }
-    claude_idle::restart_locked(context, &mut record, tmux_bin)
+    let (session_incarnation, view) = if idle {
+        claude_idle::restart_locked(context, &mut record, tmux_bin)?
+    } else {
+        (launch_id, crate::claude_account::view_for_record(&record))
+    };
+    Ok(Step::Done(Box::new(ClaudeSwitch {
+        session_incarnation,
+        view,
+        auth_recheck,
+    })))
 }
 
 /// Resume a session the switch just verified stopped, under its queued
@@ -327,6 +408,7 @@ fn session_account(record: &SessionRecord, session_incarnation: Option<String>) 
         codex_account: (record.agent == AgentKind::Codex.as_str())
             .then(|| crate::codex_account::view_for_record(record)),
         claude_account: crate::claude_account::view_for_record(record),
+        auth_recheck: None,
     }
 }
 
