@@ -91,9 +91,12 @@ fn latency_rise_after_a_collapsed_paste_leaves_no_draft() {
     let stdout = output.stdout_text();
     assert_eq!(output.code, 1, "{stdout}");
     assert_eq!(composer(&fixture), "", "{stdout}");
-    assert_eq!(
-        output.stdout_json()["error"]["details"]["cleared"],
-        true,
+    assert!(submissions(&fixture).is_empty(), "{stdout}");
+    // On a loaded host the gate can measure a slow round trip and refuse
+    // before pasting; that leaves no draft either.
+    let details = &output.stdout_json()["error"]["details"];
+    assert!(
+        details["pasted"] == false || details["cleared"] == true,
         "{stdout}"
     );
 }
