@@ -23,6 +23,9 @@ if post:
     with open(root + '/posted', 'a') as f: f.write(path + '\n')
     if os.environ.get('POST_FAIL'):
         print('provider unavailable', file=sys.stderr); sys.exit(1)
+    if path.endswith('/comments'):
+        with open(root + '/comment', 'w') as f: f.write(' '.join(args))
+        print('https://github.com/example/widget/pull/7#issuecomment-1')
     sys.exit(0)
 if '/pulls/' in path:
     print(json.dumps({'number': int(path.rsplit('/', 1)[-1]), 'head': {'sha': os.environ.get('PR_HEAD', 'b' * 40), 'ref': os.environ.get('PR_REF', 'feature'), 'repo': {'full_name': os.environ.get('PR_REPO', 'example/widget')}}}))
@@ -57,6 +60,27 @@ fn invoke(stub: &StubEnv, args: &[&str]) -> super::support::CmdOutput {
     ];
     argv.extend_from_slice(args);
     run_forge_cli(stub, &argv)
+}
+fn invoke_current_head(stub: &StubEnv, args: &[&str]) -> super::support::CmdOutput {
+    let mut argv = vec!["--current-head", "--reason", "urgent fix needs the runner"];
+    argv.extend_from_slice(args);
+    let mut full = vec![
+        "--provider",
+        "github",
+        "--repo",
+        "example/widget",
+        "--format",
+        "json",
+        "run",
+        "cancel",
+        "42",
+        "--pr",
+        "7",
+        "--expected-head",
+        RUN_HEAD,
+    ];
+    full.extend(argv);
+    run_forge_cli(stub, &full)
 }
 fn posts(stub: &StubEnv) -> String {
     fs::read_to_string(stub.tempdir.path().join("posted")).unwrap_or_default()
@@ -440,4 +464,93 @@ fn run_cancel_records_a_failed_receipt_read_without_failing() {
     assert_eq!(data["cancel_requested"], true);
     assert_eq!(data["receipt_error"], "backend_error");
     assert_eq!(posts(&stub).lines().count(), 1);
+}
+
+#[test]
+fn run_cancel_current_head_cancels_a_queued_run_and_comments_the_reason() {
+    let stub = fixture()
+        .env("PR_HEAD", RUN_HEAD)
+        .env("RUN_STATUS", "queued");
+    let out = invoke_current_head(&stub, &[]);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    assert_eq!(
+        posts(&stub),
+        "repos/example/widget/actions/runs/42/cancel\n\
+         repos/example/widget/issues/7/comments\n"
+    );
+    let data = parse_envelope(&out.stdout)["data"].clone();
+    assert_eq!(data["outcome"], "cancelled");
+    assert_eq!(data["prior_status"], "queued");
+    assert_eq!(data["run_head_sha"], RUN_HEAD);
+    assert_eq!(data["reason"], "urgent fix needs the runner");
+    assert_eq!(
+        data["comment_url"],
+        "https://github.com/example/widget/pull/7#issuecomment-1"
+    );
+    let comment = fs::read_to_string(stub.tempdir.path().join("comment")).unwrap();
+    assert!(comment.contains("urgent fix needs the runner"), "{comment}");
+}
+
+#[test]
+fn run_cancel_current_head_refuses_in_progress_unless_forced() {
+    let stub = fixture().env("PR_HEAD", RUN_HEAD);
+    let out = invoke_current_head(&stub, &[]);
+    assert_eq!(out.code, 65, "{} {}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("run_in_progress"));
+    assert!(posts(&stub).is_empty());
+    let out = invoke_current_head(&stub, &["--force-running"]);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    assert_eq!(
+        parse_envelope(&out.stdout)["data"]["prior_status"],
+        "in_progress"
+    );
+    assert_eq!(posts(&stub).lines().count(), 2);
+}
+
+#[test]
+fn run_cancel_current_head_flags_are_all_or_nothing_and_leave_default_unchanged() {
+    // --current-head without --reason, and --reason or --force-running without
+    // --current-head, are clap errors before any provider call.
+    let stub = fixture().env("PR_HEAD", RUN_HEAD);
+    for extra in [
+        vec!["--current-head"],
+        vec!["--reason", "why"],
+        vec!["--force-running"],
+    ] {
+        let mut argv = vec![
+            "--provider",
+            "github",
+            "--repo",
+            "example/widget",
+            "--format",
+            "json",
+            "run",
+            "cancel",
+            "42",
+            "--pr",
+            "7",
+            "--expected-head",
+            RUN_HEAD,
+        ];
+        argv.extend(extra);
+        assert_eq!(run_forge_cli(&stub, &argv).code, 64);
+    }
+    // A superseded run is refused under --current-head, with no write.
+    let stub = fixture().env("RUN_STATUS", "queued");
+    let out = invoke_current_head(&stub, &[]);
+    assert_eq!(out.code, 65, "{} {}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("pr_head_mismatch"));
+    assert!(posts(&stub).is_empty());
+    // Default behaviour stays superseded-only and carries no new receipt fields.
+    let stub = fixture().env("RUN_STATUS", "queued");
+    let out = invoke(&stub, &[]);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let data = parse_envelope(&out.stdout)["data"].clone();
+    for key in ["reason", "comment_url", "comment_error"] {
+        assert!(data.get(key).is_none(), "{key}");
+    }
+    assert_eq!(
+        posts(&stub),
+        "repos/example/widget/actions/runs/42/cancel\n"
+    );
 }

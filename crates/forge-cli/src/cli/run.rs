@@ -11,7 +11,7 @@ pub enum RunCommand {
     Rerun(RunRerunArgs),
     /// Approve a workflow run awaiting approval at the reviewed head.
     Approve(RunApproveArgs),
-    /// Cancel an in-progress workflow run superseded by a newer PR head.
+    /// Cancel a workflow run superseded by a newer PR head, or a stated-reason current-head run.
     Cancel(RunCancelArgs),
 }
 #[derive(Args, Debug)]
@@ -54,9 +54,19 @@ pub struct RunCancelArgs {
     /// Pull request the run must belong to.
     #[arg(long)]
     pub pr: u64,
-    /// Exact full SHA of the pull request's current head; the run must be superseded by it.
+    /// Exact full SHA of the pull request's current head; the run must be superseded by it
+    /// unless `--current-head` is given.
     #[arg(long)]
     pub expected_head: String,
+    /// Cancel a run at the current head instead of a superseded one; requires `--reason`.
+    #[arg(long, requires = "reason")]
+    pub current_head: bool,
+    /// Why the current-head run is cancelled; posted as a comment on the pull request.
+    #[arg(long, requires = "current_head")]
+    pub reason: Option<String>,
+    /// Also allow cancelling a current-head run that is already in progress.
+    #[arg(long, requires = "current_head")]
+    pub force_running: bool,
     /// Bound receipt reads after the single write; zero performs one receipt probe.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(0..=60))]
     pub receipt_timeout_secs: u64,
