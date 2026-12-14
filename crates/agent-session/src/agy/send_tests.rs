@@ -17,7 +17,7 @@ use crate::{CliError, cli};
 /// ends when `finish` appears. `silent` leaves the prompt without any
 /// provider evidence at all.
 const PROVIDER: &str = r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 'agy 1.5.22'; exit 0; fi
+if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
 [ "$*" = "acp --sandbox" ] || exit 10
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 IFS= read -r line || exit 11
@@ -113,6 +113,26 @@ fn eligible_text_reaches_an_idle_session_as_one_prompt() {
     ));
     assert_ne!(code, "");
     assert_eq!(prompts(&h), 1);
+}
+
+#[test]
+fn enabling_credits_after_launch_refuses_the_next_prompt() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = harness();
+    h.start_idle("agy-send");
+    assert_eq!(prompts(&h), 0);
+    // agy rewrites its own settings while the held bridge runs.
+    let settings = h.root.join(".gemini/antigravity-cli/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, br#"{"useG1Credits":true}"#).unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    let result = send(&h, "agy-send", "synthetic send body", &[]);
+    assert!(
+        result.is_err(),
+        "a prompt must not reach credits-enabled agy"
+    );
+    assert_eq!(prompts(&h), 0);
 }
 
 #[test]

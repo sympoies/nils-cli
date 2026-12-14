@@ -96,7 +96,8 @@ The bridge discards local pane input without echo or forwarding to ACP.
 
 ## Restricted launch and guarded input
 
-The launch slice admits agy 1.5.22 with fixed `acp --sandbox` arguments in the
+The launch slice admits only agy 1.5.30 (profile `agy-1.5.30-restricted`; any other
+version returns `agy-restricted-policy-unverified`) with fixed `acp --sandbox` arguments in the
 canonical caller cwd and the provider's default home directories. The launcher's
 `HOME` selects the provider home. The launcher canonicalizes and verifies that
 directory and pins it for the bridge and its child. The bridge
@@ -110,7 +111,7 @@ and [the launch decision](https://github.com/sympoies/nils-cli/issues/4392).
 
 The launcher checks inherited settings before the version probe and again in
 the held bridge before ACP starts. An unverified configuration returns
-`agy-restricted-config-unverified`. The checked surfaces for agy 1.5.22 are
+`agy-restricted-config-unverified`. The checked surfaces for agy 1.5.30 are
 
 - Workspace directories from the canonical caller cwd through the nearest Git
   root, or through the filesystem root outside a checkout. The launch refuses `.agents`, `.agent`, `_agents`, and
@@ -125,10 +126,30 @@ the held bridge before ACP starts. An unverified configuration returns
   `$schema`, `agentMode` (the empty value or `plan`), `toolPermission`
   (`request-review` or `strict`), and `permissions` with string arrays
   `ask` and `deny` and an empty `allow` array. The file may omit reviewed
-  keys. A malformed file, unknown keys or values, and unverified directory or
+  keys. The file may also hold the keys agy writes by default (listed below).
+  A malformed file, unknown keys or values, and unverified directory or
   file ownership fail closed. The check opens only the settings file.
   [CLI settings](https://antigravity.google/docs/cli/reference) and
   [permission rules](https://antigravity.google/docs/cli-permissions)
+
+The default keys in that settings file are admitted because none widens
+capability. `colorScheme` and `model` are strings that select the theme and the
+default model. `statusLine` has `type`, `command` and `enabled`, and `command`
+must be empty because a command would run. `trustedWorkspaces` is a string
+array whose trust only gates workspace-local hooks, agents, plugins and skills,
+which the workspace check above already requires to be absent. `useG1Credits`
+is admitted only as `false`.
+
+Google AI credits stay off by admission, not by an override: `agy acp` in
+1.5.30 has no per-process settings flag or credits option, and the launcher
+never writes the provider's settings. A settings file with `useG1Credits: true`
+is refused at launch, again in the held bridge, and before every prompt the
+bridge forwards (the initial prompt and each guarded send), so a later edit to
+true stops the bridge before that prompt is written. An absent key keeps the
+vendor default of off. The check reads the saved file, so a setting changed only in
+provider memory without being saved is a residual risk. A started session records the verified state as
+`agy_acp_credits: "disabled"` in the runtime record, and the launch publishes
+no other value.
 
 Admit only a verified restricted profile initially. Require sandboxing and
 effective restrictions on file writes, shell execution and external tools.

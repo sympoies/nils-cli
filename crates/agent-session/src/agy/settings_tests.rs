@@ -73,16 +73,7 @@ fn any_allow_rule_refuses() {
 
 #[test]
 fn every_known_vendor_key_outside_the_list_refuses() {
-    for key in [
-        "trustedWorkspaces",
-        "gcp",
-        "model",
-        "colorScheme",
-        "hooks",
-        "mcpServers",
-        "plugins",
-        "unknown",
-    ] {
+    for key in ["gcp", "hooks", "mcpServers", "plugins", "unknown"] {
         let contents = serde_json::json!({ (key): "synthetic-value" }).to_string();
         assert_refused(&contents);
     }
