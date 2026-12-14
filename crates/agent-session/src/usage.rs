@@ -325,11 +325,17 @@ impl Entry {
         }
         self.stale = true;
         self.windows.clear();
-        self.note = self
+        let reason_note = self
             .reason
-            .map(|reason| reason_message(self.provider, reason))
-            .or(self.note)
-            .or(Some(self.provider.expired_note()));
+            .map(|reason| reason_message(self.provider, reason));
+        // Agy keeps its own fixed note (for example "not installed"); Codex and
+        // Claude notes follow their reason.
+        self.note = if self.provider == Provider::Agy {
+            self.note.or(reason_note)
+        } else {
+            reason_note.or(self.note)
+        }
+        .or(Some(self.provider.expired_note()));
     }
 
     fn to_json(&self) -> Value {

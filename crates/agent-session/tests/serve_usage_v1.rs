@@ -397,6 +397,7 @@ fn assert_agy_unknown(body: &Value, reason: &str, message: &str) {
     assert_eq!(entry["updated_at"], Value::Null);
     assert_eq!(entry["reason_code"], reason);
     assert_eq!(entry["error"], message);
+    assert_eq!(entry["note"], message);
 }
 
 #[test]

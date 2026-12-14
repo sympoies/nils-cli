@@ -7,11 +7,12 @@
 //! projected, or enabled.
 
 use nils_common::provider_usage::ProviderUsageReason;
-use serde_json::{Number, Value};
+use serde_json::Value;
 
 use super::{
     Entry, HELPER_OUTPUT_LIMIT, HELPER_TIMEOUT, HelperError, HelperOutput, MAX_WINDOWS, Provider,
-    Refresh, epoch_field, helper_failure, now_epoch, percent_field, run_helper, safe_token, window,
+    Refresh, codex_window, epoch_field, helper_failure, now_epoch, percent_field, run_helper,
+    safe_token,
 };
 
 const AGY_USAGE_ARGS: &[&str] = &["usage", "--format", "json"];
@@ -38,28 +39,14 @@ fn not_installed() -> Entry {
     entry
 }
 
+/// A window uses the codex/claude label grammar (`Weekly` or a duration such as
+/// `5h`), so raw agy text never reaches a response; others are dropped.
 fn agy_window(raw: &Value) -> Option<Value> {
-    let label = raw.get("label").and_then(Value::as_str)?;
-    if label.is_empty() || label.len() > 64 || !label.bytes().all(|b| (0x20..0x7f).contains(&b)) {
-        return None;
-    }
-    let used = percent_field(raw.get("used_percent"))?;
-    let key: String = label
-        .to_ascii_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let minutes = raw
-        .get("window_minutes")
-        .and_then(Value::as_u64)
-        .map(Number::from);
-    Some(window(
-        &key,
-        label,
-        Some(used),
-        minutes,
+    codex_window(
+        raw.get("label"),
+        percent_field(raw.get("used_percent")),
         epoch_field(raw.get("reset_at_epoch")),
-    ))
+    )
 }
 
 fn success_entry(data: &Value, now: i64) -> Entry {
@@ -126,5 +113,49 @@ pub(super) fn refresh() -> Refresh {
         Ok(output) => parse(&output, now_epoch()),
         Err(HelperError::Spawn) => Refresh::Completed(vec![not_installed()]),
         Err(error) => Refresh::Failed(helper_failure(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn output(value: Value) -> HelperOutput {
+        HelperOutput {
+            status: Some(0),
+            stdout: serde_json::to_vec(&value).unwrap(),
+        }
+    }
+
+    #[test]
+    fn hostile_window_labels_never_reach_the_entry() {
+        let data = json!({"windows": [
+            {"label": "tok-abc123 who@host", "used_percent": 10, "reset_at_epoch": 4102462800_i64},
+            {"label": "5h", "used_percent": 25, "reset_at_epoch": 4102462800_i64}
+        ]});
+        let Refresh::Completed(entries) = parse(
+            &output(json!({"schema_version": AGY_USAGE_SCHEMA, "ok": true, "data": data})),
+            2_000_000_000,
+        ) else {
+            panic!("usage discarded");
+        };
+        let text = serde_json::to_string(&entries[0].windows).unwrap();
+        assert!(
+            !text.contains("tok-abc123") && !text.contains("who@host"),
+            "{text}"
+        );
+        assert_eq!(entries[0].windows.len(), 1);
+        assert_eq!(entries[0].windows[0]["key"], "5h");
+    }
+
+    #[test]
+    fn an_upstream_timeout_is_a_timeout_reason() {
+        let failure = json!({"schema_version": AGY_USAGE_SCHEMA, "ok": false,
+            "error": {"code": "upstream-timeout", "message": "SECRET-MARKER"}});
+        assert!(matches!(
+            parse(&output(failure), 0),
+            Refresh::Failed(ProviderUsageReason::Timeout)
+        ));
     }
 }

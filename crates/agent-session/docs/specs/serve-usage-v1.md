@@ -81,17 +81,18 @@ Empty or unknown names return `400 invalid-query` with the allowed values.
 - Agy contributes one entry from `agy-cli usage --format json` (schema `cli.agy-cli.usage.v1`) when
   selected with `?providers=agy`, with the same entry and window shape. `agy-cli` reports only the
   active agy login, so the entry has `account: "active"`, `label: "Agy"`, and `reset_credits: null`;
-  per-profile entries follow once `agy-cli` can list profiles. `key` is the lowercased window label
-  with non-alphanumerics replaced by `-`, and `window_minutes` and `resets_at` come from the CLI (null
-  when absent). AI credits are never read, projected, or enabled, and reading usage starts no paid
-  request.
+  per-profile entries follow once `agy-cli` can list profiles. Window labels follow the Codex grammar
+  (`Weekly` or a duration such as `5h`); `key`, `label`, and `window_minutes` derive from it and
+  `resets_at` comes from the CLI. Other labels are dropped, so raw agy text never reaches a response.
+  AI credits are never read, projected, or enabled, and reading usage starts no paid request.
 - An agy failure is an explicit unknown state, never an empty window list that reads as 0
   percent: `ok: false`, `stale: true`, `windows: []`, `updated_at: null`, with a fixed `error` and
   `note` and one of these `reason_code` values:
   `auth_required` ("Sign in to Agy to view usage.", agy not signed in),
   `service_unavailable` ("Agy is not installed." when `agy` or `agy-cli` is missing; otherwise "Agy
   usage is unavailable right now." for a read failure, malformed output, or an unexpected schema), or
-  `timeout`. A successful read with no usable windows is `ok: true`, `stale: true` with the note "Agy
+  `timeout`. `account` is null when `agy-cli` failed to run, timed out, or returned an unusable
+  document (a read error), and `"active"` otherwise. A successful read with no usable windows is `ok: true`, `stale: true` with the note "Agy
   usage returned no windows.". The slot uses the same caching as Codex. The synthetic
   `agy-usage-*.json` CLI outputs and `edge-usage-agy*.json` projections under
   `tests/fixtures/usage-v1/` pin the success and unknown shapes.
