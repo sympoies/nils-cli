@@ -722,6 +722,16 @@ cancel request is never replayed, and a failed receipt read never fails the
 command. GitLab is unsupported. Use `--dry-run` to check the fences without
 cancelling.
 
+To free a runner pool, cancel a queued or waiting run at the current head with a
+stated reason; the reason is posted as a comment on the PR so the author can rerun:
+
+```bash
+forge-cli --repo example/widget run cancel 42 --pr 7 --expected-head "$EXPECTED_HEAD" \
+  --current-head --reason "urgent fix needs the runner"
+```
+
+An `in_progress` current-head run is refused unless `--force-running` is also given.
+
 For fenced CI reruns and attempt/job receipts, see the
 [run rerun contract](docs/specs/forge-run-rerun-v1.md).
 

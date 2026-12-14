@@ -49,6 +49,13 @@ struct Receipt {
     cancel_requested: bool,
     receipt_error: Option<String>,
     url: String,
+    // Present only for `--current-head`, so the superseded receipt is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment_error: Option<String>,
 }
 
 pub fn run(
@@ -82,7 +89,11 @@ pub fn run(
         READ_TIMEOUT,
         OP,
     )?;
+    let reason = validated_reason(&args)?;
     fence(&before, &pr, &args)?;
+    if args.current_head && before.status != "completed" {
+        refuse_uncancellable_status(&before.status, args.force_running)?;
+    }
     let text = |p: &Receipt| {
         println!(
             "run {}: {} ({}/{})",
@@ -110,6 +121,9 @@ pub fn run(
             cancel_requested: false,
             receipt_error: None,
             url: before.html_url,
+            reason: None,
+            comment_url: None,
+            comment_error: None,
         };
         return Ok(emit_success(schema, receipt, format, text));
     }
@@ -139,8 +153,24 @@ pub fn run(
         cancel_requested: true,
         receipt_error: None,
         url: before.html_url,
+        reason: reason.clone(),
+        comment_url: None,
+        comment_error: None,
     };
     observe(&runner, &ctx, &run_path, &args, &mut receipt);
+    if let Some(reason) = &reason {
+        // The cancel already happened; a failed or skipped comment is reported
+        // in the receipt and never replays the cancel. Only a confirmed cancel
+        // is announced to the PR.
+        match receipt.outcome {
+            "cancelled" => match post_comment(&runner, &ctx, repo, args.pr, reason) {
+                Ok(url) => receipt.comment_url = Some(url),
+                Err(error) => receipt.comment_error = Some(error.kind().to_owned()),
+            },
+            "pending" => receipt.comment_error = Some("cancel_pending".to_owned()),
+            _ => receipt.comment_error = Some("run_not_cancelled".to_owned()),
+        }
+    }
     Ok(emit_success(schema, receipt, format, text))
 }
 
@@ -171,7 +201,15 @@ fn fence(run: &Run, pr: &Value, args: &RunCancelArgs) -> Result<(), ForgeError> 
             "run does not belong to the requested pull request",
         ));
     }
-    if run.head_sha.eq_ignore_ascii_case(&args.expected_head) {
+    let at_current_head = run.head_sha.eq_ignore_ascii_case(&args.expected_head);
+    if args.current_head && !at_current_head {
+        return Err(invalid(
+            OP,
+            "run_not_current_head",
+            "--current-head requires a run at the expected head",
+        ));
+    }
+    if !args.current_head && at_current_head {
         return Err(invalid(
             OP,
             "run_is_current_head",
@@ -179,6 +217,70 @@ fn fence(run: &Run, pr: &Value, args: &RunCancelArgs) -> Result<(), ForgeError> 
         ));
     }
     Ok(())
+}
+
+fn refuse_uncancellable_status(status: &str, force_running: bool) -> Result<(), ForgeError> {
+    match status {
+        "queued" | "waiting" => Ok(()),
+        "in_progress" if force_running => Ok(()),
+        "in_progress" => Err(invalid(
+            OP,
+            "run_in_progress",
+            "a current-head run in progress needs --force-running",
+        )),
+        _ => Err(invalid(
+            OP,
+            "run_status_not_cancellable",
+            "a current-head run can be cancelled only while queued or waiting",
+        )),
+    }
+}
+
+/// The reason for a current-head cancel, checked after the reads and before any write.
+fn validated_reason(args: &RunCancelArgs) -> Result<Option<String>, ForgeError> {
+    let Some(reason) = args.reason.as_deref() else {
+        return Ok(None);
+    };
+    let reason = reason.trim();
+    if reason.is_empty() || reason.len() > 2000 {
+        return Err(invalid(
+            OP,
+            "reason_invalid",
+            "reason must contain 1 to 2000 bytes",
+        ));
+    }
+    if crate::backend::redact_tokens(reason) != reason {
+        return Err(invalid(
+            OP,
+            "reason_invalid",
+            "reason must not contain credentials",
+        ));
+    }
+    write::guard_text(reason, "reason")?;
+    Ok(Some(reason.to_owned()))
+}
+
+fn post_comment(
+    runner: &impl BackendRunner,
+    ctx: &ProviderContext,
+    repo: &str,
+    pr: u64,
+    reason: &str,
+) -> Result<String, ForgeError> {
+    let mut argv: Vec<std::ffi::OsString> = vec!["api".into()];
+    ctx.push_github_api_hostname(&mut argv);
+    argv.extend([
+        format!("repos/{repo}/issues/{pr}/comments").into(),
+        "--method".into(),
+        "POST".into(),
+        "--raw-field".into(),
+        format!("body=Cancelled a workflow run on the current head; rerun it when ready. Reason: {reason}").into(),
+        "--jq".into(),
+        ".html_url".into(),
+    ]);
+    let call = crate::backend::BackendCall::new(crate::backend::BackendProgram::Gh, argv);
+    let out = runner.run_with_timeout(&call, Some(READ_TIMEOUT))?;
+    Ok(out.stdout.trim().to_owned())
 }
 
 fn observe(

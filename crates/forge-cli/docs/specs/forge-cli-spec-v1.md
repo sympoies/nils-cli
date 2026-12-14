@@ -484,6 +484,24 @@ no-op success with outcome `already_completed`. A run from a deleted fork,
 where the provider reports a null head repository or branch, is refused by the
 same ownership fence rather than as an invalid response.
 
+`run cancel <run-id> --pr <number> --expected-head <sha> --current-head
+--reason "<text>"` instead cancels a run at the current head, for a maintainer
+freeing a runner pool:
+
+- The run head must equal `--expected-head` (`run_not_current_head`).
+- The run must be `queued` or `waiting`. An `in_progress` run is refused with
+  `run_in_progress` unless `--force-running` is also given; any other
+  non-completed status is refused with `run_status_not_cancellable`.
+- `--reason` (1 to 2000 bytes, no credentials) and `--force-running` require
+  `--current-head`.
+- After the single cancel request, the reason is posted as a short pull request
+  comment, only when the run is confirmed cancelled.
+- The receipt adds `reason`, `comment_url` and `comment_error`. A failed
+  comment, or a skipped one (`cancel_pending`, `run_not_cancelled`), is reported
+  there and never replays the cancel.
+- Without `--current-head` the superseded-only behaviour and receipt are
+  unchanged.
+
 The guard is not atomic with the write: the pull request is read after the
 run and immediately before the single `POST .../actions/runs/<run-id>/cancel`
 request, but a push landing between that read and the write cannot be
