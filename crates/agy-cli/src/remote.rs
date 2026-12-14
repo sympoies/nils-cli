@@ -22,8 +22,8 @@ const TOKEN_FIELDS: [&str; 4] = ["access_token", "token_type", "expiry", "expire
 /// Top-level non-secret fields kept next to `token`.
 const META_FIELDS: [&str; 2] = ["auth_method", "id_token_email"];
 
-/// An exported access token must stay valid at least this long.
-const MIN_REMAINING_SECONDS: i64 = 600;
+/// By default an exported access token must stay valid at least this long.
+pub const DEFAULT_MARGIN_SECONDS: i64 = 600;
 /// agy refreshes an expiring login when it runs a command; allow it time.
 const REFRESH_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -94,8 +94,8 @@ fn read_live_json() -> Result<Value, &'static str> {
 ///
 /// agy refreshes the live login only when it runs, so an idle authority holds
 /// an expired access token. Export therefore runs one agy command to refresh
-/// an expiring token first, and refuses to hand out one that stays expiring.
-pub fn export(access_only: bool) -> i32 {
+/// a token expiring within `margin` seconds, and refuses one that stays so.
+pub fn export(access_only: bool, margin: i64) -> i32 {
     let fail = |message: &str| {
         eprintln!("agy-remote-export: {message}");
         1
@@ -108,14 +108,16 @@ pub fn export(access_only: bool) -> i32 {
         Ok(value) => value,
         Err(message) => return fail(message),
     };
-    if remaining_seconds(&live).is_some_and(|left| left < MIN_REMAINING_SECONDS) {
+    if remaining_seconds(&live).is_some_and(|left| left < margin) {
         let _ = crate::invoke_within(&["usage", "--json"], REFRESH_DEADLINE);
         live = match read_live_json() {
             Ok(value) => value,
             Err(message) => return fail(message),
         };
-        if remaining_seconds(&live).is_some_and(|left| left < MIN_REMAINING_SECONDS) {
-            return fail("the access token is expired or expiring and agy could not refresh it");
+        if remaining_seconds(&live).is_some_and(|left| left < margin) {
+            return fail(
+                "authority login expired or expiring; sign in with agy on the authority host",
+            );
         }
     }
     let payload = sanitize(live);

@@ -115,6 +115,9 @@ enum RemoteCommand {
         /// Required: never print a refresh token
         #[arg(long)]
         access_only: bool,
+        /// Refresh, or refuse, a token that expires within this many seconds
+        #[arg(long, value_name = "seconds", default_value_t = remote::DEFAULT_MARGIN_SECONDS)]
+        margin: i64,
     },
 }
 
@@ -288,8 +291,12 @@ fn run_account(command: Auth) -> i32 {
         Auth::Remove { yes, format, name } => account::remove(&name, yes, format.is_json()),
         Auth::Current { format } => account::current(format.is_json()),
         Auth::Remote {
-            command: RemoteCommand::Export { access_only },
-        } => Ok(remote::export(access_only)),
+            command:
+                RemoteCommand::Export {
+                    access_only,
+                    margin,
+                },
+        } => Ok(remote::export(access_only, margin)),
         Auth::Remote {
             command:
                 RemoteCommand::Pull {

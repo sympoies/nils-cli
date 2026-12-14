@@ -232,6 +232,26 @@ fn export_refreshes_an_expired_login_first_or_refuses_it() {
     assert_eq!((code, stdout.as_str()), (1, ""));
     assert!(!stderr.contains("fixture-expired-access"));
 
+    // A near-expiry token (inside the default margin) is refused the same way.
+    expired["token"]["expiry"] =
+        json!((jiff::Timestamp::now() + std::time::Duration::from_secs(60)).to_string());
+    env.login("authority", &expired);
+    let (code, stdout, _) = env.run("authority", &["auth", "remote", "export", "--access-only"]);
+    assert_eq!((code, stdout.as_str()), (1, ""));
+    // A smaller margin accepts it without running agy.
+    let (code, ..) = env.run(
+        "authority",
+        &[
+            "auth",
+            "remote",
+            "export",
+            "--access-only",
+            "--margin",
+            "10",
+        ],
+    );
+    assert_eq!(code, 0);
+
     // The fake agy refreshes the live login when it runs `usage`.
     fs::write(
         env.dir.path().join("authority/refreshed"),

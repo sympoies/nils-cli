@@ -373,12 +373,16 @@ _agy__cli() {
             return 0
             ;;
         agy__cli__auth__remote__export)
-            opts="-h --access-only --help"
+            opts="-h --access-only --margin --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --margin)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;

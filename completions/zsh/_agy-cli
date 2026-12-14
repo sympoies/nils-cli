@@ -116,6 +116,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 ;;
 (export)
 _arguments "${_arguments_options[@]}" : \
+'--margin=[Refresh, or refuse, a token that expires within this many seconds]:seconds:_default' \
 '--access-only[Required\: never print a refresh token]' \
 '-h[Print help]' \
 '--help[Print help]' \
