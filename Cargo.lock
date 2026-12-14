@@ -2292,11 +2292,14 @@ dependencies = [
 name = "nils-agy-cli"
 version = "1.47.2"
 dependencies = [
+ "anyhow",
  "clap",
  "clap_complete",
  "jiff 1.1.1",
  "nils-common",
+ "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 

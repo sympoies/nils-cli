@@ -47,6 +47,7 @@ pub mod provider_usage;
 pub mod rate_limits;
 pub mod rate_limits_ansi;
 pub mod redact;
+pub mod refresh_lock;
 pub mod runtime_compat;
 #[cfg(unix)]
 pub mod secret_file_lock;
