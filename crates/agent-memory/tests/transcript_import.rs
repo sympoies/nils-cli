@@ -446,17 +446,19 @@ fn a_final_with_new_text_supersedes_an_empty_interrupt_row() {
     assert_eq!(second.total_written(), 0);
 }
 
-/// Ids published in the spec's `expected-keys.json` (spec fixtures copied
-/// verbatim; the transcripts are synthetic).
+/// Ids published in the spec's `expected-keys.json`, derived from the spec's
+/// own (synthetic) transcripts.
 #[test]
 fn ids_match_the_spec_expected_keys() {
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/specs/fixtures/conversation-archive-v1");
     let spec = |name: &str| {
-        fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/spec")
-                .join(name),
-        )
-        .unwrap()
+        let path = if name.ends_with(".json") {
+            root.join(name)
+        } else {
+            root.join("transcripts").join(name)
+        };
+        fs::read_to_string(path).unwrap()
     };
     let expected: Value = serde_json::from_str(&spec("expected-keys.json")).unwrap();
     let id_of = |name: &str| {
