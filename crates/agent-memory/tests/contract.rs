@@ -47,7 +47,7 @@ fn each_invalid_fixture_is_rejected() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 7);
+    assert_eq!(checked, 8);
 }
 
 #[test]

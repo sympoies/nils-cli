@@ -221,6 +221,17 @@ pub fn validate(row: &Value) -> Result<(), Vec<String>> {
             }
         }
     }
+    // The dedup key of a peer or notice row is built from `source.msg_id`.
+    if matches!(
+        object.get("cls").and_then(Value::as_str),
+        Some("peer" | "notice")
+    ) && !object
+        .get("source")
+        .and_then(|source| source.get("msg_id"))
+        .is_some_and(Value::is_string)
+    {
+        errors.push("peer and notice rows require a string `source.msg_id`".into());
+    }
     if let Some(images) = object.get("images") {
         errors.extend(image_errors(images));
     }
