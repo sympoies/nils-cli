@@ -1,0 +1,447 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use agent_memory::transcript_import::{Harness, ImportOptions, Owner, Row, Source, import, parse};
+use pretty_assertions::assert_eq;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/transcripts")
+        .join(name)
+}
+
+fn text(name: &str) -> String {
+    fs::read_to_string(fixture(name)).unwrap()
+}
+
+/// Test redactor: masks `sk-` tokens, mirroring the writer's contract of
+/// returning the redacted text and the number of replacements.
+fn redact(input: &str) -> (String, u32) {
+    let mut out = Vec::new();
+    let mut count = 0;
+    for word in input.split(' ') {
+        if let Some(rest) = word.strip_prefix("token=sk-") {
+            let _ = rest;
+            out.push("token=[REDACTED]".to_string());
+            count += 1;
+        } else {
+            out.push(word.to_string());
+        }
+    }
+    (out.join(" "), count)
+}
+
+fn owner() -> Owner {
+    Owner {
+        role: "builder".into(),
+        session_id: "sess-1".into(),
+        host: "host-a".into(),
+        account: Some("acct-1".into()),
+    }
+}
+
+fn key(harness: &str, session: &str, msg: &str, cls: &str) -> String {
+    let digest = Sha256::digest(format!("{harness}|{session}|{msg}|{cls}"));
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn summary(rows: &[Row]) -> Vec<(String, String)> {
+    rows.iter()
+        .map(|r| (r.cls.clone(), r.text.clone()))
+        .collect()
+}
+
+/// Spec text key: first 16 hex of sha256 of the trimmed raw text.
+fn text_key(text: &str) -> String {
+    let digest = Sha256::digest(text.trim().as_bytes());
+    digest
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()[..16]
+        .to_string()
+}
+
+fn human_key(harness: &str, session: &str, turn: &str, text: &str) -> String {
+    key(
+        harness,
+        session,
+        &format!("{turn}#{}", text_key(text)),
+        "human",
+    )
+}
+
+fn pair(cls: &str, text: &str) -> (String, String) {
+    (cls.to_string(), text.to_string())
+}
+
+#[test]
+fn claude_extracts_human_and_final_only() {
+    let rows = parse(
+        Harness::Claude,
+        &[&text("claude-main.jsonl")],
+        &owner(),
+        redact,
+    );
+    assert_eq!(
+        summary(&rows),
+        vec![
+            pair("human", "first question"),
+            pair("final", "first answer"),
+            pair("human", "second question token=[REDACTED]"),
+            pair("human", "queued follow-up"),
+            pair("final", "second final answer"),
+        ]
+    );
+    let all = serde_json::to_string(&rows).unwrap();
+    for banned in [
+        "THINKING",
+        "TOOL-INPUT",
+        "TOOL-RESULT",
+        "META-ROW",
+        "COMPACT-SUMMARY",
+        "SIDECHAIN",
+        "let me look",
+        "second answer part",
+    ] {
+        assert!(!all.contains(banned), "leaked {banned}");
+    }
+    let final_row = &rows[4];
+    assert_eq!(final_row.harness, "claude");
+    assert_eq!(final_row.model.as_deref(), Some("claude-test-1"));
+    assert_eq!(final_row.effort.as_deref(), Some("medium"));
+    assert_eq!(final_row.account.as_deref(), Some("acct-1"));
+    assert_eq!(final_row.turn_id, "p-2");
+    assert_eq!(final_row.ts, "2026-12-01T10:02:00.000Z");
+    assert_eq!(rows[0].capture, "import");
+    assert_eq!(rows[0].role, "builder");
+}
+
+#[test]
+fn redaction_is_applied_and_counted() {
+    let rows = parse(
+        Harness::Claude,
+        &[&text("claude-main.jsonl")],
+        &owner(),
+        redact,
+    );
+    assert_eq!(rows[2].redactions, 1);
+    assert_eq!(rows[0].redactions, 0);
+    assert!(!serde_json::to_string(&rows).unwrap().contains("sk-fixture"));
+}
+
+#[test]
+fn rotated_claude_files_yield_no_duplicates() {
+    let rows = parse(
+        Harness::Claude,
+        &[&text("claude-main.jsonl"), &text("claude-rotated.jsonl")],
+        &owner(),
+        redact,
+    );
+    let mut ids: Vec<_> = rows.iter().map(|r| r.id.clone()).collect();
+    let total = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), total);
+    assert_eq!(total, 7);
+}
+
+#[test]
+fn codex_keeps_final_answer_with_turn_context() {
+    let rows = parse(
+        Harness::Codex,
+        &[&text("codex-rollout.jsonl")],
+        &owner(),
+        redact,
+    );
+    assert_eq!(
+        summary(&rows),
+        vec![
+            pair("human", "codex question"),
+            pair("final", "codex final answer"),
+            pair("human", "second codex question"),
+            pair("human", "added codex message"),
+            pair("final", "second codex answer"),
+        ]
+    );
+    assert_eq!(rows[1].model.as_deref(), Some("gpt-test"));
+    assert_eq!(rows[1].effort.as_deref(), Some("xhigh"));
+    assert_eq!(rows[4].effort.as_deref(), Some("low"));
+    assert_eq!(rows[1].turn_id, "turn-1");
+    assert_eq!(rows[1].id, key("codex", "prov-codex-1", "turn-1", "final"));
+    let all = serde_json::to_string(&rows).unwrap();
+    assert!(!all.contains("COMMENTARY") && !all.contains("REASONING"));
+}
+
+fn claude_source(files: &[&str], owner: Option<Owner>) -> Source {
+    Source {
+        harness: Harness::Claude,
+        owner,
+        files: files.iter().map(|f| fixture(f)).collect(),
+    }
+}
+
+fn options(dir: &TempDir, dry_run: bool) -> ImportOptions {
+    ImportOptions {
+        archive_dir: dir.path().to_path_buf(),
+        host: "host-a".into(),
+        since: None,
+        dry_run,
+    }
+}
+
+fn read_ids(path: &Path) -> Vec<String> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<Value>(l).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn import_routes_rows_by_role_and_utc_month_and_is_idempotent() {
+    let dir = TempDir::new().unwrap();
+    let sources = [claude_source(
+        &["claude-main.jsonl", "claude-rotated.jsonl"],
+        Some(owner()),
+    )];
+    let first = import(&sources, &options(&dir, false), redact).unwrap();
+    assert_eq!(first.total_written(), 7);
+    assert_eq!(first.unowned, 0);
+    let dec = dir.path().join("builder/2026-12.host-a.jsonl");
+    let jan = dir.path().join("builder/2027-01.host-a.jsonl");
+    assert_eq!(read_ids(&dec).len(), 5);
+    assert_eq!(read_ids(&jan).len(), 2);
+    let before = fs::read(&dec).unwrap();
+
+    let second = import(&sources, &options(&dir, false), redact).unwrap();
+    assert_eq!(second.total_written(), 0);
+    assert_eq!(second.total_skipped(), 7);
+    assert_eq!(fs::read(&dec).unwrap(), before);
+}
+
+#[test]
+fn import_does_not_append_turns_live_capture_already_wrote() {
+    let dir = TempDir::new().unwrap();
+    let live = dir.path().join("builder/2026-12.host-a.jsonl");
+    fs::create_dir_all(live.parent().unwrap()).unwrap();
+    let live_id = human_key("claude", "prov-claude-1", "p-1", "first question");
+    fs::write(
+        &live,
+        format!("{{\"v\":1,\"id\":\"{live_id}\",\"capture\":\"hook\"}}\n"),
+    )
+    .unwrap();
+    let report = import(
+        &[claude_source(&["claude-main.jsonl"], Some(owner()))],
+        &options(&dir, false),
+        redact,
+    )
+    .unwrap();
+    assert_eq!(report.total_written(), 4);
+    assert_eq!(report.total_skipped(), 1);
+    let ids = read_ids(&live);
+    assert_eq!(ids.iter().filter(|i| **i == live_id).count(), 1);
+}
+
+#[test]
+fn unowned_transcripts_are_counted_and_dry_run_writes_nothing() {
+    let dir = TempDir::new().unwrap();
+    let sources = [
+        claude_source(&["claude-main.jsonl"], None),
+        claude_source(&["claude-rotated.jsonl"], Some(owner())),
+    ];
+    let dry = import(&sources, &options(&dir, true), redact).unwrap();
+    assert_eq!(dry.unowned, 1);
+    assert!(dry.total_written() > 0, "dry run still reports counts");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    let real = import(&sources, &options(&dir, false), redact).unwrap();
+    assert_eq!(real.unowned, 1);
+    assert_eq!(real.total_written(), dry.total_written());
+}
+
+#[test]
+fn since_filters_older_rows() {
+    let dir = TempDir::new().unwrap();
+    let mut opts = options(&dir, false);
+    opts.since = Some("2027-01-01".into());
+    let report = import(
+        &[claude_source(
+            &["claude-main.jsonl", "claude-rotated.jsonl"],
+            Some(owner()),
+        )],
+        &opts,
+        redact,
+    )
+    .unwrap();
+    assert_eq!(report.total_written(), 2);
+}
+
+#[test]
+fn archive_files_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    import(
+        &[claude_source(&["claude-main.jsonl"], Some(owner()))],
+        &options(&dir, false),
+        redact,
+    )
+    .unwrap();
+    let file = dir.path().join("builder/2026-12.host-a.jsonl");
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(file.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+}
+
+#[test]
+fn codex_skips_turns_live_capture_already_wrote() {
+    let dir = TempDir::new().unwrap();
+    let live = dir.path().join("builder/2026-12.host-a.jsonl");
+    fs::create_dir_all(live.parent().unwrap()).unwrap();
+    let live_id = key("codex", "prov-codex-1", "turn-1", "final");
+    fs::write(
+        &live,
+        format!("{{\"id\":\"{live_id}\",\"cls\":\"final\",\"text\":\"codex final answer\"}}\n"),
+    )
+    .unwrap();
+    let source = Source {
+        harness: Harness::Codex,
+        owner: Some(owner()),
+        files: vec![fixture("codex-rollout.jsonl")],
+    };
+    let report = import(&[source], &options(&dir, false), redact).unwrap();
+    assert_eq!(report.total_written(), 4);
+    assert_eq!(report.total_skipped(), 1);
+}
+
+#[test]
+fn keys_follow_the_spec_turn_component() {
+    let rows = parse(
+        Harness::Claude,
+        &[&text("claude-main.jsonl")],
+        &owner(),
+        redact,
+    );
+    // human: <turn id>#<text key>; final: the turn id. Never the message id.
+    assert_eq!(
+        rows[0].id,
+        human_key("claude", "prov-claude-1", "p-1", "first question")
+    );
+    assert_eq!(rows[1].id, key("claude", "prov-claude-1", "p-1", "final"));
+    assert_eq!(rows[4].id, key("claude", "prov-claude-1", "p-2", "final"));
+    // The queued prompt is its own human row of the nearest preceding turn.
+    assert_eq!(
+        rows[3].id,
+        human_key("claude", "prov-claude-1", "p-2", "queued follow-up")
+    );
+    assert_ne!(rows[2].id, rows[3].id);
+    assert_eq!(rows[3].turn_id, "p-2");
+}
+
+#[test]
+fn every_row_carries_harness_and_agent_fields() {
+    let rows = parse(
+        Harness::Codex,
+        &[&text("codex-rollout.jsonl")],
+        &owner(),
+        redact,
+    );
+    for row in &rows {
+        let value = serde_json::to_value(row).unwrap();
+        assert_eq!(value["harness"], "codex");
+        assert_eq!(value["v"], 1);
+        assert!(value["ts"].as_str().unwrap().ends_with('Z'));
+    }
+    let human = serde_json::to_value(&rows[0]).unwrap();
+    assert_eq!(human["who"], Value::Null);
+    assert_eq!(human["source"]["kind"], "terminal");
+    let unknown = serde_json::to_value(&rows[1]).unwrap();
+    assert_eq!(unknown["model"], "gpt-test");
+}
+
+#[test]
+fn unsafe_role_lands_under_unassigned() {
+    let dir = TempDir::new().unwrap();
+    let mut o = owner();
+    o.role = "../escape".into();
+    import(
+        &[claude_source(&["claude-main.jsonl"], Some(o))],
+        &options(&dir, false),
+        redact,
+    )
+    .unwrap();
+    assert!(dir.path().join("_unassigned/2026-12.host-a.jsonl").exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn copied_rows_keep_their_origin_session_and_unattributed_rows_are_counted() {
+    let parsed = agent_memory::transcript_import::parse_counted(
+        Harness::Claude,
+        &[&text("claude-forked.jsonl")],
+        &owner(),
+        redact,
+    );
+    assert_eq!(parsed.unattributed, 1);
+    assert_eq!(
+        summary(&parsed.rows),
+        vec![
+            pair("human", "copied question"),
+            pair("final", "copied answer"),
+            pair("human", "question after resume"),
+            pair("final", "answer after resume"),
+        ]
+    );
+    assert_eq!(
+        parsed.rows[0].id,
+        human_key("claude", "prov-claude-0", "p-0", "copied question")
+    );
+    assert_eq!(
+        parsed.rows[1].id,
+        key("claude", "prov-claude-0", "p-0", "final")
+    );
+    assert_eq!(
+        parsed.rows[3].id,
+        key("claude", "prov-claude-1", "p-6", "final")
+    );
+    let all = serde_json::to_string(&parsed.rows).unwrap();
+    assert!(!all.contains("ORPHAN") && !all.contains("/clear"));
+}
+
+#[test]
+fn a_final_with_new_text_supersedes_an_empty_interrupt_row() {
+    let dir = TempDir::new().unwrap();
+    let live = dir.path().join("builder/2026-12.host-a.jsonl");
+    fs::create_dir_all(live.parent().unwrap()).unwrap();
+    let id = key("claude", "prov-claude-1", "p-1", "final");
+    fs::write(
+        &live,
+        format!("{{\"id\":\"{id}\",\"cls\":\"final\",\"text\":\"\"}}\n"),
+    )
+    .unwrap();
+    let sources = [claude_source(&["claude-main.jsonl"], Some(owner()))];
+    let first = import(&sources, &options(&dir, false), redact).unwrap();
+    assert_eq!(
+        first.total_written(),
+        5,
+        "final appended beside the empty one"
+    );
+    let second = import(&sources, &options(&dir, false), redact).unwrap();
+    assert_eq!(second.total_written(), 0);
+}
