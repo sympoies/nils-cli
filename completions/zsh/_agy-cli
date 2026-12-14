@@ -89,6 +89,70 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
+(remote)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_agy-cli__subcmd__auth__subcmd__remote_commands" \
+"*::: :->remote" \
+&& ret=0
+
+    case $state in
+    (remote)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:agy-cli-auth-remote-command-$line[1]:"
+        case $line[1] in
+            (pull)
+_arguments "${_arguments_options[@]}" : \
+'--ssh=[SSH destination of the token authority]:host:_default' \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--access-only[Required\: never transfer a refresh token]' \
+'--write-active[Required\: write the pulled login as the live login]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(export)
+_arguments "${_arguments_options[@]}" : \
+'--access-only[Required\: never print a refresh token]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_agy-cli__subcmd__auth__subcmd__remote__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:agy-cli-auth-remote-help-command-$line[1]:"
+        case $line[1] in
+            (pull)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(export)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 ":: :_agy-cli__subcmd__auth__subcmd__help_commands" \
@@ -120,6 +184,30 @@ _arguments "${_arguments_options[@]}" : \
 (current)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
+;;
+(remote)
+_arguments "${_arguments_options[@]}" : \
+":: :_agy-cli__subcmd__auth__subcmd__help__subcmd__remote_commands" \
+"*::: :->remote" \
+&& ret=0
+
+    case $state in
+    (remote)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:agy-cli-auth-help-remote-command-$line[1]:"
+        case $line[1] in
+            (pull)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(export)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
 ;;
 (help)
 _arguments "${_arguments_options[@]}" : \
@@ -266,6 +354,30 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(remote)
+_arguments "${_arguments_options[@]}" : \
+":: :_agy-cli__subcmd__help__subcmd__auth__subcmd__remote_commands" \
+"*::: :->remote" \
+&& ret=0
+
+    case $state in
+    (remote)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:agy-cli-help-auth-remote-command-$line[1]:"
+        case $line[1] in
+            (pull)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(export)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
         esac
     ;;
 esac
@@ -339,6 +451,7 @@ _agy-cli__subcmd__auth_commands() {
 'use:Install a saved profile (name, name.json, email or email local part)' \
 'remove:Remove a saved profile' \
 'current:Report which saved profile the live login matches' \
+'remote:Distribute the login access-only over SSH' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'agy-cli auth commands' commands "$@"
@@ -356,6 +469,7 @@ _agy-cli__subcmd__auth__subcmd__help_commands() {
 'use:Install a saved profile (name, name.json, email or email local part)' \
 'remove:Remove a saved profile' \
 'current:Report which saved profile the live login matches' \
+'remote:Distribute the login access-only over SSH' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'agy-cli auth help commands' commands "$@"
@@ -369,6 +483,24 @@ _agy-cli__subcmd__auth__subcmd__help__subcmd__current_commands() {
 _agy-cli__subcmd__auth__subcmd__help__subcmd__help_commands() {
     local commands; commands=()
     _describe -t commands 'agy-cli auth help help commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__help__subcmd__remote_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__help__subcmd__remote_commands() {
+    local commands; commands=(
+'pull:Pull an access-only login over SSH and make it the live login' \
+'export:Print the live login'\''s access-only payload for SSH transport' \
+    )
+    _describe -t commands 'agy-cli auth help remote commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__help__subcmd__remote__subcmd__export_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__help__subcmd__remote__subcmd__export_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth help remote export commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__help__subcmd__remote__subcmd__pull_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__help__subcmd__remote__subcmd__pull_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth help remote pull commands' commands "$@"
 }
 (( $+functions[_agy-cli__subcmd__auth__subcmd__help__subcmd__remove_commands] )) ||
 _agy-cli__subcmd__auth__subcmd__help__subcmd__remove_commands() {
@@ -389,6 +521,49 @@ _agy-cli__subcmd__auth__subcmd__help__subcmd__status_commands() {
 _agy-cli__subcmd__auth__subcmd__help__subcmd__use_commands() {
     local commands; commands=()
     _describe -t commands 'agy-cli auth help use commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__remote_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__remote_commands() {
+    local commands; commands=(
+'pull:Pull an access-only login over SSH and make it the live login' \
+'export:Print the live login'\''s access-only payload for SSH transport' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'agy-cli auth remote commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__remote__subcmd__export_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__remote__subcmd__export_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth remote export commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__remote__subcmd__help_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__remote__subcmd__help_commands() {
+    local commands; commands=(
+'pull:Pull an access-only login over SSH and make it the live login' \
+'export:Print the live login'\''s access-only payload for SSH transport' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'agy-cli auth remote help commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__remote__subcmd__help__subcmd__export_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__remote__subcmd__help__subcmd__export_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth remote help export commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__remote__subcmd__help__subcmd__help_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__remote__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth remote help help commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__remote__subcmd__help__subcmd__pull_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__remote__subcmd__help__subcmd__pull_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth remote help pull commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__auth__subcmd__remote__subcmd__pull_commands] )) ||
+_agy-cli__subcmd__auth__subcmd__remote__subcmd__pull_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli auth remote pull commands' commands "$@"
 }
 (( $+functions[_agy-cli__subcmd__auth__subcmd__remove_commands] )) ||
 _agy-cli__subcmd__auth__subcmd__remove_commands() {
@@ -435,6 +610,7 @@ _agy-cli__subcmd__help__subcmd__auth_commands() {
 'use:Install a saved profile (name, name.json, email or email local part)' \
 'remove:Remove a saved profile' \
 'current:Report which saved profile the live login matches' \
+'remote:Distribute the login access-only over SSH' \
     )
     _describe -t commands 'agy-cli help auth commands' commands "$@"
 }
@@ -442,6 +618,24 @@ _agy-cli__subcmd__help__subcmd__auth_commands() {
 _agy-cli__subcmd__help__subcmd__auth__subcmd__current_commands() {
     local commands; commands=()
     _describe -t commands 'agy-cli help auth current commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__auth__subcmd__remote_commands] )) ||
+_agy-cli__subcmd__help__subcmd__auth__subcmd__remote_commands() {
+    local commands; commands=(
+'pull:Pull an access-only login over SSH and make it the live login' \
+'export:Print the live login'\''s access-only payload for SSH transport' \
+    )
+    _describe -t commands 'agy-cli help auth remote commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__auth__subcmd__remote__subcmd__export_commands] )) ||
+_agy-cli__subcmd__help__subcmd__auth__subcmd__remote__subcmd__export_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli help auth remote export commands' commands "$@"
+}
+(( $+functions[_agy-cli__subcmd__help__subcmd__auth__subcmd__remote__subcmd__pull_commands] )) ||
+_agy-cli__subcmd__help__subcmd__auth__subcmd__remote__subcmd__pull_commands() {
+    local commands; commands=()
+    _describe -t commands 'agy-cli help auth remote pull commands' commands "$@"
 }
 (( $+functions[_agy-cli__subcmd__help__subcmd__auth__subcmd__remove_commands] )) ||
 _agy-cli__subcmd__help__subcmd__auth__subcmd__remove_commands() {

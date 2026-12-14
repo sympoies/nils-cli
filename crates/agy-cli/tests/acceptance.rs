@@ -490,37 +490,6 @@ fn partial_model_list_warning_describes_unrecognized_lines() {
 }
 
 #[test]
-fn signed_out_over_ssh_on_a_keychain_host_is_keychain_locked() {
-    let dir = setup();
-    let status = |keychain: &str, ssh: bool| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_agy-cli"));
-        cmd.env_clear()
-            .env("HOME", dir.path())
-            .env("AGY_CLI_BIN", dir.path().join("agy"))
-            .env("AGY_AUTH_KEYCHAIN", keychain)
-            .env("FAKE_USAGE", "{}")
-            .env("FAKE_LOGOUT", "1")
-            .args(["auth", "status", "--format", "json"]);
-        if ssh {
-            cmd.env("SSH_CONNECTION", "192.0.2.1 1 192.0.2.2 22");
-        }
-        let out = cmd.output().unwrap();
-        assert_eq!(out.status.code(), Some(0));
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
-    };
-    let locked = status("on", true);
-    assert_eq!(locked["login_state"], "keychain-locked");
-    assert!(locked["logged_in"].is_null());
-    assert!(locked["hint"].is_string());
-    let local = status("on", false);
-    assert_eq!(local["login_state"], "logged-out");
-    assert!(local["hint"].is_string());
-    let linux = status("off", true);
-    assert_eq!(linux["login_state"], "logged-out");
-    assert!(linux["hint"].is_null());
-}
-
-#[test]
 fn logged_in_without_a_signed_in_line_has_unknown_email() {
     let dir = setup();
     let out = Command::new(env!("CARGO_BIN_EXE_agy-cli"))

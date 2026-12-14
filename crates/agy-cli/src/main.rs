@@ -1,6 +1,6 @@
 mod account;
-mod keychain;
 mod prompt_segment;
+mod remote;
 mod store;
 
 use std::io::Write;
@@ -86,6 +86,35 @@ enum Auth {
     Current {
         #[arg(long, value_enum, default_value_t)]
         format: OutputFormat,
+    },
+    /// Distribute the login access-only over SSH.
+    Remote {
+        #[command(subcommand)]
+        command: RemoteCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum RemoteCommand {
+    /// Pull an access-only login over SSH and make it the live login.
+    Pull {
+        /// SSH destination of the token authority
+        #[arg(long, value_name = "host")]
+        ssh: String,
+        /// Required: never transfer a refresh token
+        #[arg(long)]
+        access_only: bool,
+        /// Required: write the pulled login as the live login
+        #[arg(long)]
+        write_active: bool,
+        #[arg(long, value_enum, default_value_t)]
+        format: OutputFormat,
+    },
+    /// Print the live login's access-only payload for SSH transport.
+    Export {
+        /// Required: never print a refresh token
+        #[arg(long)]
+        access_only: bool,
     },
 }
 
@@ -258,6 +287,18 @@ fn run_account(command: Auth) -> i32 {
         Auth::Use { format, target } => account::use_profile(&target, format.is_json()),
         Auth::Remove { yes, format, name } => account::remove(&name, yes, format.is_json()),
         Auth::Current { format } => account::current(format.is_json()),
+        Auth::Remote {
+            command: RemoteCommand::Export { access_only },
+        } => Ok(remote::export(access_only)),
+        Auth::Remote {
+            command:
+                RemoteCommand::Pull {
+                    ssh,
+                    access_only,
+                    write_active,
+                    format,
+                },
+        } => remote::pull(&ssh, access_only, write_active, format.is_json()),
     };
     result.unwrap_or_else(|error| {
         eprintln!("agy-cli: {error}");
@@ -282,13 +323,20 @@ fn run_prompt_segment(args: PromptSegmentArgs) -> i32 {
     }
 }
 
+/// Makes agy keep its login in the token file instead of the macOS Keychain.
+/// Source: the agy 1.5.30 binary; confirmed by the live check in the PR.
+pub(crate) const FILE_TOKEN_STORAGE_ENV: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+
 type ResultValue = Result<Value, (&'static str, &'static str, i32)>;
 pub(crate) fn invoke(args: &[&str]) -> Result<Output, (&'static str, &'static str, i32)> {
     let bin = std::env::var_os("AGY_CLI_BIN")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "agy".into());
     let mut command = Command::new(bin);
-    command.args(args).stdin(Stdio::null());
+    command
+        .args(args)
+        .env(FILE_TOKEN_STORAGE_ENV, "1")
+        .stdin(Stdio::null());
     output_with_limits(&mut command, Duration::from_secs(3), 64 * 1024).map_err(|e| match e {
         ProcessOutputError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
             ("not-installed", "agy is not installed", 69)
@@ -328,7 +376,7 @@ fn auth() -> ResultValue {
     let version = match invoke(&["--version"]) {
         Err(("not-installed", _, _)) => {
             return Ok(
-                json!({"installed": false, "version": null, "logged_in": null, "login_state": null, "email": null, "provider": null, "hint": null}),
+                json!({"installed": false, "version": null, "logged_in": null, "login_state": null, "email": null, "provider": null}),
             );
         }
         result => result?,
@@ -347,17 +395,7 @@ fn auth() -> ResultValue {
         if !combined_text(&usage).contains("Please sign in") {
             return Err(("provider-failed", "agy command failed", 1));
         }
-        if keychain::locked_by_ssh() {
-            return Ok(auth_value(
-                version,
-                None,
-                "keychain-locked",
-                None,
-                Some(LOCKED_HINT),
-            ));
-        }
-        let hint = keychain::enabled().then_some(LOGGED_OUT_HINT);
-        return Ok(auth_value(version, Some(false), "logged-out", None, hint));
+        return Ok(auth_value(version, Some(false), "logged-out", None));
     }
     parse_usage(&usage)?;
     // `agy login --status` reports the account; the token file is never opened.
@@ -365,21 +403,17 @@ fn auth() -> ResultValue {
         .ok()
         .filter(|output| output.status.success())
         .and_then(|output| parse_signed_in(&combined_text(&output)));
-    Ok(auth_value(version, Some(true), "logged-in", account, None))
+    Ok(auth_value(version, Some(true), "logged-in", account))
 }
-const LOCKED_HINT: &str = "The login Keychain is locked over ssh; unlock it or run locally.";
-const LOGGED_OUT_HINT: &str =
-    "On macOS agy reports signed out when the login Keychain is locked; check locally.";
 fn auth_value(
     version: &str,
     logged_in: Option<bool>,
     state: &str,
     account: Option<(String, String)>,
-    hint: Option<&str>,
 ) -> Value {
     let (email, provider) = account.unzip();
     json!({"installed": true, "version": version, "logged_in": logged_in, "login_state": state,
-        "email": email, "provider": provider, "hint": hint})
+        "email": email, "provider": provider})
 }
 pub(crate) fn combined_text(output: &Output) -> String {
     format!(
@@ -564,15 +598,9 @@ fn print_text(name: &str, value: &Value) {
                     None => "unknown",
                 }
             );
-            if value["login_state"] == "keychain-locked" {
-                println!("Keychain: locked");
-            }
             println!("Email: {}", value["email"].as_str().unwrap_or("unknown"));
             if let Some(provider) = value["provider"].as_str() {
                 println!("Provider: {provider}");
-            }
-            if let Some(hint) = value["hint"].as_str() {
-                println!("Hint: {hint}");
             }
         }
         "models" => {

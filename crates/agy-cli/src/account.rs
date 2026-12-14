@@ -191,9 +191,7 @@ fn restore(previous: Option<&Login>) {
             let _ = store::write_live(login);
         }
         None => {
-            if store::Storage::current() == store::Storage::File
-                && let Some(path) = store::token_file()
-            {
+            if let Some(path) = store::token_file() {
                 let _ = std::fs::remove_file(path);
             }
         }
@@ -237,14 +235,6 @@ pub fn use_profile(target: &str, output_json: bool) -> Result<i32> {
         Ok(profile) => profile,
         Err(error) => return store_fail(&out, error),
     };
-    if profile.login.storage != store::Storage::current() {
-        return out.fail(
-            "storage-mismatch",
-            "agy-cli: the profile was saved on a host with a different login storage",
-            None,
-            1,
-        );
-    }
     // Keep the previous login restorable, then install and verify the new one.
     if let Some(previous) = &previous {
         let kept = Profile {
