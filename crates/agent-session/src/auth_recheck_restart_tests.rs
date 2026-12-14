@@ -91,6 +91,7 @@ fn operator_recheck_restarts_failed_runtime_after_newer_publication() {
         "auth_failed"
     );
     super::super::guarded_send::assert_submitted(&context, tmp.path(), &tmux, &replacement);
+    super::super::guarded_send::assert_retained_after_tick(&context, &tmux, &replacement);
 }
 
 #[test]
@@ -314,4 +315,79 @@ fn operator_recheck_restart_cancels_a_queued_switch_and_keeps_the_bound_account(
             .as_deref(),
         Some("alpha")
     );
+}
+
+fn queue_switch(context: &CliContext, record: &mut SessionRecord) {
+    record.extra.insert(
+        "claude_account_next".into(),
+        json!({
+            "schema_version":"agent-session.claude-account-next.v1", "account":"beta",
+            "revision":3, "state":"queued", "updated_at":"2030-01-01T00:00:00Z"
+        }),
+    );
+    crate::write_session_record(context, record).unwrap();
+}
+
+/// A refused recheck keeps an operator's queued switch: only a restart that
+/// replaces the runtime consumes the cancellation.
+#[test]
+fn operator_recheck_refusals_keep_a_queued_switch() {
+    let lock = GlobalStateLock::new();
+    for scenario in ["composer_draft", "operation_lock_held"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let _broker = broker(tmp.path(), &lock);
+        let context = context(tmp.path());
+        let tmux = fake_tmux(tmp.path());
+        let mut record = quarantined(&context, tmp.path(), &tmux);
+        queue_switch(&context, &mut record);
+        publish(tmp.path(), 2);
+        let _held = (scenario == "operation_lock_held").then(|| {
+            crate::coordination::lock_private_store(&context, &format!("auth-recovery-{ID}.lock"))
+                .unwrap()
+        });
+        if scenario == "composer_draft" {
+            fs::write(
+                tmp.path().join("screen"),
+                "────────────────────\n❯ synthetic draft\n────────────────────\n  status\n",
+            )
+            .unwrap();
+        }
+        let before = log(tmp.path());
+        let stores_before = stores(&context);
+        let error = operator_recheck(&context, &tmux).unwrap_err();
+        let details = error.details().unwrap();
+        if scenario == "composer_draft" {
+            assert_eq!(details["state"], "restart_deferred", "{scenario}");
+            assert_eq!(
+                details["blocking_reason"], "composer_not_empty",
+                "{scenario}"
+            );
+        } else {
+            assert_eq!(details["state"], "recovery_in_progress", "{scenario}");
+        }
+        assert_eq!(details["restart_performed"], false, "{scenario}");
+        assert_eq!(stores(&context), stores_before, "{scenario}");
+        assert_no_lifecycle_effects(tmp.path(), &before);
+    }
+}
+
+#[test]
+fn operator_recheck_inside_its_own_session_defers_without_effects() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = broker(tmp.path(), &lock);
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    quarantined(&context, tmp.path(), &tmux);
+    publish(tmp.path(), 2);
+    let _inside = EnvGuard::set(&lock, "AGENT_SESSION_ID", ID);
+    let before = log(tmp.path());
+    let stores_before = stores(&context);
+    let error = operator_recheck(&context, &tmux).unwrap_err();
+    let details = error.details().unwrap();
+    assert_eq!(details["state"], "restart_deferred");
+    assert_eq!(details["blocking_reason"], "turn_busy");
+    assert_eq!(details["restart_performed"], false);
+    assert_eq!(stores(&context), stores_before);
+    assert_no_lifecycle_effects(tmp.path(), &before);
 }

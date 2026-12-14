@@ -41,8 +41,8 @@ pub(super) fn admit(
     record: &SessionRecord,
     tmux: &Path,
     may_restart: bool,
-    last_published_at: Option<String>,
-) -> Result<Step, CliError> {
+    last_published_at: &Option<String>,
+) -> Result<(), CliError> {
     match super::claude_idle::blocking_reason(context, record, tmux, may_restart) {
         Some(reason) => Err(recheck::adoption_required(
             &record.id,
@@ -57,7 +57,7 @@ pub(super) fn admit(
                 _ => "session_status_unknown",
             }),
         )),
-        None => Ok(Step::Restart { last_published_at }),
+        None => Ok(()),
     }
 }
 
@@ -87,16 +87,23 @@ pub(super) fn restart(
                 ),
                 _ => error,
             })?;
-    let last_published_at =
-        match super::claude_switch_locked(context, id, account, expected, tmux, may_restart)? {
+    let (last_published_at, restore) =
+        match super::claude_switch_locked(context, id, account, expected, tmux, may_restart, true)?
+        {
             Step::Done(switch) => return Ok(*switch),
-            Step::Restart { last_published_at } => last_published_at,
+            Step::Restart {
+                last_published_at,
+                restore,
+            } => (last_published_at, restore),
         };
-    let failed = |cause: &str| restart_failed(id, cause, last_published_at.as_deref());
+    let failed = |cause: &str| restart_failed(id, cause, last_published_at.as_deref(), true);
     let replacement = match crate::restart::auth_recovery::same_account(context, id, expected, tmux)
     {
         Ok(replacement) => replacement,
         Err(error) => {
+            if let Some(original) = restore {
+                restore_queued_switch(context, &original)?;
+            }
             return Err(match deferred(&error) {
                 Some(reason) => recheck::adoption_required(
                     id,
@@ -104,7 +111,14 @@ pub(super) fn restart(
                     last_published_at.as_deref(),
                     Some(reason),
                 ),
-                None => failed(error.code()),
+                // Only an error carrying a restart receipt got as far as
+                // requesting the provider's exit.
+                None => restart_failed(
+                    id,
+                    error.code(),
+                    last_published_at.as_deref(),
+                    error.details().is_some_and(|d| d.get("receipt").is_some()),
+                ),
             });
         }
     };
@@ -166,7 +180,30 @@ fn deferred(error: &CliError) -> Option<&'static str> {
     }
 }
 
-fn restart_failed(id: &str, cause: &str, last_published_at: Option<&str>) -> CliError {
+/// A refused restart leaves the queued switch the recheck cancelled for it.
+/// The record is written back exactly as it was, but only while the
+/// cancellation is its sole change; a stopped or replaced runtime keeps it.
+fn restore_queued_switch(context: &CliContext, original: &SessionRecord) -> Result<(), CliError> {
+    let _record_lock = crate::acquire_session_record_lock(context, &original.id)?;
+    let mut current = load_session_record(context, &original.id)?;
+    current.updated_at.clone_from(&original.updated_at);
+    if let Some(queued) = original.extra.get("claude_account_next") {
+        current
+            .extra
+            .insert("claude_account_next".into(), queued.clone());
+    }
+    if serde_json::to_value(&current).ok() == serde_json::to_value(original).ok() {
+        crate::write_session_record(context, original)?;
+    }
+    Ok(())
+}
+
+fn restart_failed(
+    id: &str,
+    cause: &str,
+    last_published_at: Option<&str>,
+    restart_performed: bool,
+) -> CliError {
     CliError::data(
         "claude-account-recheck-refused",
         "the same-account restart did not reach a ready replacement that is free of authentication quarantine; the incident was left unchanged",
@@ -174,7 +211,7 @@ fn restart_failed(id: &str, cause: &str, last_published_at: Option<&str>) -> Cli
             "id": id,
             "reason": "same_account_restart_failed",
             "state": "restart_failed",
-            "restart_performed": true,
+            "restart_performed": restart_performed,
             "last_published_at": last_published_at,
             "cause": cause,
         })),

@@ -43,11 +43,15 @@ pub(crate) struct ClaudeSwitch {
     pub(crate) auth_recheck: Option<auth_recheck::AuthRecheck>,
 }
 
-/// Where `claude_switch_locked` left the switch. A required restart writes
-/// nothing under the record lock; it runs after the lock is released.
+/// Where `claude_switch_locked` left the switch. A required restart runs
+/// after the record lock is released. `restore` is the record as it was
+/// before the restart's pass wrote the cancellation of a queued switch.
 pub(crate) enum Step {
     Done(Box<ClaudeSwitch>),
-    Restart { last_published_at: Option<String> },
+    Restart {
+        last_published_at: Option<String>,
+        restore: Option<Box<SessionRecord>>,
+    },
 }
 
 pub(crate) fn run_account(context: &CliContext, args: AccountArgs) -> i32 {
@@ -166,9 +170,12 @@ pub(crate) fn claude_switch(
         expected_session_incarnation,
         tmux_bin,
         may_restart,
+        false,
     )? {
         Step::Done(switch) => Ok(*switch),
-        Step::Restart { last_published_at } => auth_recheck::restart(
+        Step::Restart {
+            last_published_at, ..
+        } => auth_recheck::restart(
             context,
             id,
             account,
@@ -180,6 +187,8 @@ pub(crate) fn claude_switch(
     }
 }
 
+/// `restarting` is the recheck's pass under the auth-recovery operation lock,
+/// right before its restart; only that pass writes for a required restart.
 fn claude_switch_locked(
     context: &CliContext,
     id: &str,
@@ -187,6 +196,7 @@ fn claude_switch_locked(
     expected_session_incarnation: &str,
     tmux_bin: &Path,
     may_restart: bool,
+    restarting: bool,
 ) -> Result<Step, CliError> {
     let _record_lock = crate::acquire_session_record_lock(context, id)?;
     let mut record = load_session_record(context, id)?;
@@ -198,7 +208,7 @@ fn claude_switch_locked(
             Some(json!({ "id": id })),
         ));
     }
-    let stored = record.extra.clone();
+    let stored = record.clone();
     crate::claude_account::queue_next(&mut record, account)?;
     let mut auth_recheck = None;
     if !crate::claude_account::has_queued_next(&record) {
@@ -214,20 +224,19 @@ fn claude_switch_locked(
                 ));
             }
             crate::auth_incident::recheck::Outcome::RestartRequired { last_published_at } => {
-                let step = auth_recheck::admit(
-                    context,
-                    &record,
-                    tmux_bin,
-                    may_restart,
-                    last_published_at,
-                )?;
+                auth_recheck::admit(context, &record, tmux_bin, may_restart, &last_published_at)?;
                 // Re-selecting the bound account cancelled any queued switch.
-                // Persist that first, so the relaunch keeps the bound account.
-                if record.extra != stored {
+                // Persist that just before the restart, so the relaunch keeps
+                // the bound account; a restart that is refused restores it.
+                let restore = (restarting && record.extra != stored.extra).then(|| stored.into());
+                if restore.is_some() {
                     record.updated_at = jiff::Timestamp::now().to_string();
                     write_session_record(context, &record)?;
                 }
-                return Ok(step);
+                return Ok(Step::Restart {
+                    last_published_at,
+                    restore,
+                });
             }
         }
     }
