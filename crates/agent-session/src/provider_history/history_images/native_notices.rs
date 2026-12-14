@@ -231,8 +231,9 @@ fn clear_card_binding(
             // Only the conversation's first human row can be the card; context the
             // provider injects ahead of it, and the `/clear` command row that opens
             // the conversation, are not a person's prompt.
-            let logical = crate::notice::launch::paste_inner(&text).unwrap_or(&text);
-            if logical.len() == receipt.bytes && sha256(logical.as_bytes()) == receipt.sha256 {
+            if let Some(logical) =
+                crate::notice::launch::receipt_text(&text, receipt.bytes, &receipt.sha256)
+            {
                 let digest = sha256(crate::provider_prompt::native_notice::payload(&line));
                 return Some((offset, logical.to_owned(), digest));
             }
