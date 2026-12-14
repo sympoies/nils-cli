@@ -32,7 +32,7 @@ ignored by readers. Required fields on every row:
 | `speaker` | string | `user` or `agent`. |
 | `who` | string or null | User rows: the sender label, either a configured operator name or the sender session id for peer mail; `null` when unattributed. Agent rows: `null`. |
 | `cls` | string | `human`, `peer`, `notice` or `final`. |
-| `source` | object | `{ "kind": <string>, "msg_id": <string or null> }`. `kind` is `terminal`, `console`, `telegram`, `mailbox`, `notice` or another transport label. `msg_id` is the mailbox or notice message id when one exists. |
+| `source` | object | `{ "kind": <string>, "msg_id": <string or null> }`. `kind` is `terminal`, `console`, `telegram`, `mailbox`, `notice` or another transport label. `msg_id` is the mailbox or notice message id. It is required (not null) for `peer` and `notice` rows, whose dedup key is built from it. |
 | `text` | string | The user text, or the agent's final answer for the turn, after redaction. |
 | `capture` | string | `hook`, `bridge`, `reconcile` or `import`. |
 | `redactions` | integer | Number of redactions applied to `text`, `0` or more. |
@@ -103,8 +103,8 @@ and the provider transcript. The provider message id is never an input.
   and in the row's `turn_id` field. A reconciler cannot match such a row; it may
   coexist with a reconciled duplicate. This is the only fallback.
 - **Text key:** the first 16 hex characters of the SHA-256 of the row's raw
-  text, trimmed of leading and trailing whitespace, before redaction and
-  truncation. It makes the key stable across redactor versions.
+  text, trimmed of leading and trailing characters with the Unicode
+  `White_Space` property (Rust `str::trim`), before redaction and truncation. It makes the key stable across redactor versions.
 - **Why `human` carries a text key:** one turn can hold several human rows (a
   queued prompt, or an extra Codex `user_message`). Keying them by content gives
   every row a distinct id, needs no counter shared between the live writer and
@@ -186,7 +186,11 @@ a copy that landed in an adjacent month never counts twice.
 ```text
 <archive dir>/<role>/<YYYY-MM>.<host>.jsonl
 <archive dir>/<role>/<YYYY-MM>.<host>.jsonl.zst
+<archive dir>/<role>/<YYYY-MM>.<host>.lock
 ```
+
+The `.lock` file is the per-month exclusive lock (see [Appending](#appending)).
+It holds no rows and readers ignore it.
 
 - The month comes from the row's UTC `ts`.
 - Directories are mode `0700` and files are mode `0600`.
@@ -227,8 +231,10 @@ line is a corrupt row: it is skipped and reported, and does not stop the read.
 
 Before every write, the existing secret redaction runs on `text` and the number
 of redactions is recorded in `redactions`. The raw value appears nowhere under
-the archive or spool directories. Redaction runs before the turn component
-fallback and before any truncation.
+the archive or spool directories. One order applies everywhere: the text key
+and the `text:<text key>` turn id are hashed from the raw trimmed text first
+(see [Dedup key](#dedup-key)), so ids never depend on the redactor; redaction
+then runs on the stored text, before truncation and before every write.
 
 ## Monthly close
 
@@ -271,8 +277,9 @@ Resolution order is environment variable, then config file, then default.
 - **Codex:** the prompt (hook `prompt`, else each notify `input-messages`
   element) writes a `human` row; the final answer (Stop `last_assistant_message`,
   else notify `last-assistant-message`) writes a `final` row. Hook and notify
-  for one turn share a key; the first row wins. `Interrupt` behaves as for
-  Claude.
+  for one turn share a key, so they are one record under
+  [Choosing one record](#choosing-one-record): the writer skips the second
+  `final` row when its text is identical. `Interrupt` behaves as for Claude.
 - Until send-origin attribution lands, user rows use `source.kind: "terminal"`
   and `who: null` when the origin is not known.
 - `human` and `final` rows with empty `text` are not written, except the
@@ -285,7 +292,7 @@ A contract test over the fixtures must:
 - accept every row of `rows-valid.jsonl` (all four `cls` values, an image
   reference, a `cancelled` row) and every required field;
 - reject each file under `invalid/` (missing `v`, `id` or `ts`; a `ts` without
-  milliseconds or not in UTC; an inline image; an unknown `cls`);
+  milliseconds or not in UTC; an inline image; an unknown `cls`; a `peer` row without `source.msg_id`);
 - derive each id in `expected-keys.json` from the listed payloads and
   transcripts;
 - treat `dedup-collision.jsonl` as one record with the first row winning, and
