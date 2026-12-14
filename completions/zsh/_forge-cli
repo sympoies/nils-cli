@@ -182,6 +182,7 @@ _arguments "${_arguments_options[@]}" : \
 '--label-catalog=[Validate labels against this catalog when \`--strict-labels\` is set]:PATH:_default' \
 '--test-first-evidence=[Head-bound evidence when \`\[test_first\].require\` is true and \`require_kinds\` selects this kind (default\: feature/bug). Tier A requires a meaningful red from the expected assertion, or a waiver. Tier B authors write acceptance criteria first and run stable-interface tests before merge. The gate checks the contract delta and passing focused validation. A red record is optional. Tier C uses repository checks only by default. Test-kind repairs and mixed changes require evidence when bug or test is selected]:DIR:_default' \
 '--supersedes=[Number of an earlier PR / MR this one supersedes. With \`--test-first-evidence\` pointing at that PR'\''s record, the gate verifies the record against the old head and admits this head when it differs from the old head only by default-branch merges; the link is added to the body]:PR:_default' \
+'--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -242,6 +243,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--add-label=[Add a label (repeatable)]:LABEL:_default' \
 '*--remove-label=[Remove a label (repeatable)]:LABEL:_default' \
 '*--add-reviewer=[Add a reviewer (repeatable)]:USER:_default' \
+'--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -260,6 +262,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 _arguments "${_arguments_options[@]}" : \
 '(--body-file)--body=[Comment body. Mutually exclusive with \`--body-file\`]:BODY:_default' \
 '--body-file=[Read comment body from a file. Use \`-\` for stdin]:PATH:_default' \
+'--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -305,6 +308,7 @@ request-changes\:"Record a request-changes outcome in the posted review comment"
 '--thread-file=[Create or validate review threads from a JSON array of actionable findings (max 50 threads; 16 KiB body each). Requires --submit-review when posting; may be inherited by \`validate\` without posting. Omit this for summary-only reviews. Repair findings, then resolve via \`pr review-threads resolve\`]:PATH:_default' \
 '--native-review-url=[Authoritative native review URL. Required with --metadata-only]:URL:_default' \
 '--native-review-author=[Expected GitHub login that authored the authoritative native review. Required with --metadata-only and verified by provider read-back before the personal-identity metadata breadcrumb is posted]:LOGIN:_default' \
+'--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -1528,6 +1532,7 @@ _arguments "${_arguments_options[@]}" : \
 '--body-file=[Read body from a file. Use \`-\` for stdin]:BODY_FILE:_default' \
 '*--label=[Add a label. Repeat to apply multiple labels]:NAME:_default' \
 '*--assignee=[Assign a user. Repeat to assign multiple]:LOGIN:_default' \
+'--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -1602,6 +1607,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--add-label=[Add a label. Repeat to add multiple. Accepts \`--label\` as a shorthand matching \`issue create --label\`]:NAME:_default' \
 '*--remove-label=[Remove a label. Repeat to remove multiple]:NAME:_default' \
 '*--add-assignee=[Add an assignee. Repeat to assign multiple]:LOGIN:_default' \
+'--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -1620,6 +1626,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 _arguments "${_arguments_options[@]}" : \
 '(--body-file)--body=[Comment body. Mutually exclusive with \`--body-file\`]:BODY:_default' \
 '--body-file=[Read body from a file. Use \`-\` for stdin]:BODY_FILE:_default' \
+'--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \

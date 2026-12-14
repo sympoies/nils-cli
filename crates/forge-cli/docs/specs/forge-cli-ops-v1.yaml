@@ -55,6 +55,10 @@ validations_catalog:
     rule: "posted title/body/comment text must not carry agent self-attribution: a generator marker (Generated with ... prose, claude.com/claude-code or claude.ai/code link) or a Co-Authored-By trailer naming the model family or noreply@anthropic.com; fenced blocks and inline code spans are stripped first so documenting the rule is allowed; forms shared with semantic-commit's claude-coauthor-trailer / claude-generated-marker rules; bypass with FORGE_CLI_ALLOW_AGENT_ATTRIBUTION=1"
     error_kind: agent_attribution_present
     exit: DATA
+  language_check:
+    rule: "when the user-global [language_check] policy is enabled and a rule or default selects en or zh-Hant for the resolved repository, authored titles and bodies (issue create|edit|comment, pr create|edit|comment, and pr review summaries and thread bodies) must match that language outside fenced blocks and quoted lines; checked before any provider call; --allow-language-mismatch <reason> lets one intentional write through and the reason is shown in the output warnings and recorded in the private identity audit"
+    error_kind: language_mismatch
+    exit: DATA
   worktree_clean:
     rule: "git status --porcelain is empty"
     error_kind: dirty_worktree
@@ -542,12 +546,14 @@ operations:
       - { name: --strict-labels, type: bool,          default: false }
       - { name: --test-first-evidence, type: path,    required: false } # required when the resolved evidence policy applies
       - { name: --supersedes,  type: integer,         required: false } # requires --test-first-evidence; verifies that record at the old PR head and admits a new head that adds only default-branch merges
+      - { name: --allow-language-mismatch, type: string, optional: true }
     validations:
       - branch_name
       - branch_kind_matches
       - title_length
       - no_local_path # title + body
       - no_agent_attribution # title + body
+      - language_check # configured repository language; --allow-language-mismatch "<reason>" lets one intentional write through
       - body_summary
       - body_test_plan
       - body_test_changes
@@ -643,10 +649,12 @@ operations:
       - { name: --add-label,    type: list<string>, default: [] }
       - { name: --remove-label, type: list<string>, default: [] }
       - { name: --add-reviewer, type: list<string>, default: [] }
+      - { name: --allow-language-mismatch, type: string, optional: true }
     validations:
       - title_length   # when --title supplied
       - no_local_path  # title when --title; body when --body / --body-file
       - no_agent_attribution # title when --title; body when --body / --body-file
+      - language_check # configured repository language; --allow-language-mismatch "<reason>" lets one intentional write through
       - body_summary   # when --body or --body-file supplied
       - body_test_plan # when --body or --body-file supplied
       - body_test_changes # when --body or --body-file supplied
@@ -661,9 +669,11 @@ operations:
       - { name: <id>,        type: integer, required: true }
       - { name: --body,      type: string,  required: false }
       - { name: --body-file, type: path,    required: false }
+      - { name: --allow-language-mismatch, type: string, optional: true }
     validations:
       - no_local_path # comment body
       - no_agent_attribution # comment body
+      - language_check # configured repository language; --allow-language-mismatch "<reason>" lets one intentional write through
     backends:
       github: { program: gh,   argv: [pr, comment, "{id}", --body, "{body_or_file}"] }
       gitlab: { program: glab, argv: [mr, note,    "{id}", --message, "{body_or_file}"] }
@@ -701,9 +711,11 @@ operations:
       - { name: --metadata-only, type: bool, default: false } # GitHub-only concise personal metadata for an already-published authoritative native review; requires --expected-head and conflicts with body/thread/submission flags.
       - { name: --native-review-url, type: string, required: false } # Required with --metadata-only and must identify this exact repo/PR's #pullrequestreview- object.
       - { name: --native-review-author, type: string, required: false } # Required with --metadata-only; exact expected App login, verified with provider read-back together with URL, decision state, and commit_id before mutation.
+      - { name: --allow-language-mismatch, type: string, optional: true }
     validations:
       - no_local_path # review comment body, thread spec bodies/paths, AND the generated issue mirror (lens values are user-controlled), validated before any post
       - no_agent_attribution # review comment body, thread spec bodies, AND the generated issue mirror, validated before any post (thread paths carry no prose)
+      - language_check # configured repository language; --allow-language-mismatch "<reason>" lets one intentional write through
       - no_escaped_control_markdown # review comment body, thread spec bodies/paths, AND the generated issue mirror, validated before any post
     # Op-specific error kinds:
     #   issue_required (DATA 65)       — --mirror-issue without --issue

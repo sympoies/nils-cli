@@ -5112,7 +5112,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__comment)
-            opts="-h --body --body-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            opts="-h --body --body-file --allow-language-mismatch --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5123,6 +5123,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --body-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --allow-language-mismatch)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -5212,7 +5216,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__create)
-            opts="-h --title --body --body-file --label --assignee --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            opts="-h --title --body --body-file --label --assignee --allow-language-mismatch --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5235,6 +5239,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --assignee)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --allow-language-mismatch)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -5274,7 +5282,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__edit)
-            opts="-h --title --body --body-file --add-label --remove-label --add-assignee --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            opts="-h --title --body --body-file --add-label --remove-label --add-assignee --allow-language-mismatch --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5301,6 +5309,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --add-assignee)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --allow-language-mismatch)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -7158,7 +7170,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__comment)
-            opts="-h --body --body-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            opts="-h --body --body-file --allow-language-mismatch --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7169,6 +7181,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --body-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --allow-language-mismatch)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -7300,7 +7316,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__create)
-            opts="-h --head --base --title --body --body-file --kind --no-draft --reviewer --label --label-catalog --strict-labels --test-first-evidence --supersedes --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            opts="-h --head --base --title --body --body-file --kind --no-draft --reviewer --label --label-catalog --strict-labels --test-first-evidence --supersedes --allow-language-mismatch --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7347,6 +7363,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --supersedes)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --allow-language-mismatch)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -7492,7 +7512,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__edit)
-            opts="-h --title --body --body-file --base --add-label --remove-label --add-reviewer --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            opts="-h --title --body --body-file --base --add-label --remove-label --add-reviewer --allow-language-mismatch --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7523,6 +7543,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --add-reviewer)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --allow-language-mismatch)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -8844,7 +8868,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review)
-            opts="-h --decision --comment --comment-file --lens --issue --mirror-issue --submit-review --expected-head --thread-file --recover-pending --specialist-report --metadata-only --native-review-url --native-review-author --format --remote --provider --host --repo --store-root --dry-run --caller-site --help validate edit help"
+            opts="-h --decision --comment --comment-file --lens --issue --mirror-issue --submit-review --expected-head --thread-file --recover-pending --specialist-report --metadata-only --native-review-url --native-review-author --allow-language-mismatch --format --remote --provider --host --repo --store-root --dry-run --caller-site --help validate edit help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8883,6 +8907,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --native-review-author)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --allow-language-mismatch)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

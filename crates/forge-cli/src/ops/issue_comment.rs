@@ -14,12 +14,14 @@ use serde::Serialize;
 
 use crate::backend::{BackendCall, BackendProgram, BackendRunner, DryRunPayload};
 use crate::cli::{BINARY, GlobalFlags, IssueCommentArgs};
-use crate::envelope::emit_success;
+use crate::envelope::{emit_success, emit_success_with_warnings};
 use crate::error::ForgeError;
 use crate::ops::issue_view;
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
 use crate::rate_limit::default_runner;
-use crate::validations::{no_agent_attribution, no_escaped_control_markdown, no_local_path};
+use crate::validations::{
+    language_check, no_agent_attribution, no_escaped_control_markdown, no_local_path,
+};
 
 const SCHEMA: &str = "issue.comment";
 const SCHEMA_VERSION: u32 = 1;
@@ -58,6 +60,13 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         remote_url_lookup,
     )?;
     let body = read_body(args.body.as_deref(), args.body_file.as_deref())?;
+    let language_mismatch_reason = language_check::check_write(
+        ctx.repo.as_deref(),
+        &[("body", &body)],
+        args.language.allow_language_mismatch.as_deref(),
+        "issue comment",
+        !global.dry_run,
+    )?;
     let call = build_guarded_comment_call(&ctx, args.id, &body)?;
 
     if global.dry_run {
@@ -76,13 +85,14 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     let url = comment_url
         .or_else(|| posted_comment_url(&view, &body))
         .unwrap_or_else(|| view.url.clone());
-    Ok(emit_success(
+    Ok(emit_success_with_warnings(
         schema_version_for(BINARY, SCHEMA, SCHEMA_VERSION),
         IssueCommentPayload {
             provider: view.provider,
             number: view.number,
             url,
         },
+        language_check::bypass_warnings(&language_mismatch_reason),
         format,
         render_text,
     ))
@@ -306,6 +316,7 @@ mod tests {
                 id,
                 body: body.map(str::to_string),
                 body_file: body_file.map(str::to_string),
+                language: Default::default(),
             }
         }
 

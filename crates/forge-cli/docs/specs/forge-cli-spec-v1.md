@@ -1036,6 +1036,7 @@ Violations map to `DATA 65` with one of these `data.error.kind` values:
 | `keep_branch_conflict`                     | 10                    |
 | `local_path_present`                       | 11                    |
 | `agent_attribution_present`                | 17                    |
+| `language_mismatch`                        | `DATA 65`             |
 | `pr_hold_active`                           | 19                    |
 | `invalid_hold_labels_config`               | 19                    |
 | `pr_hold_labels_unavailable`               | 19 (`UNAVAILABLE 69`) |
@@ -1586,6 +1587,29 @@ Hiragana, Katakana and Hangul. For `zh-Hant`, Han must account for more than
 half of alphabetic characters. A field with no eligible letters passes.
 This heuristic cannot distinguish Traditional and Simplified Chinese.
 The scanner reports the first conflicting line using one-based source lines.
+
+#### Provider-write enforcement
+
+With the policy enabled and a restricting rule selected for the resolved
+destination repository (including `--repo`), `issue create|edit|comment`,
+`pr create|edit|comment` and `pr review` check the authored title and body.
+`pr review` checks the summary and every `--thread-file` body together. The
+check runs before any provider call, including the base-branch lookup of
+`pr create`. Bodyless approvals, label-only edits and metadata-only
+breadcrumbs carry no authored prose and are unchanged.
+
+A mismatch exits `DATA 65` with `error.code = language_mismatch`. The details
+name the repository, the matched rule, the expected language, the field, the
+one-based line, a bounded redacted excerpt and the fix, which includes
+`pass --allow-language-mismatch "<reason>" if the other language is
+intentional (i18n, quoted text)`.
+
+`--allow-language-mismatch "<reason>"` lets that one invocation through. This
+is a normal path, not a failure: output is the ordinary success envelope plus
+the warning `language_mismatch_allowed: <reason>`, and the private identity
+audit gets one `language_mismatch_bypass` record. The reason never reaches the
+provider and is not counted as a call or a refusal. A blank, oversized or
+credential-shaped reason is rejected. Other guards still apply.
 
 ### `[review_handoff]` — retired coordinator takeover
 
