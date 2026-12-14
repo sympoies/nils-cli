@@ -1,8 +1,12 @@
-//! Map provider hook and notify payloads to archive rows.
+//! Map provider hook and notify payloads to archive rows (spec section
+//! "Capture rules"). Only the prompt and the final answer are read from a
+//! payload; nothing else in it, and nothing in the transcript, is stored.
 
+use jiff::Timestamp;
 use serde_json::Value;
 
-use crate::row::Row;
+use crate::key::{dedup_id, human_component, text_key};
+use crate::row::{Cls, Row, Source, Speaker};
 
 /// Session facts the payload does not carry.
 #[derive(Clone, Debug, Default)]
@@ -15,19 +19,192 @@ pub struct SessionContext {
     pub effort: Option<String>,
 }
 
-pub fn claude_hook(
-    _ctx: &SessionContext,
-    _event: &str,
-    _payload: &Value,
-    _now_ms: i64,
+pub fn claude_hook(ctx: &SessionContext, event: &str, payload: &Value, now_ms: i64) -> Vec<Row> {
+    hook_rows(ctx, "claude", event, payload, "prompt_id", now_ms)
+}
+
+pub fn codex_hook(ctx: &SessionContext, event: &str, payload: &Value, now_ms: i64) -> Vec<Row> {
+    hook_rows(ctx, "codex", event, payload, "turn_id", now_ms)
+}
+
+/// `agent-turn-complete`: each input message is a `human` row and the last
+/// assistant message is the `final` row.
+pub fn codex_notify(ctx: &SessionContext, payload: &Value, now_ms: i64) -> Vec<Row> {
+    if str_field(payload, "type") != Some("agent-turn-complete") {
+        return Vec::new();
+    }
+    let turn = str_field(payload, "turn-id");
+    let builder = Builder {
+        ctx,
+        harness: "codex",
+        provider_session_id: str_field(payload, "thread-id"),
+        turn,
+        ts: format_ts(now_ms),
+        model: str_field(payload, "model").map(str::to_string),
+        effort: effort_of(payload),
+    };
+    let mut rows = Vec::new();
+    if let Some(messages) = payload.get("input-messages").and_then(Value::as_array) {
+        for message in messages.iter().filter_map(Value::as_str) {
+            rows.extend(builder.human(message));
+        }
+    }
+    if let Some(answer) = str_field(payload, "last-assistant-message") {
+        rows.extend(builder.last(answer, "end_turn"));
+    }
+    rows
+}
+
+fn hook_rows(
+    ctx: &SessionContext,
+    harness: &'static str,
+    event: &str,
+    payload: &Value,
+    turn_key: &str,
+    now_ms: i64,
 ) -> Vec<Row> {
-    Vec::new()
+    // A hook inside a subagent never ends the main thread's turn.
+    if payload.get("agent_id").is_some() {
+        return Vec::new();
+    }
+    let builder = Builder {
+        ctx,
+        harness,
+        provider_session_id: str_field(payload, "session_id"),
+        turn: str_field(payload, turn_key),
+        ts: format_ts(now_ms),
+        model: str_field(payload, "model").map(str::to_string),
+        effort: effort_of(payload),
+    };
+    let message = str_field(payload, "last_assistant_message");
+    match event {
+        "UserPromptSubmit" => str_field(payload, "prompt")
+            .and_then(|prompt| builder.human(prompt))
+            .into_iter()
+            .collect(),
+        "Stop" => message
+            .and_then(|answer| builder.last(answer, "end_turn"))
+            .into_iter()
+            .collect(),
+        "Interrupt" => builder
+            .interrupt(message.unwrap_or(""))
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
-pub fn codex_hook(_ctx: &SessionContext, _event: &str, _payload: &Value, _now_ms: i64) -> Vec<Row> {
-    Vec::new()
+fn str_field<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
 }
 
-pub fn codex_notify(_ctx: &SessionContext, _payload: &Value, _now_ms: i64) -> Vec<Row> {
-    Vec::new()
+/// The effort level, whether the payload gives a string or `{level}`.
+fn effort_of(payload: &Value) -> Option<String> {
+    let value = payload.get("effort")?;
+    value
+        .as_str()
+        .or_else(|| value.get("level").and_then(Value::as_str))
+        .map(str::to_lowercase)
+        .filter(|level| !level.is_empty())
+}
+
+/// UTC RFC 3339 with exactly three fractional digits.
+fn format_ts(now_ms: i64) -> String {
+    Timestamp::from_millisecond(now_ms)
+        .unwrap_or(Timestamp::UNIX_EPOCH)
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+struct Builder<'a> {
+    ctx: &'a SessionContext,
+    harness: &'static str,
+    provider_session_id: Option<&'a str>,
+    turn: Option<&'a str>,
+    ts: String,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+impl Builder<'_> {
+    fn base(
+        &self,
+        cls: Cls,
+        speaker: Speaker,
+        turn_id: String,
+        component: String,
+        text: &str,
+    ) -> Row {
+        let key_session = self.provider_session_id.unwrap_or(&self.ctx.session_id);
+        Row {
+            v: 1,
+            id: dedup_id(self.harness, key_session, &component, cls),
+            ts: self.ts.clone(),
+            turn_id,
+            role: self
+                .ctx
+                .role
+                .clone()
+                .unwrap_or_else(|| "_unassigned".into()),
+            session_id: self.ctx.session_id.clone(),
+            provider_session_id: self.provider_session_id.map(str::to_string),
+            provider_msg_id: None,
+            host: self.ctx.host.clone(),
+            harness: self.harness.into(),
+            speaker,
+            who: None,
+            cls,
+            source: Source {
+                kind: "terminal".into(),
+                msg_id: None,
+            },
+            text: text.to_string(),
+            capture: "hook".into(),
+            redactions: 0,
+            model: None,
+            effort: None,
+            account: None,
+            stop_reason: None,
+            images: None,
+            truncated: None,
+        }
+    }
+
+    fn turn_id(&self, text: &str) -> String {
+        self.turn
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("text:{}", text_key(text)))
+    }
+
+    fn human(&self, text: &str) -> Option<Row> {
+        if text.trim().is_empty() {
+            return None;
+        }
+        let turn = self.turn_id(text);
+        let component = human_component(&turn, text);
+        Some(self.base(Cls::Human, Speaker::User, turn, component, text))
+    }
+
+    fn agent(&self, answer: &str, stop_reason: &str) -> Row {
+        let turn = self.turn_id(answer);
+        let mut row = self.base(Cls::Final, Speaker::Agent, turn.clone(), turn, answer);
+        row.model = self.model.clone().or_else(|| self.ctx.model.clone());
+        row.effort = self.effort.clone().or_else(|| self.ctx.effort.clone());
+        row.account = self.ctx.account.clone();
+        row.stop_reason = Some(stop_reason.into());
+        row
+    }
+
+    fn last(&self, answer: &str, stop_reason: &str) -> Option<Row> {
+        (!answer.trim().is_empty()).then(|| self.agent(answer, stop_reason))
+    }
+
+    /// An interrupt keeps whatever text the payload carries, even none.
+    fn interrupt(&self, text: &str) -> Option<Row> {
+        self.turn?;
+        Some(self.agent(text, "cancelled"))
+    }
 }

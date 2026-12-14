@@ -36,6 +36,7 @@ pub struct Source {
     pub msg_id: Option<String>,
 }
 
+/// An image stored by reference only.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Image {
     pub sha256: String,
@@ -77,14 +78,193 @@ pub struct Row {
     pub truncated: Option<bool>,
 }
 
+const AGENT_KEYS: [&str; 4] = ["model", "effort", "account", "stop_reason"];
+
 impl Row {
-    /// The row as one JSON line without the trailing newline.
+    /// The row as one JSON line without the trailing newline. Agent rows
+    /// always carry `model`, `effort`, `account` and `stop_reason`, as `null`
+    /// when unknown.
     pub fn to_line(&self) -> String {
-        String::new()
+        let mut value = serde_json::to_value(self).expect("a row is plain data");
+        if self.speaker == Speaker::Agent {
+            let object = value.as_object_mut().expect("a row is an object");
+            for key in AGENT_KEYS {
+                object.entry(key).or_insert(Value::Null);
+            }
+        }
+        value.to_string()
+    }
+
+    /// The archive file month, `YYYY-MM`, taken from the UTC `ts`.
+    pub fn month(&self) -> Option<&str> {
+        let month = self.ts.get(..7)?;
+        month_shape(month).then_some(month)
     }
 }
 
+fn month_shape(month: &str) -> bool {
+    let bytes = month.as_bytes();
+    bytes.len() == 7
+        && bytes[4] == b'-'
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..].iter().all(u8::is_ascii_digit)
+}
+
+/// A role used as one path component: anything that could leave the archive
+/// directory becomes `_unassigned`.
+pub fn sanitize_role(role: &str) -> String {
+    let bad = role.is_empty() || role == "." || role == ".." || role.contains(['/', '\\', '\0']);
+    if bad {
+        "_unassigned".into()
+    } else {
+        role.into()
+    }
+}
+
+/// UTC RFC 3339 with exactly three fractional digits and a `Z` suffix.
+fn valid_ts(ts: &str) -> bool {
+    let bytes = ts.as_bytes();
+    let shape = bytes.len() == 24
+        && bytes[10] == b'T'
+        && bytes[19] == b'.'
+        && bytes[23] == b'Z'
+        && bytes[..10].iter().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                *b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+        && bytes[11..19].iter().enumerate().all(|(i, b)| {
+            if i == 2 || i == 5 {
+                *b == b':'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+        && bytes[20..23].iter().all(u8::is_ascii_digit);
+    shape && ts.parse::<jiff::Timestamp>().is_ok()
+}
+
+fn is_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// Check a parsed row against the spec's required fields and rules.
-pub fn validate(_row: &Value) -> Result<(), Vec<String>> {
-    Ok(())
+pub fn validate(row: &Value) -> Result<(), Vec<String>> {
+    let Some(object) = row.as_object() else {
+        return Err(vec!["row is not an object".into()]);
+    };
+    let mut errors = Vec::new();
+    let mut need = |key: &str, ok: &dyn Fn(&Value) -> bool, what: &str| match object.get(key) {
+        None => errors.push(format!("missing required field `{key}`")),
+        Some(value) if !ok(value) => errors.push(format!("`{key}` must be {what}")),
+        Some(_) => {}
+    };
+    let string = |v: &Value| v.is_string();
+    let nullable = |v: &Value| v.is_string() || v.is_null();
+    need("v", &|v| v == 1, "1");
+    need(
+        "id",
+        &|v| v.as_str().is_some_and(|s| is_hex(s, 64)),
+        "64 lowercase hex",
+    );
+    need(
+        "ts",
+        &|v| v.as_str().is_some_and(valid_ts),
+        "UTC RFC 3339 with milliseconds and a Z suffix",
+    );
+    for key in ["turn_id", "role", "session_id", "host", "text"] {
+        need(key, &string, "a string");
+    }
+    for key in ["provider_session_id", "provider_msg_id", "who"] {
+        need(key, &nullable, "a string or null");
+    }
+    need(
+        "harness",
+        &|v| matches!(v.as_str(), Some("claude" | "codex" | "agy")),
+        "claude, codex or agy",
+    );
+    need(
+        "speaker",
+        &|v| matches!(v.as_str(), Some("user" | "agent")),
+        "user or agent",
+    );
+    need(
+        "cls",
+        &|v| matches!(v.as_str(), Some("human" | "peer" | "notice" | "final")),
+        "human, peer, notice or final",
+    );
+    need(
+        "capture",
+        &|v| matches!(v.as_str(), Some("hook" | "bridge" | "reconcile" | "import")),
+        "hook, bridge, reconcile or import",
+    );
+    need("redactions", &|v| v.is_u64(), "a non-negative integer");
+    need(
+        "source",
+        &|v| {
+            v.as_object().is_some_and(|source| {
+                source.get("kind").is_some_and(Value::is_string)
+                    && source.get("msg_id").is_some_and(nullable)
+            })
+        },
+        "an object with kind and msg_id",
+    );
+    if object.get("speaker").and_then(Value::as_str) == Some("agent") {
+        for key in AGENT_KEYS {
+            if !object.get(key).is_some_and(nullable) {
+                errors.push(format!("agent row requires `{key}` (string or null)"));
+            }
+        }
+    }
+    if let Some(images) = object.get("images") {
+        errors.extend(image_errors(images));
+    }
+    if object.get("truncated").is_some_and(|v| !v.is_boolean()) {
+        errors.push("`truncated` must be a boolean".into());
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn image_errors(images: &Value) -> Vec<String> {
+    let Some(list) = images.as_array() else {
+        return vec!["`images` must be a list".into()];
+    };
+    let mut errors = Vec::new();
+    for image in list {
+        let Some(map) = image.as_object() else {
+            errors.push("image must be an object".into());
+            continue;
+        };
+        let extra: Vec<&String> = map
+            .keys()
+            .filter(|key| !["sha256", "mime", "bytes"].contains(&key.as_str()))
+            .collect();
+        if !extra.is_empty() {
+            errors.push(format!(
+                "image carries inline data or unknown keys: {extra:?}"
+            ));
+        }
+        if !map
+            .get("sha256")
+            .and_then(Value::as_str)
+            .is_some_and(|s| is_hex(s, 64))
+        {
+            errors.push("image sha256 must be 64 lowercase hex".into());
+        }
+        if !map.get("mime").is_some_and(Value::is_string)
+            || !map.get("bytes").is_some_and(Value::is_u64)
+        {
+            errors.push("image needs a string mime and an integer bytes".into());
+        }
+    }
+    errors
 }

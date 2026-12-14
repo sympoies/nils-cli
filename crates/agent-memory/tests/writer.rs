@@ -107,21 +107,29 @@ fn a_partial_last_line_is_repaired_on_open() {
     assert!(fs::read(&path).unwrap().ends_with(b"\n"));
 }
 
+/// Make the archive directories and the files in them read-only or writable.
+fn set_access(root: &std::path::Path, dir_mode: u32, file_mode: u32) {
+    let role = root.join("worker");
+    for entry in fs::read_dir(&role).unwrap().flatten() {
+        fs::set_permissions(entry.path(), fs::Permissions::from_mode(file_mode)).unwrap();
+    }
+    fs::set_permissions(&role, fs::Permissions::from_mode(dir_mode)).unwrap();
+    fs::set_permissions(root, fs::Permissions::from_mode(dir_mode)).unwrap();
+}
+
 #[test]
 fn an_unwritable_archive_spools_and_the_next_write_drains_exactly_once() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("archive");
     let archive = Archive::new(config(&root));
     assert_eq!(archive.append(human("t0", "seed", T)), Outcome::Written);
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o500)).unwrap();
-    fs::set_permissions(root.join("worker"), fs::Permissions::from_mode(0o500)).unwrap();
+    set_access(&root, 0o500, 0o400);
     let outcome = archive.append(human("t1", "while locked out", T));
     assert_eq!(outcome, Outcome::Spooled);
     let spool = dir.path().join("archive.spool");
     assert_eq!(fs::read_dir(&spool).unwrap().count(), 1);
 
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::set_permissions(root.join("worker"), fs::Permissions::from_mode(0o700)).unwrap();
+    set_access(&root, 0o700, 0o600);
     assert_eq!(archive.append(human("t2", "after", T)), Outcome::Written);
     let rows = rows_in(&root);
     assert_eq!(rows.len(), 3);

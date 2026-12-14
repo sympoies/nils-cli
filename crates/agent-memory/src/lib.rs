@@ -9,9 +9,11 @@ pub mod capture;
 pub mod close;
 pub mod config;
 pub mod key;
+mod lock;
 pub mod read;
 pub mod row;
 pub mod writer;
+mod zstd;
 
 pub use capture::SessionContext;
 pub use config::ArchiveConfig;
