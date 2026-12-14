@@ -31,7 +31,7 @@ impl Env {
         );
         script(
             &p.join("bin/agy"),
-            "#!/bin/sh\nprintf '%s' \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" > \"$HOME/storage-env\"\ncase \"$1\" in --version) echo 1.5.30 ;; usage) echo '{}' ;; esac\n",
+            "#!/bin/sh\nprintf '%s' \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" > \"$HOME/storage-env\"\ncase \"$1\" in --version) echo 1.5.30 ;; usage) [ -f \"$HOME/refreshed\" ] && cp \"$HOME/refreshed\" \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"; echo '{}' ;; esac\n",
         );
         for home in ["authority", "replica"] {
             fs::create_dir_all(p.join(home).join(".gemini/antigravity-cli")).unwrap();
@@ -75,7 +75,7 @@ fn authority_login() -> Value {
             "access_token": ACCESS,
             "token_type": "Bearer",
             "refresh_token": REFRESH,
-            "expiry": "2026-12-15T10:00:00Z",
+            "expiry": "2099-01-01T00:00:00Z",
             "expires_in": 3599,
             "unlisted": EXTRA,
         },
@@ -99,7 +99,7 @@ fn export_emits_an_access_only_payload() {
             "token": {
                 "access_token": ACCESS,
                 "token_type": "Bearer",
-                "expiry": "2026-12-15T10:00:00Z",
+                "expiry": "2099-01-01T00:00:00Z",
                 "expires_in": 3599,
             },
             "auth_method": "oauth",
@@ -170,7 +170,7 @@ fn pull_installs_the_access_only_login_atomically_without_printing_values() {
     assert_eq!(code, 0);
     let value: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(value["result"]["has_refresh_token"], false);
-    assert_eq!(value["result"]["expires_at"], "2026-12-15T10:00:00Z");
+    assert_eq!(value["result"]["expires_at"], "2099-01-01T00:00:00Z");
     assert!(!stdout.contains(ACCESS));
 }
 
@@ -216,4 +216,31 @@ fn agy_runs_with_the_file_token_store_forced() {
         fs::read_to_string(env.dir.path().join("replica/storage-env")).unwrap(),
         "1"
     );
+}
+
+#[test]
+fn export_refreshes_an_expired_login_first_or_refuses_it() {
+    let env = Env::new();
+    let mut expired = authority_login();
+    expired["token"]["expiry"] = json!("2020-01-01T00:00:00Z");
+    expired["token"]["access_token"] = json!("fixture-expired-access");
+    env.login("authority", &expired);
+
+    // agy cannot refresh: nothing stale is handed out.
+    let (code, stdout, stderr) =
+        env.run("authority", &["auth", "remote", "export", "--access-only"]);
+    assert_eq!((code, stdout.as_str()), (1, ""));
+    assert!(!stderr.contains("fixture-expired-access"));
+
+    // The fake agy refreshes the live login when it runs `usage`.
+    fs::write(
+        env.dir.path().join("authority/refreshed"),
+        serde_json::to_vec(&authority_login()).unwrap(),
+    )
+    .unwrap();
+    let (code, stdout, _) = env.run("authority", &["auth", "remote", "export", "--access-only"]);
+    assert_eq!(code, 0);
+    let payload: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(payload["token"]["access_token"], ACCESS);
+    assert!(!stdout.contains(REFRESH));
 }

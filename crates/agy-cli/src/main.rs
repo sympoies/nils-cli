@@ -329,6 +329,13 @@ pub(crate) const FILE_TOKEN_STORAGE_ENV: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAG
 
 type ResultValue = Result<Value, (&'static str, &'static str, i32)>;
 pub(crate) fn invoke(args: &[&str]) -> Result<Output, (&'static str, &'static str, i32)> {
+    invoke_within(args, Duration::from_secs(3))
+}
+
+pub(crate) fn invoke_within(
+    args: &[&str],
+    deadline: Duration,
+) -> Result<Output, (&'static str, &'static str, i32)> {
     let bin = std::env::var_os("AGY_CLI_BIN")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "agy".into());
@@ -337,7 +344,7 @@ pub(crate) fn invoke(args: &[&str]) -> Result<Output, (&'static str, &'static st
         .args(args)
         .env(FILE_TOKEN_STORAGE_ENV, "1")
         .stdin(Stdio::null());
-    output_with_limits(&mut command, Duration::from_secs(3), 64 * 1024).map_err(|e| match e {
+    output_with_limits(&mut command, deadline, 64 * 1024).map_err(|e| match e {
         ProcessOutputError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
             ("not-installed", "agy is not installed", 69)
         }

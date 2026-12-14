@@ -13,7 +13,9 @@ selects the executable; it defaults to `agy` on `PATH`.
   refresh token for SSH transport. `agy-cli auth remote pull --ssh <host>
   --access-only --write-active [--format json]` fetches that from the refresh
   authority and installs it atomically (mode 600) as the live login, so a
-  replica never holds a refresh token and cannot refresh on its own.
+  replica never holds a refresh token and cannot refresh on its own. Export
+  first refreshes an expiring token by running agy on the authority, and
+  refuses to hand out a stale one; pull again before the hour-long token expires.
 - `agy-cli prompt-segment [status|check]` prints one cached prompt line for
   the active account; see `AGY_PROMPT_SEGMENT_*` in the specification.
 - `agy-cli models [--format text|json]` lists parsed model IDs and display names, retaining unparsed lines.

@@ -12,6 +12,7 @@ use nils_common::provider_runtime::accounts::{self, AccountOutput};
 use nils_common::provider_runtime::remote::{self, AccessOnlyAdapter, RemoteSelector};
 use serde::Serialize;
 use serde_json::{Map, Value};
+use std::time::Duration;
 
 use crate::account::AUTH_SCHEMA_VERSION;
 use crate::store::{self, Login};
@@ -20,6 +21,11 @@ use crate::store::{self, Login};
 const TOKEN_FIELDS: [&str; 4] = ["access_token", "token_type", "expiry", "expires_in"];
 /// Top-level non-secret fields kept next to `token`.
 const META_FIELDS: [&str; 2] = ["auth_method", "id_token_email"];
+
+/// An exported access token must stay valid at least this long.
+const MIN_REMAINING_SECONDS: i64 = 600;
+/// agy refreshes an expiring login when it runs a command; allow it time.
+const REFRESH_DEADLINE: Duration = Duration::from_secs(30);
 
 struct AgyRemote;
 
@@ -68,33 +74,53 @@ fn sanitize(value: Value) -> Value {
     Value::Object(sanitized)
 }
 
+/// Seconds until the login's access token expires, or `None` when unknown.
+fn remaining_seconds(payload: &Value) -> Option<i64> {
+    let expiry = payload.pointer("/token/expiry")?.as_str()?;
+    let expiry = expiry.parse::<jiff::Timestamp>().ok()?;
+    Some(expiry.as_second() - jiff::Timestamp::now().as_second())
+}
+
+fn read_live_json() -> Result<Value, &'static str> {
+    let live = match store::read_live() {
+        Ok(Some(live)) => live,
+        Ok(None) => return Err("agy is not logged in"),
+        Err(_) => return Err("the live login could not be read"),
+    };
+    serde_json::from_slice(&live.payload).map_err(|_| "the live login is not valid JSON")
+}
+
 /// Print the live login's access-only payload for SSH transport.
+///
+/// agy refreshes the live login only when it runs, so an idle authority holds
+/// an expired access token. Export therefore runs one agy command to refresh
+/// an expiring token first, and refuses to hand out one that stays expiring.
 pub fn export(access_only: bool) -> i32 {
+    let fail = |message: &str| {
+        eprintln!("agy-remote-export: {message}");
+        1
+    };
     if !access_only {
         eprintln!("agy-remote-export: --access-only is required");
         return accounts::EXIT_USAGE;
     }
-    let live = match store::read_live() {
-        Ok(Some(live)) => live,
-        Ok(None) => {
-            eprintln!("agy-remote-export: agy is not logged in");
-            return 1;
-        }
-        Err(error) => {
-            eprintln!("agy-remote-export: {}", error.message);
-            return error.exit;
-        }
+    let mut live = match read_live_json() {
+        Ok(value) => value,
+        Err(message) => return fail(message),
     };
-    let payload = match serde_json::from_slice::<Value>(&live.payload) {
-        Ok(value) => sanitize(value),
-        Err(_) => {
-            eprintln!("agy-remote-export: the live login is not valid JSON");
-            return 1;
+    if remaining_seconds(&live).is_some_and(|left| left < MIN_REMAINING_SECONDS) {
+        let _ = crate::invoke_within(&["usage", "--json"], REFRESH_DEADLINE);
+        live = match read_live_json() {
+            Ok(value) => value,
+            Err(message) => return fail(message),
+        };
+        if remaining_seconds(&live).is_some_and(|left| left < MIN_REMAINING_SECONDS) {
+            return fail("the access token is expired or expiring and agy could not refresh it");
         }
-    };
+    }
+    let payload = sanitize(live);
     if !AgyRemote.has_access_token(&payload) {
-        eprintln!("agy-remote-export: the live login has no access token");
-        return 1;
+        return fail("the live login has no access token");
     }
     println!("{payload}");
     0
