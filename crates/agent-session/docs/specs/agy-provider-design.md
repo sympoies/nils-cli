@@ -146,7 +146,9 @@ never writes the provider's settings. A settings file with `useG1Credits: true`
 is refused at launch, again in the held bridge, and before every prompt the
 bridge forwards (the initial prompt and each guarded send), so a later edit to
 true stops the bridge before that prompt is written. An absent key keeps the
-vendor default of off. The check reads the saved file, so a setting changed only in
+vendor default of off, which the
+[CLI settings reference](https://antigravity.google/docs/cli/reference)
+documents as `useG1Credits` defaulting to false. The check reads the saved file, so a setting changed only in
 provider memory without being saved is a residual risk. A started session records the verified state as
 `agy_acp_credits: "disabled"` in the runtime record, and the launch publishes
 no other value.
