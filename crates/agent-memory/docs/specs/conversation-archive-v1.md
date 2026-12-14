@@ -92,11 +92,11 @@ same turn, so the turn component uses only values that are present in both the
 live payload and the provider transcript. The provider message id is never an
 input.
 
-| Harness | `provider_session_id` | Turn component for `human` and `final` | Source in live payloads | Source in the provider transcript |
-| --- | --- | --- | --- | --- |
-| `claude` | hook `session_id` | hook `prompt_id` | `UserPromptSubmit`, `Stop` and `Interrupt` all carry `prompt_id` | the user row's `promptId` field |
-| `codex` | hook `session_id`, or notify `thread-id` | hook `turn_id`, or notify `turn-id` | hook `turn_id`; notify `turn-id` | the rollout `turn_id` of the turn's `task_started` and `turn_context` events |
-| `agy` | defined by #4731 | defined by #4731 | | |
+| Harness  | `provider_session_id`                    | Turn component for `human` and `final` | Source in live payloads                                          | Source in the provider transcript                                            |
+| -------- | ---------------------------------------- | -------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `claude` | hook `session_id`                        | hook `prompt_id`                       | `UserPromptSubmit`, `Stop` and `Interrupt` all carry `prompt_id` | the user row's `promptId` field                                              |
+| `codex`  | hook `session_id`, or notify `thread-id` | hook `turn_id`, or notify `turn-id`    | hook `turn_id`; notify `turn-id`                                 | the rollout `turn_id` of the turn's `task_started` and `turn_context` events |
+| `agy`    | defined by #4731                         | defined by #4731                       |                                                                  |                                                                              |
 
 Findings the fixtures pin:
 
