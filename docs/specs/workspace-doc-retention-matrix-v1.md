@@ -118,6 +118,7 @@ because BSD-style `-path` lets `*` cross slash boundaries.
 - `crates/agent-session/docs/specs/serve-terminal-v1.md`
 - `crates/agent-session/docs/specs/serve-usage-v1.md`
 - `crates/agent-session/docs/specs/history-images-v1.md`
+- `crates/agent-memory/docs/specs/conversation-archive-v1.md`
 - `crates/agent-session/docs/specs/history-row-classes-v1.md`
 - `crates/agent-session/docs/specs/mailbox-read-events-v1.md`
 - `crates/agent-session/docs/specs/resume-move-proof-v1.md`

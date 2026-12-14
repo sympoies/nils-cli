@@ -1,0 +1,304 @@
+# Conversation archive v1
+
+Design contract for [#4730](https://github.com/sympoies/nils-cli/issues/4730).
+It is the schema that the writer in this crate, the agy and send-origin capture
+([#4731](https://github.com/sympoies/nils-cli/issues/4731)), the transcript
+reconciler and backfill importer
+([#4732](https://github.com/sympoies/nils-cli/issues/4732)), and downstream
+search tools build against. It is frozen as v1 before any writer code.
+[Fixtures](fixtures/conversation-archive-v1/) accompany it.
+
+The archive is a durable, append-only record of what the user said and what the
+agent finally answered, per turn, for every managed agent session. It is not a
+transcript: it never stores thinking, tool calls or intermediate output.
+
+## Record
+
+One JSON object per line, UTF-8, `\n` terminated. Unknown fields must be
+ignored by readers. Required fields on every row:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `v` | integer | Schema version, `1`. |
+| `id` | string | Dedup key, 64 lowercase hex characters ([Dedup key](#dedup-key)). |
+| `ts` | string | Event time, UTC RFC 3339 with exactly three fractional digits and a `Z` suffix, for example `2026-12-14T03:04:05.678Z`. Live capture uses the hook receipt time; a reconciler uses the transcript row's own timestamp. Any other form is invalid. |
+| `turn_id` | string | Provider turn id: Codex `turn_id`, Claude `prompt_id`, or `text:<text key>` when the provider gives none. For `peer` and `notice` rows, the id of the turn that was running or most recent when the row was written. |
+| `role` | string | The session record's `role`. A session without one uses `_unassigned`. |
+| `session_id` | string | The agent-session session id. |
+| `provider_session_id` | string or null | The provider's own session or thread id when known. |
+| `provider_msg_id` | string or null | The provider's own message id when known. Live capture usually has none; a reconciler may fill it. It is not part of the dedup key. |
+| `host` | string | Short hostname of the writing host. |
+| `harness` | string | `claude`, `codex` or `agy`. Required on every row (agent rows must carry it; user rows carry it so the key is derivable). |
+| `speaker` | string | `user` or `agent`. |
+| `who` | string or null | User rows: the sender label, either a configured operator name or the sender session id for peer mail; `null` when unattributed. Agent rows: `null`. |
+| `cls` | string | `human`, `peer`, `notice` or `final`. |
+| `source` | object | `{ "kind": <string>, "msg_id": <string or null> }`. `kind` is `terminal`, `console`, `telegram`, `mailbox`, `notice` or another transport label. `msg_id` is the mailbox or notice message id. It is required (not null) for `peer` and `notice` rows, whose dedup key is built from it. |
+| `text` | string | The user text, or the agent's final answer for the turn, after redaction. |
+| `capture` | string | `hook`, `bridge`, `reconcile` or `import`. |
+| `redactions` | integer | Number of redactions applied to `text`, `0` or more. |
+
+Agent rows (`speaker: "agent"`) also carry `model`, `effort`, `account` and
+`stop_reason`. `stop_reason` uses the ACP values (`end_turn`, `max_tokens`,
+`refusal`, `cancelled`, and so on). A value that is unknown is `null`, never
+guessed. `effort` is the lowercase level string whether the payload gives a
+string or an object with `level`.
+
+Optional fields:
+
+- `images`: a list of `{ "sha256": <64 hex>, "mime": <string>, "bytes": <integer> }`.
+  Images are stored by reference only. A row with inline image data (any
+  `data` key, a `data:` URI, or base64 content) is invalid.
+- `truncated`: `true` when `text` was cut at the 1 MiB per-row cap. The cut
+  falls on a UTF-8 character boundary at or below 1,048,576 bytes.
+
+### Classes
+
+| `cls` | `speaker` | Meaning |
+| --- | --- | --- |
+| `human` | `user` | A prompt typed or sent by a person. |
+| `final` | `agent` | The agent's final answer for the turn, or the empty answer of an interrupted turn. |
+| `peer` | `user` or `agent` | A mailbox body read by the session (`user`, `who` = sender session id) or sent by it (`agent`). |
+| `notice` | `user` | An agent-session notice injected into the session. |
+
+### Never stored
+
+Thinking or reasoning, tool calls, tool results, intermediate or commentary
+output, and inline image data. `text` for a `final` row is exactly the
+provider's final-answer string and nothing from the surrounding transcript.
+
+### OpenTelemetry GenAI equivalents
+
+Where names overlap, a mapper can use these attributes: `session_id` →
+`gen_ai.conversation.id`, `harness` → `gen_ai.provider.name`, `model` →
+`gen_ai.response.model`, `stop_reason` → `gen_ai.response.finish_reasons`.
+`turn_id`, `who` and `source` stay local.
+
+## Dedup key
+
+`id` is the lowercase hex SHA-256 of the UTF-8 bytes of
+
+```text
+<harness>|<provider_session_id>|<turn component>|<cls>
+```
+
+joined by the single character `|`. The inputs contain no `|` (ids are opaque
+provider tokens; a value containing `|` makes the row invalid). Capture that
+has no provider session id uses the agent-session `session_id` in its place, for
+every row of that session.
+
+Live capture and a later transcript reconciler must derive the same key for the
+same record, so every input uses only values present in both the live payload
+and the provider transcript. The provider message id is never an input.
+
+### Turn component
+
+| Class | Turn component |
+| --- | --- |
+| `final` | the turn id |
+| `human` | `<turn id>#<text key>` |
+| `peer`, `notice` | `source.msg_id` |
+
+- **Turn id:** Claude `prompt_id`; Codex `turn_id` (notify `turn-id`).
+  When the provider gives none, the turn id is `text:<text key>`, in the key
+  and in the row's `turn_id` field. A reconciler cannot match such a row; it may
+  coexist with a reconciled duplicate. This is the only fallback.
+- **Text key:** the first 16 hex characters of the SHA-256 of the row's raw
+  text, trimmed of leading and trailing characters with the Unicode
+  `White_Space` property (Rust `str::trim`), before redaction and truncation. It makes the key stable across redactor versions.
+- **Why `human` carries a text key:** one turn can hold several human rows (a
+  queued prompt, or an extra Codex `user_message`). Keying them by content gives
+  every row a distinct id, needs no counter shared between the live writer and
+  the transcript reader, and makes a replay of the same payload collapse. Two
+  human rows in one turn with identical trimmed text are one record, accepted.
+
+### Per harness
+
+| Harness | `provider_session_id` live | `provider_session_id` in the transcript | Turn id live | Turn id in the transcript |
+| --- | --- | --- | --- | --- |
+| `claude` | hook `session_id` | the row's own `sessionId` | `UserPromptSubmit`, `Stop`, `Interrupt` carry `prompt_id` | `promptId` on the turn's human user row |
+| `codex` | hook `session_id`, or notify `thread-id` | the thread the turn's `task_started` was recorded in | hook `turn_id`; notify `turn-id` | `turn_id` of the turn's `task_started` and `turn_context` events |
+| `agy` | defined by #4731 | defined by #4731 | defined by #4731 | defined by #4731 |
+
+### Human rows in the transcript
+
+A Claude transcript row is a human row when it is a `user` row with string or
+text-block content, or an `attachment` row of type `queued_command` (its
+`prompt` is the text), and none of these exclusions apply:
+
+- `isMeta` is true, `isCompactSummary` is true, or `isSidechain` is true;
+- the content is only `tool_result` blocks;
+- the text is a command or caveat wrapper (`<command-name>`,
+  `<local-command-caveat>`, `<local-command-stdout>` and similar), which is a
+  notice.
+
+A human row takes the `promptId` of its own row, or, for a `queued_command`
+attachment, of the nearest preceding human `user` row. A Codex `user_message`
+event is a human row for the turn whose `task_started` precedes it. Each Codex
+notify `input-messages` element is its own human row.
+
+The `final` row of a turn is the last assistant `text` block that follows the
+turn's last human row and precedes the next turn's, never thinking or tool use.
+
+### Copied rows after a resume or fork
+
+A transcript that continues or forks another may contain copied earlier rows.
+A copied row keeps its original key: the reconciler uses the row's own
+`sessionId` (Claude) or the thread the turn started in (Codex), never the id of
+the file that holds it. A copied row whose origin the transcript does not state
+is skipped and counted, not guessed. New turns after the resume use the new
+session id live, and the transcript agrees.
+
+### Fixture findings
+
+- Claude's `prompt_id` is in the transcript on user rows as `promptId`.
+  Assistant rows do not carry it.
+- Codex's `turn_id` is the same in the hook, in notify and in the rollout, so
+  the Stop hook and notify for one turn collapse to one `final` record. The
+  rollout shape in the fixture is synthetic; #4732 must confirm it for each
+  pinned Codex version and report a version where `turn_id` is absent.
+- The `queued_command` attachment shape is synthetic as well; #4732 confirms it.
+- An interrupted turn writes a `final` row keyed like any other `final` row of
+  that turn. A later Stop with text supersedes it (below).
+
+[expected-keys.json](fixtures/conversation-archive-v1/expected-keys.json) lists
+the inputs and resulting ids with the fixtures that yield each, including a
+turn with two distinct human ids.
+
+### Choosing one record
+
+Readers treat rows with the same `id` as one record:
+
+- `human`, `peer`, `notice`: the first row wins, by earliest `ts`, then
+  lexicographically smaller `host`, then file order.
+- `final`: the winner is the row with non-empty `text` and the latest `ts`
+  (same tie-breaks). If every row is empty, the earliest wins. This keeps the
+  real answer after a blocking Stop hook produces a second Stop with the same
+  `prompt_id`, or after an empty interrupt row.
+
+The writer skips an append when its `id` already exists in the file for the
+row's month with identical `text`. A `final` row with different text is
+appended so it can supersede. A reconciler follows the same rule. Because a
+row's month comes from `ts`, readers also collapse equal ids across files, so
+a copy that landed in an adjacent month never counts twice.
+
+## Layout
+
+```text
+<archive dir>/<role>/<YYYY-MM>.<host>.jsonl
+<archive dir>/<role>/<YYYY-MM>.<host>.jsonl.zst
+<archive dir>/<role>/<YYYY-MM>.<host>.lock
+```
+
+The `.lock` file is the per-month exclusive lock (see [Appending](#appending)).
+It holds no rows and readers ignore it.
+
+- The month comes from the row's UTC `ts`.
+- Directories are mode `0700` and files are mode `0600`.
+- `role` is used as one path component: any value containing a path separator,
+  `.` or `..`, or an empty value is replaced by `_unassigned`.
+- The archive dir is configurable and defaults to
+  `$XDG_DATA_HOME/agent-session/conversations`, normally
+  `~/.local/share/agent-session/conversations`.
+- Each host writes only its own files, so a central host can collect them with
+  append-only sync and never merges.
+
+### Appending
+
+A writer opens the file with `O_APPEND`, takes `flock(LOCK_EX)` with a bounded
+wait, and writes each row with one `write()`. A writer that cannot get the lock
+in time spools the row; it never drops it and never skips silently. If the last
+byte of the file is not `\n` when the writer opens it, the writer truncates the
+partial last line first.
+
+Appending, partial-line repair, monthly close and late-frame appends all take
+the same exclusive lock, a lock file `<role>/<YYYY-MM>.<host>.lock`, so a close
+never races a late writer.
+
+### Fail open
+
+A failed write never fails or blocks the turn or the hook. The row is written
+as one file `<id>.json` (mode `0600`) in a spool directory beside the archive,
+`<archive dir>.spool/`. The next writer call, or the reconciler, drains the
+spool by appending each row and deleting its spool file; the `id` makes a retry
+idempotent.
+
+### Readers
+
+A reader skips a final line that does not parse as JSON. Any other unparsable
+line is a corrupt row: it is skipped and reported, and does not stop the read.
+
+## Redaction
+
+Before every write, the existing secret redaction runs on `text` and the number
+of redactions is recorded in `redactions`. The raw value appears nowhere under
+the archive or spool directories. One order applies everywhere: the text key
+and the `text:<text key>` turn id are hashed from the raw trimmed text first
+(see [Dedup key](#dedup-key)), so ids never depend on the redactor; redaction
+then runs on the stored text, before truncation and before every write.
+
+## Monthly close
+
+A month that ended at least 7 days ago is compressed to
+`<YYYY-MM>.<host>.jsonl.zst` with `zstd -19`. Before the original is removed,
+the output passes `zstd -t` and its decompressed line count and SHA-256 equal
+the original's. A row that arrives after a month is closed is appended as a new
+zstd frame to the `.zst` file, so the file still decompresses as one stream and
+`rg -z` can search it.
+
+## Switches
+
+One switch per source. A disabled source writes nothing, not even a spool row.
+
+| Switch | Source | Default |
+| --- | --- | --- |
+| `user` | `human` rows from user prompts | on |
+| `final` | `final` rows from final answers and interrupts | on |
+| `mail_in` | `peer` rows from mailbox bodies the session reads | off |
+| `mail_out` | `peer` rows from mail the session sends | off |
+| `notice` | `notice` rows | off |
+
+Resolution order is environment variable, then config file, then default.
+
+- Config file: `${XDG_CONFIG_HOME:-$HOME/.config}/agent-session/archive.toml`,
+  an `[archive]` table with boolean keys named as in the table and an optional
+  string `dir`.
+- Environment: `AGENT_SESSION_ARCHIVE_<NAME>` with the upper-cased switch name
+  (for example `AGENT_SESSION_ARCHIVE_MAIL_IN=1`), accepting `1`/`0` and
+  `true`/`false`; and `AGENT_SESSION_ARCHIVE_DIR` for the directory.
+
+## Capture rules
+
+- **Claude:** `UserPromptSubmit.prompt` writes a `human` row; `Stop.last_assistant_message`
+  writes a `final` row; `Interrupt` writes a `final` row with
+  `stop_reason: "cancelled"` whose `text` is the payload's
+  `last_assistant_message` when present and the empty string otherwise.
+  Nothing is made up. Model, effort and account come from the payload, else the
+  session record.
+- **Codex:** the prompt (hook `prompt`, else each notify `input-messages`
+  element) writes a `human` row; the final answer (Stop `last_assistant_message`,
+  else notify `last-assistant-message`) writes a `final` row. Hook and notify
+  for one turn share a key, so they are one record under
+  [Choosing one record](#choosing-one-record): the writer skips the second
+  `final` row when its text is identical. `Interrupt` behaves as for Claude.
+- Until send-origin attribution lands, user rows use `source.kind: "terminal"`
+  and `who: null` when the origin is not known.
+- `human` and `final` rows with empty `text` are not written, except the
+  interrupt `final` row.
+
+## Conformance
+
+A contract test over the fixtures must:
+
+- accept every row of `rows-valid.jsonl` (all four `cls` values, an image
+  reference, a `cancelled` row) and every required field;
+- reject each file under `invalid/` (missing `v`, `id` or `ts`; a `ts` without
+  milliseconds or not in UTC; an inline image; an unknown `cls`; a `peer` row without `source.msg_id`);
+- derive each id in `expected-keys.json` from the listed payloads and
+  transcripts;
+- treat `dedup-collision.jsonl` as one record with the first row winning, and
+  `final-supersede.jsonl` as one record whose winner is the later row with text;
+- find two distinct `human` ids for the turn with a queued prompt (Claude) and
+  for the turn with an added `user_message` (Codex), and none for the excluded
+  `isMeta` row;
+- skip the cut-off last line of `truncated-last-line.jsonl` and read the rows
+  before it.

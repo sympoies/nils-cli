@@ -1,0 +1,9 @@
+{
+  "session_id": "33333333-3333-4333-8333-333333333333",
+  "turn_id": "turn-0001",
+  "transcript_path": "/example/transcripts/codex.jsonl",
+  "cwd": "/example/project",
+  "model": "example-model",
+  "hook_event_name": "Stop",
+  "last_assistant_message": "Two follow-ups are open."
+}

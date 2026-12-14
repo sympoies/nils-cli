@@ -1,0 +1,11 @@
+{
+  "session_id": "22222222-2222-4222-8222-222222222222",
+  "prompt_id": "prompt-0001",
+  "transcript_path": "/example/transcripts/claude.jsonl",
+  "cwd": "/example/project",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "Summarize the release notes."
+}

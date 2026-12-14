@@ -1,0 +1,11 @@
+{
+  "type": "agent-turn-complete",
+  "thread-id": "33333333-3333-4333-8333-333333333333",
+  "turn-id": "turn-0001",
+  "cwd": "/example/project",
+  "input-messages": [
+    "List the open follow-ups.",
+    "Also check the closed ones."
+  ],
+  "last-assistant-message": "Two follow-ups are open."
+}
