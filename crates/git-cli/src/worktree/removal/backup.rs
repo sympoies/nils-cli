@@ -10,9 +10,9 @@ use serde_json::json;
 use std::{
     fs,
     io::{Read, Write},
-    os::unix::io::AsRawFd,
+    os::unix::{io::AsRawFd, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
@@ -179,19 +179,26 @@ fn index_has_gitlink(target: &Path) -> Result<bool, CliError> {
     command
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "");
+    // The child leads its own process group: killing the group reaps every
+    // descendant that inherited the output pipes, so a holder cannot stall
+    // the scan past its deadline. A direct-child kill would not.
+    command.process_group(0);
     let mut child = command
         .spawn()
         .map_err(|error| io_failure("index inventory unavailable", error))?;
     let mut stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     // Drain stderr concurrently: a failing Git can fill the pipe buffer and
-    // deadlock a sequential reader.
-    let stderr_drain = std::thread::spawn(move || {
+    // deadlock a sequential reader. The buffer crosses a channel so every
+    // wait for the drain stays bounded by the scan deadline; dropping the
+    // handle detaches the thread, which a holder may keep running past them.
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buffer = Vec::new();
         let _ = stderr
             .take(u64::try_from(MAX_RECORD).unwrap_or(u64::MAX))
             .read_to_end(&mut buffer);
-        buffer
+        let _ = stderr_tx.send(buffer);
     });
     let deadline = Instant::now() + DEADLINE;
     let mut carry: Vec<u8> = Vec::new();
@@ -199,9 +206,9 @@ fn index_has_gitlink(target: &Path) -> Result<bool, CliError> {
     let scan = 'scan: loop {
         let now = Instant::now();
         if now >= deadline {
-            let _ = child.kill();
+            kill_scan_group(&mut child);
             let _ = child.wait();
-            let _ = stderr_drain.join();
+            let _ = join_stderr_drain(&stderr_rx, deadline);
             return Err(failure("index inventory unavailable")
                 .with_details(json!({"reason": "index scan deadline exceeded"})));
         }
@@ -227,11 +234,18 @@ fn index_has_gitlink(target: &Path) -> Result<bool, CliError> {
             }
             Ok(read) => {
                 carry.extend_from_slice(&chunk[..read]);
-                while let Some(position) = carry.iter().position(|byte| *byte == 0) {
-                    if carry[..position].starts_with(b"160000 ") {
+                // Consume complete records from a moving offset and compact
+                // once; draining per record would be quadratic in a chunk.
+                let mut start = 0;
+                while let Some(offset) = carry[start..].iter().position(|byte| *byte == 0) {
+                    let position = start + offset;
+                    if carry[start..position].starts_with(b"160000 ") {
                         break 'scan Ok(true);
                     }
-                    carry.drain(..=position);
+                    start = position + 1;
+                }
+                if start > 0 {
+                    carry.drain(..start);
                 }
                 if carry.len() > MAX_RECORD {
                     break 'scan Err(failure("index inventory unavailable").with_details(
@@ -244,9 +258,9 @@ fn index_has_gitlink(target: &Path) -> Result<bool, CliError> {
     };
     match scan {
         Ok(true) => {
-            let _ = child.kill();
+            kill_scan_group(&mut child);
             let _ = child.wait();
-            let _ = stderr_drain.join();
+            let _ = join_stderr_drain(&stderr_rx, deadline);
             Ok(true)
         }
         Ok(false) => {
@@ -255,8 +269,8 @@ fn index_has_gitlink(target: &Path) -> Result<bool, CliError> {
             let status = child
                 .wait()
                 .map_err(|error| io_failure("index inventory unavailable", error))?;
-            let stderr = stderr_drain.join().unwrap_or_default();
             if !status.success() {
+                let stderr = join_stderr_drain(&stderr_rx, deadline);
                 return Err(failure("index inventory failed").with_details(json!({
                     "reason": git_error_reason(&Output {
                         status,
@@ -265,15 +279,34 @@ fn index_has_gitlink(target: &Path) -> Result<bool, CliError> {
                     })
                 })));
             }
+            // Success abandons the drain thread: its stderr is unused, and a
+            // descendant still holding the pipe must not extend the removal.
             Ok(false)
         }
         Err(error) => {
-            let _ = child.kill();
+            kill_scan_group(&mut child);
             let _ = child.wait();
-            let _ = stderr_drain.join();
+            let _ = join_stderr_drain(&stderr_rx, deadline);
             Err(error)
         }
     }
+}
+
+/// Kill the scan child's whole process group. The child leads the group, so
+/// this reaps the descendants that inherited the output pipes; a
+/// direct-child kill would leave them holding the streams — and with them
+/// the removal's deadline and lifecycle lock.
+fn kill_scan_group(child: &mut Child) {
+    let pid = child.id() as libc::pid_t;
+    let _ = unsafe { libc::kill(-pid, libc::SIGKILL) };
+}
+
+/// Collect the stderr drain's buffer, bounded by the scan deadline. A holder
+/// that outlives the deadline is abandoned: at worst the failure detail loses
+/// the stderr text, and the scan itself stays fail-closed.
+fn join_stderr_drain(rx: &std::sync::mpsc::Receiver<Vec<u8>>, deadline: Instant) -> Vec<u8> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    rx.recv_timeout(remaining).unwrap_or_default()
 }
 
 /// Candidate refs for a cheap ancestry pre-check. A candidate may only

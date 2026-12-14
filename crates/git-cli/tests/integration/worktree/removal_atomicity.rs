@@ -2,10 +2,14 @@
 //! registered and retryable, and the error must say whether it mutated files.
 use super::{RemovalFixture, git, parse_json};
 use nils_test_support::cmd::run_with;
-use pretty_assertions::assert_eq;
+use nils_test_support::hermetic;
+use pretty_assertions::{assert_eq, assert_ne};
 use serde_json::Value;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 fn real_git() -> PathBuf {
     std::env::split_paths(&std::env::var_os("PATH").unwrap())
@@ -366,4 +370,129 @@ fn unreachable_detached_head_still_snapshots() {
         .clone();
     assert!(reasons.iter().any(|reason| reason == "unreachable-head"));
     assert!(receipt["data"]["backup_ref"].is_string());
+}
+
+/// Wall-clock bound for the descendant-holder regressions: comfortably above
+/// the scan's 15 s deadline plus pipeline overhead, and below the 60 s the
+/// shim's descendant holds the pipes, so a scan that outlives the bound is
+/// still running when the bound fires.
+const DESCENDANT_HOLDER_BOUND: Duration = Duration::from_secs(40);
+
+/// Run `worktree remove` under a wall-clock deadline, mirroring the harness
+/// environment (hermetic home, then the fixture's own values). Returns the
+/// exit code, captured stdout and stderr, and the elapsed time; `None` means
+/// the CLI outlived the deadline and was killed.
+fn remove_within(
+    fixture: &RemovalFixture,
+    deadline: Duration,
+) -> (Option<i32>, Vec<u8>, Vec<u8>, Duration) {
+    let options = fixture.options(fixture.repo.path());
+    let mut command = Command::new(fixture.harness.git_cli_bin());
+    let home = hermetic::HermeticHome::new();
+    hermetic::apply(&mut command, &home, &options.env_passthrough);
+    if let Some(cwd) = &options.cwd {
+        command.current_dir(cwd);
+    }
+    command
+        .args(["worktree", "remove", "safe", "--safe", "--format", "json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for key in &options.env_remove {
+        command.env_remove(key);
+    }
+    for (key, value) in &options.envs {
+        command.env(key, value);
+    }
+    for (key, value) in &options.envs_os {
+        command.env(key, value);
+    }
+    let started = Instant::now();
+    let mut child = command.spawn().expect("spawn git-cli");
+    let mut status = None;
+    while started.elapsed() < deadline {
+        match child.try_wait() {
+            Ok(Some(exit)) => {
+                status = Some(exit.code().unwrap_or(-1));
+                break;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(error) => panic!("try_wait: {error}"),
+        }
+    }
+    if status.is_none() {
+        let _ = child.kill();
+    }
+    // Every path reaps: the loop exits on an observed exit or on the bound,
+    // and wait() returns immediately for a child the loop already reaped.
+    let _ = child.wait();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        let _ = pipe.read_to_end(&mut stdout);
+    }
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_end(&mut stderr);
+    }
+    drop(home);
+    (status, stdout, stderr, started.elapsed())
+}
+
+fn refusal_error(stdout: &[u8]) -> Value {
+    serde_json::from_slice::<Value>(stdout)
+        .expect("refusal receipt JSON")
+        .get("error")
+        .cloned()
+        .expect("error envelope")
+}
+
+#[test]
+fn gitlink_scan_deadline_bounds_a_descendant_holding_the_pipes() {
+    let fixture = RemovalFixture::new();
+    // A shimmed Git that goes silent while a descendant holds both output
+    // pipes: the scan's deadline must return the fail-closed refusal even
+    // though a direct-child kill would leave the descendant blocking the
+    // stderr drain, and the lifecycle lock with it.
+    inject(&fixture, "\"ls-files --stage -z\") sleep 60 & exit 0 ;;");
+    let (status, stdout, _stderr, elapsed) = remove_within(&fixture, DESCENDANT_HOLDER_BOUND);
+    assert_ne!(
+        status, None,
+        "the removal must return within the scan deadline; still running at {elapsed:?}"
+    );
+    let error = refusal_error(&stdout);
+    assert_eq!(error["code"], "removal-backup-failed");
+    assert_eq!(error["message"], "index inventory unavailable");
+    assert_eq!(error["details"]["reason"], "index scan deadline exceeded");
+    assert_eq!(error["details"]["phase"], "backup");
+    assert_eq!(error["details"]["worktree_mutation"], "none");
+    // The refusal released the lifecycle lock: a retry completes.
+    retried_ok(&fixture);
+}
+
+#[test]
+fn gitlink_scan_record_cap_bounds_a_descendant_holding_the_pipes() {
+    let fixture = RemovalFixture::new();
+    // A shimmed Git that streams more than one record's worth of
+    // separator-free bytes while a descendant holds both output pipes: the
+    // per-record cap must fail closed and return promptly instead of waiting
+    // on the drain of a holder the kill can still reach.
+    inject(
+        &fixture,
+        "\"ls-files --stage -z\") sleep 60 & yes x | head -n 700000; exit 0 ;;",
+    );
+    let (status, stdout, _stderr, elapsed) = remove_within(&fixture, DESCENDANT_HOLDER_BOUND);
+    assert_ne!(
+        status, None,
+        "the removal must return within the scan deadline; still running at {elapsed:?}"
+    );
+    let error = refusal_error(&stdout);
+    assert_eq!(error["code"], "removal-backup-failed");
+    assert_eq!(error["message"], "index inventory unavailable");
+    assert_eq!(
+        error["details"]["reason"],
+        "index record exceeded the streaming scan bound"
+    );
+    assert_eq!(error["details"]["phase"], "backup");
+    assert_eq!(error["details"]["worktree_mutation"], "none");
+    retried_ok(&fixture);
 }

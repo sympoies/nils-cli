@@ -70,6 +70,18 @@
   degradation now sets an explicit ignored_inventory_unavailable flag in the
   snapshot record, and the spec states that a clean, reachable removal makes
   no record and lists nothing.
+- Third review round (aa592f97 finding): a shimmed Git descendant holding the
+  scan's output pipes stalled the streaming gitlink scan past its deadline
+  and hung the record-cap case indefinitely while holding the worktree
+  lifecycle lock; the scan now spawns Git as its own process-group leader,
+  kills the whole group on every early exit, and bounds its stderr-drain
+  wait by the same deadline, so a holder that outlives the deadline is
+  abandoned and only a failure detail can lose its stderr text. Two
+  regressions were written first and failed on aa592f97 (the removal was
+  still running at a 40 s wall-clock bound in both the deadline and
+  record-cap shapes), then passed on the repaired head: each returns the
+  fail-closed refusal within the bound and its retry removes the worktree,
+  proving the lock releases. The removal_atomicity suite is now 11/11.
 
 ### Links
 
