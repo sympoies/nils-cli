@@ -667,6 +667,18 @@ job repeats the same validation on the same Apple Silicon runner label. The
 macOS gate requires success for each selected job, including every requested
 retry, before coverage can proceed.
 
+CI also gives required macOS jobs one same-run retry for a provider set-up
+failure ([issue #4020](https://github.com/sympoies/nils-cli/issues/4020)): a
+job on the exact event commit whose only failed step is `Set up job`, with no
+user step run, and whose failure annotations full-match an allowlisted
+provider set-up error — currently the action-manifest load failure from a
+corrupt download. The comparison is an exact full-message match, never a
+substring search. An unknown annotation, a failure in any user step, a mixed
+run, or missing evidence blocks this retry as they block the capacity retry.
+The run summary names the matched set-up error so a reviewer can tell it from
+a capacity miss, and a second set-up failure reports `set-up error, retries
+exhausted`.
+
 The run summary shows the one-retry limit and reports `capacity, retries exhausted`
 if the retry wave also misses capacity. The merge queue's 90-minute check
 timeout still applies. After exhaustion, the maintainer can re-enqueue when

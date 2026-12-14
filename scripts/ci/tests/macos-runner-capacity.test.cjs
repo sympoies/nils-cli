@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { capacityReason, reportMacosCapacity, requireMacosValidation } = require('../../../.github/scripts/macos-runner-capacity.cjs');
+const { capacityReason, setupErrorReason, reportMacosCapacity, requireMacosValidation } = require('../../../.github/scripts/macos-runner-capacity.cjs');
 
 const message = 'The job was not acquired by Runner of type hosted even after multiple attempts';
 const sha = 'a'.repeat(40);
@@ -30,7 +30,7 @@ test('only the complete hosted acquisition signature is capacity', () => {
     /hosted runner capacity \(not acquired\): macos_clippy/);
 });
 
-function apiFixture(jobs = [unacquired()]) {
+function apiFixture(jobs = [unacquired()], annotations) {
   const calls = [];
   const errors = [];
   const outputs = {};
@@ -39,7 +39,7 @@ function apiFixture(jobs = [unacquired()]) {
     paginate: async (route, args) => {
       calls.push({ route, args });
       if (route === 'jobs') return jobs;
-      return unacquired().annotations;
+      return annotations ?? unacquired().annotations;
     },
   };
   const fixture = { github, context: { repo: { owner: 'example', repo: 'project' }, runId: 123, sha },
@@ -165,4 +165,147 @@ test('the final macOS check accepts a retry that ran on the selected runner', as
   const fixture = apiFixture([retried]);
   await requireMacosValidation({ ...fixture, runner, needs, partitionsRequired: true });
   assert.match(fixture.summary, /Required macOS jobs passed/);
+});
+
+// Issue #4020: a corrupt action-manifest download fails the runner's `Set up
+// job` step before any user step runs. The evidence run carries the manifest
+// load failure plus the parser errors and a capacity notice below.
+const setupError = 'Failed to load Swatinem/rust-cache/v2/action.yml';
+const setupAnnotations = [
+  { annotation_level: 'failure', message: setupError },
+  { annotation_level: 'failure', message: "System.ArgumentException: Unexpected type '' encountered while reading 'action manifest root'. The type 'MappingToken' was expected.\n   at GitHub.DistributedTask.ObjectTemplating.Tokens.TemplateTokenExtensions.AssertMapping(TemplateToken value, String objectDescription)\n   at GitHub.Runner.Worker.ActionManifestManagerLegacy.Load(IExecutionContext executionContext, String manifestFile)" },
+  { annotation_level: 'notice', message: 'Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.' },
+];
+function setupFailed(extra = {}) {
+  return {
+    name: 'full_validation / test_macos_partition (2/2)',
+    conclusion: 'failure', status: 'completed', head_sha: sha,
+    labels: ['macos-15'], runner_id: 12, runner_name: 'assigned-runner',
+    check_run_url: 'https://api.github.com/repos/example/project/check-runs/2',
+    steps: [{ number: 1, name: 'Set up job', status: 'completed', conclusion: 'failure' }],
+    annotations: setupAnnotations,
+    ...extra,
+  };
+}
+
+test('only the complete set-up failure signature with an allowlisted error is retryable', () => {
+  assert.equal(typeof setupErrorReason, 'function');
+  const base = setupFailed();
+  for (const change of [
+    { conclusion: 'cancelled' }, { conclusion: 'success' }, { conclusion: 'timed_out' },
+    { steps: [] }, { steps: undefined },
+    { steps: [{ number: 1, name: 'Set up job', status: 'completed', conclusion: 'success' }] },
+    { steps: [{ number: 1, name: 'Set up job', status: 'completed', conclusion: 'failure' },
+               { number: 2, name: 'Checkout', status: 'completed', conclusion: 'failure' }] },
+    { steps: [{ number: 1, name: 'Set up job', status: 'completed', conclusion: 'failure' },
+               { number: 2, name: 'Checkout', status: 'completed', conclusion: 'success' }] },
+    { steps: [{ number: 1, name: 'Set up job', status: 'completed', conclusion: 'failure' },
+               { number: 2, name: 'Nextest partition (instrumented)', status: 'in_progress', conclusion: null }] },
+    { annotations: [] },
+    { annotations: [{ annotation_level: 'notice', message: setupError }] },
+    { annotations: [{ annotation_level: 'failure', message: 'The runner could not prepare the workspace.' }] },
+    // Exact full-message comparison, never a loose substring match:
+    { annotations: [{ annotation_level: 'failure', message: `Step aborted: ${setupError}` }] },
+    { annotations: [{ annotation_level: 'failure', message: `${setupError} (transient?)` }] },
+    { labels: ['ubuntu-latest'] }, { name: 'test' },
+  ]) {
+    assert.equal(setupErrorReason([{ ...base, ...change }]), '', JSON.stringify(change));
+  }
+  const reason = setupErrorReason([base]);
+  assert.match(reason, /provider set-up error \(allowlisted\)/);
+  assert.ok(reason.includes(setupError), reason);
+});
+
+test('a set-up failure with an allowlisted provider error schedules exactly one retry', async () => {
+  const passed = { ...setupFailed(), name: 'full_validation / test_macos_partition (1/2)',
+    conclusion: 'success',
+    steps: [{ number: 1, name: 'Set up job', status: 'completed', conclusion: 'success' }] };
+  const fixture = apiFixture([passed, setupFailed()], setupAnnotations);
+  await reportMacosCapacity({ ...fixture, partitions: [1, 2] });
+  assert.deepEqual(fixture.outputs.retry_partitions, [2]);
+  assert.equal(fixture.outputs.retry_clippy, false);
+  assert.ok(fixture.summary.includes(setupError));
+  assert.match(fixture.summary, /Retrying the affected jobs/);
+});
+
+test('a skipped step after the set-up failure is not a user step that ran', async () => {
+  const skipped = setupFailed({
+    steps: [
+      { number: 1, name: 'Set up job', status: 'completed', conclusion: 'failure' },
+      { number: 2, name: 'Checkout', status: 'completed', conclusion: 'skipped' },
+    ],
+  });
+  const fixture = apiFixture([skipped], setupAnnotations);
+  await reportMacosCapacity({ ...fixture, partitions: [2] });
+  assert.deepEqual(fixture.outputs.retry_partitions, [2]);
+});
+
+test('an unknown set-up annotation never schedules a retry', async () => {
+  const fixture = apiFixture([setupFailed()],
+    [{ annotation_level: 'failure', message: 'The runner could not prepare the workspace.' }]);
+  await reportMacosCapacity({ ...fixture, partitions: [2] });
+  assert.deepEqual(fixture.outputs.retry_partitions, []);
+  assert.equal(fixture.outputs.retry_clippy, false);
+  assert.match(fixture.errors[0], /required macOS jobs did not pass/);
+});
+
+test('a failure after any user step ran never schedules a retry', async () => {
+  const userFailure = setupFailed({
+    steps: [
+      { number: 1, name: 'Set up job', status: 'completed', conclusion: 'success' },
+      { number: 2, name: 'Checkout', status: 'completed', conclusion: 'success' },
+      { number: 3, name: 'Nextest partition (instrumented)', status: 'completed', conclusion: 'failure' },
+    ],
+  });
+  const failedSetupPlusUser = setupFailed({
+    steps: [
+      { number: 1, name: 'Set up job', status: 'completed', conclusion: 'failure' },
+      { number: 2, name: 'Checkout', status: 'completed', conclusion: 'failure' },
+    ],
+  });
+  for (const job of [userFailure, failedSetupPlusUser]) {
+    const fixture = apiFixture([job], setupAnnotations);
+    await reportMacosCapacity({ ...fixture, partitions: [2] });
+    assert.deepEqual(fixture.outputs.retry_partitions, []);
+    assert.equal(fixture.outputs.retry_clippy, false);
+  }
+});
+
+test('set-up failure evidence from another commit never schedules a retry', async () => {
+  const fixture = apiFixture([setupFailed({ head_sha: 'b'.repeat(40) })], setupAnnotations);
+  await reportMacosCapacity({ ...fixture, partitions: [2] });
+  assert.deepEqual(fixture.outputs.retry_partitions, []);
+  assert.equal(fixture.outputs.retry_clippy, false);
+});
+
+test('a mixed run with a real failure never schedules a set-up retry', async () => {
+  const genuine = { ...setupFailed(), name: 'full_validation / macos_clippy',
+    steps: [
+      { number: 1, name: 'Set up job', status: 'completed', conclusion: 'success' },
+      { number: 2, name: 'Compile and lint affected packages including integration tests',
+        status: 'completed', conclusion: 'failure' },
+    ] };
+  const fixture = apiFixture([genuine, setupFailed()], setupAnnotations);
+  await reportMacosCapacity({ ...fixture, clippy: true, partitions: [2] });
+  assert.deepEqual(fixture.outputs.retry_partitions, []);
+  assert.equal(fixture.outputs.retry_clippy, false);
+});
+
+test('a second set-up failure fails with an exhausted retry summary; a recovered retry passes', async () => {
+  const retried = setupFailed({ name: 'full_validation / test_macos_partition_retry (2/2)' });
+  const needs = {
+    test_macos_partition: { result: 'failure' },
+    macos_retry_plan: { result: 'success', outputs: { retry_clippy: 'false', retry_partitions: '[2]' } },
+    test_macos_partition_retry: { result: 'failure' },
+  };
+  const fixture = apiFixture([retried], setupAnnotations);
+  await assert.rejects(requireMacosValidation({ ...fixture, needs, partitionsRequired: true }),
+    /Required macOS validation did not succeed/);
+  assert.match(fixture.summary, /set-up error, retries exhausted/);
+  assert.ok(fixture.summary.includes(setupError));
+
+  needs.test_macos_partition_retry.result = 'success';
+  const recovered = apiFixture([{ ...retried, conclusion: 'success' }], setupAnnotations);
+  await requireMacosValidation({ ...recovered, needs, partitionsRequired: true });
+  assert.match(recovered.summary, /Required macOS jobs passed/);
 });
