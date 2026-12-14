@@ -219,7 +219,11 @@ fn restricted_launch_refuses_workspace_and_home_extensions() {
 
 #[test]
 fn restricted_launch_refuses_each_workspace_customization_dir() {
-    for path in [".agent/mcp_config.json", "_agents/plugins.json", ".agents/agents/x"] {
+    for path in [
+        ".agent/mcp_config.json",
+        "_agents/plugins.json",
+        ".agents/agents/x",
+    ] {
         assert_inherited_config_refused(path, "{}");
     }
     let f = Scenario::new();
