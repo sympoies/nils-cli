@@ -7,7 +7,7 @@
   Claude, Codex and agy transcripts into archive rows (user prompt and final
   answer per turn; thinking, tool output, commentary, meta, compact-summary and
   sidechain rows excluded) and appends them idempotently under flock into
-  <role>/<YYYY-MM>.<host>.jsonl.
+  `<role>/<YYYY-MM>.<host>.jsonl`.
 - The module takes the redactor as a parameter and counts redactions per row;
   the agent-session call site and the reconciler are follow-ups.
 
