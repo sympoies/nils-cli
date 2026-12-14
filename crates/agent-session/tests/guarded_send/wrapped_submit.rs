@@ -4,6 +4,18 @@ use pretty_assertions::assert_eq;
 
 fn wrapped_fixture(width: usize, draft: &str) -> (Fixture, String) {
     let text = "A generic fixture message verifies that narrow panes accept the complete owned paste while preserving any user draft.".to_string();
+    wrapped_fixture_with(width, draft, text, "  status")
+}
+
+/// Claude draws a multi-line footer and a status line under the input box.
+pub(crate) const REAL_FOOTER: &str = "  [Opus 5.5] │ tmp\n  Context ░░░░░░░░░░ 0%\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n                                                                      0 tokens\n  You've used 99% of your weekly limit · resets soon · /…";
+
+pub(crate) fn wrapped_fixture_with(
+    width: usize,
+    draft: &str,
+    text: String,
+    footer: &str,
+) -> (Fixture, String) {
     let fixture = Fixture::new("claude");
     live(&fixture, &["bare-composer"]);
     let input = format!("{text}{draft}");
@@ -19,13 +31,14 @@ fn wrapped_fixture(width: usize, draft: &str) -> (Fixture, String) {
             row.push_str(word);
         }
     }
+    std::fs::write(fixture.root().join("pane-width"), width.to_string()).unwrap();
     let border = "─".repeat(width);
     let mut pane = format!("{border}\n");
     for (index, row) in rows.iter().enumerate() {
         pane.push_str(if index == 0 { "❯ " } else { "  " });
         pane.push_str(&format!("{row:<cells$}\n", cells = width - 2));
     }
-    pane.push_str(&format!("{border}\n  status"));
+    pane.push_str(&format!("{border}\n{footer}"));
     std::fs::write(
         fixture.root().join("captured-layout"),
         serde_json::to_vec(&serde_json::json!({
@@ -379,10 +392,18 @@ fn owned_character_wrapped_paste_submits_once() {
 }
 
 fn wide_wrapped_fixture(draft: &str) -> (Fixture, String) {
-    use unicode_width::UnicodeWidthChar;
     let phrase = "這是一段用來驗證寬字元換行的通用測試文字，內容不含任何環境資訊。";
     let text = format!("/compact {}", phrase.repeat(5));
     assert!(text.chars().count() > 120);
+    wide_wrapped_fixture_with(text, draft, 4)
+}
+
+pub(crate) fn wide_wrapped_fixture_with(
+    text: String,
+    draft: &str,
+    min_rows: usize,
+) -> (Fixture, String) {
+    use unicode_width::UnicodeWidthChar;
     let fixture = Fixture::new("claude");
     live(&fixture, &["bare-composer"]);
     let input = format!("{text}{draft}");
@@ -398,7 +419,7 @@ fn wide_wrapped_fixture(draft: &str) -> (Fixture, String) {
         rows.last_mut().unwrap().push(ch);
         cells += width;
     }
-    assert!(rows.len() >= 4, "{rows:?}");
+    assert!(rows.len() >= min_rows, "{rows:?}");
     let last = rows.last().unwrap();
     let last_cells: usize = last.chars().map(|ch| ch.width().unwrap()).sum();
     let last_char = last.chars().next_back().unwrap().width().unwrap();
@@ -492,4 +513,34 @@ fn wide_character_wrapped_refusal_clears_only_the_pasted_text() {
     // Backspace counts characters, not bytes or terminal cells.
     assert_eq!(deletions(&fixture), text.chars().count());
     assert!(submissions(&fixture).is_empty());
+}
+
+#[test]
+fn long_wrapped_prompt_with_real_footer_submits_once() {
+    for rows in [3usize, 6, 9, 15] {
+        let words: Vec<String> = (0..rows * 11).map(|i| format!("word{i}")).collect();
+        let text = format!("Generic prompt {}", words.join(" "));
+        let (fixture, text) = wrapped_fixture_with(80, "", text, REAL_FOOTER);
+        let output = guarded_text(&fixture, &text);
+        assert_eq!(output.code, 0, "{rows} rows: {}", output.stdout_text());
+        assert_eq!(
+            submissions(&fixture),
+            [serde_json::to_string(&text).unwrap()],
+            "{rows} rows"
+        );
+        assert_eq!(composer(&fixture), "", "{rows} rows");
+        // The proof repeats the identity check at every step. Each unbatched
+        // value read is another tmux process a loaded host pays for.
+        let calls = fixture.calls();
+        let proof = calls
+            .iter()
+            .skip_while(|call| call[0] != "send-keys")
+            .filter(|call| call[0] == "show-environment")
+            .collect::<Vec<_>>();
+        assert!(!proof.is_empty(), "{rows} rows");
+        assert!(
+            proof.iter().all(|call| call.contains(&";".to_string())),
+            "{rows} rows: {proof:?}"
+        );
+    }
 }

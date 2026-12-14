@@ -1,4 +1,4 @@
-//! Admission for the provider configuration surfaces used by agy 1.5.22.
+//! Admission for the provider configuration surfaces used by agy 1.5.30.
 use std::fs::{self, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -82,6 +82,12 @@ fn verify_home(home: &Path) -> Result<(), CliError> {
         settings::verify(&app_data.join("settings.json"))?;
     }
     Ok(())
+}
+
+/// Admit the settings file again while a bridge runs, before each prompt.
+/// agy rewrites it itself, and `useG1Credits: true` must never reach a prompt.
+pub(super) fn reverify_settings(home: &Path) -> Result<(), CliError> {
+    settings::verify(&home.join(".gemini/antigravity-cli/settings.json"))
 }
 
 fn optional_metadata(path: &Path) -> Result<Option<Metadata>, CliError> {

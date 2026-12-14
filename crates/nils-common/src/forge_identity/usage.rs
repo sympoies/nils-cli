@@ -78,7 +78,7 @@ fn summarize_dir(dir: &Path, since: Timestamp, until: Timestamp) -> Result<Usage
                 .or_default();
             match record["outcome"].as_str() {
                 Some("authorized") => counts.0 += 1,
-                Some("execution_succeeded" | "execution_failed") => {}
+                Some("execution_succeeded" | "execution_failed" | "language_mismatch_bypass") => {}
                 _ => counts.1 += 1,
             }
         }
@@ -244,5 +244,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!((usage.calls, usage.refused, usage.groups.len()), (0, 0, 0));
+    }
+
+    #[test]
+    fn language_bypass_events_count_as_neither_calls_nor_refusals() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines = [
+            rec("2026-01-02T00:00:00Z", Some("one"), None, "authorized"),
+            rec(
+                "2026-01-02T00:00:01Z",
+                Some("one"),
+                None,
+                "language_mismatch_bypass",
+            ),
+        ];
+        fs::write(
+            dir.path().join("identity-audit.jsonl"),
+            lines.join("\n") + "\n",
+        )
+        .unwrap();
+        let usage = summarize_dir(
+            dir.path(),
+            ts("2026-01-02T00:00:00Z"),
+            ts("2026-01-03T00:00:00Z"),
+        )
+        .unwrap();
+        assert_eq!((usage.calls, usage.refused), (1, 0));
     }
 }

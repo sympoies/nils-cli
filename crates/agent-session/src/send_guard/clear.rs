@@ -10,6 +10,13 @@ use crate::{CliError, run_status_with_timeout, send_submit};
 /// Time given to the observations and keys of one cleanup, independent of the
 /// admission budget the refusal may already have spent.
 const CLEAR_BUDGET: Duration = Duration::from_millis(2500);
+/// Round trips budgeted for a wrapped Claude cleanup on top of
+/// [`CLEAR_BUDGET`], which keeps covering settle sleeps. The longest path, the
+/// terminal-wrap proof then deletion, takes 24 tmux calls: identity, capture
+/// and sample, five proof steps of three calls, a final identity, identity and
+/// the delete key with its watch, and two post-key reads. Twice that, because
+/// one measured round trip is one sample of an unstable latency.
+const WRAPPED_CLEANUP_ROUND_TRIPS: u32 = 48;
 const CLEAR_POLL: Duration = Duration::from_millis(100);
 const CLEAR_SETTLE: Duration = Duration::from_millis(300);
 
@@ -61,14 +68,48 @@ impl Admission<'_> {
     }
 
     pub(super) fn clear_pasted(&self, text: &str, observed_paste: bool) -> (Option<String>, bool) {
-        let deadline = Instant::now()
-            + if self.record.agent == "codex" && self.args.notice_envelope {
-                // The wrapped notice proof needs multiple cursor observations.
-                crate::send::guarded_hold_budget(self.record, true)
-            } else {
-                CLEAR_BUDGET
-            };
-        self.clear_pasted_until(text, observed_paste, deadline)
+        let budget = if self.record.agent == "codex" && self.args.notice_envelope {
+            // The wrapped notice proof needs multiple cursor observations.
+            crate::send::guarded_hold_budget(self.record, true)
+        } else if self.record.agent == "claude"
+            && self.args.require_empty_composer
+            && !self.args.notice_envelope
+        {
+            self.wrapped_cleanup_budget()
+        } else {
+            CLEAR_BUDGET
+        };
+        self.clear_pasted_until(text, observed_paste, Instant::now() + budget)
+    }
+
+    /// A wrapped Claude paste is deleted only after the exact-text proof that
+    /// also guards Enter, up to 24 tmux round trips. The proof before Enter
+    /// may already have spent the whole send budget because tmux slowed down
+    /// after admission. Size the cleanup from one round trip measured now, so
+    /// that slowdown cannot leave the paste in the composer.
+    fn wrapped_cleanup_budget(&self) -> Duration {
+        CLEAR_BUDGET
+            + self
+                .cleanup_round_trip()
+                .map_or(Duration::ZERO, |trip| trip * WRAPPED_CLEANUP_ROUND_TRIPS)
+    }
+
+    /// One tmux round trip measured now, independent of the send budget the
+    /// refusal may already have spent; `None` when the pane cannot answer.
+    pub(super) fn cleanup_round_trip(&self) -> Option<Duration> {
+        let probe = Admission {
+            stopped_idle: &Default::default(),
+            deadline: Instant::now() + CLEAR_BUDGET,
+            context: self.context,
+            record: self.record,
+            args: self.args,
+            tmux_bin: self.tmux_bin,
+            verify_composer: self.verify_composer,
+        };
+        let started = Instant::now();
+        // The cleanup identity check reads its three values in one tmux call.
+        probe.identity("cleanup").ok()?;
+        Some(started.elapsed())
     }
 
     /// Run one cleanup against an explicit hold deadline, so tests can pin the

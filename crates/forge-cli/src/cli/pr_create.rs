@@ -1,4 +1,4 @@
-use super::PrKindFlag;
+use super::{LanguageGuardArgs, PrKindFlag};
 use clap::{ArgAction, Args};
 
 /// `pr create` arguments. Maps to the inputs declared in
@@ -53,4 +53,6 @@ pub struct PrCreateArgs {
     /// old head only by default-branch merges; the link is added to the body.
     #[arg(long, value_name = "PR", requires = "test_first_evidence")]
     pub supersedes: Option<u64>,
+    #[command(flatten)]
+    pub language: LanguageGuardArgs,
 }

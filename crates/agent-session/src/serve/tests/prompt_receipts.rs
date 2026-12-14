@@ -470,6 +470,9 @@ if args[0] == 'show-environment':
         for key in keys: print(key + '=' + values[key])
         sys.exit(0)
     sys.exit(1)
+if args[0] == 'display-message' and args[-1] == '#{pane_width}':
+    print(80)
+    sys.exit(0)
 if args[0] == 'capture-pane':
     text = (root / 'composer').read_text()
     print('────────────────────────────\n❯ ' + text + '\n────────────────────────────')

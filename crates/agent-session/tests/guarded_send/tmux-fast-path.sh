@@ -27,14 +27,14 @@ log_call() {
 
 case "$1" in
 has-session)
-    if simple "$@" && [ ! -e "$root/entered" ] && [ ! -e "$root/exit-after-enter" ] &&
+    if simple "$@" && [ ! -e "$root/tmux-latency-ms" ] && [ ! -e "$root/entered" ] && [ ! -e "$root/exit-after-enter" ] &&
         [ ! -e "$root/start-turn" ]; then
         log_call "$@"
         exit 0
     fi
     ;;
 show-environment)
-    if [ "$#" -eq 4 ] && [ "$2" = -t ] && simple "$@" && [ ! -e "$root/runtime-replaced" ] &&
+    if [ "$#" -eq 4 ] && [ "$2" = -t ] && simple "$@" && [ ! -e "$root/tmux-latency-ms" ] && [ ! -e "$root/runtime-replaced" ] &&
         [ ! -e "$root/flip-second-runtime-read" ]; then
         case "$4" in
         AGENT_SESSION_ID) value=guarded ;;

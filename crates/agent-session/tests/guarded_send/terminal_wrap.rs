@@ -215,3 +215,6 @@ fn unproven_terminal_wrap_preserves_composer() {
         );
     }
 }
+
+#[path = "wrapped_latency.rs"]
+mod wrapped_latency;

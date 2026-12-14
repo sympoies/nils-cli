@@ -10,6 +10,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// tmux calls of a placeholder cleanup: the label capture, Home with its
+/// identity read, four cursor proofs of up to three identity-fenced reads,
+/// three navigation keys, the delete key with its watch, and the final read,
+/// about 32. Twice that, because one measured round trip is one sample.
+const PLACEHOLDER_CLEANUP_ROUND_TRIPS: u32 = 64;
+
 impl Admission<'_> {
     pub(crate) fn owned_placeholder(&self) -> Option<String> {
         if self.record.agent != "claude" || !self.args.require_empty_composer {
@@ -63,8 +69,13 @@ impl Admission<'_> {
         {
             // A complete atomic-token proof needs four pairs of stable cursor
             // observations, each with an identity read, plus guarded navigation.
-            // Use the terminal budget even when the submit budget has expired.
-            let deadline = Instant::now() + crate::send::guarded_hold_budget(self.record, false);
+            // Use the terminal budget even when the submit budget has expired,
+            // and more when tmux is slow now.
+            let measured = self.cleanup_round_trip().map_or(Duration::ZERO, |trip| {
+                trip * PLACEHOLDER_CLEANUP_ROUND_TRIPS
+            });
+            let deadline =
+                Instant::now() + crate::send::guarded_hold_budget(self.record, false).max(measured);
             let label = label
                 .map(str::to_owned)
                 .or_else(|| observe(self.record, self.tmux_bin, deadline));
@@ -319,15 +330,18 @@ impl Navigation<'_> {
     fn cursor(&self, label: &str, expected: Option<(usize, usize)>) -> Option<(usize, usize)> {
         let target = format!("{}:0.0", self.record.tmux_session);
         // Allow a stale first read and two complete, identity-fenced cursor
-        // observations. Subprocess time counts as well as renderer settling.
+        // observations. The window bounds renderer settling; a slow tmux still
+        // gets those three reads, bounded by the deadline.
         let until = (Instant::now() + Duration::from_secs(2)).min(self.deadline);
         let mut stable = 0;
+        let mut reads = 0;
         loop {
             if !self.identity() {
                 return None;
             }
             let (pane, cursor) =
                 observation::pane_and_cursor(self.tmux, &target, self.remaining())?;
+            reads += 1;
             if send_submit::claude_paste_placeholder(&pane).as_deref() != Some(label) {
                 return None;
             }
@@ -342,7 +356,7 @@ impl Navigation<'_> {
             } else {
                 stable = 0;
             }
-            if Instant::now() >= until {
+            if Instant::now() >= until && reads >= 3 {
                 return None;
             }
             thread::sleep(Duration::from_millis(50));

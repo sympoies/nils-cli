@@ -17,14 +17,15 @@ use tempfile::NamedTempFile;
 use crate::backend::{BackendCall, BackendProgram, BackendRunner, DryRunPayload};
 use crate::cli::{BINARY, GlobalFlags, PrEditArgs};
 use crate::config::ForgeConfig;
-use crate::envelope::emit_success;
+use crate::envelope::{emit_success, emit_success_with_warnings};
 use crate::error::ForgeError;
 use crate::ops::pr_create::find_git_toplevel;
 use crate::ops::pr_view::{self, PrViewPayload};
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
 use crate::rate_limit::default_runner;
 use crate::validations::{
-    BodyHeadings, body_summary, body_test_plan, no_agent_attribution, no_local_path, title_length,
+    BodyHeadings, body_summary, body_test_plan, language_check, no_agent_attribution,
+    no_local_path, title_length,
 };
 
 const SCHEMA: &str = "pr.edit";
@@ -79,6 +80,21 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         no_agent_attribution(body, "body")?;
     }
 
+    let mut fields = Vec::new();
+    if let Some(title) = &args.title {
+        fields.push(("title", title.as_str()));
+    }
+    if let Some(body) = &new_body {
+        fields.push(("body", body.as_str()));
+    }
+    let language_mismatch_reason = language_check::check_write(
+        ctx.repo.as_deref(),
+        &fields,
+        args.language.allow_language_mismatch.as_deref(),
+        "pr edit",
+        !global.dry_run,
+    )?;
+
     let body_tempfile = match (&ctx.provider, &new_body) {
         (Provider::GitHub, Some(b)) => Some(write_body_tempfile(b)?),
         _ => None,
@@ -104,9 +120,10 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     let view_call = pr_view_call(&ctx, args.id);
     let view_output = runner.run(&view_call)?;
     let payload: PrViewPayload = pr_view::parse_view_output(&ctx, &view_output)?;
-    Ok(emit_success(
+    Ok(emit_success_with_warnings(
         schema_version_for(BINARY, SCHEMA, SCHEMA_VERSION),
         payload,
+        language_check::bypass_warnings(&language_mismatch_reason),
         format,
         render_text,
     ))
@@ -313,6 +330,7 @@ mod tests {
             add_labels: vec![],
             remove_labels: vec![],
             add_reviewers: vec![],
+            language: Default::default(),
         }
     }
 

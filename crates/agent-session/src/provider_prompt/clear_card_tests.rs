@@ -298,3 +298,33 @@ fn card_after_the_clear_command_rows_is_a_notice_cold_and_live() {
         "cold last message"
     );
 }
+
+/// Claude's paste wrapper adds a newline after text that has none, so the inner text is
+/// one byte longer than the receipt; only that single newline is forgiven.
+#[test]
+fn claude_pasted_card_without_final_newline_is_a_notice() {
+    let card = CARD.trim_end_matches('\n');
+    let paste = |text: &str| {
+        format!("\n\n<pasted_content id=\"abcd\">\n{text}\n</pasted_content id=\"abcd\">\n")
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("synthetic.jsonl");
+
+    // Matches: the card with no final newline, and the card that ends in one (unchanged).
+    for (text, receipt_text) in [(paste(card), card), (wrapped(CARD), CARD)] {
+        start(ProviderKind::Claude, &path, &text, true);
+        let mut cold = open(ProviderKind::Claude, &path, Some(receipt(receipt_text)));
+        assert_eq!(current(&mut cold), None, "{receipt_text:?}");
+    }
+
+    // Anything else differing from the receipt stays a prompt.
+    for (text, receipt_text) in [
+        (paste(&format!("{card}\n")), card),
+        (paste(&format!("{card}x")), card),
+        (paste(&format!("{card}\n")), CARD),
+    ] {
+        start(ProviderKind::Claude, &path, &text, true);
+        let mut cold = open(ProviderKind::Claude, &path, Some(receipt(receipt_text)));
+        assert!(current(&mut cold).is_some(), "{text:?}");
+    }
+}

@@ -88,7 +88,11 @@ mod tests {
     #[test]
     fn usable_only_for_a_version_verified_binary() {
         let tmp = tempfile::tempdir().unwrap();
-        let good = fixture(tmp.path(), "good", "echo 'agy 1.5.22'");
+        let good = fixture(
+            tmp.path(),
+            "good",
+            &format!("echo 'agy {}'", super::super::PINNED_VERSION),
+        );
         let wrong = fixture(tmp.path(), "wrong", "echo 'agy 9.9.9'");
         let failing = fixture(tmp.path(), "failing", "exit 3");
         assert_eq!(run_probe(&good), true);
@@ -123,7 +127,11 @@ mod tests {
     async fn advertised_follows_the_pinned_agy_binary() {
         let lock = GlobalStateLock::new();
         let tmp = tempfile::tempdir().unwrap();
-        let good = fixture(tmp.path(), "good", "echo 'agy 1.5.22'");
+        let good = fixture(
+            tmp.path(),
+            "good",
+            &format!("echo 'agy {}'", super::super::PINNED_VERSION),
+        );
         let bad = fixture(tmp.path(), "bad", "exit 1");
         let _env = EnvGuard::set(&lock, "AGENT_SESSION_AGY_BIN", good.to_str().unwrap());
         assert_eq!(advertised().await, true);

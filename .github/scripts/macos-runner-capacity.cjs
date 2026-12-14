@@ -4,11 +4,52 @@
 // annotation text comes from GitHub and names the runner type.
 const NOT_ACQUIRED = /^The job was not acquired by Runner of type (?:self-)?hosted even after multiple attempts$/;
 
+// Provider set-up errors a runner emits before any user step runs when an
+// action-manifest download is corrupt (issue #4020). The message names the
+// failing action, so entries are anchored full-message matches, never
+// substring searches: a user-step failure that merely mentions one of these
+// strings must not be retried. Extend only with provider messages observed
+// in evidence.
+const SETUP_ERROR_ANNOTATIONS = Object.freeze([
+  /^Failed to load [^\s]+\/action\.yml$/,
+]);
+
+const SETUP_STEP = 'Set up job';
+
+function requiredMacosJob(job) {
+  return /(?:^| \/ )(?:macos_clippy(?:_retry)?|test_macos_partition(?:_retry)? \([12]\/2\))$/.test(job.name || '');
+}
+
 function unassignedMacosJob(job) {
-  return /(?:^| \/ )(?:macos_clippy(?:_retry)?|test_macos_partition(?:_retry)? \([12]\/2\))$/.test(job.name || '') &&
+  return requiredMacosJob(job) &&
     job.conclusion === 'cancelled' && Array.isArray(job.steps) && job.steps.length === 0 &&
     job.runner_id === 0 && job.runner_name === '' &&
     job.labels?.some(label => ['macos-15', 'self-hosted'].includes(label));
+}
+
+// The set-up step is the only failed step and no user step ran: every other
+// step must be skipped or still queued. A job that failed while the runner
+// resolved a corrupt action manifest carries just this step (evidence: merge
+// group run 45405365649).
+function setupFailureSteps(steps) {
+  if (!Array.isArray(steps)) return false;
+  const failed = steps.filter(step => step.conclusion === 'failure');
+  if (failed.length !== 1 || failed[0].name !== SETUP_STEP) return false;
+  return steps.every(step => step.name === SETUP_STEP || step.conclusion === 'skipped' ||
+    step.status === 'queued' || step.status === 'waiting');
+}
+
+function setupErrorAnnotation(job) {
+  return job.annotations?.find(annotation =>
+    annotation.annotation_level === 'failure' &&
+    SETUP_ERROR_ANNOTATIONS.some(pattern => pattern.test(annotation.message)));
+}
+
+function setupFailureMiss(job) {
+  return requiredMacosJob(job) && job.conclusion === 'failure' &&
+    setupFailureSteps(job.steps) &&
+    job.labels?.some(label => ['macos-15', 'self-hosted'].includes(label)) &&
+    setupErrorAnnotation(job) !== undefined;
 }
 
 function capacityReason(jobs = []) {
@@ -16,6 +57,15 @@ function capacityReason(jobs = []) {
   if (!missed.length) return '';
   const type = missed.some(job => job.labels.includes('self-hosted')) ? 'self-hosted' : 'hosted';
   return `${type} runner capacity (not acquired): ${missed.map(job => job.name).join(', ')}`;
+}
+
+// Names the matched set-up error so a reviewer can tell it from a capacity
+// miss in the run summary.
+function setupErrorReason(jobs = []) {
+  const failed = jobs.filter(setupFailureMiss);
+  if (!failed.length) return '';
+  const detail = failed.map(job => `${job.name}: ${setupErrorAnnotation(job).message}`);
+  return `provider set-up error (allowlisted): ${detail.join('; ')}`;
 }
 
 function capacityMiss(job) {
@@ -41,9 +91,11 @@ async function collectMacosJobs({ github, context, expected, runner }) {
       continue;
     }
     const check = /\/check-runs\/(\d+)$/.exec(job.check_run_url || '');
-    const annotations = check && unassignedMacosJob(job) ? await github.paginate(github.rest.checks.listAnnotations, {
-      ...context.repo, check_run_id: Number(check[1]), per_page: 100,
-    }) : [];
+    const annotations = check && (unassignedMacosJob(job) || setupFailureSteps(job.steps))
+      ? await github.paginate(github.rest.checks.listAnnotations, {
+        ...context.repo, check_run_id: Number(check[1]), per_page: 100,
+      })
+      : [];
     candidates.push({ ...job, annotations });
   }
   return candidates;
@@ -60,24 +112,29 @@ async function reportMacosCapacity({ github, context, core, runner, clippy, part
   const jobs = await collectMacosJobs({ github, context, expected, runner });
   const failed = jobs.filter(job => job.conclusion !== 'success');
   const capacity = failed.filter(capacityMiss);
-  const reason = capacityReason(capacity);
-  const capacityOnly = capacity.length > 0 && capacity.length === failed.length;
-  const retry = allowRetry && retriesUsed === 0 && capacityOnly;
-  const missed = name => capacity.some(job => job.name === `full_validation / ${name}`);
+  const setup = failed.filter(setupFailureMiss);
+  const transient = [...capacity, ...setup];
+  const reason = [capacityReason(capacity), setupErrorReason(setup)].filter(Boolean).join('; ');
+  const transientOnly = transient.length > 0 && transient.length === failed.length;
+  const retry = allowRetry && retriesUsed === 0 && transientOnly;
+  const missed = name => transient.some(job => job.name === `full_validation / ${name}`);
   core.setOutput('retry_clippy', retry && missed(clippyName));
   core.setOutput('retry_partitions', retry ? partitions.filter(partition => missed(partitionName(partition))) : []);
 
   let outcome = 'Required macOS jobs passed.';
   if (retry) {
-    outcome = `${reason}. Retrying the unacquired jobs.`;
+    outcome = `${reason}. Retrying the affected jobs.`;
   } else if (failed.length) {
-    const failure = capacityOnly && retriesUsed > 0
-      ? 'capacity, retries exhausted'
+    const kinds = [];
+    if (capacity.length) kinds.push('capacity');
+    if (setup.length) kinds.push('set-up error');
+    const failure = transientOnly && retriesUsed > 0
+      ? `${kinds.join(' + ')}, retries exhausted`
       : 'required macOS jobs did not pass';
     outcome = reason ? `${failure}. ${reason}.` : `${failure}.`;
     core.error(outcome);
   }
-  await core.summary.addRaw(`macOS runner acquisition limit: 1 retry. ${outcome}\n`).write();
+  await core.summary.addRaw(`macOS runner retry limit: 1 retry. ${outcome}\n`).write();
   return failed.length === 0;
 }
 
@@ -98,4 +155,4 @@ async function requireMacosValidation({ github, context, core, runner, needs, pa
   throw new Error('Required macOS validation did not succeed');
 }
 
-module.exports = { capacityReason, reportMacosCapacity, requireMacosValidation };
+module.exports = { capacityReason, setupErrorReason, reportMacosCapacity, requireMacosValidation };

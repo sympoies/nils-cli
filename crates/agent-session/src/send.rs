@@ -700,7 +700,10 @@ fn guarded(
         .as_deref()
         .filter(|_| carries_literal_text(text.as_deref()))
     {
-        Some(text) => Some(admission.observable_text(text)?),
+        Some(text) => {
+            admission.require_affordable_proof(text)?;
+            Some(admission.observable_text(text)?)
+        }
         None => None,
     };
     let mut delivery = send_guard::key::Attempt::default();

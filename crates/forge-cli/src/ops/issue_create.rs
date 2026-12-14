@@ -17,13 +17,13 @@ use tempfile::NamedTempFile;
 
 use crate::backend::{BackendCall, BackendProgram, BackendRunner, BackendSuccess, DryRunPayload};
 use crate::cli::{BINARY, GlobalFlags, IssueCreateArgs};
-use crate::envelope::emit_success;
+use crate::envelope::{emit_success, emit_success_with_warnings};
 use crate::error::ForgeError;
 use crate::ops::issue_view;
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
 use crate::rate_limit::default_runner;
 use crate::validations::{
-    no_agent_attribution, no_escaped_control_markdown, no_local_path, title_length,
+    language_check, no_agent_attribution, no_escaped_control_markdown, no_local_path, title_length,
 };
 
 const SCHEMA: &str = "issue.create";
@@ -74,6 +74,13 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     no_local_path(&body, "body")?;
     no_agent_attribution(&body, "body")?;
     no_escaped_control_markdown(&body)?;
+    let language_mismatch_reason = language_check::check_write(
+        ctx.repo.as_deref(),
+        &[("title", &args.title), ("body", &body)],
+        args.language.allow_language_mismatch.as_deref(),
+        "issue create",
+        !global.dry_run,
+    )?;
     let body_tempfile = write_body_tempfile(&body)?;
     let body_path = body_tempfile.path().to_path_buf();
     let call = build_create_call(
@@ -101,7 +108,7 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     // Re-fetch via issue view so the envelope matches the spec data shape.
     let view_output = runner.run(&issue_view::build_view_call(&ctx, number))?;
     let view = issue_view::parse_view_output(&ctx, &view_output)?;
-    Ok(emit_success(
+    Ok(emit_success_with_warnings(
         schema_version_for(BINARY, SCHEMA, SCHEMA_VERSION),
         IssueCreatePayload {
             provider: view.provider,
@@ -112,6 +119,7 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             labels: view.labels,
             assignees: view.assignees,
         },
+        language_check::bypass_warnings(&language_mismatch_reason),
         format,
         render_text,
     ))
@@ -408,6 +416,7 @@ mod tests {
                 body_file: None,
                 labels: vec![],
                 assignees: vec![],
+                language: Default::default(),
             }
         }
 

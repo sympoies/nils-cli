@@ -899,6 +899,7 @@ fn build_create_args(args: &PrDeliverArgs, default_branch: &str) -> PrCreateArgs
         strict_labels: args.strict_labels,
         test_first_evidence: args.test_first_evidence.clone(),
         supersedes: None,
+        language: Default::default(),
     }
 }
 

@@ -14,13 +14,13 @@ use serde::Serialize;
 
 use crate::backend::{BackendCall, BackendProgram, BackendRunner, DryRunPayload};
 use crate::cli::{BINARY, GlobalFlags, IssueEditArgs};
-use crate::envelope::emit_success;
+use crate::envelope::{emit_success, emit_success_with_warnings};
 use crate::error::ForgeError;
 use crate::ops::issue_view;
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
 use crate::rate_limit::default_runner;
 use crate::validations::{
-    no_agent_attribution, no_escaped_control_markdown, no_local_path, title_length,
+    language_check, no_agent_attribution, no_escaped_control_markdown, no_local_path, title_length,
 };
 
 const SCHEMA: &str = "issue.edit";
@@ -77,6 +77,20 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     if let Some(ref b) = body {
         guard_body(b)?;
     }
+    let mut fields = Vec::new();
+    if let Some(title) = &args.title {
+        fields.push(("title", title.as_str()));
+    }
+    if let Some(body) = &body {
+        fields.push(("body", body.as_str()));
+    }
+    let language_mismatch_reason = language_check::check_write(
+        ctx.repo.as_deref(),
+        &fields,
+        args.language.allow_language_mismatch.as_deref(),
+        "issue edit",
+        !global.dry_run,
+    )?;
     let call = build_edit_call(&ctx, &args, body.as_deref());
 
     if global.dry_run {
@@ -92,7 +106,7 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     let _ = runner.run(&call)?;
     let view_output = runner.run(&issue_view::build_view_call(&ctx, args.id))?;
     let view = issue_view::parse_view_output(&ctx, &view_output)?;
-    Ok(emit_success(
+    Ok(emit_success_with_warnings(
         schema_version_for(BINARY, SCHEMA, SCHEMA_VERSION),
         IssueEditPayload {
             provider: view.provider,
@@ -103,6 +117,7 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             labels: view.labels,
             assignees: view.assignees,
         },
+        language_check::bypass_warnings(&language_mismatch_reason),
         format,
         render_text,
     ))
@@ -132,6 +147,7 @@ pub(crate) fn build_body_edit_call(
         add_label: Vec::new(),
         remove_label: Vec::new(),
         add_assignee: Vec::new(),
+        language: Default::default(),
     };
     Ok(build_edit_call(ctx, &args, Some(body)))
 }
@@ -255,6 +271,7 @@ mod tests {
             add_label: vec![],
             remove_label: vec![],
             add_assignee: vec![],
+            language: Default::default(),
         }
     }
 

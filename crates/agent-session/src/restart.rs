@@ -36,6 +36,7 @@ use crate::{CliContext, CliError, SessionRecord, coordination, load_session_reco
 const COMMAND: &str = "restart";
 const SCHEMA_VERSION: &str = "agent-session.restart.v1";
 pub(crate) const DEFAULT_STOP_TIMEOUT_SECS: u64 = 30;
+pub(crate) const DEFAULT_READY_TIMEOUT_SECS: u64 = 60;
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// A stopped incarnation's last heartbeat stays fresh for up to 30 seconds.
 const PRIOR_LEASE_WAIT: Duration = Duration::from_secs(35);
@@ -376,6 +377,16 @@ impl Drop for RestartFence {
 pub(super) const FAIL_POST_LAUNCH: &str = "restart-fail-post-launch";
 
 fn restart(context: &CliContext, args: &RestartArgs) -> Result<Receipt, CliError> {
+    restart_expecting(context, args, None)
+}
+
+/// A restart fenced, when `expected_launch` is given, to that runtime: any
+/// other incarnation is refused before input is typed or anything is stopped.
+fn restart_expecting(
+    context: &CliContext,
+    args: &RestartArgs,
+    expected_launch: Option<&str>,
+) -> Result<Receipt, CliError> {
     #[cfg(all(test, target_os = "linux"))]
     let _clock = test_control::enter(context);
     let started_at = now();
@@ -402,6 +413,13 @@ fn restart(context: &CliContext, args: &RestartArgs) -> Result<Receipt, CliError
             &expected,
         ));
     };
+    if expected_launch.is_some_and(|launch| launch != old_launch) {
+        return Err(refusal(
+            "restart-superseded",
+            "another operation replaced the session runtime before the restart",
+            &expected,
+        ));
+    }
     let (exit_requested, _fence) =
         request_provider_exit(context, &expected, agent, &old_launch, &tmux, args.force)?;
     let mut receipt = Receipt {
