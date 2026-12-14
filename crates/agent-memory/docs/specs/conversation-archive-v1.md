@@ -21,8 +21,8 @@ ignored by readers. Required fields on every row:
 | --- | --- | --- |
 | `v` | integer | Schema version, `1`. |
 | `id` | string | Dedup key, 64 lowercase hex characters ([Dedup key](#dedup-key)). |
-| `ts` | string | UTC RFC 3339 with exactly three fractional digits and a `Z` suffix, for example `2026-12-14T03:04:05.678Z`. Any other form is invalid. |
-| `turn_id` | string | Provider turn id: Codex `turn_id`, Claude `prompt_id`. For `peer` and `notice` rows, the id of the turn that was running or most recent when the row was written. |
+| `ts` | string | Event time, UTC RFC 3339 with exactly three fractional digits and a `Z` suffix, for example `2026-12-14T03:04:05.678Z`. Live capture uses the hook receipt time; a reconciler uses the transcript row's own timestamp. Any other form is invalid. |
+| `turn_id` | string | Provider turn id: Codex `turn_id`, Claude `prompt_id`, or `text:<text key>` when the provider gives none. For `peer` and `notice` rows, the id of the turn that was running or most recent when the row was written. |
 | `role` | string | The session record's `role`. A session without one uses `_unassigned`. |
 | `session_id` | string | The agent-session session id. |
 | `provider_session_id` | string or null | The provider's own session or thread id when known. |
@@ -81,53 +81,105 @@ Where names overlap, a mapper can use these attributes: `session_id` →
 <harness>|<provider_session_id>|<turn component>|<cls>
 ```
 
-joined by the single character `|`. The four inputs contain no `|` (ids are
-opaque provider tokens; a value containing `|` makes the row invalid). A
-missing `provider_session_id` is not allowed in the key: capture without one
-uses the agent-session `session_id` in its place, for every row of that
-session.
+joined by the single character `|`. The inputs contain no `|` (ids are opaque
+provider tokens; a value containing `|` makes the row invalid). Capture that
+has no provider session id uses the agent-session `session_id` in its place, for
+every row of that session.
 
 Live capture and a later transcript reconciler must derive the same key for the
-same turn, so the turn component uses only values that are present in both the
-live payload and the provider transcript. The provider message id is never an
-input.
+same record, so every input uses only values present in both the live payload
+and the provider transcript. The provider message id is never an input.
 
-| Harness  | `provider_session_id`                    | Turn component for `human` and `final` | Source in live payloads                                          | Source in the provider transcript                                            |
-| -------- | ---------------------------------------- | -------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `claude` | hook `session_id`                        | hook `prompt_id`                       | `UserPromptSubmit`, `Stop` and `Interrupt` all carry `prompt_id` | the user row's `promptId` field                                              |
-| `codex`  | hook `session_id`, or notify `thread-id` | hook `turn_id`, or notify `turn-id`    | hook `turn_id`; notify `turn-id`                                 | the rollout `turn_id` of the turn's `task_started` and `turn_context` events |
-| `agy`    | defined by #4731                         | defined by #4731                       |                                                                  |                                                                              |
+### Turn component
 
-Findings the fixtures pin:
+| Class | Turn component |
+| --- | --- |
+| `final` | the turn id |
+| `human` | `<turn id>#<text key>` |
+| `peer`, `notice` | `source.msg_id` |
 
-- **Claude's `prompt_id` is in the transcript, on user rows, as `promptId`.**
-  Assistant rows do not carry it. A reconciler derives a `final` row's turn
-  component from the `promptId` of the nearest preceding user row that is a
-  human prompt (not a tool result), and the `final` row's text is the last
-  assistant `text` block that follows it. See
-  [claude-transcript.jsonl](fixtures/conversation-archive-v1/transcripts/claude-transcript.jsonl).
-- **Codex's `turn_id` is the same value in the hook, in notify (`turn-id`) and
-  in the rollout.** The Stop hook and notify for one turn therefore collapse to
-  one `final` record. The rollout shape in the fixture is synthetic; #4732 must
-  confirm it against each pinned Codex version and report a version where
-  `turn_id` is absent.
-- **`peer` and `notice` rows** use `source.msg_id` as the turn component, since
-  mailbox and notice messages are not turns. Capture always sets it for these
-  classes.
-- **A hook payload without a turn id** (for example an older provider build)
-  uses `text:<sha256 of the redacted text>` as the turn component, so a replay
-  of the same payload still collapses. A reconciler never matches such a row;
-  it may coexist with a reconciled duplicate. This is the only fallback.
-- **An interrupted turn** writes a `final` row keyed like any other `final` row
-  for that turn. If the provider later also delivers a Stop, the first row wins.
+- **Turn id:** Claude `prompt_id`; Codex `turn_id` (notify `turn-id`).
+  When the provider gives none, the turn id is `text:<text key>`, in the key
+  and in the row's `turn_id` field. A reconciler cannot match such a row; it may
+  coexist with a reconciled duplicate. This is the only fallback.
+- **Text key:** the first 16 hex characters of the SHA-256 of the row's raw
+  text, trimmed of leading and trailing whitespace, before redaction and
+  truncation. It makes the key stable across redactor versions.
+- **Why `human` carries a text key:** one turn can hold several human rows (a
+  queued prompt, or an extra Codex `user_message`). Keying them by content gives
+  every row a distinct id, needs no counter shared between the live writer and
+  the transcript reader, and makes a replay of the same payload collapse. Two
+  human rows in one turn with identical trimmed text are one record, accepted.
+
+### Per harness
+
+| Harness | `provider_session_id` live | `provider_session_id` in the transcript | Turn id live | Turn id in the transcript |
+| --- | --- | --- | --- | --- |
+| `claude` | hook `session_id` | the row's own `sessionId` | `UserPromptSubmit`, `Stop`, `Interrupt` carry `prompt_id` | `promptId` on the turn's human user row |
+| `codex` | hook `session_id`, or notify `thread-id` | the thread the turn's `task_started` was recorded in | hook `turn_id`; notify `turn-id` | `turn_id` of the turn's `task_started` and `turn_context` events |
+| `agy` | defined by #4731 | defined by #4731 | defined by #4731 | defined by #4731 |
+
+### Human rows in the transcript
+
+A Claude transcript row is a human row when it is a `user` row with string or
+text-block content, or an `attachment` row of type `queued_command` (its
+`prompt` is the text), and none of these exclusions apply:
+
+- `isMeta` is true, `isCompactSummary` is true, or `isSidechain` is true;
+- the content is only `tool_result` blocks;
+- the text is a command or caveat wrapper (`<command-name>`,
+  `<local-command-caveat>`, `<local-command-stdout>` and similar), which is a
+  notice.
+
+A human row takes the `promptId` of its own row, or, for a `queued_command`
+attachment, of the nearest preceding human `user` row. A Codex `user_message`
+event is a human row for the turn whose `task_started` precedes it. Each Codex
+notify `input-messages` element is its own human row.
+
+The `final` row of a turn is the last assistant `text` block that follows the
+turn's last human row and precedes the next turn's, never thinking or tool use.
+
+### Copied rows after a resume or fork
+
+A transcript that continues or forks another may contain copied earlier rows.
+A copied row keeps its original key: the reconciler uses the row's own
+`sessionId` (Claude) or the thread the turn started in (Codex), never the id of
+the file that holds it. A copied row whose origin the transcript does not state
+is skipped and counted, not guessed. New turns after the resume use the new
+session id live, and the transcript agrees.
+
+### Fixture findings
+
+- Claude's `prompt_id` is in the transcript on user rows as `promptId`.
+  Assistant rows do not carry it.
+- Codex's `turn_id` is the same in the hook, in notify and in the rollout, so
+  the Stop hook and notify for one turn collapse to one `final` record. The
+  rollout shape in the fixture is synthetic; #4732 must confirm it for each
+  pinned Codex version and report a version where `turn_id` is absent.
+- The `queued_command` attachment shape is synthetic as well; #4732 confirms it.
+- An interrupted turn writes a `final` row keyed like any other `final` row of
+  that turn. A later Stop with text supersedes it (below).
 
 [expected-keys.json](fixtures/conversation-archive-v1/expected-keys.json) lists
-the inputs and resulting ids, with the payload and transcript fixtures that
-yield each.
+the inputs and resulting ids with the fixtures that yield each, including a
+turn with two distinct human ids.
 
-Readers treat rows with the same `id` as one record. The first one in file
-order wins; across files, the earlier `ts` wins and a tie is broken by the
-lexicographically smaller `host`.
+### Choosing one record
+
+Readers treat rows with the same `id` as one record:
+
+- `human`, `peer`, `notice`: the first row wins, by earliest `ts`, then
+  lexicographically smaller `host`, then file order.
+- `final`: the winner is the row with non-empty `text` and the latest `ts`
+  (same tie-breaks). If every row is empty, the earliest wins. This keeps the
+  real answer after a blocking Stop hook produces a second Stop with the same
+  `prompt_id`, or after an empty interrupt row.
+
+The writer skips an append when its `id` already exists in the file for the
+row's month with identical `text`. A `final` row with different text is
+appended so it can supersede. A reconciler follows the same rule. Because a
+row's month comes from `ts`, readers also collapse equal ids across files, so
+a copy that landed in an adjacent month never counts twice.
 
 ## Layout
 
@@ -153,6 +205,10 @@ wait, and writes each row with one `write()`. A writer that cannot get the lock
 in time spools the row; it never drops it and never skips silently. If the last
 byte of the file is not `\n` when the writer opens it, the writer truncates the
 partial last line first.
+
+Appending, partial-line repair, monthly close and late-frame appends all take
+the same exclusive lock, a lock file `<role>/<YYYY-MM>.<host>.lock`, so a close
+never races a late writer.
 
 ### Fail open
 
@@ -212,8 +268,8 @@ Resolution order is environment variable, then config file, then default.
   `last_assistant_message` when present and the empty string otherwise.
   Nothing is made up. Model, effort and account come from the payload, else the
   session record.
-- **Codex:** the prompt (hook `prompt`, else notify `input-messages` joined with
-  `\n`) writes a `human` row; the final answer (Stop `last_assistant_message`,
+- **Codex:** the prompt (hook `prompt`, else each notify `input-messages`
+  element) writes a `human` row; the final answer (Stop `last_assistant_message`,
   else notify `last-assistant-message`) writes a `final` row. Hook and notify
   for one turn share a key; the first row wins. `Interrupt` behaves as for
   Claude.
@@ -232,6 +288,10 @@ A contract test over the fixtures must:
   milliseconds or not in UTC; an inline image; an unknown `cls`);
 - derive each id in `expected-keys.json` from the listed payloads and
   transcripts;
-- treat `dedup-collision.jsonl` as one record with the first row winning;
+- treat `dedup-collision.jsonl` as one record with the first row winning, and
+  `final-supersede.jsonl` as one record whose winner is the later row with text;
+- find two distinct `human` ids for the turn with a queued prompt (Claude) and
+  for the turn with an added `user_message` (Codex), and none for the excluded
+  `isMeta` row;
 - skip the cut-off last line of `truncated-last-line.jsonl` and read the rows
   before it.

@@ -1,17 +1,30 @@
 {
-  "algorithm": "hex sha256 of utf8 '<harness>|<provider_session_id>|<turn component>|<cls>'",
+  "algorithm": "hex sha256 of utf8 '<harness>|<provider_session_id>|<turn component>|<cls>'; human turn component is <turn_id>#<first 16 hex of sha256 of the trimmed raw text>",
   "cases": [
     {
       "name": "claude-human",
       "inputs": [
         "claude",
         "22222222-2222-4222-8222-222222222222",
-        "prompt-0001",
+        "prompt-0001#75f0c25f4b15c766",
         "human"
       ],
-      "id": "5dc241d1ec3a0409ec641a28178a2b04a135cf808d26dee39d76978574405a7a",
+      "id": "ee281f58c5550802a2e5e39e09f50596cc6f350c4862a669ece95320f7332ad8",
       "sources": [
         "payloads/claude-user-prompt-submit.json",
+        "transcripts/claude-transcript.jsonl"
+      ]
+    },
+    {
+      "name": "claude-human-queued",
+      "inputs": [
+        "claude",
+        "22222222-2222-4222-8222-222222222222",
+        "prompt-0001#d1fdf0e05b25a8c4",
+        "human"
+      ],
+      "id": "6569b65907d15a26ff632abc766947d2381bbe23308dcfd5f5498fae5fbc80d2",
+      "sources": [
         "transcripts/claude-transcript.jsonl"
       ]
     },
@@ -47,12 +60,26 @@
       "inputs": [
         "codex",
         "33333333-3333-4333-8333-333333333333",
-        "turn-0001",
+        "turn-0001#b748a12bb86ba0a8",
         "human"
       ],
-      "id": "c1d305aa14ce3bebb1df0daf79414a19241117cc72d6dc1e335375e69e372739",
+      "id": "0a510454e61aa502aa3dcfd41d602d9e3c250ff08f02b93d67f49e74062e8071",
       "sources": [
         "payloads/codex-user-prompt-submit.json",
+        "payloads/codex-notify.json",
+        "transcripts/codex-rollout.jsonl"
+      ]
+    },
+    {
+      "name": "codex-human-added",
+      "inputs": [
+        "codex",
+        "33333333-3333-4333-8333-333333333333",
+        "turn-0001#51763ff78c2e0e65",
+        "human"
+      ],
+      "id": "c47780b1f179463e463ecdeb7619a230613ef216a318133a86ddc836e72aa3f8",
+      "sources": [
         "payloads/codex-notify.json",
         "transcripts/codex-rollout.jsonl"
       ]

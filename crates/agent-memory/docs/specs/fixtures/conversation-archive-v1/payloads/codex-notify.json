@@ -4,7 +4,8 @@
   "turn-id": "turn-0001",
   "cwd": "/example/project",
   "input-messages": [
-    "List the open follow-ups."
+    "List the open follow-ups.",
+    "Also check the closed ones."
   ],
   "last-assistant-message": "Two follow-ups are open."
 }
