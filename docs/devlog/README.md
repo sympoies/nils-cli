@@ -174,9 +174,10 @@ are optional: omit the whole section rather than leaving a placeholder in it.
 
 <!-- devlog-pending-index -->
 
-- [2026-12-13-guarded-terminal-wrap](pending/2026-12-13-guarded-terminal-wrap.md)
-- [2026-12-13-issue-4453-idle-boundary-named-refusal](pending/2026-12-13-issue-4453-idle-boundary-named-refusal.md)
-- [2026-12-13-issue-4551-board-native-notice-verdict](pending/2026-12-13-issue-4551-board-native-notice-verdict.md)
-- [2026-12-13-issue-4553-wrapped-composer-proof](pending/2026-12-13-issue-4553-wrapped-composer-proof.md)
-- [2026-12-13-issue-4601-coalescing-receipt-status](pending/2026-12-13-issue-4601-coalescing-receipt-status.md)
-- [2026-12-13-issue-4686-refs-to](pending/2026-12-13-issue-4686-refs-to.md)
+- [2026-12-14-agent-session-wrapped-proof-cost](pending/2026-12-14-agent-session-wrapped-proof-cost.md)
+- [2026-12-14-clear-card-final-newline](pending/2026-12-14-clear-card-final-newline.md)
+- [2026-12-14-forge-language-writes](pending/2026-12-14-forge-language-writes.md)
+- [2026-12-14-issue-4020-retry-macos-setup-failure](pending/2026-12-14-issue-4020-retry-macos-setup-failure.md)
+- [2026-12-14-issue-4704-terminal-wrap-exclusive](pending/2026-12-14-issue-4704-terminal-wrap-exclusive.md)
+- [2026-12-14-issue-4715-agy-1530-credits](pending/2026-12-14-issue-4715-agy-1530-credits.md)
+- [2026-12-14-issue-4720-recheck-restart](pending/2026-12-14-issue-4720-recheck-restart.md)
