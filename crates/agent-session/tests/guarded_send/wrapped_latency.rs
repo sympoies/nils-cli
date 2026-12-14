@@ -72,3 +72,28 @@ fn latency_rise_after_admission_leaves_no_draft() {
         "{stdout}"
     );
 }
+
+/// Claude collapses a long paste into a placeholder, and its cleanup proves
+/// the cursor around that placeholder. A slowdown after the paste must not
+/// leave the placeholder in the composer either.
+#[test]
+fn latency_rise_after_a_collapsed_paste_leaves_no_draft() {
+    let fixture = Fixture::new("claude");
+    for (marker, value) in [
+        ("collapse-paste", ""),
+        ("unverified-after-enter", ""),
+        ("tmux-latency-ms", "0"),
+        ("tmux-latency-after-paste-ms", "500"),
+    ] {
+        std::fs::write(fixture.root().join(marker), value).unwrap();
+    }
+    let output = fixture.send_text(Some(&"x".repeat(801)), &["--require-empty-composer"]);
+    let stdout = output.stdout_text();
+    assert_eq!(output.code, 1, "{stdout}");
+    assert_eq!(composer(&fixture), "", "{stdout}");
+    assert_eq!(
+        output.stdout_json()["error"]["details"]["cleared"],
+        true,
+        "{stdout}"
+    );
+}

@@ -88,6 +88,15 @@ impl Admission<'_> {
     /// after admission. Size the cleanup from one round trip measured now, so
     /// that slowdown cannot leave the paste in the composer.
     fn wrapped_cleanup_budget(&self) -> Duration {
+        CLEAR_BUDGET
+            + self
+                .cleanup_round_trip()
+                .map_or(Duration::ZERO, |trip| trip * WRAPPED_CLEANUP_ROUND_TRIPS)
+    }
+
+    /// One tmux round trip measured now, independent of the send budget the
+    /// refusal may already have spent; `None` when the pane cannot answer.
+    pub(super) fn cleanup_round_trip(&self) -> Option<Duration> {
         let probe = Admission {
             stopped_idle: &Default::default(),
             deadline: Instant::now() + CLEAR_BUDGET,
@@ -99,10 +108,8 @@ impl Admission<'_> {
         };
         let started = Instant::now();
         // The cleanup identity check reads its three values in one tmux call.
-        if probe.identity("cleanup").is_err() {
-            return CLEAR_BUDGET;
-        }
-        CLEAR_BUDGET + started.elapsed() * WRAPPED_CLEANUP_ROUND_TRIPS
+        probe.identity("cleanup").ok()?;
+        Some(started.elapsed())
     }
 
     /// Run one cleanup against an explicit hold deadline, so tests can pin the
