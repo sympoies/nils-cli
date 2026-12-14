@@ -16,7 +16,14 @@ mod tests;
 
 const SETTINGS_LIMIT: u64 = 64 * 1024;
 
-// The fields form the allowlist. No presentation keys have been admitted.
+// The fields form the allowlist. Besides the permission keys, agy 1.5.30
+// writes presentation keys by default. `colorScheme` and `model` only select a
+// theme and the default model. `trustedWorkspaces` only gates workspace-local
+// hooks, agents, plugins and skills, whose directories the workspace check in
+// `config` already requires to be absent. `statusLine.command` would run a
+// command, so it must be empty. `useG1Credits` is admitted only as false:
+// `agy acp` has no per-process settings override, so credits stay off by
+// admission, and the absent key keeps the vendor default of off.
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct RestrictedSettings {
@@ -28,6 +35,29 @@ struct RestrictedSettings {
     tool_permission: String,
     #[serde(deserialize_with = "deserialize_object")]
     permissions: PermissionRules,
+    #[serde(rename(deserialize = "colorScheme"))]
+    _color_scheme: String,
+    #[serde(rename(deserialize = "model"))]
+    _model: String,
+    #[serde(
+        rename(deserialize = "statusLine"),
+        deserialize_with = "deserialize_object"
+    )]
+    status_line: StatusLine,
+    #[serde(rename(deserialize = "trustedWorkspaces"))]
+    _trusted_workspaces: Vec<String>,
+    #[serde(rename(deserialize = "useG1Credits"))]
+    use_g1_credits: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct StatusLine {
+    #[serde(rename = "type")]
+    _kind: String,
+    command: String,
+    #[serde(rename = "enabled")]
+    _enabled: bool,
 }
 
 impl Default for RestrictedSettings {
@@ -37,6 +67,11 @@ impl Default for RestrictedSettings {
             agent_mode: String::new(),
             tool_permission: "request-review".into(),
             permissions: PermissionRules::default(),
+            _color_scheme: String::new(),
+            _model: String::new(),
+            status_line: StatusLine::default(),
+            _trusted_workspaces: Vec::new(),
+            use_g1_credits: false,
         }
     }
 }
@@ -91,6 +126,8 @@ pub(super) fn verify(path: &Path) -> Result<(), CliError> {
             "request-review" | "strict"
         )
         && settings.permissions.allow.is_empty()
+        && settings.status_line.command.is_empty()
+        && !settings.use_g1_credits
     {
         Ok(())
     } else {

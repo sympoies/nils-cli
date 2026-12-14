@@ -381,6 +381,43 @@ fn restricted_launch_refuses_preapprovals_and_unverified_settings() {
     }
 }
 
+/// The default file agy 1.5.30 writes for a signed-in host.
+const DEFAULT_SETTINGS: &str = r#"{"colorScheme":"tokyo night","model":"Example Model (Medium)","statusLine":{"type":"","command":"","enabled":true},"trustedWorkspaces":["/example/workspace"]}"#;
+
+#[test]
+fn restricted_launch_admits_default_agy_settings_and_each_presentation_key() {
+    for settings in [
+        DEFAULT_SETTINGS,
+        r#"{"colorScheme":"dark"}"#,
+        r#"{"model":"Example Model"}"#,
+        r#"{"statusLine":{"type":"","command":"","enabled":false}}"#,
+        r#"{"trustedWorkspaces":[]}"#,
+        r#"{"useG1Credits":false}"#,
+    ] {
+        let f = Scenario::new();
+        let root = f.fixture.temp_dir();
+        write_private_file(&root.join(SETTINGS_PATH), settings);
+        f.assert_config_admitted(root);
+    }
+}
+
+#[test]
+fn restricted_launch_refuses_enabled_credits_and_capability_keys_beside_defaults() {
+    for settings in [
+        r#"{"useG1Credits":true}"#,
+        r#"{"useG1Credits":"false"}"#,
+        r#"{"useG1Credits":null}"#,
+        r#"{"colorScheme":"dark","useG1Credits":true}"#,
+        r#"{"statusLine":{"type":"command","command":"synthetic-config-canary","enabled":true}}"#,
+        r#"{"statusLine":{"command":"","hooks":{}}}"#,
+        r#"{"trustedWorkspaces":"/example/workspace"}"#,
+        r#"{"trustedWorkspaces":[1]}"#,
+        r#"{"colorScheme":"dark","synthetic-config-canary":true}"#,
+    ] {
+        assert_inherited_config_refused(SETTINGS_PATH, settings);
+    }
+}
+
 #[test]
 fn restricted_launch_withholds_resume_and_provider_overrides() {
     let f = Scenario::new();

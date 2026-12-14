@@ -226,7 +226,7 @@ fn managed_launch_reconnects_to_one_bridge_and_fences_oversized_provider_frames(
     executable(
         &provider,
         r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 'agy 1.5.22'; exit 0; fi
+if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
 [ "$*" = "acp --sandbox" ] || exit 10
 [ -z "${AGY_APP_DATA_DIR:-}${GEMINI_DIR:-}${GEMINI_API_KEY:-}" ] || exit 23
 printf '%s\n' "$@" > provider-argv
@@ -277,6 +277,16 @@ exec cat
     let _tmux = EnvGuard::remove(&lock, "TMUX");
     let _origin = EnvGuard::remove(&lock, "AGENT_SESSION_ID");
 
+    // The default file agy 1.5.30 writes for a signed-in host must admit.
+    let default_settings = root.join(".gemini/antigravity-cli/settings.json");
+    fs::create_dir_all(default_settings.parent().unwrap()).unwrap();
+    fs::write(
+        &default_settings,
+        br#"{"colorScheme":"tokyo night","model":"Example Model (Medium)","statusLine":{"type":"","command":"","enabled":true},"trustedWorkspaces":["/example/workspace"]}"#,
+    )
+    .unwrap();
+    fs::set_permissions(&default_settings, fs::Permissions::from_mode(0o600)).unwrap();
+
     let caller_workspace = root.join("caller-workspace");
     std::os::unix::fs::symlink(&root, &caller_workspace).unwrap();
     let start = |id| {
@@ -322,6 +332,9 @@ exec cat
     );
 
     let record = crate::load_session_record(&context, "agy-fixture").unwrap();
+    let extra = &record.runtime.as_ref().unwrap().extra;
+    assert_eq!(extra["agy_acp_credits"], "disabled");
+    assert_eq!(extra["agy_acp_profile"], "agy-1.5.30-restricted");
     let socket = runtime_socket(&record).unwrap();
     let first = control::inspect(&context, &record).unwrap();
     let pid = first.processes.child.pid.to_string();

@@ -1,4 +1,4 @@
-//! Admission for the provider configuration surfaces used by agy 1.5.22.
+//! Admission for the provider configuration surfaces used by agy 1.5.30.
 use std::fs::{self, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;

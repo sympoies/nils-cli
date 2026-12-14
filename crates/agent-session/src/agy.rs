@@ -38,8 +38,13 @@ const SOCKET_KEY: &str = "agy_acp_socket";
 const MODEL_KEY: &str = "agy_acp_model";
 const HOME_KEY: &str = "agy_acp_home";
 const BINARY_KEY: &str = "agy_acp_binary";
-const PROFILE_ID: &str = "agy-1.5.22-restricted";
-const PINNED_VERSION: &str = "1.5.22";
+const PROFILE_ID: &str = "agy-1.5.30-restricted";
+const PINNED_VERSION: &str = "1.5.30";
+/// Runtime record field proving the verified credits state. It is published
+/// only after `config::verify` admitted the settings, which refuses
+/// `useG1Credits: true` and every unreadable or unparsable settings file.
+const CREDITS_KEY: &str = "agy_acp_credits";
+const CREDITS_DISABLED: &str = "disabled";
 const PROFILE_KEY: &str = "agy_acp_profile";
 const PROCESS_KEY: &str = "agy_acp_processes";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -52,12 +57,13 @@ const PROMPT_LIMIT: u64 = 256 * 1024;
 fn policy_unverified() -> CliError {
     CliError::data(
         "agy-restricted-policy-unverified",
-        "agy restricted launch requires an executable at the verified version 1.5.22",
+        "agy restricted launch requires an executable at the verified version 1.5.30",
         None,
     )
 }
 
-/// Inventory #4391 and the N3 decision in #4392 pin the behavior of 1.5.22.
+/// Inventory #4391 and the N3 decision in #4392 pin the behavior of 1.5.22;
+/// #4715 re-verified the restricted-launch surface on 1.5.30.
 /// The selected executable comes from the normal local provider resolution.
 fn verified_binary_path(path: &Path) -> Result<PathBuf, CliError> {
     let path = if path.components().count() == 1 {
@@ -195,6 +201,9 @@ pub(super) fn configure_runtime(
         .ok_or_else(control::invalid_binding)?;
     runtime.extra.insert(SOCKET_KEY.into(), json!(path));
     runtime.extra.insert(PROFILE_KEY.into(), json!(PROFILE_ID));
+    runtime
+        .extra
+        .insert(CREDITS_KEY.into(), json!(CREDITS_DISABLED));
     runtime.extra.insert(BINARY_KEY.into(), binary);
     runtime.extra.insert(HOME_KEY.into(), json!(home));
     if let Some(model) = crate::non_empty_env("AGENT_SESSION_AGY_MODEL") {

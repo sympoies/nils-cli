@@ -17,7 +17,7 @@ use crate::{CliContext, cli};
 /// `open-tool` leaves a tool call without a terminal status, `late-update`
 /// emits a tool call after the response.
 const PROVIDER: &str = r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 'agy 1.5.22'; exit 0; fi
+if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
 [ "$*" = "acp --sandbox" ] || exit 10
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 IFS= read -r line || exit 11
@@ -491,7 +491,7 @@ fn concurrent_interrupt_is_busy_and_an_ignored_cancel_is_outcome_unknown() {
 #[test]
 fn a_live_provider_writer_is_stopped_before_the_scoped_tempdir_is_removed() {
     let provider = r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 'agy 1.5.22'; exit 0; fi
+if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
 [ "$*" = "acp --sandbox" ] || exit 10
 # Create files in bursts with a short pause between bursts: this pace still
 # wins the remove_dir_all race, but the creation rate stays low enough not to

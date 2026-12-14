@@ -71,7 +71,9 @@ agent-session tmp sweep --format json   # reclaim per-session TMPDIR dirs (24 h 
 agent-session completion zsh
 ```
 
-Antigravity launches use agy 1.5.22 and a read-only pane. Set
+Antigravity launches admit only agy 1.5.30 and use a read-only pane. Google AI
+credits stay off: a settings file with `useG1Credits: true` is refused, and the
+session record carries `agy_acp_credits: "disabled"`. Set
 `AGENT_SESSION_AGY_MODEL` to a model offered by the provider to select it at
 launch. agy owns authentication in its default home. The launch slice exposes
 the managed incarnation and conversation identity, with prompt submission and
