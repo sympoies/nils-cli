@@ -45,12 +45,12 @@
   removal-backup-acknowledgment-required on the baseline, succeeds without
   acknowledgment after the fix; the note and tracked content restore and the
   ignored artifact is listed only.
-- safe_removal integration suite: 38/38 green. The two large-omission tests
+- safe_removal integration suite: 43/43 green. The two large-omission tests
   were updated for the unique-content cap: with a 1-byte cap one written file
   now fits, so paths.len() - 1 files are omitted.
 - The removal_atomicity proof-failure fault injection moved from the removed
   status --porcelain inventory call to the backup inventory's modification
-  diff, matched by its unique -c diff.renames=false argument; all 8
+  diff, matched by its unique -c diff.renames=false argument; all 9
   removal_atomicity tests are green and the deleted-untracked-omission
   acceptance still reports the over-cap untracked file.
 - Review repair (head 9745c94b findings): four regressions were written first
@@ -61,6 +61,15 @@
   inventory failure (refused before the best-effort warning), and a submodule
   with a side-branch-only commit (removed with exit 0 before the gitlink
   refusal, destroying the nested ref).
+- Second review round (deef2aeb finding): a 36,000-file tracked tree put the
+  stage listing over the 8 MiB probe bound, and the gitlink check buffered it
+  and refused every removal; the scan now streams the index within a deadline
+  and stops at the first gitlink instead. Two regressions were written first
+  and failed on deef2aeb (both worktree shapes refused with index inventory
+  unavailable), then passed on the repaired head. The ignored-inventory
+  degradation now sets an explicit ignored_inventory_unavailable flag in the
+  snapshot record, and the spec states that a clean, reachable removal makes
+  no record and lists nothing.
 
 ### Links
 

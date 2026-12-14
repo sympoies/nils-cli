@@ -9,9 +9,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
+    os::unix::io::AsRawFd,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output, Stdio},
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +51,11 @@ struct Metadata {
     ignored_file_count: u64,
     #[serde(default)]
     ignored_files_truncated: bool,
+    /// True when the ignored inventory could not be read, so the counts above
+    /// describe nothing rather than "no ignored files". Old records predate
+    /// this field and deserialize with the false default.
+    #[serde(default)]
+    ignored_inventory_unavailable: bool,
 }
 
 #[derive(Default)]
@@ -62,6 +69,7 @@ pub(in crate::worktree) struct Receipt {
     pub(in crate::worktree) ignored_bytes: u64,
     pub(in crate::worktree) ignored_file_count: u64,
     pub(in crate::worktree) ignored_files_truncated: bool,
+    pub(in crate::worktree) ignored_inventory_unavailable: bool,
     pub(in crate::worktree) max_bytes: u64,
     pub(in crate::worktree) warnings: Vec<String>,
     pub(in crate::worktree) retention: String,
@@ -146,6 +154,126 @@ fn inventory(target: &Path, args: &[&str], context: &str) -> Result<Vec<u8>, Cli
             .with_details(json!({"reason": git_error_reason(&output)})));
     }
     Ok(output.stdout)
+}
+
+/// Stream the staged index and stop at the first gitlink entry.
+///
+/// The aggregate-limited probe cannot read this listing: a large repository's
+/// stage output exceeds its 8 MiB bound, and buffering the whole index would
+/// refuse removal in exactly the repositories the gitlink check must protect.
+/// The scan is bounded by a deadline and a per-record cap instead of a byte
+/// count, and every failure fails closed.
+fn index_has_gitlink(target: &Path) -> Result<bool, CliError> {
+    const DEADLINE: Duration = Duration::from_secs(15);
+    const CHUNK: usize = 64 * 1024;
+    const MAX_RECORD: usize = 1024 * 1024;
+
+    let mut command = Command::new("git");
+    command
+        .args(["ls-files", "--stage", "-z"])
+        .current_dir(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    lease::sanitize_git_environment(&mut command);
+    command
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "");
+    let mut child = command
+        .spawn()
+        .map_err(|error| io_failure("index inventory unavailable", error))?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    // Drain stderr concurrently: a failing Git can fill the pipe buffer and
+    // deadlock a sequential reader.
+    let stderr_drain = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stderr
+            .take(u64::try_from(MAX_RECORD).unwrap_or(u64::MAX))
+            .read_to_end(&mut buffer);
+        buffer
+    });
+    let deadline = Instant::now() + DEADLINE;
+    let mut carry: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; CHUNK];
+    let scan = 'scan: loop {
+        let now = Instant::now();
+        if now >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_drain.join();
+            return Err(failure("index inventory unavailable")
+                .with_details(json!({"reason": "index scan deadline exceeded"})));
+        }
+        let remaining = deadline
+            .saturating_duration_since(now)
+            .as_millis()
+            .min(i32::MAX as u128) as libc::c_int;
+        let mut poll_fd = libc::pollfd {
+            fd: stdout.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // A non-positive result (deadline lapse or interruption) loops back to
+        // the deadline check, so a silent child still fails closed in time.
+        if unsafe { libc::poll(&mut poll_fd, 1, remaining) } <= 0 {
+            continue;
+        }
+        match stdout.read(&mut chunk) {
+            Ok(0) => {
+                // End of input: an unterminated remainder would be a record
+                // the separator never closed; it still gets the gitlink check.
+                break 'scan Ok(carry.starts_with(b"160000 "));
+            }
+            Ok(read) => {
+                carry.extend_from_slice(&chunk[..read]);
+                while let Some(position) = carry.iter().position(|byte| *byte == 0) {
+                    if carry[..position].starts_with(b"160000 ") {
+                        break 'scan Ok(true);
+                    }
+                    carry.drain(..=position);
+                }
+                if carry.len() > MAX_RECORD {
+                    break 'scan Err(failure("index inventory unavailable").with_details(
+                        json!({"reason": "index record exceeded the streaming scan bound"}),
+                    ));
+                }
+            }
+            Err(error) => break 'scan Err(io_failure("index inventory unavailable", error)),
+        }
+    };
+    match scan {
+        Ok(true) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_drain.join();
+            Ok(true)
+        }
+        Ok(false) => {
+            // EOF without a gitlink: the exit status decides, so a failing Git
+            // cannot masquerade as a clean index.
+            let status = child
+                .wait()
+                .map_err(|error| io_failure("index inventory unavailable", error))?;
+            let stderr = stderr_drain.join().unwrap_or_default();
+            if !status.success() {
+                return Err(failure("index inventory failed").with_details(json!({
+                    "reason": git_error_reason(&Output {
+                        status,
+                        stdout: Vec::new(),
+                        stderr,
+                    })
+                })));
+            }
+            Ok(false)
+        }
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_drain.join();
+            Err(error)
+        }
+    }
 }
 
 /// Candidate refs for a cheap ancestry pre-check. A candidate may only
@@ -266,12 +394,10 @@ pub(in crate::worktree) fn capture(
     // Fail closed on every gitlink: a submodule's Git directory lives under
     // the target and removal deletes it, so refs that exist only inside the
     // submodule would be lost even when the parent worktree records nothing
-    // unique. Proving a submodule holds nothing unique is not attempted.
-    let staged = inventory(target, &["ls-files", "--stage", "-z"], "index inventory")?;
-    if staged
-        .split(|byte| *byte == 0)
-        .any(|entry| entry.starts_with(b"160000 "))
-    {
+    // unique. Proving a submodule holds nothing unique is not attempted. The
+    // scan streams the index: a large repository's stage listing exceeds the
+    // bounded probe, and refusing there would break removal entirely.
+    if index_has_gitlink(target)? {
         return Err(failure(
             "snapshot does not preserve nested repositories or submodules",
         ));
@@ -381,6 +507,9 @@ pub(in crate::worktree) fn capture(
     ) {
         Ok(output) => output,
         Err(_) => {
+            // The durable record must not read as "no ignored files" when the
+            // inventory merely could not be read; the flag says so explicitly.
+            receipt.ignored_inventory_unavailable = true;
             receipt
                 .warnings
                 .push("ignored file inventory unavailable; ignored files are not listed".into());
@@ -543,6 +672,7 @@ pub(in crate::worktree) fn capture(
         ignored_bytes: receipt.ignored_bytes,
         ignored_file_count: receipt.ignored_file_count,
         ignored_files_truncated: receipt.ignored_files_truncated,
+        ignored_inventory_unavailable: receipt.ignored_inventory_unavailable,
     };
     let message =
         serde_json::to_string(&metadata).map_err(|_| failure("snapshot metadata unavailable"))?;

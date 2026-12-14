@@ -2001,6 +2001,68 @@ fn safe_removal_refuses_submodule_whose_side_branch_holds_commits() {
     assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
 }
 
+fn write_large_tracked_tree(target: &Path, count: usize) {
+    for index in 0..count {
+        let name = format!("{index:05}{}.bin", "x".repeat(180));
+        fs::write(target.join(&name), b"x").unwrap();
+    }
+    git(target, &["add", "-A"]);
+    commit_with_test_identity(target, "large tracked tree");
+}
+
+#[test]
+fn safe_removal_large_tracked_index_dirty_worktree_is_not_refused() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    // 36,000 stage entries of ~240 bytes each put the `ls-files --stage -z`
+    // listing over the 8 MiB aggregate limit the removal probe enforces.
+    write_large_tracked_tree(target, 36_000);
+    let stage = git(target, &["ls-files", "--stage", "-z"]);
+    assert!(
+        stage.len() > 8 * 1024 * 1024,
+        "premise: the stage listing must exceed the probe bound, got {} bytes",
+        stage.len()
+    );
+    fs::write(target.join("note.txt"), "preserve-me\n").unwrap();
+
+    // A large tracked tree must not refuse the removal: the gitlink scan
+    // streams the index instead of buffering it through the bounded probe,
+    // and the dirty worktree is still backed up and restorable.
+    let result = fixture.remove("safe");
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+    let receipt = parse_json(&result);
+    let backup = receipt["data"]["backup_ref"].as_str().unwrap().to_owned();
+    let restored = fixture.restore(&backup, None);
+    assert_eq!(restored.code, 0, "{}", restored.stdout_text());
+    assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
+}
+
+#[test]
+fn safe_removal_large_tracked_index_clean_worktree_is_not_refused() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    write_large_tracked_tree(target, 36_000);
+    let stage = git(target, &["ls-files", "--stage", "-z"]);
+    assert!(
+        stage.len() > 8 * 1024 * 1024,
+        "premise: the stage listing must exceed the probe bound, got {} bytes",
+        stage.len()
+    );
+
+    // A clean, reachable worktree over the probe bound is still removed
+    // without a backup: the gitlink scan runs before the early return, so
+    // it must not buffer the whole staged index through the bounded probe.
+    let result = fixture.remove("safe");
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+    let receipt = parse_json(&result);
+    assert!(
+        receipt["data"]["backup_ref"].is_null(),
+        "a clean reachable worktree makes no backup: {}",
+        result.stdout_text()
+    );
+    assert!(!Path::new(&fixture.target).exists());
+}
+
 fn write_oversize_omissions(target: &Path, count: usize) -> Vec<String> {
     let mut paths = Vec::with_capacity(count);
     for index in 0..count {

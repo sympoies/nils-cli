@@ -187,6 +187,9 @@ observed during the check. Keep other writers idle through removal.
 
 Dirty tracked files, non-ignored untracked files, Git operation state, or HEAD
 unreachable from any local branch, tag, or cached remote ref trigger a snapshot.
+If none fires, a clean, reachable worktree is removed without a snapshot or a
+record; nothing — ignored files included — is listed, because there is no
+record to list them in.
 
 Reachability is first probed with cheap `merge-base --is-ancestor` checks
 against the target branch, the cached origin default, and the branch upstream;
@@ -218,8 +221,9 @@ The cap applies only to unique content: tracked modifications and untracked
 non-ignored files. Ignored files are regenerable, so they are listed by name and
 size in the removal record without acknowledgment and never trigger a refusal.
 The ignored inventory itself is best-effort: a probe overflow, timeout, or Git
-failure degrades to a warning and an empty listing, and non-UTF-8 names render
-lossily. The enumerated listing is bounded; a truncated record states that the
+failure degrades to a warning and an empty listing that the record marks
+unavailable, so it never reads as "no ignored files", and non-UTF-8 names
+render lossily. The enumerated listing is bounded; a truncated record states that the
 list is truncated and always carries the full aggregate count and bytes. The
 unique-content path stays fail-closed.
 

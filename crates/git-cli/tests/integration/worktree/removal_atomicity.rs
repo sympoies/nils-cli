@@ -156,6 +156,16 @@ fn ignored_inventory_failure_warns_and_never_blocks_removal() {
     );
     // The unique content is still preserved and restorable.
     let backup = receipt["data"]["backup_ref"].as_str().unwrap().to_owned();
+    // The durable record must not read as "no ignored files" when the
+    // inventory merely degraded: it flags the unavailable inventory.
+    let message = git(fixture.repo.path(), &["show", "-s", "--format=%B", &backup]);
+    let record: Value = serde_json::from_str(message.trim()).unwrap();
+    assert_eq!(
+        record["ignored_inventory_unavailable"].as_bool(),
+        Some(true),
+        "the record must not read as no ignored files: {}",
+        message
+    );
     let restored = fixture.restore(&backup, None);
     assert_eq!(restored.code, 0, "{}", restored.stdout_text());
     assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
