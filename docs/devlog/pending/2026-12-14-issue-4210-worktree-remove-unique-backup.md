@@ -9,7 +9,20 @@
 - Ignored files are listed by name and size in the removal record
   (backup_ignored_files / backup_ignored_bytes in the receipt; ignored_files /
   ignored_bytes in the snapshot commit message), never copied, never counted
-  toward the cap, and never subject to acknowledgment.
+  toward the cap, and never subject to acknowledgment. The enumerated listing
+  is bounded (first 128 paths, sorted); the record always carries the full
+  aggregate ignored count and byte total and states when the list is
+  truncated, so the snapshot message stays far under the 8 MiB bounded-read
+  limit that restore, backup listing, and prune enforce.
+- The ignored inventory is best-effort: a probe overflow, timeout, or Git
+  failure degrades to a warning and an empty listing, and non-UTF-8 ignored
+  names render lossily. Ignored content is regenerable and never refuses a
+  removal; the unique-content path stays fail-closed.
+- Any recorded gitlink (submodule) fails closed with
+  "snapshot does not preserve nested repositories or submodules": the nested
+  Git directory lives under the target and removal deletes it, so refs that
+  exist only inside the submodule would be lost even when the parent records
+  nothing unique.
 - Over-cap unique content keeps the existing
   removal-backup-acknowledgment-required refusal; ownership, holder,
   default-branch, and eligibility guards are unchanged.
@@ -40,6 +53,14 @@
   diff, matched by its unique -c diff.renames=false argument; all 8
   removal_atomicity tests are green and the deleted-untracked-omission
   acceptance still reports the over-cap untracked file.
+- Review repair (head 9745c94b findings): four regressions were written first
+  and failed on 9745c94b, then passed on the repaired head — 40k ignored
+  files whose embedded listing exceeds the 8 MiB read bound (restore failed
+  with removal-proof-unavailable before the bounded listing), a non-UTF-8
+  ignored name (refused before the lossy rendering), an injected ignored-
+  inventory failure (refused before the best-effort warning), and a submodule
+  with a side-branch-only commit (removed with exit 0 before the gitlink
+  refusal, destroying the nested ref).
 
 ### Links
 

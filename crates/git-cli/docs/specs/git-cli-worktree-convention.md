@@ -197,13 +197,15 @@ exceeds the bounded probe fails with `removal-backup-failed` and reason
 A temporary index builds a working-tree commit with parent HEAD; the real index
 is unchanged. Its JSON commit message records the original path, branch, HEAD,
 operation markers, UTC time, any acknowledged omissions, and the ignored-file
-listing (paths and sizes). The commit is
-anchored in `refs/worktree-backup/<slug>/<UTC-timestamp>` in the common repository.
-The local branch stays intact. Ignored untracked content is never preserved; it
-is only listed by name and size in the record.
-Snapshots describe the working tree; staging distinctions and Git operation
-control files are not replayed. Nested repository/submodule content that cannot
-be captured retains the target with `removal-backup-failed`.
+aggregate (count and total bytes) with a bounded ignored-path listing. The
+commit is anchored in `refs/worktree-backup/<slug>/<UTC-timestamp>` in the
+common repository. The local branch stays intact. Ignored untracked content is
+never preserved; it is only listed by name and size, bounded so the record
+stays readable through the bounded probes. Snapshots describe the working tree;
+staging distinctions and Git operation control files are not replayed. Any
+recorded gitlink fails closed with `removal-backup-failed`: a submodule's Git
+directory lives under the target and removal deletes it, so refs existing only
+inside it would be lost even when the parent records nothing unique.
 
 Configuration is ordinary repository Git configuration:
 
@@ -215,6 +217,11 @@ Configuration is ordinary repository Git configuration:
 The cap applies only to unique content: tracked modifications and untracked
 non-ignored files. Ignored files are regenerable, so they are listed by name and
 size in the removal record without acknowledgment and never trigger a refusal.
+The ignored inventory itself is best-effort: a probe overflow, timeout, or Git
+failure degrades to a warning and an empty listing, and non-UTF-8 names render
+lossily. The enumerated listing is bounded; a truncated record states that the
+list is truncated and always carries the full aggregate count and bytes. The
+unique-content path stays fail-closed.
 
 An over-cap backup of unique content refuses with
 `removal-backup-acknowledgment-required` and
@@ -230,8 +237,9 @@ The JSON removal receipt includes `repo_root` (the resolved owning
 repository), `removed_path`, `removed_branch`,
 `removed_head`, `pruned`, `backup_ref` (or null), `backup_reasons`,
 `backup_retention`, `backup_bytes`, `backup_max_bytes`, `backup_omitted_bytes`,
-`backup_omissions` (path/bytes), `backup_ignored_files` (path/bytes, listed only,
-never backed up), `backup_ignored_bytes`, `warnings`, and informational `delivered`.
+`backup_omissions` (path/bytes), `backup_ignored_files` (bounded path/bytes
+listing), `backup_ignored_bytes`, `backup_ignored_file_count`,
+`backup_ignored_files_truncated`, `warnings`, and informational `delivered`.
 `delivered` only tests ancestry against the cached `refs/remotes/origin/HEAD`
 default branch. It is false when that local default is unavailable; no remote
 probe, fetch, or provider call occurs. The retained `delivery_proof` field is null

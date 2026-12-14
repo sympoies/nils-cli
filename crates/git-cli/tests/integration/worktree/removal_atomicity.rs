@@ -118,6 +118,50 @@ fn proof_failure_reports_phase_without_mutation_and_retries() {
 }
 
 #[test]
+fn ignored_inventory_failure_warns_and_never_blocks_removal() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    fs::write(target.join(".gitignore"), "build/\n").unwrap();
+    fs::create_dir(target.join("build")).unwrap();
+    fs::write(target.join("build/artifact.bin"), vec![b'a'; 64]).unwrap();
+    fs::write(target.join("note.txt"), "preserve-me\n").unwrap();
+    // The ignored inventory is best-effort: a probe overflow, timeout or Git
+    // failure there degrades to a warning, because ignored content is
+    // regenerable and must never refuse a removal on its own.
+    inject(
+        &fixture,
+        "*\"--ignored\"*) echo 'fatal: injected' >&2; exit 128 ;;",
+    );
+    let result = fixture.remove("safe");
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+    let receipt = parse_json(&result);
+    assert!(
+        receipt["data"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning
+                .as_str()
+                .is_some_and(|warning| warning.contains("ignored file inventory unavailable"))),
+        "the degraded listing must be explained: {}",
+        result.stdout_text()
+    );
+    assert!(
+        receipt["data"]["backup_ignored_files"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "an unavailable inventory lists nothing: {}",
+        result.stdout_text()
+    );
+    // The unique content is still preserved and restorable.
+    let backup = receipt["data"]["backup_ref"].as_str().unwrap().to_owned();
+    let restored = fixture.restore(&backup, None);
+    assert_eq!(restored.code, 0, "{}", restored.stdout_text());
+    assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
+}
+
+#[test]
 fn destructive_timeout_restores_only_missing_snapshot_entries() {
     let fixture = RemovalFixture::new();
     let target = Path::new(&fixture.target);

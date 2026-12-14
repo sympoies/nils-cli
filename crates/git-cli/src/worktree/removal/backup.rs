@@ -20,6 +20,12 @@ pub(in crate::worktree) struct Omission {
     pub(in crate::worktree) bytes: u64,
 }
 
+/// Bound on the ignored-path listing embedded in the receipt and the snapshot
+/// metadata, so the record stays far under the bounded-read limit that reads
+/// it back. The aggregate ignored count and byte total are always recorded in
+/// full; only the enumerated paths are truncated.
+const IGNORED_LISTING_LIMIT: usize = 128;
+
 #[derive(Serialize, Deserialize)]
 struct Metadata {
     schema: String,
@@ -39,6 +45,10 @@ struct Metadata {
     ignored_files: Vec<Omission>,
     #[serde(default)]
     ignored_bytes: u64,
+    #[serde(default)]
+    ignored_file_count: u64,
+    #[serde(default)]
+    ignored_files_truncated: bool,
 }
 
 #[derive(Default)]
@@ -50,6 +60,8 @@ pub(in crate::worktree) struct Receipt {
     pub(in crate::worktree) omissions: Vec<Omission>,
     pub(in crate::worktree) ignored_files: Vec<Omission>,
     pub(in crate::worktree) ignored_bytes: u64,
+    pub(in crate::worktree) ignored_file_count: u64,
+    pub(in crate::worktree) ignored_files_truncated: bool,
     pub(in crate::worktree) max_bytes: u64,
     pub(in crate::worktree) warnings: Vec<String>,
     pub(in crate::worktree) retention: String,
@@ -251,6 +263,19 @@ pub(in crate::worktree) fn capture(
     acknowledge: bool,
     eligibility: &Predicates,
 ) -> Result<Receipt, CliError> {
+    // Fail closed on every gitlink: a submodule's Git directory lives under
+    // the target and removal deletes it, so refs that exist only inside the
+    // submodule would be lost even when the parent worktree records nothing
+    // unique. Proving a submodule holds nothing unique is not attempted.
+    let staged = inventory(target, &["ls-files", "--stage", "-z"], "index inventory")?;
+    if staged
+        .split(|byte| *byte == 0)
+        .any(|entry| entry.starts_with(b"160000 "))
+    {
+        return Err(failure(
+            "snapshot does not preserve nested repositories or submodules",
+        ));
+    }
     let mut receipt = Receipt {
         max_bytes: 50 * 1024 * 1024,
         ..Receipt::default()
@@ -339,8 +364,11 @@ pub(in crate::worktree) fn capture(
     }
     // Ignored files are listed by name and size in the record. They are
     // regenerable: never copied, never counted toward the cap, and never
-    // subject to acknowledgment.
-    let ignored = inventory(
+    // subject to acknowledgment. The inventory is best-effort — a probe
+    // overflow, timeout or Git failure degrades to a warning instead of
+    // refusing removal — and the enumerated list is bounded so the snapshot
+    // metadata stays far under the bounded-read limit that reads it back.
+    let ignored = match inventory(
         target,
         &[
             "ls-files",
@@ -350,7 +378,17 @@ pub(in crate::worktree) fn capture(
             "-z",
         ],
         "ignored file inventory",
-    )?;
+    ) {
+        Ok(output) => output,
+        Err(_) => {
+            receipt
+                .warnings
+                .push("ignored file inventory unavailable; ignored files are not listed".into());
+            Vec::new()
+        }
+    };
+    let mut ignored_bytes = 0u64;
+    let mut ignored_bytes_saturated = false;
     for path in nul_paths(&ignored) {
         let metadata = match fs::symlink_metadata(target.join(&path)) {
             Ok(metadata) => metadata,
@@ -364,11 +402,19 @@ pub(in crate::worktree) fn capture(
             }
         };
         if metadata.is_file() || metadata.file_type().is_symlink() {
+            receipt.ignored_file_count += 1;
+            match ignored_bytes.checked_add(metadata.len()) {
+                Some(total) => ignored_bytes = total,
+                None => {
+                    ignored_bytes = u64::MAX;
+                    ignored_bytes_saturated = true;
+                }
+            }
+            // Non-UTF-8 names render lossily: an ignored listing must never
+            // refuse removal, and the replacement characters keep the
+            // snapshot metadata valid UTF-8 for the bounded readers.
             receipt.ignored_files.push(Omission {
-                path: path
-                    .to_str()
-                    .ok_or_else(|| failure("ignored snapshot path is not UTF-8"))?
-                    .to_owned(),
+                path: path.to_string_lossy().into_owned(),
                 bytes: metadata.len(),
             });
         }
@@ -376,16 +422,27 @@ pub(in crate::worktree) fn capture(
     receipt
         .ignored_files
         .sort_by(|left, right| left.path.cmp(&right.path));
-    receipt.ignored_bytes = receipt
-        .ignored_files
-        .iter()
-        .try_fold(0u64, |total, row| total.checked_add(row.bytes))
-        .ok_or_else(|| failure("ignored size overflow"))?;
-    if !receipt.ignored_files.is_empty() {
+    receipt.ignored_bytes = ignored_bytes;
+    receipt.ignored_files_truncated = receipt.ignored_files.len() > IGNORED_LISTING_LIMIT;
+    if receipt.ignored_files_truncated {
+        receipt.ignored_files.truncate(IGNORED_LISTING_LIMIT);
+    }
+    if receipt.ignored_file_count > 0 {
         receipt.warnings.push(
             "ignored files are listed only; ignored content is regenerable and is not preserved"
                 .into(),
         );
+    }
+    if receipt.ignored_files_truncated {
+        receipt.warnings.push(format!(
+            "ignored listing truncated: the first {} of {} ignored paths are listed",
+            IGNORED_LISTING_LIMIT, receipt.ignored_file_count
+        ));
+    }
+    if ignored_bytes_saturated {
+        receipt
+            .warnings
+            .push("ignored size total saturated; the reported byte total is a lower bound".into());
     }
 
     // Only unique content counts toward the cap: tracked modifications and
@@ -484,6 +541,8 @@ pub(in crate::worktree) fn capture(
         backup_omitted_bytes: receipt.omitted_bytes,
         ignored_files: receipt.ignored_files.clone(),
         ignored_bytes: receipt.ignored_bytes,
+        ignored_file_count: receipt.ignored_file_count,
+        ignored_files_truncated: receipt.ignored_files_truncated,
     };
     let message =
         serde_json::to_string(&metadata).map_err(|_| failure("snapshot metadata unavailable"))?;
