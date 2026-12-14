@@ -1921,6 +1921,9 @@ fn safe_removal_ignored_listing_is_bounded_and_the_record_restores() {
     );
 }
 
+// macOS refuses non-UTF-8 path bytes at the syscall layer (EILSEQ), so the
+// fixture cannot create the name; Linux-gated like the adoption tests.
+#[cfg(target_os = "linux")]
 #[test]
 fn safe_removal_non_utf8_ignored_path_is_listed_lossily() {
     use std::os::unix::ffi::OsStringExt;

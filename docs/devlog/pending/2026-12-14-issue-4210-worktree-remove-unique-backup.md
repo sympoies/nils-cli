@@ -82,6 +82,12 @@
   record-cap shapes), then passed on the repaired head: each returns the
   fail-closed refusal within the bound and its retry removes the worktree,
   proving the lock releases. The removal_atomicity suite is now 11/11.
+- Merge-queue repair round (macOS full-validation failure): the new
+  non-UTF-8 ignored-name regression failed on macOS because macOS refuses
+  non-UTF-8 path bytes at the syscall layer, so the fixture cannot create
+  the name there. The test is now gated to Linux with the same
+  `#[cfg(target_os = "linux")]` pattern the existing non-UTF-8 adoption
+  tests use; Linux coverage is unchanged.
 
 ### Links
 
