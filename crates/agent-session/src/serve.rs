@@ -2574,7 +2574,7 @@ async fn usage_v1_handler(
             return status_json(
                 StatusCode::BAD_REQUEST,
                 "invalid-query",
-                "use refresh=0 or refresh=1 and providers=codex,claude (allowed values: codex, claude)",
+                "use refresh=0 or refresh=1 and providers=codex,claude,agy (allowed values: codex, claude, agy)",
             );
         }
     };

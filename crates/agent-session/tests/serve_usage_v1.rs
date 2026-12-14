@@ -74,6 +74,7 @@ impl Stubs {
                 &[("diag", "codex-diag"), ("account", "codex-reset")][..],
             ),
             ("codex-account-broker", &[("list", "codex-list")][..]),
+            ("agy-cli", &[("usage", "agy-usage")][..]),
             (
                 "claude-cli",
                 &[("diag", "claude-diag"), ("auth", "claude-reset")][..],
@@ -108,6 +109,7 @@ impl Stubs {
         );
         stubs.answer("codex-diag", &fixture("codex-diag-all.json"), 0);
         stubs.answer("claude-diag", &fixture("claude-diag-all.json"), 0);
+        stubs.answer("agy-usage", &fixture("agy-usage-ok.json"), 0);
         stubs.answer("codex-reset", &fixture("codex-reset-cli.json"), 0);
         stubs.answer("claude-reset", &fixture("claude-reset-cli.json"), 0);
         stubs
@@ -366,6 +368,152 @@ fn usage_v1_filters_providers_without_refreshing_excluded_slots() {
     }
 }
 
+/// The agy entries with a numeric `updated_at` checked for recency and removed
+/// (a null one stays), so the rest compares against a static fixture.
+fn agy_entries(body: &Value, since: i64) -> Value {
+    let mut providers = body["data"]["usage"]["providers"].clone();
+    for provider in providers.as_array_mut().expect("providers array") {
+        assert_eq!(provider["provider"], "agy", "{provider}");
+        let object = provider.as_object_mut().expect("provider object");
+        if let Some(updated_at) = object.get("updated_at").and_then(Value::as_i64) {
+            object.remove("updated_at");
+            assert!(
+                (since - 1..=now_epoch() + 1).contains(&updated_at),
+                "updated_at {updated_at} is not current"
+            );
+        }
+    }
+    providers
+}
+
+fn assert_agy_unknown(body: &Value, reason: &str, message: &str) {
+    let entries = body["data"]["usage"]["providers"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{body}");
+    let entry = &entries[0];
+    assert_eq!(entry["provider"], "agy");
+    assert_eq!(entry["ok"], false);
+    assert_eq!(entry["stale"], true);
+    assert_eq!(entry["windows"], json!([]));
+    assert_eq!(entry["updated_at"], Value::Null);
+    assert_eq!(entry["reason_code"], reason);
+    assert_eq!(entry["error"], message);
+}
+
+#[test]
+fn usage_v1_agy_is_opt_in_and_codex_claude_output_is_unchanged() {
+    let (tmp, stubs) = setup();
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+    let since = now_epoch();
+
+    let default = serve.usage("/usage/v1");
+    assert_eq!(
+        providers_without_timestamps(&default, since),
+        fixture("edge-usage-providers.json")
+    );
+    assert!(stubs.calls("agy-cli", "usage").is_empty());
+
+    let both = serve.usage("/usage/v1?providers=codex,agy");
+    let providers = both["data"]["usage"]["providers"].as_array().unwrap();
+    assert!(providers.iter().any(|entry| entry["provider"] == "codex"));
+    assert!(providers.iter().any(|entry| entry["provider"] == "agy"));
+    assert!(providers.iter().all(|entry| entry["provider"] != "claude"));
+    assert_eq!(stubs.calls("claude-cli", "diag").len(), 1);
+}
+
+#[test]
+fn usage_v1_agy_projects_the_active_profile_without_credits_or_secrets() {
+    let (tmp, stubs) = setup();
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+    let since = now_epoch();
+
+    let body = serve.usage("/usage/v1?providers=agy");
+
+    assert_eq!(agy_entries(&body, since), fixture("edge-usage-agy.json"));
+    assert_eq!(stubs.calls("agy-cli", "usage"), vec!["usage --format json"]);
+    assert_eq!(stubs.calls("codex-cli", "diag").len(), 0);
+}
+
+#[test]
+fn usage_v1_agy_reports_unknown_instead_of_zero_when_logged_out() {
+    let (tmp, stubs) = setup();
+    stubs.answer("agy-usage", &fixture("agy-usage-logged-out.json"), 1);
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+
+    let body = serve.usage("/usage/v1?providers=agy");
+
+    assert_eq!(
+        agy_entries(&body, now_epoch()),
+        fixture("edge-usage-agy-unknown.json")
+    );
+}
+
+#[test]
+fn usage_v1_agy_reports_unknown_when_not_installed() {
+    let (tmp, stubs) = setup();
+    stubs.answer("agy-usage", &fixture("agy-usage-not-installed.json"), 69);
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+    assert_agy_unknown(
+        &serve.usage("/usage/v1?providers=agy"),
+        "service_unavailable",
+        "Agy is not installed.",
+    );
+
+    // `agy-cli` itself missing from PATH reads the same.
+    let (tmp, stubs) = setup();
+    fs::remove_file(stubs.dir.join("agy-cli")).expect("remove stub");
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+    assert_agy_unknown(
+        &serve.usage("/usage/v1?providers=agy"),
+        "service_unavailable",
+        "Agy is not installed.",
+    );
+}
+
+#[test]
+fn usage_v1_agy_reports_unknown_on_read_errors_without_helper_text() {
+    for (body, exit) in [
+        (fixture("agy-usage-read-error.json"), 1),
+        (
+            json!({"schema_version": "other.v1", "ok": true, "data": {}}),
+            0,
+        ),
+    ] {
+        let (tmp, stubs) = setup();
+        stubs.answer("agy-usage", &body, exit);
+        let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+        assert_agy_unknown(
+            &serve.usage("/usage/v1?providers=agy"),
+            "service_unavailable",
+            "Agy usage is unavailable right now.",
+        );
+    }
+    let (tmp, stubs) = setup();
+    fs::write(stubs.dir.join("agy-usage.out"), "not json").expect("stub out");
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+    assert_agy_unknown(
+        &serve.usage("/usage/v1?providers=agy"),
+        "service_unavailable",
+        "Agy usage is unavailable right now.",
+    );
+}
+
+#[test]
+fn usage_v1_agy_without_windows_is_unknown_not_zero() {
+    let (tmp, stubs) = setup();
+    let mut ok = fixture("agy-usage-ok.json");
+    ok["data"]["windows"] = Value::Null;
+    stubs.answer("agy-usage", &ok, 0);
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+
+    let body = serve.usage("/usage/v1?providers=agy");
+
+    let entry = &body["data"]["usage"]["providers"][0];
+    assert_eq!(entry["ok"], true);
+    assert_eq!(entry["stale"], true);
+    assert_eq!(entry["windows"], json!([]));
+    assert_eq!(entry["note"], "Agy usage returned no windows.");
+}
+
 #[test]
 fn usage_v1_rejects_invalid_provider_filters() {
     let (tmp, stubs) = setup();
@@ -376,7 +524,7 @@ fn usage_v1_rejects_invalid_provider_filters() {
         assert_eq!(body["error"]["code"], "invalid-query");
         let message = body["error"]["message"].as_str().unwrap();
         assert!(
-            message.contains("codex") && message.contains("claude"),
+            message.contains("codex") && message.contains("claude") && message.contains("agy"),
             "{message}"
         );
     }

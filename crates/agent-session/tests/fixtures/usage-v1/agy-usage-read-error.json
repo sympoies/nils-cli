@@ -1,0 +1,5 @@
+{
+  "schema_version": "cli.agy-cli.usage.v1",
+  "ok": false,
+  "error": { "code": "provider-failed", "message": "agy command failed SECRET-MARKER" }
+}
