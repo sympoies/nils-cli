@@ -277,18 +277,21 @@ arguments the operator did not intend to retain.
 
 Decision: admit a workspace whose customization directories (`.agents`,
 `.agent`, `_agents`, `_agent`, from the cwd up to the Git root) hold only
-what agy reads as instructions, and keep refusing the rest. Per the
-[customization discovery](https://antigravity.google/docs/customization-discovery?tab=cli)
-pages, agy loads `AGENTS.md`/`GEMINI.md`, `rules/*.md`, `skills/*/SKILL.md`
-and manifests from these directories, plus `hooks.json` ([hooks](https://antigravity.google/docs/hooks)),
-`mcp_config.json` ([MCP](https://antigravity.google/docs/mcp)), `plugins/` and
-`agents/`. Instructions only steer the model; hooks, MCP servers, plugins and
-agents add code or tools outside the permission bridge. So the launch refuses
-a directory containing `hooks.json`, `mcp_config.json`, `plugins.json`,
-`agents.json`, or a non-empty `plugins/` or `agents/`, the same entries the
-personal configuration may not hold. The repository's `.gemini/config.json`
-redirect stays refused. Skills and rules in an admitted directory are loaded
-by agy as written by the repository owner.
+what agy reads as instructions, and keep refusing the rest.
+
+Sources: [customization discovery](https://antigravity.google/docs/customization-discovery?tab=cli),
+[hooks](https://antigravity.google/docs/hooks) and
+[MCP](https://antigravity.google/docs/mcp).
+
+- Instructions, admitted: `AGENTS.md`/`GEMINI.md`, `rules/*.md`,
+  `skills/*/SKILL.md` and the skills and rules manifests. They only steer the
+  model and are loaded as the repository owner wrote them.
+- Executable, refused: `hooks.json`, `mcp_config.json`, `plugins.json`,
+  `agents.json`, and a non-empty `plugins/` or `agents/`. They add code or
+  tools outside the permission bridge, so the personal configuration may not
+  hold them either.
+
+The repository's `.gemini/config.json` redirect stays refused.
 
 ## Activity, completion and interrupt
 
