@@ -39,6 +39,10 @@ if [ "$1" = "-i" ]; then
   read -r line
   hex=${line##*-X }
   if [ -f "$D/reject" ] && [ "$hex" = "$(cat "$D/reject")" ]; then echo failed >&2; exit 1; fi
+  # Writes the item and then fails, like a Keychain that errors after changing it.
+  if [ -f "$D/partial" ] && [ "$hex" = "$(cat "$D/partial")" ]; then printf '%s' "$hex" > "$D/item"; echo failed >&2; exit 1; fi
+  # Stores a different value than requested, so the install cannot be verified.
+  if [ -f "$D/corrupt" ] && [ "$hex" = "$(cat "$D/corrupt")" ]; then printf '%s00' "$hex" > "$D/item"; exit 0; fi
   printf '%s' "$hex" > "$D/item"; exit 0
 fi
 [ -f "$D/locked" ] && { echo "User interaction is not allowed." >&2; exit 36; }
@@ -347,4 +351,65 @@ fn prompt_segment_renders_one_cached_line_for_the_active_account() {
     assert_eq!(seg(&["--is-enabled"], true).0, 0);
     assert_eq!(seg(&["--is-enabled"], false).0, 1);
     assert_eq!(seg(&["--ttl", "bogus"], true).0, 2);
+}
+
+#[test]
+fn a_failed_install_restores_the_previous_login() {
+    let env = Env::new();
+    let item = env.dir.path().join("sec/item");
+    let sec = env.dir.path().join("sec");
+    let hex = |text: &str| text.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut save_beta = env.cmd(true);
+    fs::write(&item, hex(TOKEN_A)).unwrap();
+    assert_eq!(env.json(true, &["auth", "save", "alpha"]).0, 0);
+    fs::write(&item, hex(TOKEN_B)).unwrap();
+    save_beta
+        .env("FAKE_EMAIL", "b@example.invalid")
+        .args(["auth", "save", "beta"]);
+    assert!(save_beta.status().unwrap().success());
+    fs::write(&item, hex(TOKEN_A)).unwrap();
+
+    // The Keychain changes the item and then reports failure.
+    fs::write(sec.join("partial"), hex(TOKEN_B)).unwrap();
+    let (code, value) = env.json(true, &["auth", "use", "beta"]);
+    assert_eq!(
+        (code, value["error"]["code"].clone()),
+        (1, "keychain-unavailable".into())
+    );
+    assert_eq!(fs::read_to_string(&item).unwrap(), hex(TOKEN_A));
+    fs::remove_file(sec.join("partial")).unwrap();
+
+    // The Keychain stores something else, so the installed login cannot be verified.
+    fs::write(sec.join("corrupt"), hex(TOKEN_B)).unwrap();
+    let (code, value) = env.json(true, &["auth", "use", "beta"]);
+    assert_eq!(
+        (code, value["error"]["code"].clone()),
+        (1, "use-verify-failed".into())
+    );
+    assert_eq!(fs::read_to_string(&item).unwrap(), hex(TOKEN_A));
+}
+
+#[test]
+fn a_failed_file_install_leaves_the_previous_login() {
+    let env = Env::new();
+    fs::write(env.token(), TOKEN_A).unwrap();
+    env.run(false, &["auth", "save", "alpha"]);
+    fs::write(env.token(), TOKEN_B).unwrap();
+    let mut save_beta = env.cmd(false);
+    save_beta
+        .env("FAKE_EMAIL", "b@example.invalid")
+        .args(["auth", "save", "beta"]);
+    assert!(save_beta.status().unwrap().success());
+    fs::write(env.token(), TOKEN_A).unwrap();
+
+    // The token directory cannot be written, so the install fails.
+    let token_dir = env.token().parent().unwrap().to_path_buf();
+    fs::set_permissions(&token_dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let (code, value) = env.json(false, &["auth", "use", "beta"]);
+    fs::set_permissions(&token_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        (code, value["error"]["code"].clone()),
+        (1, "login-write-failed".into())
+    );
+    assert_eq!(fs::read_to_string(env.token()).unwrap(), TOKEN_A);
 }

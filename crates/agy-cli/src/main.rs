@@ -60,6 +60,7 @@ enum Auth {
     },
     /// Save the live login as a named profile in AGY_SECRET_DIR.
     Save {
+        /// Overwrite an existing profile without asking
         #[arg(short = 'y', long)]
         yes: bool,
         #[arg(long, value_enum, default_value_t)]
@@ -74,6 +75,7 @@ enum Auth {
     },
     /// Remove a saved profile.
     Remove {
+        /// Remove the profile without asking
         #[arg(short = 'y', long)]
         yes: bool,
         #[arg(long, value_enum, default_value_t)]
