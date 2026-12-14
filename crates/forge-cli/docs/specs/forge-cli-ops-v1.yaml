@@ -434,7 +434,7 @@ operations:
     validations: []
     backends:
       github:
-        - { program: gh, argv: [api, "repos/<repo>/actions/runs/<run-id>/cancel", --method, POST], notes: "Reads the run then the PR, then fences the PR current head, run ownership (branch, repository, association), and that the run is superseded. Only /cancel is used, never /force-cancel. One write, never replayed; a completed run is a no-op; bounded receipt reads never replay it and a failed receipt read never fails the command." }
+        - { program: gh, argv: [api, "repos/<repo>/actions/runs/<run-id>/cancel", --method, POST], notes: "Reads the run then the PR, then fences the PR current head, run ownership (branch, repository, association), and that the run is superseded (or, with --current-head, at the expected head and queued or waiting; in_progress needs --force-running). Only /cancel is used, never /force-cancel. One cancel write, never replayed; with --current-head a confirmed cancel is followed by one PR comment POST to repos/<repo>/issues/<pr>/comments with the reason, and a failed or skipped comment is reported in the receipt; a completed run is a no-op; bounded receipt reads never replay it and a failed receipt read never fails the command." }
     output:
       data: { provider: github, repository: string, run_id: integer, pr: integer, run_head_sha: string, current_head: string, prior_status: string, status: string, conclusion: nullable<string>, outcome: "enum<cancelled|completed|pending|already_completed>", cancel_requested: bool, receipt_error: nullable<string>, url: string, reason: "optional<string>", comment_url: "optional<string>", comment_error: "optional<string>" }
 

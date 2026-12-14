@@ -159,11 +159,16 @@ pub fn run(
     };
     observe(&runner, &ctx, &run_path, &args, &mut receipt);
     if let Some(reason) = &reason {
-        // The cancel already happened; a failed comment is reported in the
-        // receipt and never replays the cancel.
-        match post_comment(&runner, &ctx, repo, args.pr, reason) {
-            Ok(url) => receipt.comment_url = Some(url),
-            Err(error) => receipt.comment_error = Some(error.kind().to_owned()),
+        // The cancel already happened; a failed or skipped comment is reported
+        // in the receipt and never replays the cancel. Only a confirmed cancel
+        // is announced to the PR.
+        match receipt.outcome {
+            "cancelled" => match post_comment(&runner, &ctx, repo, args.pr, reason) {
+                Ok(url) => receipt.comment_url = Some(url),
+                Err(error) => receipt.comment_error = Some(error.kind().to_owned()),
+            },
+            "pending" => receipt.comment_error = Some("cancel_pending".to_owned()),
+            _ => receipt.comment_error = Some("run_not_cancelled".to_owned()),
         }
     }
     Ok(emit_success(schema, receipt, format, text))
@@ -231,7 +236,7 @@ fn refuse_uncancellable_status(status: &str, force_running: bool) -> Result<(), 
     }
 }
 
-/// The reason for a current-head cancel, checked before any provider call.
+/// The reason for a current-head cancel, checked after the reads and before any write.
 fn validated_reason(args: &RunCancelArgs) -> Result<Option<String>, ForgeError> {
     let Some(reason) = args.reason.as_deref() else {
         return Ok(None);
