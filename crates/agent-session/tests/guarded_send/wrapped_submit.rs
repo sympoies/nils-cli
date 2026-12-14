@@ -391,10 +391,14 @@ fn owned_character_wrapped_paste_submits_once() {
 }
 
 fn wide_wrapped_fixture(draft: &str) -> (Fixture, String) {
-    use unicode_width::UnicodeWidthChar;
     let phrase = "這是一段用來驗證寬字元換行的通用測試文字，內容不含任何環境資訊。";
     let text = format!("/compact {}", phrase.repeat(5));
     assert!(text.chars().count() > 120);
+    wide_wrapped_fixture_with(text, draft, 4)
+}
+
+fn wide_wrapped_fixture_with(text: String, draft: &str, min_rows: usize) -> (Fixture, String) {
+    use unicode_width::UnicodeWidthChar;
     let fixture = Fixture::new("claude");
     live(&fixture, &["bare-composer"]);
     let input = format!("{text}{draft}");
@@ -410,7 +414,7 @@ fn wide_wrapped_fixture(draft: &str) -> (Fixture, String) {
         rows.last_mut().unwrap().push(ch);
         cells += width;
     }
-    assert!(rows.len() >= 4, "{rows:?}");
+    assert!(rows.len() >= min_rows, "{rows:?}");
     let last = rows.last().unwrap();
     let last_cells: usize = last.chars().map(|ch| ch.width().unwrap()).sum();
     let last_char = last.chars().next_back().unwrap().width().unwrap();
@@ -536,19 +540,38 @@ fn long_wrapped_prompt_with_real_footer_submits_once() {
     }
 }
 
+fn assert_refused_before_pasting(fixture: &Fixture, text: &str, latency_ms: u32) {
+    std::fs::write(
+        fixture.root().join("tmux-latency-ms"),
+        latency_ms.to_string(),
+    )
+    .unwrap();
+    let output = guarded_text(fixture, text);
+    assert_eq!(output.code, 1, "{latency_ms} ms: {}", output.stdout_text());
+    let details = details(&output, "send-guard-observation-timeout");
+    assert_eq!(details["pasted"], false, "{latency_ms} ms");
+    assert_eq!(details["safe_to_retry"], true, "{latency_ms} ms");
+    assert_eq!(composer(fixture), "", "{latency_ms} ms");
+    assert!(submissions(fixture).is_empty());
+    assert!(fixture.calls().iter().all(|call| call[0] != "paste-buffer"));
+}
+
+/// The proof needs dozens of round trips and cleanup needs more, so the gate
+/// must refuse well before the latency at which the proof alone barely fits.
 #[test]
 fn slow_tmux_refuses_a_long_prompt_before_pasting() {
-    let words: Vec<String> = (0..99).map(|i| format!("word{i}")).collect();
-    let text = format!("Generic prompt {}", words.join(" "));
-    let (fixture, text) = wrapped_fixture_with(80, "", text, REAL_FOOTER);
-    // 40 round trips at this latency cannot fit the 15 s guard budget.
-    std::fs::write(fixture.root().join("tmux-latency-ms"), "500").unwrap();
-    let output = guarded_text(&fixture, &text);
-    assert_eq!(output.code, 1, "{}", output.stdout_text());
-    let details = details(&output, "send-guard-observation-timeout");
-    assert_eq!(details["pasted"], false);
-    assert_eq!(details["safe_to_retry"], true);
-    assert_eq!(composer(&fixture), "");
-    assert!(submissions(&fixture).is_empty());
-    assert!(fixture.calls().iter().all(|call| call[0] != "paste-buffer"));
+    for latency_ms in [200, 500] {
+        let words: Vec<String> = (0..99).map(|i| format!("word{i}")).collect();
+        let text = format!("Generic prompt {}", words.join(" "));
+        let (fixture, text) = wrapped_fixture_with(80, "", text, REAL_FOOTER);
+        assert_refused_before_pasting(&fixture, &text, latency_ms);
+    }
+}
+
+/// Forty wide characters are eighty cells: two rows that need the full proof.
+#[test]
+fn slow_tmux_refuses_a_short_wide_character_prompt_before_pasting() {
+    let text = "寬".repeat(40);
+    let (fixture, text) = wide_wrapped_fixture_with(text, "", 2);
+    assert_refused_before_pasting(&fixture, &text, 400);
 }

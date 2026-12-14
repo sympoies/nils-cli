@@ -2,11 +2,17 @@
 use super::Admission;
 use crate::CliError;
 use std::time::Instant;
+use unicode_width::UnicodeWidthStr;
 
-/// A paste this short fits one row of any usable pane and needs no wrap proof.
-const SINGLE_ROW_CHARS: usize = 40;
-/// tmux invocations of one wrapped-paste proof, its Enter and its confirmation.
-const PROOF_ROUND_TRIPS: u32 = 40;
+/// Display cells below which a paste fits one row of any usable pane and
+/// needs no wrapped-paste proof. Characters are not cells: a wide character
+/// takes two.
+const SINGLE_ROW_CELLS: usize = 20;
+/// tmux invocations a send may need after the gate: about 40 measured for the
+/// paste, its proof, Enter and confirmation, plus about 20 for cleanup of an
+/// unproven paste, times 1.5 because one measured round trip is one sample of
+/// a latency that is unstable by definition.
+const PROOF_ROUND_TRIPS: u32 = 90;
 
 impl Admission<'_> {
     /// A wrapped Claude paste is proven with dozens of tmux round trips. On a
@@ -16,7 +22,7 @@ impl Admission<'_> {
     pub(crate) fn require_affordable_proof(&self, text: &str) -> Result<(), CliError> {
         if self.record.agent != "claude"
             || !self.args.require_empty_composer
-            || text.chars().count() <= SINGLE_ROW_CHARS
+            || text.width() <= SINGLE_ROW_CELLS
         {
             return Ok(());
         }
