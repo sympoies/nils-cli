@@ -309,3 +309,73 @@ test('a second set-up failure fails with an exhausted retry summary; a recovered
   await requireMacosValidation({ ...recovered, needs, partitionsRequired: true });
   assert.match(recovered.summary, /Required macOS jobs passed/);
 });
+
+// A merge group may spend three retry waves (suffixes _retry, _retry2, _retry3);
+// every other event keeps one.
+function queueFixture(jobs) {
+  const fixture = apiFixture(jobs);
+  fixture.context = { ...fixture.context, eventName: 'merge_group' };
+  return fixture;
+}
+const waveJob = (suffix, conclusion) => ({ ...unacquired(), conclusion,
+  name: `full_validation / test_macos_partition${suffix} (2/2)` });
+
+test('a merge group retries a capacity miss again until the third wave', async () => {
+  for (const [retriesUsed, suffix] of [[1, '_retry'], [2, '_retry2']]) {
+    const fixture = queueFixture([waveJob(suffix, 'cancelled')]);
+    await reportMacosCapacity({ ...fixture, partitions: [2], retriesUsed });
+    assert.deepEqual(fixture.outputs.retry_partitions, [2], suffix);
+    assert.deepEqual(fixture.errors, []);
+  }
+  const exhausted = queueFixture([waveJob('_retry3', 'cancelled')]);
+  await reportMacosCapacity({ ...exhausted, partitions: [2], retriesUsed: 3 });
+  assert.deepEqual(exhausted.outputs.retry_partitions, []);
+  assert.match(exhausted.summary, /capacity, retries exhausted/);
+  assert.match(exhausted.summary, /3 retries/);
+});
+
+test('other events and a real failure never get a further wave', async () => {
+  const pushed = apiFixture([waveJob('_retry', 'cancelled')]);
+  await reportMacosCapacity({ ...pushed, partitions: [2], retriesUsed: 1 });
+  assert.deepEqual(pushed.outputs.retry_partitions, []);
+  assert.match(pushed.summary, /1 retry/);
+  const failed = queueFixture([{ ...waveJob('_retry', 'failure'), annotations: [] }]);
+  await reportMacosCapacity({ ...failed, partitions: [2], retriesUsed: 1 });
+  assert.deepEqual(failed.outputs.retry_partitions, []);
+  assert.match(failed.summary, /required macOS jobs did not pass/);
+});
+
+function waveNeeds(lastWave, retryResult) {
+  const needs = {
+    macos_clippy: { result: 'success' },
+    test_macos_partition: { result: 'cancelled' },
+    macos_retry_plan: { result: 'success', outputs: { retry_clippy: 'false', retry_partitions: '[2]' } },
+    test_macos_partition_retry: { result: 'cancelled' },
+  };
+  if (lastWave >= 2) {
+    needs.macos_retry_plan2 = { result: 'success', outputs: { retry_clippy: 'false', retry_partitions: '[2]' } };
+    needs.test_macos_partition_retry2 = { result: retryResult };
+  }
+  return needs;
+}
+
+test('the gate passes when a later wave acquires the missed partition', async () => {
+  const fixture = queueFixture([waveJob('_retry2', 'success')]);
+  await requireMacosValidation({ ...fixture, needs: waveNeeds(2, 'success'), partitionsRequired: true });
+  assert.match(fixture.summary, /Required macOS jobs passed/);
+});
+
+test('the gate still fails on a real failure or a further capacity miss in a later wave', async () => {
+  const failed = queueFixture([{ ...waveJob('_retry2', 'failure'), annotations: [] }]);
+  await assert.rejects(requireMacosValidation({ ...failed, needs: waveNeeds(2, 'failure'), partitionsRequired: true }),
+    /Required macOS validation did not succeed/);
+  const missed = queueFixture([waveJob('_retry2', 'cancelled')]);
+  await assert.rejects(requireMacosValidation({ ...missed, needs: waveNeeds(2, 'cancelled'), partitionsRequired: true }),
+    /Required macOS validation did not succeed/);
+  // The wave-two plan ran, found no capacity-only miss, and scheduled nothing.
+  const stopped = queueFixture([]);
+  const needs = waveNeeds(2, 'skipped');
+  needs.macos_retry_plan2.outputs = { retry_clippy: 'false', retry_partitions: '[]' };
+  await assert.rejects(requireMacosValidation({ ...stopped, needs, partitionsRequired: true }),
+    /Required macOS validation did not succeed/);
+});

@@ -88,7 +88,22 @@ class DeliveryTests(unittest.TestCase):
             self.assertIn(macos_runner(runner), retried)
         check = job(full, 'macos_check')
         self.assertIn('needs: [macos_clippy, test_macos_partition, macos_retry_plan, '
-                      'macos_clippy_retry, test_macos_partition_retry]', check)
+                      'macos_clippy_retry, test_macos_partition_retry, macos_retry_plan2, '
+                      'macos_clippy_retry2, test_macos_partition_retry2, macos_retry_plan3, '
+                      'macos_clippy_retry3, test_macos_partition_retry3]', check)
+        # Merge groups get two more waves after a backoff; each reuses the original steps.
+        for wave, previous in ((2, ''), (3, '2')):
+            before = f'macos_retry_plan{previous}'
+            later = job(full, f'macos_retry_plan{wave}')
+            self.assertIn("github.event_name == 'merge_group'", later)
+            self.assertIn(f'needs.{before}.result == \'success\'', later)
+            self.assertIn('sleep 120', later)
+            self.assertIn(f'retriesUsed: {wave - 1}', later)
+            self.assertIn(f'needs.{before}.outputs.retry_partitions', later)
+            self.assertIn('steps: *macos_clippy_steps', job(full, f'macos_clippy_retry{wave}'))
+            self.assertIn('steps: *macos_partition_steps', job(full, f'test_macos_partition_retry{wave}'))
+            self.assertIn(f'test_macos_partition_retry{wave} (${{{{ matrix.partition }}}}/2)',
+                          job(full, f'test_macos_partition_retry{wave}'))
         self.assertIn('requireMacosValidation', check)
         self.assertNotIn('validated_commit:', full)
         for filename in ('ci.yml', 'release.yml'):

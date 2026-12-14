@@ -590,8 +590,134 @@ jobs:
       checks: write
     steps: *macos_partition_steps
 
+  # Merge-group only: a capacity miss ejects every queued pull request, so a
+  # still-missing job gets another wave after a short backoff.
+  macos_retry_plan2:
+    needs: [macos_retry_plan, macos_clippy_retry, test_macos_partition_retry]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan.result == 'success' && ((needs.macos_clippy_retry.result == 'failure' || needs.macos_clippy_retry.result == 'cancelled') || (needs.test_macos_partition_retry.result == 'failure' || needs.test_macos_partition_retry.result == 'cancelled')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    outputs:
+      retry_clippy: ${{ steps.plan.outputs.retry_clippy }}
+      retry_partitions: ${{ steps.plan.outputs.retry_partitions }}
+    steps:
+      - name: Checkout exact validated commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Back off before the next acquisition attempt
+        run: sleep 120
+      - name: Classify the retried macOS jobs and plan the next wave
+        id: plan
+        uses: actions/github-script@v9
+        env:
+          RETRY_CLIPPY: ${{ needs.macos_retry_plan.outputs.retry_clippy }}
+          RETRY_PARTITIONS: ${{ needs.macos_retry_plan.outputs.retry_partitions }}
+          MACOS_RUNNER: ${{ vars.NILS_MACOS_RUNNER }}
+        with:
+          script: |
+            const { reportMacosCapacity } = require('./.github/scripts/macos-runner-capacity.cjs');
+            await reportMacosCapacity({
+              github, context, core, runner: process.env.MACOS_RUNNER,
+              clippy: process.env.RETRY_CLIPPY === 'true',
+              partitions: JSON.parse(process.env.RETRY_PARTITIONS || '[]'),
+              retriesUsed: 1,
+            });
+
+  macos_clippy_retry2:
+    needs: macos_retry_plan2
+    if: ${{ !cancelled() && needs.macos_retry_plan2.result == 'success' && needs.macos_retry_plan2.outputs.retry_clippy == 'true' }}
+    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps: *macos_clippy_steps
+
+  test_macos_partition_retry2:
+    needs: macos_retry_plan2
+    if: ${{ !cancelled() && needs.macos_retry_plan2.result == 'success' && needs.macos_retry_plan2.outputs.retry_partitions != '' && needs.macos_retry_plan2.outputs.retry_partitions != '[]' }}
+    name: test_macos_partition_retry2 (${{ matrix.partition }}/2)
+    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: ${{ fromJSON(needs.macos_retry_plan2.outputs.retry_partitions) }}
+    permissions:
+      contents: read
+      checks: write
+    steps: *macos_partition_steps
+
+  # Merge-group only: a capacity miss ejects every queued pull request, so a
+  # still-missing job gets another wave after a short backoff.
+  macos_retry_plan3:
+    needs: [macos_retry_plan2, macos_clippy_retry2, test_macos_partition_retry2]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan2.result == 'success' && ((needs.macos_clippy_retry2.result == 'failure' || needs.macos_clippy_retry2.result == 'cancelled') || (needs.test_macos_partition_retry2.result == 'failure' || needs.test_macos_partition_retry2.result == 'cancelled')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    outputs:
+      retry_clippy: ${{ steps.plan.outputs.retry_clippy }}
+      retry_partitions: ${{ steps.plan.outputs.retry_partitions }}
+    steps:
+      - name: Checkout exact validated commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Back off before the next acquisition attempt
+        run: sleep 120
+      - name: Classify the retried macOS jobs and plan the next wave
+        id: plan
+        uses: actions/github-script@v9
+        env:
+          RETRY_CLIPPY: ${{ needs.macos_retry_plan2.outputs.retry_clippy }}
+          RETRY_PARTITIONS: ${{ needs.macos_retry_plan2.outputs.retry_partitions }}
+          MACOS_RUNNER: ${{ vars.NILS_MACOS_RUNNER }}
+        with:
+          script: |
+            const { reportMacosCapacity } = require('./.github/scripts/macos-runner-capacity.cjs');
+            await reportMacosCapacity({
+              github, context, core, runner: process.env.MACOS_RUNNER,
+              clippy: process.env.RETRY_CLIPPY === 'true',
+              partitions: JSON.parse(process.env.RETRY_PARTITIONS || '[]'),
+              retriesUsed: 2,
+            });
+
+  macos_clippy_retry3:
+    needs: macos_retry_plan3
+    if: ${{ !cancelled() && needs.macos_retry_plan3.result == 'success' && needs.macos_retry_plan3.outputs.retry_clippy == 'true' }}
+    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps: *macos_clippy_steps
+
+  test_macos_partition_retry3:
+    needs: macos_retry_plan3
+    if: ${{ !cancelled() && needs.macos_retry_plan3.result == 'success' && needs.macos_retry_plan3.outputs.retry_partitions != '' && needs.macos_retry_plan3.outputs.retry_partitions != '[]' }}
+    name: test_macos_partition_retry3 (${{ matrix.partition }}/2)
+    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: ${{ fromJSON(needs.macos_retry_plan3.outputs.retry_partitions) }}
+    permissions:
+      contents: read
+      checks: write
+    steps: *macos_partition_steps
+
   macos_check:
-    needs: [macos_clippy, test_macos_partition, macos_retry_plan, macos_clippy_retry, test_macos_partition_retry]
+    needs: [macos_clippy, test_macos_partition, macos_retry_plan, macos_clippy_retry, test_macos_partition_retry, macos_retry_plan2, macos_clippy_retry2, test_macos_partition_retry2, macos_retry_plan3, macos_clippy_retry3, test_macos_partition_retry3]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
