@@ -44,6 +44,8 @@ root = pathlib.Path(__file__).parent
 args = sys.argv[1:]
 with (root / 'calls').open('a') as out: out.write(json.dumps(args) + '\n')
 command = args[0]
+if (root / 'tmux-latency-ms').exists(): time.sleep(int((root / 'tmux-latency-ms').read_text()) / 1000)
+if (root / 'tmux-latency-after-paste-ms').exists() and (root / 'paste-completed').exists(): time.sleep(int((root / 'tmux-latency-after-paste-ms').read_text()) / 1000)
 provider = (root / 'provider').read_text()
 if (root / 'slow-cleanup-roundtrip').exists() and (root / 'paste-completed').exists():
     time.sleep(0.7)
@@ -182,6 +184,8 @@ elif command == 'paste-buffer':
 elif command == 'display-message':
     if '#{session_last_attached}' in args[-1]:
         print('0|0|$42|%42|42|0|0')
+    elif args[-1] == '#{pane_width}' and (root / 'pane-width').exists():
+        print((root / 'pane-width').read_text())
     else:
         print_cursor()
 elif command == 'send-keys' and args[-2:] == ['Right', 'Left']:
