@@ -182,7 +182,7 @@ impl Admission<'_> {
             (&["Right"][..], 1, Some(end)),
         ]);
         for (keys, count, endpoint) in navigation {
-            self.identity(stage).ok()?;
+            self.identity_with(stage, true).ok()?;
             let mut command = Command::new(self.tmux_bin);
             command.args(["send-keys", "-t", &target, "-N", &count.to_string()]);
             command.args(keys);
@@ -220,7 +220,7 @@ impl Admission<'_> {
                 thread::sleep(Duration::from_millis(50).min(self.timeout(stage).ok()?));
             }
         }
-        self.identity(stage).ok()?;
+        self.identity_with(stage, true).ok()?;
         Some(input)
     }
 }

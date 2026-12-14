@@ -40,6 +40,7 @@ mod observation;
 mod ownership;
 mod pasted;
 pub(crate) mod placeholder;
+mod proof_cost;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -400,6 +401,13 @@ impl Admission<'_> {
     }
 
     pub(crate) fn identity(&self, stage: &str) -> Result<(), CliError> {
+        self.identity_with(stage, stage == "cleanup")
+    }
+
+    /// `batched` reads the three identity values in one tmux invocation. A
+    /// wrapped-paste proof repeats this check at every step, and each extra
+    /// process is a round trip that a loaded host pays for.
+    pub(crate) fn identity_with(&self, stage: &str, batched: bool) -> Result<(), CliError> {
         let current = load_session_record(self.context, &self.record.id)?;
         if crate::ensure_same_session_identity(self.record, &current).is_err()
             || current
@@ -466,7 +474,7 @@ impl Admission<'_> {
                 )
             })
         };
-        let cleanup_values = if stage == "cleanup" {
+        let cleanup_values = if batched {
             Some(
                 observation::environment(
                     self.tmux_bin,

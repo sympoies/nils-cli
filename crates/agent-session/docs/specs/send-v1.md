@@ -588,7 +588,7 @@ included in refusal output. Use `--format json` to consume `error.code` and
 | `send-bracketed-paste-unavailable` | The pane has not enabled bracketed paste; enable it or send one line. |
 | `send-multiline-target-unverifiable` | The multiline paste target cannot be safely identified. |
 | `send-multiline-paste-unobservable` | The paste result is uncertain; inspect the composer before retrying. |
-| `send-guard-observation-timeout` | The bounded guard observation budget expired. |
+| `send-guard-observation-timeout` | The bounded guard observation budget expired, or before pasting a long Claude prompt, one measured tmux round trip showed the wrapped-paste proof cannot finish in the remaining budget. Nothing was pasted; retry. |
 | `send-guard-unsupported` | The provider/runtime cannot perform a requested observation. |
 | `send-idempotency-key-used` | This stable session already contains the delivery claim. |
 | `send-idempotency-persist-failed` | The claim could not be durably written; no input follows. |
