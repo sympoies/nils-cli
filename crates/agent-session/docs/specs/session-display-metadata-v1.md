@@ -115,8 +115,9 @@ only when asked; nothing polls.
 - `model`: the latest model in the provider transcript (Claude) or rollout
   turn context (Codex), read from a bounded tail window.
 - `reasoning_effort`: the latest rollout turn-context effort (Codex). Claude
-  transcripts record no effort, so a Claude model change clears the stored
-  effort rather than guessing.
+  assistant transcript rows and every Claude hook payload carry `effort`, but
+  refresh does not read it for Claude yet, so a Claude model change clears the
+  stored effort rather than guessing.
 - `title`: a structured, unpinned title is re-rendered with `references` taken
   from the session's current work issues (at most two, as `repo #N`). Pinned
   titles, plain titles and sessions without work are left alone. A change

@@ -1,0 +1,76 @@
+{
+  "algorithm": "hex sha256 of utf8 '<harness>|<provider_session_id>|<turn component>|<cls>'",
+  "cases": [
+    {
+      "name": "claude-human",
+      "inputs": [
+        "claude",
+        "22222222-2222-4222-8222-222222222222",
+        "prompt-0001",
+        "human"
+      ],
+      "id": "5dc241d1ec3a0409ec641a28178a2b04a135cf808d26dee39d76978574405a7a",
+      "sources": [
+        "payloads/claude-user-prompt-submit.json",
+        "transcripts/claude-transcript.jsonl"
+      ]
+    },
+    {
+      "name": "claude-final",
+      "inputs": [
+        "claude",
+        "22222222-2222-4222-8222-222222222222",
+        "prompt-0001",
+        "final"
+      ],
+      "id": "e04768ac975e6bb016861a4ea32b181220899da9fdb02f008723e96fc8881762",
+      "sources": [
+        "payloads/claude-stop.json",
+        "transcripts/claude-transcript.jsonl"
+      ]
+    },
+    {
+      "name": "claude-interrupt",
+      "inputs": [
+        "claude",
+        "22222222-2222-4222-8222-222222222222",
+        "prompt-0002",
+        "final"
+      ],
+      "id": "08da63ce5952e2a0ce0d4cd8a6991245bf56f0ede8da008266fc38bf0935f55e",
+      "sources": [
+        "payloads/claude-interrupt.json"
+      ]
+    },
+    {
+      "name": "codex-human",
+      "inputs": [
+        "codex",
+        "33333333-3333-4333-8333-333333333333",
+        "turn-0001",
+        "human"
+      ],
+      "id": "c1d305aa14ce3bebb1df0daf79414a19241117cc72d6dc1e335375e69e372739",
+      "sources": [
+        "payloads/codex-user-prompt-submit.json",
+        "payloads/codex-notify.json",
+        "transcripts/codex-rollout.jsonl"
+      ]
+    },
+    {
+      "name": "codex-final",
+      "inputs": [
+        "codex",
+        "33333333-3333-4333-8333-333333333333",
+        "turn-0001",
+        "final"
+      ],
+      "id": "8044b1c2a85b1ab29a4186d11a062724ae6d97c31edcf51a4da00f3eaf0a5ad4",
+      "sources": [
+        "payloads/codex-stop.json",
+        "payloads/codex-notify.json",
+        "transcripts/codex-rollout.jsonl"
+      ]
+    }
+  ]
+}
