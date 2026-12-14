@@ -5,8 +5,12 @@
 
 mod config;
 mod control;
+mod launch_probe;
 mod permission;
 mod protocol;
+pub(crate) use launch_probe::advertised as launch_advertised;
+#[cfg(test)]
+mod launch_create_tests;
 pub(crate) mod resume;
 #[cfg(test)]
 mod resume_tests;

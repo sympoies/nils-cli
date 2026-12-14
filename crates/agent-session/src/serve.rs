@@ -4881,7 +4881,7 @@ async fn list_handler(State(state): State<Arc<ServeState>>, headers: HeaderMap) 
                 "sessions": sessions,
                 "agent_profiles": agent_profiles,
                 "coordination": {"remote_messaging_supported":state.federation.is_some()},
-                "capabilities": create_body::session_capabilities(resume_move),
+                "capabilities": create_body::session_capabilities(resume_move).await,
             }))
         }
         Ok(Err(err)) => envelope_err(err),
