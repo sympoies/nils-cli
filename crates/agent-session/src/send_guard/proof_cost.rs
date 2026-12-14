@@ -1,13 +1,18 @@
 //! Refuse before pasting when a slow tmux cannot prove the paste in budget.
 use super::Admission;
-use crate::CliError;
-use std::time::Instant;
+use crate::{CliError, run_output_with_timeout_and_strict_cap};
+use std::{process::Command, time::Instant};
 use unicode_width::UnicodeWidthStr;
 
 /// Display cells below which a paste fits one row of any usable pane and
 /// needs no wrapped-paste proof. Characters are not cells: a wide character
 /// takes two.
 const SINGLE_ROW_CELLS: usize = 20;
+/// Pane cells a one-row Claude prompt cannot use: the two-cell prompt and the
+/// right margin before Claude wraps a word. A real 80-column composer kept 74
+/// cells of text on its first row and wrapped a word that would have ended in
+/// cell 77.
+const PROMPT_ROW_RESERVED_CELLS: usize = 6;
 /// tmux invocations a send may need after the gate: 37 measured on the clean
 /// path for the paste, its proof, Enter and confirmation, times about 2.4 for
 /// observation retries and because one measured round trip is one sample of a
@@ -27,6 +32,15 @@ impl Admission<'_> {
         {
             return Ok(());
         }
+        // A prompt that fits the first row of this pane is proven from one
+        // capture, without the wrapped-paste proof this gate prices.
+        if !text.contains('\n')
+            && self
+                .pane_width()
+                .is_some_and(|width| text.width() + PROMPT_ROW_RESERVED_CELLS <= width)
+        {
+            return Ok(());
+        }
         let started = Instant::now();
         // One unbatched identity check spawns one tmux process per value.
         self.identity("admission")?;
@@ -41,5 +55,18 @@ impl Admission<'_> {
             ));
         }
         Ok(())
+    }
+
+    /// The target pane's width in cells; `None` when tmux does not report it.
+    fn pane_width(&self) -> Option<usize> {
+        let target = format!("{}:0.0", self.record.tmux_session);
+        let mut command = Command::new(self.tmux_bin);
+        command.args(["display-message", "-p", "-t", &target, "#{pane_width}"]);
+        let timeout = self.timeout("admission").ok()?;
+        let output = run_output_with_timeout_and_strict_cap(command, timeout, 64).ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        String::from_utf8(output.stdout).ok()?.trim().parse().ok()
     }
 }

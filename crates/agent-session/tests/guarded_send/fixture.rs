@@ -184,6 +184,8 @@ elif command == 'paste-buffer':
 elif command == 'display-message':
     if '#{session_last_attached}' in args[-1]:
         print('0|0|$42|%42|42|0|0')
+    elif args[-1] == '#{pane_width}' and (root / 'pane-width').exists():
+        print((root / 'pane-width').read_text())
     else:
         print_cursor()
 elif command == 'send-keys' and args[-2:] == ['Right', 'Left']:

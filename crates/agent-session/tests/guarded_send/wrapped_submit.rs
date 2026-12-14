@@ -31,6 +31,7 @@ pub(crate) fn wrapped_fixture_with(
             row.push_str(word);
         }
     }
+    std::fs::write(fixture.root().join("pane-width"), width.to_string()).unwrap();
     let border = "─".repeat(width);
     let mut pane = format!("{border}\n");
     for (index, row) in rows.iter().enumerate() {

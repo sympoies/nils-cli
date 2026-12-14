@@ -5,9 +5,11 @@
 
 - A guarded Claude send batches the identity check inside its wrapped-paste
   proof into one tmux call per step.
-- A Claude paste wider than 20 display cells is refused before pasting, with a
-  retryable send-guard-observation-timeout, when one measured tmux round trip
-  times 90 exceeds the remaining guard budget.
+- A Claude paste wider than 20 display cells that does not fit one row of the
+  pane (its width less 6 cells, from `#{pane_width}`) is refused before
+  pasting, with a retryable send-guard-observation-timeout, when one measured
+  tmux round trip times 90 exceeds the remaining guard budget. A prompt that
+  fits one row needs no wrapped-paste proof and is not priced by this gate.
 - Cleanup of a refused Claude paste sizes its own budget from a tmux round
   trip measured when cleanup starts: 2.5 s plus 48 round trips for a wrapped
   paste, and at least the 15 s hold budget or 64 round trips for a collapsed
@@ -32,6 +34,13 @@
   500 ms after the paste kept its placeholder. All four pass with the fix, and
   a 3 to 15 row prompt with the real footer keeps every proof identity read
   batched.
+- The gate first priced every prompt over 20 cells, so a slow host refused a
+  21-cell one-row prompt before pasting. The merge-group macOS run failed
+  `idle_claude_guard_retries_swallowed_enter_without_residue` that way. With
+  the test process capped at 15% of one CPU it failed 20 of 20 runs with that
+  gate and passed 20 of 20 on main and with the row-width exemption. A one-row
+  prompt at 200 ms per tmux call is red with the old gate and submits once
+  with the exemption.
 - `cargo nextest run -p nils-agent-session -E 'binary(guarded_send)'` passes
   (255 tests; single load flakes on the shared build host passed when rerun
   alone). clippy with warnings as errors, `cargo fmt --check` and the strict

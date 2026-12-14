@@ -45,6 +45,22 @@ fn slow_tmux_refuses_a_short_wide_character_prompt_before_pasting() {
     assert_refused_before_pasting(&fixture, &text, 400);
 }
 
+/// A prompt that fits the first row of the pane needs no wrapped-paste proof,
+/// so a slow tmux must not refuse it before pasting.
+#[test]
+fn slow_tmux_still_submits_a_prompt_that_fits_one_row() {
+    let text = "Generic prompt that fits one row of the pane".to_string();
+    let (fixture, text) = wrapped_fixture_with(80, "", text, REAL_FOOTER);
+    std::fs::write(fixture.root().join("tmux-latency-ms"), "200").unwrap();
+    let output = guarded_text(&fixture, &text);
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert_eq!(
+        submissions(&fixture),
+        [serde_json::to_string(&text).unwrap()]
+    );
+    assert_eq!(composer(&fixture), "");
+}
+
 /// Admission measures one round trip, but a loaded host can slow down after
 /// the paste. The proof then runs out of budget; the cleanup that follows must
 /// still remove the paste instead of leaving a draft that blocks later sends.
