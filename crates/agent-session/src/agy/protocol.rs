@@ -104,10 +104,12 @@ pub(super) async fn write_frame(
 async fn initialize(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
+    policy: &Policy,
 ) -> Result<Value, CliError> {
     let initialize = request(
         input,
         output,
+        policy,
         1,
         "initialize",
         json!({ "protocolVersion": ACP_VERSION, "clientCapabilities": {} }),
@@ -122,13 +124,15 @@ async fn initialize(
 pub(super) async fn handshake(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
+    policy: &Policy,
     cwd: &str,
     model: Option<&str>,
 ) -> Result<Session, CliError> {
-    initialize(input, output).await?;
+    initialize(input, output, policy).await?;
     let session = request(
         input,
         output,
+        policy,
         2,
         "session/new",
         json!({ "cwd": cwd, "mcpServers": [] }),
@@ -138,7 +142,7 @@ pub(super) async fn handshake(
         .as_str()
         .filter(|id| valid_conversation_id(id))
         .ok_or_else(invalid_frame)?;
-    apply_profile(input, output, &session, conversation, model).await
+    apply_profile(input, output, policy, &session, conversation, model).await
 }
 
 /// Load the recorded conversation exactly once. Its replay is history: the
@@ -146,11 +150,12 @@ pub(super) async fn handshake(
 pub(super) async fn resume(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
+    policy: &Policy,
     cwd: &str,
     conversation: &str,
     model: Option<&str>,
 ) -> Result<Session, CliError> {
-    let initialize = initialize(input, output).await?;
+    let initialize = initialize(input, output, policy).await?;
     if initialize["agentCapabilities"]["loadSession"] != true {
         return Err(super::resume_unsupported());
     }
@@ -172,7 +177,7 @@ pub(super) async fn resume(
             if other(&message["params"]) {
                 return Err(super::resume::conversation_mismatch());
             }
-            handle_provider_message(input, &message).await?;
+            handle_provider_message(input, &message, Some(policy)).await?;
         } else if message["id"].as_u64() == Some(2) {
             if message.get("error").is_some() {
                 return Err(super::resume::conversation_mismatch());
@@ -189,7 +194,7 @@ pub(super) async fn resume(
     if other(&loaded) {
         return Err(super::resume::conversation_mismatch());
     }
-    apply_profile(input, output, &loaded, conversation, model).await
+    apply_profile(input, output, policy, &loaded, conversation, model).await
 }
 
 /// Apply the configured model and the restricted mode to a new or loaded
@@ -197,6 +202,7 @@ pub(super) async fn resume(
 async fn apply_profile(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
+    policy: &Policy,
     session: &Value,
     conversation: &str,
     model: Option<&str>,
@@ -214,6 +220,7 @@ async fn apply_profile(
             let applied = request(
                 input,
                 output,
+                policy,
                 3,
                 "session/set_config_option",
                 json!({ "sessionId": conversation, "configId": "model", "value": model }),
@@ -231,13 +238,13 @@ async fn apply_profile(
         .ok_or_else(mode_unverified)?;
     let mut mode = "default";
     if modes.iter().any(|mode| mode["id"] == "plan")
-        && select_restricted_mode(input, output, conversation, "plan").await?
+        && select_restricted_mode(input, output, policy, conversation, "plan").await?
     {
         mode = "plan";
     }
     if mode == "default"
         && (!modes.iter().any(|mode| mode["id"] == "default")
-            || !select_restricted_mode(input, output, conversation, "default").await?)
+            || !select_restricted_mode(input, output, policy, conversation, "default").await?)
     {
         return Err(mode_unverified());
     }
@@ -266,6 +273,7 @@ fn select_option<'a>(state: &'a Value, id: &str) -> Option<&'a Value> {
 async fn select_restricted_mode(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
+    policy: &Policy,
     conversation: &str,
     mode: &str,
 ) -> Result<bool, CliError> {
@@ -286,7 +294,7 @@ async fn select_restricted_mode(
                 if let Some(current) = current_mode(&message, conversation)? {
                     confirmed = current == mode;
                 }
-                handle_provider_message(input, &message).await?;
+                handle_provider_message(input, &message, Some(policy)).await?;
             } else if message["id"].as_u64() == Some(id) {
                 if message["error"].is_object() {
                     return Ok(false);
@@ -352,6 +360,7 @@ async fn write_request(
 async fn request(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
+    policy: &Policy,
     id: u64,
     method: &str,
     params: Value,
@@ -360,7 +369,7 @@ async fn request(
     loop {
         let mut message = provider_frame(output).await?;
         if message.get("method").is_some() {
-            handle_provider_message(input, &message).await?;
+            handle_provider_message(input, &message, Some(policy)).await?;
         } else if message["id"].as_u64() == Some(id) && message.get("error").is_none() {
             return message
                 .as_object_mut()
@@ -452,7 +461,7 @@ pub(super) async fn drain(
                         turns.denied();
                     }
                     if message.get("method").is_some() {
-                        handle_provider_message(input, &message).await?;
+                        handle_provider_message(input, &message, None).await?;
                     }
                 }
                 turns.observe(&message);
@@ -481,9 +490,13 @@ async fn provider_frame(output: &mut (impl AsyncBufRead + Unpin)) -> Result<Valu
     Ok(message)
 }
 
+/// `setup` is the policy while the session is still being negotiated: a
+/// permission request there is rejected and audited here. After setup the
+/// drain loop has already audited the decision.
 async fn handle_provider_message(
     input: &mut (impl AsyncWrite + Unpin),
     message: &Value,
+    setup: Option<&Policy>,
 ) -> Result<(), CliError> {
     let method = message["method"].as_str().ok_or_else(invalid_frame)?;
     let Some(id) = message.get("id") else {
@@ -495,6 +508,9 @@ async fn handle_provider_message(
         return Err(invalid_frame());
     }
     let permission = method == "session/request_permission";
+    if let Some(policy) = setup.filter(|_| permission) {
+        policy.record_setup_denial(message);
+    }
     let rejected = permission
         .then(|| reject_once_option(&message["params"]["options"]))
         .flatten();

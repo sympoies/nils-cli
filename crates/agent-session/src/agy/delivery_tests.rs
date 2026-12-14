@@ -112,6 +112,7 @@ fn allowlisted_commands_are_approved_and_recorded_without_their_text() {
         let rows = audit(&h, "agy-approve");
         assert_eq!(rows.len(), 1, "{command}");
         assert_eq!(rows[0]["decision"], "approve");
+        assert_eq!(rows[0]["tool_kind"], "execute");
         assert_eq!(rows[0]["program"], program);
         assert_eq!(rows[0]["subcommand"], json!(subcommand));
         let digest: String = sha2::Sha256::digest(command.as_bytes())
@@ -187,4 +188,92 @@ fn a_workspace_agents_dir_is_admitted_only_without_executable_customizations() {
         assert_eq!(error.code(), "agy-restricted-config-unverified", "{sub}");
         fs::remove_dir_all(h.root.join(dir).join(sub.split('/').next().unwrap())).unwrap();
     }
+}
+
+#[test]
+fn nested_executable_entries_and_escaping_links_keep_the_launch_refused() {
+    let h = harness_with(PROVIDER);
+    let agents = h.root.join(".agents");
+    fs::create_dir_all(agents.join("skills/x")).unwrap();
+    fs::create_dir_all(agents.join("rules")).unwrap();
+    fs::write(agents.join("skills/x/SKILL.md"), "skill").unwrap();
+    // A link that stays inside the workspace is admitted.
+    fs::write(h.root.join("shared.md"), "shared").unwrap();
+    std::os::unix::fs::symlink(h.root.join("shared.md"), agents.join("rules/shared.md")).unwrap();
+    h.launch_with("agy-nested-0", &[], false)
+        .expect("a link inside the workspace is admitted");
+    let outside = nils_test_support::fixture::Fixture::new();
+    fs::write(outside.temp_dir().join("secret.md"), "outside").unwrap();
+    for (case, setup) in [
+        (
+            "nested hooks",
+            Box::new(|| fs::write(agents.join("skills/x/hooks.json"), "{}").unwrap())
+                as Box<dyn Fn()>,
+        ),
+        (
+            "nested mcp",
+            Box::new(|| fs::write(agents.join("skills/x/mcp_config.json"), "{}").unwrap()),
+        ),
+        (
+            "file link outside",
+            Box::new(|| {
+                std::os::unix::fs::symlink(
+                    outside.temp_dir().join("secret.md"),
+                    agents.join("rules/outside.md"),
+                )
+                .unwrap()
+            }),
+        ),
+        (
+            "directory link outside",
+            Box::new(|| {
+                std::os::unix::fs::symlink(outside.temp_dir(), agents.join("skills/linked"))
+                    .unwrap()
+            }),
+        ),
+    ] {
+        setup();
+        let error = h.launch_with("agy-nested-1", &[], false).unwrap_err();
+        assert_eq!(error.code(), "agy-restricted-config-unverified", "{case}");
+        let _ = fs::remove_file(agents.join("skills/x/hooks.json"));
+        let _ = fs::remove_file(agents.join("skills/x/mcp_config.json"));
+        let _ = fs::remove_file(agents.join("rules/outside.md"));
+        let _ = fs::remove_file(agents.join("skills/linked"));
+    }
+}
+
+/// The provider asks for permission while the bridge is still negotiating the
+/// session, before the policy would answer anything.
+fn setup_asking_provider() -> String {
+    const ACK: &str = r#"printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'"#;
+    let ask = format!(
+        "printf '%s\\n' '{}'\nIFS= read -r reply || exit 40\nprintf '%s\\n' \"$reply\" >> setup-replies\n{ACK}",
+        permission_request("git status")
+    );
+    assert!(PROVIDER.contains(ACK));
+    PROVIDER.replacen(ACK, &ask, 1)
+}
+
+#[test]
+fn a_permission_request_during_setup_is_rejected_and_audited() {
+    let h = harness_with(&setup_asking_provider());
+    h.launch_with("agy-setup", &[], false).unwrap();
+    h.wait_file("setup-replies");
+    let reply: Value = serde_json::from_str(
+        fs::read_to_string(h.root.join("setup-replies"))
+            .unwrap()
+            .trim(),
+    )
+    .unwrap();
+    assert_eq!(reply["result"]["outcome"]["optionId"], "reject");
+    let rows = audit(&h, "agy-setup");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["decision"], "deny");
+    assert_eq!(rows[0]["reason"], "setup");
+    assert_eq!(rows[0]["tool_kind"], "execute");
+    assert!(
+        !fs::read_to_string(h.context.state_dir.join("agy-approvals/agy-setup.jsonl"))
+            .unwrap()
+            .contains("status")
+    );
 }

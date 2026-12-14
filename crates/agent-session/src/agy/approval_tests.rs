@@ -1,8 +1,18 @@
 use pretty_assertions::assert_eq;
 
-use super::approval::{Class, classify};
+use std::path::PathBuf;
+
+use super::approval::{Class, classify as classify_in};
 
 const VALIDATION: &str = "bash scripts/ci/checks.sh --local-fast";
+
+fn roots() -> Vec<PathBuf> {
+    vec![PathBuf::from("/work/repo")]
+}
+
+fn classify(line: &str, validation: &[String]) -> Result<Class, &'static str> {
+    classify_in(line, validation, &roots())
+}
 
 fn declared() -> Vec<String> {
     vec![VALIDATION.to_string()]
@@ -23,7 +33,7 @@ fn plain_git_and_forge_cli_commands_are_approved() {
         ),
         ("forge-cli pr view 12 --format json", Class::ForgeCli),
         (
-            "forge-cli pr comment 12 --body-file /tmp/x.md",
+            "forge-cli pr comment 12 --body-file /work/repo/x.md",
             Class::ForgeCli,
         ),
         (VALIDATION, Class::Validation),
@@ -74,6 +84,72 @@ fn anything_that_could_run_another_command_is_refused() {
             classify(line, &declared()).is_err(),
             true,
             "{line:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn attached_and_abbreviated_helper_options_are_refused() {
+    for line in [
+        "git rebase -xid main",
+        "git rebase -ix main",
+        "git rebase --exe=id main",
+        "git rebase --ex id main",
+        "git grep -Oid x",
+        "git grep --open-files=id x",
+        "git fetch --upload=id",
+        "git push --receive=id origin x",
+        "git log --out=file",
+        "git diff --no-index a b",
+        "git diff --no-ind a b",
+        "git grep --no-index x",
+    ] {
+        assert_eq!(
+            classify(line, &[]).is_err(),
+            true,
+            "{line:?} must be refused"
+        );
+    }
+    for line in [
+        "git log --oneline origin/main..HEAD",
+        "git diff --stat origin/main...HEAD",
+        "git commit -m 'fix: handle it' --signoff",
+    ] {
+        assert_eq!(
+            classify(line, &[]).is_ok(),
+            true,
+            "{line:?} must stay approved"
+        );
+    }
+}
+
+#[test]
+fn path_operands_must_stay_inside_the_workspace() {
+    for line in [
+        "forge-cli pr comment 1 --body-file /etc/hostname",
+        "forge-cli pr comment 1 --body-file=/etc/hostname",
+        "forge-cli pr comment 1 --body-file ../outside.md",
+        "forge-cli pr comment 1 --body-file notes/../../outside.md",
+        "forge-cli pr comment 1 --body-file '~/x.md'",
+        "forge-cli pr comment 1 --body-file file:///etc/hostname",
+        "git diff /etc/hostname",
+        "git show /work/repo-other/x",
+    ] {
+        assert_eq!(
+            classify(line, &[]).is_err(),
+            true,
+            "{line:?} must be refused"
+        );
+    }
+    for line in [
+        "forge-cli pr comment 1 --body-file notes/body.md",
+        "forge-cli pr comment 1 --body-file /work/repo/notes/body.md",
+        "forge-cli pr comment 1 --body-file=/work/repo/body.md",
+    ] {
+        assert_eq!(
+            classify(line, &[]).is_ok(),
+            true,
+            "{line:?} must stay approved"
         );
     }
 }

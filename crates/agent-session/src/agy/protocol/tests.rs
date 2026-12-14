@@ -21,6 +21,7 @@ async fn permission_without_reject_once_is_cancelled_and_fences_control() {
                 "method": "session/request_permission",
                 "params": {"options": options},
             }),
+            None,
         )
         .await
         .unwrap_err();
@@ -38,6 +39,7 @@ async fn provider_cannot_use_client_terminal_capabilities() {
     handle_provider_message(
         &mut provider_input,
         &json!({"jsonrpc":"2.0","id":22,"method":"terminal/create"}),
+        None,
     )
     .await
     .unwrap();

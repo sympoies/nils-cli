@@ -35,7 +35,7 @@ fn verify_workspace(context: &CliContext, cwd: &Path) -> Result<(), CliError> {
     }
     for directory in cwd.ancestors() {
         for name in WORKSPACE_CUSTOMIZATIONS {
-            verify_customization_dir(&directory.join(name))?;
+            verify_customization_dir(&directory.join(name), directory)?;
         }
         if let Some(marker) = optional_metadata(&directory.join(".git"))? {
             if !(marker.is_dir() || marker.is_file()) {
@@ -54,22 +54,62 @@ fn verify_workspace(context: &CliContext, cwd: &Path) -> Result<(), CliError> {
     require_absent(&cwd.join(".gemini/config.json"))
 }
 
+/// Nesting and entry caps for the customization scan; a larger tree is not
+/// admitted rather than scanned.
+const MAX_DEPTH: usize = 6;
+const MAX_ENTRIES: usize = 4096;
+
 /// A workspace customization directory may hold what agy reads as
 /// instructions (`AGENTS.md`, `rules/`, `skills/`, and other files it ignores).
-/// It must not hold what adds hooks, MCP servers, plugins or agents: the same
-/// entries the personal configuration may not hold.
-fn verify_customization_dir(path: &Path) -> Result<(), CliError> {
+/// It must not hold what adds hooks, MCP servers, plugins or agents, at any
+/// depth: the same entries the personal configuration may not hold. Links
+/// must be files that stay inside `boundary`.
+fn verify_customization_dir(path: &Path, boundary: &Path) -> Result<(), CliError> {
     let Some(metadata) = optional_metadata(path)? else {
         return Ok(());
     };
     if !metadata.is_dir() {
         return Err(unverified());
     }
-    for name in GLOBAL_CUSTOMIZATIONS {
-        require_absent(&path.join(name))?;
-    }
     for name in GLOBAL_EXTENSION_DIRS {
         require_empty_or_absent_dir(&path.join(name))?;
+    }
+    let boundary = boundary.canonicalize().map_err(|_| unverified())?;
+    let mut seen = 0;
+    scan_customization(path, &boundary, 0, &mut seen)
+}
+
+fn scan_customization(
+    dir: &Path,
+    boundary: &Path,
+    depth: usize,
+    seen: &mut usize,
+) -> Result<(), CliError> {
+    if depth > MAX_DEPTH {
+        return Err(unverified());
+    }
+    for entry in fs::read_dir(dir).map_err(|_| unverified())? {
+        let entry = entry.map_err(|_| unverified())?;
+        *seen += 1;
+        if *seen > MAX_ENTRIES {
+            return Err(unverified());
+        }
+        let name = entry.file_name();
+        if GLOBAL_CUSTOMIZATIONS.iter().any(|exec| name == **exec) {
+            return Err(unverified());
+        }
+        let path = entry.path();
+        let metadata = path.symlink_metadata().map_err(|_| unverified())?;
+        if metadata.is_dir() {
+            scan_customization(&path, boundary, depth + 1, seen)?;
+        } else if metadata.file_type().is_symlink() {
+            let target = path.canonicalize().map_err(|_| unverified())?;
+            if !target.starts_with(boundary) || !target.is_file() {
+                return Err(unverified());
+            }
+        } else if !metadata.is_file() {
+            return Err(unverified());
+        }
     }
     Ok(())
 }

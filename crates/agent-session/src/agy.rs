@@ -353,13 +353,25 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
                 .take()
                 .ok_or_else(protocol::provider_unavailable)?,
         );
+        // The restricted profile runs only this recipient's own inbox read and
+        // the scoped delivery commands of the approval policy. It exists
+        // before setup so every permission request is audited.
+        let policy = approval::Policy::load(
+            context,
+            &record.id,
+            cwd,
+            crate::coordination::mailbox_read_command(&record.id),
+        )?;
         let model = crate::runtime_extra_string(&record, MODEL_KEY);
         let session = tokio::time::timeout(START_TIMEOUT / 2, async {
             match resumed {
                 Some(id) => {
-                    protocol::resume(&mut input, &mut output, &binding.cwd, id, model).await
+                    protocol::resume(&mut input, &mut output, &policy, &binding.cwd, id, model)
+                        .await
                 }
-                None => protocol::handshake(&mut input, &mut output, &binding.cwd, model).await,
+                None => {
+                    protocol::handshake(&mut input, &mut output, &policy, &binding.cwd, model).await
+                }
             }
         })
         .await
@@ -408,14 +420,6 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         .guard_settings(home.to_path_buf());
         let mut frames = protocol::spawn_reader(output);
         let listener = control::Listener::bind(&socket)?;
-        // The restricted profile runs only this recipient's own inbox read and
-        // the scoped delivery commands of the approval policy.
-        let policy = approval::Policy::load(
-            context,
-            &record.id,
-            cwd,
-            crate::coordination::mailbox_read_command(&record.id),
-        )?;
         println!("agy ACP ready (read-only), mode {}", session.mode);
         tokio::select! {
             biased;

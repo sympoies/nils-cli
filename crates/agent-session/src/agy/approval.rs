@@ -69,6 +69,7 @@ const GIT_REFUSED_OPTIONS: &[&str] = &[
     "--output",
     "--config-env",
     "--exec-path",
+    "--no-index",
 ];
 
 /// What an approved command line is.
@@ -131,13 +132,41 @@ fn words(line: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
+/// Git accepts any unambiguous prefix of a long option and clusters short
+/// options with an attached value, so match on prefixes and on the letters.
 fn refused_git_option(arg: &str) -> bool {
-    GIT_REFUSED_OPTIONS
-        .iter()
-        .any(|option| arg == *option || arg.starts_with(&format!("{option}=")))
+    if let Some(long) = arg.strip_prefix("--") {
+        let name = format!("--{}", long.split('=').next().unwrap_or(""));
+        return name.len() > 2
+            && GIT_REFUSED_OPTIONS
+                .iter()
+                .any(|option| option.starts_with("--") && option.starts_with(&name));
+    }
+    arg.strip_prefix('-')
+        .is_some_and(|short| short.contains(['x', 'O']))
 }
 
-fn classify_git(args: &[String]) -> Result<Class, &'static str> {
+/// A path-like operand (also the value of `--option=value`) must stay inside
+/// one of the roots. Nothing relative may climb out with `..`.
+fn within_roots(arg: &str, roots: &[PathBuf]) -> bool {
+    let value = match arg.split_once('=') {
+        Some((_, value)) if arg.starts_with('-') => value,
+        _ => arg,
+    };
+    if value.starts_with('~') || value.starts_with("file:") {
+        return false;
+    }
+    let path = Path::new(value);
+    if path
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    !path.is_absolute() || roots.iter().any(|root| path.starts_with(root))
+}
+
+fn classify_git(args: &[String], roots: &[PathBuf]) -> Result<Class, &'static str> {
     let mut rest = args.iter();
     let subcommand = loop {
         let arg = rest.next().ok_or("git-subcommand-missing")?;
@@ -151,14 +180,22 @@ fn classify_git(args: &[String]) -> Result<Class, &'static str> {
     if !GIT_SUBCOMMANDS.contains(&subcommand.as_str()) {
         return Err("git-subcommand-refused");
     }
-    if rest.any(|arg| refused_git_option(arg)) {
+    let rest: Vec<_> = rest.collect();
+    if rest.iter().any(|arg| refused_git_option(arg)) {
         return Err("git-option-refused");
+    }
+    if !rest.iter().all(|arg| within_roots(arg, roots)) {
+        return Err("path-outside-workspace");
     }
     Ok(Class::Git(subcommand.clone()))
 }
 
 /// Classify one command line, or return the reason it is not approved.
-pub(super) fn classify(command: &str, validation: &[String]) -> Result<Class, &'static str> {
+pub(super) fn classify(
+    command: &str,
+    validation: &[String],
+    roots: &[PathBuf],
+) -> Result<Class, &'static str> {
     if command.len() > MAX_COMMAND_BYTES {
         return Err("command-too-long");
     }
@@ -167,19 +204,40 @@ pub(super) fn classify(command: &str, validation: &[String]) -> Result<Class, &'
     }
     let words = words(command).ok_or("not-a-plain-command")?;
     match words.split_first() {
-        Some((program, rest)) if program == "git" => classify_git(rest),
-        Some((program, _)) if program == "forge-cli" => Ok(Class::ForgeCli),
+        Some((program, rest)) if program == "git" => classify_git(rest, roots),
+        Some((program, rest)) if program == "forge-cli" => {
+            if rest.iter().all(|arg| within_roots(arg, roots)) {
+                Ok(Class::ForgeCli)
+            } else {
+                Err("path-outside-workspace")
+            }
+        }
         _ => Err("not-allowlisted"),
     }
 }
 
 /// The workspace's declared validation commands. The file is the nearest
 /// Git root's, or the cwd's outside a checkout.
-fn declared_validation(cwd: &Path) -> Vec<String> {
-    let root = cwd
-        .ancestors()
+fn workspace_root(cwd: &Path) -> &Path {
+    cwd.ancestors()
         .find(|dir| dir.join(".git").symlink_metadata().is_ok())
-        .unwrap_or(cwd);
+        .unwrap_or(cwd)
+}
+
+/// Where approved commands may name files: the workspace and the session's
+/// private temporary directory.
+fn workspace_roots(cwd: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![workspace_root(cwd).to_path_buf()];
+    if let Some(tmp) = std::env::var_os("TMPDIR").map(PathBuf::from)
+        && tmp.is_absolute()
+    {
+        roots.push(tmp);
+    }
+    roots
+}
+
+fn declared_validation(cwd: &Path) -> Vec<String> {
+    let root = workspace_root(cwd);
     let Some(text) = read_declaration(&root.join(VALIDATION_FILE)) else {
         return Vec::new();
     };
@@ -217,6 +275,7 @@ fn read_declaration(path: &Path) -> Option<String> {
 pub(super) struct Policy {
     inbox_read: Option<String>,
     validation: Vec<String>,
+    roots: Vec<PathBuf>,
     audit: PathBuf,
     session: String,
 }
@@ -233,6 +292,7 @@ impl Policy {
         Ok(Self {
             inbox_read,
             validation: declared_validation(cwd),
+            roots: workspace_roots(cwd),
             audit: dir.join(format!("{session}.jsonl")),
             session: session.to_owned(),
         })
@@ -244,6 +304,7 @@ impl Policy {
         Self {
             inbox_read: None,
             validation: Vec::new(),
+            roots: Vec::new(),
             audit: PathBuf::from("/nonexistent/agy-approvals/deny-all.jsonl"),
             session: String::new(),
         }
@@ -264,7 +325,7 @@ impl Policy {
         } else if params["toolCall"]["kind"] != "execute" {
             (false, "not-execute", None, None)
         } else {
-            match command.map(|command| classify(command, &self.validation)) {
+            match command.map(|command| classify(command, &self.validation, &self.roots)) {
                 Some(Ok(Class::Git(sub))) => (true, "allowlisted", Some("git"), Some(sub)),
                 Some(Ok(Class::ForgeCli)) => (true, "allowlisted", Some("forge-cli"), None),
                 Some(Ok(Class::Validation)) => (true, "validation", Some("validation"), None),
@@ -283,14 +344,30 @@ impl Policy {
         } else {
             reason
         };
-        let recorded = self.record(approved, reason, program, subcommand, command);
+        let kind = params["toolCall"]["kind"].as_str();
+        let recorded = self.record(approved, reason, kind, program, subcommand, command);
         (approved && recorded).then_some(option?)
+    }
+
+    /// Reject-only record for a permission request seen before the policy
+    /// can answer (session setup). The command itself is only digested.
+    pub(super) fn record_setup_denial(&self, message: &Value) {
+        let call = &message["params"]["toolCall"];
+        self.record(
+            false,
+            "setup",
+            call["kind"].as_str(),
+            None,
+            None,
+            call["rawInput"]["CommandLine"].as_str(),
+        );
     }
 
     fn record(
         &self,
         approved: bool,
         reason: &str,
+        kind: Option<&str>,
         program: Option<&str>,
         subcommand: Option<String>,
         command: Option<&str>,
@@ -307,6 +384,7 @@ impl Policy {
             "session_id": self.session,
             "decision": if approved { "approve" } else { "deny" },
             "reason": reason,
+            "tool_kind": kind,
             "program": program,
             "subcommand": subcommand,
             "command_sha256": digest,
