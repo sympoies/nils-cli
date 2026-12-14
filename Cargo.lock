@@ -2243,6 +2243,7 @@ dependencies = [
  "jiff 1.1.1",
  "libc",
  "nils-agent-hook",
+ "nils-agent-memory",
  "nils-build-info",
  "nils-common",
  "nils-provider-resume",

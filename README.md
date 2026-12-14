@@ -102,8 +102,8 @@ Each crate is either a standalone CLI binary, a multi-binary crate, or a shared 
   sync, and literal search over `docs/devlog` or `docs/source/devlog`.
 - [crates/agent-runtime](crates/agent-runtime): Runtime-kit tooling binary (`agent-runtime`) for render, install, doctor,
   audit-drift, runtime state maintenance, skill listing, and PR/MR body rendering.
-- [crates/agent-memory](crates/agent-memory): Local agent memory-store resolver and manager (`path`, `index`, `init-agent`,
-  `init-persona`, `doctor`, `completion`).
+- [crates/agent-memory](crates/agent-memory): Append-only conversation archive library (user prompts and final
+  answers per turn) that `agent-session` writes from its hook and notify paths.
 - [crates/agent-out](crates/agent-out): Canonical `$AGENT_HOME/out/` path generator and layout auditor for agent workflow artifacts.
 - [crates/agent-session](crates/agent-session): tmux-backed Codex and Claude
   Code session launcher (`agent-session`) with ordinary session lifecycle,

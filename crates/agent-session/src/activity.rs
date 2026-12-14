@@ -3045,13 +3045,13 @@ pub(crate) fn ingest_provider_hook_input(
             None,
         ));
     }
-    let raw: Value = serde_json::from_slice(bytes).map_err(|_| {
-        CliError::data(
-            "provider-hook-invalid",
-            "provider hook payload is not valid JSON",
-            None,
-        )
-    })?;
+    let raw = crate::conversation::archive::observe_hook_payload(
+        context,
+        id,
+        agent,
+        event_override,
+        bytes,
+    )?;
     let raw_event_name = event_override
         .or_else(|| raw.get("hook_event_name").and_then(Value::as_str))
         .or_else(|| raw.get("event").and_then(Value::as_str));
@@ -3134,18 +3134,10 @@ fn ingest_provider_notification(
     agent: AgentKind,
     payload: &str,
 ) -> Result<ProviderNotificationIngest, CliError> {
-    let Some(id) = std::env::var("AGENT_SESSION_ID")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-    else {
+    let Some((id, runtime_id)) = provider_hook_runtime_from_env() else {
         return Ok(ProviderNotificationIngest::Ignored);
     };
-    let Some(runtime_id) = std::env::var("AGENT_SESSION_RUNTIME_ID")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-    else {
-        return Ok(ProviderNotificationIngest::Ignored);
-    };
+    crate::conversation::archive::observe_notification(context, &id, agent, payload);
     let raw = provider_notification_metadata(payload)?;
     let Some(event) = normalize_provider_notification(agent, &runtime_id, &raw)? else {
         return Ok(ProviderNotificationIngest::Ignored);
