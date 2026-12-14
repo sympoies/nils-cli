@@ -1,0 +1,74 @@
+//! Guarded Claude sends through a slow tmux. Each modeled tmux call sleeps, so
+//! these tests sit under `terminal_wrap::`, which CI runs with no other test in
+//! flight: contention on top of the injected latency could otherwise push one
+//! call past the production per-call timeout.
+use crate::Fixture;
+use crate::live_composer::wrapped_submit::{
+    REAL_FOOTER, wide_wrapped_fixture_with, wrapped_fixture_with,
+};
+use crate::live_composer::{composer, details, guarded_text, submissions};
+use pretty_assertions::assert_eq;
+
+fn assert_refused_before_pasting(fixture: &Fixture, text: &str, latency_ms: u32) {
+    std::fs::write(
+        fixture.root().join("tmux-latency-ms"),
+        latency_ms.to_string(),
+    )
+    .unwrap();
+    let output = guarded_text(fixture, text);
+    assert_eq!(output.code, 1, "{latency_ms} ms: {}", output.stdout_text());
+    let details = details(&output, "send-guard-observation-timeout");
+    assert_eq!(details["pasted"], false, "{latency_ms} ms");
+    assert_eq!(details["safe_to_retry"], true, "{latency_ms} ms");
+    assert_eq!(composer(fixture), "", "{latency_ms} ms");
+    assert!(submissions(fixture).is_empty());
+    assert!(fixture.calls().iter().all(|call| call[0] != "paste-buffer"));
+}
+
+/// The proof needs dozens of round trips, so the gate must refuse well before
+/// the latency at which the proof alone barely fits.
+#[test]
+fn slow_tmux_refuses_a_long_prompt_before_pasting() {
+    for latency_ms in [200, 500] {
+        let words: Vec<String> = (0..99).map(|i| format!("word{i}")).collect();
+        let text = format!("Generic prompt {}", words.join(" "));
+        let (fixture, text) = wrapped_fixture_with(80, "", text, REAL_FOOTER);
+        assert_refused_before_pasting(&fixture, &text, latency_ms);
+    }
+}
+
+/// Forty wide characters are eighty cells: two rows that need the full proof.
+#[test]
+fn slow_tmux_refuses_a_short_wide_character_prompt_before_pasting() {
+    let text = "寬".repeat(40);
+    let (fixture, text) = wide_wrapped_fixture_with(text, "", 2);
+    assert_refused_before_pasting(&fixture, &text, 400);
+}
+
+/// Admission measures one round trip, but a loaded host can slow down after
+/// the paste. The proof then runs out of budget; the cleanup that follows must
+/// still remove the paste instead of leaving a draft that blocks later sends.
+#[test]
+fn latency_rise_after_admission_leaves_no_draft() {
+    let words: Vec<String> = (0..99).map(|i| format!("word{i}")).collect();
+    let text = format!("Generic prompt {}", words.join(" "));
+    let (fixture, text) = wrapped_fixture_with(80, "", text, REAL_FOOTER);
+    std::fs::write(fixture.root().join("tmux-latency-ms"), "40").unwrap();
+    std::fs::write(fixture.root().join("tmux-latency-after-paste-ms"), "600").unwrap();
+    let output = guarded_text(&fixture, &text);
+    let stdout = output.stdout_text();
+    assert_eq!(composer(&fixture), "", "{stdout}");
+    if output.code == 0 {
+        assert_eq!(
+            submissions(&fixture),
+            [serde_json::to_string(&text).unwrap()]
+        );
+        return;
+    }
+    assert!(submissions(&fixture).is_empty(), "{stdout}");
+    let details = &output.stdout_json()["error"]["details"];
+    assert!(
+        details["pasted"] == false || details["cleared"] == true,
+        "{stdout}"
+    );
+}

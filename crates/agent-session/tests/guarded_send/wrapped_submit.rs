@@ -8,9 +8,9 @@ fn wrapped_fixture(width: usize, draft: &str) -> (Fixture, String) {
 }
 
 /// Claude draws a multi-line footer and a status line under the input box.
-const REAL_FOOTER: &str = "  [Opus 5.5] │ tmp\n  Context ░░░░░░░░░░ 0%\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n                                                                      0 tokens\n  You've used 99% of your weekly limit · resets soon · /…";
+pub(crate) const REAL_FOOTER: &str = "  [Opus 5.5] │ tmp\n  Context ░░░░░░░░░░ 0%\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n                                                                      0 tokens\n  You've used 99% of your weekly limit · resets soon · /…";
 
-fn wrapped_fixture_with(
+pub(crate) fn wrapped_fixture_with(
     width: usize,
     draft: &str,
     text: String,
@@ -397,7 +397,11 @@ fn wide_wrapped_fixture(draft: &str) -> (Fixture, String) {
     wide_wrapped_fixture_with(text, draft, 4)
 }
 
-fn wide_wrapped_fixture_with(text: String, draft: &str, min_rows: usize) -> (Fixture, String) {
+pub(crate) fn wide_wrapped_fixture_with(
+    text: String,
+    draft: &str,
+    min_rows: usize,
+) -> (Fixture, String) {
     use unicode_width::UnicodeWidthChar;
     let fixture = Fixture::new("claude");
     live(&fixture, &["bare-composer"]);
@@ -538,40 +542,4 @@ fn long_wrapped_prompt_with_real_footer_submits_once() {
             "{rows} rows: {proof:?}"
         );
     }
-}
-
-fn assert_refused_before_pasting(fixture: &Fixture, text: &str, latency_ms: u32) {
-    std::fs::write(
-        fixture.root().join("tmux-latency-ms"),
-        latency_ms.to_string(),
-    )
-    .unwrap();
-    let output = guarded_text(fixture, text);
-    assert_eq!(output.code, 1, "{latency_ms} ms: {}", output.stdout_text());
-    let details = details(&output, "send-guard-observation-timeout");
-    assert_eq!(details["pasted"], false, "{latency_ms} ms");
-    assert_eq!(details["safe_to_retry"], true, "{latency_ms} ms");
-    assert_eq!(composer(fixture), "", "{latency_ms} ms");
-    assert!(submissions(fixture).is_empty());
-    assert!(fixture.calls().iter().all(|call| call[0] != "paste-buffer"));
-}
-
-/// The proof needs dozens of round trips and cleanup needs more, so the gate
-/// must refuse well before the latency at which the proof alone barely fits.
-#[test]
-fn slow_tmux_refuses_a_long_prompt_before_pasting() {
-    for latency_ms in [200, 500] {
-        let words: Vec<String> = (0..99).map(|i| format!("word{i}")).collect();
-        let text = format!("Generic prompt {}", words.join(" "));
-        let (fixture, text) = wrapped_fixture_with(80, "", text, REAL_FOOTER);
-        assert_refused_before_pasting(&fixture, &text, latency_ms);
-    }
-}
-
-/// Forty wide characters are eighty cells: two rows that need the full proof.
-#[test]
-fn slow_tmux_refuses_a_short_wide_character_prompt_before_pasting() {
-    let text = "寬".repeat(40);
-    let (fixture, text) = wide_wrapped_fixture_with(text, "", 2);
-    assert_refused_before_pasting(&fixture, &text, 400);
 }

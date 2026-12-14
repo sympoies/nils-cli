@@ -5,28 +5,21 @@
 
 - A guarded Claude send batches the identity check inside its wrapped-paste
   proof into one tmux call per step.
-- A long Claude paste is refused before pasting, with a retryable
-  send-guard-observation-timeout, when one measured tmux round trip times the
-  proof's invocation count exceeds the remaining guard budget.
+- A Claude paste wider than 20 display cells is refused before pasting, with a
+  retryable send-guard-observation-timeout, when one measured tmux round trip
+  times 90 exceeds the remaining guard budget.
+- Cleanup of a refused Claude paste sizes its own budget from a tmux round
+  trip measured when cleanup starts: 2.5 s plus 48 round trips. A slowdown
+  after admission can exhaust the send budget during the proof, but it no
+  longer leaves the paste in the composer.
 
 ### Why / context
 
 - On a saturated host the exact-text proof cost about 55 tmux invocations,
-  exhausted the 15 s guard budget, and left the paste unsubmitted with no
-  budget left to clean it up (#4694). The observation budget is unchanged.
+  exhausted the 15 s guard budget, and left the paste unsubmitted. The fixed
+  2.5 s cleanup budget could not run the same proof before deleting, so the
+  draft blocked every later send (#4694). The observation budget is unchanged.
 
 ### Evidence
 
-- Two new guarded-send tests failed on the base production sources and pass
-  with the fix: a 3, 6, 9 and 15 row prompt with the real multi-line footer
-  keeps every identity read in the proof batched, and a long or 40 wide
-  character prompt is refused before pasting under injected per-call tmux
-  latency (`pasted=false`, retryable, composer empty).
-- `cargo nextest run -p nils-agent-session -E 'binary(guarded_send)'` passes;
-  the full package run matches the base failure set. clippy with warnings as
-  errors, `cargo fmt --check` and the strict file-size audit pass.
-- Live drill with one disposable Claude session: normal tmux and all cores
-  saturated submit 3, 6, 9 and 15 row prompts once; moderate injected latency
-  still submits; heavy injected latency refuses before pasting and leaves no
-  draft. The drill hosts' failure at three or more rows was not reproduced
-  without injected latency.
+- Pending live drill; filled in before handoff.

@@ -26,13 +26,13 @@ fn guarded(fixture: &Fixture) -> super::CmdOutput {
     ])
 }
 
-fn submissions(fixture: &Fixture) -> Vec<String> {
+pub(crate) fn submissions(fixture: &Fixture) -> Vec<String> {
     fs::read_to_string(fixture.root().join("submissions"))
         .map(|text| text.lines().map(str::to_string).collect())
         .unwrap_or_default()
 }
 
-fn composer(fixture: &Fixture) -> String {
+pub(crate) fn composer(fixture: &Fixture) -> String {
     fs::read_to_string(fixture.root().join("composer")).unwrap()
 }
 
@@ -51,7 +51,7 @@ fn deletions(fixture: &Fixture) -> usize {
         .sum()
 }
 
-fn details(output: &super::CmdOutput, code: &str) -> Value {
+pub(crate) fn details(output: &super::CmdOutput, code: &str) -> Value {
     assert_eq!(output.code, 1, "{}", output.stderr_text());
     let value = output.stdout_json();
     assert_eq!(value["error"]["code"], code, "{value}");
@@ -214,7 +214,7 @@ fn refusal_after_paste_waits_out_a_slow_renderer_before_declaring_the_input_empt
     assert_eq!(deletions(&fixture), "continue-fixture".len());
 }
 
-fn guarded_text(fixture: &Fixture, text: &str) -> super::CmdOutput {
+pub(crate) fn guarded_text(fixture: &Fixture, text: &str) -> super::CmdOutput {
     fixture.send_text(
         Some(text),
         &[
@@ -407,7 +407,7 @@ fn known_paste_disambiguates_claude_wrap_boundary_spaces() {
 #[path = "rollback.rs"]
 mod rollback;
 #[path = "wrapped_submit.rs"]
-mod wrapped_submit;
+pub(crate) mod wrapped_submit;
 
 #[path = "codex_wrapped.rs"]
 mod codex_wrapped;

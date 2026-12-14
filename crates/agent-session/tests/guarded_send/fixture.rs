@@ -45,6 +45,7 @@ args = sys.argv[1:]
 with (root / 'calls').open('a') as out: out.write(json.dumps(args) + '\n')
 command = args[0]
 if (root / 'tmux-latency-ms').exists(): time.sleep(int((root / 'tmux-latency-ms').read_text()) / 1000)
+if (root / 'tmux-latency-after-paste-ms').exists() and (root / 'paste-completed').exists(): time.sleep(int((root / 'tmux-latency-after-paste-ms').read_text()) / 1000)
 provider = (root / 'provider').read_text()
 if (root / 'slow-cleanup-roundtrip').exists() and (root / 'paste-completed').exists():
     time.sleep(0.7)
