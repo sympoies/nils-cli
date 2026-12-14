@@ -205,7 +205,7 @@ fn write_private_file(path: &Path, contents: &str) {
 #[test]
 fn restricted_launch_refuses_workspace_and_home_extensions() {
     for path in [
-        ".agents/settings.json",
+        ".agents/hooks.json",
         "_agent/hooks.json",
         ".gemini/config.json",
         "home/.gemini/config/hooks.json",
@@ -219,13 +219,14 @@ fn restricted_launch_refuses_workspace_and_home_extensions() {
 
 #[test]
 fn restricted_launch_refuses_each_workspace_customization_dir() {
-    for path in [".agent/x", "_agents/x"] {
+    for path in [".agent/mcp_config.json", "_agents/plugins.json", ".agents/agents/x"] {
         assert_inherited_config_refused(path, "{}");
     }
     let f = Scenario::new();
     let root = f.fixture.temp_dir();
-    f.assert_config_gate(root, "empty .agents directory", || {
+    f.assert_config_gate(root, ".agents hooks", || {
         fs::create_dir(root.join(".agents")).unwrap();
+        fs::write(root.join(".agents/hooks.json"), "{}").unwrap();
     });
 }
 
@@ -328,11 +329,12 @@ fn git_checkout(f: &Scenario) -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn restricted_launch_refuses_repository_root_agents_dir() {
+fn restricted_launch_refuses_repository_root_agents_hooks() {
     let f = Scenario::new();
     let (repo, nested) = git_checkout(&f);
-    f.assert_config_gate(&nested, "repository root .agents directory", || {
+    f.assert_config_gate(&nested, "repository root .agents hooks", || {
         fs::create_dir(repo.join(".agents")).unwrap();
+        fs::write(repo.join(".agents/hooks.json"), "{}").unwrap();
     });
 }
 
@@ -476,7 +478,8 @@ fn restricted_launch_refuses_nonrepository_ancestor_configuration() {
     let root = f.fixture.temp_dir();
     let nested = root.join("nested");
     fs::create_dir(&nested).unwrap();
-    f.assert_config_gate(&nested, "nonrepository ancestor .agents directory", || {
+    f.assert_config_gate(&nested, "nonrepository ancestor .agents hooks", || {
         fs::create_dir(root.join(".agents")).unwrap();
+        fs::write(root.join(".agents/hooks.json"), "{}").unwrap();
     });
 }
