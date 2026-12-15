@@ -30,6 +30,24 @@ pub(super) fn not_found() -> CliError {
     )
 }
 
+pub(super) fn conflict() -> CliError {
+    invalid(
+        "console-start-operation-conflict",
+        "operation id is already bound to another start request",
+    )
+}
+
+/// The digest of the request's launch-env switches, when the request carries
+/// any. The receipt keeps only this digest, never the keys or values. Parsing
+/// is independent of the local allowlist configuration so the digest is a
+/// pure function of the request content; a value that is not a launch-env
+/// object records no digest and fails the replay comparison closed.
+fn launch_env_digest(body: &Value) -> Option<String> {
+    let values: crate::launch_env::LaunchEnv =
+        serde_json::from_value(body.pointer("/session/launch_env")?.clone()).ok()?;
+    (!values.is_empty()).then(|| crate::launch_env::digest(&values))
+}
+
 /// Who starts an operation: the receipt namespace, and what a new receipt records about the starter.
 pub(super) struct Origin<'a> {
     key: String,
@@ -163,10 +181,7 @@ impl Receipt {
                                 || value["attested_launch_hash"]
                                     != origin.extra["attested_launch_hash"])))
                 {
-                    return Err(invalid(
-                        "console-start-operation-conflict",
-                        "operation id is already bound to another start request",
-                    ));
+                    return Err(conflict());
                 }
                 let mut receipt = Self { name, value };
                 if body["reconcile"] != true
@@ -193,6 +208,9 @@ impl Receipt {
                     "no_parent":origin.no_parent,"safe_to_retry":false,
                     "caller_created_at":origin.created_at,"operation_started_at_ms":started_ms
                 });
+                if let Some(digest) = launch_env_digest(body) {
+                    value["launch_env_digest"] = json!(digest);
+                }
                 if let (Some(value), Some(extra)) =
                     (value.as_object_mut(), origin.extra.as_object())
                 {
@@ -365,6 +383,9 @@ impl Receipt {
                 return Err(attestation::unavailable());
             }
             result["session"] = self.value["session"].clone();
+            if let Some(digest) = self.value["launch_env_digest"].as_str() {
+                result["launch_env_digest"] = json!(digest);
+            }
             if let Some(code) = self.value["failure_code"].as_str() {
                 result["reconciliation"]["state"] = json!(super::created_with_errors::OUTCOME);
                 result["reconciliation"]["failure_code"] = json!(code);

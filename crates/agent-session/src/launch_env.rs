@@ -149,6 +149,15 @@ pub(crate) fn projection(value: Option<&Value>) -> LaunchEnv {
     from_json(value).unwrap_or_default()
 }
 
+/// A stable digest of the launch-env switches for receipt replay comparison.
+/// A start receipt keeps only this digest, never the keys or values. The
+/// digest is a pure function of the request content, not of the local
+/// allowlist configuration.
+pub(crate) fn digest(values: &LaunchEnv) -> String {
+    let bytes = serde_json::to_vec(values).expect("a string map serializes");
+    crate::coordination::digest_bytes(&bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

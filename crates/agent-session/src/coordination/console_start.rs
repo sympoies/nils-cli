@@ -776,7 +776,9 @@ fn cli_request(
         )
     })?;
     if status.is_success() {
-        if body["schema_version"] == RESULT_SCHEMA && body["reconciliation"].is_object() {
+        let replayed =
+            body["schema_version"] == RESULT_SCHEMA && body["reconciliation"].is_object();
+        if replayed {
             if !reconcile && let Some(failure) = created_with_errors::replayed(&body) {
                 return Err(failure);
             }
@@ -784,19 +786,30 @@ fn cli_request(
                 return Ok(body);
             }
         }
-        if !requested_launch_env.is_empty()
-            && body["session"]["id"].is_string()
-            && body["session"]["launch_env"] != json!(requested_launch_env)
-        {
-            return Err(created_with_errors::mark(
-                CliError::runtime(
-                    "launch-env-unconfirmed",
-                    "the created session did not confirm its launch env; inspect it before retrying",
-                    None,
-                ),
-                created_with_errors::id(&json!({"created_session_id":body["session"]["id"]}))
-                    .ok_or_else(result_unconfirmed)?,
-            ));
+        if !requested_launch_env.is_empty() && body["session"]["id"].is_string() {
+            // A replay compares the digest the receipt recorded for the
+            // launch-env request; the receipt never stores the values. A
+            // fresh answer compares the created session's own launch env.
+            let confirmed = if replayed {
+                let digest = crate::launch_env::digest(&requested_launch_env);
+                body["launch_env_digest"] == json!(digest)
+            } else {
+                body["session"]["launch_env"] == json!(requested_launch_env)
+            };
+            if !confirmed {
+                if replayed {
+                    return Err(operation::conflict());
+                }
+                return Err(created_with_errors::mark(
+                    CliError::runtime(
+                        "launch-env-unconfirmed",
+                        "the created session did not confirm its launch env; inspect it before retrying",
+                        None,
+                    ),
+                    created_with_errors::id(&json!({"created_session_id":body["session"]["id"]}))
+                        .ok_or_else(result_unconfirmed)?,
+                ));
+            }
         }
         if requested_pinned
             && body["session"]["id"].is_string()
