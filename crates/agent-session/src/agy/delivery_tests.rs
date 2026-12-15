@@ -225,6 +225,18 @@ fn nested_executable_entries_and_escaping_links_keep_the_launch_refused() {
             }),
         ),
         (
+            "link into a refused entry",
+            Box::new(|| {
+                fs::create_dir_all(h.root.join("tools")).unwrap();
+                fs::write(h.root.join("tools/mcp_config.json"), "{}").unwrap();
+                std::os::unix::fs::symlink(
+                    h.root.join("tools/mcp_config.json"),
+                    agents.join("rules/mcp.md"),
+                )
+                .unwrap()
+            }),
+        ),
+        (
             "directory link outside",
             Box::new(|| {
                 std::os::unix::fs::symlink(outside.temp_dir(), agents.join("skills/linked"))
@@ -238,6 +250,7 @@ fn nested_executable_entries_and_escaping_links_keep_the_launch_refused() {
         let _ = fs::remove_file(agents.join("skills/x/hooks.json"));
         let _ = fs::remove_file(agents.join("skills/x/mcp_config.json"));
         let _ = fs::remove_file(agents.join("rules/outside.md"));
+        let _ = fs::remove_file(agents.join("rules/mcp.md"));
         let _ = fs::remove_file(agents.join("skills/linked"));
     }
 }

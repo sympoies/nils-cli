@@ -104,7 +104,10 @@ fn scan_customization(
             scan_customization(&path, boundary, depth + 1, seen)?;
         } else if metadata.file_type().is_symlink() {
             let target = path.canonicalize().map_err(|_| unverified())?;
-            if !target.starts_with(boundary) || !target.is_file() {
+            if !target.starts_with(boundary)
+                || !target.is_file()
+                || names_refused_entry(&target, boundary)
+            {
                 return Err(unverified());
             }
         } else if !metadata.is_file() {
@@ -112,6 +115,20 @@ fn scan_customization(
         }
     }
     Ok(())
+}
+
+/// A link into a refused entry would load it through an instruction path.
+fn names_refused_entry(path: &Path, boundary: &Path) -> bool {
+    path.strip_prefix(boundary)
+        .unwrap_or(path)
+        .components()
+        .any(|part| {
+            let name = part.as_os_str();
+            GLOBAL_CUSTOMIZATIONS
+                .iter()
+                .chain(GLOBAL_EXTENSION_DIRS)
+                .any(|refused| name == *refused)
+        })
 }
 
 fn require_empty_or_absent_dir(path: &Path) -> Result<(), CliError> {
