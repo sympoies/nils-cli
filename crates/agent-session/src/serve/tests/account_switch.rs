@@ -1,10 +1,6 @@
 use super::*;
 use pretty_assertions::{assert_eq, assert_ne};
 
-#[cfg(debug_assertions)]
-#[path = "claude_auth_failure.rs"]
-mod claude_auth_failure;
-
 pub(super) fn short_runtime_tempdir(
     lock: &GlobalStateLock,
 ) -> (nils_test_support::tempdir::ScopedTempDir, EnvGuard) {
@@ -989,3 +985,7 @@ async fn claude_idle_switch_backoff_does_not_fence_new_intent_or_runtime() {
         "cancellation must win during backoff"
     );
 }
+
+#[cfg(debug_assertions)]
+#[path = "claude_auth_failure.rs"]
+mod claude_auth_failure;
