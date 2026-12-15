@@ -27,7 +27,7 @@ pub enum DshCapabilityGroup {
     SessionStartHealthcheck,
     SkillUsageReminder,
     StopPrePrReminder,
-    UserPromptAgentMemory,
+    MailboxReminder,
 }
 
 impl DshCapabilityGroup {
@@ -54,7 +54,7 @@ impl DshCapabilityGroup {
         Self::SessionStartHealthcheck,
         Self::SkillUsageReminder,
         Self::StopPrePrReminder,
-        Self::UserPromptAgentMemory,
+        Self::MailboxReminder,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -81,7 +81,7 @@ impl DshCapabilityGroup {
             Self::SessionStartHealthcheck => "session-start-healthcheck",
             Self::SkillUsageReminder => "skill-usage-reminder",
             Self::StopPrePrReminder => "stop-pre-pr-reminder",
-            Self::UserPromptAgentMemory => "user-prompt-agent-memory",
+            Self::MailboxReminder => "mailbox-reminder",
         }
     }
 
@@ -113,7 +113,7 @@ impl DshCapabilityGroup {
                 | Self::SessionStartHealthcheck
                 | Self::SkillUsageReminder
                 | Self::StopPrePrReminder
-                | Self::UserPromptAgentMemory
+                | Self::MailboxReminder
         )
     }
 
@@ -148,7 +148,7 @@ impl DshCapabilityGroup {
             | Self::SessionStartHealthcheck
             | Self::SkillUsageReminder
             | Self::StopPrePrReminder
-            | Self::UserPromptAgentMemory => DshTier::Reminder,
+            | Self::MailboxReminder => DshTier::Reminder,
         }
     }
 
@@ -182,7 +182,7 @@ impl DshCapabilityGroup {
             | Self::SessionStartHealthcheck
             | Self::SkillUsageReminder
             | Self::StopPrePrReminder
-            | Self::UserPromptAgentMemory => &[],
+            | Self::MailboxReminder => &[],
         }
     }
 

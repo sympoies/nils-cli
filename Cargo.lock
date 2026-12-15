@@ -2166,13 +2166,8 @@ dependencies = [
 name = "nils-agent-memory"
 version = "1.47.4"
 dependencies = [
- "clap",
- "clap_complete",
  "jiff 1.1.1",
  "libc",
- "nils-build-info",
- "nils-common",
- "nils-test-support",
  "pretty_assertions",
  "serde",
  "serde_json",

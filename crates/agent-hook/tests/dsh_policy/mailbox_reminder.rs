@@ -95,7 +95,7 @@ fn the_lifecycle_still_calls_an_in_directory_alias_of_the_session_binary() {
 
 fn check_mailbox_reminder(reminder: &str) {
     let fixture = Fixture::new(&task_3_3_policy(
-        "user-prompt-agent-memory",
+        "mailbox-reminder",
         "UserPromptSubmit",
         None,
     ));

@@ -4,7 +4,7 @@
     "line": "    \"readlink -f $(which a) $(which b)\",",
     "kind": "classifier-input",
     "reason": "Unexecuted input to the shell-policy classifier, not a shell stub.",
-    "line_number": 3943
+    "line_number": 3810
   },
   {
     "path": "crates/agent-hook/tests/dsh_policy_tiers.rs",

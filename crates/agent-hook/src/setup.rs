@@ -1775,7 +1775,6 @@ fn legacy_command(command: &str, product: Product) -> bool {
             "stop-finish-line-gate",
             "stop-pre-pr-reminder",
             "user-prompt-agent-docs",
-            "user-prompt-agent-memory",
         ]
         .iter()
         .any(|id| {
