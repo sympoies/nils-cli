@@ -275,7 +275,6 @@ For both programs, a path operand (also after `--option=`) must stay inside
 the workspace or the session's private temporary directory. A `..` component,
 a `~` or `file:` form, and an absolute path under neither root are refused.
 
-
 Approvals use the request's single `allow_once` option and are not scoped to a
 turn. Allowed commands are provider work, not restricted denials. Everything
 else is rejected as before and counted in `restricted_denial_count`.
