@@ -791,6 +791,31 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn fs_write_atomic_mode_is_exact_under_a_restrictive_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        struct RestoreUmask(libc::mode_t);
+        impl Drop for RestoreUmask {
+            fn drop(&mut self) {
+                // SAFETY: umask only swaps the process file-mode mask.
+                unsafe { libc::umask(self.0) };
+            }
+        }
+        let _lock = nils_test_support::GlobalStateLock::new();
+        // SAFETY: as above; the previous mask is restored on drop.
+        let _restore = RestoreUmask(unsafe { libc::umask(0o077) });
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("shared.json");
+
+        // open(2) alone would give 0600 under this umask; the explicit chmod
+        // on the temp file makes the requested wider mode exact before rename.
+        write_atomic(&path, b"{}", 0o644).expect("write_atomic");
+
+        let mode = fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+    }
+
+    #[test]
     fn fs_write_atomic_returns_structured_parent_error() {
         let dir = TempDir::new().expect("tempdir");
         let parent_file = dir.path().join("not-a-directory");
