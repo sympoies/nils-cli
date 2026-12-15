@@ -226,6 +226,16 @@ impl Harness {
         for switch in switches {
             self.touch(switch);
         }
+        self.launch_with(id, &[], initial_prompt)
+    }
+
+    /// Start with extra `start` arguments; a refusal is returned, not asserted.
+    pub(super) fn launch_with(
+        &self,
+        id: &str,
+        extra: &[&str],
+        initial_prompt: bool,
+    ) -> Result<Value, CliError> {
         let provider = self.root.join("fake-agy");
         let mut argv = vec![
             "agent-session",
@@ -244,6 +254,7 @@ impl Harness {
         if initial_prompt {
             argv.extend(["--prompt", "synthetic prompt"]);
         }
+        argv.extend(extra);
         let cli = cli::Cli::try_parse_from(argv).unwrap();
         let cli::Command::Start(args) = cli.command else {
             panic!("start command")

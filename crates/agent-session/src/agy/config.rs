@@ -8,7 +8,12 @@ use super::settings;
 use crate::{CliContext, CliError};
 
 const WORKSPACE_CUSTOMIZATIONS: &[&str] = &[".agents", ".agent", "_agents", "_agent"];
-const GLOBAL_CUSTOMIZATIONS: &[&str] = &["hooks.json", "plugins.json", "agents.json"];
+const GLOBAL_CUSTOMIZATIONS: &[&str] = &[
+    "hooks.json",
+    "mcp_config.json",
+    "plugins.json",
+    "agents.json",
+];
 const GLOBAL_EXTENSION_DIRS: &[&str] = &["plugins", "agents"];
 
 pub(super) fn unverified() -> CliError {
@@ -30,7 +35,7 @@ fn verify_workspace(context: &CliContext, cwd: &Path) -> Result<(), CliError> {
     }
     for directory in cwd.ancestors() {
         for name in WORKSPACE_CUSTOMIZATIONS {
-            require_absent(&directory.join(name))?;
+            verify_customization_dir(&directory.join(name), directory)?;
         }
         if let Some(marker) = optional_metadata(&directory.join(".git"))? {
             if !(marker.is_dir() || marker.is_file()) {
@@ -49,6 +54,99 @@ fn verify_workspace(context: &CliContext, cwd: &Path) -> Result<(), CliError> {
     require_absent(&cwd.join(".gemini/config.json"))
 }
 
+/// Nesting and entry caps for the customization scan; a larger tree is not
+/// admitted rather than scanned.
+const MAX_DEPTH: usize = 6;
+const MAX_ENTRIES: usize = 4096;
+
+/// A workspace customization directory may hold what agy reads as
+/// instructions (`AGENTS.md`, `rules/`, `skills/`, and other files it ignores).
+/// It must not hold what adds hooks, MCP servers, plugins or agents, at any
+/// depth. The empty MCP default is allowed only in the personal configuration.
+/// Links must be files that stay inside `boundary`.
+fn verify_customization_dir(path: &Path, boundary: &Path) -> Result<(), CliError> {
+    let Some(metadata) = optional_metadata(path)? else {
+        return Ok(());
+    };
+    if !metadata.is_dir() {
+        return Err(unverified());
+    }
+    for name in GLOBAL_EXTENSION_DIRS {
+        require_empty_or_absent_dir(&path.join(name))?;
+    }
+    let boundary = boundary.canonicalize().map_err(|_| unverified())?;
+    let mut seen = 0;
+    scan_customization(path, &boundary, 0, &mut seen)
+}
+
+fn scan_customization(
+    dir: &Path,
+    boundary: &Path,
+    depth: usize,
+    seen: &mut usize,
+) -> Result<(), CliError> {
+    if depth > MAX_DEPTH {
+        return Err(unverified());
+    }
+    for entry in fs::read_dir(dir).map_err(|_| unverified())? {
+        let entry = entry.map_err(|_| unverified())?;
+        *seen += 1;
+        if *seen > MAX_ENTRIES {
+            return Err(unverified());
+        }
+        let name = entry.file_name();
+        if GLOBAL_CUSTOMIZATIONS.iter().any(|exec| name == **exec) {
+            return Err(unverified());
+        }
+        let path = entry.path();
+        let metadata = path.symlink_metadata().map_err(|_| unverified())?;
+        if metadata.is_dir() {
+            scan_customization(&path, boundary, depth + 1, seen)?;
+        } else if metadata.file_type().is_symlink() {
+            let target = path.canonicalize().map_err(|_| unverified())?;
+            if !target.starts_with(boundary)
+                || !target.is_file()
+                || names_refused_entry(&target, boundary)
+            {
+                return Err(unverified());
+            }
+        } else if !metadata.is_file() {
+            return Err(unverified());
+        }
+    }
+    Ok(())
+}
+
+/// A link into a refused entry would load it through an instruction path.
+fn names_refused_entry(path: &Path, boundary: &Path) -> bool {
+    path.strip_prefix(boundary)
+        .unwrap_or(path)
+        .components()
+        .any(|part| {
+            let name = part.as_os_str();
+            GLOBAL_CUSTOMIZATIONS
+                .iter()
+                .chain(GLOBAL_EXTENSION_DIRS)
+                .any(|refused| name == *refused)
+        })
+}
+
+fn require_empty_or_absent_dir(path: &Path) -> Result<(), CliError> {
+    let Some(metadata) = optional_metadata(path)? else {
+        return Ok(());
+    };
+    if metadata.is_dir()
+        && fs::read_dir(path)
+            .map_err(|_| unverified())?
+            .next()
+            .is_none()
+    {
+        Ok(())
+    } else {
+        Err(unverified())
+    }
+}
+
 fn verify_home(home: &Path) -> Result<(), CliError> {
     require_owned_directory(home)?;
     let gemini = home.join(".gemini");
@@ -57,21 +155,17 @@ fn verify_home(home: &Path) -> Result<(), CliError> {
     }
     let global = gemini.join("config");
     if optional_owned_directory(&global)? {
-        for name in GLOBAL_CUSTOMIZATIONS {
-            require_absent(&global.join(name))?;
+        for &name in GLOBAL_CUSTOMIZATIONS {
+            if name == "mcp_config.json" {
+                require_empty_default(&global.join(name))?;
+            } else {
+                require_absent(&global.join(name))?;
+            }
         }
-        // agy 1.5.30 writes an empty default mcp_config.json on every run
-        // (#4756): admit only that exact default shape, never a declared server.
-        require_empty_default(&global.join("mcp_config.json"))?;
         for name in GLOBAL_EXTENSION_DIRS {
             let path = global.join(name);
-            if optional_owned_directory(&path)?
-                && fs::read_dir(&path)
-                    .map_err(|_| unverified())?
-                    .next()
-                    .is_some()
-            {
-                return Err(unverified());
+            if optional_owned_directory(&path)? {
+                require_empty_or_absent_dir(&path)?;
             }
         }
     }
