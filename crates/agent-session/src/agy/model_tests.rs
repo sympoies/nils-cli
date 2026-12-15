@@ -17,11 +17,33 @@ const MODEL: &str = "fixture-neon-medium";
 /// A verified 1.5.30 whose `agy models` listing carries MODEL and whose
 /// session offers only families. A set of the concrete id is answered without
 /// error while the reply echoes the family as currentValue, exactly like
-/// agy 1.5.30. The `set-rejected` switch makes the session answer an error for
-/// the set; `echo-wrong-family` makes it echo another advertised family.
+/// agy 1.5.30. Switch files in the harness root reconfigure the scripted
+/// host: `set-rejected` makes the session answer an error for the set;
+/// `echo-wrong-family` makes it echo another advertised family;
+/// `listing-prefix-only` drops the concrete id from the listing;
+/// `listing-second-column` carries the concrete id in a name column only;
+/// `models-exit-fail` prints the full listing but exits non-zero;
+/// `echo-no-boundary` advertises and echoes a non-boundary prefix;
+/// `echo-unadvertised-family` echoes a boundary prefix the session never
+/// advertises; `echo-missing` answers the set without a model option.
 const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
 if [ "$*" = "models" ]; then
+  if [ -f listing-prefix-only ]; then
+    printf 'fixture-neon\tFixture Neon\n'
+    printf 'fixture-carbon\tFixture Carbon\n'
+    exit 0
+  fi
+  if [ -f listing-second-column ]; then
+    printf 'fixture-carbon\tfixture-neon-medium\n'
+    printf 'fixture-neon\tFixture Neon\n'
+    exit 0
+  fi
+  if [ -f models-exit-fail ]; then
+    printf 'fixture-neon-medium\tFixture Neon (Medium)\n'
+    printf 'fixture-carbon\tFixture Carbon\n'
+    exit 1
+  fi
   printf 'fixture-neon-medium\tFixture Neon (Medium)\n'
   printf 'fixture-carbon\tFixture Carbon\n'
   exit 0
@@ -31,7 +53,11 @@ SID=f9bff36a-8b35-4a34-8be3-706623580c78
 IFS= read -r line || exit 11
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
 IFS= read -r line || exit 12
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"'$SID'","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]},"configOptions":[{"id":"model","type":"select","currentValue":"fixture-neon","options":[{"value":"fixture-neon"},{"value":"fixture-carbon"}]}]}}'
+if [ -f echo-no-boundary ]; then
+  printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"'$SID'","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]},"configOptions":[{"id":"model","type":"select","currentValue":"fixture-neon","options":[{"value":"fixture-neon"},{"value":"fixture-carbon"},{"value":"fixture-neon-me"}]}]}}'
+else
+  printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"'$SID'","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]},"configOptions":[{"id":"model","type":"select","currentValue":"fixture-neon","options":[{"value":"fixture-neon"},{"value":"fixture-carbon"}]}]}}'
+fi
 IFS= read -r line || exit 13
 case "$line" in
   *'"method":"session/set_config_option"'*'"configId":"model"'*'"value":"fixture-neon-medium"'*) ;;
@@ -42,7 +68,13 @@ if [ -f set-rejected ]; then
   printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Unknown model ID: fixture-neon-medium"}}'
   exec cat
 fi
-if [ -f echo-wrong-family ]; then
+if [ -f echo-missing ]; then
+  printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{}}'
+elif [ -f echo-no-boundary ]; then
+  printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"fixture-neon-me"}]}}'
+elif [ -f echo-unadvertised-family ]; then
+  printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"fixture"}]}}'
+elif [ -f echo-wrong-family ]; then
   printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"fixture-carbon"}]}}'
 else
   printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"fixture-neon"}]}}'
@@ -96,5 +128,99 @@ fn launch_refuses_an_echo_that_is_not_the_models_family() {
     assert_eq!(error.code(), "agy-model-unverified");
     // #4757: the set must reach session/set_config_option before the
     // wrong-family echo can fence it, so the marker proves the attempt.
+    assert!(h.root.join("model-set").is_file());
+}
+
+// Review repair for #4757 (reviewer 06b26a28, generation 1): the listing
+// exact-match, first-column, exit-status and echo dash-boundary,
+// advertised-family and missing-echo conditions were untested and each
+// survived its mutation. Each test below is the red anchor for one of those
+// mutants: it fails with a plain assertion when the mutant admits the case.
+
+#[test]
+fn launch_refuses_a_listing_that_carries_only_the_family_prefix() {
+    let h = harness_with(PROVIDER);
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", MODEL);
+    h.touch("listing-prefix-only");
+    let refusal = match h.start_idle_outcome("agy-model-prefix-only") {
+        Ok(_) => String::from("ready"),
+        Err(error) => error.code().to_string(),
+    };
+    assert_eq!(refusal, "agy-model-unverified");
+    // The listing gate refuses before any set, so the set marker stays absent.
+    assert!(!h.root.join("model-set").is_file());
+}
+
+#[test]
+fn launch_refuses_a_model_the_listing_carries_only_in_the_second_column() {
+    let h = harness_with(PROVIDER);
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", MODEL);
+    h.touch("listing-second-column");
+    let refusal = match h.start_idle_outcome("agy-model-second-column") {
+        Ok(_) => String::from("ready"),
+        Err(error) => error.code().to_string(),
+    };
+    assert_eq!(refusal, "agy-model-unverified");
+    // Only the first tab column is the model id; a name-column match is not
+    // a listing match, and the set must never run.
+    assert!(!h.root.join("model-set").is_file());
+}
+
+#[test]
+fn launch_refuses_a_models_listing_that_exits_non_zero() {
+    let h = harness_with(PROVIDER);
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", MODEL);
+    h.touch("models-exit-fail");
+    let refusal = match h.start_idle_outcome("agy-models-exit-fail") {
+        Ok(_) => String::from("ready"),
+        Err(error) => error.code().to_string(),
+    };
+    assert_eq!(refusal, "agy-model-unverified");
+    // A non-zero listing exit refuses even when the stdout carries the id.
+    assert!(!h.root.join("model-set").is_file());
+}
+
+#[test]
+fn launch_refuses_an_echo_that_is_not_a_dash_boundary_prefix() {
+    let h = harness_with(PROVIDER);
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", MODEL);
+    h.touch("echo-no-boundary");
+    let refusal = match h.start_idle_outcome("agy-model-echo-no-boundary") {
+        Ok(_) => String::from("ready"),
+        Err(error) => error.code().to_string(),
+    };
+    assert_eq!(refusal, "agy-model-unverified");
+    // The session accepted the set (marker present) but echoed a prefix that
+    // stops mid-token, which is not a family boundary.
+    assert!(h.root.join("model-set").is_file());
+}
+
+#[test]
+fn launch_refuses_an_unadvertised_family_echo() {
+    let h = harness_with(PROVIDER);
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", MODEL);
+    h.touch("echo-unadvertised-family");
+    let refusal = match h.start_idle_outcome("agy-model-unadvertised") {
+        Ok(_) => String::from("ready"),
+        Err(error) => error.code().to_string(),
+    };
+    assert_eq!(refusal, "agy-model-unverified");
+    // The echo is a boundary prefix of the model but a family the session
+    // never advertised in its model option, so it does not confirm.
+    assert!(h.root.join("model-set").is_file());
+}
+
+#[test]
+fn launch_refuses_a_set_reply_without_an_echo() {
+    let h = harness_with(PROVIDER);
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", MODEL);
+    h.touch("echo-missing");
+    let refusal = match h.start_idle_outcome("agy-model-echo-missing") {
+        Ok(_) => String::from("ready"),
+        Err(error) => error.code().to_string(),
+    };
+    assert_eq!(refusal, "agy-model-unverified");
+    // The session answered the set without a model option; nothing echoes a
+    // family, so nothing confirms.
     assert!(h.root.join("model-set").is_file());
 }
