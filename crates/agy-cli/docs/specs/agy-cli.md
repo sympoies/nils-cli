@@ -61,8 +61,9 @@ JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 - `auth save <name> [--yes]` stores the live login; an existing profile needs `--yes`.
 - `auth use <name|name.json|email|local-part>` first writes a refreshed live
   login back to its profile, keeps the previous login as
-  `.previous-login.json` and installs the profile with one atomic replace, so a
-  failed use leaves the previous login untouched. A profile in the old v1 format, which could hold a
+  `.previous-login.json` and installs the profile with one atomic replace. The
+  rename is the last fallible step of that write, so an error means the previous
+  login is untouched. A profile in the old v1 format, which could hold a
   Keychain login, is refused with `profile-outdated`; sign in with agy and run
   `auth save` again. A login agy kept in the Keychain is not read, so sign in
   again once the file store is forced.
