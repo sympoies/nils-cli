@@ -22,7 +22,8 @@ const MODEL: &str = "fixture-neon-medium";
 /// `echo-wrong-family` makes it echo another advertised family;
 /// `listing-prefix-only` drops the concrete id from the listing;
 /// `listing-second-column` carries the concrete id in a name column only;
-/// `models-exit-fail` prints the full listing but exits non-zero;
+/// `listing-longer-id` carries only an id with the concrete id as its strict
+/// prefix; `models-exit-fail` prints the full listing but exits non-zero;
 /// `echo-no-boundary` advertises and echoes a non-boundary prefix;
 /// `echo-unadvertised-family` echoes a boundary prefix the session never
 /// advertises; `echo-missing` answers the set without a model option.
@@ -37,6 +38,11 @@ if [ "$*" = "models" ]; then
   if [ -f listing-second-column ]; then
     printf 'fixture-carbon\tfixture-neon-medium\n'
     printf 'fixture-neon\tFixture Neon\n'
+    exit 0
+  fi
+  if [ -f listing-longer-id ]; then
+    printf 'fixture-neon-medium-extra\tFixture Neon (Medium Extra)\n'
+    printf 'fixture-carbon\tFixture Carbon\n'
     exit 0
   fi
   if [ -f models-exit-fail ]; then
@@ -163,6 +169,23 @@ fn launch_refuses_a_model_the_listing_carries_only_in_the_second_column() {
     assert_eq!(refusal, "agy-model-unverified");
     // Only the first tab column is the model id; a name-column match is not
     // a listing match, and the set must never run.
+    assert!(!h.root.join("model-set").is_file());
+}
+
+#[test]
+fn launch_refuses_a_listing_that_carries_only_a_longer_id() {
+    let h = harness_with(PROVIDER);
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", MODEL);
+    h.touch("listing-longer-id");
+    let refusal = match h.start_idle_outcome("agy-model-listing-longer-id") {
+        Ok(_) => String::from("ready"),
+        Err(error) => error.code().to_string(),
+    };
+    assert_eq!(refusal, "agy-model-unverified");
+    // The configured model is a strict prefix of a listed id, not a listing
+    // member itself: only an exact first-column match admits, so the set must
+    // never run. This is the red anchor for the `id.starts_with(model)`
+    // mutant of the listing gate (reviewer 06b26a28, generation 2).
     assert!(!h.root.join("model-set").is_file());
 }
 
