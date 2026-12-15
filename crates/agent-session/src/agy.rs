@@ -6,6 +6,8 @@
 mod config;
 mod control;
 mod launch_probe;
+#[cfg(test)]
+mod model_tests;
 mod permission;
 mod protocol;
 pub(crate) use launch_probe::advertised as launch_advertised;
@@ -52,6 +54,10 @@ const CREDITS_DISABLED: &str = "disabled";
 const PROFILE_KEY: &str = "agy_acp_profile";
 const PROCESS_KEY: &str = "agy_acp_processes";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// Deadline for the `agy models` listing probe that admits a configured model.
+const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
+/// Output cap for the `agy models` listing probe.
+const MODELS_LIMIT: usize = 64 * 1024;
 const CONTROL_TIMEOUT: Duration = Duration::from_millis(500);
 /// Deadline for a dispatched cancellation to meet its terminal response.
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(6);
@@ -126,6 +132,36 @@ fn verify_version(path: &Path, cwd: &Path, home: &Path) -> Result<(), CliError> 
     } else {
         Err(policy_unverified())
     }
+}
+
+/// Admit the configured model only when the launch host's `agy models`
+/// listing carries it verbatim (#4757): the ACP session surface offers model
+/// families while the listing carries concrete ids, and model ids stay
+/// configuration, never a hard-coded table.
+fn verify_model_listed(
+    agent_bin: &Path,
+    cwd: &Path,
+    home: &Path,
+    model: &str,
+) -> Result<(), CliError> {
+    let mut command = child_command(agent_bin, cwd, home);
+    command.arg("models");
+    let output =
+        crate::run_output_with_timeout_and_strict_cap(command, MODELS_TIMEOUT, MODELS_LIMIT)
+            .map_err(|_| protocol::model_unverified())?;
+    if !output.status.success() {
+        return Err(protocol::model_unverified());
+    }
+    let stdout = std::str::from_utf8(&output.stdout).map_err(|_| protocol::model_unverified())?;
+    // agy 1.5.30 prints one `<id>\t<name>` row per model on stdout; the fetch
+    // notice goes to stderr. Require the configured id in the first column.
+    let mut listed = stdout
+        .lines()
+        .filter_map(|line| line.split_once('\t').map(|(id, _)| id));
+    if !listed.any(|id| id == model) {
+        return Err(protocol::model_unverified());
+    }
+    Ok(())
 }
 
 pub(super) fn is_ours(record: &SessionRecord) -> bool {
@@ -214,6 +250,7 @@ pub(super) fn configure_runtime(
         if model.len() > 128 || model.chars().any(char::is_control) {
             return Err(protocol::model_unverified());
         }
+        verify_model_listed(&agent_bin, cwd, &home, &model)?;
         runtime.extra.insert(MODEL_KEY.into(), json!(model));
     }
     Ok(())

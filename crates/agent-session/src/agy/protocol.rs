@@ -204,24 +204,8 @@ async fn apply_profile(
     if let Some(model) = model {
         let initial = select_option(session, "model").ok_or_else(model_unverified)?;
         if initial["currentValue"].as_str() != Some(model) {
-            if !initial["options"].as_array().is_some_and(|options| {
-                options
-                    .iter()
-                    .any(|option| option["value"].as_str() == Some(model))
-            }) {
-                return Err(model_unverified());
-            }
-            let applied = request(
-                input,
-                output,
-                3,
-                "session/set_config_option",
-                json!({ "sessionId": conversation, "configId": "model", "value": model }),
-            )
-            .await?;
-            if select_option(&applied, "model").and_then(|option| option["currentValue"].as_str())
-                != Some(model)
-            {
+            let applied = set_model_option(input, output, conversation, model).await?;
+            if !echo_confirms_family(&applied, initial, model) {
                 return Err(model_unverified());
             }
         }
@@ -259,6 +243,29 @@ fn select_option<'a>(state: &'a Value, id: &str) -> Option<&'a Value> {
         .filter(|option| option["id"].as_str() == Some(id));
     let option = matches.next().filter(|option| option["type"] == "select")?;
     matches.next().is_none().then_some(option)
+}
+
+/// agy 1.5.30 answers a concrete-id set without error but echoes the id's
+/// family as currentValue (#4757): the session surface advertises families
+/// while `agy models` lists concrete ids. Require the echo to be the id's
+/// family — the echoed value itself, or a `-`-boundary prefix of the requested
+/// id that the session itself advertises — never a hard-coded id table.
+fn echo_confirms_family(applied: &Value, initial: &Value, model: &str) -> bool {
+    let Some(echoed) =
+        select_option(applied, "model").and_then(|option| option["currentValue"].as_str())
+    else {
+        return false;
+    };
+    if echoed == model {
+        return true;
+    }
+    model.starts_with(echoed)
+        && model[echoed.len()..].starts_with('-')
+        && initial["options"].as_array().is_some_and(|options| {
+            options
+                .iter()
+                .any(|option| option["value"].as_str() == Some(echoed))
+        })
 }
 
 /// agy 1.5.22 sends an empty ACK and separately reports currentModeId.
@@ -362,6 +369,46 @@ async fn request(
         if message.get("method").is_some() {
             handle_provider_message(input, &message).await?;
         } else if message["id"].as_u64() == Some(id) && message.get("error").is_none() {
+            return message
+                .as_object_mut()
+                .and_then(|message| message.remove("result"))
+                .filter(Value::is_object)
+                .ok_or_else(invalid_frame);
+        } else {
+            return Err(invalid_frame());
+        }
+    }
+}
+
+/// A model set the session answers with a JSON-RPC error is unverified; a
+/// non-error result confirms the set without requiring an echo of the concrete
+/// id, because agy 1.5.30 echoes the id's family instead (#4757). Unlike
+/// [`request`], this keeps the error frame instead of treating it as invalid.
+async fn set_model_option(
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncBufRead + Unpin),
+    conversation: &str,
+    model: &str,
+) -> Result<Value, CliError> {
+    write_request(
+        input,
+        3,
+        "session/set_config_option",
+        json!({
+            "sessionId": conversation,
+            "configId": "model",
+            "value": model,
+        }),
+    )
+    .await?;
+    loop {
+        let mut message = provider_frame(output).await?;
+        if message.get("method").is_some() {
+            handle_provider_message(input, &message).await?;
+        } else if message["id"].as_u64() == Some(3) {
+            if message.get("error").is_some() {
+                return Err(model_unverified());
+            }
             return message
                 .as_object_mut()
                 .and_then(|message| message.remove("result"))

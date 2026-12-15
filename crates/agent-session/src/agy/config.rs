@@ -8,12 +8,7 @@ use super::settings;
 use crate::{CliContext, CliError};
 
 const WORKSPACE_CUSTOMIZATIONS: &[&str] = &[".agents", ".agent", "_agents", "_agent"];
-const GLOBAL_CUSTOMIZATIONS: &[&str] = &[
-    "hooks.json",
-    "mcp_config.json",
-    "plugins.json",
-    "agents.json",
-];
+const GLOBAL_CUSTOMIZATIONS: &[&str] = &["hooks.json", "plugins.json", "agents.json"];
 const GLOBAL_EXTENSION_DIRS: &[&str] = &["plugins", "agents"];
 
 pub(super) fn unverified() -> CliError {
@@ -65,6 +60,9 @@ fn verify_home(home: &Path) -> Result<(), CliError> {
         for name in GLOBAL_CUSTOMIZATIONS {
             require_absent(&global.join(name))?;
         }
+        // agy 1.5.30 writes an empty default mcp_config.json on every run
+        // (#4756): admit only that exact default shape, never a declared server.
+        require_empty_default(&global.join("mcp_config.json"))?;
         for name in GLOBAL_EXTENSION_DIRS {
             let path = global.join(name);
             if optional_owned_directory(&path)?
@@ -100,6 +98,25 @@ fn optional_metadata(path: &Path) -> Result<Option<Metadata>, CliError> {
 
 fn require_absent(path: &Path) -> Result<(), CliError> {
     if optional_metadata(path)?.is_none() {
+        Ok(())
+    } else {
+        Err(unverified())
+    }
+}
+
+/// Admit the empty default `mcp_config.json` agy 1.5.30 writes on every run
+/// (#4756): a 0-byte regular file the calling user owns and nobody else can
+/// write. Any other shape or content, including `{}`, stays refused.
+fn require_empty_default(path: &Path) -> Result<(), CliError> {
+    let Some(metadata) = optional_metadata(path)? else {
+        return Ok(());
+    };
+    // SAFETY: geteuid has no preconditions.
+    if metadata.is_file()
+        && metadata.len() == 0
+        && metadata.uid() == unsafe { libc::geteuid() }
+        && metadata.mode() & 0o022 == 0
+    {
         Ok(())
     } else {
         Err(unverified())

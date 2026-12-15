@@ -11,7 +11,7 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
 use super::tests::{BEARER, Tmux, executable, launch_serve};
-use crate::{CliContext, cli};
+use crate::{CliContext, CliError, cli};
 
 /// Switches are files in the working directory: `finish` ends the turn,
 /// `open-tool` leaves a tool call without a terminal status, `late-update`
@@ -205,7 +205,24 @@ impl Harness {
         self.launch(id, &[], false)
     }
 
+    /// A session with no initial prompt; a refusal is observable, so a
+    /// refused launch still exercises its own failure path.
+    pub(super) fn start_idle_outcome(&self, id: &str) -> Result<Value, CliError> {
+        self.launch_outcome(id, &[], false)
+    }
+
     fn launch(&self, id: &str, switches: &[&str], initial_prompt: bool) -> Value {
+        let started = self.launch_outcome(id, switches, initial_prompt);
+        assert_eq!(started.as_ref().err().map(CliError::code), None);
+        started.unwrap()
+    }
+
+    fn launch_outcome(
+        &self,
+        id: &str,
+        switches: &[&str],
+        initial_prompt: bool,
+    ) -> Result<Value, CliError> {
         for switch in switches {
             self.touch(switch);
         }
@@ -236,12 +253,12 @@ impl Harness {
             *args,
             crate::StartFailureDisposition::ReturnError,
         );
-        assert_eq!(started.as_ref().err().map(crate::CliError::code), None);
+        let started = started?;
         self.sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(id.to_string());
-        serde_json::to_value(started.unwrap().result).unwrap()
+        Ok(serde_json::to_value(started.result).unwrap())
     }
 
     pub(super) fn turn_state(&self, id: &str) -> Value {

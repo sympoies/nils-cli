@@ -76,8 +76,9 @@ credits stay off by refusing to launch, not by an override: agy 1.5.30 `acp` has
 none. A `useG1Credits: true` entry in `~/.gemini/antigravity-cli/settings.json`
 is refused at launch and before every prompt, so set it to `false` or remove
 it. The session record carries `agy_acp_credits: "disabled"`. Set
-`AGENT_SESSION_AGY_MODEL` to a model offered by the provider to select it at
-launch. agy owns authentication in its default home. The launch slice exposes
+`AGENT_SESSION_AGY_MODEL` to a model the launch host's `agy models` listing
+carries to select it at launch; a model the listing does not carry is refused.
+agy owns authentication in its default home. The launch slice exposes
 the managed incarnation and conversation identity, with prompt submission and
 resume gated on their own verification.
 

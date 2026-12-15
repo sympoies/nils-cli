@@ -100,9 +100,9 @@ The launch slice admits only agy 1.5.30 (profile `agy-1.5.30-restricted`; any ot
 version returns `agy-restricted-policy-unverified`) with fixed `acp --sandbox` arguments in the
 canonical caller cwd and the provider's default home directories. The launcher's
 `HOME` selects the provider home. The launcher canonicalizes and verifies that
-directory and pins it for the bridge and its child. The bridge
-reapplies and verifies the restricted ACP mode and selects `AGENT_SESSION_AGY_MODEL`
-through the session's model option when configured. The pane reports the
+directory and pins it for the bridge and its child. The launcher admits a
+models-listed `AGENT_SESSION_AGY_MODEL`; the bridge reapplies and verifies the
+mode and selects the model, requiring a confirmed family echo. The pane reports the
 verified mode. A mode change in either ACP update shape fences bridge control.
 It selects the provider's `reject_once` option on permission requests and supplies no client filesystem,
 terminal or MCP capabilities. The sandbox flag has no runtime readback.
@@ -117,10 +117,11 @@ the held bridge before ACP starts. An unverified configuration returns
   root, or through the filesystem root outside a checkout. The launch refuses `.agents`, `.agent`, `_agents`, and
   `_agent`, plus the repository's `.gemini/config.json` discovery redirect.
   [Customization discovery](https://antigravity.google/docs/customization-discovery?tab=cli)
-- Personal hooks and MCP configuration at `~/.gemini/config/hooks.json` and
-  `~/.gemini/config/mcp_config.json`. The launch requires absent plugin and
-  agent manifests (`plugins.json` and `agents.json`) and empty or absent
-  `plugins/` and `agents/` directories in the same location.
+- Personal hooks at `~/.gemini/config/hooks.json`, required absent, along with
+  the plugin and agent manifests (`plugins.json` and `agents.json`) and empty or
+  absent `plugins/` and `agents/` directories in the same location.
+  `~/.gemini/config/mcp_config.json` admits only the empty default agy 1.5.30
+  writes on every run; a file declaring a server is refused.
   [Personal configuration locations](https://antigravity.google/docs/settings)
 - Owner-private `~/.gemini/antigravity-cli/settings.json`. The reviewed keys are
   `$schema`, `agentMode` (the empty value or `plan`), `toolPermission`

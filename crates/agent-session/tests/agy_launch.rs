@@ -65,6 +65,33 @@ impl Scenario {
         ])
     }
 
+    /// A managed start with the configured model pinned through the environment.
+    fn start_with_model(&self, cwd: &Path, model: &str) -> Output {
+        self.fixture
+            .command(nils_test_support::bin::resolve("agent-session"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("AGENT_HOME", self.fixture.temp_dir().join("agent-home"))
+            .env("AGENT_SESSION_TMUX_BIN", &self.tmux)
+            .env("AGENT_SESSION_AGY_MODEL", model)
+            .current_dir(self.fixture.temp_dir())
+            .arg("--state-dir")
+            .arg(self.fixture.temp_dir().join("state"))
+            .args([
+                "start",
+                "--agent",
+                "agy",
+                "--agent-bin",
+                self.agent.to_str().unwrap(),
+                "--cwd",
+                cwd.to_str().unwrap(),
+                "--format",
+                "json",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
     fn version_marker(&self) -> PathBuf {
         self.fixture.temp_dir().join("home/provider-version-probed")
     }
@@ -215,6 +242,54 @@ fn restricted_launch_refuses_workspace_and_home_extensions() {
     ] {
         assert_inherited_config_refused(path, "{}");
     }
+}
+
+#[test]
+fn restricted_launch_admits_the_empty_default_mcp_config() {
+    let f = Scenario::new();
+    let root = f.fixture.temp_dir();
+    // agy 1.5.30 writes this empty default on every run (#4756): it admits.
+    write_private_file(&root.join("home/.gemini/config/mcp_config.json"), "");
+    f.assert_config_admitted(root);
+}
+
+#[test]
+fn restricted_launch_refuses_mcp_config_with_declared_content() {
+    assert_inherited_config_refused(
+        "home/.gemini/config/mcp_config.json",
+        r#"{"mcpServers":{"example":{"command":"false"}}}"#,
+    );
+}
+
+#[test]
+fn restricted_launch_refuses_a_model_not_listed_by_agy_models() {
+    let f = Scenario::new();
+    let root = f.fixture.temp_dir();
+    // A verified 1.5.30 whose host listing carries a family id but not the
+    // concrete configured one (#4757).
+    executable(
+        &f.agent,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 'agy 1.5.30'; exit 0; fi
+if [ "$1" = models ]; then
+  printf probed > "$HOME/provider-models-probed"
+  printf 'gemini-4-carbon\tGemini 4 Carbon\n'
+  exit 0
+fi
+printf ran > "$HOME/provider-ran"
+exit 98
+"#,
+    );
+    let output = f.start_with_model(root, "gemini-4-neon-medium");
+    assert_eq!(error_code(&output), "agy-model-unverified");
+    assert!(
+        root.join("home/provider-models-probed").is_file(),
+        "the listing probe must run on the launch host"
+    );
+    assert!(
+        !root.join("home/provider-ran").exists(),
+        "the provider must not run"
+    );
 }
 
 #[test]
