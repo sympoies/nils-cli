@@ -5,7 +5,7 @@
 `cli.agy-cli.<command>.v1`, where command is `auth.status`, `models`, or `usage`.
 
 Authentication status includes `installed`, `version`, `logged_in`, `login_state`,
-`email`, `provider` and `hint`; unknown values are null. A missing binary is a
+`email` and `provider`; unknown values are null. A missing binary is a
 successful status with `installed: false`. Login is inferred from the usage
 command's success or its sign-in diagnostic; other failures are errors. An
 exit-zero usage object with a non-null `error` field fails closed.
@@ -15,13 +15,8 @@ When logged in, `agy login --status` supplies the account: only its
 glog-style `W<MMDD> ...` keyring warning, is ignored, and a missing line leaves
 `email` and `provider` null. The token file is never opened.
 
-`login_state` is `logged-in`, `logged-out` or `keychain-locked`. On macOS over
-ssh the login Keychain is locked and agy reports signed out even for a signed-in
-user, so a sign-in diagnostic on a Keychain host (`AGY_AUTH_KEYCHAIN=on|off`
-overrides the macOS default) inside an ssh session (`SSH_CONNECTION` or
-`SSH_TTY`) is `keychain-locked` with `logged_in` null. Without ssh on such a
-host it is `logged-out` with a `hint`. The Linux signed-out text has not been
-captured; any sign-in diagnostic is `logged-out`.
+`login_state` is `logged-in` or `logged-out`. The Linux signed-out text has not
+been captured; any sign-in diagnostic is `logged-out`.
 
 Model output contains `models` entries with `id` and `display_name` for
 tab-separated lines and `unparsed_lines` for everything else. If no model line
@@ -52,23 +47,27 @@ fields until that capture is available.
 ## Account profiles
 
 The live login is one per HOME: the token file
-`$HOME/.gemini/antigravity-cli/antigravity-oauth-token`, or on macOS the login
-Keychain generic-password item with service `gemini`. `AGY_AUTH_KEYCHAIN=on|off`
-overrides the macOS default and `AGY_AUTH_SECURITY_BIN` selects the `security`
-tool. Secrets reach `security -i` on stdin as hex, never on argv. A locked
-Keychain is reported as `keychain-locked`, never a crash.
+`$HOME/.gemini/antigravity-cli/antigravity-oauth-token`. Every `agy` invocation
+sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so agy uses that file on every
+platform, including macOS where it otherwise uses the login Keychain. The
+variable name comes from the agy 1.5.30 binary. A live check on a Linux host
+saw agy log the forced file storage and read the token file; the macOS check is
+unverified until it runs. The Keychain is never read or written.
 
 Profiles are `<name>.json` files (mode 600) in `AGY_SECRET_DIR`, default
 `~/.config/agy_secrets`; names follow the shared account-nickname rule. A
-profile wraps the login bytes with the account email recorded at save time.
+profile (schema `agy-cli.profile.v2`) wraps the login bytes with the account email recorded at save time.
 JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 
 - `auth save <name> [--yes]` stores the live login; an existing profile needs `--yes`.
 - `auth use <name|name.json|email|local-part>` first writes a refreshed live
   login back to its profile, keeps the previous login as
-  `.previous-login.json`, installs the profile and verifies it, restoring the
-  previous login on failure. A profile saved with a different storage (file
-  versus Keychain) is refused.
+  `.previous-login.json` and installs the profile with one atomic replace. The
+  rename is the last fallible step of that write, so an error means the previous
+  login is untouched. A profile in the old v1 format, which could hold a
+  Keychain login, is refused with `profile-outdated`; sign in with agy and run
+  `auth save` again. A login agy kept in the Keychain is not read, so sign in
+  again once the file store is forced.
 - `auth remove <name> [--yes]` deletes a profile; non-interactive use needs `--yes`.
 - `auth current` reports the matching profile: `exact` for identical bytes, `identity` when agy refreshed the login and the email matches.
 
@@ -90,5 +89,33 @@ Environment: `AGY_PROMPT_SEGMENT_ENABLED`, `_TTL`, `_STALE_SUFFIX`,
 window of 10080 minutes (or labelled weekly); another window is shown as the
 short window.
 
-The Keychain item layout and the usage output shape are unverified against a
-real account; a real-host check is pending.
+## Remote login
+
+One host is the refresh authority; replicas hold an access-only copy.
+
+- `auth remote export --access-only` prints one JSON line built from the live
+  login with an allowlist of scalar fields: `token.access_token`,
+  `token.token_type`, `token.expiry`, `token.expires_in`, `auth_method` and
+  `id_token_email`. A field of another type, `token.refresh_token` and every
+  other field are dropped, and the expiry is re-emitted from its parsed RFC 3339
+  form. Without `--access-only` it exits 64; a missing login, invalid JSON or no
+  access token with a valid expiry exits 1. agy refreshes its login only when it runs, so an idle authority holds
+  an expired token: when the token expires within `--margin` seconds (default
+  600), export first runs `agy usage --json` (30 second deadline) to refresh it.
+  If the token is still expiring it exits 1 without output ("authority login
+  expired or expiring; sign in with agy on the authority host"). agy access
+  tokens last about an hour, so replicas pull again before expiry.
+- `auth remote pull --ssh <host> --access-only --write-active [--format json]`
+  runs `ssh <host> agy-cli auth remote export --access-only` through the shared
+  provider transport, re-applies the allowlist, requires an access token with a
+  valid expiry and installs the result as the live login with one atomic replace
+  at mode 600 in a 0700 token directory (created or tightened). Atomic replace
+  prevents torn reads but does not serialize writers, so pull compares the live
+  login before and after the fetch and refuses with `login-changed-during-pull`
+  when it changed; a write between that check and the replace is not detected.
+  Missing flags and an
+  invalid host exit 64. The result (`agy-cli.auth.v1`) has `ssh`, `auth_file`,
+  `expires_at` and `has_refresh_token` (always false). No token value is printed.
+
+The token file layout is taken from the authority host's key names; the usage
+output shape is unverified against a real account.

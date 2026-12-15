@@ -40,6 +40,9 @@ _agy__cli() {
             agy__cli__auth,help)
                 cmd="agy__cli__auth__help"
                 ;;
+            agy__cli__auth,remote)
+                cmd="agy__cli__auth__remote"
+                ;;
             agy__cli__auth,remove)
                 cmd="agy__cli__auth__remove"
                 ;;
@@ -58,6 +61,9 @@ _agy__cli() {
             agy__cli__auth__help,help)
                 cmd="agy__cli__auth__help__help"
                 ;;
+            agy__cli__auth__help,remote)
+                cmd="agy__cli__auth__help__remote"
+                ;;
             agy__cli__auth__help,remove)
                 cmd="agy__cli__auth__help__remove"
                 ;;
@@ -69,6 +75,30 @@ _agy__cli() {
                 ;;
             agy__cli__auth__help,use)
                 cmd="agy__cli__auth__help__use"
+                ;;
+            agy__cli__auth__help__remote,export)
+                cmd="agy__cli__auth__help__remote__export"
+                ;;
+            agy__cli__auth__help__remote,pull)
+                cmd="agy__cli__auth__help__remote__pull"
+                ;;
+            agy__cli__auth__remote,export)
+                cmd="agy__cli__auth__remote__export"
+                ;;
+            agy__cli__auth__remote,help)
+                cmd="agy__cli__auth__remote__help"
+                ;;
+            agy__cli__auth__remote,pull)
+                cmd="agy__cli__auth__remote__pull"
+                ;;
+            agy__cli__auth__remote__help,export)
+                cmd="agy__cli__auth__remote__help__export"
+                ;;
+            agy__cli__auth__remote__help,help)
+                cmd="agy__cli__auth__remote__help__help"
+                ;;
+            agy__cli__auth__remote__help,pull)
+                cmd="agy__cli__auth__remote__help__pull"
                 ;;
             agy__cli__help,auth)
                 cmd="agy__cli__help__auth"
@@ -91,6 +121,9 @@ _agy__cli() {
             agy__cli__help__auth,current)
                 cmd="agy__cli__help__auth__current"
                 ;;
+            agy__cli__help__auth,remote)
+                cmd="agy__cli__help__auth__remote"
+                ;;
             agy__cli__help__auth,remove)
                 cmd="agy__cli__help__auth__remove"
                 ;;
@@ -102,6 +135,12 @@ _agy__cli() {
                 ;;
             agy__cli__help__auth,use)
                 cmd="agy__cli__help__auth__use"
+                ;;
+            agy__cli__help__auth__remote,export)
+                cmd="agy__cli__help__auth__remote__export"
+                ;;
+            agy__cli__help__auth__remote,pull)
+                cmd="agy__cli__help__auth__remote__pull"
                 ;;
             agy__cli__help__prompt__segment,check)
                 cmd="agy__cli__help__prompt__segment__check"
@@ -148,7 +187,7 @@ _agy__cli() {
             return 0
             ;;
         agy__cli__auth)
-            opts="-h --help status save use remove current help"
+            opts="-h --help status save use remove current remote help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -180,7 +219,7 @@ _agy__cli() {
             return 0
             ;;
         agy__cli__auth__help)
-            opts="status save use remove current help"
+            opts="status save use remove current remote help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -210,6 +249,48 @@ _agy__cli() {
         agy__cli__auth__help__help)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__auth__help__remote)
+            opts="pull export"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__auth__help__remote__export)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__auth__help__remote__pull)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -270,6 +351,116 @@ _agy__cli() {
                 return 0
             fi
             case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__auth__remote)
+            opts="-h --help pull export help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__auth__remote__export)
+            opts="-h --access-only --margin --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --margin)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__auth__remote__help)
+            opts="pull export help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__auth__remote__help__export)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__auth__remote__help__help)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__auth__remote__help__pull)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__auth__remote__pull)
+            opts="-h --ssh --access-only --write-active --format --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --ssh)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -378,7 +569,7 @@ _agy__cli() {
             return 0
             ;;
         agy__cli__help__auth)
-            opts="status save use remove current"
+            opts="status save use remove current remote"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -394,6 +585,48 @@ _agy__cli() {
         agy__cli__help__auth__current)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__help__auth__remote)
+            opts="pull export"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__help__auth__remote__export)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__help__auth__remote__pull)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi

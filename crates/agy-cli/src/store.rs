@@ -1,9 +1,11 @@
 //! Saved agy profiles and the live login they are installed over.
 //!
 //! agy keeps one live login per HOME: the token file under
-//! `$HOME/.gemini/antigravity-cli/`, or the login Keychain item on macOS.
-//! A profile is a mode-600 `<name>.json` in `AGY_SECRET_DIR` that wraps those
-//! login bytes. Token bytes are never printed or logged.
+//! `$HOME/.gemini/antigravity-cli/`. Every agy invocation sets
+//! `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` so that file is also the store on macOS,
+//! where agy would otherwise use the login Keychain. A profile is a mode-600
+//! `<name>.json` in `AGY_SECRET_DIR` that wraps those login bytes. Token bytes
+//! are never printed or logged.
 
 use std::path::{Path, PathBuf};
 
@@ -12,10 +14,10 @@ use nils_common::fs;
 use nils_common::provider_runtime::accounts::AccountStore;
 use serde_json::{Value, json};
 
-use crate::keychain::{self, KeychainError};
-
 pub const SECRET_DIR_ENV: &str = "AGY_SECRET_DIR";
-const PROFILE_SCHEMA: &str = "agy-cli.profile.v1";
+const PROFILE_SCHEMA: &str = "agy-cli.profile.v2";
+/// The schema that could hold a Keychain login; it is refused with a re-save hint.
+const OUTDATED_PROFILE_SCHEMA: &str = "agy-cli.profile.v1";
 /// The previous live login, kept restorable after `auth use`.
 pub const PREVIOUS_FILE: &str = ".previous-login.json";
 
@@ -38,34 +40,9 @@ impl StoreError {
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Storage {
-    File,
-    Keychain,
-}
-
-impl Storage {
-    pub fn current() -> Self {
-        if keychain::enabled() {
-            Self::Keychain
-        } else {
-            Self::File
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::File => "file",
-            Self::Keychain => "keychain",
-        }
-    }
-}
-
 /// The live login, as raw provider bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Login {
-    pub storage: Storage,
-    pub account: Option<String>,
     pub payload: Vec<u8>,
 }
 
@@ -88,69 +65,41 @@ pub fn token_file() -> Option<PathBuf> {
     fs::home_dir().map(|home| home.join(".gemini/antigravity-cli/antigravity-oauth-token"))
 }
 
-/// Where the live login lives, for display: a path or `keychain:gemini`.
+/// Where the live login lives, for display.
 pub fn live_label() -> String {
-    match Storage::current() {
-        Storage::Keychain => "keychain:gemini".to_string(),
-        Storage::File => token_file()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default(),
-    }
-}
-
-fn keychain_error(error: KeychainError) -> StoreError {
-    match error {
-        KeychainError::Locked => StoreError::new(
-            "keychain-locked",
-            "the login Keychain is locked; unlock it and retry",
-        ),
-        KeychainError::Failed(message) => StoreError::new("keychain-unavailable", message),
-    }
+    token_file()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default()
 }
 
 /// Read the live login, or `None` when agy is not logged in.
 pub fn read_live() -> StoreResult<Option<Login>> {
-    match Storage::current() {
-        Storage::Keychain => Ok(keychain::read().map_err(keychain_error)?.map(|item| Login {
-            storage: Storage::Keychain,
-            account: item.account,
-            payload: item.secret,
-        })),
-        Storage::File => {
-            let path =
-                token_file().ok_or_else(|| StoreError::new("home-not-set", "HOME is not set"))?;
-            match std::fs::read(&path) {
-                Ok(payload) => Ok(Some(Login {
-                    storage: Storage::File,
-                    account: None,
-                    payload,
-                })),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(_) => Err(StoreError::new(
-                    "login-read-failed",
-                    "the live login could not be read",
-                )),
-            }
-        }
+    let path = token_file().ok_or_else(|| StoreError::new("home-not-set", "HOME is not set"))?;
+    match std::fs::read(&path) {
+        Ok(payload) => Ok(Some(Login { payload })),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(StoreError::new(
+            "login-read-failed",
+            "the live login could not be read",
+        )),
     }
 }
 
-/// Install `login` as the live login, atomically for the file form.
+/// Install `login` as the live login atomically with mode 0600 in a 0700 directory.
 pub fn write_live(login: &Login) -> StoreResult<()> {
-    match login.storage {
-        Storage::Keychain => keychain::write(&keychain::Item {
-            account: login.account.clone(),
-            secret: login.payload.clone(),
-        })
-        .map_err(keychain_error),
-        Storage::File => {
-            let path =
-                token_file().ok_or_else(|| StoreError::new("home-not-set", "HOME is not set"))?;
-            fs::write_atomic(&path, &login.payload, fs::SECRET_FILE_MODE).map_err(|_| {
-                StoreError::new("login-write-failed", "the live login could not be written")
-            })
-        }
+    let path = token_file().ok_or_else(|| StoreError::new("home-not-set", "HOME is not set"))?;
+    let failed = || StoreError::new("login-write-failed", "the live login could not be written");
+    if let Some(dir) = path.parent() {
+        // New directories are created private; the token directory is tightened
+        // to 0700 even when it already existed with looser permissions.
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .recursive(true)
+            .create(dir)
+            .map_err(|_| failed())?;
+        std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .map_err(|_| failed())?;
     }
+    fs::write_atomic(&path, &login.payload, fs::SECRET_FILE_MODE).map_err(|_| failed())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -179,24 +128,21 @@ pub fn read_profile(path: &Path) -> StoreResult<Profile> {
         StoreError::new("profile-read-failed", "the saved profile could not be read")
     })?;
     let value: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
+    if value["schema"] == OUTDATED_PROFILE_SCHEMA {
+        return Err(StoreError::new(
+            "profile-outdated",
+            "the saved profile uses an old format; sign in with agy and run `agy-cli auth save` again",
+        ));
+    }
     if value["schema"] != PROFILE_SCHEMA {
         return Err(invalid());
     }
-    let storage = match value["storage"].as_str() {
-        Some("file") => Storage::File,
-        Some("keychain") => Storage::Keychain,
-        _ => return Err(invalid()),
-    };
     let payload = value["payload"]
         .as_str()
         .and_then(unhex)
         .ok_or_else(invalid)?;
     Ok(Profile {
-        login: Login {
-            storage,
-            account: value["account"].as_str().map(str::to_string),
-            payload,
-        },
+        login: Login { payload },
         email: value["email"].as_str().map(str::to_string),
     })
 }
@@ -204,8 +150,6 @@ pub fn read_profile(path: &Path) -> StoreResult<Profile> {
 pub fn write_profile(path: &Path, profile: &Profile) -> StoreResult<()> {
     let value = json!({
         "schema": PROFILE_SCHEMA,
-        "storage": profile.login.storage.name(),
-        "account": profile.login.account,
         "email": profile.email,
         "payload": hex(&profile.login.payload),
     });
@@ -262,9 +206,6 @@ pub fn match_live(
         let Ok(profile) = read_profile(&dir.join(&file)) else {
             continue;
         };
-        if profile.login.storage != live.storage {
-            continue;
-        }
         if profile.login.payload == live.payload {
             return Some((file, MatchMode::Exact, profile.email));
         }

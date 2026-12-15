@@ -256,15 +256,21 @@ pub fn write_atomic(path: &Path, contents: &[u8], mode: u32) -> Result<(), Atomi
                 })?;
                 drop(file);
 
-                replace_file(&tmp_path, path).map_err(|source| AtomicWriteError::ReplaceFile {
-                    from: tmp_path.clone(),
-                    to: path.to_path_buf(),
-                    source,
-                })?;
-                set_permissions(path, mode).map_err(|source| AtomicWriteError::SetPermissions {
-                    path: path.to_path_buf(),
-                    source,
-                })?;
+                // The test seam runs inside the replace step, so any statement
+                // written after this `?` runs after the hook.
+                replace_file(&tmp_path, path)
+                    .inspect(|()| {
+                        #[cfg(test)]
+                        after_rename_hook(path);
+                    })
+                    .map_err(|source| AtomicWriteError::ReplaceFile {
+                        from: tmp_path.clone(),
+                        to: path.to_path_buf(),
+                        source,
+                    })?;
+                // The rename is the last fallible step: the temp file already
+                // carries `mode`, so an error return means the destination was
+                // not replaced. Only the best-effort fsync below follows.
                 // Best-effort fsync of the destination directory so the rename
                 // entry itself survives a crash.
                 sync_parent_dir(path);
@@ -287,6 +293,26 @@ pub fn write_atomic(path: &Path, contents: &[u8], mode: u32) -> Result<(), Atomi
             }
         }
     }
+}
+
+// Test seam: runs right after the rename so a test can sabotage the
+// destination and prove no fallible step follows the replace.
+#[cfg(test)]
+type AfterRenameHook = Box<dyn Fn(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_RENAME: std::cell::RefCell<Option<AfterRenameHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn after_rename_hook(path: &Path) {
+    AFTER_RENAME.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook(path);
+        }
+    });
 }
 
 /// Best-effort `fsync` of a file's parent directory so a preceding rename is
@@ -773,6 +799,84 @@ mod tests {
             let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn fs_write_atomic_sets_the_mode_on_the_replaced_destination() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("secret.json");
+        fs::write(&path, b"old").expect("seed");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
+
+        write_atomic(&path, b"new", SECRET_FILE_MODE).expect("write_atomic");
+
+        assert_eq!(fs::read(&path).expect("read"), b"new");
+        let mode = fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, SECRET_FILE_MODE);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn fs_write_atomic_mode_is_exact_under_a_restrictive_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        struct RestoreUmask(libc::mode_t);
+        impl Drop for RestoreUmask {
+            fn drop(&mut self) {
+                // SAFETY: umask only swaps the process file-mode mask.
+                unsafe { libc::umask(self.0) };
+            }
+        }
+        let _lock = nils_test_support::GlobalStateLock::new();
+        // SAFETY: as above; the previous mask is restored on drop.
+        let _restore = RestoreUmask(unsafe { libc::umask(0o077) });
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("shared.json");
+
+        // open(2) alone would give 0600 under this umask; the explicit chmod
+        // on the temp file makes the requested wider mode exact before rename.
+        write_atomic(&path, b"{}", 0o644).expect("write_atomic");
+
+        let mode = fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+    }
+
+    #[test]
+    fn fs_write_atomic_has_no_fallible_step_after_the_rename() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("login.json");
+        fs::write(&path, b"old").expect("seed");
+        // Remove the destination right after the rename: any fallible work on
+        // the destination after the replace (for example a chmod) would now
+        // fail and make write_atomic report an error for a replaced file.
+        AFTER_RENAME.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|dest| {
+                fs::remove_file(dest).expect("remove destination");
+            }));
+        });
+        let result = write_atomic(&path, b"new", SECRET_FILE_MODE);
+        AFTER_RENAME.with(|hook| *hook.borrow_mut() = None);
+
+        result.expect("no fallible step follows the rename");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn fs_write_atomic_failed_replace_leaves_the_destination_untouched() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        // A non-empty directory cannot be replaced by a file.
+        let path = dir.path().join("login.json");
+        fs::create_dir(&path).expect("dir");
+        fs::write(path.join("keep"), b"previous").expect("seed");
+
+        let err = write_atomic(&path, b"new", SECRET_FILE_MODE).expect_err("replace fails");
+
+        assert!(
+            matches!(err, AtomicWriteError::ReplaceFile { .. }),
+            "{err:?}"
+        );
+        assert_eq!(fs::read(path.join("keep")).expect("kept"), b"previous");
     }
 
     #[test]

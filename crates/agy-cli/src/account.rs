@@ -185,21 +185,6 @@ fn sync_back(dir: &std::path::Path, live: &Login) {
     }
 }
 
-fn restore(previous: Option<&Login>) {
-    match previous {
-        Some(login) => {
-            let _ = store::write_live(login);
-        }
-        None => {
-            if store::Storage::current() == store::Storage::File
-                && let Some(path) = store::token_file()
-            {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-}
-
 pub fn use_profile(target: &str, output_json: bool) -> Result<i32> {
     let out = output("auth use", output_json);
     if let Some(result) = invalid_name(&out, target, true) {
@@ -237,15 +222,7 @@ pub fn use_profile(target: &str, output_json: bool) -> Result<i32> {
         Ok(profile) => profile,
         Err(error) => return store_fail(&out, error),
     };
-    if profile.login.storage != store::Storage::current() {
-        return out.fail(
-            "storage-mismatch",
-            "agy-cli: the profile was saved on a host with a different login storage",
-            None,
-            1,
-        );
-    }
-    // Keep the previous login restorable, then install and verify the new one.
+    // Keep the previous login restorable, then install the new one.
     if let Some(previous) = &previous {
         let kept = Profile {
             email: login_email(),
@@ -255,15 +232,8 @@ pub fn use_profile(target: &str, output_json: bool) -> Result<i32> {
             return store_fail(&out, error);
         }
     }
-    let installed = store::write_live(&profile.login).and_then(|()| match store::read_live()? {
-        Some(live) if live.payload == profile.login.payload => Ok(()),
-        _ => Err(StoreError::new(
-            "use-verify-failed",
-            "the installed login could not be verified",
-        )),
-    });
-    if let Err(error) = installed {
-        restore(previous.as_ref());
+    // The replace is atomic: a failed write leaves the previous login untouched.
+    if let Err(error) = store::write_live(&profile.login) {
         return store_fail(&out, error);
     }
     if output_json {
