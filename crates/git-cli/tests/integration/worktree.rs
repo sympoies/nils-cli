@@ -2013,6 +2013,13 @@ fn write_large_tracked_tree(target: &Path, count: usize) {
     commit_with_test_identity(target, "large tracked tree");
 }
 
+/// The fixed product probe budget can expire on a slow hosted runner while a
+/// legitimate 36k-entry workload is preserved or restored (#4780). The test
+/// injects the maximum accepted budget so its outcome is independent of
+/// runner speed; the product default and the clamp stay unchanged.
+const LARGE_INDEX_PROBE_BUDGET: (&str, &str) =
+    ("NILS_GIT_CLI_REMOVAL_PROBE_TIMEOUT_SECONDS", "600");
+
 #[test]
 fn safe_removal_large_tracked_index_dirty_worktree_is_not_refused() {
     let fixture = RemovalFixture::new();
@@ -2030,12 +2037,24 @@ fn safe_removal_large_tracked_index_dirty_worktree_is_not_refused() {
 
     // A large tracked tree must not refuse the removal: the gitlink scan
     // streams the index instead of buffering it through the bounded probe,
-    // and the dirty worktree is still backed up and restorable.
-    let result = fixture.remove("safe");
+    // and the dirty worktree is still backed up and restorable. Both the
+    // removal and the restore run under the injected probe budget.
+    let budget = [LARGE_INDEX_PROBE_BUDGET];
+    let options = fixture.options(fixture.repo.path()).with_envs(&budget);
+    let result = run_with(
+        &fixture.harness.git_cli_bin(),
+        &["worktree", "remove", "safe", "--safe", "--format", "json"],
+        &options,
+    );
     assert_eq!(result.code, 0, "{}", result.stdout_text());
     let receipt = parse_json(&result);
     let backup = receipt["data"]["backup_ref"].as_str().unwrap().to_owned();
-    let restored = fixture.restore(&backup, None);
+    let restore_options = fixture.options(fixture.repo.path()).with_envs(&budget);
+    let restored = run_with(
+        &fixture.harness.git_cli_bin(),
+        &["worktree", "restore", &backup, "--format", "json"],
+        &restore_options,
+    );
     assert_eq!(restored.code, 0, "{}", restored.stdout_text());
     assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
 }

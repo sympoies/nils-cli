@@ -790,7 +790,7 @@ fn monotonic_deadline_nanos(deadline: Instant) -> Result<u64> {
 fn instant_from_monotonic_deadline(deadline_nanos: u64) -> Result<Instant> {
     let now_nanos = monotonic_clock_nanos()?;
     let remaining = Duration::from_nanos(deadline_nanos.saturating_sub(now_nanos));
-    if remaining > SNAPSHOT_TIMEOUT {
+    if remaining > removal_lease::MAX_REMOVAL_PROBE_BUDGET {
         return Err(process_scan_resource_error());
     }
     Instant::now()
