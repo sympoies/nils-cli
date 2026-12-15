@@ -616,9 +616,10 @@ The operation receipt records the failing code with the session. Reconciling or
 resubmitting the same `--operation-id` never creates a second session: reconcile reports
 `reconciliation.state: created_with_errors` with `failure_code` and `session.id`, and an
 exact resubmission repeats the exit-20 failure with the same session ID. The daemon records
-only failures it observes. The client-side checks `launch-env-unconfirmed` and
-`title-mode-unconfirmed` run on a successful daemon answer, so for them the receipt and
-`--reconcile` report `created` while the start itself exits 20; the session ID is the same.
+only failures it observes, including `launch-env-unconfirmed` when the created session
+does not echo the requested launch environment. The client alone checks
+`title-mode-unconfirmed`, so in that case the receipt and `--reconcile` report
+`created` while the start itself exits 20 with the same session ID.
 If the daemon cannot record the outcome, the start still fails as created with errors
 (exit 20) with the session ID, but no receipt exists to reconcile against. Adopt or delete the
 named session directly.

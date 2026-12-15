@@ -258,10 +258,16 @@ How a caller reacts to each outcome of `start --via-console`:
 
 Receipts survive daemon restart and retain only request fingerprints, a digest
 of the launch-env request, and bounded session metadata, never prompts, launch
-environment values, or transcripts. The launch-env digest lets an exact
-resubmission replay a recorded success; the receipt still never stores the
-launch-env keys or values. They are reserved under a short coordination lock
-before the network call; no coordination lock spans network I/O.
+environment values, or transcripts. Receipts are reserved under a short
+coordination lock before the network call. No coordination lock spans network I/O.
+
+For a nonempty launch environment, replay and reconciliation of a created
+session include top-level `launch_env_digest`, the hex SHA-256 of the requested
+switches encoded as compact JSON with sorted keys. The daemon records
+`launch-env-unconfirmed` if the created session omits or changes those switches.
+An exact retry repeats that failure with exit 20. A changed request conflicts
+at the request fingerprint check. On a recorded success, a missing or different
+digest also produces `console-start-operation-conflict`.
 
 Unknown UUIDv7 IDs must
 be at most seven days old and no more than one minute ahead of the daemon's

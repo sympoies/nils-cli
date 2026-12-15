@@ -37,14 +37,10 @@ pub(super) fn conflict() -> CliError {
     )
 }
 
-/// The digest of the request's launch-env switches, when the request carries
-/// any. The receipt keeps only this digest, never the keys or values. Parsing
-/// is independent of the local allowlist configuration so the digest is a
-/// pure function of the request content; a value that is not a launch-env
-/// object records no digest and fails the replay comparison closed.
-fn launch_env_digest(body: &Value) -> Option<String> {
+/// Compare requested and reported switches without retaining keys or values.
+fn launch_env_digest(session: &Value) -> Option<String> {
     let values: crate::launch_env::LaunchEnv =
-        serde_json::from_value(body.pointer("/session/launch_env")?.clone()).ok()?;
+        serde_json::from_value(session.get("launch_env")?.clone()).ok()?;
     (!values.is_empty()).then(|| crate::launch_env::digest(&values))
 }
 
@@ -208,7 +204,7 @@ impl Receipt {
                     "no_parent":origin.no_parent,"safe_to_retry":false,
                     "caller_created_at":origin.created_at,"operation_started_at_ms":started_ms
                 });
-                if let Some(digest) = launch_env_digest(body) {
+                if let Some(digest) = launch_env_digest(&body["session"]) {
                     value["launch_env_digest"] = json!(digest);
                 }
                 if let (Some(value), Some(extra)) =
@@ -331,6 +327,10 @@ impl Receipt {
             self.value["state"] = json!("created");
             if let Err(error) = result {
                 self.value["failure_code"] = json!(error.code());
+            } else if let Some(requested) = self.value["launch_env_digest"].as_str()
+                && launch_env_digest(&created).as_deref() != Some(requested)
+            {
+                self.value["failure_code"] = json!("launch-env-unconfirmed");
             }
         } else if let Err(error) = result
             && (error

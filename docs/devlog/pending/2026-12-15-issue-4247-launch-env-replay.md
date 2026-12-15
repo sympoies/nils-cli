@@ -8,7 +8,9 @@
   create) instead of exiting 20 with launch-env-unconfirmed; the start receipt
   stores only a digest of the launch-env request, never its keys or values, and
   a resubmission with different launch-env values stays a typed
-  console-start-operation-conflict.
+  console-start-operation-conflict. If the created session omits or changes
+  the requested switches, the daemon records launch-env-unconfirmed and an
+  exact retry repeats exit 20 with the original session ID.
 
 ### Why / context
 
@@ -26,8 +28,10 @@
   resubmission test failed its expected assertion before any production edit
   (the second run exited 20 with launch-env-unconfirmed instead of replaying
   exit 0), then passed after the fix.
-- Focused board_relay target: 90/90 passed, including both new tests.
-- `--local-fast` finish-line gate passed: 4016 agent-session tests (4 skipped),
+- Review regression reproduced before repair (retry exited 0 instead of 20).
+  Focused board_relay target after repair: 91/91 passed, including the
+  independent digest check and replay with altered or missing receipt data.
+- Before review repair, `--local-fast` passed: 4016 agent-session tests (4 skipped),
   doc-tests and package checks ok, run with the ambient ANTHROPIC_* provider
   variables removed (CI-equivalent clean provider environment).
 
