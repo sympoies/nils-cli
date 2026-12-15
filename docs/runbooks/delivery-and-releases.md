@@ -36,8 +36,7 @@ the expected run is missing or delayed.
 Budget 120 hosted macOS runner minutes per day for the scheduled partitions
 (two jobs, each limited to 60 minutes), excluding optional manual and release
 runs. The successful scheduled run 41835167531 used about 55 runner minutes
-across its two partitions. Each non-prose merge group also uses two hosted
-macOS runners. Both partitions run in parallel.
+across its two partitions.
 
 The planner loads accepted policy from the immutable base, binds the source
 head, combined candidate and tested tree, and records selected packages,
@@ -86,6 +85,31 @@ validation workflow runs both instrumented partitions and checks their
 combined result. Release candidates, nightly runs, and tag validation also run
 the full Linux jobs and enforce the macOS coverage floor.
 
+## Merge queue build concurrency
+
+In the active ruleset for `main`, set **Require merge queue → Build concurrency**
+to **1**. Leave **Merge limits** unchanged. [GitHub dispatches merge-group
+checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
+one group at a time with this setting. After saving it, run this command from
+the repository and verify that it returns `1`.
+
+```bash
+gh api repos/{owner}/{repo}/rules/branches/main \
+  --jq '.[] | select(.type == "merge_queue") | .parameters.max_entries_to_build'
+```
+
+With three code groups queued, only one requests macOS runners for Clippy and
+both partitions at once. The other two wait before CI starts. This bounds peak
+queue demand at three jobs instead of nine and also serializes Linux builds.
+Each group still needs its own exact-commit result.
+
+A cancellation with no runner, no steps and a confirmed acquisition error is
+a capacity miss. When only retryable jobs failed, the workflow retries just
+those jobs up to three times. Retries do not extend the [120-minute wait
+for the gate](#time-limits). If the retry budget or deadline expires without
+a passing result, the queue can still eject the entry. Check the retry plan
+and runner availability before requeueing.
+
 ## Self-hosted macOS runner (opt-in)
 
 Hosted macOS capacity can block a merge group or release although no test
@@ -100,10 +124,10 @@ The value is the JSON form of `runs-on`. The intended value is:
 ```
 
 It applies to `macos_clippy`, both test partitions and their retries. There is
-no automatic switch: the maintainer sets the variable and later deletes it. The
-validation result, the check of the exact run and commit, and the single retry
-of an unacquired job stay the same; the retry targets the same selection. The
-other macOS workflows and the release build jobs always use hosted runners.
+no automatic switch. The maintainer sets the variable and later deletes it.
+The exact-run and commit checks and the retry policy stay the same. Retries
+use the same runner selection. Other macOS workflows and the release build
+jobs always use hosted runners.
 
 ### Safety rules
 
@@ -133,8 +157,8 @@ Apple silicon macOS with the Xcode command line tools, Homebrew Bash at
 directory that `actions/setup-python` requires, writable by the runner user.
 
 A run uses up to three macOS jobs. One runner executes them in sequence, which
-can exceed the merge queue's 90-minute check timeout; provide concurrent
-runners. A job waiting for an offline self-hosted runner is not cancelled after
+can exceed the 120-minute gate wait. Provide concurrent runners. A job waiting
+for an offline self-hosted runner is not cancelled after
 the hosted acquisition window, and `timeout-minutes` does not bound queue time.
 Check that the runners are online before queueing. If they are not, delete the
 variable, cancel the run and queue the group again.
@@ -504,7 +528,7 @@ The Linux full-validation ceiling rounds up 55m30s to 56 minutes. That adds
 and 21m43s from nextest start through job completion in the
 [v1.44.0 validation run](https://github.com/sympoies/nils-cli/actions/runs/45809621111).
 The ceiling remains below the release PR's 60-minute check wait and the merge
-queue's 90-minute check timeout.
+queue's 150-minute check timeout.
 
 The nextest CI profile terminates an individual test after its configured
 10-minute slow-test bound; job limits also catch hung builds or tool installs.
