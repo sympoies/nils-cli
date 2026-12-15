@@ -1,6 +1,10 @@
 use super::*;
 use pretty_assertions::{assert_eq, assert_ne};
 
+#[cfg(debug_assertions)]
+#[path = "claude_auth_failure.rs"]
+mod claude_auth_failure;
+
 pub(super) fn short_runtime_tempdir(
     lock: &GlobalStateLock,
 ) -> (nils_test_support::tempdir::ScopedTempDir, EnvGuard) {
