@@ -164,7 +164,7 @@ impl HistoryCatalog {
         );
     }
 
-    pub(super) fn exact_claude_page(
+    pub(super) fn exact_session_page(
         &self,
         machine: &str,
         query: Option<&str>,
@@ -176,33 +176,22 @@ impl HistoryCatalog {
         let Some(id) = query.map(str::trim) else {
             return Ok(None);
         };
-        if provider.is_some_and(|provider| provider != "claude") || id.len() != 36 {
+        if !matches!(provider, None | Some("claude" | "codex")) || id.len() != 36 {
             return Ok(None);
         }
-        let Ok(id) = uuid::Uuid::parse_str(id) else {
+        let Ok(uuid) = uuid::Uuid::parse_str(id) else {
             return Ok(None);
         };
-        let id = id.hyphenated().to_string();
+        let id = uuid.to_string();
         let mut sessions = Vec::new();
         let mut seen = HashSet::new();
         let mut truncated = false;
         let mut stamps = IncrementalCatalogStampCache::default();
-        for source in self
-            .sources
-            .iter()
-            .filter(|source| source.provider == "claude")
-        {
-            let Ok(projects) = fs::read_dir(&source.root) else {
+        for source in &self.sources {
+            if provider.is_some_and(|value| value != source.provider) {
                 continue;
-            };
-            for project in projects.flatten() {
-                if !project.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    continue;
-                }
-                let path = project.path().join(format!("{id}.jsonl"));
-                if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file()) {
-                    continue;
-                }
+            }
+            for path in exact_paths(source, uuid, &id) {
                 let physical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
                 if !seen.insert(physical) {
                     continue;
@@ -217,6 +206,9 @@ impl HistoryCatalog {
                 ) else {
                     continue;
                 };
+                if session.provider_session_id != id {
+                    continue;
+                }
                 self.overlay_archive(&mut session);
                 let star_path = self.stars_root.join(format!("{}.json", session.id));
                 if fs::metadata(&star_path).is_ok_and(|meta| meta.len() <= MAX_STAR_BYTES)
@@ -227,9 +219,12 @@ impl HistoryCatalog {
                     session.starred_at = Some(star.starred_at);
                 }
                 sessions.push(session);
+                if source.provider == "codex" {
+                    break;
+                }
             }
         }
-        if sessions.is_empty() && provider.is_none() && !truncated {
+        if sessions.is_empty() && provider != Some("claude") && !truncated {
             return Ok(None);
         }
         {
@@ -314,11 +309,7 @@ impl HistoryCatalog {
     /// not launch from stale cached metadata.
     pub(super) fn fresh_direct_session(&self, id: &str) -> Option<HistorySession> {
         let cached = self.direct_session(id)?;
-        let root = cached.transcript_path.parent()?.parent()?;
-        let source = self
-            .sources
-            .iter()
-            .find(|source| source.provider == "claude" && source.root == root)?;
+        let source = self.direct_source(&cached)?;
         let session = inspect_history_file(
             source,
             &cached.transcript_path,
@@ -355,27 +346,100 @@ impl HistoryCatalog {
             .direct_sessions
             .get(id)
             .cloned()?;
-        let project = session.transcript_path.parent()?;
-        let root = project.parent()?;
-        if !self
-            .sources
-            .iter()
-            .any(|source| source.provider == "claude" && source.root == root)
-            || !fs::symlink_metadata(project).ok()?.file_type().is_dir()
-            || !fs::symlink_metadata(&session.transcript_path)
-                .ok()?
-                .file_type()
-                .is_file()
-            || nils_provider_resume::read_claude_session_cwd(
-                &session.transcript_path,
-                &session.provider_session_id,
-            )
-            .is_none()
-        {
+        self.direct_source(&session)?;
+        let path = &session.transcript_path;
+        if !fs::symlink_metadata(path).ok()?.file_type().is_file() {
             return None;
         }
-        Some(session)
+        let id = &session.provider_session_id;
+        let valid = match session.provider.as_str() {
+            "claude" => nils_provider_resume::read_claude_session_cwd(path, id).is_some(),
+            "codex" => nils_provider_resume::read_codex_resumable_session_meta(path)
+                .is_some_and(|meta| meta.session_id == *id),
+            _ => false,
+        };
+        valid.then_some(session)
     }
+
+    fn direct_source(&self, session: &HistorySession) -> Option<&HistorySource> {
+        let directory = session.transcript_path.parent()?;
+        let depth = match session.provider.as_str() {
+            "claude" => 1,
+            "codex" => 3,
+            _ => return None,
+        };
+        let root = directory.ancestors().nth(depth)?;
+        self.sources.iter().find(|source| {
+            source.provider == session.provider
+                && source.agent_profile == session.agent_profile
+                && source.root == root
+                && real_subdirectory(root, directory)
+        })
+    }
+}
+
+fn real_subdirectory(root: &Path, directory: &Path) -> bool {
+    let Ok(relative) = directory.strip_prefix(root) else {
+        return false;
+    };
+    let mut path = root.to_path_buf();
+    relative.iter().all(|part| {
+        path.push(part);
+        fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir())
+    })
+}
+
+fn exact_paths(source: &HistorySource, uuid: uuid::Uuid, id: &str) -> Vec<PathBuf> {
+    if source.provider == "claude" {
+        let Ok(projects) = fs::read_dir(&source.root) else {
+            return Vec::new();
+        };
+        return projects
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path().join(format!("{id}.jsonl")))
+            .filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
+            .collect();
+    }
+    if source.provider != "codex" {
+        return Vec::new();
+    }
+
+    // Probe today's live rollouts and the UUIDv7 creation day. The writer's
+    // local calendar date can differ from the UTC date around midnight.
+    let mut days = vec![jiff::ZonedDateTime::now().date()];
+    if uuid.get_version() == Some(uuid::Version::SortRand)
+        && let Some(timestamp) = uuid.get_timestamp()
+        && let Ok(at) = jiff::Timestamp::from_second(timestamp.to_unix().0 as i64)
+    {
+        days.push(at.to_zoned_datetime(jiff::tz::TimeZone::system()).date());
+        days.push(at.to_zoned_datetime(jiff::tz::TimeZone::UTC).date());
+    }
+    days.sort_unstable();
+    days.dedup();
+    let suffix = format!("-{id}.jsonl");
+    let mut paths = Vec::new();
+    for day in days {
+        let directory = source.root.join(day.strftime("%Y/%m/%d").to_string());
+        if !real_subdirectory(&source.root, &directory) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(&suffix))
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                paths.push(entry.path());
+            }
+        }
+    }
+    paths.sort();
+    paths
 }
 
 pub(super) fn inspect_history_file(
