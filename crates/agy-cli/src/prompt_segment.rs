@@ -224,7 +224,9 @@ fn weekly_values(windows: &[Value]) -> WeeklyValues {
         weekly: None,
         non_weekly: None,
     };
-    for window in windows {
+    // Match the usage summary's group before requiring a weekly reset.
+    let group = windows.first().and_then(|window| window.get("model"));
+    for window in windows.iter().filter(|w| w.get("model") == group) {
         let (Some(label), Some(remaining)) = (
             window["label"].as_str(),
             window["remaining_percent"].as_i64(),

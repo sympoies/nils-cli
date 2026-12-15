@@ -71,8 +71,43 @@ fn models_and_usage_keep_unknowns_and_normalize_known_fields() {
     assert_eq!(value["data"]["windows"][0]["remaining_percent"], 80);
     assert_eq!(value["data"]["raw_usage"]["other"], 42);
     assert_eq!(value["data"]["raw_usage"]["access_token"], "[REDACTED]");
-    let (_, value) = run(&dir, &["usage"], "{}", false);
-    assert!(value["data"]["summary"]["weekly_remaining"].is_null());
+    assert_eq!(value["data"]["summary"]["weekly_remaining"], 80);
+}
+
+#[test]
+fn usage_parses_grouped_response() {
+    let dir = setup();
+    let response = concat!(
+        "Gemini Models\tWeekly Limit Remaining\t100%\t2030-01-01T00:00:00Z\n",
+        "Gemini Models\tFive Hour Limit Remaining\t100%\t\n",
+        "Claude and GPT models\tWeekly Limit Remaining\t64%\t\n",
+        "Claude and GPT models\tFive Hour Limit Remaining\t37%\t2030-01-01T05:00:00Z\n",
+    );
+    let input = serde_json::json!({"response": response});
+    let (code, value) = run(&dir, &["usage"], &input.to_string(), false);
+    assert_eq!(code, 0);
+    let data = &value["data"];
+    assert_eq!(data["status"], "ok");
+    assert_eq!(data["summary"]["weekly_remaining"], 100);
+    assert_eq!(data["summary"]["weekly_reset_epoch"], 1_893_456_000);
+    assert_eq!(data["summary"]["non_weekly_label"], "5h");
+    assert_eq!(data["summary"]["non_weekly_remaining"], 100);
+    assert!(data["summary"]["non_weekly_reset_epoch"].is_null());
+    assert_eq!(data["unknown_windows"], 0);
+    let windows = data["windows"].as_array().unwrap();
+    assert_eq!(windows.len(), 4);
+    for (window, (model, label, remaining, reset)) in windows.iter().zip([
+        ("Gemini Models", "Weekly", 100, Some(1_893_456_000)),
+        ("Gemini Models", "5h", 100, None),
+        ("Claude and GPT models", "Weekly", 64, None),
+        ("Claude and GPT models", "5h", 37, Some(1_893_474_000)),
+    ]) {
+        assert_eq!(window["model"], model);
+        assert_eq!(window["label"], label);
+        assert_eq!(window["remaining_percent"], remaining);
+        assert_eq!(window["used_percent"], 100 - remaining);
+        assert_eq!(window["reset_at_epoch"], serde_json::json!(reset));
+    }
 }
 #[test]
 fn errors_are_structured() {
@@ -107,7 +142,10 @@ fn token_file_is_never_opened() {
             .env_clear()
             .env("HOME", dir.path())
             .env("AGY_CLI_BIN", dir.path().join("agy"))
-            .env("FAKE_USAGE", "{}")
+            .env(
+                "FAKE_USAGE",
+                r#"{"response":"Example\tWeekly Limit Remaining\t80%\t"}"#,
+            )
             .env("FAKE_MODELS", "example\tExample")
             .args(args)
             .stdout(std::process::Stdio::null())
@@ -301,15 +339,18 @@ fn model_and_usage_errors_and_text_output_are_explicit() {
 }
 
 #[test]
-fn invalid_or_missing_usage_windows_are_unknown() {
+fn unrecognized_usage_returns_invalid_output() {
     let dir = setup();
     for usage in [
+        r#"{"response":"unknown provider format"}"#,
+        r#"{"response":"Example\tWeekly Limit Remaining\t101%\t"}"#,
         r#"{}"#,
         r#"{"windows":[{"label":"bad","used_percent":-5,"remaining_percent":105}]}"#,
     ] {
-        let (_, value) = run(&dir, &["usage"], usage, false);
-        assert!(value["data"]["windows"].is_null());
-        assert!(value["warnings"].as_array().is_some_and(|w| !w.is_empty()));
+        let (code, value) = run(&dir, &["usage"], usage, false);
+        assert_eq!(code, 65);
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["error"]["code"], "invalid-output");
     }
 }
 
@@ -409,6 +450,10 @@ fn named_credentials_are_masked_without_hiding_token_counts() {
         "x-goog-api-key",
     ];
     let mut input = serde_json::Map::new();
+    input.insert(
+        "response".into(),
+        "Example\tWeekly Limit Remaining\t80%\t".into(),
+    );
     for field in fields {
         input.insert(field.into(), Value::String("synthetic-secret".into()));
     }

@@ -21,14 +21,19 @@ been captured; any sign-in diagnostic is `logged-out`.
 Model output contains `models` entries with `id` and `display_name` for
 tab-separated lines and `unparsed_lines` for everything else. If no model line
 can be parsed and unparsed lines exist, `models` is null. Any unparsed lines
-produce a JSON warning. Usage includes
-the shared rate-limit result with raw usage and normalized windows when label,
-used percent and remaining percent are all present. Unknown summary values are
-null; unrecognized provider fields remain in raw usage, with credential-named
-fields redacted. Missing, malformed, or out-of-range windows are unknown, with
-a JSON warning and an `unknown_windows` count (null when the list is missing).
-Valid percentage values are rounded to integers. Reset timestamps accept RFC
-3339 strings or epoch seconds.
+produce a JSON warning.
+
+Usage normalizes tab-separated `response` rows into `Weekly` and `5h` windows.
+Each window identifies its model group in `model` and reports the remaining
+percentage and its complement. Empty reset columns leave the reset time
+unknown. Structured `windows` supply a label, used and remaining percentages,
+and an optional RFC 3339 or epoch reset time. Percentages round to integers.
+The summary uses the first reported group with valid windows. Other groups
+remain in `windows`. The raw usage object retains unrecognized fields and
+redacts credential-named fields.
+
+Partially recognized usage includes a warning and an `unknown_windows` count.
+If no window can be parsed, usage returns `invalid-output` (exit 65).
 
 Provider commands have a three-second deadline and a combined 64 KiB output
 limit. The `upstream-timeout` and `output-too-large` codes identify those

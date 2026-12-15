@@ -218,6 +218,30 @@ fn profile_names_confirmation_and_removal_follow_codex_contract() {
 }
 
 #[test]
+fn prompt_cache_keeps_usage_in_one_model_group() {
+    let env = Env::new();
+    fs::write(env.token(), TOKEN_A).unwrap();
+    let response = concat!(
+        "Group A\tFive Hour Limit Remaining\t90%\t\n",
+        "Group A\tWeekly Limit Remaining\t80%\t\n",
+        "Group B\tWeekly Limit Remaining\t10%\t2030-01-01T00:00:00Z\n",
+    );
+    let usage = serde_json::json!({"response": response}).to_string();
+    for args in [&["--refresh"][..], &[]] {
+        let out = env
+            .cmd()
+            .env("AGY_PROMPT_SEGMENT_ENABLED", "true")
+            .env("FAKE_USAGE", &usage)
+            .arg("prompt-segment")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "5h:90%\n");
+    }
+}
+
+#[test]
 fn prompt_segment_renders_one_cached_line_for_the_active_account() {
     let env = Env::new();
     fs::write(env.token(), TOKEN_A).unwrap();
