@@ -14,13 +14,19 @@ history projection until its implementation slices merge.
 
 `GET /history/sessions` returns a bounded, cursor-paged catalog of Codex, Claude and bound agy provider
 sessions. DSH launch profiles are retired, so serve does not configure a DSH history source. Optional `q`
-searches only metadata already present in the catalog snapshot: exact archived/managed title, bounded
+searches session metadata including exact archived/managed title, bounded
 first-user-prompt preview when the provider scan supplies one, provider session id, provider,
 launch-profile id, cwd/repository label, machine, and timestamps.
-For a full Claude session ID, the directly resolved exact session appears first,
+For a full Claude or Codex session UUID, the directly resolved session appears first,
 independent of the catalog scan budget, followed by matching scanned metadata.
 The exact session is not repeated. `truncated` describes the bounded scan, and
 pagination retains this order.
+
+For Codex, the daemon checks rollout filenames in today's local `YYYY/MM/DD`
+directory under each configured sessions root. For UUIDv7 it also checks the
+local and UTC dates encoded by the ID, visiting each distinct day once. Only
+`rollout-*` files ending in `-<id>.jsonl` are candidates. The resumable session
+metadata must identify the requested session. Partial queries use the catalog.
 
 Catalog refreshes share a two-second deadline and a 10,000-entry discovery/probe
 budget across configured roots. Before the general transcript walk, the daemon
@@ -216,13 +222,13 @@ a not-found rather than a stored record. The response carries `history_id` and
 `starred_at`, which is null once the star is cleared. Clearing a star that was
 never set is a success, so a repeated toggle from two clients settles.
 
-A Claude session listed by an exact session-id query can lie beyond the catalog
-scan limit. Star, resume and messages resolve such a row through the same direct
-session lookup that listed it: the transcript must still be a regular file in a
-real project directory under a configured Claude source, and resume re-reads its
-metadata from that transcript. A row that fails those checks, or was never listed
-by exact id, resolves only through the bounded catalog. Sessions inside the scan
-limit resolve exactly as before.
+A Claude or Codex session listed by an exact session-id query can lie beyond the
+catalog scan limit. Star, resume and messages recheck the directly located
+transcript under its configured source. It must still be a regular file with
+the same provider identity. Claude project directories and Codex date directories
+must not be symlinks. Resume re-reads metadata from the transcript. A row that
+fails those checks, or was never listed by exact id, resolves only through the
+bounded catalog.
 
 `POST /history/sessions/{history_id}/resume` accepts no body. The daemon scans
 the owning provider source again, recomputes the opaque history identity, and

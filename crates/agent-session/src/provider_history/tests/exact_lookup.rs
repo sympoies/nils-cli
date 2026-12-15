@@ -438,3 +438,118 @@ fn fresh_managed_claude_session_survives_catalog_limit() {
             .is_empty()
     );
 }
+
+#[test]
+fn exact_codex_id_serves_today_rollout_beyond_catalog_limit() {
+    use pretty_assertions::assert_eq;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let crowded = tmp.path().join("older/sessions");
+    let root = tmp.path().join("current/sessions");
+    let older_day = crowded.join("2025/01/01");
+    fs::create_dir_all(&older_day).unwrap();
+    // Exhaust the first source so filesystem ordering cannot expose the target.
+    for n in 0..=SCAN_MAX_ENTRIES {
+        fs::write(
+            older_day.join(format!("rollout-2025-01-01T00-00-00-{n}.jsonl")),
+            "",
+        )
+        .unwrap();
+    }
+    let now = jiff::ZonedDateTime::now();
+    let id = uuid::Uuid::now_v7().to_string();
+    let day = root.join(now.strftime("%Y/%m/%d").to_string());
+    fs::create_dir_all(&day).unwrap();
+    let path = day.join(format!(
+        "rollout-{}-{id}.jsonl",
+        now.strftime("%Y-%m-%dT%H-%M-%S")
+    ));
+    let timestamp = now.timestamp().to_string();
+    fs::write(
+        &path,
+        codex_meta(&id, &timestamp) + &codex_user_row(&timestamp, "turn", "hello"),
+    )
+    .unwrap();
+    let catalog = HistoryCatalog::new(
+        [crowded, root]
+            .into_iter()
+            .map(|root| HistorySource {
+                provider: "codex".into(),
+                agent_profile: None,
+                root,
+            })
+            .collect(),
+        tmp.path().join("archives"),
+        tmp.path().join("stars"),
+    );
+    let listing = catalog.list("test", None, Some("codex"), None, 50).unwrap();
+    assert!(listing.truncated && listing.sessions.is_empty());
+    for provider in [Some("codex"), None] {
+        let page = catalog
+            .list_with_titles("test", Some(&id), provider, None, 50, &BTreeMap::new())
+            .unwrap();
+        assert!(page.truncated);
+        assert_eq!(page.sessions.len(), 1);
+        let session = &page.sessions[0];
+        assert_eq!(session.provider_session_id, id);
+        let messages = catalog
+            .messages(&session.id, None, 10, HistoryMessageDirection::Latest)
+            .unwrap();
+        assert_eq!(messages.messages[0].text, "hello");
+    }
+}
+
+#[test]
+fn exact_codex_lookup_rechecks_dated_rollout_identity_and_directory() {
+    use pretty_assertions::assert_eq;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("sessions");
+    let day = root.join("2025/04/15");
+    fs::create_dir_all(&day).unwrap();
+    let catalog = HistoryCatalog::new(
+        vec![HistorySource {
+            provider: "codex".into(),
+            agent_profile: Some("work".into()),
+            root,
+        }],
+        tmp.path().join("archives"),
+        tmp.path().join("stars"),
+    );
+    // The direct lookup must work independently of this cached empty listing.
+    assert!(catalog.snapshot().sessions.is_empty());
+    let at = "2025-04-15T23:30:00Z";
+    let seconds = at.parse::<jiff::Timestamp>().unwrap().as_second() as u64;
+    let id =
+        uuid::Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, seconds, 0)).to_string();
+    let path = day.join(format!("rollout-2025-04-15T23-30-00-{id}.jsonl"));
+    let lookup = || {
+        catalog
+            .list("test", Some(&id), Some("codex"), None, 10)
+            .unwrap()
+            .sessions
+    };
+    let mismatched = codex_meta("other", at) + &codex_user_row(at, "turn", &id);
+    fs::write(&path, &mismatched).unwrap();
+    assert!(lookup().is_empty());
+
+    fs::write(&path, codex_meta(&id, at)).unwrap();
+    let history_id = stable_history_id("codex", Some("work"), &id);
+    assert_eq!(lookup()[0].id, history_id);
+    assert_eq!(
+        catalog
+            .resolve_fresh(&history_id)
+            .unwrap()
+            .provider_session_id,
+        id
+    );
+    fs::write(&path, mismatched).unwrap();
+    assert!(catalog.direct_session(&history_id).is_none());
+
+    fs::write(&path, codex_meta(&id, at)).unwrap();
+    let moved = tmp.path().join("moved");
+    fs::rename(&day, &moved).unwrap();
+    std::os::unix::fs::symlink(moved, day).unwrap();
+    assert!(catalog.direct_session(&history_id).is_none());
+    assert!(lookup().is_empty());
+}

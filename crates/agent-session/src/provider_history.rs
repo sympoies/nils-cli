@@ -513,7 +513,7 @@ impl HistoryCatalog {
         managed_titles: &BTreeMap<String, String>,
     ) -> Result<HistoryPage, HistoryError> {
         if let Some(page) =
-            self.exact_claude_page(machine, query, provider, cursor, limit, managed_titles)?
+            self.exact_session_page(machine, query, provider, cursor, limit, managed_titles)?
         {
             return Ok(page);
         }
