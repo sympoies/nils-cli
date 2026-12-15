@@ -7,6 +7,7 @@ mod completion;
 mod frontmatter;
 mod recall;
 mod search;
+pub mod transcript_import;
 
 use std::env;
 use std::ffi::OsString;
