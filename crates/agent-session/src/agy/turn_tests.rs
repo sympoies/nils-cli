@@ -16,7 +16,7 @@ use crate::{CliContext, cli};
 /// Switches are files in the working directory: `finish` ends the turn,
 /// `open-tool` leaves a tool call without a terminal status, `late-update`
 /// emits a tool call after the response.
-const PROVIDER: &str = r#"#!/bin/sh
+pub(super) const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
 [ "$*" = "acp --sandbox" ] || exit 10
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
@@ -65,7 +65,7 @@ pub(super) struct Harness {
     // Harness::drop stops the launched sessions before the fields drop: the
     // tmux server stop, then the scoped tempdir they write into is removed.
     pub(super) tmux: Tmux,
-    sessions: Mutex<Vec<String>>,
+    pub(super) sessions: Mutex<Vec<String>>,
     pub(super) lock: GlobalStateLock,
     _env: Vec<EnvGuard>,
     _dir: nils_test_support::tempdir::ScopedTempDir,

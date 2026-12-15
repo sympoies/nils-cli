@@ -469,6 +469,17 @@ pub(super) fn launch_serve(
     tmux: &Tmux,
     root: &Path,
 ) -> (Daemon, reqwest::Url) {
+    launch_serve_with_env(context, tmux, root, &[])
+}
+
+/// A daemon whose environment also carries `extra`, for example a pinned
+/// provider binary.
+pub(super) fn launch_serve_with_env(
+    context: &CliContext,
+    tmux: &Tmux,
+    root: &Path,
+    extra: &[(&str, &Path)],
+) -> (Daemon, reqwest::Url) {
     let endpoint = context.state_dir.join("coordination/daemon-endpoint.json");
     if endpoint.exists() {
         fs::remove_file(endpoint).unwrap();
@@ -481,6 +492,7 @@ pub(super) fn launch_serve(
             .env("AGENT_HOME", root.join("agent-home"))
             .env("XDG_RUNTIME_DIR", root)
             .env("AGENT_SESSION_TOKEN", BEARER)
+            .envs(extra.iter().copied())
             .arg("--state-dir")
             .arg(&context.state_dir)
             .args(["serve", "--bind", "127.0.0.1:0", "--tmux-bin"])

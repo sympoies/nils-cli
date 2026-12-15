@@ -61,6 +61,12 @@ recorded in `sympoies/nils-cli#1409`.
   [Account brokers](serve-accounts-v1.md#account-brokers). `codex_account_switch` is additive: older
   daemons omit it, and a Codex session's own `codex_account.supported` remains the per-session authority.
 
+  `data.capabilities.agy_create` is `true` only while a fresh `POST /sessions` with `agent: "agy"` can
+  launch: the agy binary (`AGENT_SESSION_AGY_BIN`, else `agy` on `PATH`) resolves and passes the same
+  version check the managed launch applies. Otherwise it is `false`; clients treat an absent field as
+  `false`. The probe result is cached for 30 seconds per resolved binary. Creation takes no account or
+  profile selection.
+
   Sessions report `running`, `stopped`, or `unknown` status plus a boolean `resumable` field and
   best-effort `repo_name` derived from the recorded `cwd`. New interactive records also expose optional
   `runtime_started_at`, `turn_state`, `last_prompt`, `last_message`, `last_prompt_state`, `last_prompt_continuity`, and
