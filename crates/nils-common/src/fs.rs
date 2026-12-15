@@ -261,10 +261,9 @@ pub fn write_atomic(path: &Path, contents: &[u8], mode: u32) -> Result<(), Atomi
                     to: path.to_path_buf(),
                     source,
                 })?;
-                set_permissions(path, mode).map_err(|source| AtomicWriteError::SetPermissions {
-                    path: path.to_path_buf(),
-                    source,
-                })?;
+                // The rename is the last fallible step: the temp file already
+                // carries `mode`, so an error return means the destination was
+                // not replaced. Only the best-effort fsync below follows.
                 // Best-effort fsync of the destination directory so the rename
                 // entry itself survives a crash.
                 sync_parent_dir(path);
@@ -773,6 +772,22 @@ mod tests {
             let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn fs_write_atomic_sets_the_mode_on_the_replaced_destination() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("secret.json");
+        fs::write(&path, b"old").expect("seed");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
+
+        write_atomic(&path, b"new", SECRET_FILE_MODE).expect("write_atomic");
+
+        assert_eq!(fs::read(&path).expect("read"), b"new");
+        let mode = fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, SECRET_FILE_MODE);
     }
 
     #[test]
