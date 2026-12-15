@@ -354,7 +354,7 @@ fn claude_switch_without_broker_identity_retires_the_verified_stop_and_applies_n
     crate::write_session_record(&context, &record).unwrap();
     test_support::seed_live_broker(&context, &record.id, &old, identity);
     test_support::clear_broker_identity(&context, &record.id, true);
-    let tmux = resume_tmux(tmp.path(), &tmp.path().join("tmux.log"));
+    let tmux = startup_fixtures::live_resume_tmux(tmp.path(), &tmp.path().join("tmux.log"));
     let script = fs::read_to_string(&tmux).unwrap().replace(
             r#"if [ -n "$heartbeat" ] && [ -n "$incarnation" ]; then"#,
             r#"if [ -n "$heartbeat" ] && [ -n "$incarnation" ]; then gate="$(dirname "$heartbeat")/broker-provisioned"; (i=0; while [ ! -f "$gate" ] && [ "$i" -lt 1000 ]; do i=$((i + 1)); sleep 0.01; done; printf '%s:%s\n' "$incarnation" "$(date +%s)" > "$heartbeat"; chmod 600 "$heartbeat") >/dev/null 2>&1 & fi; if false; then"#,

@@ -44,22 +44,20 @@ pub(super) fn resume_session_locked(
 
 pub(super) fn resume_session_with_kind(
     context: &CliContext,
-    mut record: SessionRecord,
+    record: SessionRecord,
     tmux_bin: &Path,
     kind: provider_continuity::Kind,
 ) -> Result<ResumeSessionOutcome, CliError> {
-    let agy = crate::agy::is_ours(&record);
-    if agy && !matches!(kind, provider_continuity::Kind::Resume) {
-        return Err(crate::agy::resume_unsupported());
-    }
-    if session_model::is_retired_dsh_session(&record) {
-        return Err(session_model::retired_dsh_session_error(&record));
-    }
-    ensure_session_lifecycle_mutation_allowed(context, &record)?;
-    let _worktree_lifecycle = acquire_worktree_lifecycle(context, Path::new(&record.cwd))?;
-    match restart::resume_status(tmux_bin, &record) {
-        restart::ResumeStatus::Running => {
-            return Ok(ResumeSessionOutcome {
+    resume_runtime(
+        context,
+        record,
+        tmux_bin,
+        kind,
+        |mut record, bootstrap, launched| {
+            if launched {
+                reconcile_owned_startup_projection(context, &mut record, "running");
+            }
+            ResumeSessionOutcome {
                 session: session_view(
                     context,
                     &record,
@@ -72,9 +70,32 @@ pub(super) fn resume_session_with_kind(
                     .map(|runtime| runtime.launch_id.clone())
                     .filter(|launch_id| !launch_id.is_empty()),
                 session_generation: record.runtime.as_ref().map(|runtime| runtime.generation),
-                bootstrap: None,
-            });
-        }
+                bootstrap,
+            }
+        },
+    )
+}
+
+/// Finish under the lifecycle and conversation guards. The account switch needs
+/// to verify the replacement instead of building an assumed-running session view.
+pub(super) fn resume_runtime<T>(
+    context: &CliContext,
+    mut record: SessionRecord,
+    tmux_bin: &Path,
+    kind: provider_continuity::Kind,
+    finish: impl FnOnce(SessionRecord, Option<codex_app_server::CreateBootstrapGuard>, bool) -> T,
+) -> Result<T, CliError> {
+    let agy = crate::agy::is_ours(&record);
+    if agy && !matches!(kind, provider_continuity::Kind::Resume) {
+        return Err(crate::agy::resume_unsupported());
+    }
+    if session_model::is_retired_dsh_session(&record) {
+        return Err(session_model::retired_dsh_session_error(&record));
+    }
+    ensure_session_lifecycle_mutation_allowed(context, &record)?;
+    let _worktree_lifecycle = acquire_worktree_lifecycle(context, Path::new(&record.cwd))?;
+    match restart::resume_status(tmux_bin, &record) {
+        restart::ResumeStatus::Running => return Ok(finish(record, None, false)),
         status @ restart::ResumeStatus::Unknown { .. } => {
             return Err(CliError::runtime(
                 "session-status-unknown",
@@ -359,23 +380,8 @@ pub(super) fn resume_session_with_kind(
             &previous_incarnation,
         ));
     }
-    reconcile_owned_startup_projection(context, &mut record, "running");
     startup_artifacts.discard();
-    Ok(ResumeSessionOutcome {
-        session: session_view(
-            context,
-            &record,
-            Some("running".to_string()),
-            Some(tmux_bin),
-        ),
-        session_incarnation: record
-            .runtime
-            .as_ref()
-            .map(|runtime| runtime.launch_id.clone())
-            .filter(|launch_id| !launch_id.is_empty()),
-        session_generation: record.runtime.as_ref().map(|runtime| runtime.generation),
-        bootstrap,
-    })
+    Ok(finish(record, bootstrap, true))
 }
 
 pub(super) fn render_resumed_text(result: &SessionView) -> String {

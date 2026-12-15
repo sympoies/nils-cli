@@ -182,7 +182,9 @@ case "$1" in
       printf '%s\t%s\t%s\n' '$77' '%77' "$(cat "$root/pane")"
     fi
     ;;
-  display-message) printf '%s\t%s\t%s\n' '$77' '%77' "$(cat "$root/pane")" ;;
+  display-message)
+    dead=''; case "$5" in *pane_dead*) dead=' 0' ;; esac
+    printf '%s\t%s\t%s%s\n' '$77' '%77' "$(cat "$root/pane")" "$dead" ;;
   has-session) [ -f "$root/stall-status" ] && {{ : > "$root/status-stalled"; sleep 20; }} ;;
   show-environment) [ -f "$root/stall" ] && sleep 20; grep "^$4=" "$root/env" || exit 1 ;;
   capture-pane) cat "$root/screen" ;;

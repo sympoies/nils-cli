@@ -1,5 +1,9 @@
 use super::*;
+
 use pretty_assertions::{assert_eq, assert_ne};
+
+#[path = "account_switch/claude_resume.rs"]
+mod claude_resume;
 
 pub(super) fn short_runtime_tempdir(
     lock: &GlobalStateLock,
@@ -541,14 +545,12 @@ async fn queued_claude_switch_applies_after_stop_and_structured_idle() {
     let applied = tokio::time::timeout(Duration::from_secs(6), async {
         loop {
             let current = load_session_record(&st.context, &record.id).unwrap();
-            let view =
-                serde_json::to_value(crate::claude_account::view_for_record(&current)).unwrap();
-            if view["selected_account"] == "beta"
-                && fs::read_to_string(&log)
-                    .unwrap_or_default()
-                    .contains("new-session")
-            {
-                break;
+            if current.runtime.as_ref().unwrap().launch_id != *runtime {
+                // The binding precedes launch. Wait for the drain worker to finish.
+                let _guard = st.account_switches.lock(&record.id).await;
+                let resumed = load_session_record(&st.context, &record.id).unwrap();
+                claude_resume::assert_live(&resumed, &tmux);
+                break resumed;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -556,18 +558,15 @@ async fn queued_claude_switch_applies_after_stop_and_structured_idle() {
     .await;
     task.abort();
     let _ = task.await;
-    applied.expect("queued Claude switch must drain within six seconds of Stop");
-    // Binding is persisted before launch. Wait for the blocking worker's
-    // record lock before asserting completion or dropping its fixture files.
-    let context = st.context.clone();
-    let id = record.id.clone();
-    let resumed = tokio::task::spawn_blocking(move || {
-        let _lock = crate::acquire_session_record_lock(&context, &id).unwrap();
-        load_session_record(&context, &id).unwrap()
-    })
-    .await
-    .unwrap();
+    let resumed = applied.expect("queued Claude switch must drain within six seconds of Stop");
+    assert_eq!(resumed.id, record.id);
+    assert_eq!(resumed.tmux_session, record.tmux_session);
+    assert_eq!(
+        resumed.runtime.as_ref().unwrap().generation,
+        record.runtime.as_ref().unwrap().generation + 1
+    );
     let view = serde_json::to_value(crate::claude_account::view_for_record(&resumed)).unwrap();
+    assert_eq!(view["selected_account"], "beta");
     assert_eq!(view["revision"], revision);
     assert!(view.get("next").is_none());
     assert_eq!(
@@ -597,11 +596,11 @@ fn idle_account_fixture(
     let broker = claude_broker_fixture(lock, root);
     seed_bound_claude_session(root, "idle-switch", &cwd, "alpha");
     let log = root.join("tmux.log");
-    let tmux = resume_tmux(root, &log);
-    // The runtime is present at the idle check, then proven absent at stop.
+    let tmux = startup_fixtures::live_resume_tmux(root, &log);
+    // Only the idle check sees the old runtime. Subsequent probes follow the new pane.
     let script = fs::read_to_string(&tmux).unwrap().replace(
-        "has-session) printf '%s\\n' \"can't find session: fixture\" >&2; exit 1",
-        &format!("has-session) if [ ! -f {marker} ]; then touch {marker}; exit 0; fi; printf '%s\\n' \"can't find session: fixture\" >&2; exit 1", marker = shell_words::quote(&root.join("idle-probe").to_string_lossy())),
+        "has-session) ",
+        r#"has-session) marker="$NILS_TEST_PANE_PARENT/idle-probe"; if [ ! -f "$marker" ]; then touch "$marker"; exit 0; fi; "#,
     );
     fs::write(&tmux, script).unwrap();
     let _probe =

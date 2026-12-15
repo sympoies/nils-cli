@@ -299,6 +299,14 @@ mismatched nickname is `claude-account-broker-invalid-response`.
   a verified stop, the switch retires the stopped runtime's coordination incarnation (its heartbeat
   writer died with it) before resuming, so the resume is not refused as a live prior incarnation.
 
+  After releasing the launch gate, the switch spends up to two seconds checking the replacement.
+  Success requires a new incarnation and advanced generation for the same session, tmux name and
+  conversation, with the requested account applied and the intent cleared. Two live observations
+  must each match the recorded tmux session, pane and process IDs and report `pane_dead=0` in
+  the same sample, with no provider exit. A retained dead pane, timeout or identity mismatch
+  cannot establish a safe stop. A confirmed exit during startup leaves the
+  [activity phase unknown](activity-stream-v1.md#stopped-claude-runtime) and permits explicit recovery.
+
   If the resume still fails and the current runtime is proven stopped, the response is
   `claude-account-switch-resume-failed` (HTTP 422) with `details: {id, session_state: "stopped",
   next_account, cause, recovery}`: the next account is retained with `state: "failed"` and

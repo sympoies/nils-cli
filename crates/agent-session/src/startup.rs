@@ -447,7 +447,7 @@ fn fail_projection(
     write_session_record(context, record)
 }
 
-fn provider_exit_code(context: &CliContext, record: &SessionRecord) -> Option<u8> {
+pub(super) fn provider_exit_code(context: &CliContext, record: &SessionRecord) -> Option<u8> {
     read_bounded_startup_marker(&session_dir(context, &record.id).join(RUNTIME_EXIT_STATUS_FILE))
         .and_then(|value| value.parse::<u8>().ok())
 }

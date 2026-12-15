@@ -1,0 +1,233 @@
+use super::*;
+use crate::session_account::claude_idle::apply_queued;
+use pretty_assertions::{assert_eq, assert_ne};
+use std::time::Instant;
+
+pub(super) fn assert_live(record: &SessionRecord, tmux: &Path) {
+    let timeout = Duration::from_millis(500);
+    assert_eq!(
+        crate::live_status_with_timeout(tmux, &record.tmux_session, timeout),
+        "running"
+    );
+    let identity = crate::persisted_tmux_runtime_identity(record)
+        .unwrap()
+        .unwrap();
+    assert!(crate::tmux_pane_identity_matches(
+        tmux,
+        record,
+        &identity.session_id,
+        &identity.pane_id,
+        identity.pane_pid,
+        timeout,
+    ));
+}
+
+fn queue_then_idle(st: &ServeState, record: &SessionRecord) {
+    let ingest = |id, kind| {
+        crate::activity::ingest_event(
+            &st.context,
+            &record.id,
+            idle_account_event(record, id, kind),
+        )
+        .unwrap();
+    };
+    ingest("start", "turn_started");
+    let queued =
+        crate::session_account::switch(&st.context, &record.id, "beta", None, &st.tmux_bin)
+            .unwrap();
+    assert_eq!(json!(queued)["claude_account"]["next"]["state"], "queued");
+    ingest("done", "turn_completed");
+}
+
+#[test]
+fn vanished_replacement_fails_and_explicit_resume_recovers() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, record, _probe) = idle_account_fixture(&lock, tmp.path());
+    let tmux = &st.tmux_bin;
+    queue_then_idle(&st, &record);
+    // Let the pane exit only after broker provisioning and gate release.
+    let script = fs::read_to_string(tmux).unwrap().replace(
+        "    time.sleep(0.02)",
+        r#"    if os.path.exists(os.path.join(parent, "sessions/idle-switch/coordination/launch-ready")):
+        break
+    time.sleep(0.01)"#,
+    );
+    fs::write(tmux, script).unwrap();
+    let result = apply_queued(&st.context, &record.id, tmux);
+    let failed = load_session_record(&st.context, &record.id).unwrap();
+    assert!(crate::launch_gate_path(tmp.path(), &failed).is_file());
+    assert_ne!(
+        failed.runtime.as_ref().unwrap().launch_id,
+        record.runtime.as_ref().unwrap().launch_id
+    );
+    let account = json!(crate::claude_account::view_for_record(&failed));
+    assert_eq!(account["next"]["state"], "failed");
+    let error = result.unwrap_err();
+    assert_eq!(error.code(), "claude-account-switch-resume-failed");
+    assert_eq!(
+        account["next"]["failure_reason"],
+        error.details().unwrap()["cause"]
+    );
+    assert_eq!(account["next"]["account"], "beta");
+    let view = json!(crate::session_view(&st.context, &failed, None, Some(tmux)));
+    assert_eq!(view["startup"]["state"], "failed");
+    assert_eq!(view["status"], "stopped");
+    assert_eq!(view["turn_state"]["phase"], "unknown");
+    let board = crate::board::project_record(&view, MACHINE, None, false).unwrap();
+    assert_eq!(board["turn_state"]["phase"], "unknown");
+    assert_eq!(
+        board["turn_state"]["diagnostic"]["reason"],
+        "claude_runtime_stopped"
+    );
+
+    apply_queued(&st.context, &record.id, tmux).unwrap();
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("tmux.log"))
+            .unwrap()
+            .matches("new-session")
+            .count(),
+        1
+    );
+    let retry = startup_fixtures::live_resume_tmux(tmp.path(), &tmp.path().join("retry.log"));
+    crate::resume_session_by_id(&st.context, &record.id, &retry).unwrap();
+    let resumed = load_session_record(&st.context, &record.id).unwrap();
+    assert_live(&resumed, &retry);
+    assert_eq!(
+        json!(resumed.provider_resume),
+        json!(record.provider_resume)
+    );
+    let account = json!(crate::claude_account::view_for_record(&resumed));
+    assert_eq!(account["selected_account"], "beta");
+    assert!(account.get("next").is_none());
+}
+
+#[test]
+fn unverified_replacement_never_claims_safe_recovery() {
+    let lock = GlobalStateLock::new();
+    for (probe, fault, expected) in [
+        // remain-on-exit retains all three identifiers even for a dead pane.
+        (
+            "display-message",
+            "pane_dead=1",
+            "restart-identity-unverified",
+        ),
+        (
+            "display-message",
+            "pane_dead=''",
+            "restart-identity-unverified",
+        ),
+        // Change only the second post-gate identity sample.
+        (
+            "display-message",
+            r#"sample="$NILS_TEST_PANE_PARENT/seen-pane"; if [ -f "$sample" ]; then printf '$77\t%%78\t1 0\n'; exit 0; fi; touch "$sample""#,
+            "restart-identity-unverified",
+        ),
+        ("has-session", "exec sleep 10", "session-status-unknown"),
+        (
+            "display-message",
+            "printf '$77\\t%%78\\t1\\n'; exit 0",
+            "restart-identity-unverified",
+        ),
+        (
+            "has-session",
+            r#"echo 1 > "$NILS_TEST_PANE_PARENT/sessions/idle-switch/.runtime-exit-status""#,
+            "runtime-exited-during-startup",
+        ),
+    ] {
+        let (tmp, _runtime) = short_runtime_tempdir(&lock);
+        let (st, _broker, record, _probe) = idle_account_fixture(&lock, tmp.path());
+        queue_then_idle(&st, &record);
+        let tmux = &st.tmux_bin;
+        let script = fs::read_to_string(tmux).unwrap().replace(
+            &format!("{probe}) "),
+            &format!("{probe}) if [ -f \"$NILS_TEST_PANE_PARENT/sessions/idle-switch/coordination/launch-ready\" ]; then {fault}; fi; "),
+        );
+        fs::write(tmux, script).unwrap();
+        let start = Instant::now();
+        let error = apply_queued(&st.context, &record.id, tmux).unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(6));
+        assert_eq!(error.code(), expected);
+        let current = load_session_record(&st.context, &record.id).unwrap();
+        let view = json!(crate::session_view(
+            &st.context,
+            &current,
+            Some("unknown".into()),
+            Some(tmux)
+        ));
+        assert_eq!(view["claude_account"]["next"]["state"], "failed");
+        assert_eq!(
+            view["claude_account"]["next"]["failure_reason"],
+            error.code()
+        );
+        assert_eq!(view["startup"]["state"], "failed");
+        assert_eq!(view["startup"]["retry_safe"], false);
+    }
+}
+
+#[test]
+fn only_matching_late_exit_settles_claude_starting() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, record, _probe) = idle_account_fixture(&lock, tmp.path());
+    queue_then_idle(&st, &record);
+    apply_queued(&st.context, &record.id, &st.tmux_bin).unwrap();
+    let current = load_session_record(&st.context, &record.id).unwrap();
+    let state = || crate::activity::state_for_view(&st.context, &current).unwrap();
+    let starting = state();
+    assert_eq!(starting.phase, crate::activity::TurnPhase::Starting);
+    let mut stale = current.clone();
+    stale.runtime.as_mut().unwrap().generation -= 1;
+    crate::lifecycle::observe_stopped(&st.context, &stale);
+    assert_eq!(state().phase, starting.phase);
+    crate::lifecycle::observe_stopped(&st.context, &current);
+    let exited = state();
+    assert_eq!(exited.phase, crate::activity::TurnPhase::Unknown);
+    assert_eq!(exited.revision, starting.revision);
+    assert_eq!(json!(exited.last_turn), json!(starting.last_turn));
+}
+
+#[test]
+fn queued_drain_observes_cancellation_while_recovery_owns_the_operation() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, record, _probe) = idle_account_fixture(&lock, tmp.path());
+    queue_then_idle(&st, &record);
+    let recovery = crate::coordination::lock_private_store(
+        &st.context,
+        &format!("auth-recovery-{}.lock", record.id),
+    )
+    .unwrap();
+
+    // Recovery can release the record lock during verification. The drain
+    // must still wait for the operation and then re-read the intent.
+    let (started, ready) = std::sync::mpsc::sync_channel(0);
+    std::thread::scope(|scope| {
+        let drain = scope.spawn(|| {
+            started.send(()).unwrap();
+            apply_queued(&st.context, &record.id, &st.tmux_bin)
+        });
+        ready.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        {
+            let _guard =
+                crate::acquire_session_record_lock_timed(&st.context, &record.id, Duration::ZERO)
+                    .unwrap();
+            let mut current = load_session_record(&st.context, &record.id).unwrap();
+            crate::claude_account::queue_next(&mut current, "alpha").unwrap();
+            crate::write_session_record(&st.context, &current).unwrap();
+        }
+        drop(recovery);
+        drain.join().unwrap().unwrap();
+    });
+    let current = load_session_record(&st.context, &record.id).unwrap();
+    assert!(!crate::claude_account::has_queued_next(&current));
+    assert_eq!(
+        current.runtime.unwrap().launch_id,
+        record.runtime.unwrap().launch_id
+    );
+    let log = fs::read_to_string(tmp.path().join("tmux.log")).unwrap_or_default();
+    for action in ["kill-session", "if-shell", "new-session"] {
+        assert!(!log.contains(action), "unexpected {action}");
+    }
+}
