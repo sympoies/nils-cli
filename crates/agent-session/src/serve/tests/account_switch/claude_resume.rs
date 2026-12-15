@@ -106,6 +106,23 @@ fn vanished_replacement_fails_and_explicit_resume_recovers() {
 fn unverified_replacement_never_claims_safe_recovery() {
     let lock = GlobalStateLock::new();
     for (probe, fault, expected) in [
+        // remain-on-exit retains all three identifiers even for a dead pane.
+        (
+            "display-message",
+            "pane_dead=1",
+            "restart-identity-unverified",
+        ),
+        (
+            "display-message",
+            "pane_dead=''",
+            "restart-identity-unverified",
+        ),
+        // Change only the second post-gate identity sample.
+        (
+            "display-message",
+            r#"sample="$NILS_TEST_PANE_PARENT/seen-pane"; if [ -f "$sample" ]; then printf '$77\t%%78\t1 0\n'; exit 0; fi; touch "$sample""#,
+            "restart-identity-unverified",
+        ),
         ("has-session", "exec sleep 10", "session-status-unknown"),
         (
             "display-message",
@@ -168,4 +185,49 @@ fn only_matching_late_exit_settles_claude_starting() {
     assert_eq!(exited.phase, crate::activity::TurnPhase::Unknown);
     assert_eq!(exited.revision, starting.revision);
     assert_eq!(json!(exited.last_turn), json!(starting.last_turn));
+}
+
+#[test]
+fn queued_drain_observes_cancellation_while_recovery_owns_the_operation() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, record, _probe) = idle_account_fixture(&lock, tmp.path());
+    queue_then_idle(&st, &record);
+    let recovery = crate::coordination::lock_private_store(
+        &st.context,
+        &format!("auth-recovery-{}.lock", record.id),
+    )
+    .unwrap();
+
+    // Recovery can release the record lock during verification. The drain
+    // must still wait for the operation and then re-read the intent.
+    let (started, ready) = std::sync::mpsc::sync_channel(0);
+    std::thread::scope(|scope| {
+        let drain = scope.spawn(|| {
+            started.send(()).unwrap();
+            apply_queued(&st.context, &record.id, &st.tmux_bin)
+        });
+        ready.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        {
+            let _guard =
+                crate::acquire_session_record_lock_timed(&st.context, &record.id, Duration::ZERO)
+                    .unwrap();
+            let mut current = load_session_record(&st.context, &record.id).unwrap();
+            crate::claude_account::queue_next(&mut current, "alpha").unwrap();
+            crate::write_session_record(&st.context, &current).unwrap();
+        }
+        drop(recovery);
+        drain.join().unwrap().unwrap();
+    });
+    let current = load_session_record(&st.context, &record.id).unwrap();
+    assert!(!crate::claude_account::has_queued_next(&current));
+    assert_eq!(
+        current.runtime.unwrap().launch_id,
+        record.runtime.unwrap().launch_id
+    );
+    let log = fs::read_to_string(tmp.path().join("tmux.log")).unwrap_or_default();
+    for action in ["kill-session", "if-shell", "new-session"] {
+        assert!(!log.contains(action), "unexpected {action}");
+    }
 }

@@ -75,15 +75,8 @@ pub(super) fn verify(
         } else if !exited {
             // A pane may disappear between has-session and display-message.
             // Recheck absence before classifying that as uncertain cleanup.
-            lost_pane = remaining().is_zero()
-                || !crate::tmux_pane_identity_matches(
-                    tmux,
-                    record,
-                    &identity.session_id,
-                    &identity.pane_id,
-                    identity.pane_pid,
-                    remaining(),
-                );
+            lost_pane =
+                remaining().is_zero() || !live_pane_matches(tmux, record, &identity, remaining());
             exited = crate::startup::provider_exit_code(context, record).is_some();
             if !lost_pane && !exited && seen_live && !remaining().is_zero() {
                 return Ok(());
@@ -108,4 +101,39 @@ fn exit_failure(stopped: bool) -> Failure {
         ),
         stopped,
     }
+}
+
+/// With remain-on-exit, even the original PID can outlive the process in
+/// tmux's metadata. Sample pane_dead and identity in one display-message.
+fn live_pane_matches(
+    tmux: &Path,
+    record: &SessionRecord,
+    identity: &crate::TmuxRuntimeIdentity,
+    timeout: Duration,
+) -> bool {
+    let mut command = std::process::Command::new(tmux);
+    command
+        .env("LC_ALL", "C")
+        .args(["display-message", "-p", "-t"])
+        .arg(crate::managed_tmux_pane_target(&record.tmux_session))
+        .arg(format!(
+            "{} #{{pane_dead}}",
+            crate::TMUX_RUNTIME_IDENTITY_FORMAT
+        ));
+    let Ok(output) = crate::run_output_with_timeout(command, timeout) else {
+        return false;
+    };
+    let Ok(reply) = std::str::from_utf8(&output.stdout) else {
+        return false;
+    };
+    output.status.success()
+        && reply
+            .trim_end()
+            .strip_suffix(" 0")
+            .and_then(crate::parse_tmux_runtime_identity_fields)
+            == Some((
+                identity.session_id.as_str(),
+                identity.pane_id.as_str(),
+                identity.pane_pid,
+            ))
 }

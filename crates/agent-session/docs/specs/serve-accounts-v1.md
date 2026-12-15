@@ -302,8 +302,9 @@ mismatched nickname is `claude-account-broker-invalid-response`.
   After releasing the launch gate, the switch spends up to two seconds checking the replacement.
   Success requires a new incarnation and advanced generation for the same session, tmux name and
   conversation, with the requested account applied and the intent cleared. Two live observations
-  must match the recorded tmux session, pane and process IDs without a provider exit. A timeout or
-  identity mismatch cannot establish a safe stop. A confirmed exit during startup leaves the
+  must each match the recorded tmux session, pane and process IDs and report `pane_dead=0` in
+  the same sample, with no provider exit. A retained dead pane, timeout or identity mismatch
+  cannot establish a safe stop. A confirmed exit during startup leaves the
   [activity phase unknown](activity-stream-v1.md#stopped-claude-runtime) and permits explicit recovery.
 
   If the resume still fails and the current runtime is proven stopped, the response is
