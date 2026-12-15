@@ -256,16 +256,21 @@ pub fn write_atomic(path: &Path, contents: &[u8], mode: u32) -> Result<(), Atomi
                 })?;
                 drop(file);
 
-                replace_file(&tmp_path, path).map_err(|source| AtomicWriteError::ReplaceFile {
-                    from: tmp_path.clone(),
-                    to: path.to_path_buf(),
-                    source,
-                })?;
+                // The test seam runs inside the replace step, so any statement
+                // written after this `?` runs after the hook.
+                replace_file(&tmp_path, path)
+                    .inspect(|()| {
+                        #[cfg(test)]
+                        after_rename_hook(path);
+                    })
+                    .map_err(|source| AtomicWriteError::ReplaceFile {
+                        from: tmp_path.clone(),
+                        to: path.to_path_buf(),
+                        source,
+                    })?;
                 // The rename is the last fallible step: the temp file already
                 // carries `mode`, so an error return means the destination was
                 // not replaced. Only the best-effort fsync below follows.
-                #[cfg(test)]
-                after_rename_hook(path);
                 // Best-effort fsync of the destination directory so the rename
                 // entry itself survives a crash.
                 sync_parent_dir(path);
