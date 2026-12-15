@@ -553,3 +553,56 @@ fn exact_codex_lookup_rechecks_dated_rollout_identity_and_directory() {
     assert!(catalog.direct_session(&history_id).is_none());
     assert!(lookup().is_empty());
 }
+
+#[test]
+fn latest_rejects_replaced_codex_rollout_in_both_caches() {
+    use pretty_assertions::assert_eq;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("sessions");
+    let now = jiff::ZonedDateTime::now();
+    let day = root.join(now.strftime("%Y/%m/%d").to_string());
+    fs::create_dir_all(&day).unwrap();
+    let id = uuid::Uuid::now_v7().to_string();
+    let path = day.join(format!(
+        "rollout-{}-{id}.jsonl",
+        now.strftime("%Y-%m-%dT%H-%M-%S")
+    ));
+    let timestamp = now.timestamp().to_string();
+    let write = |session, text| {
+        fs::write(
+            &path,
+            codex_meta(session, &timestamp) + &codex_user_row(&timestamp, "turn", text),
+        )
+        .unwrap();
+    };
+    write(&id, "original");
+    let catalog = HistoryCatalog::new(
+        vec![HistorySource {
+            provider: "codex".into(),
+            agent_profile: None,
+            root,
+        }],
+        tmp.path().join("archives"),
+        tmp.path().join("stars"),
+    );
+    let listing = catalog.list("test", None, Some("codex"), None, 10).unwrap();
+    let history_id = &listing.sessions[0].id;
+    let exact = catalog
+        .list("test", Some(&id), Some("codex"), None, 10)
+        .unwrap();
+    assert_eq!(&exact.sessions[0].id, history_id);
+    assert!(catalog.direct_session(history_id).is_some());
+    let latest = || {
+        catalog
+            .messages(history_id, None, 10, HistoryMessageDirection::Latest)
+            .map(|page| page.messages[0].text.clone())
+    };
+    assert_eq!(latest().unwrap(), "original");
+    write("other", "replacement conversation");
+    let result = latest();
+    assert!(
+        matches!(result, Err(HistoryError::NotFound)),
+        "expected NotFound, got {result:?}"
+    );
+}

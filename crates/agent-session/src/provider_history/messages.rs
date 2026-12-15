@@ -56,6 +56,15 @@ impl HistoryCatalog {
                     .find(|session| session.id == history_id)
             })
             .ok_or(HistoryError::NotFound)?;
+        // A rejected direct match can still have a row in the cached catalog.
+        // Never read a replacement rollout under the previous session's ID.
+        if direct.is_none()
+            && session.provider == "codex"
+            && nils_provider_resume::read_codex_resumable_session_meta(&session.transcript_path)
+                .is_none_or(|meta| meta.session_id != session.provider_session_id)
+        {
+            return Err(HistoryError::NotFound);
+        }
         if session.agy_session_id.is_some() {
             return self.agy_messages(
                 session,
