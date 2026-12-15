@@ -189,6 +189,10 @@ pub(super) fn read_messages(
                 messages.push(*message);
                 continue;
             }
+            row_classes::Projection::ShellPair(rows) => {
+                messages.extend(*rows);
+                continue;
+            }
             row_classes::Projection::Pending => {
                 return Ok(HistoryMessagesPage {
                     messages,
@@ -370,6 +374,10 @@ fn push_incremental_message_with_notices(
             messages.push(*message);
             return false;
         }
+        row_classes::Projection::ShellPair(rows) => {
+            messages.extend(*rows);
+            return false;
+        }
         row_classes::Projection::Pending => return true,
         row_classes::Projection::Hidden => return false,
         row_classes::Projection::Ordinary => {}
@@ -475,6 +483,10 @@ pub(super) fn push_reverse_message(
     match row_classes::project(session, &value, line_offset, include_parts) {
         row_classes::Projection::Row(message) => {
             messages.push(*message);
+            return;
+        }
+        row_classes::Projection::ShellPair(rows) => {
+            messages.extend((*rows).into_iter().rev());
             return;
         }
         row_classes::Projection::Pending => return,
@@ -1434,7 +1446,7 @@ pub(super) fn read_messages_reverse_from_reader<R: Read + Seek>(
                     notices,
                 );
             }
-            if messages.len() == limit {
+            if messages.len() >= limit {
                 break 'chunks;
             }
             right = newline;
@@ -1505,7 +1517,7 @@ pub(super) fn read_messages_reverse_from_reader<R: Read + Seek>(
     let unread_older = position > 0
         || lower_bound > 0
         || bound_reached
-        || (messages.len() == limit && oldest_offset.is_some_and(|offset| offset > 0));
+        || (messages.len() >= limit && oldest_offset.is_some_and(|offset| offset > 0));
     let continuation =
         oldest_offset.or_else(|| unread_older.then_some(earliest_boundary).flatten());
     let older_cursor = continuation

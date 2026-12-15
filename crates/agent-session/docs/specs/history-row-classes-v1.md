@@ -4,7 +4,8 @@ Design contract for [#3225](https://github.com/sympoies/nils-cli/issues/3225),
 [#3226](https://github.com/sympoies/nils-cli/issues/3226),
 [#3228](https://github.com/sympoies/nils-cli/issues/3228) and, for the
 `shell_command` class,
-[#4623](https://github.com/sympoies/nils-cli/issues/4623). This design and its
+[#4623](https://github.com/sympoies/nils-cli/issues/4623) and
+[#4782](https://github.com/sympoies/nils-cli/issues/4782). This design and its
 [schema fixture](fixtures/history-row-classes-v1.json) precede runtime
 implementation. They do not claim that a released daemon emits these fields.
 The current routes, bearer authorization and cursor grammar are owned by
@@ -19,7 +20,7 @@ these values:
 | `row_class` | Meaning |
 | --- | --- |
 | `runtime_command` | A complete recognized provider runtime command, whoever submitted it. |
-| `shell_command` | One recognized Claude shell-escape (`!cmd`) row: the command or its output. |
+| `shell_command` | One recognized Claude or Codex shell-escape (`!cmd`) row: the command or its output. |
 | `compaction` | One provider-recorded context replacement, with its summary in `text`. |
 | `notice` | A marked notice, an existing daemon notice event, or a precisely recognized machine text form. |
 
@@ -165,6 +166,22 @@ has two outcomes, which the fixture records as `outcome` on each malformed case:
 
 This contract does not change either outcome.
 
+## Codex shell-escape rows
+
+In the bound Codex transcript, an `event_msg` with `source: "user_shell"` on
+the completed execution produces one input row followed by one output row.
+For `exec_command_end` the execution is the payload. For `item_completed`
+it is the `CommandExecution` item. The last argument of the shell invocation
+contains the typed script. Preserve separate stdout and stderr when recorded.
+When only `aggregated_output` is available, put it in stdout and leave stderr
+empty. A start event, a model execution or an absent source adds no shell rows.
+
+Both rows share the event timestamp and physical offset. Append `.0` and `.1`
+to the event id in input and output order. Forward and reverse pages keep
+the pair together, so a page can exceed its requested limit by one row.
+
+## Shell command fields
+
 A recognized row carries a `shell_command` object and no other row does. The
 two shapes are closed: no other keys are allowed.
 
@@ -177,7 +194,7 @@ The `text` of an output row is empty so the output is sent once, in the object.
 A consumer tells the input row from the output row by `shell_command.phase`.
 `text` never contains the raw `<bash-*>` markup. The row keeps `role: "user"`,
 has no `compaction`, carries no images, and has `parts: []` with `parts=v1`.
-The row id is the usual history id and physical offset; the input row and the
+For Claude the row id is the usual history id and physical offset; the input row and the
 output row are two separate rows with their own ids.
 
 `command`, `stdout` and `stderr` are each cut to the first 65,536 Unicode scalar
@@ -185,8 +202,8 @@ values, without trimming. `truncated` is `true` only when `stdout` or `stderr`
 lost characters; exactly 65,536 scalars is `false`. `command` is bounded without
 a flag, and the input row `text` equals the bounded `command`.
 
-Forward, latest/older, live transcript and card-preview projections use the same
-recognizer. Normalized ids, class, text and `shell_command` agree. Neither row
+For Claude, forward, latest/older, live transcript and card-preview projections
+use the same recognizer. Normalized ids, class, text and `shell_command` agree. Neither row
 is a human prompt: neither becomes a prompt event, a submitted-prompt record, a
 `last_prompt`, a first/last-user preview, or title input. The card preview
 reports the newest such row as `last_message` with this class and the same
@@ -202,8 +219,7 @@ shows queue bookkeeping, so only the enqueue is unclassified and is not a row.
 No rule ties it to the later input row, because equal text does not prove it was
 a shell command. The enqueue still counts as a human prompt for acceptance
 matching, last-prompt recovery and the card `last_prompt`, until the next human
-prompt. This class does not fix that. Codex and agy equivalents are out of scope
-until their transcript shapes are confirmed.
+prompt. This class does not fix that. The queue caveat applies only to Claude.
 
 ## Compaction summary and paging
 
@@ -287,7 +303,7 @@ in the daemon. Recognize only logical input or an already-admitted daemon
 notice, after exact provider-wrapper handling, before human preview selection.
 
 Order of classification: admitted compaction metadata, recognized runtime
-command, recognized Claude shell-escape row, valid notice envelope/existing
+command, recognized Claude or Codex shell-escape row, valid notice envelope/existing
 daemon notice event, then the forms below. Invalid or unsupported notice envelopes do not enter text recognition.
 Never search a later line or a quoted region for a marker. A valid envelope's
 unknown syntactically valid kind still has class `notice`; unknown unmarked
