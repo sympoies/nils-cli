@@ -17,6 +17,7 @@ use crate::{
 
 pub(crate) mod auth_recheck;
 pub(crate) mod claude_idle;
+mod claude_resume;
 
 const SHOW_COMMAND: &str = "account-show";
 const SWITCH_COMMAND: &str = "account-switch";
@@ -280,70 +281,113 @@ pub(crate) fn resume_after_switch_stop(
     let stopped = load_session_record(context, id)?;
     let next_account = crate::claude_account::queued_next_account(&stopped);
     let resumed = crate::coordination::retire_after_verified_stop(context, &stopped, tmux_bin)
-        .and_then(|()| crate::resume_session_locked(context, stopped.clone(), tmux_bin));
-    let outcome = resumed.map_err(|cause| {
-        let persist_failure = || -> Result<bool, CliError> {
-            let mut record = load_session_record(context, id)?;
-            crate::claude_account::mark_next_resume_failed(&mut record, &stopped, cause.code())?;
-            let now = jiff::Timestamp::now().to_string();
+        .and_then(|()| {
+            crate::resume_session::resume_runtime(
+                context,
+                stopped.clone(),
+                tmux_bin,
+                crate::provider_continuity::Kind::Resume,
+                |replacement, _, _| {
+                    let verification =
+                        claude_resume::verify(context, &stopped, &replacement, tmux_bin);
+                    (replacement, verification)
+                },
+            )
+        });
+    let mut record = load_session_record(context, id)?;
+    let (cause, safely_stopped) = match resumed {
+        Ok((replacement, verification)) => {
+            crate::ensure_same_session_identity(&replacement, &record)?;
+            match verification {
+                Ok(()) => {
+                    crate::reconcile_owned_startup_projection(context, &mut record, "running");
+                    return Ok((
+                        launch_id(&record),
+                        crate::claude_account::view_for_record(&record),
+                    ));
+                }
+                Err(failure) => (failure.cause, failure.stopped),
+            }
+        }
+        Err(cause) => {
             let safely_stopped = cause.code() != "resume-launch-rollback-failed"
                 && crate::session_status(context, tmux_bin, &record) == "stopped"
                 && match crate::persisted_tmux_runtime_identity(&record) {
                     Ok(Some(identity)) => crate::verify_stopped_tmux_runtime(
-                        tmux_bin, &record.tmux_session, &identity, std::time::Duration::ZERO,
-                    ).is_ok(),
+                        tmux_bin,
+                        &record.tmux_session,
+                        &identity,
+                        std::time::Duration::ZERO,
+                    )
+                    .is_ok(),
                     Ok(None) => crate::runtime_is_proven_never_launched(&record),
                     Err(_) => false,
                 };
-            let started_at = record.runtime.as_ref()
-                .map(|runtime| runtime.started_at.as_str()).unwrap_or(&now);
-            let mut failure = crate::failed_projection(
-                started_at,
-                if safely_stopped { "claude-account-switch-resume-failed" }
-                else { "claude-account-switch-cleanup-incomplete" },
-                "runtime", Some(&now),
-            );
-            if !safely_stopped {
-                crate::store_startup_cleanup(&mut failure, crate::failed_launch_cleanup_from_error(&cause));
-            }
-            crate::store_startup_projection(&mut record, &failure);
-            record.updated_at = now;
-            write_session_record(context, &record)?;
-            Ok(safely_stopped)
-        };
-        let safely_stopped = match persist_failure() {
-            Ok(stopped) => stopped,
-            Err(error) => return CliError::runtime(
-                "claude-account-switch-failure-persist-failed",
-                "the account switch could not resume or persist its failure; inspect the session before retrying",
-                Some(json!({ "id": id, "cause": cause.code(), "persistence_cause": error.code() })),
-            ),
-        };
-        if !safely_stopped {
-            return cause;
+            (cause, safely_stopped)
         }
-        let recovery = format!("{} resume {id}", crate::command_identity::executable());
-        CliError::data(
-            "claude-account-switch-resume-failed",
-            "the account switch stopped the session but could not resume it; \
+    };
+    let mut persist_failure = || -> Result<(), CliError> {
+        let record = &mut record;
+        crate::claude_account::mark_next_resume_failed(record, &stopped, cause.code())?;
+        let now = jiff::Timestamp::now().to_string();
+        let started_at = record
+            .runtime
+            .as_ref()
+            .map(|runtime| runtime.started_at.as_str())
+            .unwrap_or(&now);
+        let mut failure = crate::failed_projection(
+            started_at,
+            if safely_stopped {
+                "claude-account-switch-resume-failed"
+            } else {
+                "claude-account-switch-cleanup-incomplete"
+            },
+            "runtime",
+            Some(&now),
+        );
+        if !safely_stopped {
+            crate::store_startup_cleanup(
+                &mut failure,
+                crate::failed_launch_cleanup_from_error(&cause),
+            );
+        }
+        crate::store_startup_projection(record, &failure);
+        record.updated_at = now;
+        write_session_record(context, record)?;
+        if safely_stopped {
+            crate::lifecycle::observe_stopped(context, record);
+            if launch_id(record) != launch_id(&stopped) {
+                crate::coordination::revoke(context, record)?;
+            }
+        }
+        Ok(())
+    };
+    if let Err(error) = persist_failure() {
+        return Err(CliError::runtime(
+            "claude-account-switch-failure-persist-failed",
+            "the account switch could not resume or persist its failure; inspect the session before retrying",
+            Some(json!({ "id": id, "cause": cause.code(), "persistence_cause": error.code() })),
+        ));
+    }
+    if !safely_stopped {
+        return Err(cause);
+    }
+    let recovery = format!("{} resume {id}", crate::command_identity::executable());
+    Err(CliError::data(
+        "claude-account-switch-resume-failed",
+        "the account switch stopped the session but could not resume it; \
              the next account is marked failed and can be retried by resuming",
-            Some(json!({
-                "id": id,
-                "session_state": "stopped",
-                "next_account": next_account,
-                "cause": cause.code(),
-                "recovery": recovery,
-            })),
-        )
-        .with_hint(format!(
-            "run `{recovery}` (or POST /sessions/{id}/resume) to resume under the queued account"
-        ))
-    })?;
-    let resumed = load_session_record(context, id)?;
-    Ok((
-        outcome.session_incarnation,
-        crate::claude_account::view_for_record(&resumed),
-    ))
+        Some(json!({
+            "id": id,
+            "session_state": "stopped",
+            "next_account": next_account,
+            "cause": cause.code(),
+            "recovery": recovery,
+        })),
+    )
+    .with_hint(format!(
+        "run `{recovery}` (or POST /sessions/{id}/resume) to resume under the queued account"
+    )))
 }
 
 /// Checks every Codex switch passes before any binding or queued intent is

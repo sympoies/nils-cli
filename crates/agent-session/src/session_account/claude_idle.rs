@@ -61,6 +61,10 @@ pub(crate) fn apply_queued_at(
     tmux: &Path,
     now: jiff::Timestamp,
 ) -> Result<(), CliError> {
+    // Match the auth-recovery and failover controllers' lock order. A tick
+    // that waited for a restart must re-read the intent on the new runtime.
+    let _operation =
+        crate::coordination::lock_private_store(context, &format!("auth-recovery-{id}.lock"))?;
     let _lock = crate::acquire_session_record_lock(context, id)?;
     let mut record = load_session_record(context, id)?;
     if record.agent != "claude" || !crate::claude_account::has_queued_next(&record) {

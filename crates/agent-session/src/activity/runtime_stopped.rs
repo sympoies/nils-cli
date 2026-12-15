@@ -1,12 +1,13 @@
 use super::*;
 
-/// Plain Codex has no structured failure completion. An observed runtime exit
-/// ends its working presentation without inventing a provider turn outcome.
+/// An observed exit ends Claude startup or Codex work without inventing a turn outcome.
 /// Apply to control views too: a stopped runtime cannot be an active turn.
 pub(super) fn project(context: &CliContext, record: &SessionRecord, state: &mut TurnState) {
-    if record.agent != "codex" || !matches!(state.phase, TurnPhase::Working | TurnPhase::Unknown) {
-        return;
-    }
+    let reason = match (record.agent.as_str(), &state.phase) {
+        ("codex", TurnPhase::Working | TurnPhase::Unknown) => "codex_runtime_stopped",
+        ("claude", TurnPhase::Starting) => "claude_runtime_stopped",
+        _ => return,
+    };
     // Most live sessions have no exit marker; avoid scanning their lifecycle journal.
     if !context
         .state_dir
@@ -24,7 +25,7 @@ pub(super) fn project(context: &CliContext, record: &SessionRecord, state: &mut 
     state.phase_changed_at = at;
     state.source = runtime_source();
     state.diagnostic = Some(ActivityDiagnosticView {
-        reason: "codex_runtime_stopped".into(),
+        reason: reason.into(),
         extra: Map::new(),
     });
     state.shadow_observation = None;

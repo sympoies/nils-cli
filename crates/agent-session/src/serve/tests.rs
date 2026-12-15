@@ -14899,7 +14899,7 @@ fn claude_stopped_broker_switch_and_failed_switch_retry_preserve_the_conversatio
             ))
             .unwrap();
         }
-        let tmux = resume_tmux(tmp.path(), &tmp.path().join("tmux.log"));
+        let tmux = startup_fixtures::live_resume_tmux(tmp.path(), &tmp.path().join("tmux.log"));
         let script = fs::read_to_string(&tmux).unwrap().replace(
                 r#"if [ -n "$heartbeat" ] && [ -n "$incarnation" ]; then"#,
                 r#"if [ -n "$heartbeat" ] && [ -n "$incarnation" ]; then gate="$(dirname "$heartbeat")/broker-provisioned"; (i=0; while [ ! -f "$gate" ] && [ "$i" -lt 1000 ]; do i=$((i + 1)); sleep 0.01; done; printf '%s:%s\n' "$incarnation" "$(date +%s)" > "$heartbeat"; chmod 600 "$heartbeat") >/dev/null 2>&1 & fi; if false; then"#,
@@ -14950,7 +14950,7 @@ fn claude_switch_resume_retires_the_stopped_incarnation_before_resuming() {
     // Like the real held launch, start the new heartbeat only once the
     // broker gate opens, so the old incarnation's beat is still the one on
     // disk when the resume provisions coordination.
-    let tmux = resume_tmux(tmp.path(), &log);
+    let tmux = startup_fixtures::live_resume_tmux(tmp.path(), &log);
     let script = fs::read_to_string(&tmux).unwrap().replace(
             r#"if [ -n "$heartbeat" ] && [ -n "$incarnation" ]; then"#,
             r#"if [ -n "$heartbeat" ] && [ -n "$incarnation" ]; then gate="$(dirname "$heartbeat")/broker-provisioned"; (i=0; while [ ! -f "$gate" ] && [ "$i" -lt 1000 ]; do i=$((i + 1)); sleep 0.01; done; printf '%s:%s\n' "$incarnation" "$(date +%s)" > "$heartbeat"; chmod 600 "$heartbeat") >/dev/null 2>&1 & fi; if false; then"#,

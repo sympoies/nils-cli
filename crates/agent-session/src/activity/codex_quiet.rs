@@ -48,6 +48,7 @@ pub(crate) fn diagnostic_for_board(fields: &Map<String, Value>) -> Option<Value>
         "completion_evidence_pending"
             | "codex_startup_idle_unverified"
             | "codex_runtime_stopped"
+            | "claude_runtime_stopped"
             | "claude_turn_outcome_unknown"
     ) {
         json!({})

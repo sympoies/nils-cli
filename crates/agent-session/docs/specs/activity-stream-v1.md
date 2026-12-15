@@ -307,6 +307,14 @@ event, exactly as the file path ignores it. Ingestion failures return the file
 path's error code and record the same activity diagnostic. Responses never echo
 the capability or payload.
 
+### Stopped Claude runtime
+
+A Claude runtime can exit after launch but before its first readiness event. While activity is
+`starting`, a successful `exit-observed` for that incarnation and generation projects `phase: unknown`
+and `diagnostic.reason: claude_runtime_stopped` in session, stream and board views. This also applies
+after a successful account switch. The projection preserves turn history and the activity revision.
+It does not override a newer turn or treat an unavailable probe as exit evidence.
+
 ### Stopped Codex runtime
 
 If a Codex turn has no provider completion and lifecycle evidence records a
