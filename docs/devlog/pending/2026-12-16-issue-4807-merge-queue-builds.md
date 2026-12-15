@@ -3,8 +3,8 @@
 
 ### Result
 
-- The main queue runbook records the one-build limit confirmed in the active
-  GitHub ruleset. Each group retains its own macOS validation.
+- The runbook explains how to set and verify a build concurrency of one for
+  the main queue while retaining macOS validation for each group.
 
 ### Why / context
 

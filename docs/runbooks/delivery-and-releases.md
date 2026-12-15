@@ -527,8 +527,8 @@ The Linux full-validation ceiling rounds up 55m30s to 56 minutes. That adds
 [v1.45.0 queue run](https://github.com/sympoies/nils-cli/actions/runs/45961417194)
 and 21m43s from nextest start through job completion in the
 [v1.44.0 validation run](https://github.com/sympoies/nils-cli/actions/runs/45809621111).
-The ceiling remains below the release PR's 60-minute check wait and the merge
-queue's 150-minute check timeout.
+The ceiling stays below the release PR's 60-minute check wait. If the merge
+queue timeout is set to 150 minutes, it also leaves room for runner delays.
 
 The nextest CI profile terminates an individual test after its configured
 10-minute slow-test bound; job limits also catch hung builds or tool installs.
