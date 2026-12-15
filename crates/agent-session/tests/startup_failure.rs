@@ -71,12 +71,16 @@ impl Fixture {
     }
 
     fn start_command(&self) -> Command {
+        self.start_agent("codex")
+    }
+
+    fn start_agent(&self, agent: &str) -> Command {
         let mut command = self.command();
         command
             .args([
                 "start",
                 "--agent",
-                "codex",
+                agent,
                 "--id",
                 "startup-fixture",
                 "--cwd",
@@ -89,6 +93,23 @@ impl Fixture {
             .args(["--format", "json"])
             .stdin(Stdio::null());
         command
+    }
+
+    fn wait_for_exit(&self, agent: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while Command::new(&self.tmux)
+            .args(["has-session", "-t", &format!("hs-{agent}-startup-fixture")])
+            .output()
+            .unwrap()
+            .status
+            .success()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "provider did not exit"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     fn start(&self) -> Output {
@@ -353,20 +374,7 @@ fn normal_exit_after_the_composer_was_ready_remains_successful() {
     assert_eq!(body["data"]["startup"]["state"], "ready");
 
     assert_eq!(output.status.code(), Some(0));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while Command::new(&fixture.tmux)
-        .args(["has-session", "-t", "hs-codex-startup-fixture"])
-        .output()
-        .unwrap()
-        .status
-        .success()
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "provider did not exit"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    fixture.wait_for_exit("codex");
     let listed = fixture
         .command()
         .env("AGENT_SESSION_TMUX_BIN", &fixture.tmux)
@@ -381,6 +389,46 @@ fn normal_exit_after_the_composer_was_ready_remains_successful() {
     let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert_eq!(listed["data"][0]["status"], "stopped");
     assert_eq!(listed["data"][0]["startup"]["state"], "ready");
+}
+
+#[test]
+fn logs_keep_redacted_claude_stderr_after_the_pane_exits() {
+    let fixture = Fixture::new(
+        r#"
+while [ ! -f release ]; do sleep 0.05; done
+printf '%s\n' 'provider configuration unavailable token=fixture-secret' >&2
+exit 1
+"#,
+    );
+    let output = fixture
+        .start_agent("claude")
+        .env("AGENT_SESSION_CODEX_CAPTURE_TIMEOUT_MS", "250")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    fs::write(fixture.dir.path().join("repo/release"), "").unwrap();
+    fixture.wait_for_exit("claude");
+
+    let output = fixture
+        .command()
+        .args(["logs", "startup-fixture", "--tmux-bin"])
+        .arg(&fixture.tmux)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    let logs: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(logs["data"]["source"], "diagnostic", "{logs}");
+    let text = logs["data"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("provider client exited with status 1"),
+        "{text}"
+    );
+    assert!(text.contains("provider configuration unavailable"));
+    assert!(!text.contains("fixture-secret"));
 }
 
 #[test]

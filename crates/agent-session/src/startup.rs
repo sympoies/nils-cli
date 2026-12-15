@@ -493,6 +493,19 @@ fn failure(
     )
 }
 
+pub(super) fn provider_exit_diagnostic(
+    context: &CliContext,
+    record: &SessionRecord,
+    status: u8,
+) -> String {
+    let mut message = format!("provider client exited with status {status}\n");
+    if let Some(tail) = diagnostic_tail(context, record).filter(|text| !text.is_empty()) {
+        message.push_str(&tail);
+        message.push('\n');
+    }
+    message
+}
+
 fn diagnostic_tail(context: &CliContext, record: &SessionRecord) -> Option<String> {
     // Both stderr collectors retain at most 16 KiB. Preserve that context for
     // redaction; the response's smaller suffix limit is applied afterward.

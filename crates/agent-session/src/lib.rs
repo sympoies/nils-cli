@@ -6251,7 +6251,7 @@ fn read_session_log_file(
                 id: record.id.clone(),
                 source: "diagnostic".to_string(),
                 text: tail_lines(
-                    &format!("provider client exited with status {status}\n"),
+                    &startup::provider_exit_diagnostic(context, record, status),
                     tail,
                 ),
             }))
