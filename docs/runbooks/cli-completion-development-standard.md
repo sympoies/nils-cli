@@ -178,7 +178,7 @@ enforcement-metadata tuple (absent means `static`):
 
 - `static` (default): the CLI ships a `clap_complete::generate()`-baked baseline
   committed under `completions/`. The coverage matrix records each CLI's
-  engine; `agent-memory`, `git-cli`, and `secrets` declare `dynamic`.
+  engine; `git-cli` and `secrets` declare `dynamic`.
 - `dynamic`: the CLI opts into `clap_complete::env::CompleteEnv` (behind
   `clap_complete`'s `unstable-dynamic` feature) so it can compute candidates at
   TAB time (worktree names, branches, remotes, tags, live paths) that a static

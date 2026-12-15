@@ -793,9 +793,9 @@ fn dsh_policy_event_supported(
         | Group::PortablePathsScan
         | Group::PreEditIntentGate
         | Group::SemanticCommitBodyGate => event == "PreToolUse",
-        Group::SessionStartHealthcheck
-        | Group::SkillUsageReminder
-        | Group::UserPromptAgentMemory => event == "UserPromptSubmit",
+        Group::SessionStartHealthcheck | Group::SkillUsageReminder | Group::MailboxReminder => {
+            event == "UserPromptSubmit"
+        }
         Group::StopPrePrReminder => event == "Stop",
         Group::AgentActivity => matches!(
             event,
@@ -915,7 +915,6 @@ pub const RUNTIME_HANDLERS: &[(&str, &str)] = &[
     ("stop-finish-line-gate", "stop-finish-line-gate.py"),
     ("stop-pre-pr-reminder", "stop-pre-pr-reminder.sh"),
     ("user-prompt-agent-docs", "user-prompt-agent-docs.sh"),
-    ("user-prompt-agent-memory", "user-prompt-agent-memory.sh"),
 ];
 
 pub fn runtime_handler_filename(id: &str) -> Option<&'static str> {

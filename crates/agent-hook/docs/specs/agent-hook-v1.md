@@ -487,11 +487,7 @@ removal or a strict `$NAME`/`${NAME}` environment reference whose name matches
 `[A-Za-z_][A-Za-z0-9_]*`.
 
 Fragments that cannot be parsed safely remain blocked
-when they name a sensitive key. Startup memory is validated against the exact
-companion schema and byte count, redacted across both shaped credentials and
-generic `token`, `authorization`, or `private_key` labels, and rendered only as one escaped
-`SHARED_AGENT_MEMORY_JSON` string so recalled content cannot terminate its
-untrusted container.
+when they name a sensitive key.
 
 For `block-unsafe-default-delivery`, the engine records an owner-private
 projection of the canonical common Git directory identity and the unambiguous
@@ -585,7 +581,7 @@ The v1 allowlist is:
 `portable-paths-scan`, `pre-edit-intent-gate`, `remote-ssh-advisory`,
 `semantic-commit-body-gate`, `session-start-healthcheck`,
 `skill-usage-reminder`, `stop-finish-line-gate`, `stop-pre-pr-reminder`,
-`user-prompt-agent-docs`, and `user-prompt-agent-memory`.
+and `user-prompt-agent-docs`.
 
 The transitional DSH `pre-edit-intent-gate` binding remains recognized for policy
 compatibility, but requests fail closed with a migration diagnostic. The

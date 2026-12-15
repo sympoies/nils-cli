@@ -76,7 +76,7 @@ fn every_dsh_capability_group_has_exactly_one_tier_with_the_accepted_defaults() 
         DshCapabilityGroup::MemoryWritePrincipleReminder,
         DshCapabilityGroup::SkillUsageReminder,
         DshCapabilityGroup::StopPrePrReminder,
-        DshCapabilityGroup::UserPromptAgentMemory,
+        DshCapabilityGroup::MailboxReminder,
         DshCapabilityGroup::SessionStartHealthcheck,
         DshCapabilityGroup::AgentActivity,
         DshCapabilityGroup::BlockDirectPython,
