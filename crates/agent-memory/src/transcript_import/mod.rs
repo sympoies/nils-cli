@@ -142,12 +142,16 @@ pub fn parse_counted(harness: Harness, files: &[&str], owner: &Owner, redact: Re
         Harness::Claude => claude::parse(files, &mut build, &mut unattributed),
         Harness::Codex => codex::parse(files, &mut build, &mut unattributed),
     };
-    let mut seen = std::collections::HashSet::new();
     // Same id, same text is one record. A `final` with different text stays
     // so it can supersede; other classes keep the first row.
+    let mut ids = std::collections::HashSet::new();
+    let mut finals = std::collections::HashSet::new();
     rows.retain(|row| {
-        let first = seen.insert(row.id.clone());
-        first || (row.cls == "final" && seen.insert(format!("{}\0{}", row.id, row.text)))
+        if row.cls == "final" {
+            finals.insert((row.id.clone(), row.text.clone()))
+        } else {
+            ids.insert(row.id.clone())
+        }
     });
     Parsed { rows, unattributed }
 }
@@ -179,8 +183,12 @@ impl RowBuilder<'_> {
         if draft.text.trim().is_empty() {
             return None;
         }
-        let (capped, truncated) = cap(draft.text);
-        let (text, redactions) = (self.redact)(capped);
+        // Redact the whole text first, then cap the redacted result, so a
+        // secret straddling the cap is never half kept and an expanding
+        // redactor cannot exceed the cap.
+        let (redacted, redactions) = (self.redact)(draft.text);
+        let (text, truncated) = cap(&redacted);
+        let text = text.to_string();
         let agent = draft.cls == "final";
         // Text key: first 16 hex of sha256 of the raw trimmed text, before
         // redaction and truncation.
@@ -200,6 +208,10 @@ impl RowBuilder<'_> {
         } else {
             draft.provider_session_id
         };
+        // The key joins its inputs with `|`; a value containing one is invalid.
+        if key_session.contains('|') || turn_id.contains('|') {
+            return None;
+        }
         Some(Row {
             v: 1,
             id: dedup_key(self.harness, key_session, &component, draft.cls),

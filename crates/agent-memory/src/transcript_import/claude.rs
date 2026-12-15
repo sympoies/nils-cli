@@ -9,11 +9,11 @@ use super::{Draft, Row, RowBuilder, known_stop_reason};
 
 struct Turn {
     id: String,
-    provider: String,
     final_text: Option<Final>,
 }
 
 struct Final {
+    provider: String,
     text: String,
     ts: String,
     uuid: Option<String>,
@@ -66,7 +66,7 @@ pub(super) fn parse(
                 // A copied row keeps its original session; one that does
                 // not state it is skipped and counted, never guessed.
                 flush(&mut turn, build, &mut rows);
-                let Some(provider) = row["sessionId"].as_str() else {
+                let Some(provider) = stated_session(&row) else {
                     *unattributed += 1;
                     continue;
                 };
@@ -83,21 +83,33 @@ pub(super) fn parse(
                 }));
                 turn = Some(Turn {
                     id: key.to_string(),
-                    provider: provider.to_string(),
                     final_text: None,
                 });
             }
             Some("attachment") if row["attachment"]["type"].as_str() == Some("queued_command") => {
+                if row["isMeta"].as_bool() == Some(true)
+                    || row["isCompactSummary"].as_bool() == Some(true)
+                {
+                    continue;
+                }
                 let Some(text) = user_text(&row["attachment"]["prompt"]) else {
                     continue;
                 };
-                // A queued prompt takes the nearest preceding human turn.
-                let Some(turn) = turn.as_ref() else { continue };
+                // A queued prompt inherits only the promptId of the nearest
+                // preceding human turn; its session is its own.
+                let Some(turn) = turn.as_mut() else { continue };
+                let Some(provider) = stated_session(&row) else {
+                    *unattributed += 1;
+                    continue;
+                };
+                // The final answer follows the turn's last human row, so an
+                // answer given before this prompt no longer counts.
+                turn.final_text = None;
                 rows.extend(build.build(Draft {
                     cls: "human",
                     ts,
                     turn_id: &turn.id,
-                    provider_session_id: &turn.provider,
+                    provider_session_id: provider,
                     provider_msg_id: uuid,
                     text: &text,
                     model: None,
@@ -115,7 +127,12 @@ pub(super) fn parse(
                         .find_map(|block| block["text"].as_str().filter(|t| !t.trim().is_empty()))
                 });
                 if let Some(text) = last_text {
+                    let Some(provider) = stated_session(&row) else {
+                        *unattributed += 1;
+                        continue;
+                    };
                     turn.final_text = Some(Final {
+                        provider: provider.to_string(),
                         text: text.to_string(),
                         ts: ts.to_string(),
                         uuid: uuid.map(str::to_string),
@@ -136,7 +153,6 @@ pub(super) fn parse(
 fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder<'_>, rows: &mut Vec<Row>) {
     let Some(Turn {
         id,
-        provider,
         final_text: Some(done),
     }) = turn.take()
     else {
@@ -146,7 +162,7 @@ fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder<'_>, rows: &mut Vec<Row
         cls: "final",
         ts: &done.ts,
         turn_id: &id,
-        provider_session_id: &provider,
+        provider_session_id: &done.provider,
         provider_msg_id: done.uuid.as_deref(),
         text: &done.text,
         model: done.model.as_deref(),
@@ -180,4 +196,10 @@ fn effort(value: &Value) -> Option<String> {
         .as_str()
         .or_else(|| value["level"].as_str())
         .map(str::to_lowercase)
+}
+
+/// The row's own non-empty `sessionId`; a row that does not state one is not
+/// attributed to any session.
+fn stated_session(row: &Value) -> Option<&str> {
+    row["sessionId"].as_str().filter(|id| !id.is_empty())
 }

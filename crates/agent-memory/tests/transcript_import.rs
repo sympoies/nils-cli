@@ -502,3 +502,140 @@ fn ids_match_the_spec_expected_keys() {
         ]
     );
 }
+
+fn user_row(session: &str, prompt: &str, text: &str) -> String {
+    serde_json::json!({"type":"user","uuid":format!("u-{session}-{prompt}"),"sessionId":session,
+        "promptId":prompt,"timestamp":"2026-12-05T10:00:00.000Z",
+        "message":{"role":"user","content":text}})
+    .to_string()
+}
+
+fn assistant_row(session: Option<&str>, uuid: Option<&str>, text: &str) -> String {
+    let mut row = serde_json::json!({"type":"assistant","timestamp":"2026-12-05T10:00:05.000Z",
+        "message":{"model":"claude-test-1","stop_reason":"end_turn","content":[{"type":"text","text":text}]}});
+    if let Some(session) = session {
+        row["sessionId"] = session.into();
+    }
+    if let Some(uuid) = uuid {
+        row["uuid"] = uuid.into();
+    }
+    row.to_string()
+}
+
+fn parse_claude(lines: &[String]) -> agent_memory::transcript_import::Parsed {
+    let text = lines.join("\n");
+    agent_memory::transcript_import::parse_counted(Harness::Claude, &[&text], &owner(), redact)
+}
+
+#[test]
+fn a_secret_across_the_cap_is_redacted_before_truncation() {
+    let marker = "token=sk-fixture-secret-0123456789";
+    let text = format!("{} {marker}", "a".repeat((1 << 20) - 3));
+    let parsed = parse_claude(&[user_row("s1", "p1", &text)]);
+    let row = &parsed.rows[0];
+    assert_eq!(row.redactions, 1);
+    assert!(!row.text.contains("token=sk-"));
+    assert!(row.text.len() <= 1 << 20);
+    assert_eq!(row.truncated, Some(true));
+}
+
+#[test]
+fn ids_with_a_separator_are_rejected_not_collided() {
+    let parsed = parse_claude(&[
+        user_row("a|b", "c", "same text"),
+        user_row("a", "b|c", "same text"),
+    ]);
+    assert!(parsed.rows.is_empty());
+}
+
+#[test]
+fn queued_and_assistant_rows_state_their_own_session() {
+    let queued =
+        serde_json::json!({"type":"attachment","uuid":"q1","timestamp":"2026-12-05T10:00:01.000Z",
+        "attachment":{"type":"queued_command","prompt":"queued no session"}})
+        .to_string();
+    let parsed = parse_claude(&[
+        user_row("s1", "p1", "question"),
+        queued,
+        assistant_row(None, Some("a1"), "answer without session"),
+    ]);
+    assert_eq!(summary(&parsed.rows), vec![pair("human", "question")]);
+    assert_eq!(parsed.unattributed, 2);
+
+    let other = parse_claude(&[
+        user_row("s1", "p1", "question"),
+        assistant_row(Some("s2"), Some("a1"), "answer"),
+    ]);
+    assert_eq!(other.rows[1].id, key("claude", "s2", "p1", "final"));
+}
+
+#[test]
+fn codex_turn_after_bad_session_meta_is_not_assigned_to_a_prior_thread() {
+    let second = [
+        r#"{"type":"session_meta","payload":{"id":null}}"#,
+        r#"{"timestamp":"2026-12-06T08:00:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-9"}}"#,
+        r#"{"timestamp":"2026-12-06T08:00:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"orphan"}}"#,
+    ]
+    .join("\n");
+    let first = text("codex-rollout.jsonl");
+    let parsed = agent_memory::transcript_import::parse_counted(
+        Harness::Codex,
+        &[&first, &second],
+        &owner(),
+        redact,
+    );
+    assert!(parsed.rows.iter().all(|r| r.turn_id != "turn-9"));
+    assert_eq!(parsed.unattributed, 1);
+}
+
+#[test]
+fn meta_attachments_are_not_human_and_a_queued_prompt_drops_the_earlier_answer() {
+    let meta = serde_json::json!({"type":"attachment","uuid":"q1","sessionId":"s1","isMeta":true,
+        "timestamp":"2026-12-05T10:00:01.000Z","attachment":{"type":"queued_command","prompt":"meta queued"}})
+    .to_string();
+    let queued = serde_json::json!({"type":"attachment","uuid":"q2","sessionId":"s1",
+        "timestamp":"2026-12-05T10:00:02.000Z","attachment":{"type":"queued_command","prompt":"real queued"}})
+    .to_string();
+    let parsed = parse_claude(&[
+        user_row("s1", "p1", "question"),
+        assistant_row(Some("s1"), Some("a1"), "answer before the queued prompt"),
+        meta,
+        queued,
+    ]);
+    assert_eq!(
+        summary(&parsed.rows),
+        vec![pair("human", "question"), pair("human", "real queued")]
+    );
+}
+
+#[test]
+fn a_replayed_pair_parses_to_one_human_and_one_final() {
+    let mut human: serde_json::Value =
+        serde_json::from_str(&user_row("s1", "p1", "question")).unwrap();
+    human.as_object_mut().unwrap().remove("uuid");
+    let pair_rows = [human.to_string(), assistant_row(Some("s1"), None, "answer")];
+    let mut lines = pair_rows.to_vec();
+    lines.extend(pair_rows);
+    let parsed = parse_claude(&lines);
+    assert_eq!(parsed.rows.len(), 2);
+}
+
+#[test]
+fn stop_reason_is_null_unless_stated() {
+    let rows = parse(
+        Harness::Codex,
+        &[&text("codex-rollout.jsonl")],
+        &owner(),
+        redact,
+    );
+    assert_eq!(rows[1].stop_reason, None);
+    assert_eq!(rows[4].stop_reason, None);
+    let stated = [
+        r#"{"type":"session_meta","payload":{"id":"t1"}}"#,
+        r#"{"timestamp":"2026-12-06T08:00:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}"#,
+        r#"{"timestamp":"2026-12-06T08:00:01.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","last_agent_message":"cut","stop_reason":"max_tokens"}}"#,
+    ]
+    .join("\n");
+    let rows = parse(Harness::Codex, &[&stated], &owner(), redact);
+    assert_eq!(rows[0].stop_reason.as_deref(), Some("max_tokens"));
+}

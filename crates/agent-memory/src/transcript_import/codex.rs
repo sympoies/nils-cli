@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{Draft, Row, RowBuilder};
+use super::{Draft, Row, RowBuilder, known_stop_reason};
 
 struct Turn {
     id: String,
@@ -10,6 +10,7 @@ struct Turn {
     model: Option<String>,
     effort: Option<String>,
     final_text: Option<(String, String)>,
+    stop_reason: Option<String>,
 }
 
 pub(super) fn parse(
@@ -20,8 +21,19 @@ pub(super) fn parse(
     let mut rows = Vec::new();
     let mut provider = String::new();
     let mut turn: Option<Turn> = None;
+    let mut current_file = 0;
 
-    for line in files.iter().flat_map(|file| file.lines()) {
+    for (file_index, line) in files
+        .iter()
+        .enumerate()
+        .flat_map(|(index, file)| file.lines().map(move |line| (index, line)))
+    {
+        // A new rollout file states its own thread; nothing carries over.
+        if file_index != current_file {
+            current_file = file_index;
+            flush(&mut turn, build, &mut rows);
+            provider.clear();
+        }
         let Ok(row) = serde_json::from_str::<Value>(line) else {
             continue;
         };
@@ -29,9 +41,14 @@ pub(super) fn parse(
         let payload = &row["payload"];
         match (row["type"].as_str(), payload["type"].as_str()) {
             (Some("session_meta"), _) => {
-                if let Some(id) = payload["id"].as_str() {
-                    provider = id.to_string();
-                }
+                // Invalid metadata clears the thread: later turns are skipped
+                // and counted until a valid thread is stated.
+                flush(&mut turn, build, &mut rows);
+                provider = payload["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or_default()
+                    .to_string();
             }
             (Some("event_msg"), Some("task_started")) => {
                 flush(&mut turn, build, &mut rows);
@@ -83,6 +100,8 @@ pub(super) fn parse(
                     && !text.trim().is_empty()
                 {
                     turn.final_text = Some((text.to_string(), ts.to_string()));
+                    turn.stop_reason =
+                        known_stop_reason(payload["stop_reason"].as_str()).map(str::to_string);
                 }
             }
             _ => {}
@@ -106,6 +125,7 @@ fn new_turn(id: Option<&str>, provider: &str, unattributed: &mut usize) -> Optio
         model: None,
         effort: None,
         final_text: None,
+        stop_reason: None,
     })
 }
 
@@ -116,6 +136,7 @@ fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder<'_>, rows: &mut Vec<Row
         model,
         effort,
         final_text: Some((text, ts)),
+        stop_reason,
     }) = turn.take()
     else {
         return;
@@ -129,6 +150,6 @@ fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder<'_>, rows: &mut Vec<Row
         text: &text,
         model: model.as_deref(),
         effort: effort.as_deref(),
-        stop_reason: Some("end_turn"),
+        stop_reason: stop_reason.as_deref(),
     }));
 }
