@@ -174,9 +174,6 @@ are optional: omit the whole section rather than leaving a placeholder in it.
 
 <!-- devlog-pending-index -->
 
-- [2026-12-13-guarded-terminal-wrap](pending/2026-12-13-guarded-terminal-wrap.md)
-- [2026-12-13-issue-4453-idle-boundary-named-refusal](pending/2026-12-13-issue-4453-idle-boundary-named-refusal.md)
-- [2026-12-13-issue-4551-board-native-notice-verdict](pending/2026-12-13-issue-4551-board-native-notice-verdict.md)
-- [2026-12-13-issue-4553-wrapped-composer-proof](pending/2026-12-13-issue-4553-wrapped-composer-proof.md)
-- [2026-12-13-issue-4601-coalescing-receipt-status](pending/2026-12-13-issue-4601-coalescing-receipt-status.md)
-- [2026-12-13-issue-4686-refs-to](pending/2026-12-13-issue-4686-refs-to.md)
+- [2026-12-15-issue-4546-read-cache-generation-isolation](pending/2026-12-15-issue-4546-read-cache-generation-isolation.md)
+- [2026-12-15-issue-4732-transcript-import](pending/2026-12-15-issue-4732-transcript-import.md)
+- [2026-12-15-issue-4760-macos-capacity-retry-waves](pending/2026-12-15-issue-4760-macos-capacity-retry-waves.md)
