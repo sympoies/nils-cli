@@ -142,8 +142,24 @@ fn refused_git_option(arg: &str) -> bool {
                 .iter()
                 .any(|option| option.starts_with("--") && option.starts_with(&name));
     }
-    arg.strip_prefix('-')
-        .is_some_and(|short| short.contains(['x', 'O']))
+    // The letters up to the first other character; a path after them is an
+    // attached value, checked as an operand.
+    arg.strip_prefix('-').is_some_and(|short| {
+        short
+            .chars()
+            .take_while(char::is_ascii_alphabetic)
+            .any(|letter| matches!(letter, 'x' | 'O'))
+    })
+}
+
+/// An argument and, for an attached short option such as `-F/path`, the text
+/// after the option letter must each stay inside the roots.
+fn operand_within_roots(arg: &str, roots: &[PathBuf]) -> bool {
+    let attached = arg
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'))
+        .and_then(|rest| rest.char_indices().nth(1).map(|(at, _)| &rest[at..]));
+    within_roots(arg, roots) && attached.is_none_or(|value| within_roots(value, roots))
 }
 
 /// A path-like operand (also the value of `--option=value`) must stay inside
@@ -184,7 +200,7 @@ fn classify_git(args: &[String], roots: &[PathBuf]) -> Result<Class, &'static st
     if rest.iter().any(|arg| refused_git_option(arg)) {
         return Err("git-option-refused");
     }
-    if !rest.iter().all(|arg| within_roots(arg, roots)) {
+    if !rest.iter().all(|arg| operand_within_roots(arg, roots)) {
         return Err("path-outside-workspace");
     }
     Ok(Class::Git(subcommand.clone()))
@@ -206,7 +222,7 @@ pub(super) fn classify(
     match words.split_first() {
         Some((program, rest)) if program == "git" => classify_git(rest, roots),
         Some((program, rest)) if program == "forge-cli" => {
-            if rest.iter().all(|arg| within_roots(arg, roots)) {
+            if rest.iter().all(|arg| operand_within_roots(arg, roots)) {
                 Ok(Class::ForgeCli)
             } else {
                 Err("path-outside-workspace")
@@ -272,6 +288,22 @@ fn read_declaration(path: &Path) -> Option<String> {
     (text.len() as u64 <= VALIDATION_LIMIT).then_some(text)
 }
 
+/// `decide` reads only the command line and an optional working directory. A
+/// request carrying anything else, or a directory outside the roots, is not
+/// understood and so not approved.
+fn input_understood(raw: &Value, roots: &[PathBuf]) -> bool {
+    let Some(input) = raw.as_object() else {
+        return false;
+    };
+    input.iter().all(|(key, value)| match key.as_str() {
+        "CommandLine" => value.is_string(),
+        "Cwd" => value
+            .as_str()
+            .is_some_and(|dir| Path::new(dir).is_absolute() && within_roots(dir, roots)),
+        _ => false,
+    })
+}
+
 pub(super) struct Policy {
     inbox_read: Option<String>,
     validation: Vec<String>,
@@ -318,21 +350,24 @@ impl Policy {
         let command = params["toolCall"]["rawInput"]["CommandLine"].as_str();
         let option =
             permission::inbox_read_option(message, conversation, self.inbox_read.as_deref());
-        let (verdict, reason, program, subcommand) = if option.is_some() {
-            (true, "inbox-read", Some("agent-session"), None)
-        } else if params["sessionId"].as_str() != Some(conversation) {
-            (false, "other-conversation", None, None)
-        } else if params["toolCall"]["kind"] != "execute" {
-            (false, "not-execute", None, None)
-        } else {
-            match command.map(|command| classify(command, &self.validation, &self.roots)) {
-                Some(Ok(Class::Git(sub))) => (true, "allowlisted", Some("git"), Some(sub)),
-                Some(Ok(Class::ForgeCli)) => (true, "allowlisted", Some("forge-cli"), None),
-                Some(Ok(Class::Validation)) => (true, "validation", Some("validation"), None),
-                Some(Err(reason)) => (false, reason, None, None),
-                None => (false, "no-command", None, None),
-            }
-        };
+        let (verdict, reason, program, subcommand) =
+            if !input_understood(&params["toolCall"]["rawInput"], &self.roots) {
+                (false, "unexpected-input", None, None)
+            } else if option.is_some() {
+                (true, "inbox-read", Some("agent-session"), None)
+            } else if params["sessionId"].as_str() != Some(conversation) {
+                (false, "other-conversation", None, None)
+            } else if params["toolCall"]["kind"] != "execute" {
+                (false, "not-execute", None, None)
+            } else {
+                match command.map(|command| classify(command, &self.validation, &self.roots)) {
+                    Some(Ok(Class::Git(sub))) => (true, "allowlisted", Some("git"), Some(sub)),
+                    Some(Ok(Class::ForgeCli)) => (true, "allowlisted", Some("forge-cli"), None),
+                    Some(Ok(Class::Validation)) => (true, "validation", Some("validation"), None),
+                    Some(Err(reason)) => (false, reason, None, None),
+                    None => (false, "no-command", None, None),
+                }
+            };
         let option = option.or_else(|| {
             verdict
                 .then(|| single_allow_option(&params["options"]))

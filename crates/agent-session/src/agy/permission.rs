@@ -1,9 +1,9 @@
-//! The one permission the restricted profile grants: the recipient's own
-//! mailbox read.
+//! The recipient's own mailbox read, the first permission the restricted
+//! profile grants.
 //!
-//! Every other permission request is rejected. The read is allowed once, and
-//! only when the request is an `execute` for exactly the trusted helper's
-//! recipient-scoped inbox command, so arbitrary shell execution stays off.
+//! The read is allowed once, and only when the request is an `execute` for
+//! exactly the trusted helper's recipient-scoped inbox command. The scoped
+//! delivery commands are decided in `approval`; everything else is rejected.
 
 use serde_json::Value;
 

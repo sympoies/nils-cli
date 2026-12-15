@@ -134,6 +134,10 @@ fn path_operands_must_stay_inside_the_workspace() {
         "forge-cli pr comment 1 --body-file file:///etc/hostname",
         "git diff /etc/hostname",
         "git show /work/repo-other/x",
+        "git commit -F/etc/hostname",
+        "git grep -f/etc/hostname x",
+        "git commit -F../outside.md",
+        "git commit -F ../outside.md",
     ] {
         assert_eq!(
             classify(line, &[]).is_err(),
@@ -145,6 +149,8 @@ fn path_operands_must_stay_inside_the_workspace() {
         "forge-cli pr comment 1 --body-file notes/body.md",
         "forge-cli pr comment 1 --body-file /work/repo/notes/body.md",
         "forge-cli pr comment 1 --body-file=/work/repo/body.md",
+        "git commit -F/work/repo/message.txt",
+        "git log -n3",
     ] {
         assert_eq!(
             classify(line, &[]).is_ok(),

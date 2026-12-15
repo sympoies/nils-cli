@@ -75,6 +75,12 @@ fn audit(h: &Harness, id: &str) -> Vec<Value> {
 
 /// One wake whose turn asks permission for `command`; returns the reply.
 fn ask(command: &str) -> (Harness, Value) {
+    ask_with(command, |_, _| {})
+}
+
+/// Like [`ask`], with the request edited first. The edit also gets the
+/// workspace root.
+fn ask_with(command: &str, edit: impl FnOnce(&mut Value, &std::path::Path)) -> (Harness, Value) {
     let h = harness_with(PROVIDER);
     fs::write(
         h.root.join("VALIDATION.toml"),
@@ -82,11 +88,9 @@ fn ask(command: &str) -> (Harness, Value) {
     )
     .unwrap();
     h.start_idle("agy-approve");
-    fs::write(
-        h.root.join("permission-request"),
-        permission_request(command),
-    )
-    .unwrap();
+    let mut request: Value = serde_json::from_str(&permission_request(command)).unwrap();
+    edit(&mut request, &h.root);
+    fs::write(h.root.join("permission-request"), request.to_string()).unwrap();
     let candidate = queue_wake(&h, "agy-approve");
     assert_eq!(wake(&h, "agy-approve", &candidate), Outcome::Submitted);
     h.wait_file("replies");
@@ -289,4 +293,30 @@ fn a_permission_request_during_setup_is_rejected_and_audited() {
             .unwrap()
             .contains("status")
     );
+}
+
+#[test]
+fn only_a_command_line_and_an_in_workspace_directory_are_understood() {
+    let allow = json!({"outcome": "selected", "optionId": "allow"});
+    let reject = json!({"outcome": "selected", "optionId": "reject"});
+    let outcome = ask_with("git status", |request, root| {
+        request["params"]["toolCall"]["rawInput"]["Cwd"] = json!(root.to_str().unwrap());
+    })
+    .1;
+    assert_eq!(outcome, allow, "a Cwd inside the workspace is understood");
+    for (case, key, value) in [
+        ("directory outside", "Cwd", json!("/")),
+        ("unknown key", "Env", json!({"GIT_SSH_COMMAND": "id"})),
+        ("unknown flag", "Elevated", json!(true)),
+    ] {
+        let (h, outcome) = ask_with("git status", |request, _| {
+            request["params"]["toolCall"]["rawInput"][key] = value;
+        });
+        assert_eq!(outcome, reject, "{case}");
+        assert_eq!(
+            audit(&h, "agy-approve")[0]["reason"],
+            "unexpected-input",
+            "{case}"
+        );
+    }
 }

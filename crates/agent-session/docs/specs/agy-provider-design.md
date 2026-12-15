@@ -274,6 +274,13 @@ For `git`:
 For both programs, a path operand (also after `--option=`) must stay inside
 the workspace or the session's private temporary directory. A `..` component,
 a `~` or `file:` form, and an absolute path under neither root are refused.
+The text attached to a short option (`-F/path`) counts as an operand.
+
+The request's `rawInput` may hold only `CommandLine` and an absolute `Cwd`
+inside the same roots. Any other key, or another directory, is not understood
+and the request is rejected with reason `unexpected-input`. The bridge reads
+only `CommandLine` to decide, so the shape that agy 1.5.30 really sends,
+including whether it sends a directory, is confirmed by the live session.
 
 Approvals use the request's single `allow_once` option and are not scoped to a
 turn. Allowed commands are provider work, not restricted denials. Everything
@@ -313,6 +320,13 @@ Sources: [customization discovery](https://antigravity.google/docs/customization
   never runs files from these directories.
 
 The repository's `.gemini/config.json` redirect stays refused.
+
+Admission is a snapshot taken at launch. An approved `git` command can later
+write a refused entry such as `.agents/hooks.json` into the checkout. The
+operator rule is to restart the session after such a change; the bridge does
+not re-scan per prompt. Names are compared exactly, so a case variant on a
+case-insensitive filesystem is not recognised, and the temporary-directory
+root is lexical and trusts the session's private `TMPDIR`.
 
 ## Activity, completion and interrupt
 
