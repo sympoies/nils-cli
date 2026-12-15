@@ -288,7 +288,7 @@ fn prompt_segment_renders_one_cached_line_for_the_active_account() {
 }
 
 #[test]
-fn a_failed_file_install_leaves_the_previous_login() {
+fn a_failed_use_leaves_the_previous_login() {
     let env = Env::new();
     fs::write(env.token(), TOKEN_A).unwrap();
     env.run(&["auth", "save", "alpha"]);
@@ -300,14 +300,13 @@ fn a_failed_file_install_leaves_the_previous_login() {
     assert!(save_beta.status().unwrap().success());
     fs::write(env.token(), TOKEN_A).unwrap();
 
-    // The token directory cannot be written, so the install fails.
-    let token_dir = env.token().parent().unwrap().to_path_buf();
-    fs::set_permissions(&token_dir, fs::Permissions::from_mode(0o500)).unwrap();
+    // The previous login cannot be kept restorable, so nothing is installed.
+    fs::set_permissions(env.secrets(), fs::Permissions::from_mode(0o500)).unwrap();
     let (code, value) = env.json(&["auth", "use", "beta"]);
-    fs::set_permissions(&token_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(env.secrets(), fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         (code, value["error"]["code"].clone()),
-        (1, "login-write-failed".into())
+        (1, "save-write-failed".into())
     );
     assert_eq!(fs::read_to_string(env.token()).unwrap(), TOKEN_A);
 }

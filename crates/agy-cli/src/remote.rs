@@ -17,8 +17,6 @@ use std::time::Duration;
 use crate::account::AUTH_SCHEMA_VERSION;
 use crate::store::{self, Login};
 
-/// Fields of the `token` object a replica may hold: no `refresh_token`.
-const TOKEN_FIELDS: [&str; 4] = ["access_token", "token_type", "expiry", "expires_in"];
 /// Top-level non-secret fields kept next to `token`.
 const META_FIELDS: [&str; 2] = ["auth_method", "id_token_email"];
 
@@ -45,30 +43,50 @@ impl AccessOnlyAdapter for AgyRemote {
     }
 
     fn has_access_token(&self, value: &Value) -> bool {
-        value
-            .pointer("/token/access_token")
-            .and_then(Value::as_str)
-            .is_some_and(|token| !token.is_empty())
+        usable(value)
     }
 }
 
-/// Keep only the allowlisted access fields; everything else, including any
-/// refresh token, is dropped.
+/// A sanitized login is usable when it has a non-empty access token and a
+/// valid expiry.
+fn usable(value: &Value) -> bool {
+    value
+        .pointer("/token/access_token")
+        .and_then(Value::as_str)
+        .is_some_and(|token| !token.is_empty())
+        && remaining_seconds(value).is_some()
+}
+
+/// Keep only allowlisted fields of the expected scalar type; anything else,
+/// including a refresh token nested in another field, is dropped. The expiry is
+/// re-emitted from its parsed form, so no input string is echoed unparsed.
 fn sanitize(value: Value) -> Value {
-    let Value::Object(mut object) = value else {
+    let Value::Object(object) = value else {
         return Value::Object(Map::new());
     };
     let mut sanitized = Map::new();
-    if let Some(Value::Object(mut token)) = object.remove("token") {
-        let kept: Map<String, Value> = TOKEN_FIELDS
-            .iter()
-            .filter_map(|key| token.remove(*key).map(|value| (key.to_string(), value)))
-            .collect();
+    if let Some(token) = object.get("token").and_then(Value::as_object) {
+        let mut kept = Map::new();
+        for key in ["access_token", "token_type"] {
+            if let Some(Value::String(text)) = token.get(key) {
+                kept.insert(key.to_string(), Value::String(text.clone()));
+            }
+        }
+        if let Some(expiry) = token
+            .get("expiry")
+            .and_then(Value::as_str)
+            .and_then(|text| text.parse::<jiff::Timestamp>().ok())
+        {
+            kept.insert("expiry".to_string(), Value::String(expiry.to_string()));
+        }
+        if let Some(seconds) = token.get("expires_in").and_then(Value::as_i64) {
+            kept.insert("expires_in".to_string(), Value::from(seconds));
+        }
         sanitized.insert("token".to_string(), Value::Object(kept));
     }
     for key in META_FIELDS {
-        if let Some(value) = object.remove(key) {
-            sanitized.insert(key.to_string(), value);
+        if let Some(Value::String(text)) = object.get(key) {
+            sanitized.insert(key.to_string(), Value::String(text.clone()));
         }
     }
     Value::Object(sanitized)
@@ -81,13 +99,21 @@ fn remaining_seconds(payload: &Value) -> Option<i64> {
     Some(expiry.as_second() - jiff::Timestamp::now().as_second())
 }
 
-fn read_live_json() -> Result<Value, &'static str> {
+/// The live login reduced to its access-only fields.
+fn read_live_access() -> Result<Value, &'static str> {
     let live = match store::read_live() {
         Ok(Some(live)) => live,
         Ok(None) => return Err("agy is not logged in"),
         Err(_) => return Err("the live login could not be read"),
     };
-    serde_json::from_slice(&live.payload).map_err(|_| "the live login is not valid JSON")
+    let value =
+        serde_json::from_slice(&live.payload).map_err(|_| "the live login is not valid JSON")?;
+    let access = sanitize(value);
+    if usable(&access) {
+        Ok(access)
+    } else {
+        Err("the live login has no usable access token and expiry")
+    }
 }
 
 /// Print the live login's access-only payload for SSH transport.
@@ -104,27 +130,24 @@ pub fn export(access_only: bool, margin: i64) -> i32 {
         eprintln!("agy-remote-export: --access-only is required");
         return accounts::EXIT_USAGE;
     }
-    let mut live = match read_live_json() {
+    let expiring = |value: &Value| remaining_seconds(value).is_some_and(|left| left < margin);
+    let mut access = match read_live_access() {
         Ok(value) => value,
         Err(message) => return fail(message),
     };
-    if remaining_seconds(&live).is_some_and(|left| left < margin) {
+    if expiring(&access) {
         let _ = crate::invoke_within(&["usage", "--json"], REFRESH_DEADLINE);
-        live = match read_live_json() {
+        access = match read_live_access() {
             Ok(value) => value,
             Err(message) => return fail(message),
         };
-        if remaining_seconds(&live).is_some_and(|left| left < margin) {
+        if expiring(&access) {
             return fail(
                 "authority login expired or expiring; sign in with agy on the authority host",
             );
         }
     }
-    let payload = sanitize(live);
-    if !AgyRemote.has_access_token(&payload) {
-        return fail("the live login has no access token");
-    }
-    println!("{payload}");
+    println!("{access}");
     0
 }
 
@@ -161,6 +184,10 @@ pub fn pull(ssh: &str, access_only: bool, write_active: bool, output_json: bool)
     if !write_active {
         return usage("write-active-required", "--write-active is required");
     }
+    let before = match store::read_live() {
+        Ok(live) => live.map(|login| login.payload),
+        Err(error) => return out.fail(error.code, error.message, None, error.exit),
+    };
     let export = match remote::fetch_access_only(&AgyRemote, ssh, &RemoteSelector::Current, false) {
         Ok(export) => export,
         Err(failure) => {
@@ -172,6 +199,20 @@ pub fn pull(ssh: &str, access_only: bool, write_active: bool, output_json: bool)
             );
         }
     };
+    // Something else (agy refreshing, another pull) replaced the login while we
+    // fetched; installing now would silently discard that update.
+    match store::read_live() {
+        Ok(ref live) if live.as_ref().map(|login| &login.payload) == before.as_ref() => {}
+        Ok(_) => {
+            return out.fail(
+                "login-changed-during-pull",
+                "agy-remote-pull: the live login changed during the pull; run it again",
+                None,
+                1,
+            );
+        }
+        Err(error) => return out.fail(error.code, error.message, None, error.exit),
+    }
     let expires_at = export
         .value
         .pointer("/token/expiry")

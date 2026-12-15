@@ -61,8 +61,8 @@ JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 - `auth save <name> [--yes]` stores the live login; an existing profile needs `--yes`.
 - `auth use <name|name.json|email|local-part>` first writes a refreshed live
   login back to its profile, keeps the previous login as
-  `.previous-login.json`, installs the profile and verifies it, restoring the
-  previous login on failure. A profile in the old v1 format, which could hold a
+  `.previous-login.json` and installs the profile with one atomic replace, so a
+  failed use leaves the previous login untouched. A profile in the old v1 format, which could hold a
   Keychain login, is refused with `profile-outdated`; sign in with agy and run
   `auth save` again. A login agy kept in the Keychain is not read, so sign in
   again once the file store is forced.
@@ -92,11 +92,12 @@ short window.
 One host is the refresh authority; replicas hold an access-only copy.
 
 - `auth remote export --access-only` prints one JSON line built from the live
-  login with an allowlist: `token.access_token`, `token.token_type`,
-  `token.expiry`, `token.expires_in`, `auth_method` and `id_token_email`.
-  `token.refresh_token` and every other field are dropped. Without
-  `--access-only` it exits 64; a missing login, invalid JSON or no access token
-  exits 1. agy refreshes its login only when it runs, so an idle authority holds
+  login with an allowlist of scalar fields: `token.access_token`,
+  `token.token_type`, `token.expiry`, `token.expires_in`, `auth_method` and
+  `id_token_email`. A field of another type, `token.refresh_token` and every
+  other field are dropped, and the expiry is re-emitted from its parsed RFC 3339
+  form. Without `--access-only` it exits 64; a missing login, invalid JSON or no
+  access token with a valid expiry exits 1. agy refreshes its login only when it runs, so an idle authority holds
   an expired token: when the token expires within `--margin` seconds (default
   600), export first runs `agy usage --json` (30 second deadline) to refresh it.
   If the token is still expiring it exits 1 without output ("authority login
@@ -104,10 +105,13 @@ One host is the refresh authority; replicas hold an access-only copy.
   tokens last about an hour, so replicas pull again before expiry.
 - `auth remote pull --ssh <host> --access-only --write-active [--format json]`
   runs `ssh <host> agy-cli auth remote export --access-only` through the shared
-  provider transport, re-applies the allowlist, requires an access token and
-  installs the result as the live login with one atomic replace at mode 600.
-  The pull never reads the previous login, so it cannot race an agy refresh: the
-  last complete write wins and no partial file is visible. Missing flags and an
+  provider transport, re-applies the allowlist, requires an access token with a
+  valid expiry and installs the result as the live login with one atomic replace
+  at mode 600 in a 0700 token directory (created or tightened). Atomic replace
+  prevents torn reads but does not serialize writers, so pull compares the live
+  login before and after the fetch and refuses with `login-changed-during-pull`
+  when it changed; a write between that check and the replace is not detected.
+  Missing flags and an
   invalid host exit 64. The result (`agy-cli.auth.v1`) has `ssh`, `auth_file`,
   `expires_at` and `has_refresh_token` (always false). No token value is printed.
 

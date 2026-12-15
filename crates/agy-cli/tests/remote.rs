@@ -27,12 +27,13 @@ impl Env {
         // Drops the host and runs the remote command as the authority.
         script(
             &p.join("bin/ssh"),
-            "#!/bin/sh\nshift\nHOME=\"$AUTHORITY_HOME\" exec \"$@\"\n",
+            "#!/bin/sh\nshift\n[ -n \"$FAKE_EXPORT\" ] && exec cat \"$FAKE_EXPORT\"\nHOME=\"$AUTHORITY_HOME\" \"$@\"\nrc=$?\n[ -n \"$TOUCH_ON_EXIT\" ] && printf concurrent > \"$TOUCH_ON_EXIT\"\nexit $rc\n",
         );
         script(
             &p.join("bin/agy"),
             "#!/bin/sh\nprintf '%s' \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" > \"$HOME/storage-env\"\ncase \"$1\" in --version) echo 1.5.30 ;; usage) [ -f \"$HOME/refreshed\" ] && cp \"$HOME/refreshed\" \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"; echo '{}' ;; esac\n",
         );
+        fs::create_dir_all(p.join("fresh")).unwrap();
         for home in ["authority", "replica"] {
             fs::create_dir_all(p.join(home).join(".gemini/antigravity-cli")).unwrap();
         }
@@ -51,9 +52,14 @@ impl Env {
     }
 
     fn run(&self, home: &str, args: &[&str]) -> (i32, String, String) {
+        self.run_env(home, args, &[])
+    }
+
+    fn run_env(&self, home: &str, args: &[&str], extra: &[(&str, &str)]) -> (i32, String, String) {
         let p = self.dir.path();
         let out = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
             .env_clear()
+            .envs(extra.iter().copied())
             .env("PATH", format!("{}:/usr/bin:/bin", p.join("bin").display()))
             .env("HOME", p.join(home))
             .env("AUTHORITY_HOME", p.join("authority"))
@@ -263,4 +269,108 @@ fn export_refreshes_an_expired_login_first_or_refuses_it() {
     let payload: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(payload["token"]["access_token"], ACCESS);
     assert!(!stdout.contains(REFRESH));
+}
+
+const PULL: [&str; 7] = [
+    "auth",
+    "remote",
+    "pull",
+    "--ssh",
+    "authority",
+    "--access-only",
+    "--write-active",
+];
+
+#[test]
+fn export_keeps_only_scalar_fields_and_a_parsed_expiry() {
+    let env = Env::new();
+    let mut login = authority_login();
+    login["auth_method"] = json!({"refresh_token": REFRESH});
+    login["id_token_email"] = json!(5);
+    login["token"]["expiry"] = json!("2099-01-01T01:00:00+01:00");
+    env.login("authority", &login);
+    let (code, stdout, _) = env.run("authority", &["auth", "remote", "export", "--access-only"]);
+    assert_eq!(code, 0);
+    assert!(!stdout.contains(REFRESH));
+    let payload: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(payload.get("auth_method").is_none() && payload.get("id_token_email").is_none());
+    assert_eq!(payload["token"]["expiry"], "2099-01-01T00:00:00Z");
+
+    login["token"]["expiry"] = json!("marker-not-a-date");
+    env.login("authority", &login);
+    let (code, stdout, stderr) =
+        env.run("authority", &["auth", "remote", "export", "--access-only"]);
+    assert_eq!((code, stdout.as_str()), (1, ""));
+    assert!(!stderr.contains("marker-not-a-date"));
+}
+
+#[test]
+fn pull_sanitizes_a_hostile_remote_payload() {
+    let env = Env::new();
+    let fake = env.dir.path().join("fake-export");
+    let mut hostile = authority_login();
+    hostile["auth_method"] = json!({"refresh_token": REFRESH});
+    hostile["token"]["expiry"] = json!("marker-not-a-date");
+    fs::write(&fake, serde_json::to_vec(&hostile).unwrap()).unwrap();
+    let extra = [("FAKE_EXPORT", fake.to_str().unwrap())];
+    let (code, stdout, stderr) = env.run_env(
+        "replica",
+        &[PULL.as_slice(), &["--format", "json"]].concat(),
+        &extra,
+    );
+    assert_eq!(code, 1);
+    assert!(!format!("{stdout}{stderr}").contains("marker-not-a-date"));
+    assert!(!env.token("replica").exists());
+
+    hostile["token"]["expiry"] = json!("2099-01-01T01:00:00+01:00");
+    fs::write(&fake, serde_json::to_vec(&hostile).unwrap()).unwrap();
+    let (code, stdout, _) = env.run_env(
+        "replica",
+        &[PULL.as_slice(), &["--format", "json"]].concat(),
+        &extra,
+    );
+    assert_eq!(code, 0);
+    let installed = fs::read_to_string(env.token("replica")).unwrap();
+    assert!(!installed.contains(REFRESH) && !installed.contains("auth_method"));
+    let value: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(value["result"]["expires_at"], "2099-01-01T00:00:00Z");
+}
+
+#[test]
+fn pull_refuses_to_replace_a_login_that_changed_during_the_fetch() {
+    let env = Env::new();
+    env.login("authority", &authority_login());
+    env.login(
+        "replica",
+        &json!({"token": {"access_token": "fixture-old"}}),
+    );
+    let token = env.token("replica");
+    let extra = [("TOUCH_ON_EXIT", token.to_str().unwrap())];
+    let (code, stdout, _) = env.run_env(
+        "replica",
+        &[PULL.as_slice(), &["--format", "json"]].concat(),
+        &extra,
+    );
+    assert_eq!(code, 1);
+    let value: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(value["error"]["code"], "login-changed-during-pull");
+    assert_eq!(fs::read_to_string(&token).unwrap(), "concurrent");
+}
+
+#[test]
+fn pull_keeps_the_token_directory_private() {
+    let env = Env::new();
+    env.login("authority", &authority_login());
+    let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+    // A missing token directory is created private.
+    assert_eq!(env.run("fresh", &PULL).0, 0);
+    assert_eq!(mode(env.token("fresh").parent().unwrap()), 0o700);
+
+    // An existing permissive token directory is tightened.
+    let dir = env.token("replica").parent().unwrap().to_path_buf();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(env.run("replica", &PULL).0, 0);
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&env.token("replica")), 0o600);
 }
