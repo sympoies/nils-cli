@@ -17,23 +17,30 @@ const STATE: &str = "not-attached";
 const STATE_ATTACHED: &str = "attached";
 const STATE_MOUNTED_NOT_READY: &str = "mounted-not-ready";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Reason {
     HostRuleDisabled,
     ProviderVersionUnsupported,
     ProviderVersionUnreadable,
+    /// A reason this build does not name, kept verbatim from the record. An
+    /// older build may have recorded a reason since renamed (#4277): the
+    /// record still states not-attached and reports what it recorded, and the
+    /// reason is a launch/configuration absence like `HostRuleDisabled`, not
+    /// a version problem.
+    Unrecognized(String),
 }
 
 impl Reason {
-    fn as_str(self) -> &'static str {
+    fn as_str(&self) -> &str {
         match self {
             Self::HostRuleDisabled => "host-rule-disabled",
             Self::ProviderVersionUnsupported => "provider-version-unsupported",
             Self::ProviderVersionUnreadable => "provider-version-unreadable",
+            Self::Unrecognized(text) => text,
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    fn parse(text: &str) -> Self {
         [
             Self::HostRuleDisabled,
             Self::ProviderVersionUnsupported,
@@ -41,10 +48,11 @@ impl Reason {
         ]
         .into_iter()
         .find(|reason| reason.as_str() == text)
+        .unwrap_or_else(|| Self::Unrecognized(text.to_owned()))
     }
 
-    fn version_related(self) -> bool {
-        self != Self::HostRuleDisabled
+    fn version_related(&self) -> bool {
+        !matches!(self, Self::HostRuleDisabled | Self::Unrecognized(_))
     }
 }
 
@@ -101,7 +109,7 @@ fn read(context: &CliContext, session: &SessionRecord) -> Option<Recorded> {
     let status: Status =
         serde_json::from_slice(&runtime::private_read(&dir.join("attach.json"), 4096).ok()?)
             .ok()?;
-    let reason = Reason::parse(&status.reason)?;
+    let reason = Reason::parse(&status.reason);
     let provider_version = match status.provider_version.as_deref() {
         Some(text) => Some(Version::parse(text)?),
         None => None,
@@ -122,7 +130,7 @@ fn read(context: &CliContext, session: &SessionRecord) -> Option<Recorded> {
 pub(crate) struct Diagnostic {
     state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<&'static str>,
+    reason: Option<String>,
 }
 
 pub(crate) fn diagnostic(context: &CliContext, session: &SessionRecord) -> Option<Diagnostic> {
@@ -131,7 +139,7 @@ pub(crate) fn diagnostic(context: &CliContext, session: &SessionRecord) -> Optio
     }
     read(context, session).map(|recorded| Diagnostic {
         state: STATE,
-        reason: Some(recorded.reason.as_str()),
+        reason: Some(recorded.reason.as_str().to_owned()),
     })
 }
 
@@ -146,7 +154,7 @@ pub(crate) fn verdict(context: &CliContext, session: &SessionRecord) -> Option<D
     if let Some(recorded) = read(context, session) {
         return Some(Diagnostic {
             state: STATE,
-            reason: Some(recorded.reason.as_str()),
+            reason: Some(recorded.reason.as_str().to_owned()),
         });
     }
     crate::coordination::incarnation(session).ok()?;
@@ -164,21 +172,22 @@ pub(crate) fn verdict(context: &CliContext, session: &SessionRecord) -> Option<D
     };
     Some(Diagnostic {
         state: STATE_MOUNTED_NOT_READY,
-        reason: Some(reason),
+        reason: Some(reason.to_owned()),
     })
 }
 
 impl Diagnostic {
     pub(crate) fn text(&self) -> String {
-        match self.reason {
+        match &self.reason {
             Some(reason) => format!("native_notice: {} ({reason})\n", self.state),
             None => format!("native_notice: {}\n", self.state),
         }
     }
 }
 
-/// A known launch/configuration absence permits the mailbox's guarded text
-/// wake. Unavailable readiness permits only the same guarded wake.
+/// A recorded launch/configuration absence permits the mailbox's guarded text
+/// wake, including a reason an older build recorded verbatim. Unavailable
+/// readiness permits only the same guarded wake.
 pub(crate) fn mailbox_text_reason(
     context: &CliContext,
     session: &SessionRecord,
@@ -191,7 +200,7 @@ pub(crate) fn mailbox_text_reason(
     }
     if let Some(recorded) = read(context, session) {
         return Some(match recorded.reason {
-            Reason::HostRuleDisabled => "notice-receiver-not-attached",
+            Reason::HostRuleDisabled | Reason::Unrecognized(_) => "notice-receiver-not-attached",
             Reason::ProviderVersionUnsupported | Reason::ProviderVersionUnreadable => {
                 "notice-provider-unsupported"
             }
