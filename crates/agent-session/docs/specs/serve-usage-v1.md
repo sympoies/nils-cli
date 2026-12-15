@@ -8,14 +8,15 @@ Part of [Serve API v1](serve-api-v1.md). Its scope and shared rules also apply h
 
 `GET /usage/v1`, `POST /codex/reset/v1`, and `POST /claude/reset/v1` serve
 provider usage, the earned Codex rate-limit reset, and the Claude limit
-resets from the `codex-cli` and `claude-cli` provider CLIs on `PATH`, so a console edge needs no separate host helper. All three require the
-server bearer, like every other authenticated route. Their response shapes
+resets from the `codex-cli`, `claude-cli`, and (usage only) `agy-cli` provider CLIs on `PATH`, so a
+console edge needs no separate host helper. All three require the server bearer, like every other authenticated route. Their response shapes
 match what a console edge already parses from the helpers they replace; the
 synthetic fixtures under `tests/fixtures/usage-v1/` pin that projection.
 
 **Usage.** The optional `providers` query parameter selects a comma-separated subset of
-`codex,claude`, for example `?providers=codex&refresh=1`. Only selected slots are
-read and refreshed. Without it, both providers are returned in the usual order.
+`codex,claude,agy`, for example `?providers=codex&refresh=1`. Only selected slots are
+read and refreshed. Without it, `codex` and `claude` are returned in the usual order; `agy` is
+returned only when selected, so the default response and its provider calls are unchanged.
 Empty or unknown names return `400 invalid-query` with the allowed values.
 
 `GET /usage/v1` returns the ordinary serve envelope with
@@ -77,13 +78,31 @@ Empty or unknown names return `400 invalid-query` with the allowed values.
   successful result without windows remains `ok: true` and stale with a fixed `note`. A successful
   no-window result may use the helper's cached fallback; these cached results are stale and their windows
   are hidden because the helper does not expose the cache timestamp.
+- Agy contributes one entry from `agy-cli usage --format json` (schema `cli.agy-cli.usage.v1`) when
+  selected with `?providers=agy`, with the same entry and window shape. `agy-cli` reports only the
+  active agy login, so the entry has `account: "active"`, `label: "Agy"`, and `reset_credits: null`;
+  per-profile entries follow once `agy-cli` can list profiles. Window labels follow the Codex grammar
+  (`Weekly` or a duration such as `5h`); `key`, `label`, and `window_minutes` derive from it and
+  `resets_at` comes from the CLI. Other labels are dropped, so raw agy text never reaches a response.
+  AI credits are never read, projected, or enabled, and reading usage starts no paid request.
+- An agy failure is an explicit unknown state, never an empty window list that reads as 0
+  percent: `ok: false`, `stale: true`, `windows: []`, `updated_at: null`, with a fixed `error` and
+  `note` and one of these `reason_code` values:
+  `auth_required` ("Sign in to Agy to view usage.", agy not signed in),
+  `service_unavailable` ("Agy is not installed." when `agy` or `agy-cli` is missing; otherwise "Agy
+  usage is unavailable right now." for a read failure, malformed output, or an unexpected schema), or
+  `timeout`. `account` is null when `agy-cli` failed to run, timed out, or returned an unusable
+  document (a read error), and `"active"` otherwise. A successful read with no usable windows is `ok: true`, `stale: true` with the note "Agy
+  usage returned no windows.". The slot uses the same caching as Codex. The synthetic
+  `agy-usage-*.json` CLI outputs and `edge-usage-agy*.json` projections under
+  `tests/fixtures/usage-v1/` pin the success and unknown shapes.
 - A helper can fail to run, time out after 30 seconds, or return an unusable
   document. If the provider has no earlier success, or its last success is
   600 seconds old or more, it is then reported as one entry with
   `account: null`, `stale: true`, and a `reason_code` of `service_unavailable`,
   `timeout`, or the helper's own classified reason. That entry replaces any
   per-account entries because the helper did not provide a usable account
-  inventory. Both providers mark it `ok: false` and include a fixed `error`.
+  inventory. Codex and Claude mark it `ok: false` and include a fixed `error`.
 - `reason_code` is always `null` or one of `auth_required`, `auth_expired`,
   `billing_past_due`, `subscription_inactive`, `organization_disabled`,
   `permission_denied`, `rate_limited`, `service_unavailable`, `timeout`, or

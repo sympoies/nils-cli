@@ -22,6 +22,8 @@ use nils_common::provider_usage::ProviderUsageReason;
 use serde_json::{Map, Number, Value, json};
 use tokio::sync::watch;
 
+mod agy;
+
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UsageV1Query {
@@ -33,6 +35,7 @@ pub(crate) struct UsageOptions {
     force: bool,
     codex: bool,
     claude: bool,
+    agy: bool,
 }
 
 impl UsageV1Query {
@@ -42,12 +45,13 @@ impl UsageV1Query {
             Some("1") => true,
             _ => return None,
         };
-        let (mut codex, mut claude) = (false, false);
+        let (mut codex, mut claude, mut agy) = (false, false, false);
         if let Some(providers) = self.providers {
             for provider in providers.split(',') {
                 match provider {
                     "codex" => codex = true,
                     "claude" => claude = true,
+                    "agy" => agy = true,
                     _ => return None,
                 }
             }
@@ -58,6 +62,7 @@ impl UsageV1Query {
             force,
             codex,
             claude,
+            agy,
         })
     }
 }
@@ -141,6 +146,7 @@ const CLAUDE_RESET_CLI_CODES: &[(&str, bool)] = &[
 enum Provider {
     Codex,
     Claude,
+    Agy,
 }
 
 impl Provider {
@@ -148,6 +154,7 @@ impl Provider {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Agy => "agy",
         }
     }
 
@@ -155,6 +162,7 @@ impl Provider {
         match self {
             Self::Codex => "Codex",
             Self::Claude => "Claude",
+            Self::Agy => "Agy",
         }
     }
 
@@ -162,6 +170,7 @@ impl Provider {
         match self {
             Self::Codex => "Refreshing Codex usage; showing the last completed result.",
             Self::Claude => "Refreshing Claude usage; showing the last completed result.",
+            Self::Agy => "Refreshing Agy usage; showing the last completed result.",
         }
     }
 
@@ -173,6 +182,7 @@ impl Provider {
             Self::Claude => {
                 "Claude usage refresh failed; showing the last completed result until retry."
             }
+            Self::Agy => "Agy usage refresh failed; showing the last completed result until retry.",
         }
     }
 
@@ -180,6 +190,7 @@ impl Provider {
         match self {
             Self::Codex => "Codex usage is loading.",
             Self::Claude => "Claude usage is loading.",
+            Self::Agy => "Agy usage is loading.",
         }
     }
 
@@ -187,6 +198,7 @@ impl Provider {
         match self {
             Self::Codex => "Codex usage is unavailable right now.",
             Self::Claude => "Couldn't fetch live Claude usage right now.",
+            Self::Agy => "Agy usage is unavailable right now.",
         }
     }
 }
@@ -199,6 +211,7 @@ const CLAUDE_NOTE_NO_WINDOWS: &str = "Claude usage returned no windows.";
 fn reason_message(provider: Provider, reason: ProviderUsageReason) -> &'static str {
     use ProviderUsageReason as R;
     match (provider, reason) {
+        (Provider::Agy, reason) => agy::reason_message(reason),
         (Provider::Codex, R::AuthRequired) => "Sign in to Codex to view usage.",
         (Provider::Claude, R::AuthRequired) => "Sign in to Claude to view usage.",
         (Provider::Codex, R::AuthExpired) => "Your Codex sign-in has expired. Sign in again.",
@@ -312,11 +325,17 @@ impl Entry {
         }
         self.stale = true;
         self.windows.clear();
-        self.note = self
+        let reason_note = self
             .reason
-            .map(|reason| reason_message(self.provider, reason))
-            .or(self.note)
-            .or(Some(self.provider.expired_note()));
+            .map(|reason| reason_message(self.provider, reason));
+        // Agy keeps its own fixed note (for example "not installed"); Codex and
+        // Claude notes follow their reason.
+        self.note = if self.provider == Provider::Agy {
+            self.note.or(reason_note)
+        } else {
+            reason_note.or(self.note)
+        }
+        .or(Some(self.provider.expired_note()));
     }
 
     fn to_json(&self) -> Value {
@@ -1004,6 +1023,7 @@ impl Slot {
                 let refresh = std::panic::catch_unwind(|| match slot.provider {
                     Provider::Codex => refresh_codex(slot.usage_only),
                     Provider::Claude => refresh_claude(),
+                    Provider::Agy => agy::refresh(),
                 })
                 .unwrap_or(Refresh::Failed(ProviderUsageReason::ServiceUnavailable));
                 if !slot.complete(refresh) {
@@ -1131,6 +1151,7 @@ pub(crate) struct UsageService {
     codex: Arc<Slot>,
     codex_usage_only: Option<Arc<Slot>>,
     claude: Arc<Slot>,
+    agy: Arc<Slot>,
     reset_accounts: Vec<String>,
     claude_reset_accounts: Vec<String>,
     resets: ResetLog<CodexOutcome>,
@@ -1219,6 +1240,7 @@ impl UsageService {
                 == Ok("1"))
             .then(|| Slot::with_usage_only(Provider::Codex, refresh_interval, true)),
             claude: Slot::new(Provider::Claude, refresh_interval),
+            agy: Slot::new(Provider::Agy, refresh_interval),
             reset_accounts: reset_allowlist(RESET_ACCOUNTS_ENV),
             claude_reset_accounts: reset_allowlist(CLAUDE_RESET_ACCOUNTS_ENV),
             resets: Arc::new(tokio::sync::Mutex::new(VecDeque::new())),
@@ -1228,7 +1250,7 @@ impl UsageService {
 
     /// `data.usage` for `GET /usage/v1`: Codex accounts, then Claude.
     pub(crate) async fn snapshot(&self, options: UsageOptions) -> Value {
-        let (codex, claude) = tokio::join!(
+        let (codex, claude, agy) = tokio::join!(
             async {
                 if options.codex {
                     self.codex_usage_only
@@ -1247,8 +1269,15 @@ impl UsageService {
                     Vec::new()
                 }
             },
+            async {
+                if options.agy {
+                    self.agy.read(options.force, REFRESH_WAIT).await
+                } else {
+                    Vec::new()
+                }
+            },
         );
-        usage_json(&codex, &claude)
+        usage_json(&codex, &claude, &agy)
     }
 
     async fn snapshot_with(&self, force_codex: bool, force_claude: bool, wait: Duration) -> Value {
@@ -1256,7 +1285,7 @@ impl UsageService {
             self.codex.read(force_codex, wait),
             self.claude.read(force_claude, wait)
         );
-        usage_json(&codex, &claude)
+        usage_json(&codex, &claude, &[])
     }
 
     /// `POST /codex/reset/v1`: consume one earned reset for an allowlisted
@@ -1305,7 +1334,7 @@ impl UsageService {
                     self.codex.read_after(target, wait),
                     self.claude.read(false, wait)
                 );
-                usage_json(&codex, &claude)
+                usage_json(&codex, &claude, &[])
             }
             None => self.snapshot_with(false, false, wait).await,
         };
@@ -1370,8 +1399,13 @@ impl UsageService {
     }
 }
 
-fn usage_json(codex: &[Entry], claude: &[Entry]) -> Value {
-    let providers: Vec<Value> = codex.iter().chain(claude).map(Entry::to_json).collect();
+fn usage_json(codex: &[Entry], claude: &[Entry], agy: &[Entry]) -> Value {
+    let providers: Vec<Value> = codex
+        .iter()
+        .chain(claude)
+        .chain(agy)
+        .map(Entry::to_json)
+        .collect();
     json!({ "schema_version": USAGE_SCHEMA_VERSION, "providers": providers })
 }
 

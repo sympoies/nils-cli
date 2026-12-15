@@ -1,0 +1,16 @@
+[
+  {
+    "provider": "agy",
+    "account": "active",
+    "label": "Agy",
+    "ok": false,
+    "stale": true,
+    "plan": null,
+    "windows": [],
+    "updated_at": null,
+    "note": "Sign in to Agy to view usage.",
+    "error": "Sign in to Agy to view usage.",
+    "reason_code": "auth_required",
+    "reset_credits": null
+  }
+]
