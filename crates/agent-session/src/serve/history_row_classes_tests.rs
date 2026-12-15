@@ -1541,8 +1541,11 @@ async fn codex_shell_command_only_classifies_user_execution() {
         .collect::<Vec<_>>();
     assert_eq!(cases.len(), 2);
     assert_eq!(cases[0]["content"], cases[1]["content"]);
+    let echo = "<user_shell_command>\n<command>\necho hello\n</command>\n<result>\nExit code: 0\nDuration: 1.0000 seconds\nOutput:\nhello\nwarning\n</result>\n</user_shell_command>";
     let records = [
         cases[0]["content"].clone(),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":echo}]}}),
+        user("codex", echo),
         json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{}","call_id":"agent"}}),
         codex_execution("agent", "model", ""),
         json!({"type":"response_item","payload":{"type":"function_call_output","output":"model","call_id":"agent"}}),
@@ -1550,7 +1553,8 @@ async fn codex_shell_command_only_classifies_user_execution() {
     let f = Fixture::new("codex", &records);
     for reverse in [false, true] {
         let rows = f.all(reverse, true).await;
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[2]["text"], echo);
         assert_ne!(rows[0]["id"], rows[1]["id"]);
         for (row, case) in rows.iter().zip(&cases) {
             for key in ["role", "row_class", "text", "shell_command"] {
@@ -1597,4 +1601,17 @@ async fn codex_shell_command_completed_item_uses_aggregated_output() {
         rows[1]["shell_command"],
         json!({"phase":"output","stdout":"hello\n","stderr":"","truncated":false})
     );
+}
+
+#[tokio::test]
+async fn codex_shell_command_uses_aggregate_only_when_both_streams_are_empty() {
+    let mut cleared = codex_execution("user_shell", "", "");
+    cleared["payload"]["aggregated_output"] = json!("combined");
+    let mut error = codex_execution("user_shell", "", "warning");
+    error["payload"]["aggregated_output"] = json!("warning");
+    let f = Fixture::new("codex", &[cleared, error]);
+    let rows = f.all(false, false).await;
+    assert_eq!(rows[1]["shell_command"]["stdout"], "combined");
+    assert_eq!(rows[3]["shell_command"]["stdout"], "");
+    assert_eq!(rows[3]["shell_command"]["stderr"], "warning");
 }

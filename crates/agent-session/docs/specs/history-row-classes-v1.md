@@ -173,8 +173,10 @@ the completed execution produces one input row followed by one output row.
 For `exec_command_end` the execution is the payload. For `item_completed`
 it is the `CommandExecution` item. The last argument of the shell invocation
 contains the typed script. Preserve separate stdout and stderr when recorded.
-When only `aggregated_output` is available, put it in stdout and leave stderr
-empty. A start event, a model execution or an absent source adds no shell rows.
+When both streams are empty or absent, use `aggregated_output` as stdout.
+Suppress the adjacent Codex `<user_shell_command>` context message for the
+same command when it lacks content item metadata. Keep typed user messages.
+A start event, a model execution or an absent source adds no shell rows.
 
 Both rows share the event timestamp and physical offset. Append `.0` and `.1`
 to the event id in input and output order. Forward and reverse pages keep

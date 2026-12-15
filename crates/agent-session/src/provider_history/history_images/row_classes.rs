@@ -30,9 +30,9 @@ pub(super) fn project(
         return projection;
     }
     if session.provider == "codex"
-        && let Some(rows) = codex_shell::project(session, value, offset, parts)
+        && let Some(projection) = codex_shell::project(session, value, offset, parts)
     {
-        return Projection::ShellPair(Box::new(rows));
+        return projection;
     }
     let summary = match session.provider.as_str() {
         "codex" if value["type"] == "compacted" => value

@@ -1,12 +1,7 @@
 //! One completed user shell execution occupies one physical cursor position.
 use super::*;
 
-pub(super) fn project(
-    session: &HistorySession,
-    value: &Value,
-    offset: u64,
-    parts: bool,
-) -> Option<[HistoryMessage; 2]> {
+fn execution(value: &Value) -> Option<(&Value, &str)> {
     if value["type"] != "event_msg" {
         return None;
     }
@@ -22,15 +17,65 @@ pub(super) fn project(
     }
     // Codex wraps the typed command in shell argv, with the script last.
     let script = execution["command"].as_array()?.last()?.as_str()?;
+    Some((execution, script))
+}
+
+// Codex 0.120 also records a context message immediately after the execution.
+// Read across page boundaries only for an exact, unclassified shell wrapper.
+fn companion(session: &HistorySession, value: &Value, offset: u64) -> Option<Projection> {
+    let payload = &value["payload"];
+    if payload["type"] != "message"
+        || payload["role"] != "user"
+        || payload
+            .pointer("/internal_chat_message_metadata_passthrough/content_item_kinds")
+            .is_some()
+    {
+        return None;
+    }
+    let [part] = payload["content"].as_array()?.as_slice() else {
+        return None;
+    };
+    if part["type"] != "input_text" {
+        return None;
+    }
+    let body = part["text"]
+        .as_str()?
+        .strip_prefix("<user_shell_command>\n<command>\n")?
+        .strip_suffix("\n</result>\n</user_shell_command>")?;
+    let start = offset.saturating_sub(MAX_LINE_BYTES as u64 + 1);
+    let mut file = fs::File::open(&session.transcript_path).ok()?;
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = vec![0; (offset - start) as usize];
+    file.read_exact(&mut bytes).ok()?;
+    let line = bytes.strip_suffix(b"\n")?.rsplit(|b| *b == b'\n').next()?;
+    let previous: Value = serde_json::from_slice(line).ok()?;
+    let (_, script) = execution(&previous)?;
+    body.strip_prefix(script)?
+        .strip_prefix("\n</command>\n<result>\nExit code: ")?;
+    Some(Projection::Hidden)
+}
+
+pub(super) fn project(
+    session: &HistorySession,
+    value: &Value,
+    offset: u64,
+    parts: bool,
+) -> Option<Projection> {
+    if value["type"] == "response_item" {
+        return companion(session, value, offset);
+    }
+    let (execution, script) = execution(value)?;
     let (command, _) = classes::bounded_text(script);
-    let (stdout, stdout_cut) = classes::bounded_text(
-        execution["stdout"]
-            .as_str()
-            .or_else(|| execution["aggregated_output"].as_str())
-            .unwrap_or_default(),
-    );
-    let (stderr, stderr_cut) =
-        classes::bounded_text(execution["stderr"].as_str().unwrap_or_default());
+    let stdout = execution["stdout"].as_str().unwrap_or_default();
+    let stderr = execution["stderr"].as_str().unwrap_or_default();
+    // Extended rollouts can clear both strings while retaining the aggregate.
+    let stdout = if stdout.is_empty() && stderr.is_empty() {
+        execution["aggregated_output"].as_str().unwrap_or_default()
+    } else {
+        stdout
+    };
+    let (stdout, stdout_cut) = classes::bounded_text(stdout);
+    let (stderr, stderr_cut) = classes::bounded_text(stderr);
     let row = |index, shell| HistoryMessage {
         id: format!("{}-{offset}.{index}", session.id),
         paging_offset: offset,
@@ -42,7 +87,7 @@ pub(super) fn project(
         parts: parts.then(Vec::new),
         ..Default::default()
     };
-    Some([
+    Some(Projection::ShellPair(Box::new([
         row(0, ShellCommand::Input { command }),
         row(
             1,
@@ -52,5 +97,5 @@ pub(super) fn project(
                 truncated: stdout_cut || stderr_cut,
             },
         ),
-    ])
+    ])))
 }
