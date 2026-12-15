@@ -1,5 +1,15 @@
 use super::*;
 
+pub(super) fn clear_claude_provider_env(lock: &GlobalStateLock) -> [EnvGuard; 4] {
+    [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+    ]
+    .map(|key| EnvGuard::remove(lock, key))
+}
+
 #[tokio::test]
 async fn launch_env_create_matches_cli_for_all_provider_profiles() {
     let lock = GlobalStateLock::new();
