@@ -639,3 +639,14 @@ fn stop_reason_is_null_unless_stated() {
     let rows = parse(Harness::Codex, &[&stated], &owner(), redact);
     assert_eq!(rows[0].stop_reason.as_deref(), Some("max_tokens"));
 }
+
+#[test]
+fn an_unattributed_later_answer_discards_the_earlier_candidate() {
+    let parsed = parse_claude(&[
+        user_row("s1", "p1", "question"),
+        assistant_row(Some("s1"), Some("a1"), "tool preamble"),
+        assistant_row(None, Some("a2"), "later answer with no session"),
+    ]);
+    assert_eq!(summary(&parsed.rows), vec![pair("human", "question")]);
+    assert_eq!(parsed.unattributed, 1);
+}

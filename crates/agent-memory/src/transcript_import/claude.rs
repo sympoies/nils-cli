@@ -129,6 +129,9 @@ pub(super) fn parse(
                 if let Some(text) = last_text {
                     let Some(provider) = stated_session(&row) else {
                         *unattributed += 1;
+                        // The skipped text is the newer answer; keeping the
+                        // earlier one would promote text from before it.
+                        turn.final_text = None;
                         continue;
                     };
                     turn.final_text = Some(Final {
