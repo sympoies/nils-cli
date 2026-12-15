@@ -23,6 +23,6 @@
     { "id": "session-start-healthcheck", "migration_task": "3.3", "tier": "reminder" },
     { "id": "skill-usage-reminder", "migration_task": "3.3", "tier": "reminder" },
     { "id": "stop-pre-pr-reminder", "migration_task": "3.3", "tier": "reminder" },
-    { "id": "user-prompt-agent-memory", "migration_task": "3.3", "tier": "reminder" }
+    { "id": "mailbox-reminder", "migration_task": "3.3", "tier": "reminder" }
   ]
 }
