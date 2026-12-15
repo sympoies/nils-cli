@@ -296,7 +296,25 @@ fn a_permission_request_during_setup_is_rejected_and_audited() {
 }
 
 #[test]
-fn only_a_command_line_and_an_in_workspace_directory_are_understood() {
+fn observed_execute_input_allows_git_and_the_recipients_inbox_read() {
+    let inbox = crate::coordination::mailbox_read_command("agy-approve").expect("trusted helper");
+    for command in ["git status", inbox.as_str()] {
+        let (h, outcome) = ask_with(command, |request, _| {
+            let input = &mut request["params"]["toolCall"]["rawInput"];
+            input["WaitMsBeforeAsync"] = json!(500);
+            input["toolSummary"] = json!("Read status");
+        });
+        assert_eq!(
+            outcome,
+            json!({"outcome": "selected", "optionId": "allow"}),
+            "{:?}",
+            audit(&h, "agy-approve")
+        );
+    }
+}
+
+#[test]
+fn execute_input_checks_the_directory_and_rejects_unknown_or_mistyped_fields() {
     let allow = json!({"outcome": "selected", "optionId": "allow"});
     let reject = json!({"outcome": "selected", "optionId": "reject"});
     let outcome = ask_with("git status", |request, root| {
@@ -306,6 +324,8 @@ fn only_a_command_line_and_an_in_workspace_directory_are_understood() {
     assert_eq!(outcome, allow, "a Cwd inside the workspace is understood");
     for (case, key, value) in [
         ("directory outside", "Cwd", json!("/")),
+        ("invalid wait", "WaitMsBeforeAsync", json!("500")),
+        ("invalid summary", "toolSummary", json!(false)),
         ("unknown key", "Env", json!({"GIT_SSH_COMMAND": "id"})),
         ("unknown flag", "Elevated", json!(true)),
     ] {

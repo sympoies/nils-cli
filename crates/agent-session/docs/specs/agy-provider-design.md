@@ -268,19 +268,21 @@ For `git`:
   repository are refused: `--exec`, `-x`, `--upload-pack`, `--receive-pack`,
   `--open-files-in-pager`, `-O`, `--output`, `--no-index`.
 - Git accepts abbreviated long options and clustered short options, so a long
-  option that is a prefix of a refused one, and any short cluster containing
-  `x` or `O`, is refused too.
+  option that is a prefix of a refused one, and any single-dash word containing
+  `x` or `O` at any position, is refused too.
 
 For both programs, a path operand (also after `--option=`) must stay inside
 the workspace or the session's private temporary directory. A `..` component,
 a `~` or `file:` form, and an absolute path under neither root are refused.
-The text attached to a short option (`-F/path`) counts as an operand.
+An attached value counts as an operand even in a cluster (`-saF/path`).
 
-The request's `rawInput` may hold only `CommandLine` and an absolute `Cwd`
-inside the same roots. Any other key, or another directory, is not understood
-and the request is rejected with reason `unexpected-input`. The bridge reads
-only `CommandLine` to decide, so the shape that agy 1.5.30 really sends,
-including whether it sends a directory, is confirmed by the live session.
+The [observed execute request](agy-capability-inventory.md) has a string
+`CommandLine` and two metadata fields in `rawInput`. The bridge accepts
+optional `WaitMsBeforeAsync` (nonnegative integer milliseconds) and
+`toolSummary` (string). Only `CommandLine` selects the action. An optional
+`Cwd` must be an absolute path string inside the same roots. Unknown keys,
+wrong types and invalid directories cause an `unexpected-input` rejection
+even for an inbox read.
 
 Approvals use the request's single `allow_once` option and are not scoped to a
 turn. Allowed commands are provider work, not restricted denials. Everything

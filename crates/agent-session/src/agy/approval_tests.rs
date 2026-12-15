@@ -96,6 +96,9 @@ fn attached_and_abbreviated_helper_options_are_refused() {
         "git rebase --exe=id main",
         "git rebase --ex id main",
         "git grep -Oid x",
+        "git grep -n1Oecho hello",
+        "git grep -1Oid x",
+        "git rebase -i1xid main",
         "git grep --open-files=id x",
         "git fetch --upload=id",
         "git push --receive=id origin x",
@@ -135,7 +138,13 @@ fn path_operands_must_stay_inside_the_workspace() {
         "git diff /etc/hostname",
         "git show /work/repo-other/x",
         "git commit -F/etc/hostname",
+        "git commit -aF/etc/hostname",
+        "git commit -saF/etc/hostname",
+        "git tag -aF/etc/hostname v1",
+        "git commit -aF../x",
+        "git commit -aF../message",
         "git grep -f/etc/hostname x",
+        "git grep -n1f/etc/hostname pattern",
         "git commit -F../outside.md",
         "git commit -F ../outside.md",
     ] {
@@ -149,7 +158,8 @@ fn path_operands_must_stay_inside_the_workspace() {
         "forge-cli pr comment 1 --body-file notes/body.md",
         "forge-cli pr comment 1 --body-file /work/repo/notes/body.md",
         "forge-cli pr comment 1 --body-file=/work/repo/body.md",
-        "git commit -F/work/repo/message.txt",
+        "git commit -F/work/repo/message.md",
+        "git commit -aF/work/repo/message.md",
         "git log -n3",
     ] {
         assert_eq!(

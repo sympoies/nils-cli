@@ -142,24 +142,23 @@ fn refused_git_option(arg: &str) -> bool {
                 .iter()
                 .any(|option| option.starts_with("--") && option.starts_with(&name));
     }
-    // The letters up to the first other character; a path after them is an
-    // attached value, checked as an operand.
-    arg.strip_prefix('-').is_some_and(|short| {
-        short
-            .chars()
-            .take_while(char::is_ascii_alphabetic)
-            .any(|letter| matches!(letter, 'x' | 'O'))
-    })
+    // A numeric argument can precede another option in the same word.
+    arg.starts_with('-') && arg.contains(['x', 'O'])
 }
 
-/// An argument and, for an attached short option such as `-F/path`, the text
-/// after the option letter must each stay inside the roots.
+/// Check each possible attached value, including after numeric options
+/// in a cluster such as `-saF/path` or `-n1f/path`.
 fn operand_within_roots(arg: &str, roots: &[PathBuf]) -> bool {
-    let attached = arg
-        .strip_prefix('-')
-        .filter(|rest| !rest.starts_with('-'))
-        .and_then(|rest| rest.char_indices().nth(1).map(|(at, _)| &rest[at..]));
-    within_roots(arg, roots) && attached.is_none_or(|value| within_roots(value, roots))
+    if !within_roots(arg, roots) {
+        return false;
+    }
+    let Some(short) = arg.strip_prefix('-').filter(|s| !s.starts_with('-')) else {
+        return true;
+    };
+    short
+        .char_indices()
+        .take_while(|(i, c)| *i == 0 || c.is_ascii_alphanumeric())
+        .all(|(i, c)| within_roots(&short[i + c.len_utf8()..], roots))
 }
 
 /// A path-like operand (also the value of `--option=value`) must stay inside
@@ -288,15 +287,15 @@ fn read_declaration(path: &Path) -> Option<String> {
     (text.len() as u64 <= VALIDATION_LIMIT).then_some(text)
 }
 
-/// `decide` reads only the command line and an optional working directory. A
-/// request carrying anything else, or a directory outside the roots, is not
-/// understood and so not approved.
+/// Only the command line selects an action. Check the working directory and
+/// the types of the observed execute metadata before either approval path.
 fn input_understood(raw: &Value, roots: &[PathBuf]) -> bool {
     let Some(input) = raw.as_object() else {
         return false;
     };
     input.iter().all(|(key, value)| match key.as_str() {
-        "CommandLine" => value.is_string(),
+        "CommandLine" | "toolSummary" => value.is_string(),
+        "WaitMsBeforeAsync" => value.is_u64(),
         "Cwd" => value
             .as_str()
             .is_some_and(|dir| Path::new(dir).is_absolute() && within_roots(dir, roots)),
