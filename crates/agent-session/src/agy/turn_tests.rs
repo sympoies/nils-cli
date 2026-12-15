@@ -205,12 +205,28 @@ impl Harness {
         self.launch(id, &[], false)
     }
 
+    /// A session with no initial prompt; a refusal is observable, so a
+    /// refused launch still exercises its own failure path.
+    pub(super) fn start_idle_outcome(&self, id: &str) -> Result<Value, CliError> {
+        self.launch_outcome(id, &[], false)
+    }
+
     fn launch(&self, id: &str, switches: &[&str], initial_prompt: bool) -> Value {
+        let started = self.launch_outcome(id, switches, initial_prompt);
+        assert_eq!(started.as_ref().err().map(CliError::code), None);
+        started.unwrap()
+    }
+
+    fn launch_outcome(
+        &self,
+        id: &str,
+        switches: &[&str],
+        initial_prompt: bool,
+    ) -> Result<Value, CliError> {
         for switch in switches {
             self.touch(switch);
         }
         self.launch_with(id, &[], initial_prompt)
-            .unwrap_or_else(|error| panic!("start failed: {}", error.code()))
     }
 
     /// Start with extra `start` arguments; a refusal is returned, not asserted.

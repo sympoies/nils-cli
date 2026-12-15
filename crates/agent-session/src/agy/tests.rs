@@ -227,6 +227,7 @@ fn managed_launch_reconnects_to_one_bridge_and_fences_oversized_provider_frames(
         &provider,
         r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
+if [ "$*" = "models" ]; then printf 'fixture-configured\tFixture Configured\n'; exit 0; fi
 [ "$*" = "acp --sandbox" ] || exit 10
 [ -z "${AGY_APP_DATA_DIR:-}${GEMINI_DIR:-}${GEMINI_API_KEY:-}" ] || exit 23
 printf '%s\n' "$@" > provider-argv

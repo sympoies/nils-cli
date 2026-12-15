@@ -22,6 +22,7 @@ const CANARY: &str = "resume-replay-canary";
 /// A loaded conversation offers one model option to select.
 const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
+if [ "$*" = "models" ]; then printf 'fixture-configured\tFixture Configured\n'; exit 0; fi
 [ "$*" = "acp --sandbox" ] || exit 10
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 OTHER=0b6e3c39-5d0e-4c1e-9d0e-6a3c1a2b7f41

@@ -62,8 +62,8 @@ const MAX_ENTRIES: usize = 4096;
 /// A workspace customization directory may hold what agy reads as
 /// instructions (`AGENTS.md`, `rules/`, `skills/`, and other files it ignores).
 /// It must not hold what adds hooks, MCP servers, plugins or agents, at any
-/// depth: the same entries the personal configuration may not hold. Links
-/// must be files that stay inside `boundary`.
+/// depth. The empty MCP default is allowed only in the personal configuration.
+/// Links must be files that stay inside `boundary`.
 fn verify_customization_dir(path: &Path, boundary: &Path) -> Result<(), CliError> {
     let Some(metadata) = optional_metadata(path)? else {
         return Ok(());
@@ -155,8 +155,12 @@ fn verify_home(home: &Path) -> Result<(), CliError> {
     }
     let global = gemini.join("config");
     if optional_owned_directory(&global)? {
-        for name in GLOBAL_CUSTOMIZATIONS {
-            require_absent(&global.join(name))?;
+        for &name in GLOBAL_CUSTOMIZATIONS {
+            if name == "mcp_config.json" {
+                require_empty_default(&global.join(name))?;
+            } else {
+                require_absent(&global.join(name))?;
+            }
         }
         for name in GLOBAL_EXTENSION_DIRS {
             let path = global.join(name);
@@ -188,6 +192,25 @@ fn optional_metadata(path: &Path) -> Result<Option<Metadata>, CliError> {
 
 fn require_absent(path: &Path) -> Result<(), CliError> {
     if optional_metadata(path)?.is_none() {
+        Ok(())
+    } else {
+        Err(unverified())
+    }
+}
+
+/// Admit the empty default `mcp_config.json` agy 1.5.30 writes on every run
+/// (#4756): a 0-byte regular file the calling user owns and nobody else can
+/// write. Any other shape or content, including `{}`, stays refused.
+fn require_empty_default(path: &Path) -> Result<(), CliError> {
+    let Some(metadata) = optional_metadata(path)? else {
+        return Ok(());
+    };
+    // SAFETY: geteuid has no preconditions.
+    if metadata.is_file()
+        && metadata.len() == 0
+        && metadata.uid() == unsafe { libc::geteuid() }
+        && metadata.mode() & 0o022 == 0
+    {
         Ok(())
     } else {
         Err(unverified())

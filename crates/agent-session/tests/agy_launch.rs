@@ -65,6 +65,33 @@ impl Scenario {
         ])
     }
 
+    /// A managed start with the configured model pinned through the environment.
+    fn start_with_model(&self, cwd: &Path, model: &str) -> Output {
+        self.fixture
+            .command(nils_test_support::bin::resolve("agent-session"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("AGENT_HOME", self.fixture.temp_dir().join("agent-home"))
+            .env("AGENT_SESSION_TMUX_BIN", &self.tmux)
+            .env("AGENT_SESSION_AGY_MODEL", model)
+            .current_dir(self.fixture.temp_dir())
+            .arg("--state-dir")
+            .arg(self.fixture.temp_dir().join("state"))
+            .args([
+                "start",
+                "--agent",
+                "agy",
+                "--agent-bin",
+                self.agent.to_str().unwrap(),
+                "--cwd",
+                cwd.to_str().unwrap(),
+                "--format",
+                "json",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
     fn version_marker(&self) -> PathBuf {
         self.fixture.temp_dir().join("home/provider-version-probed")
     }
@@ -215,6 +242,115 @@ fn restricted_launch_refuses_workspace_and_home_extensions() {
     ] {
         assert_inherited_config_refused(path, "{}");
     }
+}
+
+#[test]
+fn restricted_launch_admits_the_empty_default_mcp_config() {
+    let f = Scenario::new();
+    let root = f.fixture.temp_dir();
+    // agy 1.5.30 writes this empty default on every run (#4756): it admits.
+    write_private_file(&root.join("home/.gemini/config/mcp_config.json"), "");
+    f.assert_config_admitted(root);
+}
+
+#[test]
+fn restricted_launch_refuses_mcp_config_with_declared_content() {
+    assert_inherited_config_refused(
+        "home/.gemini/config/mcp_config.json",
+        r#"{"mcpServers":{"example":{"command":"false"}}}"#,
+    );
+}
+
+// Review repair for #4756 (reviewer 06b26a28, generation 1): the mode,
+// symlink and non-regular conditions of the mcp_config admission were
+// untested and each survived its mutation. Each test below is the red
+// anchor for one of those mutants. The owner condition (uid == euid) needs
+// a chown and stays untested; see the PR body.
+
+#[test]
+fn restricted_launch_refuses_mcp_config_group_or_other_writable_modes() {
+    // The empty default is admitted only when nobody outside the owner can
+    // write it; a group- or other-writable file is refused.
+    for mode in [0o660, 0o666] {
+        let f = Scenario::new();
+        let root = f.fixture.temp_dir();
+        let mcp = root.join("home/.gemini/config/mcp_config.json");
+        write_private_file(&mcp, "");
+        f.assert_config_gate(root, &format!("mcp_config mode {mode:o}"), || {
+            fs::set_permissions(&mcp, fs::Permissions::from_mode(mode)).unwrap();
+        });
+    }
+}
+
+#[test]
+fn restricted_launch_refuses_symlinked_mcp_config() {
+    // The admission inspects the path itself: a symlink to the empty
+    // default is refused even though the target qualifies.
+    let f = Scenario::new();
+    let root = f.fixture.temp_dir();
+    let mcp = root.join("home/.gemini/config/mcp_config.json");
+    write_private_file(&mcp, "");
+    f.assert_config_gate(root, "symlinked mcp_config", || {
+        let target = mcp.with_file_name("private-mcp.json");
+        fs::rename(&mcp, &target).unwrap();
+        std::os::unix::fs::symlink(target, &mcp).unwrap();
+    });
+}
+
+#[test]
+fn restricted_launch_refuses_nonregular_mcp_config() {
+    // The admission requires a regular file. A FIFO — 0 bytes, owned,
+    // private — is refused (the red anchor for the regular-file condition);
+    // a directory is refused the same way.
+    let f = Scenario::new();
+    let root = f.fixture.temp_dir();
+    let mcp = root.join("home/.gemini/config/mcp_config.json");
+    write_private_file(&mcp, "");
+    f.assert_config_gate(root, "fifo mcp_config", || {
+        fs::remove_file(&mcp).unwrap();
+        // SAFETY: mkfifo creates a FIFO at the removed path with mode 0600.
+        let c_path = std::ffi::CString::new(mcp.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    });
+    let f2 = Scenario::new();
+    let root2 = f2.fixture.temp_dir();
+    let mcp2 = root2.join("home/.gemini/config/mcp_config.json");
+    write_private_file(&mcp2, "");
+    f2.assert_config_gate(root2, "directory mcp_config", || {
+        fs::remove_file(&mcp2).unwrap();
+        fs::create_dir(&mcp2).unwrap();
+    });
+}
+
+#[test]
+fn restricted_launch_refuses_a_model_not_listed_by_agy_models() {
+    let f = Scenario::new();
+    let root = f.fixture.temp_dir();
+    // A verified 1.5.30 whose host listing carries a family id but not the
+    // concrete configured one (#4757).
+    executable(
+        &f.agent,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 'agy 1.5.30'; exit 0; fi
+if [ "$1" = models ]; then
+  printf probed > "$HOME/provider-models-probed"
+  printf 'gemini-4-carbon\tGemini 4 Carbon\n'
+  exit 0
+fi
+printf ran > "$HOME/provider-ran"
+exit 98
+"#,
+    );
+    let output = f.start_with_model(root, "gemini-4-neon-medium");
+    assert_eq!(error_code(&output), "agy-model-unverified");
+    assert!(
+        root.join("home/provider-models-probed").is_file(),
+        "the listing probe must run on the launch host"
+    );
+    assert!(
+        !root.join("home/provider-ran").exists(),
+        "the provider must not run"
+    );
 }
 
 #[test]

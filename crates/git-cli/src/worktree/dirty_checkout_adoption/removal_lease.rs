@@ -5,6 +5,7 @@ use super::{
     verify_private_directory,
 };
 use anyhow::{Context, Result, ensure};
+use std::env;
 use std::fs::{self, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -136,10 +137,41 @@ pub(in crate::worktree) fn removal_registry_lock(directory: &Path) -> Result<Rem
     })
 }
 
+/// Largest budget a legitimate removal probe may request. The process
+/// supervisor accepts capability-channel deadlines up to this bound and fails
+/// closed beyond it; its decode (in the parent module) references this
+/// constant as the acceptance cap, so the supervisor cap and the probe clamp
+/// below share one source of truth and cannot diverge (#4780). It lives here
+/// rather than in the supervisor because the supervised-probe budget is owned
+/// by the probe, and the supervisor file is size-baselined.
+pub(super) const MAX_REMOVAL_PROBE_BUDGET: Duration = Duration::from_secs(600);
+
+/// A bounded runner whose legitimate work outlasts the fixed probe budget —
+/// a slow host preserving a large tracked checkout — can raise the budget per
+/// process. Invalid values fall back to the default and the budget stays
+/// clamped, so a probe can never run unbounded (#4780).
+const REMOVAL_PROBE_TIMEOUT_SECONDS_ENV: &str = "NILS_GIT_CLI_REMOVAL_PROBE_TIMEOUT_SECONDS";
+const DEFAULT_REMOVAL_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const MIN_REMOVAL_PROBE_TIMEOUT_SECONDS: u64 = 1;
+const MAX_REMOVAL_PROBE_TIMEOUT_SECONDS: u64 = MAX_REMOVAL_PROBE_BUDGET.as_secs();
+
+fn removal_probe_timeout() -> Duration {
+    env::var(REMOVAL_PROBE_TIMEOUT_SECONDS_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(|seconds| {
+            seconds.clamp(
+                MIN_REMOVAL_PROBE_TIMEOUT_SECONDS,
+                MAX_REMOVAL_PROBE_TIMEOUT_SECONDS,
+            )
+        })
+        .map_or(DEFAULT_REMOVAL_PROBE_TIMEOUT, Duration::from_secs)
+}
+
 pub(in crate::worktree) fn removal_probe(command: &mut Command) -> Result<std::process::Output> {
     output_with_aggregate_limit_until(
         command,
-        Instant::now() + Duration::from_secs(15),
+        Instant::now() + removal_probe_timeout(),
         8 * 1024 * 1024,
         1024 * 1024,
         8 * 1024 * 1024,
