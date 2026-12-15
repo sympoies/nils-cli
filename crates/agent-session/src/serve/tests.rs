@@ -13981,13 +13981,13 @@ fn session_record_json(state_dir: &Path, id: &str) -> Value {
 #[tokio::test]
 async fn create_claude_session_binds_the_explicit_account_and_pins_its_config_dir() {
     let lock = GlobalStateLock::new();
+    let _provider_env = launch_env_tests::clear_claude_provider_env(&lock);
     let tmp = tempfile::TempDir::new().unwrap();
     let cwd = tmp.path().join("repo");
     fs::create_dir_all(&cwd).unwrap();
     let broker = claude_broker_fixture(&lock, tmp.path());
     let log = tmp.path().join("tmux.log");
     let st = state(tmp.path(), Some(TOKEN), logging_tmux(tmp.path(), &log));
-
     let (status, body) = call(
         router(st.clone()),
         post_json(
@@ -14083,13 +14083,13 @@ async fn create_claude_session_binds_the_current_default_at_launch() {
 #[tokio::test]
 async fn create_claude_session_without_a_broker_keeps_the_host_login() {
     let lock = GlobalStateLock::new();
+    let _provider_env = launch_env_tests::clear_claude_provider_env(&lock);
     let _no_broker = EnvGuard::remove(&lock, "AGENT_SESSION_CLAUDE_ACCOUNT_BROKER");
     let tmp = tempfile::TempDir::new().unwrap();
     let cwd = tmp.path().join("repo");
     fs::create_dir_all(&cwd).unwrap();
     let log = tmp.path().join("tmux.log");
     let st = state(tmp.path(), Some(TOKEN), logging_tmux(tmp.path(), &log));
-
     let (status, body) = call(
         router(st.clone()),
         post_json(
