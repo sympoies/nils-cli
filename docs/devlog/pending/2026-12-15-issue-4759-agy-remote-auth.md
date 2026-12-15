@@ -13,8 +13,16 @@
 ### Why / context
 
 - Peers must never hold a refresh token; the variable name comes from the agy
-  1.5.30 binary and is confirmed only by the live check on the PR (#4759).
+  1.5.30 binary and is unverified on macOS until its live check (#4759).
 
 ### Evidence
 
-- TODO
+- A live check on a Linux host passed: agy 1.5.30 ran from an access-only token
+  file in a scratch HOME and logged the forced file storage. It failed only
+  while the exported access token was already expired, which is why export now
+  refreshes an expiring token on the authority first or refuses it.
+- Fixture tests cover export, pull, the expiry margin, hostile payloads, a
+  login changed during the fetch and the private token directory; the shared
+  write_atomic helper has tests for a failed replace and for no fallible step
+  after the rename.
+- Pending: the macOS check that no Keychain item is written.

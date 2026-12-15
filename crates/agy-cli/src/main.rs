@@ -331,7 +331,8 @@ fn run_prompt_segment(args: PromptSegmentArgs) -> i32 {
 }
 
 /// Makes agy keep its login in the token file instead of the macOS Keychain.
-/// Source: the agy 1.5.30 binary; confirmed by the live check in the PR.
+/// Source: the agy 1.5.30 binary. A live check on a Linux host saw agy log the
+/// forced file storage; macOS is unverified until its live check.
 pub(crate) const FILE_TOKEN_STORAGE_ENV: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 
 type ResultValue = Result<Value, (&'static str, &'static str, i32)>;

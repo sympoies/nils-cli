@@ -50,8 +50,9 @@ The live login is one per HOME: the token file
 `$HOME/.gemini/antigravity-cli/antigravity-oauth-token`. Every `agy` invocation
 sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so agy uses that file on every
 platform, including macOS where it otherwise uses the login Keychain. The
-variable name comes from the agy 1.5.30 binary and is confirmed by the live
-check recorded with the change. The Keychain is never read or written.
+variable name comes from the agy 1.5.30 binary. A live check on a Linux host
+saw agy log the forced file storage and read the token file; the macOS check is
+unverified until it runs. The Keychain is never read or written.
 
 Profiles are `<name>.json` files (mode 600) in `AGY_SECRET_DIR`, default
 `~/.config/agy_secrets`; names follow the shared account-nickname rule. A
