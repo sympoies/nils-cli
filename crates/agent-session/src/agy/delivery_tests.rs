@@ -297,19 +297,24 @@ fn a_permission_request_during_setup_is_rejected_and_audited() {
 
 #[test]
 fn observed_execute_input_allows_git_and_the_recipients_inbox_read() {
-    let inbox = crate::coordination::mailbox_read_command("agy-approve").expect("trusted helper");
-    for command in ["git status", inbox.as_str()] {
-        let (h, outcome) = ask_with(command, |request, _| {
+    for program in ["git", "agent-session"] {
+        let (h, outcome) = ask_with("git status", |request, _| {
             let input = &mut request["params"]["toolCall"]["rawInput"];
+            if program == "agent-session" {
+                // Resolve the recipient's helper after the harness isolates its environment.
+                let inbox = crate::coordination::mailbox_read_command("agy-approve");
+                input["CommandLine"] = json!(inbox.expect("trusted helper"));
+            }
             input["WaitMsBeforeAsync"] = json!(500);
             input["toolSummary"] = json!("Read status");
         });
+        let rows = audit(&h, "agy-approve");
         assert_eq!(
             outcome,
             json!({"outcome": "selected", "optionId": "allow"}),
-            "{:?}",
-            audit(&h, "agy-approve")
+            "{rows:?}"
         );
+        assert_eq!(rows[0]["program"], program);
     }
 }
 
