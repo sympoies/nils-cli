@@ -210,9 +210,9 @@ recorded in `sympoies/nils-cli#1409`.
   When cleanup does not complete, the session record is deliberately retained rather than removed — a
   live boundary with no record would be unreachable from the Console — and the runtime is not marked
   never-launched. Managed launchers retain only bounded stage/failure markers in the record and keep
-  stderr in a private, tail-capped local diagnostic file for startup failures and non-zero Codex
-  provider-client exits after readiness; clean exits discard it. The local `agent-session logs <id>`
-  command can read that diagnostic, but it is never copied into the session projection.
+  bounded stderr in private local files. For a non-zero provider exit without an app-server
+  diagnostic, `agent-session logs <id>` includes the exit status and up to 4096 bytes of redacted
+  stderr when available. The session projection never includes this output.
 
   Fresh create/start observes startup for up to five seconds (the existing capture-timeout override
   also bounds this observation). An observed stop before provider readiness returns HTTP 500 with

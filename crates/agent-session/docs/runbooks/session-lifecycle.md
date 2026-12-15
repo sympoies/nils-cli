@@ -960,9 +960,11 @@ launchd services are unchanged.
 ## Read logs
 
 For a stopped session without a one-shot run log, `agent-session logs <id>`
-falls back to the private, tail-capped startup diagnostic. Codex sessions retain
-that diagnostic after a startup failure or non-zero provider-client exit; a
-clean exit after readiness discards it.
+reads the private startup diagnostic first. If that file is absent and the
+provider exited with a non-zero status, logs show the status followed by up
+to 4096 bytes of redacted stderr when available. This also covers a Claude
+pane that disappears after creation succeeds. Inspect logs before resuming,
+since a new launch clears the previous diagnostic files.
 
 ## Retained DSH session records
 
