@@ -16,6 +16,8 @@ pub(super) const MAX_JOB_BYTES: u64 = 256 * 1024;
 const ROOT: &str = "write-queue";
 const PENDING: &str = "pending";
 const PAYLOADS: &str = "payloads";
+const RUNNING: &str = "running";
+const DONE: &str = "done";
 
 pub(crate) struct Store {
     root: PathBuf,
@@ -117,11 +119,21 @@ impl Store {
         private_dir(&root)?;
         private_dir(&root.join(PENDING))?;
         private_dir(&root.join(PAYLOADS))?;
+        private_dir(&root.join(RUNNING))?;
+        private_dir(&root.join(DONE))?;
         Ok(Self { root })
     }
 
     pub(crate) fn pending_path(&self, id: &str) -> PathBuf {
         self.root.join(PENDING).join(format!("{id}.json"))
+    }
+
+    pub(crate) fn running_path(&self, id: &str) -> PathBuf {
+        self.root.join(RUNNING).join(format!("{id}.json"))
+    }
+
+    pub(crate) fn done_path(&self, id: &str) -> PathBuf {
+        self.root.join(DONE).join(format!("{id}.json"))
     }
 
     pub(crate) fn payload_dir(&self, id: &str) -> PathBuf {
@@ -168,6 +180,78 @@ impl Store {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// The ids of the jobs in `state` (`pending`, `running` or `done`), sorted.
+    pub(crate) fn ids(&self, state: &str) -> Vec<String> {
+        let mut ids: Vec<String> = fs::read_dir(self.root.join(state))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let id = name.strip_suffix(".json")?;
+                super::valid_id(id).then(|| id.to_string())
+            })
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    pub(crate) fn read_running(&self, id: &str) -> io::Result<Job> {
+        let bytes = read_private(&self.running_path(id), MAX_JOB_BYTES)?;
+        serde_json::from_slice(&bytes).map_err(io::Error::other)
+    }
+
+    pub(crate) fn read_done(&self, id: &str) -> io::Result<super::Done> {
+        let bytes = read_private(&self.done_path(id), MAX_JOB_BYTES)?;
+        serde_json::from_slice(&bytes).map_err(io::Error::other)
+    }
+
+    /// Take the right to send pending job `id`. Linking it into `running` fails when
+    /// the job is already there, so of any number of concurrent replayers exactly one
+    /// wins; the others get `None`, as they do when the job is gone.
+    pub(crate) fn claim(&self, id: &str) -> io::Result<Option<Job>> {
+        match fs::hard_link(self.pending_path(id), self.running_path(id)) {
+            Ok(()) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        }
+        let _ = fs::remove_file(self.pending_path(id));
+        self.read_running(id).map(Some)
+    }
+
+    fn publish(&self, path: &Path, job_bytes: &[u8]) -> io::Result<()> {
+        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+        let _ = fs::remove_file(&temporary);
+        create_private(&temporary).and_then(|mut file| file.write_all(job_bytes))?;
+        fs::rename(&temporary, path).inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
+    }
+
+    /// Return a claimed job to `pending`, as it was not sent.
+    pub(crate) fn requeue(&self, job: &Job) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(job).map_err(io::Error::other)?;
+        self.publish(&self.pending_path(&job.id), &bytes)?;
+        let _ = fs::remove_file(self.running_path(&job.id));
+        Ok(())
+    }
+
+    /// Record the terminal outcome of a claimed job and drop its payload copies.
+    pub(crate) fn finish(&self, done: &super::Done) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(done).map_err(io::Error::other)?;
+        self.publish(&self.done_path(&done.job.id), &bytes)?;
+        let _ = fs::remove_file(self.running_path(&done.job.id));
+        let _ = fs::remove_dir_all(self.payload_dir(&done.job.id));
+        Ok(())
     }
 }
 

@@ -95,3 +95,6 @@ mod identity_read_fallback;
 mod identity_unasserted;
 #[path = "integration/identity_usage.rs"]
 mod identity_usage;
+#[cfg(unix)]
+#[path = "integration/identity_write_queue.rs"]
+mod identity_write_queue;

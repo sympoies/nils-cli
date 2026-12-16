@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 pub(crate) mod fallback;
 mod graphql_operation;
+mod queue_cmd;
 mod usage;
 pub(crate) mod write_authority;
 
@@ -472,9 +473,11 @@ pub fn run(
     format: OutputFormat,
     remote_explicit: bool,
 ) -> Result<i32, ForgeError> {
-    if let IdentityCommand::Usage(args) = command {
-        return usage::run(args, format);
-    }
+    let command = match command {
+        IdentityCommand::Usage(args) => return usage::run(args, format),
+        IdentityCommand::Queue(args) => return queue_cmd::run(args, format),
+        other => other,
+    };
     identity::with_probe_deadline(None, || run_inner(global, command, format, remote_explicit))
 }
 fn run_inner(
@@ -486,7 +489,9 @@ fn run_inner(
     let (doctor, operation) = match command {
         IdentityCommand::Explain { operation } => (false, operation.operation()),
         IdentityCommand::Doctor { operation } => (true, operation.operation()),
-        IdentityCommand::Usage(_) => unreachable!("usage is dispatched before policy loading"),
+        IdentityCommand::Usage(_) | IdentityCommand::Queue(_) => {
+            unreachable!("usage and queue are dispatched before policy loading")
+        }
     };
     let policy = identity::load_ungated().map_err(error)?;
     let mut payload = Explanation {

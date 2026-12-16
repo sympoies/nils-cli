@@ -90,6 +90,9 @@ pub(super) fn queue_write<T>(
 ) -> Reaction<T> {
     use crate::identity::write_authority;
     use crate::write_queue::{self, Actor, Refusal};
+    if crate::write_queue::replaying() {
+        return Reaction::Settled(Err(original));
+    }
     let Some(authority) = write_authority::of(call) else {
         return Reaction::Unconfigured(original);
     };

@@ -61,6 +61,12 @@ as `(unknown)` in text; both are `null` in JSON). `WHEN`
 is an RFC 3339 timestamp or an age such as `30m`, `24h` or `7d`; the window is
 `[since, until)` and defaults to the last 24 hours.
 
+`forge-cli identity queue list|show <id>|run [--id <id>]` observes and replays writes
+that were queued after a provider rate limit (`write_queued`). `run` sends each due job
+once, after its `not_before` time, as the principal it was queued under; `list` and
+`show` report `pending`, `unknown` (claimed but never finished), `succeeded` or
+`failed`. See the forge-cli spec for the replay rules.
+
 ## User language policy
 
 The [language policy reference](docs/specs/forge-cli-spec-v1.md#language_check--user-language-policy)

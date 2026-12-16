@@ -60,9 +60,11 @@ case "$GH_TOKEN" in
 esac
 case "$1:$2" in
  api:user) printf '{"login":"%s"}' "$login"; exit 0;;
- api:rate_limit) printf '{"resources":{"core":{"limit":5000,"remaining":0,"reset":1700000000},"graphql":{"limit":5000,"remaining":4999,"reset":1700000000}}}'; exit 0;;
+ api:rate_limit) printf '{"resources":{"core":{"limit":5000,"remaining":0,"reset":%s},"graphql":{"limit":5000,"remaining":4999,"reset":%s}}}' "${FIXTURE_RESET:-1700000000}" "${FIXTURE_RESET:-1700000000}"; exit 0;;
 esac
 echo "$class" >> "$FIXTURE_CALL_LOG"
+echo "$*" >> "$FIXTURE_CALL_LOG.argv"
+test -z "$FIXTURE_SLOW" || sleep "$FIXTURE_SLOW"
 case ",$FIXTURE_LIMITED," in
  *",$class,"*)
   if test -n "$FIXTURE_LIMITED_ONCE" && test -e "$FIXTURE_LIMITED_ONCE.$class"; then :; else
@@ -73,12 +75,12 @@ esac
 printf '{"number":1,"url":"https://github.com/sandbox/widget/issues/1","state":"OPEN","title":"t","body":"b","labels":[],"assignees":[]}'
 "#;
 
-struct Fixture {
-    home: tempfile::TempDir,
+pub(crate) struct Fixture {
+    pub(crate) home: tempfile::TempDir,
 }
 
 impl Fixture {
-    fn new(fallback: bool, reader_repo: &str) -> Self {
+    pub(crate) fn new(fallback: bool, reader_repo: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
         fs::create_dir(home.path().join("forge-cli")).unwrap();
         let policy = POLICY
@@ -98,7 +100,12 @@ impl Fixture {
         Self { home }
     }
 
-    fn run(&self, limited: &str, args: &[&str], extra_env: &[(&str, &str)]) -> Output {
+    pub(crate) fn command(
+        &self,
+        limited: &str,
+        args: &[&str],
+        extra_env: &[(&str, &str)],
+    ) -> Command {
         let mut c = Command::new(resolve("forge-cli"));
         c.args(["--format", "json", "--repo", "sandbox/widget"])
             .args(args)
@@ -116,10 +123,23 @@ impl Fixture {
         for (key, value) in extra_env {
             c.env(key, value);
         }
-        c.output().unwrap()
+        c
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub(crate) fn run(&self, limited: &str, args: &[&str], extra_env: &[(&str, &str)]) -> Output {
+        self.command(limited, args, extra_env).output().unwrap()
+    }
+
+    /// The argument vectors of the calls that reached the shim, one per line.
+    pub(crate) fn argvs(&self) -> Vec<String> {
+        fs::read_to_string(self.home.path().join("calls.argv"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    pub(crate) fn calls(&self) -> Vec<String> {
         fs::read_to_string(self.home.path().join("calls"))
             .unwrap_or_default()
             .lines()
@@ -127,7 +147,7 @@ impl Fixture {
             .collect()
     }
 
-    fn audit(&self) -> Vec<serde_json::Value> {
+    pub(crate) fn audit(&self) -> Vec<serde_json::Value> {
         fs::read_to_string(
             self.home
                 .path()
@@ -170,7 +190,7 @@ const REST_READ: &[&str] = &[
     "0123456789abcdef0123456789abcdef01234567",
 ];
 
-fn text(out: &Output) -> String {
+pub(crate) fn text(out: &Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -307,7 +327,7 @@ fn a_write_never_uses_the_read_fallback_and_is_queued() {
     assert!(f.audit().iter().all(|r| r["principal"] != "reader"));
 }
 
-fn queue_files(f: &Fixture, dir: &str) -> Vec<std::path::PathBuf> {
+pub(crate) fn queue_files(f: &Fixture, dir: &str) -> Vec<std::path::PathBuf> {
     let mut files: Vec<_> =
         fs::read_dir(f.home.path().join("state/forge-cli/write-queue").join(dir))
             .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
@@ -316,7 +336,7 @@ fn queue_files(f: &Fixture, dir: &str) -> Vec<std::path::PathBuf> {
     files
 }
 
-fn error_json(out: &Output) -> serde_json::Value {
+pub(crate) fn error_json(out: &Output) -> serde_json::Value {
     let text = text(out);
     let start = text.find('{').expect("json envelope");
     serde_json::from_str::<serde_json::Value>(&text[start..])
