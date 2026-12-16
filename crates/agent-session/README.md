@@ -71,9 +71,17 @@ agent-session tmp sweep --format json   # reclaim per-session TMPDIR dirs (24 h 
 agent-session completion zsh
 ```
 
-Antigravity launches admit only agy 1.5.30 and use a read-only pane. Google AI
-credits stay off by refusing to launch, not by an override: agy 1.5.30 `acp` has
-none. A `useG1Credits: true` entry in `~/.gemini/antigravity-cli/settings.json`
+Antigravity launches use a read-only pane and are not tied to an agy version:
+agy updates itself, so each launch checks behavior instead. It requires a
+runnable executable whose `acp --help` lists `--sandbox`
+(`agy-restricted-flags-unverified` otherwise), and the ACP handshake and models
+listing checks still refuse with their own codes. The detected version is
+recorded as `agy_acp_version` and reported by `GET /sessions` as
+`capabilities.agy_version`; it never refuses a launch. While creation is
+refused, `capabilities.agy_create_refusal.code` names the reason. Google AI
+credits stay off by refusing to launch, not by an override: agy `acp` has none.
+
+ A `useG1Credits: true` entry in `~/.gemini/antigravity-cli/settings.json`
 is refused at launch and before every prompt, so set it to `false` or remove
 it. The session record carries `agy_acp_credits: "disabled"`. Set
 `AGENT_SESSION_AGY_MODEL` to a model the launch host's `agy models` listing

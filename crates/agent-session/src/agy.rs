@@ -49,8 +49,14 @@ const SOCKET_KEY: &str = "agy_acp_socket";
 const MODEL_KEY: &str = "agy_acp_model";
 const HOME_KEY: &str = "agy_acp_home";
 const BINARY_KEY: &str = "agy_acp_binary";
-const PROFILE_ID: &str = "agy-1.5.30-restricted";
-const PINNED_VERSION: &str = "1.5.30";
+/// The restricted profile is defined by checked behavior, not an agy version
+/// (#4815): agy updates itself, so the version is only recorded and reported.
+const PROFILE_ID: &str = "agy-restricted";
+const VERSION_KEY: &str = "agy_acp_version";
+/// The longest installed version text recorded or reported.
+const VERSION_LIMIT: usize = 32;
+const FLAGS_UNVERIFIED_CODE: &str = "agy-restricted-flags-unverified";
+const POLICY_UNVERIFIED_CODE: &str = "agy-restricted-policy-unverified";
 /// Runtime record field proving the verified credits state. It is published
 /// only after `config::verify` admitted the settings, which refuses
 /// `useG1Credits: true` and every unreadable or unparsable settings file.
@@ -71,14 +77,21 @@ const PROMPT_LIMIT: u64 = 256 * 1024;
 
 fn policy_unverified() -> CliError {
     CliError::data(
-        "agy-restricted-policy-unverified",
-        "agy restricted launch requires an executable at the verified version 1.5.30",
+        POLICY_UNVERIFIED_CODE,
+        "agy restricted launch requires a runnable agy executable",
         None,
     )
 }
 
-/// Inventory #4391 and the N3 decision in #4392 pin the behavior of 1.5.22;
-/// #4715 re-verified the restricted-launch surface on 1.5.30.
+fn flags_unverified() -> CliError {
+    CliError::data(
+        FLAGS_UNVERIFIED_CODE,
+        "agy acp does not offer the --sandbox flag the restricted launch requires",
+        None,
+    )
+}
+
+/// Inventory #4391 and the N3 decision in #4392 pin the restricted behavior.
 /// The selected executable comes from the normal local provider resolution.
 fn verified_binary_path(path: &Path) -> Result<PathBuf, CliError> {
     let path = if path.components().count() == 1 {
@@ -89,6 +102,15 @@ fn verified_binary_path(path: &Path) -> Result<PathBuf, CliError> {
         path.to_path_buf()
     };
     path.canonicalize().map_err(|_| policy_unverified())
+}
+
+/// The additive `agy_create_refusal` capability: `null` while creation is
+/// advertised, otherwise the gate's refusal code.
+pub(crate) fn create_refusal(advertised: &launch_probe::Advertised) -> serde_json::Value {
+    match advertised.refusal {
+        Some(code) => json!({ "code": code }),
+        None => serde_json::Value::Null,
+    }
 }
 
 fn provider_home() -> Result<PathBuf, CliError> {
@@ -122,7 +144,9 @@ fn binary_identity(path: &Path) -> Result<serde_json::Value, CliError> {
     ]))
 }
 
-fn verify_version(path: &Path, cwd: &Path, home: &Path) -> Result<(), CliError> {
+/// The version the executable reports. It is informational: it is kept only
+/// as short plain text and never decides admission.
+fn installed_version(path: &Path, cwd: &Path, home: &Path) -> Result<String, CliError> {
     let mut command = child_command(path, cwd, home);
     command.arg("--version");
     let output =
@@ -131,11 +155,39 @@ fn verify_version(path: &Path, cwd: &Path, home: &Path) -> Result<(), CliError> 
     let version = std::str::from_utf8(&output.stdout)
         .map_err(|_| policy_unverified())?
         .trim();
-    if output.status.success() && version.strip_prefix("agy ").unwrap_or(version) == PINNED_VERSION
+    let version = version.strip_prefix("agy ").unwrap_or(version);
+    if output.status.success()
+        && !version.is_empty()
+        && version.len() <= VERSION_LIMIT
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
     {
-        Ok(())
+        Ok(version.to_string())
     } else {
         Err(policy_unverified())
+    }
+}
+
+/// The restricted launch runs `acp --sandbox`; refuse an agy whose `acp`
+/// help does not list the flag. agy prints help on stderr.
+fn verify_launch_flags(path: &Path, cwd: &Path, home: &Path) -> Result<(), CliError> {
+    let mut command = child_command(path, cwd, home);
+    command.args(["acp", "--help"]);
+    let output =
+        crate::run_output_with_timeout_and_strict_cap(command, Duration::from_secs(3), 64 * 1024)
+            .map_err(|_| flags_unverified())?;
+    let lists_flag = [&output.stdout, &output.stderr].iter().any(|stream| {
+        String::from_utf8_lossy(stream).lines().any(|line| {
+            line.split_whitespace()
+                .next()
+                .is_some_and(|word| word == "--sandbox")
+        })
+    });
+    if lists_flag {
+        Ok(())
+    } else {
+        Err(flags_unverified())
     }
 }
 
@@ -229,7 +281,8 @@ pub(super) fn configure_runtime(
         .ok_or_else(policy_unverified)?;
     let agent_bin = verified_binary_path(agent_bin)?;
     let binary = binary_identity(&agent_bin)?;
-    verify_version(&agent_bin, cwd, &home)?;
+    let version = installed_version(&agent_bin, cwd, &home)?;
+    verify_launch_flags(&agent_bin, cwd, &home)?;
     if binary_identity(&agent_bin)? != binary {
         return Err(policy_unverified());
     }
@@ -246,6 +299,7 @@ pub(super) fn configure_runtime(
         .ok_or_else(control::invalid_binding)?;
     runtime.extra.insert(SOCKET_KEY.into(), json!(path));
     runtime.extra.insert(PROFILE_KEY.into(), json!(PROFILE_ID));
+    runtime.extra.insert(VERSION_KEY.into(), json!(version));
     runtime
         .extra
         .insert(CREDITS_KEY.into(), json!(CREDITS_DISABLED));

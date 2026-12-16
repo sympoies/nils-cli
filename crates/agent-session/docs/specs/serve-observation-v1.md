@@ -62,9 +62,12 @@ recorded in `sympoies/nils-cli#1409`.
   daemons omit it, and a Codex session's own `codex_account.supported` remains the per-session authority.
 
   `data.capabilities.agy_create` is `true` only while a fresh `POST /sessions` with `agent: "agy"` can
-  launch: the agy binary (`AGENT_SESSION_AGY_BIN`, else `agy` on `PATH`) resolves and passes the same
-  version check the managed launch applies. Otherwise it is `false`; clients treat an absent field as
-  `false`. The probe result is cached for 30 seconds per resolved binary. Creation takes no account or
+  launch: the agy binary (`AGENT_SESSION_AGY_BIN`, else `agy` on `PATH`) resolves, runs, and lists the
+  `--sandbox` flag of `agy acp`, the same checks the managed launch applies. Otherwise it is `false`; clients treat an absent field as
+  `false`. `data.capabilities.agy_version` is the version
+  the resolved executable reported (`null` when none ran); it is informational and never refuses a
+  launch. While creation is refused, `data.capabilities.agy_create_refusal` is `{"code": "<reason>"}`
+  and `null` otherwise. Older daemons omit both. The probe result is cached for 30 seconds per resolved binary. Creation takes no account or
   profile selection.
 
   Sessions report `running`, `stopped`, or `unknown` status plus a boolean `resumable` field and

@@ -227,7 +227,7 @@ pub(super) fn validate_create_accounts(
 
 /// Capabilities of the daemon session list and its related routes.
 pub(super) async fn session_capabilities(resume_move_start_v1: bool) -> Value {
-    let agy_create = crate::agy::launch_advertised().await;
+    let agy = crate::agy::launch_advertised().await;
     serde_json::json!({
         "profile_resume_import": true,
         "managed_resume_command": false,
@@ -246,6 +246,8 @@ pub(super) async fn session_capabilities(resume_move_start_v1: bool) -> Value {
         "session_retitle_v3": true,
         "session_retitle_v3_receipts": true,
         "session_account_field": true,
-        "agy_create": agy_create,
+        "agy_create": agy.create(),
+        "agy_version": agy.version,
+        "agy_create_refusal": crate::agy::create_refusal(&agy),
     })
 }

@@ -12,10 +12,26 @@ use crate::AgentKind;
 /// How long one probe result answers repeated `/sessions` calls.
 const TTL: Duration = Duration::from_secs(30);
 
+/// What one probe learned about the resolved agy executable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Advertised {
+    /// The version the executable reported; informational, never a refusal.
+    pub(crate) version: Option<String>,
+    /// The refusal code of the first failed launch check; `None` when creation
+    /// is advertised.
+    pub(crate) refusal: Option<&'static str>,
+}
+
+impl Advertised {
+    pub(crate) fn create(&self) -> bool {
+        self.refusal.is_none()
+    }
+}
+
 struct Entry {
     agent_bin: PathBuf,
     probed_at: Instant,
-    usable: bool,
+    result: Advertised,
 }
 
 pub(crate) struct LaunchProbe {
@@ -29,45 +45,66 @@ impl LaunchProbe {
         }
     }
 
-    /// Whether `agent_bin` passes the launch version check, reusing a result
-    /// for the same binary younger than the TTL.
-    fn usable(&self, agent_bin: &Path, now: Instant, probe: impl FnOnce(&Path) -> bool) -> bool {
+    /// The launch check result for `agent_bin`, reusing a result for the same
+    /// binary younger than the TTL.
+    fn usable(
+        &self,
+        agent_bin: &Path,
+        now: Instant,
+        probe: impl FnOnce(&Path) -> Advertised,
+    ) -> Advertised {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = cache.as_ref()
             && entry.agent_bin == agent_bin
             && now.saturating_duration_since(entry.probed_at) < TTL
         {
-            return entry.usable;
+            return entry.result.clone();
         }
-        let usable = probe(agent_bin);
+        let result = probe(agent_bin);
         *cache = Some(Entry {
             agent_bin: agent_bin.to_path_buf(),
             probed_at: now,
-            usable,
+            result: result.clone(),
         });
-        usable
+        result
     }
 }
 
 static SERVE_PROBE: LaunchProbe = LaunchProbe::new();
 
-fn run_probe(agent_bin: &Path) -> bool {
-    let Ok(home) = super::provider_home() else {
-        return false;
+fn run_probe(agent_bin: &Path) -> Advertised {
+    let refused = |version| Advertised {
+        version,
+        refusal: Some(super::POLICY_UNVERIFIED_CODE),
     };
-    super::verified_binary_path(agent_bin)
-        .and_then(|path| super::verify_version(&path, &home, &home))
-        .is_ok()
+    let Ok(home) = super::provider_home() else {
+        return refused(None);
+    };
+    let Ok(path) = super::verified_binary_path(agent_bin) else {
+        return refused(None);
+    };
+    let Ok(version) = super::installed_version(&path, &home, &home) else {
+        return refused(None);
+    };
+    Advertised {
+        refusal: super::verify_launch_flags(&path, &home, &home)
+            .err()
+            .map(|_| super::FLAGS_UNVERIFIED_CODE),
+        version: Some(version),
+    }
 }
 
 /// The `agy_create` capability for the current agy binary resolution.
-pub(crate) async fn advertised() -> bool {
+pub(crate) async fn advertised() -> Advertised {
     tokio::task::spawn_blocking(|| {
         let agent_bin = crate::resolve_agent_bin(AgentKind::Agy, None);
         SERVE_PROBE.usable(&agent_bin, Instant::now(), run_probe)
     })
     .await
-    .unwrap_or(false)
+    .unwrap_or(Advertised {
+        version: None,
+        refusal: Some(super::POLICY_UNVERIFIED_CODE),
+    })
 }
 
 #[cfg(test)]
@@ -78,6 +115,10 @@ mod tests {
     use std::cell::Cell;
     use std::os::unix::fs::PermissionsExt;
 
+    /// A fake agy that reports a version and lists the launch flag.
+    const GOOD_AGY: &str =
+        "[ \"$1\" = acp ] && { echo '  --sandbox  x' >&2; exit 0; }\necho 'agy 1.5.31'";
+
     fn fixture(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -86,19 +127,25 @@ mod tests {
     }
 
     #[test]
-    fn usable_only_for_a_version_verified_binary() {
+    fn usable_only_for_a_runnable_binary_with_the_launch_flag() {
         let tmp = tempfile::tempdir().unwrap();
-        let good = fixture(
+        let good = fixture(tmp.path(), "good", GOOD_AGY);
+        let newer = fixture(tmp.path(), "newer", &GOOD_AGY.replace("1.5.31", "9.9.9"));
+        let no_flag = fixture(
             tmp.path(),
-            "good",
-            &format!("echo 'agy {}'", super::super::PINNED_VERSION),
+            "no-flag",
+            "[ \"$1\" = acp ] && { echo '  --other  x' >&2; exit 0; }\necho 'agy 1.5.31'",
         );
-        let wrong = fixture(tmp.path(), "wrong", "echo 'agy 9.9.9'");
         let failing = fixture(tmp.path(), "failing", "exit 3");
-        assert_eq!(run_probe(&good), true);
-        assert_eq!(run_probe(&wrong), false);
-        assert_eq!(run_probe(&failing), false);
-        assert_eq!(run_probe(&tmp.path().join("missing")), false);
+        assert_eq!(run_probe(&good).create(), true);
+        let newer = run_probe(&newer);
+        assert_eq!(newer.create(), true);
+        assert_eq!(newer.version.as_deref(), Some("9.9.9"));
+        let no_flag = run_probe(&no_flag);
+        assert_eq!(no_flag.refusal, Some(super::super::FLAGS_UNVERIFIED_CODE));
+        assert_eq!(no_flag.version.as_deref(), Some("1.5.31"));
+        assert_eq!(run_probe(&failing).create(), false);
+        assert_eq!(run_probe(&tmp.path().join("missing")).create(), false);
     }
 
     #[test]
@@ -107,17 +154,22 @@ mod tests {
         let calls = Cell::new(0);
         let count = |_: &Path| {
             calls.set(calls.get() + 1);
-            true
+            Advertised {
+                version: None,
+                refusal: None,
+            }
         };
         let start = Instant::now();
         let bin = Path::new("/fixture/agy");
-        assert_eq!(probe.usable(bin, start, count), true);
-        assert_eq!(probe.usable(bin, start + TTL / 2, count), true);
+        assert_eq!(probe.usable(bin, start, count).create(), true);
+        assert_eq!(probe.usable(bin, start + TTL / 2, count).create(), true);
         assert_eq!(calls.get(), 1, "a fresh result is reused");
-        assert_eq!(probe.usable(bin, start + TTL, count), true);
+        assert_eq!(probe.usable(bin, start + TTL, count).create(), true);
         assert_eq!(calls.get(), 2, "an expired result is probed again");
         assert_eq!(
-            probe.usable(Path::new("/fixture/other"), start + TTL, count),
+            probe
+                .usable(Path::new("/fixture/other"), start + TTL, count)
+                .create(),
             true
         );
         assert_eq!(calls.get(), 3, "a different binary is probed again");
@@ -127,17 +179,13 @@ mod tests {
     async fn advertised_follows_the_pinned_agy_binary() {
         let lock = GlobalStateLock::new();
         let tmp = tempfile::tempdir().unwrap();
-        let good = fixture(
-            tmp.path(),
-            "good",
-            &format!("echo 'agy {}'", super::super::PINNED_VERSION),
-        );
+        let good = fixture(tmp.path(), "good", GOOD_AGY);
         let bad = fixture(tmp.path(), "bad", "exit 1");
         let _env = EnvGuard::set(&lock, "AGENT_SESSION_AGY_BIN", good.to_str().unwrap());
-        assert_eq!(advertised().await, true);
+        assert_eq!(advertised().await.create(), true);
         let _env = EnvGuard::set(&lock, "AGENT_SESSION_AGY_BIN", bad.to_str().unwrap());
-        assert_eq!(advertised().await, false);
+        assert_eq!(advertised().await.create(), false);
         let _env = EnvGuard::remove(&lock, "AGENT_SESSION_AGY_BIN");
-        assert_eq!(advertised().await, false);
+        assert_eq!(advertised().await.create(), false);
     }
 }

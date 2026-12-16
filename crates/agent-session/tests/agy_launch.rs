@@ -27,7 +27,7 @@ impl Scenario {
         );
         executable(
             &agent,
-            "#!/bin/sh\n[ \"$1\" = --version ] && { printf probed > \"$HOME/provider-version-probed\"; echo 'agy 1.5.23'; exit 0; }\nprintf ran > \"$HOME/provider-ran\"\nexit 98\n",
+            "#!/bin/sh\n[ \"$1\" = --version ] && { printf probed > \"$HOME/provider-version-probed\"; echo 'agy 1.5.23'; exit 0; }\n[ \"$1\" = acp ] && { echo '  --other  Not the launch flag'; exit 0; }\nprintf ran > \"$HOME/provider-ran\"\nexit 98\n",
         );
         Self {
             fixture,
@@ -99,7 +99,7 @@ impl Scenario {
     fn assert_config_admitted(&self, cwd: &Path) {
         assert_eq!(
             error_code(&self.start(cwd)),
-            "agy-restricted-policy-unverified"
+            "agy-restricted-flags-unverified"
         );
         assert!(
             self.version_marker().is_file(),
@@ -332,6 +332,7 @@ fn restricted_launch_refuses_a_model_not_listed_by_agy_models() {
         &f.agent,
         r#"#!/bin/sh
 if [ "$1" = --version ]; then echo 'agy 1.5.30'; exit 0; fi
+if [ "$*" = "acp --help" ]; then echo '  --sandbox  Run in a sandbox'; exit 0; fi
 if [ "$1" = models ]; then
   printf probed > "$HOME/provider-models-probed"
   printf 'gemini-4-carbon\tGemini 4 Carbon\n'

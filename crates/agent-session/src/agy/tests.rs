@@ -226,7 +226,8 @@ fn managed_launch_reconnects_to_one_bridge_and_fences_oversized_provider_frames(
     executable(
         &provider,
         r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
+if [ "$*" = "--version" ]; then echo 'agy 1.5.31'; exit 0; fi
+if [ "$*" = "acp --help" ]; then echo '  --sandbox  Run in a sandbox'; exit 0; fi
 if [ "$*" = "models" ]; then printf 'fixture-configured\tFixture Configured\n'; exit 0; fi
 [ "$*" = "acp --sandbox" ] || exit 10
 [ -z "${AGY_APP_DATA_DIR:-}${GEMINI_DIR:-}${GEMINI_API_KEY:-}" ] || exit 23
@@ -335,7 +336,8 @@ exec cat
     let record = crate::load_session_record(&context, "agy-fixture").unwrap();
     let extra = &record.runtime.as_ref().unwrap().extra;
     assert_eq!(extra["agy_acp_credits"], "disabled");
-    assert_eq!(extra["agy_acp_profile"], "agy-1.5.30-restricted");
+    assert_eq!(extra["agy_acp_profile"], "agy-restricted");
+    assert_eq!(extra["agy_acp_version"], "1.5.31");
     let socket = runtime_socket(&record).unwrap();
     let first = control::inspect(&context, &record).unwrap();
     let pid = first.processes.child.pid.to_string();
