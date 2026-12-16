@@ -831,6 +831,66 @@
   ],
   "shell_commands": [
     {
+      "name": "codex-user-shell-input",
+      "provider": "codex",
+      "content": {
+        "type": "event_msg",
+        "payload": {
+          "type": "exec_command_end",
+          "source": "user_shell",
+          "call_id": "user_shell",
+          "command": [
+            "/bin/sh",
+            "-lc",
+            "echo hello"
+          ],
+          "stdout": "hello\n",
+          "stderr": "warning\n"
+        }
+      },
+      "expected": {
+        "id": "shell.0",
+        "role": "user",
+        "text": "echo hello",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "input",
+          "command": "echo hello"
+        }
+      }
+    },
+    {
+      "name": "codex-user-shell-output",
+      "provider": "codex",
+      "content": {
+        "type": "event_msg",
+        "payload": {
+          "type": "exec_command_end",
+          "source": "user_shell",
+          "call_id": "user_shell",
+          "command": [
+            "/bin/sh",
+            "-lc",
+            "echo hello"
+          ],
+          "stdout": "hello\n",
+          "stderr": "warning\n"
+        }
+      },
+      "expected": {
+        "id": "shell.1",
+        "role": "user",
+        "text": "",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "output",
+          "stdout": "hello\n",
+          "stderr": "warning\n",
+          "truncated": false
+        }
+      }
+    },
+    {
       "name": "input",
       "provider": "claude",
       "content": "<bash-input>ls -la</bash-input>",

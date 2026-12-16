@@ -1,6 +1,7 @@
 //! Boundary-anchored compactions share one bounded adjacent lookup in all paging directions.
 use super::*;
 use crate::provider_prompt::row_classes as classes;
+mod codex_shell;
 mod compact_order;
 
 pub(super) enum Projection {
@@ -8,6 +9,7 @@ pub(super) enum Projection {
     Hidden,
     Pending,
     Row(Box<HistoryMessage>),
+    ShellPair(Box<[HistoryMessage; 2]>),
 }
 
 pub(super) fn project(
@@ -24,6 +26,11 @@ pub(super) fn project(
     }
     if session.provider == "claude"
         && let Some(projection) = compact_order::project(session, value, offset, parts)
+    {
+        return projection;
+    }
+    if session.provider == "codex"
+        && let Some(projection) = codex_shell::project(session, value, offset, parts)
     {
         return projection;
     }

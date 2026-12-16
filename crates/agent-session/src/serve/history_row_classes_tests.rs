@@ -23,7 +23,7 @@ impl Fixture {
         fs::create_dir_all(&root).unwrap();
         let file = root.join("synthetic.jsonl");
         let meta = if provider == "codex" {
-            json!({"type":"session_meta","payload":{"id":"synthetic","cwd":"/workspace/fixture","source":"cli","timestamp":"2026-10-01T00:00:00Z"}})
+            json!({"type":"session_meta","payload":{"id":"synthetic","cwd":"/workspace/fixture","source":"cli","cli_version":"0.120.0","timestamp":"2026-10-01T00:00:00Z"}})
         } else {
             json!({"type":"user","sessionId":"synthetic","cwd":"/workspace/fixture","timestamp":"2026-10-01T00:00:00Z","message":{"role":"user","content":"human opening"}})
         };
@@ -1523,4 +1523,95 @@ async fn malformed_shell_markup_keeps_todays_behavior() {
             assert!(row.get("shell_command").is_none(), "{provider}");
         }
     }
+}
+
+fn codex_execution(source: &str, stdout: &str, stderr: &str) -> Value {
+    json!({"type":"event_msg","payload":{
+        "type":"exec_command_end","source":source,"call_id":source,
+        "command":["/bin/sh","-lc","echo hello"],"stdout":stdout,"stderr":stderr
+    }})
+}
+
+#[tokio::test]
+async fn codex_shell_command_only_classifies_user_execution() {
+    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+    let cases = shell_fixture_cases(&fixture)
+        .into_iter()
+        .filter(|case| case["provider"] == "codex" && !case["expected"].is_null())
+        .collect::<Vec<_>>();
+    assert_eq!(cases.len(), 2);
+    assert_eq!(cases[0]["content"], cases[1]["content"]);
+    let echo = "<user_shell_command>\n<command>\necho hello\n</command>\n<result>\nExit code: 0\nDuration: 1.0000 seconds\nOutput:\nhello\nwarning\n</result>\n</user_shell_command>";
+    let records = [
+        cases[0]["content"].clone(),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":echo}]}}),
+        user("codex", echo),
+        json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{}","call_id":"agent"}}),
+        codex_execution("agent", "model", ""),
+        json!({"type":"response_item","payload":{"type":"function_call_output","output":"model","call_id":"agent"}}),
+    ];
+    let f = Fixture::new("codex", &records);
+    for reverse in [false, true] {
+        let rows = f.all(reverse, true).await;
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[2]["text"], echo);
+        assert_ne!(rows[0]["id"], rows[1]["id"]);
+        for (row, case) in rows.iter().zip(&cases) {
+            for key in ["role", "row_class", "text", "shell_command"] {
+                assert_eq!(row[key], case["expected"][key], "{key}");
+            }
+            assert_eq!(row["parts"], json!([]));
+        }
+        for row in &rows[2..] {
+            assert!(row.get("row_class").is_none());
+            assert!(row.get("shell_command").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_shell_command_bounds_streams_independently() {
+    let bound = "🌱".repeat(65_536);
+    let f = Fixture::new(
+        "codex",
+        &[codex_execution("user_shell", &bound, &format!("{bound}!"))],
+    );
+    let page = f.page("direction=forward&limit=2").await;
+    let output = &page["messages"][1]["shell_command"];
+    assert_eq!(output["truncated"], true);
+    assert_eq!(output["stdout"], bound);
+    assert_eq!(output["stderr"], bound);
+}
+
+#[tokio::test]
+async fn codex_shell_command_completed_item_uses_aggregated_output() {
+    let item = json!({"type":"CommandExecution","source":"user_shell",
+        "command":["/bin/sh","-lc","echo hello"],"aggregated_output":"hello\n"});
+    let f = Fixture::new(
+        "codex",
+        &[
+            json!({"type":"event_msg","payload":{"type":"item_started","item":item}}),
+            json!({"type":"event_msg","payload":{"type":"item_completed","item":item}}),
+        ],
+    );
+    let rows = f.all(false, false).await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["text"], "echo hello");
+    assert_eq!(
+        rows[1]["shell_command"],
+        json!({"phase":"output","stdout":"hello\n","stderr":"","truncated":false})
+    );
+}
+
+#[tokio::test]
+async fn codex_shell_command_uses_aggregate_only_when_both_streams_are_empty() {
+    let mut cleared = codex_execution("user_shell", "", "");
+    cleared["payload"]["aggregated_output"] = json!("combined");
+    let mut error = codex_execution("user_shell", "", "warning");
+    error["payload"]["aggregated_output"] = json!("warning");
+    let f = Fixture::new("codex", &[cleared, error]);
+    let rows = f.all(false, false).await;
+    assert_eq!(rows[1]["shell_command"]["stdout"], "combined");
+    assert_eq!(rows[3]["shell_command"]["stdout"], "");
+    assert_eq!(rows[3]["shell_command"]["stderr"], "warning");
 }
