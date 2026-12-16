@@ -630,8 +630,7 @@ groups records in the window `[since, until)` by `principal`, `caller_site`, and
 never writes an audit record. Per group, `calls` counts `authorized` records (each is
 one allowed provider call) and `refused` counts every other record except the
 `execution_succeeded`, `execution_failed` and `read_fallback` records that accompany an
-already counted call.
-`unparsed_records` counts lines that are not a record with a valid `timestamp`. The
+already counted call. `unparsed_records` counts lines that are not a record with a valid `timestamp`. The
 `since` and `until` bounds accept an RFC 3339 timestamp or an age (`30m`, `24h`, `7d`,
 counted back from now); an invalid bound or `since >= until` is refused with the
 `usage_window_invalid` validation error (exit 65). Records written before the label
