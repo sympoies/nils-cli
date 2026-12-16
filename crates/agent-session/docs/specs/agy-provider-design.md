@@ -101,7 +101,9 @@ each launch checks behavior instead. The profile id is `agy-restricted`. The
 launcher requires a runnable executable (`agy-restricted-policy-unverified`)
 whose `acp --help` lists `--sandbox` (`agy-restricted-flags-unverified`), then
 runs the ACP handshake and models listing checks below. The reported version is
-recorded as `agy_acp_version` and is informational only. The launch uses fixed
+recorded as `agy_acp_version` and is informational only.
+
+The launch uses fixed
 `acp --sandbox` arguments in the
 canonical caller cwd and the provider's default home directories. The launcher's
 `HOME` selects the provider home. The launcher canonicalizes and verifies that
