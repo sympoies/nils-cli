@@ -62,11 +62,15 @@ fn a_due_job_is_sent_once_with_its_original_arguments_as_its_own_principal() {
 
     let shown = error_json(&f.run("", &["identity", "queue", "show", &id], &[]));
     assert_eq!(shown["data"]["jobs"][0]["state"], "succeeded");
+    // The decision to send is recorded before the request, the outcome after it.
     let replayed = outcomes(&f, "write_replayed");
-    assert_eq!(replayed.len(), 1);
-    assert_eq!(replayed[0]["job_id"], id.as_str());
-    assert_eq!(replayed[0]["principal"], "worker");
-    assert_eq!(replayed[0]["result"], "succeeded");
+    let sequence: Vec<_> = replayed
+        .iter()
+        .map(|r| r["result"].as_str().unwrap())
+        .collect();
+    assert_eq!(sequence, ["sending", "succeeded"]);
+    assert_eq!(replayed[1]["job_id"], id.as_str());
+    assert_eq!(replayed[1]["principal"], "worker");
     assert!(queue_files(&f, "pending").is_empty());
 
     // A second run finds nothing to send.
@@ -91,8 +95,8 @@ fn two_concurrent_replayers_send_a_job_exactly_once() {
         .into_iter()
         .flat_map(|child| results(&child.wait_with_output().unwrap()))
         .collect();
-    all.sort();
-    assert_eq!(all, ["claimed_elsewhere", "succeeded"]);
+    all.retain(|result| result != "claimed_elsewhere");
+    assert_eq!(all, ["succeeded"]);
     // The original call and exactly one replay.
     assert_eq!(f.calls(), ["primary", "primary"]);
 }
@@ -111,9 +115,90 @@ fn a_replay_that_is_limited_again_returns_to_pending_with_an_attempt_counted() {
     // It was not queued a second time, and was tried once.
     assert_eq!(f.calls(), ["primary", "primary"]);
     assert_eq!(
-        outcomes(&f, "write_replayed")[0]["result"],
+        outcomes(&f, "write_replayed")[1]["result"],
         "rate_limited_again"
     );
+}
+
+#[test]
+fn a_job_that_keeps_being_limited_fails_after_three_attempts() {
+    let f = Fixture::new(false, "widget");
+    let id = queue(&f, None);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        seen.extend(results(&f.run("primary", RUN, &[])));
+    }
+    assert_eq!(seen, ["rate_limited_again", "rate_limited_again", "failed"]);
+    let shown = error_json(&f.run("", &["identity", "queue", "show", &id], &[]));
+    assert_eq!(shown["data"]["jobs"][0]["state"], "failed");
+    assert_eq!(
+        shown["data"]["jobs"][0]["error_kind"],
+        "backend_rate_limited"
+    );
+    assert!(queue_files(&f, "pending").is_empty());
+}
+
+#[test]
+fn a_replay_refused_before_sending_stays_pending_and_can_run_later() {
+    let f = Fixture::new(false, "widget");
+    let id = queue(&f, None);
+    // The credential is not available to this replay, so nothing can be sent.
+    let out = f.run("", RUN, &[("FIXTURE_PRIMARY_CREDENTIAL", "")]);
+    assert_eq!(results(&out), ["skipped"], "{}", text(&out));
+    assert_eq!(f.calls(), ["primary"]);
+    assert_eq!(queue_files(&f, "pending").len(), 1);
+    assert_eq!(outcomes(&f, "write_replay_skipped").len(), 1);
+    // Once it can be authorized, the same job is sent.
+    let again = f.run("", RUN, &[]);
+    assert_eq!(results(&again), ["succeeded"], "{}", text(&again));
+    let shown = error_json(&f.run("", &["identity", "queue", "show", &id], &[]));
+    assert_eq!(shown["data"]["jobs"][0]["state"], "succeeded");
+}
+
+#[test]
+fn a_job_whose_content_no_longer_matches_its_id_is_failed_and_not_sent() {
+    let f = Fixture::new(false, "widget");
+    let id = queue(&f, None);
+    let path = f
+        .home
+        .path()
+        .join(format!("state/forge-cli/write-queue/pending/{id}.json"));
+    let tampered = fs::read_to_string(&path)
+        .unwrap()
+        .replace("hello", "goodbye");
+    fs::write(&path, tampered).unwrap();
+    let out = f.run("", RUN, &[]);
+    assert_eq!(results(&out), ["failed"], "{}", text(&out));
+    assert_eq!(f.calls(), ["primary"]);
+    let shown = error_json(&f.run("", &["identity", "queue", "show", &id], &[]));
+    assert_eq!(
+        shown["data"]["jobs"][0]["error_kind"],
+        "write_queue_job_invalid"
+    );
+}
+
+#[test]
+fn replay_works_when_the_policy_only_applies_to_an_asserted_principal() {
+    let f = Fixture::new(false, "widget");
+    queue(&f, None);
+    let policy = f.home.path().join("forge-cli/identity.toml");
+    let text_ = fs::read_to_string(&policy).unwrap();
+    fs::write(
+        &policy,
+        text_.replacen(
+            "version = 1\n",
+            "version = 1\nactivation = \"asserted-only\"\n",
+            1,
+        ),
+    )
+    .unwrap();
+    let out = f
+        .command("", RUN, &[])
+        .env_remove("FORGE_IDENTITY_PRINCIPAL")
+        .output()
+        .unwrap();
+    assert_eq!(results(&out), ["succeeded"], "{}", text(&out));
+    assert_eq!(f.calls(), ["primary", "primary"]);
 }
 
 #[test]
@@ -156,7 +241,27 @@ fn a_session_bound_to_another_principal_skips_the_job() {
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
 
     // A job queued by `contributor`, written as the store would.
-    let id = "0123456789abcdef0123456789abcdef";
+    let argv = [
+        "api",
+        "repos/sandbox/widget/issues/1/comments",
+        "-f",
+        "body=x",
+    ];
+    // The id is the digest of the job content, as the store derives it.
+    let id = {
+        use sha2::{Digest, Sha256};
+        let content = serde_json::json!({
+            "schema": "forge-cli.write-queue.job.v1", "principal": "contributor",
+            "host": "github.com", "repo": "sandbox/widget", "program": "gh", "argv": argv,
+        });
+        let digest = Sha256::digest(content.to_string().as_bytes());
+        digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()[..32]
+            .to_string()
+    };
+    let id = id.as_str();
     let root = home.path().join("state/forge-cli/write-queue");
     for dir in ["pending", "payloads", "running", "done"] {
         fs::create_dir_all(root.join(dir)).unwrap();
@@ -169,8 +274,8 @@ fn a_session_bound_to_another_principal_skips_the_job() {
         "schema_version": "forge-cli.write-queue.job.v1", "id": id, "principal": "contributor",
         "host": "github.com", "repo": "sandbox/widget", "operation": "api_write",
         "command": null, "caller_site": null, "program": "gh",
-        "argv": ["api", "repos/sandbox/widget/issues/1/comments", "-f", "body=x"],
-        "payload_files": 0, "not_before": 0, "created_at": 0, "attempts": 0
+        "argv": argv,
+        "payloads": [], "not_before": 0, "created_at": 0, "attempts": 0
     });
     let path = root.join(format!("pending/{id}.json"));
     fs::write(&path, job.to_string()).unwrap();

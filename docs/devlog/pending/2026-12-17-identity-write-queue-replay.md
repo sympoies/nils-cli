@@ -11,8 +11,9 @@
   runs send it at most once. A job left in `running/` by a crash is reported as
   `unknown` and is never replayed automatically.
 - Outcomes are `succeeded`, `failed` and `rate_limited_again` (back to pending
-  with an attempt counted, failed after three). A session bound to another
-  principal skips the job. Replays are audited as `write_replayed` and
+  with an attempt counted, failed on the third). A refusal before anything is
+  sent, such as a session bound to another principal, skips the job. A job whose
+  id or payload copies no longer match is failed and not sent. Replays are audited as `write_replayed` and
   `write_replay_skipped`.
 
 ### Why / context

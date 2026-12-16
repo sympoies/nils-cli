@@ -18,7 +18,6 @@ use serde::Serialize;
 
 /// Replays of one job before it is given up on.
 const MAX_ATTEMPTS: u32 = 3;
-const SESSION_MISMATCH: &str = "identity_session_principal_mismatch";
 
 fn schema() -> String {
     schema_version_for(BINARY, "identity.queue", 1)
@@ -63,7 +62,7 @@ fn view(job: &Job, state: &'static str, error_kind: Option<String>) -> View {
         command: job.command.clone(),
         not_before: job.not_before,
         attempts: job.attempts,
-        payload_files: job.payload_files,
+        payload_files: job.payloads.len(),
         error_kind,
     }
 }
@@ -72,11 +71,12 @@ fn find(store: &Store, id: &str) -> Result<View, ForgeError> {
     if !write_queue::valid_id(id) {
         return Err(invalid("write_queue_job_unknown", "not a queued job id"));
     }
-    if let Ok(job) = store.read_pending::<Job>(id) {
-        return Ok(view(&job, "pending", None));
-    }
+    // A claimed job that is still linked in `pending` is reported by its claim.
     if let Ok(job) = store.read_running(id) {
         return Ok(view(&job, "unknown", None));
+    }
+    if let Ok(job) = store.read_pending::<Job>(id) {
+        return Ok(view(&job, "pending", None));
     }
     if let Ok(done) = store.read_done(id) {
         let state = if done.outcome == "succeeded" {
@@ -150,17 +150,9 @@ pub(super) fn run(args: IdentityQueueArgs, format: OutputFormat) -> Result<i32, 
                 Some(_) => return Err(invalid("write_queue_job_unknown", "not a queued job id")),
                 None => store.ids("pending"),
             };
-            let policy = identity::load()
-                .map_err(|e| invalid("write_queue_policy_unavailable", e.to_string()))?
-                .ok_or_else(|| {
-                    invalid(
-                        "write_queue_policy_unavailable",
-                        "no enforced identity policy; queued writes need the policy that queued them",
-                    )
-                })?;
             let results = ids
                 .iter()
-                .map(|id| replay_one(&store, &policy, id))
+                .map(|id| replay_one(&store, id))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(emit_success(schema(), Ran { results }, format, |r| {
                 for item in &r.results {
@@ -175,96 +167,120 @@ enum Outcome {
     Succeeded,
     Failed(String),
     Limited,
-    Skipped(&'static str),
+    /// Refused before anything was sent; the job stays pending.
+    Skipped(String),
+}
+
+/// Refusals that happen before a request is made: the job was not sent and may be tried
+/// again, so it is skipped rather than failed.
+fn not_sent(kind: &str) -> bool {
+    kind.starts_with("identity_")
+        || matches!(
+            kind,
+            "github_rate_limited" | "backend_missing" | "backend_unauthenticated"
+        )
 }
 
 fn send(job: &Job) -> (Outcome, Option<i64>) {
-    let (Ok(target), Some(_)) = (job.target(), (job.program == "gh").then_some(())) else {
+    let Ok(target) = job.target() else {
         return (Outcome::Failed("write_queue_job_invalid".into()), None);
     };
     let call = BackendCall::new(BackendProgram::Gh, job.argv.iter().map(String::as_str))
         .with_host(Provider::GitHub, job.host.as_str());
     let _scope = super::enter_scope(Some((target, Operation::ApiWrite)));
     let _replaying = write_queue::enter_replay();
-    identity::with_principal(&job.principal, || {
-        let runner = default_runner();
-        match runner.run_raw(&call) {
-            Ok(output) if output.status_success => (Outcome::Succeeded, None),
-            Ok(_) => (Outcome::Failed("backend_error".into()), None),
-            Err(error) if error.kind() == RATE_LIMITED_KIND => {
-                (Outcome::Limited, throttle_reset(&runner, &call))
-            }
-            Err(error) if error.kind() == SESSION_MISMATCH => {
-                (Outcome::Skipped(SESSION_MISMATCH), None)
-            }
-            Err(error) => (Outcome::Failed(error.kind().to_string()), None),
+    let runner = default_runner();
+    match runner.run_raw(&call) {
+        Ok(output) if output.status_success => (Outcome::Succeeded, None),
+        Ok(_) => (Outcome::Failed("backend_error".into()), None),
+        Err(error) if error.kind() == RATE_LIMITED_KIND => {
+            (Outcome::Limited, throttle_reset(&runner, &call))
         }
-    })
+        Err(error) if not_sent(error.kind()) => (Outcome::Skipped(error.kind().to_string()), None),
+        Err(error) => (Outcome::Failed(error.kind().to_string()), None),
+    }
 }
 
-fn replay_one(
-    store: &Store,
-    policy: &identity::LoadedPolicy,
-    id: &str,
-) -> Result<Replay, ForgeError> {
+fn replay_one(store: &Store, id: &str) -> Result<Replay, ForgeError> {
     let item = |result: &'static str, error_kind: Option<String>| Replay {
         id: id.to_string(),
         result,
         error_kind,
     };
+    let unavailable = |e: std::io::Error| invalid("write_queue_unavailable", e.to_string());
     let Ok(pending) = store.read_pending::<Job>(id) else {
         return Ok(item("claimed_elsewhere", None));
     };
     if now() < pending.not_before {
         return Ok(item("not_due", None));
     }
-    let claimed = store
-        .claim(id)
-        .map_err(|e| invalid("write_queue_unavailable", e.to_string()))?;
+    let claimed = store.claim(id).map_err(unavailable)?;
     let Some(mut job) = claimed else {
         return Ok(item("claimed_elsewhere", None));
     };
+    // The claimed copy is the one that counts: it may have changed since the snapshot.
+    if now() < job.not_before {
+        store.requeue(&job).map_err(unavailable)?;
+        return Ok(item("not_due", None));
+    }
     let target = job.target().ok();
+    let policy = identity::with_principal(&job.principal, identity::load)
+        .ok()
+        .flatten();
     let audit = |outcome: &'static str, reason: &str, result: Option<&str>, not_before| {
-        let Some(target) = &target else { return };
-        let _ = policy.audit_write_job(&WriteJobEvent {
-            outcome,
-            principal: &job.principal,
-            target,
-            job_id: &job.id,
-            reason,
-            not_before,
-            result,
-        });
+        let (Some(policy), Some(target)) = (&policy, &target) else {
+            return false;
+        };
+        policy
+            .audit_write_job(&WriteJobEvent {
+                outcome,
+                principal: &job.principal,
+                target,
+                job_id: &job.id,
+                reason,
+                not_before,
+                result,
+            })
+            .is_ok()
     };
-    let unavailable = |e: std::io::Error| invalid("write_queue_unavailable", e.to_string());
-    let (outcome, reset) = send(&job);
+    let finish = |job: &Job, outcome: &str, kind: Option<String>| {
+        store.finish(&Done {
+            job: job.clone(),
+            outcome: outcome.to_string(),
+            error_kind: kind,
+            finished_at: now(),
+        })
+    };
+    let skip = |job: &Job, reason: &str| -> Result<Replay, ForgeError> {
+        store.requeue(job).map_err(unavailable)?;
+        audit("write_replay_skipped", reason, None, None);
+        Ok(item("skipped", Some(reason.to_string())))
+    };
+    if policy.is_none() {
+        return skip(&job, "write_queue_policy_unavailable");
+    }
+    if let Err(kind) = job.verify(store) {
+        finish(&job, "failed", Some(kind.to_string())).map_err(unavailable)?;
+        audit("write_replayed", kind, Some("failed"), None);
+        return Ok(item("failed", Some(kind.to_string())));
+    }
+    // The decision to send is on record before the request is made.
+    if !audit("write_replayed", RATE_LIMITED_KIND, Some("sending"), None) {
+        return skip(&job, "identity_audit_unavailable");
+    }
+    let (outcome, reset) = identity::with_principal(&job.principal, || send(&job));
     match outcome {
         Outcome::Succeeded | Outcome::Failed(_) => {
             let (name, kind) = match outcome {
                 Outcome::Failed(kind) => ("failed", Some(kind)),
                 _ => ("succeeded", None),
             };
-            store
-                .finish(&Done {
-                    job: job.clone(),
-                    outcome: name.to_string(),
-                    error_kind: kind.clone(),
-                    finished_at: now(),
-                })
-                .map_err(unavailable)?;
+            finish(&job, name, kind.clone()).map_err(unavailable)?;
             audit("write_replayed", RATE_LIMITED_KIND, Some(name), None);
             Ok(item(name, kind))
         }
-        Outcome::Limited if job.attempts + 1 > MAX_ATTEMPTS => {
-            store
-                .finish(&Done {
-                    job: job.clone(),
-                    outcome: "failed".into(),
-                    error_kind: Some(RATE_LIMITED_KIND.into()),
-                    finished_at: now(),
-                })
-                .map_err(unavailable)?;
+        Outcome::Limited if job.attempts + 1 >= MAX_ATTEMPTS => {
+            finish(&job, "failed", Some(RATE_LIMITED_KIND.into())).map_err(unavailable)?;
             audit("write_replayed", RATE_LIMITED_KIND, Some("failed"), None);
             Ok(item("failed", Some(RATE_LIMITED_KIND.into())))
         }
@@ -280,10 +296,6 @@ fn replay_one(
             );
             Ok(item("rate_limited_again", None))
         }
-        Outcome::Skipped(reason) => {
-            store.requeue(&job).map_err(unavailable)?;
-            audit("write_replay_skipped", reason, None, None);
-            Ok(item("skipped", Some(reason.to_string())))
-        }
+        Outcome::Skipped(reason) => skip(&job, &reason),
     }
 }

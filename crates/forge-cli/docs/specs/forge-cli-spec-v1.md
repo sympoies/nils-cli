@@ -1749,17 +1749,22 @@ Two mechanisms harden this:
   `claimed_elsewhere`. A job left in `running/` by a crash is reported as `unknown`
   and is never sent again automatically.
 
-  Replay re-authorizes from scratch as the stored principal for `api_write`, with fresh
-  actor verification; the replaying process's own asserted principal does not apply.
-  Under session binding the session must resolve to the same principal, or the job is
-  skipped (`skipped`, `identity_session_principal_mismatch`) and stays pending.
+  Replay first checks that the job id is the digest of its content and that every
+  payload copy holds the bytes that were snapshotted; a job that fails is `failed` with
+  `write_queue_job_invalid` and is not sent. It then re-authorizes from scratch as the
+  stored principal for `api_write`, with fresh actor verification; the replaying
+  process's own asserted principal does not apply. A refusal before any request is made
+  (session bound to another principal, `identity_session_principal_mismatch`, a missing
+  credential or any other `identity_*` refusal) is `skipped`: the job stays pending.
 
   Outcomes are `succeeded`, `failed` (with the error kind) and `rate_limited_again`. A
   job that is limited again returns to `pending` with a new `not_before` and `attempts`
-  increased, because it was not executed; after three such attempts it is `failed`. A
+  increased, because it was not executed; on the third such attempt it is `failed`. A
   replay is never queued a second time. Terminal jobs move to `done/` and their payload
-  copies are removed. Replays are audited as `write_replayed` and `write_replay_skipped`
-  with the job id, principal and reason, and `identity usage` ignores them.
+  copies are removed. Replays are audited as `write_replayed` (a `sending` record before
+  the request, then the outcome) and `write_replay_skipped`, with the job id, principal and
+  reason; a replay whose `sending` record cannot be written is skipped, and `identity usage`
+  ignores these records.
 
 ## Editing timeline comments
 
