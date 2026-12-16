@@ -90,7 +90,7 @@ fn publish_payload(dir: &Path, index: usize, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
-pub(super) fn read_private(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn read_private(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
