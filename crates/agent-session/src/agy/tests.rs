@@ -8,7 +8,7 @@ use pretty_assertions::{assert_eq, assert_ne};
 
 use super::*;
 
-pub(super) struct Tmux(pub(super) PathBuf);
+pub(crate) struct Tmux(pub(crate) PathBuf);
 
 impl Drop for Tmux {
     fn drop(&mut self) {

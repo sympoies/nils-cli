@@ -163,6 +163,9 @@ struct ResultRecord {
     // Private storage only: this record is never returned as an API envelope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     native_confirmation: Option<reconcile::NativeProof>,
+    // Private storage only: what an unknown agy delivery is judged against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agy_baseline: Option<reconcile::AgyBaseline>,
 }
 
 impl ResultRecord {
@@ -179,6 +182,7 @@ impl ResultRecord {
             history_turn_id: None,
             history_session_id: None,
             native_confirmation: None,
+            agy_baseline: None,
         }
     }
 
@@ -190,6 +194,7 @@ impl ResultRecord {
             history_turn_id: None,
             history_session_id: None,
             native_confirmation: None,
+            agy_baseline: None,
         }
     }
 
@@ -360,6 +365,13 @@ async fn run_claimed(
     let receipt = claim.receipt.clone();
     let mut attempt = waiting::AttemptGuard::new(&state.context, receipt.clone());
     let proof = Arc::new(Mutex::new(None));
+    let agy_baseline = {
+        let (context, receipt) = (state.context.clone(), receipt.clone());
+        tokio::task::spawn_blocking(move || reconcile::AgyBaseline::capture(&context, &receipt))
+            .await
+            .ok()
+            .flatten()
+    };
     let response = dispatch_observing(
         state.clone(),
         receipt.session_id.clone(),
@@ -372,6 +384,7 @@ async fn run_claimed(
         result.receipt.delivery_kind = delivery_kind;
     }
     if result.receipt.outcome == Outcome::Unknown {
+        result.agy_baseline = agy_baseline;
         result.native_confirmation = proof.lock().ok().and_then(|mut proof| proof.take());
         if result.native_confirmation.is_some() {
             result.receipt.confirmation_diagnostic =
@@ -476,6 +489,18 @@ async fn dispatch_observing(
         body.text = command.text().to_owned();
         body.require_idle = true;
     }
+    // agy has no unkeyed structured route; the guarded bridge send is its only path.
+    let agy_session = is_agy_session(&state, &id).await;
+    if agy_session {
+        body.require_idle = true;
+        if expected_idle_ready_boundary.is_some() || owner_command.is_some() {
+            return status_json(
+                StatusCode::CONFLICT,
+                "structured-prompt-unsupported",
+                "this session does not provide structured prompt submission",
+            );
+        }
+    }
     if !body.require_idle {
         return structured_prompt::submit_structured_prompt_handler_for_receipt(
             state,
@@ -519,8 +544,16 @@ async fn dispatch_observing(
         Ok(record) => record,
         Err(response) => return response,
     };
+    if agy_session && !crate::agy::text_fits(&body.text) {
+        return status_json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "prompt-too-large",
+            "structured prompt exceeds the maximum supported size",
+        );
+    }
     if !crate::claude_structured_prompt_supported(&record)
         && !codex_app_server::runtime_is_supported(&record)
+        && !agy_session
     {
         return status_json(
             StatusCode::CONFLICT,
@@ -655,6 +688,15 @@ async fn dispatch_observing(
     }
 }
 
+async fn is_agy_session(state: &ServeState, id: &str) -> bool {
+    let (context, id) = (state.context.clone(), id.to_string());
+    tokio::task::spawn_blocking(move || {
+        load_session_record(&context, &id).is_ok_and(|record| crate::agy::is_ours(&record))
+    })
+    .await
+    .unwrap_or(false)
+}
+
 async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await;
@@ -673,6 +715,7 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
             history_turn_id: None,
             history_session_id: None,
             native_confirmation: None,
+            agy_baseline: None,
         };
     }
     if status.is_success() && body["data"]["submitted"] == true {
@@ -707,6 +750,7 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
             history_turn_id,
             history_session_id,
             native_confirmation: None,
+            agy_baseline: None,
         };
     }
     let code = body["error"]["code"].as_str().unwrap_or("");
@@ -742,6 +786,7 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
             history_turn_id: None,
             history_session_id: None,
             native_confirmation: None,
+            agy_baseline: None,
         }
     } else {
         let mut result = ResultRecord::unknown(receipt);

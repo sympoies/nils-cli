@@ -11,6 +11,34 @@ pub(super) struct NativeProof {
     pub(super) history_session_id: Option<String>,
 }
 
+/// ACP `session/prompt` carries no client message id, so an agy delivery is
+/// bound by its whole-turn text and how many identical user turns the
+/// conversation already held when the claim dispatched.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct AgyBaseline {
+    conversation: String,
+    matches_before: usize,
+}
+
+impl AgyBaseline {
+    /// Read before dispatch; `None` leaves any unknown outcome unreconcilable.
+    pub(super) fn capture(context: &CliContext, receipt: &Receipt) -> Option<Self> {
+        let claimed = store::claim_payload(context, receipt)?;
+        let record = load_session_record(context, &receipt.session_id).ok()?;
+        crate::agy::is_ours(&record).then_some(())?;
+        let (conversation, matches_before) =
+            crate::provider_history::agy::matching_user_turns(&record, |text| {
+                [true, false]
+                    .into_iter()
+                    .any(|require_idle| claimed.matches(text, require_idle))
+            })?;
+        Some(Self {
+            conversation,
+            matches_before,
+        })
+    }
+}
+
 pub(super) fn identity(record: &SessionRecord) -> Option<String> {
     if !codex_app_server::runtime_is_supported(record) {
         return None;
@@ -74,7 +102,9 @@ pub(super) async fn attempt(context: &CliContext, result: ResultRecord) -> Resul
     let original = result.clone();
     let context = context.clone();
     tokio::task::spawn_blocking(move || {
-        if result.native_confirmation.is_some() {
+        if result.agy_baseline.is_some() {
+            confirm_agy_history(&context, result)
+        } else if result.native_confirmation.is_some() {
             confirm(&context, result)
         } else {
             confirm_by_client_id(&context, result)
@@ -136,6 +166,42 @@ fn confirm_by_client_id(context: &CliContext, original: ResultRecord) -> ResultR
             .filter(|resume| resume.provider == "codex")
             .map(|resume| resume.session_id.clone());
         store::publish_confirmed_by_client_id(context, &original, turn_id, history_session_id)
+            .ok()
+            .flatten()
+    };
+    confirmed().unwrap_or(original)
+}
+
+/// Exactly one new whole user turn with the claimed text since the baseline.
+/// A partial turn, no new turn or several identical ones prove nothing.
+fn confirm_agy_history(context: &CliContext, original: ResultRecord) -> ResultRecord {
+    let confirmed = || -> Option<ResultRecord> {
+        let baseline = original.agy_baseline.as_ref()?;
+        let receipt = &original.receipt;
+        let claimed = store::claim_payload(context, receipt)?;
+        let record = {
+            let _lock = crate::acquire_session_record_lock_timed(
+                context,
+                &receipt.session_id,
+                crate::send_submit::HOLD_BUDGET,
+            )
+            .ok()?;
+            load_session_record(context, &receipt.session_id).ok()?
+        };
+        record
+            .runtime
+            .as_ref()
+            .is_some_and(|r| r.launch_id == receipt.session_incarnation)
+            .then_some(())?;
+        let (conversation, matches) =
+            crate::provider_history::agy::matching_user_turns(&record, |text| {
+                [true, false]
+                    .into_iter()
+                    .any(|require_idle| claimed.matches(text, require_idle))
+            })?;
+        (conversation == baseline.conversation && matches == baseline.matches_before + 1)
+            .then_some(())?;
+        store::publish_confirmed_by_history(context, &original)
             .ok()
             .flatten()
     };

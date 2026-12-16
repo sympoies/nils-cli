@@ -62,16 +62,16 @@ while IFS= read -r line; do
 done
 "#;
 
-pub(super) struct Harness {
+pub(crate) struct Harness {
     // Harness::drop stops the launched sessions before the fields drop: the
     // tmux server stop, then the scoped tempdir they write into is removed.
-    pub(super) tmux: Tmux,
+    pub(crate) tmux: Tmux,
     pub(super) sessions: Mutex<Vec<String>>,
     pub(super) lock: GlobalStateLock,
     _env: Vec<EnvGuard>,
     _dir: nils_test_support::tempdir::ScopedTempDir,
-    pub(super) root: std::path::PathBuf,
-    pub(super) context: CliContext,
+    pub(crate) root: std::path::PathBuf,
+    pub(crate) context: CliContext,
 }
 
 impl Drop for Harness {
@@ -131,7 +131,7 @@ fn harness() -> Harness {
     harness_with(PROVIDER)
 }
 
-pub(super) fn harness_with(provider: &str) -> Harness {
+pub(crate) fn harness_with(provider: &str) -> Harness {
     let lock = GlobalStateLock::new();
     let (dir, tmux_socket) = nils_test_support::short_socket_path("tmux.sock");
     let root = dir.path().canonicalize().unwrap();
@@ -202,7 +202,7 @@ impl Harness {
     }
 
     /// A session with no initial prompt starts idle.
-    pub(super) fn start_idle(&self, id: &str) -> Value {
+    pub(crate) fn start_idle(&self, id: &str) -> Value {
         self.launch(id, &[], false)
     }
 
@@ -279,7 +279,7 @@ impl Harness {
         serde_json::to_value(view.turn_state).unwrap()
     }
 
-    pub(super) fn wait_phase(&self, id: &str, phase: &str) -> Value {
+    pub(crate) fn wait_phase(&self, id: &str, phase: &str) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let state = self.turn_state(id);
@@ -311,7 +311,7 @@ impl Harness {
         }
     }
 
-    pub(super) fn touch(&self, name: &str) {
+    pub(crate) fn touch(&self, name: &str) {
         fs::write(self.root.join(name), b"").unwrap();
     }
 

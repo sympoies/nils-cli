@@ -211,6 +211,7 @@ fn refusal(receipt: Receipt, code: &str, status: u16) -> ResultRecord {
         history_turn_id: None,
         history_session_id: None,
         native_confirmation: None,
+        agy_baseline: None,
     }
 }
 

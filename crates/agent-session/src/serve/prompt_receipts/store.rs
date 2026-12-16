@@ -353,6 +353,31 @@ pub(super) fn publish_confirmed(
         result,
         proof.map(|proof| proof.turn_id.clone()),
         proof.and_then(|proof| proof.history_session_id.clone()),
+        super::DeliveryProof::NativeAck,
+    )
+    .map(Some)
+}
+
+/// Resolve an unknown agy result whose whole user turn reached its transcript.
+/// Only a result that is still unknown and holds the same baseline resolves.
+pub(super) fn publish_confirmed_by_history(
+    context: &CliContext,
+    result: &ResultRecord,
+) -> Result<Option<ResultRecord>, CliError> {
+    let unresolved = lookup(context, &result.receipt)?.is_some_and(|current| {
+        current.receipt.outcome == super::Outcome::Unknown
+            && current.agy_baseline.is_some()
+            && current.agy_baseline == result.agy_baseline
+    });
+    if !unresolved {
+        return Ok(None);
+    }
+    publish(
+        context,
+        result,
+        None,
+        None,
+        super::DeliveryProof::TranscriptMatch,
     )
     .map(Some)
 }
@@ -383,7 +408,14 @@ pub(super) fn publish_confirmed_by_client_id(
     if !unresolved {
         return Ok(None);
     }
-    publish(context, result, Some(history_turn_id), history_session_id).map(Some)
+    publish(
+        context,
+        result,
+        Some(history_turn_id),
+        history_session_id,
+        super::DeliveryProof::NativeAck,
+    )
+    .map(Some)
 }
 
 fn publish(
@@ -391,8 +423,11 @@ fn publish(
     result: &ResultRecord,
     history_turn_id: Option<String>,
     history_session_id: Option<String>,
+    proof: super::DeliveryProof,
 ) -> Result<ResultRecord, CliError> {
     let mut confirmed = result.clone();
+    confirmed.receipt.delivery_proof = Some(proof);
+    confirmed.agy_baseline = None;
     confirmed.receipt.outcome = super::Outcome::Submitted;
     confirmed.receipt.code = None;
     confirmed.receipt.delivery_kind =
