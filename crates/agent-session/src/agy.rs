@@ -179,8 +179,7 @@ fn verify_launch_flags(path: &Path, cwd: &Path, home: &Path) -> Result<(), CliEr
             .map_err(|_| flags_unverified())?;
     let lists_flag = [&output.stdout, &output.stderr].iter().any(|stream| {
         String::from_utf8_lossy(stream).lines().any(|line| {
-            line.trim_start()
-                .split_whitespace()
+            line.split_whitespace()
                 .next()
                 .is_some_and(|word| word == "--sandbox")
         })
