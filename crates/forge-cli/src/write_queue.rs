@@ -40,7 +40,56 @@ pub(crate) struct Job {
     pub attempts: u32,
 }
 
+/// The terminal record of a job that was sent or given up on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Done {
+    pub job: Job,
+    /// `succeeded` or `failed`.
+    pub outcome: String,
+    pub error_kind: Option<String>,
+    pub finished_at: i64,
+}
+
+/// Whether `id` has the shape of a job id (so it names no path).
+pub(crate) fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+thread_local! { static REPLAYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// Whether this thread is replaying a queued job, whose own rate limit must not queue it
+/// a second time.
+pub(crate) fn replaying() -> bool {
+    REPLAYING.with(std::cell::Cell::get)
+}
+
+pub(crate) struct Replaying(bool);
+
+pub(crate) fn enter_replay() -> Replaying {
+    Replaying(REPLAYING.with(|r| r.replace(true)))
+}
+
+impl Drop for Replaying {
+    fn drop(&mut self) {
+        REPLAYING.with(|r| r.set(self.0));
+    }
+}
+
 impl Job {
+    /// The identity target the job was queued for.
+    pub(crate) fn target(
+        &self,
+    ) -> nils_common::forge_identity::Result<nils_common::forge_identity::Target> {
+        use nils_common::forge_identity::Target;
+        if self.repo.is_empty() {
+            Target::cross_repository(&self.host)
+        } else if let Some(org) = self.repo.strip_suffix('/') {
+            Target::organization(&self.host, org)
+        } else {
+            Target::new(&self.host, &self.repo)
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture(id: &str) -> Self {
         Self {

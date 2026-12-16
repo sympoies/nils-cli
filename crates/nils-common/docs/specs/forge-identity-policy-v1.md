@@ -469,7 +469,8 @@ fallback drops its own quota reading, never the primary's.
 A write that fails with `backend_rate_limited` never uses the fallback. forge-cli queues
 it as a durable job, and each queued job is one `write_queued` record with `principal`,
 `job_id`, `reason = "backend_rate_limited"` and `not_before`; it names no arguments or
-payload. `identity usage` ignores these records like `read_fallback`.
+payload. Replays add `write_replayed` (with `result`) and `write_replay_skipped` records
+of the same shape. `identity usage` ignores all of these like `read_fallback`.
 
 ## Execution and refusal
 

@@ -83,7 +83,9 @@ fn summarize_dir(dir: &Path, since: Timestamp, until: Timestamp) -> Result<Usage
                     | "execution_failed"
                     | "language_mismatch_bypass"
                     | "read_fallback"
-                    | "write_queued",
+                    | "write_queued"
+                    | "write_replayed"
+                    | "write_replay_skipped",
                 ) => {}
                 _ => counts.1 += 1,
             }

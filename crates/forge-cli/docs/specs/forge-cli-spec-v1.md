@@ -1740,6 +1740,26 @@ Two mechanisms harden this:
   made inside a write command, such as an existence guard, keeps its error. Without an enforced policy a write is not
   classified and keeps its existing behaviour. This replaces the in-place retry
   that `pr merge` and `pr ready` had under a policy.
+- `forge-cli identity queue list|show <id>|run [--id <id>]` (envelope
+  `cli.forge-cli.identity.queue.v1`; `list` and `show` are local reads, `run` is a
+  provider mutation). `run` sends each pending job whose `not_before` has passed, once.
+
+  A job is claimed by linking it from `pending/` into `running/`, which only one
+  process can do, so concurrent runs send it at most once; the others report
+  `claimed_elsewhere`. A job left in `running/` by a crash is reported as `unknown`
+  and is never sent again automatically.
+
+  Replay re-authorizes from scratch as the stored principal for `api_write`, with fresh
+  actor verification; the replaying process's own asserted principal does not apply.
+  Under session binding the session must resolve to the same principal, or the job is
+  skipped (`skipped`, `identity_session_principal_mismatch`) and stays pending.
+
+  Outcomes are `succeeded`, `failed` (with the error kind) and `rate_limited_again`. A
+  job that is limited again returns to `pending` with a new `not_before` and `attempts`
+  increased, because it was not executed; after three such attempts it is `failed`. A
+  replay is never queued a second time. Terminal jobs move to `done/` and their payload
+  copies are removed. Replays are audited as `write_replayed` and `write_replay_skipped`
+  with the job id, principal and reason, and `identity usage` ignores them.
 
 ## Editing timeline comments
 

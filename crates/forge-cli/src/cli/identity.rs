@@ -20,6 +20,8 @@ pub enum IdentityCommand {
     },
     /// Summarize audited provider calls by principal and caller label over a time window.
     Usage(IdentityUsageArgs),
+    /// Inspect and replay writes that were queued after a provider rate limit.
+    Queue(IdentityQueueArgs),
 }
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum IdentityOperation {
@@ -50,4 +52,27 @@ pub struct IdentityUsageArgs {
     /// Window end (exclusive): an RFC 3339 timestamp or a relative age. Defaults to now.
     #[arg(long, value_name = "WHEN")]
     pub until: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct IdentityQueueArgs {
+    #[command(subcommand)]
+    pub command: IdentityQueueCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum IdentityQueueCommand {
+    /// List queued write jobs and their state.
+    List,
+    /// Show one queued write job and its outcome.
+    Show {
+        /// Job id, as returned by the `write_queued` error.
+        id: String,
+    },
+    /// Send the queued writes that are due, once each, as the principal they were queued under.
+    Run {
+        /// Replay only this job.
+        #[arg(long)]
+        id: Option<String>,
+    },
 }

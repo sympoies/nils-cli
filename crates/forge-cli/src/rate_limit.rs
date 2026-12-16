@@ -164,6 +164,12 @@ pub fn is_graphql_backed(call: &BackendCall) -> bool {
     }
 }
 
+/// The reset time of the quota that throttled `call`, read through `runner` without the
+/// caller's deadline. Used to schedule the next replay of a queued write.
+pub(crate) fn throttle_reset<R: BackendRunner>(runner: &R, call: &BackendCall) -> Option<i64> {
+    reactive::reset_time(runner, call, None)
+}
+
 /// The free rate-limit probe call, bound to the same resolved authority as the
 /// GraphQL-backed call it gates.
 fn probe_call(host: &str) -> BackendCall {
