@@ -10,17 +10,14 @@
   resolve and authorize the one read-only fallback selection. No forge-cli
   behaviour changes in this step.
 
-
 ### Why / context
 
 - First of four steps for #4826: when the provider rate-limits a read, retry once
   as a distinct configured principal. The mapping comes only from policy; no
   mapping ships with the tool.
 
-
 ### Evidence
 
 - `forge_identity_read_fallback` integration tests in nils-common cover
   validation, resolution, the same-credential skip, the audit record and that a
   write selection never reaches the fallback.
-
