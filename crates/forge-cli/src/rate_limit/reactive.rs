@@ -48,3 +48,85 @@ pub(super) fn read_fallback<T>(
         }
     }
 }
+
+/// The reset time of the quota that throttled `call`, in Unix seconds, read from the
+/// free rate-limit probe under the call's own identity. `None` when it cannot be read.
+pub(super) fn reset_time<R: crate::backend::BackendRunner>(
+    inner: &R,
+    call: &BackendCall,
+) -> Option<i64> {
+    let host = call.resolved_host().unwrap_or("github.com");
+    let output = inner
+        .run_with_timeout(&super::probe_call(host), Some(super::PROBE_TIMEOUT))
+        .ok()?;
+    let value: serde_json::Value = serde_json::from_str(&output.stdout).ok()?;
+    let resource = if super::is_graphql_backed(call) {
+        "graphql"
+    } else {
+        "core"
+    };
+    value
+        .get("resources")?
+        .get(resource)?
+        .get("reset")?
+        .as_i64()
+        .filter(|reset| *reset > 0)
+}
+
+/// Queue the rate-limited write `call` instead of retrying it, when an enforced
+/// policy classifies it as a write. A write that cannot be queued returns its
+/// original error with `details.queue` saying why.
+pub(super) fn queue_write<T>(
+    call: &BackendCall,
+    original: ForgeError,
+    reset: impl FnOnce() -> Option<i64>,
+    fallback_wait: std::time::Duration,
+) -> Reaction<T> {
+    use crate::identity::write_authority;
+    use crate::write_queue::{self, Actor, Refusal};
+    let Some(authority) = write_authority::of(call) else {
+        return Reaction::Unconfigured(original);
+    };
+    let not_before = reset().unwrap_or_else(|| {
+        jiff::Timestamp::now().as_second() + i64::try_from(fallback_wait.as_secs()).unwrap_or(0)
+    });
+    let actor = Actor {
+        principal: &authority.principal,
+        target: &authority.target,
+    };
+    let queued = write_queue::enqueue(call, &actor, not_before, |job| {
+        authority
+            .policy
+            .audit_write_job(&nils_common::forge_identity::WriteJobEvent {
+                outcome: "write_queued",
+                principal: &job.principal,
+                target: &authority.target,
+                job_id: &job.id,
+                reason: RATE_LIMITED_KIND,
+                not_before: Some(job.not_before),
+                result: None,
+            })
+            .is_ok()
+    });
+    Reaction::Settled(Err(match queued {
+        Ok(job) => ForgeError::unavailable_with_details(
+            nils_common::cli_contract::schema_version_for(crate::cli::BINARY, "identity", 1),
+            "write_queued",
+            format!(
+                "the write was rate limited and queued as job {}; the operation stopped at this call, and any earlier write of it was applied",
+                job.id
+            ),
+            serde_json::json!({
+                "job_id": job.id,
+                "not_before": job.not_before,
+                "command": job.command,
+            }),
+        ),
+        Err(refusal) => original.with_details(serde_json::json!({
+            "queue": match refusal {
+                Refusal::Unsupported => "unsupported",
+                Refusal::Unavailable => "unavailable",
+            }
+        })),
+    }))
+}

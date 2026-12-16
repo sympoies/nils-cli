@@ -17,6 +17,7 @@ use std::path::PathBuf;
 pub(crate) mod fallback;
 mod graphql_operation;
 mod usage;
+pub(crate) mod write_authority;
 
 thread_local! { static SCOPE: RefCell<Option<(Target, Operation)>> = const { RefCell::new(None) }; }
 pub struct Scope(Option<(Target, Operation)>);

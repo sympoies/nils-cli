@@ -60,7 +60,7 @@ case "$GH_TOKEN" in
 esac
 case "$1:$2" in
  api:user) printf '{"login":"%s"}' "$login"; exit 0;;
- api:rate_limit) printf '{"resources":{"graphql":{"limit":5000,"remaining":4999,"reset":1700000000}}}'; exit 0;;
+ api:rate_limit) printf '{"resources":{"core":{"limit":5000,"remaining":0,"reset":1700000000},"graphql":{"limit":5000,"remaining":4999,"reset":1700000000}}}'; exit 0;;
 esac
 echo "$class" >> "$FIXTURE_CALL_LOG"
 case ",$FIXTURE_LIMITED," in
@@ -293,7 +293,7 @@ fn a_fallback_with_no_rule_for_the_target_is_skipped_and_the_original_error_retu
 }
 
 #[test]
-fn a_write_never_uses_the_read_fallback() {
+fn a_write_never_uses_the_read_fallback_and_is_queued() {
     let f = Fixture::new(true, "widget");
     let out = f.run(
         "primary",
@@ -301,7 +301,85 @@ fn a_write_never_uses_the_read_fallback() {
         &[],
     );
     assert_eq!(out.status.code(), Some(69), "{}", text(&out));
-    assert!(f.calls().iter().all(|class| class == "primary"));
+    assert_eq!(f.calls(), ["primary"]);
     assert!(f.audit().iter().all(|r| r["outcome"] != "read_fallback"));
     assert!(f.audit().iter().all(|r| r["principal"] != "reader"));
+}
+
+fn queue_files(f: &Fixture, dir: &str) -> Vec<std::path::PathBuf> {
+    let mut files: Vec<_> =
+        fs::read_dir(f.home.path().join("state/forge-cli/write-queue").join(dir))
+            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+            .unwrap_or_default();
+    files.sort();
+    files
+}
+
+fn error_json(out: &Output) -> serde_json::Value {
+    let text = text(out);
+    let start = text.find('{').expect("json envelope");
+    serde_json::from_str::<serde_json::Value>(&text[start..])
+        .or_else(|_| {
+            serde_json::Deserializer::from_str(&text[start..])
+                .into_iter()
+                .next()
+                .unwrap()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_limited_write_is_queued_with_its_arguments_actor_and_a_job_id() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new(false, "widget");
+    let out = f.run(
+        "primary",
+        &["issue", "comment", "1", "--body", "hello"],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(69), "{}", text(&out));
+    let envelope = error_json(&out);
+    assert_eq!(envelope["error"]["code"], "write_queued", "{envelope}");
+    let job_id = envelope["error"]["details"]["job_id"].as_str().unwrap();
+    assert_eq!(envelope["error"]["details"]["not_before"], 1_700_000_000);
+    // Neither retried in place nor sent twice.
+    assert_eq!(f.calls(), ["primary"]);
+
+    let jobs = queue_files(&f, "pending");
+    assert_eq!(jobs.len(), 1);
+    let raw = fs::read_to_string(&jobs[0]).unwrap();
+    assert_eq!(
+        fs::metadata(&jobs[0]).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!raw.contains(PRIMARY) && !raw.contains(READER), "{raw}");
+    let job: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(job["id"], job_id);
+    assert_eq!(job["principal"], "worker");
+    assert_eq!(job["operation"], "api_write");
+    assert_eq!(job["repo"], "sandbox/widget");
+    assert!(job["argv"].to_string().contains("hello"), "{raw}");
+
+    let queued: Vec<_> = f
+        .audit()
+        .into_iter()
+        .filter(|r| r["outcome"] == "write_queued")
+        .collect();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0]["job_id"], job_id);
+    assert_eq!(queued[0]["principal"], "worker");
+    assert_eq!(queued[0]["reason"], "backend_rate_limited");
+}
+
+#[test]
+fn queueing_the_same_write_again_names_the_same_single_job() {
+    let f = Fixture::new(false, "widget");
+    let args = ["issue", "comment", "1", "--body", "hello"];
+    let first = error_json(&f.run("primary", &args, &[]));
+    let second = error_json(&f.run("primary", &args, &[]));
+    assert_eq!(
+        first["error"]["details"]["job_id"],
+        second["error"]["details"]["job_id"]
+    );
+    assert_eq!(queue_files(&f, "pending").len(), 1);
 }

@@ -150,6 +150,15 @@ impl ForgeError {
         }
     }
 
+    /// Attach structured `details` to a backend-unavailable error, keeping its kind,
+    /// message and detail; any other error is returned unchanged.
+    pub fn with_details(mut self, value: serde_json::Value) -> Self {
+        if let Self::BackendUnavailable { details, .. } = &mut self {
+            *details = Some(Box::new(value));
+        }
+        self
+    }
+
     /// Build a `RUNTIME 1` failure with a rule-specific kind (e.g.
     /// `checks_failed`).
     pub fn runtime_failure(

@@ -341,7 +341,9 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
         true
     }
 
-    /// The one read fallback attempt of a throttled call; see [`reactive::read_fallback`].
+    /// What a throttled call gets instead of the same-credential retry: a queued job for a
+    /// write ([`reactive::queue_write`]), or the one read fallback attempt
+    /// ([`reactive::read_fallback`]).
     /// It is bounded by what is left of the caller's `timeout`, and only the call
     /// itself, never its call-budget admission, runs as the fallback.
     fn read_fallback<T>(
@@ -353,6 +355,15 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
         admit: &impl Fn(&BackendCall) -> Result<(), ForgeError>,
         run: &impl Fn(&BackendCall, Option<Duration>) -> Result<T, ForgeError>,
     ) -> reactive::Reaction<T> {
+        let err = match reactive::queue_write(
+            call,
+            err,
+            || reactive::reset_time(&self.inner, call),
+            self.config.poll_interval,
+        ) {
+            reactive::Reaction::Unconfigured(err) => err,
+            settled => return settled,
+        };
         let left = remaining_budget(self.clock.now(), started, timeout);
         if left.is_some_and(|duration| duration.is_zero()) {
             return reactive::Reaction::Unconfigured(err);

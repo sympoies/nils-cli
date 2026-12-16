@@ -1715,6 +1715,30 @@ Two mechanisms harden this:
   If the fallback is skipped, fails or is limited too, the caller gets the original
   error unchanged. Writes never use the fallback. Without `read_fallback`, read
   behaviour is unchanged.
+- Under an enforced identity policy, a write that fails with `backend_rate_limited`
+  is never retried in place. It becomes a durable job under
+  `<state>/forge-cli/write-queue/` (directories `0700`, files `0600`; symlinks,
+  foreign owners and wrong modes are refused) and the caller gets a
+  `write_queued` error (`UNAVAILABLE 69`, never success) whose `details` hold
+  `job_id`, `not_before` and `command`.
+
+  The job keeps the principal, target, program and original arguments, plus a
+  copy of every file the call would have sent (`--input`, `--body-file`,
+  `--notes-file`, `-F key=@path`, at most 1 MiB in total), with those arguments
+  rewritten to the copy; it holds no token. The job id is a digest of that
+  content, so queueing the same write again names the same job. `not_before` is
+  the reset time of the throttled quota read from the free `gh api rate_limit`
+  probe under the same identity, or now plus the poll interval when it cannot
+  be read.
+
+  A write that cannot be replayed faithfully (stdin payload, unreadable or
+  oversized file, a secret in its arguments, a release create or upload, a
+  non-GitHub backend) returns the original error with `details.queue` set to
+  `unsupported`. The operation stops at the queued call: writes it made earlier
+  were applied and later calls are not sent. Each queued job is one
+  `write_queued` audit record. Without an enforced policy a write is not
+  classified and keeps its existing behaviour. This replaces the in-place retry
+  that `pr merge` and `pr ready` had under a policy.
 
 ## Editing timeline comments
 

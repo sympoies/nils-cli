@@ -440,6 +440,11 @@ reaches it. Every decision is one `forge.identity.audit.v1` record with
 attempt itself is an ordinary `authorized` record for the fallback principal. A limited
 fallback drops its own quota reading, never the primary's.
 
+A write that fails with `backend_rate_limited` never uses the fallback. forge-cli queues
+it as a durable job, and each queued job is one `write_queued` record with `principal`,
+`job_id`, `reason = "backend_rate_limited"` and `not_before`; it names no arguments or
+payload. `identity usage` ignores these records like `read_fallback`.
+
 ## Execution and refusal
 
 Identity preparation applies only to the child process. It does not change
