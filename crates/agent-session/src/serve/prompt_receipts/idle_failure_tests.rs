@@ -458,6 +458,12 @@ async fn dispatched_or_unproven_failure_stays_unknown() {
             "native guarded input could not be verified",
             Some(json!({"stage":"claimed", "pasted":false, "dispatched":false})),
         )),
+        // No `dispatched` flag outside admission: nothing proves nothing was sent.
+        terminal::failure(CliError::runtime(
+            "send-native-unconfirmed",
+            "native guarded input could not be verified",
+            Some(json!({"stage":"claimed", "pasted":false, "submitted":false})),
+        )),
     ];
     for response in cases {
         let receipt = Receipt::unknown("session".into(), "launch".into(), "attempt".into());

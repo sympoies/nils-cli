@@ -15,4 +15,7 @@
 
 ### Evidence
 
-- TODO
+- New classify tests: nothing-sent claimed-stage failures are refused, while
+  dispatched, null-submitted and missing-flag failures stay unknown (red at
+  main, green after). The Claude queued and keyed Codex receipt tests assert
+  delivery_proof. `scripts/ci/nils-cli-checks-entrypoint.sh --local-fast` passed.
