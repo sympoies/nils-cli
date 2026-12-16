@@ -271,6 +271,19 @@ fn export_refreshes_an_expired_login_first_or_refuses_it() {
     assert!(!stdout.contains(REFRESH));
 }
 
+#[test]
+fn export_accepts_a_token_agy_would_not_renew_yet() {
+    let env = Env::new();
+    let mut login = authority_login();
+    // agy renews only inside about 300 s; at 400 s a refusal would be spurious.
+    login["token"]["expiry"] =
+        json!((jiff::Timestamp::now() + std::time::Duration::from_secs(400)).to_string());
+    env.login("authority", &login);
+    let (code, stdout, _) = env.run("authority", &["auth", "remote", "export", "--access-only"]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains(ACCESS));
+}
+
 const PULL: [&str; 7] = [
     "auth",
     "remote",
