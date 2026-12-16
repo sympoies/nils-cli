@@ -79,6 +79,7 @@ async fn queued_prompt_that_leaves_the_queue_without_a_new_turn_is_submitted() {
     assert_eq!(status, StatusCode::OK, "body={body}");
     assert_eq!(body["data"]["submitted"], true);
     assert_eq!(body["data"]["queued"], true);
+    assert_eq!(body["data"]["delivery_proof"], "queue_sighting");
     assert_eq!(body["data"]["session_incarnation"], launch_id);
 }
 

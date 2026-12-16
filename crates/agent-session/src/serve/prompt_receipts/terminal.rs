@@ -22,11 +22,18 @@ impl ComposerCleanup {
     }
 }
 
+/// Nothing reached the provider: every flag is an explicit `false`, so a
+/// missing or null one proves nothing. A native refusal reports `dispatched`;
+/// other failures prove it only by failing at admission.
+pub(super) fn nothing_sent(details: &Value) -> bool {
+    details["pasted"] == false
+        && details["submitted"] == false
+        && (details["stage"] == "admission" || details["dispatched"] == false)
+}
+
 pub(super) fn failure(error: CliError) -> Response {
     let details = error.details().cloned().unwrap_or(Value::Null);
-    let before_delivery = details["stage"] == "admission"
-        && details["pasted"] == false
-        && details["submitted"] == false;
+    let before_delivery = nothing_sent(&details);
     // Cleanup proves what remains in the composer, not that a provider did
     // nothing. Post-paste attempts remain unknown and keep their original key.
     let code = if before_delivery {

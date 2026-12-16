@@ -192,6 +192,12 @@ the contract below describes implemented behavior.
   refused, or `structured-prompt-outcome-unknown` for unknown. A confirmed
   boundary-fenced prompt adds `delivery_kind: "idle_boundary"` to its submitted
   receipt, including when confirmed by lookup.
+  A failure is `refused` when nothing reached the provider: `pasted`, `submitted`
+  and, for a native refusal, `dispatched` are all explicitly `false`, at any stage.
+  A missing or `null` flag proves nothing and the outcome stays `unknown`.
+  A submitted receipt may carry `delivery_proof` (`native_ack`, `bridge_ack`,
+  `hook_turn`, `queue_sighting` or `transcript_match`) naming what proved the
+  delivery; it is absent on other outcomes and on older receipts.
 
   Successful submitted POSTs retain
   `data.machine`, `data.submitted: true`, `data.session_incarnation` and the
