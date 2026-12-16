@@ -6,6 +6,31 @@ recovery implementations with disposable state, synthetic credentials and fake
 provider/control responses. It requires no account login, running session,
 daemon, desktop or provider connection.
 
+## Check Claude refusal without credential publication
+
+From the repository root on Linux, run the two debug unit tests together.
+
+```bash
+source scripts/dev-env.sh
+CARGO_BUILD_JOBS=4 python3 scripts/ci/gate-resources.py -- \
+  cargo nextest run --locked -p nils-agent-session --lib \
+  --no-tests fail --test-threads 1 claude_auth_failure::
+```
+
+The default daemon router must return HTTP 404 for the injection request.
+Only the second test adds a route to its isolated in-process daemon router.
+It uses temporary state, fake tmux and a synthetic broker with no publication
+capability. No socket, provider login or runtime module is needed.
+
+The fixture submits Claude's structured `StopFailure` with
+`authentication_failed` and runs one daemon observation tick. For this
+parentless session, `diagnose` must include `auth-owner-unavailable` with the
+incident's correlation digest. The test then runs the command logic for
+`account switch <id> --account alpha --expected-incarnation <current>`.
+Expect `claude-account-recheck-refused`, `runtime_adoption_required`,
+`last_published_at: null` and `restart_performed: false`. The same incarnation
+must remain quarantined.
+
 ## Run the fixtures
 
 From the repository root on Linux, use the repository Rust toolchain,
