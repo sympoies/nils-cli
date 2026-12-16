@@ -64,6 +64,30 @@ fn create_private(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// Publish one payload file whole or not at all: write a private temporary file and
+/// link it into place. A file already there is accepted only when it holds exactly
+/// these bytes, so a truncated copy left by a crashed writer is never adopted.
+fn publish_payload(dir: &Path, index: usize, bytes: &[u8]) -> io::Result<()> {
+    let path = dir.join(index.to_string());
+    let temporary = dir.join(format!("{index}.{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&temporary);
+    create_private(&temporary).and_then(|mut file| file.write_all(bytes))?;
+    let linked = fs::hard_link(&temporary, &path);
+    let _ = fs::remove_file(&temporary);
+    match linked {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let existing = read_private(&path, bytes.len() as u64)?;
+            if existing == bytes {
+                Ok(())
+            } else {
+                Err(refused("write queue payload differs from the queued copy"))
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn read_private(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let mut file = OpenOptions::new()
         .read(true)
@@ -125,13 +149,7 @@ impl Store {
         }
         check_dir(&dir)?;
         for (index, bytes) in payloads.iter().enumerate() {
-            let path = dir.join(index.to_string());
-            match create_private(&path) {
-                Ok(mut file) => file.write_all(bytes)?,
-                // A racing writer of the same job (same content) wrote it first.
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
+            publish_payload(&dir, index, bytes)?;
         }
         let bytes = serde_json::to_vec_pretty(job).map_err(io::Error::other)?;
         let temporary =
@@ -226,5 +244,36 @@ mod tests {
         fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink("elsewhere", &path).unwrap();
         assert!(store.read_pending::<Job>("b2").is_err());
+    }
+
+    #[test]
+    fn a_truncated_payload_left_by_a_crashed_writer_is_never_adopted() {
+        let (lock, dir) = state();
+        let _env = EnvGuard::set(&lock, "XDG_STATE_HOME", dir.path().to_str().unwrap());
+        let store = Store::open().unwrap();
+        let payload_dir = store.payload_dir("c3");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&payload_dir)
+            .unwrap();
+        let stale = payload_dir.join("0");
+        create_private(&stale).unwrap().write_all(b"par").unwrap();
+        assert!(
+            store
+                .put(&job("c3"), &[b"partial payload".to_vec()])
+                .is_err()
+        );
+        assert!(!store.pending_path("c3").exists());
+        // The same bytes are accepted, so a retry after the crash can finish.
+        fs::remove_file(&stale).unwrap();
+        create_private(&stale)
+            .unwrap()
+            .write_all(b"partial payload")
+            .unwrap();
+        assert!(
+            store
+                .put(&job("c3"), &[b"partial payload".to_vec()])
+                .is_ok()
+        );
     }
 }

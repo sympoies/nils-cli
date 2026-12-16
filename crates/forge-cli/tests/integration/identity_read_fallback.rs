@@ -301,6 +301,7 @@ fn a_write_never_uses_the_read_fallback_and_is_queued() {
         &[],
     );
     assert_eq!(out.status.code(), Some(69), "{}", text(&out));
+    assert_eq!(error_json(&out)["error"]["code"], "write_queued");
     assert_eq!(f.calls(), ["primary"]);
     assert!(f.audit().iter().all(|r| r["outcome"] != "read_fallback"));
     assert!(f.audit().iter().all(|r| r["principal"] != "reader"));
@@ -382,4 +383,45 @@ fn queueing_the_same_write_again_names_the_same_single_job() {
         second["error"]["details"]["job_id"]
     );
     assert_eq!(queue_files(&f, "pending").len(), 1);
+}
+
+#[test]
+fn a_write_that_cannot_be_queued_keeps_the_original_error_and_its_provider_detail() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new(false, "widget");
+    // A queue directory that is not private is refused, so nothing is queued.
+    let queue = f.home.path().join("state/forge-cli/write-queue");
+    fs::create_dir_all(&queue).unwrap();
+    fs::set_permissions(&queue, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = f.run(
+        "primary",
+        &["issue", "comment", "1", "--body", "hello"],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(69), "{}", text(&out));
+    let envelope = error_json(&out);
+    assert_eq!(
+        envelope["error"]["code"], "backend_rate_limited",
+        "{envelope}"
+    );
+    assert_eq!(envelope["error"]["details"]["queue"], "unavailable");
+    assert!(
+        envelope["error"]["details"]["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("rate limit exceeded")),
+        "{envelope}"
+    );
+    assert!(f.audit().iter().all(|r| r["outcome"] != "write_queued"));
+}
+
+#[test]
+fn a_limited_read_inside_a_write_command_is_not_queued() {
+    let f = Fixture::new(false, "widget");
+    // `comment edit` is a write command whose first call is a GET preflight.
+    let out = f.run("primary", &["comment", "edit", "5", "--body", "hello"], &[]);
+    assert_eq!(out.status.code(), Some(69), "{}", text(&out));
+    assert_eq!(error_json(&out)["error"]["code"], "backend_rate_limited");
+    assert_eq!(f.calls(), ["primary"]);
+    assert!(queue_files(&f, "pending").is_empty());
+    assert!(f.audit().iter().all(|r| r["outcome"] != "write_queued"));
 }

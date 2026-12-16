@@ -133,6 +133,42 @@ fn hex(digest: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Whether `argv` sends a change. A read made inside a write command, such as an
+/// existence guard, is not a write and is never queued.
+pub(crate) fn mutates(argv: &[String]) -> bool {
+    match argv.first().map(String::as_str) {
+        Some("api") => {
+            let mut method = None;
+            let mut has_body = false;
+            let mut iter = argv.iter().skip(1);
+            while let Some(arg) = iter.next() {
+                match arg.as_str() {
+                    "-X" | "--method" => method = iter.next().map(String::as_str),
+                    "-f" | "-F" | "--field" | "--raw-field" | "--input" => has_body = true,
+                    other => {
+                        if let Some(value) = other.strip_prefix("--method=") {
+                            method = Some(value);
+                        }
+                        has_body |= ["--field=", "--raw-field=", "--input="]
+                            .iter()
+                            .any(|flag| other.starts_with(flag));
+                    }
+                }
+            }
+            match method {
+                Some(method) => !method.eq_ignore_ascii_case("GET"),
+                // `gh api` sends a request body with POST unless told otherwise.
+                None => has_body,
+            }
+        }
+        Some("search") | None => false,
+        Some(_) => !matches!(
+            argv.get(1).map(String::as_str),
+            Some("view" | "list" | "status" | "diff" | "checks" | "get" | "watch")
+        ),
+    }
+}
+
 /// What `enqueue` needs to know about who the write runs as.
 pub(crate) struct Actor<'a> {
     pub principal: &'a str,
@@ -348,5 +384,42 @@ mod tests {
             enqueue(&call(&again), &actor, 9, |_| true).unwrap().id,
             job.id
         );
+    }
+
+    #[test]
+    fn only_a_call_that_sends_a_change_mutates() {
+        let argv = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        for write in [
+            &["api", "repos/o/r/issues/1/comments", "-f", "body=x"][..],
+            &[
+                "api",
+                "repos/o/r/issues/1",
+                "--method",
+                "PATCH",
+                "--input",
+                "p.json",
+            ][..],
+            &["api", "repos/o/r/issues/1", "-X", "DELETE"][..],
+            &["issue", "comment", "1", "--body", "x"][..],
+            &["pr", "merge", "1"][..],
+        ] {
+            assert!(mutates(&argv(write)), "{write:?}");
+        }
+        for read in [
+            &["api", "repos/o/r/pulls/1", "--jq", ".number"][..],
+            &[
+                "api",
+                "repos/o/r/pulls/1",
+                "--method",
+                "GET",
+                "-f",
+                "per_page=1",
+            ][..],
+            &["pr", "view", "1"][..],
+            &["issue", "list"][..],
+            &["search", "issues", "x"][..],
+        ] {
+            assert!(!mutates(&argv(read)), "{read:?}");
+        }
     }
 }

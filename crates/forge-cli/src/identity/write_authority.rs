@@ -16,7 +16,12 @@ pub(crate) fn of(call: &BackendCall) -> Option<WriteAuthority> {
         return None;
     }
     let authority = api_authority(call).ok()??;
-    if authority.operation != Operation::ApiWrite {
+    let argv: Vec<String> = call
+        .argv
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    if authority.operation != Operation::ApiWrite || !crate::write_queue::mutates(&argv) {
         return None;
     }
     let selected = authority

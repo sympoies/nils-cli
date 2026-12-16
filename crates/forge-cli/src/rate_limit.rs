@@ -355,16 +355,16 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
         admit: &impl Fn(&BackendCall) -> Result<(), ForgeError>,
         run: &impl Fn(&BackendCall, Option<Duration>) -> Result<T, ForgeError>,
     ) -> reactive::Reaction<T> {
+        let left = remaining_budget(self.clock.now(), started, timeout);
         let err = match reactive::queue_write(
             call,
             err,
-            || reactive::reset_time(&self.inner, call),
+            || reactive::reset_time(&self.inner, call, left),
             self.config.poll_interval,
         ) {
             reactive::Reaction::Unconfigured(err) => err,
             settled => return settled,
         };
-        let left = remaining_budget(self.clock.now(), started, timeout);
         if left.is_some_and(|duration| duration.is_zero()) {
             return reactive::Reaction::Unconfigured(err);
         }
@@ -438,10 +438,9 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
     /// healthy budget, then on a `backend_rate_limited` failure back off and
     /// retry exactly once.
     ///
-    /// The single retry replays the individual failing backend call. For the
-    /// mutating lifecycle ops (`pr merge`/`pr ready`) that is safe: a
-    /// rate-limited call did not execute server-side, and these ops are
-    /// effectively idempotent. Before retrying we drop the stale cached reading
+    /// The single retry replays the individual failing backend call; under an
+    /// enforced identity policy a write is queued or a read falls back instead
+    /// (see [`reactive`]). Before retrying we drop the stale cached reading
     /// and always sleep at least one `poll_interval` — a floor that gives
     /// secondary/abuse rate limits (which do not deplete `graphql.remaining`,
     /// so `wait_until_healthy` would return immediately) a real backoff instead

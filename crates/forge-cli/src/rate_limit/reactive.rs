@@ -50,14 +50,20 @@ pub(super) fn read_fallback<T>(
 }
 
 /// The reset time of the quota that throttled `call`, in Unix seconds, read from the
-/// free rate-limit probe under the call's own identity. `None` when it cannot be read.
+/// free rate-limit probe under the call's own identity, within what is left of the
+/// caller's `timeout`. `None` when it cannot be read.
 pub(super) fn reset_time<R: crate::backend::BackendRunner>(
     inner: &R,
     call: &BackendCall,
+    left: Option<std::time::Duration>,
 ) -> Option<i64> {
+    let timeout = left.map_or(super::PROBE_TIMEOUT, |left| left.min(super::PROBE_TIMEOUT));
+    if timeout.is_zero() {
+        return None;
+    }
     let host = call.resolved_host().unwrap_or("github.com");
     let output = inner
-        .run_with_timeout(&super::probe_call(host), Some(super::PROBE_TIMEOUT))
+        .run_with_timeout(&super::probe_call(host), Some(timeout))
         .ok()?;
     let value: serde_json::Value = serde_json::from_str(&output.stdout).ok()?;
     let resource = if super::is_graphql_backed(call) {
@@ -122,11 +128,15 @@ pub(super) fn queue_write<T>(
                 "command": job.command,
             }),
         ),
-        Err(refusal) => original.with_details(serde_json::json!({
-            "queue": match refusal {
-                Refusal::Unsupported => "unsupported",
-                Refusal::Unavailable => "unavailable",
-            }
-        })),
+        Err(refusal) => {
+            let provider_detail = original.detail().map(str::to_owned);
+            original.with_details(serde_json::json!({
+                "queue": match refusal {
+                    Refusal::Unsupported => "unsupported",
+                    Refusal::Unavailable => "unavailable",
+                },
+                "detail": provider_detail,
+            }))
+        }
     }))
 }

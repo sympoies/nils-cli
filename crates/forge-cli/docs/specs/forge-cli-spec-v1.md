@@ -1736,7 +1736,8 @@ Two mechanisms harden this:
   non-GitHub backend) returns the original error with `details.queue` set to
   `unsupported`. The operation stops at the queued call: writes it made earlier
   were applied and later calls are not sent. Each queued job is one
-  `write_queued` audit record. Without an enforced policy a write is not
+  `write_queued` audit record. Only a call that sends a change is queued; a read
+  made inside a write command, such as an existence guard, keeps its error. Without an enforced policy a write is not
   classified and keeps its existing behaviour. This replaces the in-place retry
   that `pr merge` and `pr ready` had under a policy.
 
