@@ -489,11 +489,12 @@ async fn dispatch_observing(
         body.text = command.text().to_owned();
         body.require_idle = true;
     }
-    // agy has no unkeyed structured route; the guarded bridge send is its only path.
+    // agy has no unkeyed structured route: only a claimed keyed attempt (which
+    // carries `proof`) reaches the guarded bridge send.
     let agy_session = is_agy_session(&state, &id).await;
     if agy_session {
         body.require_idle = true;
-        if expected_idle_ready_boundary.is_some() || owner_command.is_some() {
+        if proof.is_none() || expected_idle_ready_boundary.is_some() || owner_command.is_some() {
             return status_json(
                 StatusCode::CONFLICT,
                 "structured-prompt-unsupported",

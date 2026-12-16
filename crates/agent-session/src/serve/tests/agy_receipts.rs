@@ -199,3 +199,34 @@ fn two_new_identical_turns_stay_unknown() {
         assert_eq!(keyed.lookup().await["outcome"], "unknown");
     });
 }
+
+#[test]
+fn unkeyed_and_unsupported_requests_are_refused_before_the_bridge() {
+    let keyed = Keyed::new();
+    block_on(async {
+        let uri = format!("/sessions/{ID}/prompt/v2");
+        let cases = [
+            // No request_id: agy has no unkeyed route.
+            json!({"text":TEXT, "expected_session_incarnation":keyed.launch}),
+            json!({"text":"/compact", "expected_session_incarnation":keyed.launch,
+                "request_id":"command"}),
+            json!({"text":"/foo", "expected_session_incarnation":keyed.launch,
+                "request_id":"slash"}),
+        ];
+        for body in cases {
+            let (status, response) = call(
+                router(keyed.state.clone()),
+                post_json(&uri, Some(TOKEN), body.clone()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}: {response}");
+            let code = response["error"]["code"].as_str().unwrap_or_default();
+            assert!(
+                code == "structured-prompt-unsupported",
+                "{body}: {response}"
+            );
+        }
+    });
+    assert_eq!(keyed.prompts(), 0);
+    assert_eq!(keyed.tmux_writes(), 0);
+}

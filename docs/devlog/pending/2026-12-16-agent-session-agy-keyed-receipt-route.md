@@ -8,7 +8,13 @@
   text-size limit. An unknown agy receipt upgrades to submitted with
   delivery_proof transcript_match when exactly one new whole user turn with the
   claimed text appears after the durable-claim baseline; anything else stays
-  unknown. The unkeyed structured route still refuses agy.
+  unknown. A request without a request_id, an idle-ready boundary and slash
+  commands are refused on agy before the bridge.
+- Limits: the text-plus-baseline match cannot tell our send from another
+  sender's identical text, so identical text delivered once by someone else, or
+  a retry with a new request_id after an unknown attempt, also upgrades to
+  submitted. Prompts that the transcript projection trims or truncates never
+  match and stay unknown.
 
 ### Why / context
 
@@ -18,4 +24,11 @@
 
 ### Evidence
 
-- TODO
+- Red at base: 4 of 5 new agy_receipts tests failed (unknown outcome instead of
+  submitted/refused); a later test showed an unkeyed prompt/v2 delivering to
+  agy until it was restricted to keyed attempts.
+- agy_receipts covers bridge ack with zero tmux writes, Busy refused, oversize
+  and stale incarnation refused before dispatch, the history upgrade with
+  partial, baseline and ambiguous turns, and unkeyed, command and slash
+  requests refused with no bridge prompt.
+- scripts/ci/nils-cli-checks-entrypoint.sh --local-fast passed.
