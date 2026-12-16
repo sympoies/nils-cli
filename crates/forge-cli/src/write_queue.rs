@@ -281,12 +281,9 @@ mod tests {
         let missing = gh(&["api", "x", "--input", "/nonexistent/payload.json"]);
         let stdin = gh(&["api", "x", "--input", "-"]);
         let upload = gh(&["release", "upload", "v1", "asset.bin"]);
-        let secret = gh(&[
-            "api",
-            "x",
-            "-f",
-            "note=ghp_0123456789abcdefghijklmnopqrstuvwxyz0123",
-        ]);
+        // Assembled at run time so that no token-shaped literal sits in the source.
+        let token = format!("note={}_{}", "ghp", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let secret = gh(&["api", "x", "-f", &token]);
         let glab = BackendCall::new(BackendProgram::Glab, ["api", "x"]);
         for call in [missing, stdin, upload, secret, glab] {
             let result = enqueue(&call, &actor, 1, |_| panic!("nothing is recorded"));
