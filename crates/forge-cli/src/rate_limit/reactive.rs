@@ -14,26 +14,37 @@ pub(super) enum Reaction<T> {
 
 /// Make the one read fallback attempt of `call`, which failed with `original`. The
 /// attempt is the only one: when it fails, is limited itself or is skipped the original
-/// error is returned, byte for byte. `forget_quota` drops the quota reading of the
-/// identity that is current while it runs, which is the fallback's.
+/// error is returned, byte for byte. `admit` counts the attempt against the call budget
+/// as the primary identity; only `run` is the fallback. `forget_quota` drops the quota
+/// reading of the identity that is current while it runs, which is the fallback's.
 pub(super) fn read_fallback<T>(
     call: &BackendCall,
     original: ForgeError,
+    admit: impl FnOnce() -> Result<(), ForgeError>,
     run: impl FnOnce() -> Result<T, ForgeError>,
     forget_quota: impl FnOnce(),
 ) -> Reaction<T> {
     match fallback::plan(call) {
         Plan::NotConfigured => Reaction::Unconfigured(original),
         Plan::Skipped => Reaction::Settled(Err(original)),
-        Plan::Attempt(attempt) => match run() {
-            Ok(value) => Reaction::Settled(Ok(value)),
-            Err(err) => {
-                if err.kind() == RATE_LIMITED_KIND {
+        Plan::Attempt(attempt) => {
+            if admit().is_err() {
+                return Reaction::Settled(Err(original));
+            }
+            match attempt.scope(|| {
+                let result = run();
+                if result
+                    .as_ref()
+                    .is_err_and(|err| err.kind() == RATE_LIMITED_KIND)
+                {
                     attempt.limited();
                     forget_quota();
                 }
-                Reaction::Settled(Err(original))
+                result
+            }) {
+                Ok(value) => Reaction::Settled(Ok(value)),
+                Err(_) => Reaction::Settled(Err(original)),
             }
-        },
+        }
     }
 }

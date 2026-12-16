@@ -245,6 +245,22 @@ fn without_a_fallback_a_rest_read_returns_the_error_after_one_call() {
 }
 
 #[test]
+fn a_limited_rest_read_also_retries_once_as_the_fallback() {
+    let f = Fixture::new(true, "widget");
+    // The shim's body is not an alert, so the command may still fail afterwards; what
+    // matters is which credentials were used and how the decision was recorded.
+    f.run("primary", REST_READ, &[]);
+    assert_eq!(f.calls(), ["primary", "reader"]);
+    let results: Vec<_> = f
+        .audit()
+        .iter()
+        .filter(|r| r["outcome"] == "read_fallback")
+        .map(|r| r["result"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(results, ["attempted"]);
+}
+
+#[test]
 fn without_a_fallback_a_graphql_read_keeps_its_single_same_credential_retry() {
     let f = Fixture::new(false, "widget");
     let once = f.home.path().join("once");

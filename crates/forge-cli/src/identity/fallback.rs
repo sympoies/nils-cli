@@ -1,8 +1,8 @@
 //! The single read fallback attempt of a rate-limited `api_read`.
 //!
 //! A thread-local flag marks the attempt so that `prepare_api` authorizes the fallback
-//! principal instead of the primary. It is restored on drop, so it cannot outlive the
-//! attempt even when the call panics.
+//! principal instead of the primary. It is set only around the one backend call and
+//! restored on drop, so it cannot outlive that call even when it panics.
 use super::{api_authority, error};
 use crate::backend::BackendCall;
 use crate::error::ForgeError;
@@ -16,22 +16,20 @@ pub(crate) fn active() -> bool {
     ATTEMPT.with(Cell::get)
 }
 
-/// Marks the current thread's backend calls as the fallback attempt until dropped.
+/// A planned fallback attempt; its backend call runs inside [`Attempt::scope`].
 pub(crate) struct Attempt {
-    previous: bool,
     fallback_principal: String,
     primary: identity::Selection,
     policy: identity::LoadedPolicy,
 }
 
 impl Attempt {
-    fn enter(
+    fn new(
         policy: identity::LoadedPolicy,
         primary: identity::Selection,
         fallback_principal: String,
     ) -> Self {
         Self {
-            previous: ATTEMPT.with(|a| a.replace(true)),
             fallback_principal,
             primary,
             policy,
@@ -49,9 +47,20 @@ impl Attempt {
     }
 }
 
-impl Drop for Attempt {
+/// Restores the flag when the scoped call ends, also on unwind.
+struct Marked(bool);
+
+impl Drop for Marked {
     fn drop(&mut self) {
-        ATTEMPT.with(|a| a.set(self.previous));
+        ATTEMPT.with(|a| a.set(self.0));
+    }
+}
+
+impl Attempt {
+    /// Run `f` with the backend calls of this thread marked as the fallback attempt.
+    pub(crate) fn scope<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _marked = Marked(ATTEMPT.with(|a| a.replace(true)));
+        f()
     }
 }
 
@@ -108,7 +117,7 @@ pub(crate) fn plan(call: &BackendCall) -> Plan {
     {
         return Plan::Skipped;
     }
-    Plan::Attempt(Box::new(Attempt::enter(policy, primary, fallback)))
+    Plan::Attempt(Box::new(Attempt::new(policy, primary, fallback)))
 }
 
 /// Authorize the fallback of the active attempt.

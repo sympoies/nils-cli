@@ -13,13 +13,11 @@
 - Writes never reach the fallback; reads without a `read_fallback` behave as
   before.
 
-
 ### Why / context
 
 - Second of four steps for #4826. A thread-local flag set for the attempt only
   makes `prepare_api` authorize the fallback as `api_read`, and is restored on
   drop.
-
 
 ### Evidence
 
