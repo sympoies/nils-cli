@@ -342,6 +342,198 @@ fn console_operation_cli_replay_and_reconcile_do_not_repeat_create() {
 }
 
 #[test]
+fn console_start_launch_env_resubmission_replays_the_original_success() {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let _serve = fixture.serve(&[], Some(&aggregator));
+    aggregator.reply_json(
+        201,
+        &json!({"ok":true,"data":{"session":{"id":"created-child","agent":"claude",
+            "launch_env":{"AGENT_RUNTIME_SUPPRESS_MEMORY":"1","AGENT_RUNTIME_SUPPRESS_HEALTH":"0"}}}}),
+    );
+    let args = [
+        "--agent",
+        "claude",
+        "--operation-id",
+        operation(),
+        "--env",
+        "AGENT_RUNTIME_SUPPRESS_MEMORY=1",
+        "--env",
+        "AGENT_RUNTIME_SUPPRESS_HEALTH=0",
+        "--format",
+        "json",
+    ];
+    for _ in 0..2 {
+        let output = fixture.start_via_console(&args, true);
+        assert_eq!(output.code, 0, "{}", output.stdout_text());
+        assert_eq!(
+            output.stdout_json()["data"]["session"]["id"],
+            "created-child"
+        );
+    }
+    assert_eq!(
+        aggregator.seen().len(),
+        1,
+        "replay must not launch a second child"
+    );
+    // The receipt must bind both keys and values in canonical order.
+    let receipt = fs::read_dir(fixture.state_dir.join("coordination"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("console-start-")
+                && entry.path().extension().is_some_and(|ext| ext == "json")
+        })
+        .expect("start receipt");
+    let raw = fs::read_to_string(receipt.path()).unwrap();
+    let mut value: Value = serde_json::from_slice(raw.as_bytes()).unwrap();
+    // SHA-256 of {"AGENT_RUNTIME_SUPPRESS_HEALTH":"0","AGENT_RUNTIME_SUPPRESS_MEMORY":"1"}.
+    assert_eq!(
+        value["launch_env_digest"],
+        "aca4181e6a48d988be6b2ae141bd46346c8ea31da171c8b66d3f6f5ca681c3f2"
+    );
+    assert!(
+        !raw.contains("SUPPRESS_MEMORY") && !raw.contains("SUPPRESS_HEALTH"),
+        "the receipt must not store launch-env keys or values"
+    );
+    assert!(value.get("launch_env").is_none());
+    assert!(value["session"].get("launch_env").is_none());
+    // A reconcile answer exposes the recorded digest for the replay comparison.
+    let output = fixture.start_via_console(
+        &[
+            "--operation-id",
+            operation(),
+            "--reconcile",
+            "--format",
+            "json",
+        ],
+        true,
+    );
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["data"]["launch_env_digest"],
+        value["launch_env_digest"]
+    );
+    // Keep the request identical so the request fingerprint still matches.
+    for digest in [Some(json!("0".repeat(64))), Some(json!("invalid")), None] {
+        if let Some(digest) = digest {
+            value["launch_env_digest"] = digest;
+        } else {
+            value.as_object_mut().unwrap().remove("launch_env_digest");
+        }
+        fs::write(receipt.path(), serde_json::to_vec(&value).unwrap()).unwrap();
+        let replay = fixture.start_via_console(&args, true);
+        assert_eq!(replay.code, 64);
+        let error = error_of(&replay);
+        assert_eq!(error["code"], "console-start-operation-conflict");
+        assert!(error["details"].get("outcome").is_none());
+        assert!(error["details"].get("created_session_id").is_none());
+    }
+    assert_eq!(aggregator.seen().len(), 1);
+}
+
+#[test]
+fn console_start_launch_env_unconfirmed_stays_unconfirmed_on_retry() {
+    for reported in [json!(null), json!({"AGENT_RUNTIME_SUPPRESS_MEMORY":"0"})] {
+        let fixture = Fixture::new();
+        let aggregator = Aggregator::start();
+        let _serve = fixture.serve(&[], Some(&aggregator));
+        let mut session = json!({"id":"created-child","agent":"claude"});
+        if !reported.is_null() {
+            session["launch_env"] = reported;
+        }
+        aggregator.reply_json(201, &json!({"ok":true,"data":{"session":session}}));
+        for _ in 0..2 {
+            let output = fixture.start_via_console(
+                &[
+                    "--agent",
+                    "claude",
+                    "--operation-id",
+                    operation(),
+                    "--env",
+                    "AGENT_RUNTIME_SUPPRESS_MEMORY=1",
+                    "--format",
+                    "json",
+                ],
+                true,
+            );
+            assert_eq!(output.code, 20, "{}", output.stdout_text());
+            let error = error_of(&output);
+            assert_eq!(error["code"], "launch-env-unconfirmed");
+            assert_eq!(error["details"]["outcome"], "created_with_errors");
+            assert_eq!(error["details"]["created_session_id"], "created-child");
+        }
+        let result = fixture.start_via_console(
+            &[
+                "--operation-id",
+                operation(),
+                "--reconcile",
+                "--format",
+                "json",
+            ],
+            true,
+        );
+        assert_eq!(result.code, 0);
+        let reconciliation = &result.stdout_json()["data"]["reconciliation"];
+        assert_eq!(reconciliation["state"], "created_with_errors");
+        assert_eq!(reconciliation["failure_code"], "launch-env-unconfirmed");
+        assert_eq!(aggregator.seen().len(), 1);
+    }
+}
+
+#[test]
+fn console_start_launch_env_change_is_refused_as_a_typed_mismatch() {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let _serve = fixture.serve(&[], Some(&aggregator));
+    aggregator.reply_json(
+        201,
+        &json!({"ok":true,"data":{"session":{"id":"created-child","agent":"claude",
+            "launch_env":{"AGENT_RUNTIME_SUPPRESS_MEMORY":"1"}}}}),
+    );
+    let first = fixture.start_via_console(
+        &[
+            "--agent",
+            "claude",
+            "--operation-id",
+            operation(),
+            "--env",
+            "AGENT_RUNTIME_SUPPRESS_MEMORY=1",
+            "--format",
+            "json",
+        ],
+        true,
+    );
+    assert_eq!(first.code, 0, "{}", first.stdout_text());
+    let second = fixture.start_via_console(
+        &[
+            "--agent",
+            "claude",
+            "--operation-id",
+            operation(),
+            "--env",
+            "AGENT_RUNTIME_SUPPRESS_MEMORY=0",
+            "--format",
+            "json",
+        ],
+        true,
+    );
+    assert_ne!(second.code, 20, "{}", second.stdout_text());
+    let error = error_of(&second);
+    assert_eq!(error["code"], "console-start-operation-conflict");
+    assert!(error["details"].get("outcome").is_none());
+    assert!(error["details"].get("created_session_id").is_none());
+    assert_eq!(
+        aggregator.seen().len(),
+        1,
+        "a changed launch env must not create again"
+    );
+}
+
+#[test]
 fn console_operation_pre_registration_error_retains_created_id() {
     let fixture = Fixture::new();
     let aggregator = Aggregator::start();
