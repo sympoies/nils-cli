@@ -57,6 +57,7 @@ use crate::ops::pr_wait_checks::{Clock, SystemClock};
 use nils_common::forge_identity::QuotaScope;
 
 pub mod call_budget;
+mod reactive;
 use call_budget::CallBudget;
 
 /// `error.kind` emitted by the backend when a call is throttled. The gate keys
@@ -340,6 +341,26 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
         true
     }
 
+    /// The one read fallback attempt of a throttled call; see [`reactive::read_fallback`].
+    fn read_fallback<T>(
+        &self,
+        call: &BackendCall,
+        err: ForgeError,
+        timeout: Option<Duration>,
+        run: &impl Fn(&BackendCall, Option<Duration>) -> Result<T, ForgeError>,
+    ) -> reactive::Reaction<T> {
+        reactive::read_fallback(
+            call,
+            err,
+            || run(call, timeout),
+            || {
+                if let Some(scope) = (self.quota_scope)(call) {
+                    scope.forget();
+                }
+            },
+        )
+    }
+
     /// Drop only the cached reading for the authority that was throttled.
     fn invalidate_cache(&self, call: &BackendCall, host: &str) {
         if let Some(scope) = (self.quota_scope)(call) {
@@ -420,7 +441,15 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
             run(call, timeout)
         };
         if !self.should_gate(call) {
-            return run(call, timeout);
+            return match run(call, timeout) {
+                Err(err) if err.kind() == RATE_LIMITED_KIND => {
+                    match self.read_fallback(call, err, timeout, &run) {
+                        reactive::Reaction::Unconfigured(err) => Err(err),
+                        reactive::Reaction::Settled(result) => result,
+                    }
+                }
+                other => other,
+            };
         }
         let host = call.resolved_host().unwrap_or("github.com");
         let started = self.clock.now();
@@ -429,6 +458,11 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
         match run(call, call_timeout) {
             Err(err) if err.kind() == RATE_LIMITED_KIND => {
                 self.invalidate_cache(call, host);
+                if let reactive::Reaction::Settled(result) =
+                    self.read_fallback(call, err, call_timeout, &run)
+                {
+                    return result;
+                }
                 let retry_left = require_remaining_budget(self.clock.now(), started, timeout)?;
                 let nap = retry_left
                     .map(|budget| budget.min(self.config.poll_interval))

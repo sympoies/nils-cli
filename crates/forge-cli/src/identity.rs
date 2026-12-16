@@ -14,6 +14,7 @@ use serde::Serialize;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+pub(crate) mod fallback;
 mod graphql_operation;
 mod usage;
 
@@ -382,6 +383,11 @@ fn prepare_api_inner(
     call: &BackendCall,
     cmd: &mut std::process::Command,
 ) -> Result<Option<Authorization>, ForgeError> {
+    if fallback::active() {
+        let auth = fallback::authorize(call)?;
+        auth.apply_api(cmd);
+        return Ok(Some(auth));
+    }
     let Some(authority) = api_authority(call)? else {
         return Ok(None);
     };
@@ -441,6 +447,9 @@ fn api_authority(call: &BackendCall) -> Result<Option<ApiAuthority>, ForgeError>
 /// The identity a managed call runs as, for sharing its rate-limit readings with
 /// other processes. `None` without an identity policy or a readable credential.
 pub(crate) fn quota_scope(call: &BackendCall) -> Option<identity::QuotaScope> {
+    if fallback::active() {
+        return fallback::quota_scope(call);
+    }
     let authority = api_authority(call).ok()??;
     authority.policy.quota_scope(
         &authority.target,
