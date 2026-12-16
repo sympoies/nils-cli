@@ -72,6 +72,42 @@ pub(super) fn catalog_session(record: &crate::SessionRecord) -> Option<HistorySe
     })
 }
 
+/// A transcript larger than this is not scanned for delivery evidence.
+const MAX_EVIDENCE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// The managed conversation id and how many whole user turns in its transcript
+/// satisfy `is_match`; a missing transcript has none. `None` when the binding
+/// or transcript cannot be read, so absence of a reading is never a count.
+pub(crate) fn matching_user_turns(
+    record: &crate::SessionRecord,
+    is_match: impl Fn(&str) -> bool,
+) -> Option<(String, usize)> {
+    use std::io::BufRead;
+    let (id, home) = binding(record)?;
+    let Some(session) = catalog_session(record) else {
+        return Some((id.to_owned(), 0));
+    };
+    let (file, len) = open_transcript(home, &transcript_path(id)).ok()?;
+    if len > MAX_EVIDENCE_BYTES {
+        return None;
+    }
+    let mut reader = std::io::BufReader::new(file);
+    let (mut offset, mut count, mut line) = (0u64, 0usize, Vec::new());
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line).ok()?;
+        // A row still being written has no newline yet and is not evidence.
+        if read == 0 || !line.ends_with(b"\n") {
+            return Some((id.to_owned(), count));
+        }
+        let message = project(&session, &line, offset, false);
+        offset += read as u64;
+        if message.is_some_and(|m| m.role == "user" && is_match(&m.text)) {
+            count += 1;
+        }
+    }
+}
+
 fn open_transcript(root: &Path, relative: &Path) -> Result<(fs::File, u64), HistoryError> {
     let file = open_beneath_root(root, relative).map_err(|error| match error {
         ImageReadError::Deleted => HistoryError::NotFound,

@@ -23,13 +23,13 @@ pub(crate) mod resume;
 mod resume_tests;
 mod send;
 #[cfg(test)]
-mod send_tests;
+pub(crate) mod send_tests;
 mod settings;
 #[cfg(test)]
 mod tests;
 mod turn;
 #[cfg(test)]
-mod turn_tests;
+pub(crate) mod turn_tests;
 pub(crate) mod wake;
 #[cfg(test)]
 mod wake_tests;
@@ -708,7 +708,7 @@ pub(super) fn refuse_send(
     }
 }
 
-pub(crate) use send::{Readiness, SendRefusal, dispatch as dispatch_prompt, readiness};
+pub(crate) use send::{Readiness, SendRefusal, dispatch as dispatch_prompt, readiness, text_fits};
 
 #[derive(Debug, Default, Serialize)]
 pub(super) struct TerminalAccess {

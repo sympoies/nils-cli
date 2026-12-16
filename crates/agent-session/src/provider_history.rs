@@ -1,6 +1,6 @@
 #[cfg(test)]
 use history_images::normalize_message;
-mod agy;
+pub(crate) mod agy;
 #[cfg(test)]
 pub(crate) use agy::after_read_for_test;
 mod catalog_scan;

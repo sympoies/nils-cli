@@ -68,6 +68,7 @@ fn results_are_private_durable_scoped_and_contain_no_prompt_text() {
             history_turn_id: Some("native-turn-one".into()),
             history_session_id: Some("binding-thread".into()),
             native_confirmation: None,
+            agy_baseline: None,
         },
     )
     .unwrap();
@@ -106,6 +107,7 @@ fn results_are_private_durable_scoped_and_contain_no_prompt_text() {
             history_turn_id: Some("native-turn-two".into()),
             history_session_id: Some("binding-thread".into()),
             native_confirmation: None,
+            agy_baseline: None,
         },
     )
     .unwrap();

@@ -16,7 +16,7 @@ use crate::{CliError, cli};
 /// Every prompt is recorded in `prompts`. A turn emits provider work, then
 /// ends when `finish` appears. `silent` leaves the prompt without any
 /// provider evidence at all.
-const PROVIDER: &str = r#"#!/bin/sh
+pub(crate) const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
 if [ "$*" = "acp --help" ]; then echo '  --sandbox  Run in a sandbox'; exit 0; fi
 [ "$*" = "acp --sandbox" ] || exit 10
