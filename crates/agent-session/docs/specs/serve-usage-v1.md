@@ -78,24 +78,40 @@ Empty or unknown names return `400 invalid-query` with the allowed values.
   successful result without windows remains `ok: true` and stale with a fixed `note`. A successful
   no-window result may use the helper's cached fallback; these cached results are stale and their windows
   are hidden because the helper does not expose the cache timestamp.
-- Agy contributes one entry from `agy-cli usage --format json` (schema `cli.agy-cli.usage.v1`) when
-  selected with `?providers=agy`, with the same entry and window shape. `agy-cli` reports only the
-  active agy login, so the entry has `account: "active"`, `label: "Agy"`, and `reset_credits: null`;
-  per-profile entries follow once `agy-cli` can list profiles. Window labels follow the Codex grammar
-  (`Weekly` or a duration such as `5h`); `key`, `label`, and `window_minutes` derive from it and
-  `resets_at` comes from the CLI. Other labels are dropped, so raw agy text never reaches a response.
-  AI credits are never read, projected, or enabled, and reading usage starts no paid request.
+- Agy contributes one entry per saved profile from `agy-cli diag rate-limits --all --format json`
+  (schema `agy-cli.diag.rate-limits.v1`, `command: "diag rate-limits"`, `mode: "all"`) when selected with
+  `?providers=agy`, with the same entry and window shape and `label: "Agy"`, `reset_credits: null`.
+  `account` is the profile nickname, which is also the value `agy-cli auth use <nickname>` accepts; it
+  carries no token or email. Only valid nicknames are kept, at most 64. The entry for the profile that
+  `agy-cli auth current` reports has `current: true`; the field is omitted on every other entry (and on
+  every Codex and Claude entry), never `false`. A live login that matches no saved profile adds one more
+  entry, `account: "active"` (`active-login`, then `active-login-2`, and so on, when a profile already
+  uses the nickname), and no entry is `current`. With no saved profiles the slot is that single `active`
+  entry.
+
+  Window labels follow the Codex grammar (`Weekly` or a duration such as `5h`); `key`, `label`,
+  and `window_minutes` derive from it and `resets_at` comes from the CLI. Other labels are dropped, so
+  raw agy text never reaches a response. AI credits are never read, projected, or enabled, and reading
+  usage starts no paid request.
 - An agy failure is an explicit unknown state, never an empty window list that reads as 0
-  percent: `ok: false`, `stale: true`, `windows: []`, `updated_at: null`, with a fixed `error` and
-  `note` and one of these `reason_code` values:
-  `auth_required` ("Sign in to Agy to view usage.", agy not signed in),
-  `service_unavailable` ("Agy is not installed." when `agy` or `agy-cli` is missing; otherwise "Agy
-  usage is unavailable right now." for a read failure, malformed output, or an unexpected schema), or
-  `timeout`. `account` is null when `agy-cli` failed to run, timed out, or returned an unusable
-  document (a read error), and `"active"` otherwise. A successful read with no usable windows is `ok: true`, `stale: true` with the note "Agy
-  usage returned no windows.". The slot uses the same caching as Codex. The synthetic
-  `agy-usage-*.json` CLI outputs and `edge-usage-agy*.json` projections under
-  `tests/fixtures/usage-v1/` pin the success and unknown shapes.
+  percent. It is per profile: `ok: false`, `stale: true`, `windows: []`, `updated_at: null`, with a fixed
+  `error` and `note` and one of these `reason_code` values, chosen from the profile's agy-cli error code:
+  `auth_required` ("Sign in to Agy to view usage.", `logged-out`),
+  `service_unavailable` ("Agy is not installed." for `not-installed`; otherwise "Agy usage is
+  unavailable right now."), or `timeout` (`upstream-timeout`).
+
+  One failing profile never hides or changes
+  another profile's entry. As an exception, when the document holds exactly one result and it failed with
+  a code other than `logged-out` or `not-installed`, the whole slot is a failed refresh (`account: null`,
+  last good snapshot kept, as in the next item). `account` is also null when `agy-cli` failed to run, timed
+  out, or returned an unusable document (a read error). A successful read with no usable windows is `ok:
+  true`, `stale: true` with the note "Agy usage returned no windows.".
+
+  The slot uses the same caching as
+  Codex. The synthetic `agy-usage-*.json` CLI outputs and `edge-usage-agy*.json` projections under
+  `tests/fixtures/usage-v1/` pin the success, multi-profile, `current`, unmatched-login, and unknown
+  shapes. `agent-session` and `agy-cli` ship in the same release; an older `agy-cli` without `diag`
+  reads as a read error.
 - A helper can fail to run, time out after 30 seconds, or return an unusable
   document. If the provider has no earlier success, or its last success is
   600 seconds old or more, it is then reported as one entry with

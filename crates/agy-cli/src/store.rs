@@ -61,8 +61,15 @@ pub fn required_secret_dir() -> StoreResult<PathBuf> {
     })
 }
 
+const TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
+
 pub fn token_file() -> Option<PathBuf> {
-    fs::home_dir().map(|home| home.join(".gemini/antigravity-cli/antigravity-oauth-token"))
+    fs::home_dir().map(|home| token_file_in(&home))
+}
+
+/// The token file agy reads when `home` is its HOME.
+pub fn token_file_in(home: &Path) -> PathBuf {
+    home.join(TOKEN_FILE)
 }
 
 /// Where the live login lives, for display.

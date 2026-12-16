@@ -2,7 +2,7 @@
 
 `agy-cli` uses the `agy` 1.5.22 command surface for status, models and usage, and manages the live login for profiles. JSON is selected with
 `--format json` and uses the workspace envelope with schema
-`cli.agy-cli.<command>.v1`, where command is `auth.status`, `models`, or `usage`.
+`cli.agy-cli.<command>.v1`, where command is `auth.status`, `models`, or `usage`; `diag rate-limits --all` uses its own collection schema below.
 
 Authentication status includes `installed`, `version`, `logged_in`, `login_state`,
 `email` and `provider`; unknown values are null. A missing binary is a
@@ -78,6 +78,33 @@ JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 
 Exit codes: 0 success, 1 runtime error, 2 ambiguous or unmatched, 64 invalid name
 or missing removal confirmation.
+
+## Rate limits for every profile
+
+`diag rate-limits --all [--format text|json]` reads usage for each saved
+profile and, when it matches no profile, the live login. It emits a collection
+(schema `agy-cli.diag.rate-limits.v1`, `command: "diag rate-limits"`, `mode:
+"all"`, the shared rate-limit result shape without `raw_usage`), profiles
+sorted by name, then the live login last. `name` is the profile nickname (the
+`auth use` key) and `target_file` its bare file name, empty for the live login.
+The profile that `auth current` matches carries `current: true`; the key is
+absent on the others.
+
+An unmatched live login is `active` (`active-login`,
+`active-login-2`, ... when a profile uses the name); with no saved profiles the
+only result is the live login. Each result succeeds or fails on its own: a
+failure is `ok: false` with agy-cli's fixed `error` code and message and a
+`reason_code` (`logged-out` is `auth_required`, `upstream-timeout` is `timeout`,
+anything else `service_unavailable`). Exit 0 when every result is ok, else 1.
+
+At most 16 `agy` processes run at once, each under the usual 3 second deadline.
+
+The command never writes the live login, a profile or `.previous-login.json`.
+A profile that is not the live login is read through a private `0700`
+`.usage-*` directory inside `AGY_SECRET_DIR` that holds a `0600` copy of its
+login as the agy HOME; it is removed before the command returns. The live
+login runs against the real HOME, so agy may refresh it as `usage` does.
+Output carries no token, email or path.
 
 ## Prompt segment
 
