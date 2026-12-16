@@ -60,6 +60,7 @@ enum Commands {
 enum DiagCommand {
     /// Read usage for every saved profile and the live login, without writing any login.
     RateLimits {
+        /// Read every saved profile and the live login
         #[arg(long, required = true)]
         all: bool,
         #[arg(long, value_enum, default_value_t)]
