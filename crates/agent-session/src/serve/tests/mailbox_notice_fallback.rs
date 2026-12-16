@@ -232,12 +232,12 @@ async fn claude_configuration_fallback_preserves_drafts_and_delivers_once() {
         let fixture = WakeFixture::new(AgentKind::Claude).await;
         bind_idle(&fixture);
         let record = load_session_record(&fixture.state.context, "beta").unwrap();
-        attach::record(&fixture.state.context.state_dir, &record, reason, None);
         // A launch without the host rule stays unattached when daemon writers are enabled.
         let detail = match reason {
-            Reason::HostRuleDisabled => "notice-receiver-not-attached",
+            Reason::HostRuleDisabled | Reason::Unrecognized(_) => "notice-receiver-not-attached",
             Reason::ProviderVersionUnsupported | Reason::ProviderVersionUnreadable => "notice-provider-unsupported",
         };
+        attach::record(&fixture.state.context.state_dir, &record, reason, None);
         let draft = "generic operator draft";
         fs::write(fixture.temp.path().join("composer"), draft).unwrap();
         assert_eq!(fixture.check_draft().unwrap_err().code(), "composer-not-empty");
@@ -266,6 +266,92 @@ async fn claude_configuration_fallback_preserves_drafts_and_delivers_once() {
         assert_eq!(receipt["notified_generation"], 1);
         crate::serve::terminal_notification::dispatch_coordination_notification(fixture.state.clone(), fixture.candidate.clone()).await;
         assert_eq!(fs::read_to_string(fixture.temp.path().join("submissions")).unwrap().lines().count(), 1);
+    }
+}
+
+/// An `attach.json` an older build wrote: a reason this build no longer names,
+/// with the current record shape (#4277).
+fn unrecognized_attach_status(reason: &str) -> Value {
+    json!({
+        "schema_version": "agent-session.claude-notice-attach.v1",
+        "state": "not-attached",
+        "reason": reason,
+        "provider_version": null,
+        "supported_min": "2.1.296",
+        "supported_max": "2.1.337",
+    })
+}
+
+/// The module directory an older launch left behind: private, holding only the
+/// record it wrote at launch.
+fn seed_attach_record(fixture: &WakeFixture, record: &SessionRecord, status: Value, file_mode: u32) {
+    let dir = crate::send::claude_notice::runtime::module_dir(&fixture.state.context.state_dir, record).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    for path in [dir.parent().unwrap(), dir.as_path()] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let path = dir.join("attach.json");
+    crate::write_private_file(&path, status.to_string().as_bytes()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(file_mode)).unwrap();
+}
+
+#[tokio::test]
+async fn claude_unrecognized_attach_reason_still_permits_the_guarded_text_wake() {
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
+    let fixture = WakeFixture::new(AgentKind::Claude).await;
+    bind_idle(&fixture);
+    let record = load_session_record(&fixture.state.context, "beta").unwrap();
+    // An older build recorded writers-disabled. The record still states
+    // not-attached, so the guarded text wake stays permitted (#4277).
+    seed_attach_record(&fixture, &record, unrecognized_attach_status("writers-disabled"), 0o600);
+    assert_eq!(
+        crate::send::claude_notice::attach::mailbox_text_reason(&fixture.state.context, &record),
+        Some("notice-receiver-not-attached")
+    );
+}
+
+#[tokio::test]
+async fn claude_unrecognized_attach_reason_delivers_the_guarded_text_wake() {
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
+    let fixture = WakeFixture::new(AgentKind::Claude).await;
+    bind_idle(&fixture);
+    let record = load_session_record(&fixture.state.context, "beta").unwrap();
+    seed_attach_record(&fixture, &record, unrecognized_attach_status("writers-disabled"), 0o600);
+    drain_coordination_notifications(fixture.state.clone()).await;
+    let receipt = notification_fixture(fixture.temp.path());
+    assert_eq!(receipt["state"], "prompt_submitted", "{receipt}");
+    assert_eq!(receipt["last_reason_detail"], "notice-receiver-not-attached", "{receipt}");
+    assert_eq!(receipt["notified_generation"], 1, "{receipt}");
+    crate::serve::terminal_notification::dispatch_coordination_notification(fixture.state.clone(), fixture.candidate.clone()).await;
+    assert_eq!(fs::read_to_string(fixture.temp.path().join("submissions")).unwrap().lines().count(), 1);
+}
+
+#[tokio::test]
+async fn claude_attach_record_with_invalid_schema_state_or_unreadable_file_keeps_current_behaviour() {
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
+    // A wrong schema, a wrong state or an unreadable file is not a readable
+    // record: the readiness fall-through stands and no guarded wake is granted
+    // through the record path (#4277).
+    let mut wrong_schema = unrecognized_attach_status("writers-disabled");
+    wrong_schema["schema_version"] = json!("agent-session.claude-notice-attach.v2");
+    let mut wrong_state = unrecognized_attach_status("writers-disabled");
+    wrong_state["state"] = json!("attached");
+    for (status, file_mode) in [
+        (wrong_schema, 0o600),
+        (wrong_state, 0o600),
+        (unrecognized_attach_status("writers-disabled"), 0o644),
+    ] {
+        let fixture = WakeFixture::new(AgentKind::Claude).await;
+        bind_idle(&fixture);
+        let record = load_session_record(&fixture.state.context, "beta").unwrap();
+        seed_attach_record(&fixture, &record, status, file_mode);
+        assert_eq!(
+            crate::send::claude_notice::attach::mailbox_text_reason(&fixture.state.context, &record),
+            Some("notice-runtime-unavailable")
+        );
     }
 }
 

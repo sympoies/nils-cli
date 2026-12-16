@@ -977,6 +977,14 @@ fn claude_notice_unattached_session_refuses_with_a_typed_reason() {
             "host-rule-disabled",
             Value::Null,
         ),
+        // An older build's reason string: the refusal keeps reporting the
+        // recorded reason verbatim instead of "unrecorded" (#4277).
+        (
+            Some(status("writers-disabled", None)),
+            "notice-transport-unsupported",
+            "writers-disabled",
+            Value::Null,
+        ),
         (
             None,
             "notice-transport-unsupported",
