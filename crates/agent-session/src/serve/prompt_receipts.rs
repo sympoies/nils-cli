@@ -70,6 +70,39 @@ enum ConfirmationDiagnostic {
     NativeInputUnconfirmed,
 }
 
+/// What proved a delivery; absent on refused, unknown and pending receipts.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum DeliveryProof {
+    /// Codex native input acknowledged by the app server.
+    NativeAck,
+    /// agy bridge acknowledged one ACP `session/prompt`.
+    BridgeAck,
+    /// Claude's `UserPromptSubmit` hook produced a new turn.
+    HookTurn,
+    /// Claude showed the prompt queued behind a running turn.
+    QueueSighting,
+    /// Provider history gained the matching user turn.
+    TranscriptMatch,
+}
+
+impl DeliveryProof {
+    /// Proof of a guarded send; a terminal-composer submit has no named proof.
+    pub(super) fn of_send(sent: &crate::send::SendResult) -> Option<Self> {
+        match sent.native.as_ref().map(|native| native.transport) {
+            Some("codex_app_server") => Some(Self::NativeAck),
+            Some("agy_acp") => Some(Self::BridgeAck),
+            _ if sent
+                .submission
+                .is_some_and(|s| s.outcome == crate::send_submit::SubmitOutcome::Queued) =>
+            {
+                Some(Self::QueueSighting)
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum DeliveryKind {
@@ -85,6 +118,8 @@ struct Receipt {
     code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivery_kind: Option<DeliveryKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_proof: Option<DeliveryProof>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     composer_cleanup: Option<terminal::ComposerCleanup>,
     /// Which composer observation step failed, when a guard refusal says so.
@@ -105,6 +140,7 @@ impl Receipt {
             outcome: Outcome::Unknown,
             code: Some("structured-prompt-outcome-unknown".into()),
             delivery_kind: None,
+            delivery_proof: None,
             composer_cleanup: None,
             observation: None,
             native_idle_reason: None,
@@ -358,6 +394,7 @@ async fn run_claimed(
             outcome: Outcome::Unknown,
             code: Some("structured-prompt-outcome-unknown".into()),
             delivery_kind: None,
+            delivery_proof: None,
             confirmation_diagnostic: Some(ConfirmationDiagnostic::AcceptanceUnobservable),
             ..result.receipt
         })
@@ -565,7 +602,8 @@ async fn dispatch_observing(
             }) =>
         {
             let mut data = json!({"machine":state.machine,"submitted":true,
-                "session_incarnation":body.expected_session_incarnation});
+                "session_incarnation":body.expected_session_incarnation,
+                "delivery_proof":DeliveryProof::of_send(&sent)});
             if let Some(history_turn_id) = proof
                 .as_ref()
                 .and_then(|proof| proof.lock().ok())
@@ -641,6 +679,8 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
         receipt.outcome = Outcome::Submitted;
         receipt.code = None;
         receipt.confirmation_diagnostic = None;
+        receipt.delivery_proof =
+            serde_json::from_value(body["data"]["delivery_proof"].clone()).ok();
         let history_turn_id = body["data"]["history_turn_id"]
             .as_str()
             .filter(|id| !id.trim().is_empty() && id.len() <= 256)
@@ -672,9 +712,7 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
     let code = body["error"]["code"].as_str().unwrap_or("");
     let details = &body["error"]["details"];
     receipt.composer_cleanup = terminal::ComposerCleanup::from_details(details);
-    let safe_guard_refusal = details["stage"] == "admission"
-        && details["pasted"] == false
-        && details["submitted"] == false;
+    let safe_guard_refusal = terminal::nothing_sent(details);
     if safe_guard_refusal
         || matches!(
             code,

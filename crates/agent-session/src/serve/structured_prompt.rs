@@ -318,6 +318,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
             return envelope_ok(json!({
                 "machine": state.machine,
                 "submitted": true,
+                "delivery_proof": prompt_receipts::DeliveryProof::HookTurn,
                 "session_incarnation": delivery.session_incarnation,
             }));
         }
@@ -329,6 +330,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
                 "machine": state.machine,
                 "submitted": true,
                 "queued": true,
+                "delivery_proof": prompt_receipts::DeliveryProof::QueueSighting,
                 "session_incarnation": delivery.session_incarnation,
             }));
         }
@@ -564,6 +566,7 @@ pub(super) async fn submit_structured_prompt_handler_with_fence(
             let mut data = json!({
                 "machine": state.machine,
                 "submitted": true,
+                "delivery_proof": prompt_receipts::DeliveryProof::NativeAck,
                 "session_incarnation": accepted.session_incarnation,
             });
             if include_history_turn_id && let Some(history_turn_id) = accepted.history_turn_id {

@@ -417,3 +417,75 @@ fn idle_ready_boundary_refuses_inconsistent_fresh_evidence() {
     assert_eq!(renewed.generation, "2");
     assert_ne!(renewed.token, boundary.token);
 }
+
+fn native_failure(code: &str, stage: &str, dispatched: bool, submitted: Value) -> Response {
+    terminal::failure(CliError::runtime(
+        code,
+        "native guarded input could not be verified",
+        Some(json!({"stage":stage, "pasted":false, "submitted":submitted,
+            "dispatched":dispatched, "acknowledged":false})),
+    ))
+}
+
+#[tokio::test]
+async fn nothing_sent_failure_is_refused_at_any_stage() {
+    // Codex claimed-stage refusal and the agy bridge refusals that wrote nothing.
+    for code in [
+        "send-native-unconfirmed",
+        "send-session-not-idle",
+        "send-identity-mismatch",
+        "agy-bridge-unavailable",
+    ] {
+        let receipt = Receipt::unknown("session".into(), "launch".into(), "attempt".into());
+        let result = classify(
+            native_failure(code, "claimed", false, json!(false)),
+            receipt,
+        )
+        .await;
+        assert_eq!(result.receipt.outcome, Outcome::Refused, "{code}");
+        assert_eq!(result.receipt.code.as_deref(), Some(code));
+    }
+}
+
+#[tokio::test]
+async fn dispatched_or_unproven_failure_stays_unknown() {
+    // agy `Unconfirmed` dispatched; a missing or null `submitted` proves nothing.
+    let cases = [
+        native_failure("send-native-unconfirmed", "submit", true, Value::Null),
+        native_failure("send-native-unconfirmed", "claimed", false, Value::Null),
+        terminal::failure(CliError::runtime(
+            "send-native-unconfirmed",
+            "native guarded input could not be verified",
+            Some(json!({"stage":"claimed", "pasted":false, "dispatched":false})),
+        )),
+    ];
+    for response in cases {
+        let receipt = Receipt::unknown("session".into(), "launch".into(), "attempt".into());
+        let result = classify(response, receipt).await;
+        assert_eq!(result.receipt.outcome, Outcome::Unknown);
+    }
+}
+
+#[tokio::test]
+async fn submitted_receipt_carries_the_proof_and_old_receipts_still_load() {
+    for (proof, name) in [
+        (DeliveryProof::HookTurn, "hook_turn"),
+        (DeliveryProof::BridgeAck, "bridge_ack"),
+    ] {
+        let receipt = Receipt::unknown("session".into(), "launch".into(), "attempt".into());
+        let response = envelope_ok(json!({"submitted":true, "delivery_proof":proof}));
+        let result = classify(response, receipt).await;
+        assert_eq!(result.receipt.outcome, Outcome::Submitted);
+        assert_eq!(result.receipt.delivery_proof, Some(proof));
+        assert_eq!(
+            serde_json::to_value(&result.receipt).unwrap()["delivery_proof"],
+            name
+        );
+    }
+    let mut old =
+        serde_json::to_value(Receipt::unknown("s".into(), "l".into(), "a".into())).unwrap();
+    assert!(old.get("delivery_proof").is_none());
+    old["outcome"] = json!("submitted");
+    let loaded: Receipt = serde_json::from_value(old).unwrap();
+    assert_eq!(loaded.delivery_proof, None);
+}
