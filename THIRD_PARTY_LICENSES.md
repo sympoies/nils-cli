@@ -3,7 +3,7 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `ec4c81e937940adce90f0c4d582912aac84f99e109f72f7a0a45ca67a97a0b5b`
+- Cargo.lock SHA256: `cd37c843ff7ab676585a7f2be164788be7522a94c644d188f1915ea3be1e0943`
 - Third-party crates (`source != null`): 482
 - Workspace crates (`source == null`, excluded below): 44
 
