@@ -96,8 +96,13 @@ The bridge discards local pane input without echo or forwarding to ACP.
 
 ## Restricted launch and guarded input
 
-The launch slice admits only agy 1.5.30 (profile `agy-1.5.30-restricted`; any other
-version returns `agy-restricted-policy-unverified`) with fixed `acp --sandbox` arguments in the
+The launch slice is not pinned to an agy version (#4815): agy updates itself, and
+each launch checks behavior instead. The profile id is `agy-restricted`. The
+launcher requires a runnable executable (`agy-restricted-policy-unverified`)
+whose `acp --help` lists `--sandbox` (`agy-restricted-flags-unverified`), then
+runs the ACP handshake and models listing checks below. The reported version is
+recorded as `agy_acp_version` and is informational only. The launch uses fixed
+`acp --sandbox` arguments in the
 canonical caller cwd and the provider's default home directories. The launcher's
 `HOME` selects the provider home. The launcher canonicalizes and verifies that
 directory and pins it for the bridge and its child. The launcher admits a
@@ -111,7 +116,7 @@ and [the launch decision](https://github.com/sympoies/nils-cli/issues/4392).
 
 The launcher checks inherited settings before the version probe and again in
 the held bridge before ACP starts. An unverified configuration returns
-`agy-restricted-config-unverified`. The checked surfaces for agy 1.5.30 are
+`agy-restricted-config-unverified`. The checked surfaces are
 
 - Workspace directories from the canonical caller cwd through the nearest Git
   root, or through the filesystem root outside a checkout. The launch refuses executable customizations in `.agents`, `.agent`,
@@ -121,7 +126,7 @@ the held bridge before ACP starts. An unverified configuration returns
 - Personal hooks at `~/.gemini/config/hooks.json`, required absent, along with
   the plugin and agent manifests (`plugins.json` and `agents.json`) and empty or
   absent `plugins/` and `agents/` directories in the same location.
-  `~/.gemini/config/mcp_config.json` admits only the empty default agy 1.5.30
+  `~/.gemini/config/mcp_config.json` admits only the empty default agy
   writes on every run; a file declaring a server is refused.
   [Personal configuration locations](https://antigravity.google/docs/settings)
 - Owner-private `~/.gemini/antigravity-cli/settings.json`. The reviewed keys are
@@ -142,8 +147,7 @@ array whose trust only gates workspace-local hooks, agents, plugins and skills,
 which the workspace check above already requires to be absent. `useG1Credits`
 is admitted only as `false`.
 
-Google AI credits stay off by admission, not by an override: `agy acp` in
-1.5.30 has no per-process settings flag or credits option, and the launcher
+Google AI credits stay off by admission, not by an override: `agy acp` has no per-process settings flag or credits option, and the launcher
 never writes the provider's settings. A settings file with `useG1Credits: true`
 is refused at launch, again in the held bridge, and before every prompt the
 bridge forwards (the initial prompt and each guarded send), so a later edit to

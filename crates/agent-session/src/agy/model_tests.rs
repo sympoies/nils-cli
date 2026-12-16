@@ -29,6 +29,7 @@ const MODEL: &str = "fixture-neon-medium";
 /// advertises; `echo-missing` answers the set without a model option.
 const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
+if [ "$*" = "acp --help" ]; then echo '  --sandbox  Run in a sandbox'; exit 0; fi
 if [ "$*" = "models" ]; then
   if [ -f listing-prefix-only ]; then
     printf 'fixture-neon\tFixture Neon\n'

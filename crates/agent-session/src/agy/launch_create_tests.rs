@@ -55,3 +55,34 @@ fn serve_advertises_agy_create_and_creates_a_fresh_agy_session() {
     assert_eq!(body["data"]["session"]["agent"], "agy");
     assert_eq!(body["data"]["session"]["startup"]["state"], "ready");
 }
+
+fn capabilities_for(provider: &str) -> Value {
+    let h = harness_with(provider);
+    let binary = h.root.join("fake-agy");
+    let (_daemon, url) = launch_serve_with_env(
+        &h.context,
+        &h.tmux,
+        &h.root,
+        &[("AGENT_SESSION_AGY_BIN", binary.as_path())],
+    );
+    sessions(&url)["data"]["capabilities"].clone()
+}
+
+#[test]
+fn serve_admits_any_agy_version_that_passes_the_behavior_checks() {
+    let capabilities = capabilities_for(&PROVIDER.replace("agy 1.5.30", "agy 1.5.32"));
+    assert_eq!(capabilities["agy_create"], true);
+    assert_eq!(capabilities["agy_version"], "1.5.32");
+    assert_eq!(capabilities["agy_create_refusal"], Value::Null);
+}
+
+#[test]
+fn serve_reports_the_reason_when_agy_lacks_a_launch_flag() {
+    let capabilities = capabilities_for(&PROVIDER.replace("  --sandbox  Run", "  --other  Run"));
+    assert_eq!(capabilities["agy_create"], false);
+    assert_eq!(capabilities["agy_version"], "1.5.30");
+    assert_eq!(
+        capabilities["agy_create_refusal"],
+        json!({"code": "agy-restricted-flags-unverified"})
+    );
+}
