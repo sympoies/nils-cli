@@ -317,7 +317,7 @@ pub(super) fn configure(
     let home = provider_home()?
         .canonicalize()
         .map_err(|_| config::profile_unverified(profile))?;
-    config::verify(context, cwd, &home, profile)?;
+    let workspace = config::verify(context, cwd, &home, profile)?;
     let agent_bin = record
         .agent_bin
         .as_deref()
@@ -325,6 +325,9 @@ pub(super) fn configure(
         .ok_or_else(unavailable)?;
     let agent_bin = verified_binary_path(agent_bin).map_err(|_| unavailable())?;
     let binary = binary_identity(&agent_bin).map_err(|_| unavailable())?;
+    if profile == LaunchProfile::Autonomous {
+        profile::verify_autonomous_binary(&agent_bin, workspace)?;
+    }
     let version = installed_version(&agent_bin, cwd, &home).map_err(|_| unavailable())?;
     if profile == LaunchProfile::Autonomous {
         profile::verify_autonomous_version(&version)?;
@@ -460,15 +463,18 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         .runtime
         .as_ref()
         .and_then(|rt| rt.extra.get(BINARY_KEY));
-    if expected != Some(&binary_identity(path).map_err(|_| unavailable())?) {
-        return Err(unavailable());
-    }
     let home = crate::runtime_extra_string(&record, HOME_KEY)
         .map(Path::new)
         .filter(|path| path.is_absolute())
         .ok_or_else(policy_unverified)?;
     let cwd = Path::new(&record.cwd);
-    config::verify(context, cwd, home, profile)?;
+    let workspace = config::verify(context, cwd, home, profile)?;
+    if profile == LaunchProfile::Autonomous {
+        profile::verify_autonomous_binary(path, workspace)?;
+    }
+    if expected != Some(&binary_identity(path).map_err(|_| unavailable())?) {
+        return Err(unavailable());
+    }
     let mut provider = child_command(path, cwd, home);
     // The record's launch env passed the shared non-secret allowlist at start
     // and is checked again here; nothing else is added to the child.
@@ -500,7 +506,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         let policy = approval::Policy::load(
             context,
             &record.id,
-            cwd,
+            workspace,
             crate::coordination::mailbox_read_command(&record.id),
             profile,
         )?;
@@ -560,7 +566,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
             ),
         )
         .guard_settings(home.to_path_buf(), profile);
-        let mut frames = protocol::spawn_reader(output);
+        let mut frames = protocol::ProviderFrames::new(output, profile);
         let listener = control::Listener::bind(&socket)?;
         println!("agy ACP ready (read-only), mode {}", session.mode);
         tokio::select! {
@@ -611,6 +617,7 @@ fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliEr
     match code.as_slice() {
         b"agy-restricted-policy-unverified" => Some(policy_unverified()),
         b"agy-autonomous-executable-unavailable" => Some(profile::executable_unavailable()),
+        b"agy-autonomous-executable-untrusted" => Some(profile::executable_untrusted()),
         b"agy-autonomous-config-unverified" => {
             Some(config::profile_unverified(LaunchProfile::Autonomous))
         }

@@ -1,5 +1,9 @@
 //! Explicit launch policy, also bound to each managed ACP runtime generation.
 
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +69,46 @@ pub(super) fn verify_autonomous_version(version: &str) -> Result<(), CliError> {
             None,
         ))
     }
+}
+
+/// A dispatcher can select an installed executable using its normal provider
+/// lookup. Verify the resolved file and its ancestry before executing probes.
+pub(super) fn verify_autonomous_binary(path: &Path, workspace: &Path) -> Result<(), CliError> {
+    // SAFETY: geteuid has no preconditions.
+    let user = unsafe { libc::geteuid() };
+    let owner = |uid| uid == 0 || uid == user;
+    let file_ok = fs::symlink_metadata(path).is_ok_and(|metadata| {
+        metadata.is_file()
+            && owner(metadata.uid())
+            && metadata.mode() & 0o022 == 0
+            && metadata.mode() & 0o111 != 0
+    });
+    let directories_ok = path.ancestors().skip(1).all(|directory| {
+        directory
+            .join(".git")
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            && fs::symlink_metadata(directory).is_ok_and(|metadata| {
+                metadata.is_dir()
+                && owner(metadata.uid())
+                // A root-owned sticky temp parent protects the owner of each child.
+                && (metadata.mode() & 0o022 == 0
+                    || (metadata.uid() == 0 && metadata.mode() & 0o1000 != 0))
+            })
+    });
+    if path.is_absolute() && !path.starts_with(workspace) && file_ok && directories_ok {
+        Ok(())
+    } else {
+        Err(executable_untrusted())
+    }
+}
+
+pub(super) fn executable_untrusted() -> CliError {
+    CliError::data(
+        "agy-autonomous-executable-untrusted",
+        "agy autonomous launch requires an owner-controlled installation outside Git checkouts",
+        None,
+    )
 }
 
 pub(super) fn executable_unavailable() -> CliError {

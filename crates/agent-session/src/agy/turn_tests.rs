@@ -71,6 +71,7 @@ pub(crate) struct Harness {
     _env: Vec<EnvGuard>,
     _dir: nils_test_support::tempdir::ScopedTempDir,
     pub(crate) root: std::path::PathBuf,
+    provider: std::path::PathBuf,
     pub(crate) context: CliContext,
 }
 
@@ -145,7 +146,8 @@ pub(crate) fn harness_with(provider: &str) -> Harness {
             shell_words::quote(tmux_socket.to_str().unwrap()),
         ),
     );
-    executable(&root.join("fake-agy"), provider);
+    let provider_path = root.join("fake-agy");
+    executable(&provider_path, provider);
     let settings = root.join(".gemini/antigravity-cli/settings.json");
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
     fs::write(
@@ -187,6 +189,7 @@ pub(crate) fn harness_with(provider: &str) -> Harness {
         _env: env,
         _dir: dir,
         root,
+        provider: provider_path,
         context,
     }
 }
@@ -230,6 +233,21 @@ impl Harness {
         self.launch_with(id, &[], initial_prompt)
     }
 
+    /// An autonomous fixture has a real checkout separate from HOME and agy.
+    pub(super) fn use_worktree(&mut self) {
+        let workspace = self.root.join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let git = nils_test_support::fixture::Fixture::new();
+        let status = git
+            .command("git")
+            .current_dir(&workspace)
+            .args(["init", "--quiet"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        self.root = workspace;
+    }
+
     /// Start with extra `start` arguments; a refusal is returned, not asserted.
     pub(super) fn launch_with(
         &self,
@@ -237,7 +255,6 @@ impl Harness {
         extra: &[&str],
         initial_prompt: bool,
     ) -> Result<Value, CliError> {
-        let provider = self.root.join("fake-agy");
         let mut argv = vec![
             "agent-session",
             "start",
@@ -250,7 +267,7 @@ impl Harness {
             "--tmux-bin",
             self.tmux.0.to_str().unwrap(),
             "--agent-bin",
-            provider.to_str().unwrap(),
+            self.provider.to_str().unwrap(),
         ];
         if initial_prompt {
             argv.extend(["--prompt", "synthetic prompt"]);
@@ -587,7 +604,13 @@ fn autonomous_launch_runs_an_unattended_command_and_worktree_write() {
             "[ -z \"${GEMINI_API_KEY+x}\" ] || exit 39\nSID=f9bff36a",
             1,
         );
-    let h = harness_with(&provider);
+    let mut h = harness_with(&provider);
+    h.use_worktree();
+    let settings = h
+        .provider
+        .parent()
+        .unwrap()
+        .join(".gemini/antigravity-cli/settings.json");
     let bin = h.root.join("delivery-bin");
     fs::create_dir(&bin).unwrap();
     for tool in ["semantic-commit", "git-cli", "forge-cli"] {
@@ -596,17 +619,9 @@ fn autonomous_launch_runs_an_unattended_command_and_worktree_write() {
             &format!("#!/bin/sh\nprintf '%s %s\\n' '{tool}' \"$*\" >> delivery-calls\n"),
         );
     }
-    let git = nils_test_support::fixture::Fixture::new();
-    let status = git
-        .command("git")
-        .current_dir(&h.root)
-        .args(["init", "--quiet"])
-        .status()
-        .unwrap();
-    assert!(status.success());
     let _credential = EnvGuard::set(&h.lock, "GEMINI_API_KEY", "synthetic-credential-canary");
     fs::write(
-        h.root.join(".gemini/antigravity-cli/settings.json"),
+        &settings,
         r#"{"toolPermission":"always-proceed","useG1Credits":false}"#,
     )
     .unwrap();
@@ -664,7 +679,7 @@ fn autonomous_launch_runs_an_unattended_command_and_worktree_write() {
     assert_eq!(finished["last_turn"]["restricted_denial_count"], 0);
 
     fs::write(
-        h.root.join(".gemini/antigravity-cli/settings.json"),
+        &settings,
         r#"{"toolPermission":"always-proceed","useG1Credits":true}"#,
     )
     .unwrap();

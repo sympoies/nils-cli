@@ -451,16 +451,19 @@ impl<'a> Turns<'a> {
         self.report(observation);
     }
 
-    pub(super) fn can_approve(&self) -> bool {
-        self.tracker
-            .active
-            .as_ref()
-            .is_some_and(|turn| turn.interrupt.is_none())
+    pub(super) fn approval_turn(&self) -> Option<u64> {
+        let turn = self.tracker.active.as_ref()?;
+        (turn.interrupt.is_none()
             && self
                 .tracker
                 .view
                 .lock()
-                .is_ok_and(|view| *view == View::Active)
+                .is_ok_and(|view| *view == View::Active))
+        .then_some(turn.request)
+    }
+
+    pub(super) fn close(&mut self) {
+        self.tracker.close();
     }
 
     pub(super) fn permitted(&mut self) {

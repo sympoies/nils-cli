@@ -383,7 +383,8 @@ fn autonomous_resume_preserves_the_profile_and_rebinds_the_conversation() {
     let provider = PROVIDER
         .replace("--sandbox", "--stdio")
         .replace("1.5.30", "1.5.32");
-    let h = harness_with(&provider);
+    let mut h = harness_with(&provider);
+    h.use_worktree();
     h.launch_with(ID, &["--agy-profile", "autonomous"], false)
         .unwrap();
     let before = crate::load_session_record(&h.context, ID).unwrap();

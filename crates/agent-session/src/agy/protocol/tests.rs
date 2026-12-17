@@ -1,6 +1,7 @@
 use super::*;
 use pretty_assertions::assert_eq;
 use tokio::io::BufReader;
+use tokio::sync::{mpsc, oneshot};
 
 #[tokio::test]
 async fn permission_without_reject_once_is_cancelled_and_fences_control() {
@@ -75,8 +76,10 @@ async fn either_provider_mode_update_can_fence_a_ready_bridge() {
                     "sessionId":"fixture-session","update":update
                 }})
             );
-            let mut frames =
-                spawn_reader(BufReader::new(std::io::Cursor::new(payload.into_bytes())));
+            let mut frames = ProviderFrames::new(
+                BufReader::new(std::io::Cursor::new(payload.into_bytes())),
+                profile,
+            );
             let mut provider_input = Vec::new();
             let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
             let (_commands, receive) = mpsc::channel(1);
@@ -122,9 +125,10 @@ async fn autonomous_permission_outside_a_turn_is_rejected_and_audited() {
         LaunchProfile::Autonomous,
     )
     .unwrap();
-    let (sender, mut frames) = mpsc::channel(1);
-    sender.send(Ok(frame.clone())).await.unwrap();
-    drop(sender);
+    let mut frames = ProviderFrames::new(
+        BufReader::new(std::io::Cursor::new(format!("{text}\n").into_bytes())),
+        LaunchProfile::Autonomous,
+    );
     let (_commands, receive) = mpsc::channel(1);
     let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
     let tracker = crate::agy::turn::Tracker::new(conversation, view);
@@ -171,27 +175,23 @@ async fn autonomous_repair_refuses_idle_permission_queue_before_a_prompt() {
         let frame: Value =
             serde_json::from_str(&crate::agy::wake_tests::permission_request("pwd")).unwrap();
         let conversation = frame["params"]["sessionId"].as_str().unwrap();
-        let (sender, mut frames) = mpsc::channel(1);
-        sender.send(Ok(frame.clone())).await.unwrap();
-        drop(sender);
-        let (_commands, receive) = mpsc::channel(1);
+        let payload = format!("{frame}\n");
+        let mut frames = ProviderFrames::new(
+            BufReader::new(std::io::Cursor::new(payload.into_bytes())),
+            LaunchProfile::Autonomous,
+        );
+        let (commands, receive) = mpsc::channel(1);
         let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
         let tracker = crate::agy::turn::Tracker::new(conversation, view);
         let mut turns = Turns::new(tracker, receive, Box::new(|_| true));
         let mut input = Vec::new();
+        let (reply, _result) = oneshot::channel();
         if !initial {
-            // Model a send selected before an idle frame already in the reader's queue.
-            let (reply, _result) = tokio::sync::oneshot::channel();
-            turns
-                .command(
-                    &mut input,
-                    conversation,
-                    crate::agy::turn::Command::Send {
-                        text: "fixture".into(),
-                        reply,
-                    },
-                )
-                .await
+            commands
+                .try_send(crate::agy::turn::Command::Send {
+                    text: "fixture".into(),
+                    reply,
+                })
                 .unwrap();
         }
         let _ = drain(
@@ -231,4 +231,18 @@ async fn autonomous_repair_refuses_conflicting_mode_before_setup_ack() {
         result.as_ref().err().map(CliError::code),
         Some("agy-autonomous-mode-unverified"),
     );
+}
+
+#[tokio::test]
+async fn autonomous_repair_retains_the_receipt_turn_of_a_partial_frame() {
+    let (mut provider, output) = tokio::io::duplex(1024);
+    let frame = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/request_permission\"}\n";
+    let (first, rest) = frame.split_at(16);
+    provider.write_all(first).await.unwrap();
+    let mut reader = FrameReader::new(BufReader::new(output));
+    assert!(futures_util::FutureExt::now_or_never(reader.receive(None)).is_none());
+    provider.write_all(rest).await.unwrap();
+    let received = reader.receive(Some(100)).await.unwrap();
+    assert_eq!(received.turn, None);
+    assert_eq!(received.message["id"], 1);
 }

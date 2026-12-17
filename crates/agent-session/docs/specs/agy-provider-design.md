@@ -113,9 +113,10 @@ authorization and branch protection govern delivery.
 [Antigravity ACP permissions and flags](https://antigravity.google/docs/ide/extensions/acp/#permissions).
 
 `agent-session start --agent agy --agy-profile autonomous` requires
-agy 1.5.32 or newer. A bounded executable check verifies the version and
-`--stdio` flag before tmux starts. The launcher pins the executable identity
-and the bridge checks it again before spawn. Omission or explicit
+agy 1.5.32 or newer and a verified Git worktree whose root does not contain
+the provider home. Before probing the version and `--stdio` flag, the launcher
+verifies that the executable is an owner-controlled installation outside Git
+checkouts. The bridge rechecks the pinned executable identity before spawn. Omission or explicit
 `--agy-profile restricted` selects restricted. The selector is for local
 agy starts. Console starts retain the restricted scope. Managed resume
 loads the recorded conversation and reapplies the recorded profile, and
@@ -125,9 +126,12 @@ Both profiles start with empty ACP client capabilities and `mcpServers: []`.
 The child environment contains the canonical `HOME`, `PATH`, and validated
 public launch switches such as `FORGE_IDENTITY_PRINCIPAL`. Both admit only an
 empty `permissions.allow` and reject credential configuration keys. A
-permission request during ACP setup is always rejected. The private approval
-audit holds bounded decision categories and digests, with provider stderr
-discarded.
+permission request during ACP setup is always rejected. Autonomous approval
+uses the turn active when the bridge starts receiving the frame. A request
+received while idle or during an earlier turn is refused. Shell requests
+with an explicit working directory must resolve inside the verified
+worktree or the session's private temp directory. The private approval audit
+holds bounded decision categories and digests, with provider stderr discarded.
 
 ## Restricted launch and guarded input
 

@@ -35,18 +35,23 @@ pub(super) fn profile_unverified(profile: LaunchProfile) -> CliError {
     }
 }
 
-pub(super) fn verify(
+pub(super) fn verify<'a>(
     context: &CliContext,
-    cwd: &Path,
+    cwd: &'a Path,
     home: &Path,
     profile: LaunchProfile,
-) -> Result<(), CliError> {
-    verify_workspace(context, cwd)
-        .and_then(|()| verify_home(home, profile))
-        .map_err(|_| profile_unverified(profile))
+) -> Result<&'a Path, CliError> {
+    let workspace = verify_workspace(context, cwd).map_err(|_| profile_unverified(profile))?;
+    if profile == LaunchProfile::Autonomous
+        && workspace.is_none_or(|workspace| home.starts_with(workspace))
+    {
+        return Err(profile_unverified(profile));
+    }
+    verify_home(home, profile).map_err(|_| profile_unverified(profile))?;
+    Ok(workspace.unwrap_or(cwd))
 }
 
-fn verify_workspace(context: &CliContext, cwd: &Path) -> Result<(), CliError> {
+fn verify_workspace<'a>(context: &CliContext, cwd: &'a Path) -> Result<Option<&'a Path>, CliError> {
     if cwd.canonicalize().map_err(|_| unverified())? != cwd {
         return Err(unverified());
     }
@@ -65,10 +70,12 @@ fn verify_workspace(context: &CliContext, cwd: &Path) -> Result<(), CliError> {
             if root.as_deref() != Some(directory) {
                 return Err(unverified());
             }
-            return require_absent(&directory.join(".gemini/config.json"));
+            require_absent(&directory.join(".gemini/config.json"))?;
+            return Ok(Some(directory));
         }
     }
-    require_absent(&cwd.join(".gemini/config.json"))
+    require_absent(&cwd.join(".gemini/config.json"))?;
+    Ok(None)
 }
 
 /// Nesting and entry caps for the customization scan; a larger tree is not

@@ -676,14 +676,22 @@ fn autonomous_launch_refuses_customization_and_credential_settings() {
         ),
     ] {
         let f = Scenario::new();
-        let cwd = f.fixture.temp_dir();
-        write_private_file(&cwd.join(path), content);
+        let (cwd, _) = git_checkout(&f);
+        let root = if path.starts_with("home/") {
+            f.fixture.temp_dir()
+        } else {
+            &cwd
+        };
+        write_private_file(&root.join(path), content);
         assert_autonomous_refusal(
-            &autonomous_start(&f, cwd),
+            &autonomous_start(&f, &cwd),
             "agy-autonomous-config-unverified",
         );
         assert!(!f.version_marker().exists(), "{path}");
-        assert!(!cwd.join("home/provider-ran").exists(), "{path}");
+        assert!(
+            !f.fixture.temp_dir().join("home/provider-ran").exists(),
+            "{path}"
+        );
     }
 }
 
@@ -699,7 +707,8 @@ fn autonomous_launch_fails_before_acp_on_unverified_executable() {
         (Some("1.5.32"), "agy-autonomous-flags-unverified"),
     ] {
         let f = Scenario::new();
-        let cwd = f.fixture.temp_dir();
+        let (cwd, _) = git_checkout(&f);
+        let fixture = f.fixture.temp_dir();
         if let Some(version) = version {
             executable(
                 &f.agent,
@@ -710,11 +719,11 @@ fn autonomous_launch_fails_before_acp_on_unverified_executable() {
         } else {
             fs::remove_file(&f.agent).unwrap();
         }
-        assert_autonomous_refusal(&autonomous_start(&f, cwd), code);
-        assert!(!cwd.join("home/provider-ran").exists());
+        assert_autonomous_refusal(&autonomous_start(&f, &cwd), code);
+        assert!(!fixture.join("home/provider-ran").exists());
         assert!(
-            !cwd.join("state/sessions").is_dir()
-                || fs::read_dir(cwd.join("state/sessions"))
+            !fixture.join("state/sessions").is_dir()
+                || fs::read_dir(fixture.join("state/sessions"))
                     .unwrap()
                     .next()
                     .is_none()

@@ -311,9 +311,16 @@ async fn select_mode(
         while !(acknowledged && confirmed) {
             let message = provider_frame(output).await?;
             if message.get("method").is_some() {
-                if let Some(current) =
-                    current_mode(&message, conversation).map_err(|_| mode_error())?
+                let current = current_mode(&message, conversation).map_err(|_| mode_error())?;
+                if policy.profile == LaunchProfile::Autonomous
+                    && (current.is_some_and(|current| current != mode)
+                        || configured_mode(&message, conversation)
+                            .map_err(|_| mode_error())?
+                            .is_some_and(|configured| configured != mode))
                 {
+                    return Err(mode_error());
+                }
+                if let Some(current) = current {
                     confirmed = current == mode;
                 }
                 handle_provider_message(input, &message, Some(policy)).await?;
@@ -445,22 +452,97 @@ async fn set_model_option(
     }
 }
 
-/// Read provider frames on their own task: a frame read is not cancel-safe, so
-/// the bridge loop selects on the channel instead of on the reader.
-pub(super) fn spawn_reader(
-    mut output: impl AsyncBufRead + Unpin + Send + 'static,
-) -> mpsc::Receiver<Result<Value, CliError>> {
-    let (frames, receive) = mpsc::channel(64);
-    tokio::spawn(async move {
-        loop {
-            let frame = provider_frame(&mut output).await;
-            let failed = frame.is_err();
-            if frames.send(frame).await.is_err() || failed {
-                break;
-            }
+pub(super) enum ProviderFrames<R> {
+    Restricted(mpsc::Receiver<Result<Value, CliError>>),
+    Autonomous(FrameReader<R>),
+}
+
+impl<R: AsyncBufRead + Unpin + Send + 'static> ProviderFrames<R> {
+    pub(super) fn new(mut output: R, profile: LaunchProfile) -> Self {
+        if profile == LaunchProfile::Autonomous {
+            return Self::Autonomous(FrameReader::new(output));
         }
-    });
-    receive
+        // Keep the restricted bridge's original buffered reader and fair
+        // selection of control requests.
+        let (frames, receive) = mpsc::channel(64);
+        tokio::spawn(async move {
+            loop {
+                let frame = provider_frame(&mut output).await;
+                let failed = frame.is_err();
+                if frames.send(frame).await.is_err() || failed {
+                    break;
+                }
+            }
+        });
+        Self::Restricted(receive)
+    }
+}
+
+impl<R: AsyncBufRead + Unpin> ProviderFrames<R> {
+    async fn receive(&mut self, turn: Option<u64>) -> Result<ReceivedFrame, CliError> {
+        match self {
+            Self::Restricted(frames) => Ok(ReceivedFrame {
+                message: frames.recv().await.ok_or_else(provider_unavailable)??,
+                turn: None,
+            }),
+            Self::Autonomous(reader) => reader.receive(turn).await,
+        }
+    }
+}
+
+/// Keep partial bytes across select cancellation, including the turn active
+/// when the first bytes arrived. Read on the bridge task so a parked reader
+/// cannot retag already queued provider output after the next prompt starts.
+pub(super) struct FrameReader<R> {
+    output: R,
+    bytes: Vec<u8>,
+    received_turn: Option<u64>,
+}
+
+impl<R: AsyncBufRead + Unpin> FrameReader<R> {
+    fn new(output: R) -> Self {
+        Self {
+            output,
+            bytes: Vec::new(),
+            received_turn: None,
+        }
+    }
+
+    async fn receive(&mut self, turn: Option<u64>) -> Result<ReceivedFrame, CliError> {
+        if self.bytes.is_empty() {
+            self.received_turn = turn;
+        }
+        let remaining = FRAME_LIMIT + 1 - self.bytes.len() as u64;
+        (&mut self.output)
+            .take(remaining)
+            .read_until(b'\n', &mut self.bytes)
+            .await
+            .map_err(|_| invalid_frame())?;
+        if self.bytes.is_empty() {
+            return Err(provider_unavailable());
+        }
+        if self.bytes.len() as u64 > FRAME_LIMIT || self.bytes.last() != Some(&b'\n') {
+            return Err(invalid_frame());
+        }
+        let message = serde_json::from_slice(&self.bytes).map_err(|_| invalid_frame())?;
+        check_provider_frame(&message)?;
+        self.bytes.clear();
+        Ok(ReceivedFrame {
+            message,
+            turn: self.received_turn,
+        })
+    }
+}
+
+struct ReceivedFrame {
+    message: Value,
+    turn: Option<u64>,
+}
+
+enum Event {
+    Frame(ReceivedFrame),
+    InitialPrompt,
+    Command(super::turn::Command),
 }
 
 pub(super) async fn write_prompt(
@@ -492,53 +574,77 @@ pub(super) async fn write_cancel(
 
 pub(super) async fn drain(
     input: &mut (impl AsyncWrite + Unpin),
-    frames: &mut mpsc::Receiver<Result<Value, CliError>>,
+    frames: &mut ProviderFrames<impl AsyncBufRead + Unpin>,
     conversation: &str,
     mode: &str,
     turns: &mut Turns<'_>,
-    initial_prompt: Option<&str>,
+    mut initial_prompt: Option<&str>,
     policy: &Policy,
 ) -> Result<(), CliError> {
-    if let Some(text) = initial_prompt {
+    let autonomous = policy.profile == LaunchProfile::Autonomous;
+    if !autonomous && let Some(text) = initial_prompt.take() {
         turns.prompt(input, conversation, text).await?;
     }
     loop {
-        tokio::select! {
-            frame = frames.recv() => {
-                let message = frame.ok_or_else(provider_unavailable)??;
+        let turn = turns.approval_turn();
+        let event = if autonomous && turn.is_none() {
+            // An already-readable idle frame must be classified before any
+            // send can start a new turn. A partial idle frame keeps its tag.
+            tokio::select! {
+                biased;
+                frame = frames.receive(turn) => Event::Frame(frame?),
+                _ = std::future::ready(()), if initial_prompt.is_some() => Event::InitialPrompt,
+                Some(command) = turns.next_command() => Event::Command(command),
+            }
+        } else {
+            tokio::select! {
+                frame = frames.receive(turn) => Event::Frame(frame?),
+                Some(command) = turns.next_command() => Event::Command(command),
+            }
+        };
+        match event {
+            Event::Frame(frame) => {
                 let mode_error = || profile_mode_unverified(policy.profile);
-                if current_mode(&message, conversation).map_err(|_| mode_error())?.is_some_and(|current| current != mode)
-                    || configured_mode(&message, conversation).map_err(|_| mode_error())?.is_some_and(|current| current != mode)
+                let message = frame.message;
+                if current_mode(&message, conversation)
+                    .map_err(|_| mode_error())?
+                    .is_some_and(|current| current != mode)
+                    || configured_mode(&message, conversation)
+                        .map_err(|_| mode_error())?
+                        .is_some_and(|current| current != mode)
                 {
                     return Err(mode_error());
                 }
                 let method = message["method"].as_str();
-                let permission_request = method == Some("session/request_permission")
-                    && message.get("id").is_some();
-                let allowed = if !permission_request {
-                    None
-                } else if policy.profile == LaunchProfile::Autonomous && !turns.can_approve() {
+                let permission_request =
+                    method == Some("session/request_permission") && message.get("id").is_some();
+                if permission_request && autonomous && (frame.turn.is_none() || frame.turn != turn)
+                {
                     policy.reject_outside_turn(&message);
-                    None
-                } else {
-                    policy.decide(&message, conversation)
-                };
-                if let Some(option) = allowed {
+                    turns.close();
+                    handle_provider_message(input, &message, None).await?;
+                } else if let Some(option) = permission_request
+                    .then(|| policy.decide(&message, conversation))
+                    .flatten()
+                {
                     turns.permitted();
                     allow_once(input, &message["id"], option).await?;
                 } else {
                     if permission_request {
                         turns.denied();
                     }
-                    if message.get("method").is_some() {
+                    if method.is_some() {
                         handle_provider_message(input, &message, None).await?;
                     }
                 }
                 turns.observe(&message);
             }
-            Some(command) = turns.next_command() => {
-                turns.command(input, conversation, command).await?;
+            Event::InitialPrompt => {
+                if let Some(text) = initial_prompt.take() {
+                    turns.prompt(input, conversation, text).await?;
+                }
             }
+            Event::Command(command) => turns.command(input, conversation, command).await?,
         }
         // A flood of immediately-ready reads must still give the control
         // socket and provider-exit branch a chance to run.
@@ -554,10 +660,16 @@ async fn provider_frame(output: &mut (impl AsyncBufRead + Unpin)) -> Result<Valu
             invalid_frame()
         }
     })?;
-    if message["jsonrpc"] != "2.0" {
-        return Err(invalid_frame());
-    }
+    check_provider_frame(&message)?;
     Ok(message)
+}
+
+fn check_provider_frame(message: &Value) -> Result<(), CliError> {
+    if message["jsonrpc"] == "2.0" {
+        Ok(())
+    } else {
+        Err(invalid_frame())
+    }
 }
 
 /// `setup` is the policy while the session is still being negotiated: a

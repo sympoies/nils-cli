@@ -236,17 +236,9 @@ pub(super) fn classify(
     }
 }
 
-/// The workspace's declared validation commands. The file is the nearest
-/// Git root's, or the cwd's outside a checkout.
-fn workspace_root(cwd: &Path) -> &Path {
-    cwd.ancestors()
-        .find(|dir| dir.join(".git").symlink_metadata().is_ok())
-        .unwrap_or(cwd)
-}
-
-fn declared_validation(cwd: &Path) -> Vec<String> {
-    let root = workspace_root(cwd);
-    let Some(text) = read_declaration(&root.join(VALIDATION_FILE)) else {
+/// The declared validation commands at the admitted workspace root.
+fn declared_validation(workspace: &Path) -> Vec<String> {
+    let Some(text) = read_declaration(&workspace.join(VALIDATION_FILE)) else {
         return Vec::new();
     };
     let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
@@ -282,16 +274,14 @@ fn read_declaration(path: &Path) -> Option<String> {
 
 /// Only the command line selects an action. Check the working directory and
 /// the types of the observed execute metadata before either approval path.
-fn input_understood(raw: &Value, roots: &[PathBuf]) -> bool {
+fn input_understood(raw: &Value, policy: &Policy) -> bool {
     let Some(input) = raw.as_object() else {
         return false;
     };
     input.iter().all(|(key, value)| match key.as_str() {
         "CommandLine" | "toolSummary" => value.is_string(),
         "WaitMsBeforeAsync" => value.is_u64(),
-        "Cwd" => value
-            .as_str()
-            .is_some_and(|dir| Path::new(dir).is_absolute() && within_roots(dir, roots)),
+        "Cwd" => value.as_str().is_some_and(|dir| policy.admits_cwd(dir)),
         _ => false,
     })
 }
@@ -310,20 +300,22 @@ impl Policy {
     pub(super) fn load(
         context: &CliContext,
         session: &str,
-        cwd: &Path,
+        workspace: &Path,
         inbox_read: Option<String>,
         profile: LaunchProfile,
     ) -> Result<Self, CliError> {
         let dir = context.state_dir.join("agy-approvals");
         crate::ensure_private_dir(&dir)?;
-        let workspace = workspace_root(cwd);
         let mut roots = vec![workspace.to_path_buf()];
-        let mut write_roots: Vec<_> = fs::canonicalize(workspace).into_iter().collect();
+        let mut write_roots = match profile {
+            LaunchProfile::Restricted => fs::canonicalize(workspace).into_iter().collect(),
+            LaunchProfile::Autonomous => vec![workspace.to_path_buf()],
+        };
         if let Some(tmp) = std::env::var_os("TMPDIR").map(PathBuf::from)
             && tmp.is_absolute()
         {
-            // Execute keeps its original roots. Pin the verified backing path
-            // for writes so replacing the short symlink cannot redirect it.
+            // Pin the verified backing path for direct writes and autonomous
+            // execute Cwd. Restricted execute keeps its original roots.
             write_roots.extend(
                 crate::runtime_environment::session_tmp::verified_private_dir(
                     &context.state_dir,
@@ -336,7 +328,7 @@ impl Policy {
         Ok(Self {
             profile,
             inbox_read,
-            validation: declared_validation(cwd),
+            validation: declared_validation(workspace),
             roots,
             write_roots,
             audit: dir.join(format!("{session}.jsonl")),
@@ -355,6 +347,27 @@ impl Policy {
             write_roots: Vec::new(),
             audit: PathBuf::from("/nonexistent/agy-approvals/deny-all.jsonl"),
             session: String::new(),
+        }
+    }
+
+    fn admits_cwd(&self, dir: &str) -> bool {
+        if !Path::new(dir).is_absolute() {
+            return false;
+        }
+        match self.profile {
+            LaunchProfile::Restricted => within_roots(dir, &self.roots),
+            LaunchProfile::Autonomous => {
+                !Path::new(dir)
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+                    && fs::canonicalize(dir).is_ok_and(|resolved| {
+                        resolved.is_dir()
+                            && self
+                                .write_roots
+                                .iter()
+                                .any(|root| resolved.starts_with(root))
+                    })
+            }
         }
     }
 
@@ -380,7 +393,7 @@ impl Policy {
                     Err(reason) => (false, reason, None, None),
                 }
             }
-        } else if !input_understood(&params["toolCall"]["rawInput"], &self.roots) {
+        } else if !input_understood(&params["toolCall"]["rawInput"], self) {
             (false, "unexpected-input", None, None)
         } else if option.is_some() {
             (true, "inbox-read", Some("agent-session"), None)

@@ -80,7 +80,8 @@ version is recorded as `agy_acp_version` and reported by `GET /sessions` as
 
 A dispatcher can request `--agy-profile autonomous` on a direct local start
 for unattended commands, worktree edits, and delivery. This requires
-agy 1.5.32 or newer with `acp --stdio`. Only this explicit profile admits
+an owner-controlled agy 1.5.32 or newer installation outside Git checkouts,
+`acp --stdio` support, and a verified Git worktree. Only this explicit profile admits
 `"toolPermission": "always-proceed"` in the otherwise reviewed agy settings.
 The two profiles use agy's default home authentication and check that
 `useG1Credits` is false or absent before launch and each prompt. The session
