@@ -664,13 +664,22 @@ fn send(
     notification: &Notification,
     local_machine: &str,
 ) -> Result<Value, CliError> {
-    let owner = crate::lineage::effective_parent(record).ok_or_else(|| {
+    let unavailable = || {
         CliError::runtime(
             "auth-owner-unavailable",
             "provider authentication incident has no owner route",
             None,
         )
-    })?;
+    };
+    let owner = crate::lineage::effective_parent(record).ok_or_else(unavailable)?;
+    // A local session that reuses the owner's id with a new creation time is
+    // a different session, so it is never sent the owner's notification.
+    if owner.machine == local_machine
+        && crate::load_session_record(context, &owner.session_id)
+            .is_ok_and(|local| local.created_at != owner.session_created_at)
+    {
+        return Err(unavailable());
+    }
     let mut idempotency_key = format!(
         "auth:{}:{}",
         incident.incident_id,

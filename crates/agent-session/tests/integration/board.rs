@@ -1141,6 +1141,50 @@ fn the_board_carries_role_lineage_work_and_the_tree_filter() {
     );
 }
 
+#[test]
+fn a_session_that_reuses_a_root_id_with_a_new_created_at_is_not_that_root() {
+    let fixture = fixture();
+    let cwd = fixture.home.join("Project/board-repo");
+    for id in ["reused-root", "reused-child"] {
+        write_never_launched_record(&fixture.state_dir, id, &cwd);
+    }
+    set_lineage(&fixture, "reused-root", None, "reused-root", None);
+    set_lineage(
+        &fixture,
+        "reused-child",
+        Some("reused-root"),
+        "reused-root",
+        None,
+    );
+    // The root comes back under its old id with a new creation time, as a
+    // history resume does; the child still names the original root.
+    let path = fixture.state_dir.join("sessions/reused-root/session.json");
+    let mut record: Value =
+        serde_json::from_slice(&fs::read(&path).expect("record")).expect("json");
+    record["created_at"] = json!("2030-01-01T00:02:00Z");
+    record["lineage"]["root"]["session_created_at"] = json!("2030-01-01T00:02:00Z");
+    fs::write(&path, serde_json::to_vec_pretty(&record).expect("json")).expect("record");
+
+    let output = cli_board(&fixture, &["--format", "json", "--root", "reused-root"]);
+    assert_eq!(output.code, 0, "stderr={}", output.stderr_text());
+    assert_eq!(board_ids(&output), vec!["reused-root"]);
+    let board = output.stdout_json()["data"]["board"].clone();
+    assert_eq!(
+        board["records"][0]["subtree"],
+        json!({"live": 0, "stopped": 0})
+    );
+
+    let output = cli_board(&fixture, &["--format", "json"]);
+    let records = output.stdout_json()["data"]["board"]["records"].clone();
+    let child = records
+        .as_array()
+        .expect("records")
+        .iter()
+        .find(|record| record["session_id"] == "reused-child")
+        .expect("child on the board");
+    assert_eq!(child["orphaned"], true);
+}
+
 fn fake_forge_cli(root: &Path) -> PathBuf {
     let bin = root.join("forge-cli");
     fs::write(
