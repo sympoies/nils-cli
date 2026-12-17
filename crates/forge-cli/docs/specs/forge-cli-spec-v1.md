@@ -1708,6 +1708,13 @@ Two mechanisms harden this:
   cached budget readings are keyed by that canonical authority; a reading or
   invalidation for one GitHub host is never reused for another. The gate is
   best-effort: an unreadable probe never blocks real work.
+- Under an enforced identity policy, an `api_read` that fails with
+  `backend_rate_limited` for a principal that declares `read_fallback` (see
+  `forge-identity-policy-v1.md`) is retried exactly once as that fallback
+  principal, GraphQL and REST reads alike, instead of the same-credential retry.
+  If the fallback is skipped, fails or is limited too, the caller gets the original
+  error unchanged. Writes never use the fallback. Without `read_fallback`, read
+  behaviour is unchanged.
 
 ## Editing timeline comments
 

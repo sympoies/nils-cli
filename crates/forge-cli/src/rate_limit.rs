@@ -57,6 +57,7 @@ use crate::ops::pr_wait_checks::{Clock, SystemClock};
 use nils_common::forge_identity::QuotaScope;
 
 pub mod call_budget;
+mod reactive;
 use call_budget::CallBudget;
 
 /// `error.kind` emitted by the backend when a call is throttled. The gate keys
@@ -340,6 +341,35 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
         true
     }
 
+    /// The one read fallback attempt of a throttled call; see [`reactive::read_fallback`].
+    /// It is bounded by what is left of the caller's `timeout`, and only the call
+    /// itself, never its call-budget admission, runs as the fallback.
+    fn read_fallback<T>(
+        &self,
+        call: &BackendCall,
+        err: ForgeError,
+        started: Instant,
+        timeout: Option<Duration>,
+        admit: &impl Fn(&BackendCall) -> Result<(), ForgeError>,
+        run: &impl Fn(&BackendCall, Option<Duration>) -> Result<T, ForgeError>,
+    ) -> reactive::Reaction<T> {
+        let left = remaining_budget(self.clock.now(), started, timeout);
+        if left.is_some_and(|duration| duration.is_zero()) {
+            return reactive::Reaction::Unconfigured(err);
+        }
+        reactive::read_fallback(
+            call,
+            err,
+            || admit(call),
+            || run(call, left),
+            || {
+                if let Some(scope) = (self.quota_scope)(call) {
+                    scope.forget();
+                }
+            },
+        )
+    }
+
     /// Drop only the cached reading for the authority that was throttled.
     fn invalidate_cache(&self, call: &BackendCall, host: &str) {
         if let Some(scope) = (self.quota_scope)(call) {
@@ -413,22 +443,40 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
     ) -> Result<T, ForgeError> {
         // Every attempt, the reactive retry included, counts against the
         // opted-in budget; ungated REST calls count too.
-        let run = |call: &BackendCall, timeout: Option<Duration>| {
+        let admit = |call: &BackendCall| -> Result<(), ForgeError> {
             if let Some(budget) = &self.budget {
                 budget.admit(&self.inner, call)?;
             }
-            run(call, timeout)
+            Ok(())
+        };
+        let started = self.clock.now();
+        let inner = run;
+        let run = |call: &BackendCall, timeout: Option<Duration>| {
+            admit(call)?;
+            inner(call, timeout)
         };
         if !self.should_gate(call) {
-            return run(call, timeout);
+            return match run(call, timeout) {
+                Err(err) if err.kind() == RATE_LIMITED_KIND => {
+                    match self.read_fallback(call, err, started, timeout, &admit, &inner) {
+                        reactive::Reaction::Unconfigured(err) => Err(err),
+                        reactive::Reaction::Settled(result) => result,
+                    }
+                }
+                other => other,
+            };
         }
         let host = call.resolved_host().unwrap_or("github.com");
-        let started = self.clock.now();
         self.wait_until_healthy(call, host, started, timeout);
         let call_timeout = require_remaining_budget(self.clock.now(), started, timeout)?;
         match run(call, call_timeout) {
             Err(err) if err.kind() == RATE_LIMITED_KIND => {
                 self.invalidate_cache(call, host);
+                if let reactive::Reaction::Settled(result) =
+                    self.read_fallback(call, err, started, timeout, &admit, &inner)
+                {
+                    return result;
+                }
                 let retry_left = require_remaining_budget(self.clock.now(), started, timeout)?;
                 let nap = retry_left
                     .map(|budget| budget.min(self.config.poll_interval))

@@ -428,6 +428,18 @@ same credential as the primary's selection for that target.
 verification and audit record, inherits the primary's session binding, and never
 authorizes a write.
 
+forge-cli applies the fallback when an `api_read` fails with `backend_rate_limited`
+under an enforced policy whose principal has a `read_fallback`. It makes exactly one
+attempt as the fallback principal, in place of the same-credential retry, and returns
+the original error unchanged when the fallback is skipped, fails or is limited too. A
+call whose resolved operation is `api_write`, including a GraphQL mutation, never
+reaches it. Every decision is one `forge.identity.audit.v1` record with
+`outcome = "read_fallback"`, `principal`, `fallback_principal`, `profile_id`,
+`fallback_profile_id`, `reason = "backend_rate_limited"` and a `result` of `attempted`,
+`skipped_same_credential`, `skipped_unresolved` or `fallback_limited`. The fallback
+attempt itself is an ordinary `authorized` record for the fallback principal. A limited
+fallback drops its own quota reading, never the primary's.
+
 ## Execution and refusal
 
 Identity preparation applies only to the child process. It does not change
@@ -617,8 +629,8 @@ never a guess. The label is not part of any cache key.
 groups records in the window `[since, until)` by `principal`, `caller_site`, and `command`. It
 never writes an audit record. Per group, `calls` counts `authorized` records (each is
 one allowed provider call) and `refused` counts every other record except the
-`execution_succeeded` and `execution_failed` follow-ups of an already counted call.
-`unparsed_records` counts lines that are not a record with a valid `timestamp`. The
+`execution_succeeded`, `execution_failed` and `read_fallback` records that accompany an
+already counted call. `unparsed_records` counts lines that are not a record with a valid `timestamp`. The
 `since` and `until` bounds accept an RFC 3339 timestamp or an age (`30m`, `24h`, `7d`,
 counted back from now); an invalid bound or `since >= until` is refused with the
 `usage_window_invalid` validation error (exit 65). Records written before the label

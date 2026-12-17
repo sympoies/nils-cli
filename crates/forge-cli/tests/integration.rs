@@ -88,6 +88,9 @@ mod identity_caller_site;
 #[path = "integration/identity_github_app.rs"]
 mod identity_github_app;
 #[cfg(unix)]
+#[path = "integration/identity_read_fallback.rs"]
+mod identity_read_fallback;
+#[cfg(unix)]
 #[path = "integration/identity_unasserted.rs"]
 mod identity_unasserted;
 #[path = "integration/identity_usage.rs"]

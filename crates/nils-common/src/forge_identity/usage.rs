@@ -78,7 +78,12 @@ fn summarize_dir(dir: &Path, since: Timestamp, until: Timestamp) -> Result<Usage
                 .or_default();
             match record["outcome"].as_str() {
                 Some("authorized") => counts.0 += 1,
-                Some("execution_succeeded" | "execution_failed" | "language_mismatch_bypass") => {}
+                Some(
+                    "execution_succeeded"
+                    | "execution_failed"
+                    | "language_mismatch_bypass"
+                    | "read_fallback",
+                ) => {}
                 _ => counts.1 += 1,
             }
         }
@@ -142,6 +147,13 @@ mod tests {
                 Some("one"),
                 Some("sync"),
                 "execution_succeeded",
+            ),
+            // A fallback decision accompanies a counted call; it is neither a call nor a refusal.
+            rec(
+                "2026-01-02T00:00:02Z",
+                Some("one"),
+                Some("sync"),
+                "read_fallback",
             ),
             rec(
                 "2026-01-02T00:01:00Z",
