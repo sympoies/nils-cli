@@ -174,8 +174,5 @@ are optional: omit the whole section rather than leaving a placeholder in it.
 
 <!-- devlog-pending-index -->
 
-- [2026-12-15-issue-4546-read-cache-generation-isolation](pending/2026-12-15-issue-4546-read-cache-generation-isolation.md)
-- [2026-12-15-issue-4732-transcript-import](pending/2026-12-15-issue-4732-transcript-import.md)
-- [2026-12-15-issue-4759-agy-remote-auth](pending/2026-12-15-issue-4759-agy-remote-auth.md)
-- [2026-12-15-issue-4760-macos-capacity-retry-waves](pending/2026-12-15-issue-4760-macos-capacity-retry-waves.md)
-- [2026-12-15-verify-claude-account-switch-replacements-18f1521bea5e7e52-373f08](pending/2026-12-15-verify-claude-account-switch-replacements-18f1521bea5e7e52-373f08.md)
+- [2026-12-17-identity-read-fallback-schema](pending/2026-12-17-identity-read-fallback-schema.md)
+- [2026-12-17-issue-4821-agy-export-margin](pending/2026-12-17-issue-4821-agy-export-margin.md)
