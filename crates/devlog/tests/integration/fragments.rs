@@ -595,6 +595,188 @@ fn check_and_fold_refuse_placeholder_evidence_fragments() {
     assert_eq!(repo.read("README.md"), INDEX);
 }
 #[test]
+fn fold_refuses_each_new_placeholder_shape_until_its_evidence_is_real() {
+    let repo = Repo::new();
+    new(&repo.root, "Real", "2020-04-20", "real");
+    // The three placeholder shapes from the first review round. Fold loads the
+    // same fragments the check refuses, so each shape must be refused here by
+    // name, not merely absent from a passing check.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-25-comment-after-todo.md"),
+        "## 2020-04-25 - Comment after TODO\n\
+         <!-- devlog-id: 2020-04-25-comment-after-todo -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - TODO\n\
+         \n\
+         <!-- looks like evidence but is invisible -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-26-comment-only.md"),
+        "## 2020-04-26 - Comment only evidence\n\
+         <!-- devlog-id: 2020-04-26-comment-only -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-27-ordered-todo.md"),
+        "## 2020-04-27 - Ordered TODO\n\
+         <!-- devlog-id: 2020-04-27-ordered-todo -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         1. TODO\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    // Fold refuses the set and names the first offending fragment.
+    let out = run(&repo.root, true, &["fold"]);
+    assert_eq!(out.status.code(), Some(65));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("2020-04-25-comment-after-todo.md"),
+        "fold refusal should name the first placeholder: {stderr}"
+    );
+    assert!(
+        !repo.root.join("docs/devlog/2020-04.md").exists(),
+        "a refused fold must not write a month file"
+    );
+    // Repairing the first shape moves the refusal to the next one.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-25-comment-after-todo.md"),
+        "## 2020-04-25 - Comment after TODO\n\
+         <!-- devlog-id: 2020-04-25-comment-after-todo -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - Ran the gate.\n\
+         \n\
+         <!-- recorded green -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    let out = run(&repo.root, true, &["fold"]);
+    assert_eq!(out.status.code(), Some(65));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("2020-04-26-comment-only.md"),
+        "fold refusal should move to the second placeholder: {stderr}"
+    );
+    // ... and again to the third.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-26-comment-only.md"),
+        "## 2020-04-26 - Comment only evidence\n\
+         <!-- devlog-id: 2020-04-26-comment-only -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - Ran the check.\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    let out = run(&repo.root, true, &["fold"]);
+    assert_eq!(out.status.code(), Some(65));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("2020-04-27-ordered-todo.md"),
+        "fold refusal should move to the ordered placeholder: {stderr}"
+    );
+    // With every fragment carrying real evidence, fold succeeds and writes the
+    // month file.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-27-ordered-todo.md"),
+        "## 2020-04-27 - Ordered TODO\n\
+         <!-- devlog-id: 2020-04-27-ordered-todo -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - Ran the fold.\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    success(&repo.root, &["fold"]);
+    assert!(repo.root.join("docs/devlog/2020-04.md").exists());
+}
+#[test]
 fn merge_keeps_one_sided_corrections_and_refuses_incompatible_corrections() {
     let repo = Repo::new();
     new(&repo.root, "Original", "2020-04-20", "original");
