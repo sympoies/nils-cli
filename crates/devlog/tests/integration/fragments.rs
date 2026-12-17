@@ -96,9 +96,18 @@ fn new(root: &Path, title: &str, date: &str, slug: &str) {
 fn fragment_new_never_changes_shared_files_and_readers_find_it() {
     let repo = Repo::new();
     // No --slug: the opt-in writer must isolate even an ordinary invocation.
+    // Real evidence: readers refuse a fragment whose Evidence is a placeholder.
     success(
         &repo.root,
-        &["new", "--title", "Isolated change", "--date", "2020-04-20"],
+        &[
+            "new",
+            "--title",
+            "Isolated change",
+            "--date",
+            "2020-04-20",
+            "--evidence",
+            "Verified.",
+        ],
     );
     assert_eq!(repo.read("README.md"), INDEX);
     assert!(
@@ -350,6 +359,113 @@ fn fold_validates_the_entire_set_before_writing_and_today_only_is_no_op() {
     assert!(
         repo.root
             .join("docs/devlog/pending/2020-04-20-valid.md")
+            .exists()
+    );
+    assert_eq!(repo.read("README.md"), INDEX);
+}
+#[test]
+fn check_and_fold_refuse_placeholder_evidence_fragments() {
+    let repo = Repo::new();
+    // Fragments with real Evidence content pass, whether the evidence is a
+    // bullet or a fenced block of recorded output.
+    new(&repo.root, "Real", "2020-04-20", "real");
+    std::fs::write(
+        repo.root.join("docs/devlog/pending/2020-04-23-fenced.md"),
+        "## 2020-04-23 - Fenced evidence\n\
+         <!-- devlog-id: 2020-04-23-fenced -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         ```text\n\
+         149 passed; 0 failed\n\
+         ```\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    success(&repo.root, &["check"]);
+    // `devlog new` without --evidence renders the empty required section as a
+    // `- TODO` bullet.
+    success(
+        &repo.root,
+        &[
+            "new",
+            "--title",
+            "Placeholder",
+            "--date",
+            "2020-04-21",
+            "--slug",
+            "placeholder",
+        ],
+    );
+    // A hand-written fragment can leave the required section empty.
+    std::fs::write(
+        repo.root.join("docs/devlog/pending/2020-04-22-empty.md"),
+        "## 2020-04-22 - Empty evidence\n\
+         <!-- devlog-id: 2020-04-22-empty -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    // Both placeholder shapes are refused by the ordinary check ...
+    let out = run(&repo.root, true, &["--format", "json", "check"]);
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-21-placeholder.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-22-empty.md",
+    );
+    // ... and by the PR ownership gate.
+    let out = run(
+        &repo.root,
+        true,
+        &[
+            "--format",
+            "json",
+            "check",
+            "--base",
+            "main",
+            "--fragments-only",
+        ],
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-21-placeholder.md",
+    );
+    // The whole set is refused before any fold write: no month file appears and
+    // every fragment, including the valid one, stays pending.
+    assert_eq!(run(&repo.root, true, &["fold"]).status.code(), Some(65));
+    assert!(!repo.root.join("docs/devlog/2020-04.md").exists());
+    assert!(
+        repo.root
+            .join("docs/devlog/pending/2020-04-20-real.md")
             .exists()
     );
     assert_eq!(repo.read("README.md"), INDEX);

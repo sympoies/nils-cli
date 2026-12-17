@@ -31,6 +31,57 @@ pub fn is_required_section(label: &str) -> bool {
     REQUIRED_SECTIONS.contains(&label)
 }
 
+/// Whether an entry's `Evidence` section is an unfilled placeholder: empty, or
+/// carrying only `TODO` bullets.
+///
+/// [`Entry::render`] emits a `TODO` bullet for an empty required section as a
+/// visible gap marker. Two of those placeholders reached the v1.46.4 release
+/// fold because nothing refused them (#4322); `fragments::load` refuses such a
+/// fragment wherever fragments are read, before it can merge or fold. Month
+/// history is immutable and is not re-checked: corrections for it are new
+/// entries.
+pub(crate) fn evidence_is_placeholder(text: &str) -> bool {
+    // Section headings inside a fenced block are prose, so the scan honors the
+    // same structural mask `check_contents` uses. Fenced lines still count as
+    // content: an Evidence section that records command output in a fence is
+    // real evidence, not an empty one.
+    let mask = crate::model::structural_line_mask(text.lines());
+    let mut in_evidence = false;
+    let mut content = 0;
+    let mut placeholders = 0;
+    for (index, line) in text.lines().enumerate() {
+        if mask[index]
+            && let Some(label) = line.strip_prefix("### ")
+        {
+            in_evidence = label.trim() == "Evidence";
+            continue;
+        }
+        if !in_evidence {
+            continue;
+        }
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        content += 1;
+        if mask[index] && is_todo_bullet(line) {
+            placeholders += 1;
+        }
+    }
+    content == 0 || content == placeholders
+}
+
+/// Whether a bullet line is exactly the `TODO` placeholder `render` emits,
+/// with any list marker removed.
+fn is_todo_bullet(line: &str) -> bool {
+    let text = line
+        .strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))
+        .or_else(|| line.strip_prefix("+ "))
+        .unwrap_or(line);
+    text.trim().eq_ignore_ascii_case("TODO")
+}
+
 /// A single devlog entry before it is rendered.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Entry {

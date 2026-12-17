@@ -162,6 +162,9 @@ change to this policy; `devlog fix` is not an ordinary authoring step.
 
 `Result`, `Why / context`, and `Evidence` are required. `Links` and `Follow-ups`
 are optional: omit the whole section rather than leaving a placeholder in it.
+`Evidence` must record the validation actually run: a fragment whose
+`### Evidence` is empty or only a `TODO` placeholder is refused by
+`devlog check` before it can merge or fold.
 
 ## Months
 

@@ -109,6 +109,16 @@ pub(crate) fn load(path: &Path) -> Result<Fragment, DevlogError> {
             "fragment entry does not satisfy the entry template",
         ));
     }
+    // The template only requires the section to exist. A fragment whose
+    // Evidence is the rendered `TODO` placeholder or empty once carried that
+    // placeholder into a release fold (#4322), so every reader refuses it here
+    // before it can merge or fold.
+    if crate::entry::evidence_is_placeholder(&entry.text) {
+        return Err(invalid(
+            path,
+            "fragment Evidence section is empty or only a TODO placeholder; record the validation actually run",
+        ));
+    }
     Ok(Fragment {
         path: path.to_path_buf(),
         entry,

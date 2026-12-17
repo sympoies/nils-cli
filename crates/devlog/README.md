@@ -79,6 +79,14 @@ keeps its own `Pending` prose intact when no fragments exist. Authors need not r
 `new`, so parallel PRs can leave shared files untouched. `check` accepts that
 pending list being absent or not yet refreshed.
 
+Every reader also refuses a fragment whose `### Evidence` section is empty or
+carries only the `TODO` placeholder that `new` renders for an empty required
+section: `check` reports it as `invalid-fragment` (exit 65), and `fold`,
+`search` and `index` fail on it. The placeholder is a gap marker, not evidence;
+two of them reached the v1.46.4 release fold before this rule existed (#4322).
+Record the validation actually run. Month history is immutable and is not
+re-checked, so a correction for a folded entry is a new entry.
+
 ### Fragment-only PR checks
 
 Enable the PR ownership gate explicitly:
