@@ -404,7 +404,7 @@ fn board_snapshot_is_opt_in_and_operator_authenticated() {
         assert_eq!(
             board["extensions"],
             json!([
-                "lineage.v1",
+                "lineage.v2",
                 "work.v1",
                 "programs.v1",
                 "context_usage.v1",
@@ -948,8 +948,8 @@ fn session_ref(id: &str) -> Value {
     })
 }
 
-/// Give the stored record `id` a lineage under `parent` in the tree of `root`.
-fn set_lineage(fixture: &Fixture, id: &str, parent: Option<&str>, root: &str, role: Option<&str>) {
+/// Give the stored record `id` a lineage under `parent`.
+fn set_lineage(fixture: &Fixture, id: &str, parent: Option<&str>, role: Option<&str>) {
     let path = fixture
         .state_dir
         .join("sessions")
@@ -958,11 +958,11 @@ fn set_lineage(fixture: &Fixture, id: &str, parent: Option<&str>, root: &str, ro
     let mut record: Value =
         serde_json::from_slice(&fs::read(&path).expect("record")).expect("json");
     record["lineage"] = json!({
-        "schema_version": "agent-session.session-lineage.v1",
+        "schema_version": "agent-session.session-lineage.v2",
         "machine": MACHINE,
+        "opener": parent.map(session_ref),
         "parent": parent.map(session_ref),
-        "root": session_ref(root),
-        "depth": u32::from(parent.is_some()),
+        "parent_revision": 0,
         "starter": {"kind": if parent.is_some() { "session" } else { "operator" }, "via": "cli"},
         "budget": null,
     });
@@ -983,22 +983,10 @@ fn the_board_carries_role_lineage_work_and_the_tree_filter() {
     for id in ["tree-root", "tree-child", "tree-orphan", "tree-gone"] {
         write_never_launched_record(&fixture.state_dir, id, &cwd);
     }
-    set_lineage(
-        &fixture,
-        "tree-root",
-        None,
-        "tree-root",
-        Some("coordinator"),
-    );
-    set_lineage(&fixture, "tree-child", Some("tree-root"), "tree-root", None);
-    set_lineage(&fixture, "tree-gone", Some("tree-root"), "tree-root", None);
-    set_lineage(
-        &fixture,
-        "tree-orphan",
-        Some("tree-gone"),
-        "tree-root",
-        None,
-    );
+    set_lineage(&fixture, "tree-root", None, Some("coordinator"));
+    set_lineage(&fixture, "tree-child", Some("tree-root"), None);
+    set_lineage(&fixture, "tree-gone", Some("tree-root"), None);
+    set_lineage(&fixture, "tree-orphan", Some("tree-gone"), None);
     // The orphan's parent closes; the orphan keeps its root.
     let state = fixture.state_dir.to_string_lossy().to_string();
     let tmux = fake_tmux(&fixture.root).to_string_lossy().to_string();
@@ -1027,7 +1015,7 @@ fn the_board_carries_role_lineage_work_and_the_tree_filter() {
     assert_eq!(
         board["extensions"],
         json!([
-            "lineage.v1",
+            "lineage.v2",
             "work.v1",
             "context_usage.v1",
             "launch_env.v1",
@@ -1059,14 +1047,17 @@ fn the_board_carries_role_lineage_work_and_the_tree_filter() {
     assert_eq!(record("tree-child")["role"], Value::Null);
     assert_eq!(record("tree-child")["work"], Value::Null);
     assert_eq!(
-        record("tree-orphan")["lineage"]["root"],
-        session_ref("tree-root")
+        record("tree-orphan")["lineage"]["parent"],
+        session_ref("tree-gone")
     );
     assert_eq!(record("tree-orphan")["orphaned"], true);
     assert_eq!(record("tree-child")["orphaned"], false);
     // The closed parent keeps its lineage in the ledger entry.
     assert_eq!(record("tree-gone")["state"], "closed");
-    assert_eq!(record("tree-gone")["lineage"]["depth"], 1);
+    assert_eq!(
+        record("tree-gone")["lineage"]["parent"],
+        session_ref("tree-root")
+    );
     assert_eq!(record("tree-gone")["orphaned"], false);
 
     // Records outside the tree are not selected.
@@ -1094,7 +1085,7 @@ fn the_board_carries_role_lineage_work_and_the_tree_filter() {
     assert_eq!(
         snapshot["extensions"],
         json!([
-            "lineage.v1",
+            "lineage.v2",
             "work.v1",
             "programs.v1",
             "context_usage.v1",
@@ -1113,7 +1104,7 @@ fn the_board_carries_role_lineage_work_and_the_tree_filter() {
         .find(|record| record["session_id"] == "tree-root")
         .expect("root record");
     assert_eq!(root["role"], "coordinator");
-    assert_eq!(root["lineage"]["root"], session_ref("tree-root"));
+    assert_eq!(root["lineage"]["parent"], Value::Null);
     assert!(
         root.get("orphaned").is_none(),
         "daemons never annotate: {root}"
@@ -1123,7 +1114,7 @@ fn the_board_carries_role_lineage_work_and_the_tree_filter() {
     assert_eq!(
         body["data"]["board_closed"]["extensions"],
         json!([
-            "lineage.v1",
+            "lineage.v2",
             "work.v1",
             "context_usage.v1",
             "launch_env.v1",
@@ -1148,21 +1139,14 @@ fn a_session_that_reuses_a_root_id_with_a_new_created_at_is_not_that_root() {
     for id in ["reused-root", "reused-child"] {
         write_never_launched_record(&fixture.state_dir, id, &cwd);
     }
-    set_lineage(&fixture, "reused-root", None, "reused-root", None);
-    set_lineage(
-        &fixture,
-        "reused-child",
-        Some("reused-root"),
-        "reused-root",
-        None,
-    );
+    set_lineage(&fixture, "reused-root", None, None);
+    set_lineage(&fixture, "reused-child", Some("reused-root"), None);
     // The root comes back under its old id with a new creation time, as a
     // history resume does; the child still names the original root.
     let path = fixture.state_dir.join("sessions/reused-root/session.json");
     let mut record: Value =
         serde_json::from_slice(&fs::read(&path).expect("record")).expect("json");
     record["created_at"] = json!("2030-01-01T00:02:00Z");
-    record["lineage"]["root"]["session_created_at"] = json!("2030-01-01T00:02:00Z");
     fs::write(&path, serde_json::to_vec_pretty(&record).expect("json")).expect("record");
 
     let output = cli_board(&fixture, &["--format", "json", "--root", "reused-root"]);
@@ -1617,13 +1601,7 @@ fn a_root_absent_from_the_board_selects_its_tree_by_id() {
     let fixture = fixture();
     let cwd = fixture.home.join("Project/board-repo");
     write_never_launched_record(&fixture.state_dir, "absent-root-child", &cwd);
-    set_lineage(
-        &fixture,
-        "absent-root-child",
-        Some("absent-root"),
-        "absent-root",
-        None,
-    );
+    set_lineage(&fixture, "absent-root-child", Some("absent-root"), None);
     let output = cli_board(&fixture, &["--format", "json", "--root", "absent-root"]);
     assert_eq!(output.code, 0, "stderr={}", output.stderr_text());
     assert_eq!(board_ids(&output), vec!["absent-root-child"]);

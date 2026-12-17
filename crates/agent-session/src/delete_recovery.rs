@@ -2487,7 +2487,7 @@ mod tests {
 #[derive(Debug, Serialize)]
 pub struct DeleteResult {
     /// The children check of a user delete or archive
-    /// (`session-lineage-work-v1`); absent on internal cleanup.
+    /// (`session-lineage-work-v2`); absent on internal cleanup.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub children: Option<lineage::ChildrenCheck>,
     pub(super) id: String,

@@ -389,7 +389,6 @@ pub(super) fn create_record_with_lineage(
         extra: BTreeMap::new(),
         lineage: None,
         work: None,
-        lineage_adoption: None,
         role: None,
         resume_sidecar_extra: BTreeMap::new(),
     };
@@ -401,7 +400,7 @@ pub(super) fn create_record_with_lineage(
     if let Some(mut initial) = initial_lineage {
         initial.origin.store(&mut record);
         initial.seed.set_forge_role(initial.role.clone());
-        record.lineage = Some(initial.seed.finalize(&record.id, &record.created_at));
+        record.lineage = Some(initial.seed.finalize());
         record.work = initial.work;
         record.role = initial.role;
     }

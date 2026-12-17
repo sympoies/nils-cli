@@ -166,8 +166,8 @@ fn unread_guard_allows_empty_stopped_mailbox_and_keeps_runtime_guards() {
     let parent = json!({"machine": "fixture-machine", "session_id": "guarded-delete",
         "session_created_at": fixture.record["created_at"]});
     child["lineage"] = json!({
-        "schema_version": "agent-session.session-lineage.v1", "parent": parent,
-        "root": parent, "depth": 1, "starter": {"kind": "session", "via": "cli"}
+        "schema_version": "agent-session.session-lineage.v2", "opener": parent,
+        "parent": parent, "starter": {"kind": "session", "via": "cli"}
     });
     fs::write(&child_path, serde_json::to_vec(&child).unwrap()).unwrap();
     let output = delete_guarded(&fixture, &incarnation);

@@ -51,14 +51,14 @@ pub(super) struct CreateBody {
     pub(super) account: Option<String>,
     #[serde(default)]
     pub(super) claude_account: Option<String>,
-    /// `session-lineage-work-v1`: who started this session, as the caller
+    /// `session-lineage-work-v2`: who started this session, as the caller
     /// (Agent Console) states it. Absent: an operator root over HTTP.
     #[serde(default)]
     pub(super) lineage: Option<Value>,
-    /// `session-lineage-work-v1`: resolved program and issue references.
+    /// `session-lineage-work-v2`: resolved program and issue references.
     #[serde(default)]
     pub(super) work: Option<Value>,
-    /// `session-lineage-work-v1`: configured launch role, stored verbatim.
+    /// `session-lineage-work-v2`: configured launch role, stored verbatim.
     #[serde(default)]
     pub(super) role: Option<Value>,
 }

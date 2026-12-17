@@ -32,7 +32,7 @@ pub(crate) const RECORD_SCHEMA: &str = "agent-session.board-record.v1";
 /// Additive capabilities of the v1 envelopes. A reader feature-detects from
 /// this list, never from the presence of a record field.
 pub(crate) const EXTENSIONS: [&str; 9] = [
-    "lineage.v1",
+    "lineage.v2",
     "work.v1",
     "context_usage.v1",
     "launch_env.v1",
@@ -44,7 +44,7 @@ pub(crate) const EXTENSIONS: [&str; 9] = [
 ];
 /// What the daemon snapshot names: the extensions plus the programs route.
 const DAEMON_EXTENSIONS: [&str; 10] = [
-    "lineage.v1",
+    "lineage.v2",
     "work.v1",
     "programs.v1",
     "context_usage.v1",
@@ -466,18 +466,18 @@ fn project_session_ref(value: Option<&Value>) -> Value {
     }
 }
 
-/// `lineage` of a board record: the stored lineage plus `effective_parent`
-/// (the adopting steward when there is one, otherwise `parent`). `null` for a
-/// session without lineage.
+/// `lineage` of a board record: `{parent, opener, parent_revision, starter,
+/// budget}` with references stripped of incarnations. `null` for a session
+/// without lineage or with a malformed one.
 fn project_lineage(view: &Map<String, Value>) -> Value {
     let Some(lineage) = view.get("lineage").and_then(Value::as_object) else {
         return Value::Null;
     };
-    let root = project_session_ref(lineage.get("root"));
-    let (Some(depth), Some(starter), false) = (
-        lineage.get("depth").filter(|depth| depth.is_u64()),
+    let (Some(revision), Some(starter)) = (
+        lineage
+            .get("parent_revision")
+            .filter(|revision| revision.is_u64()),
         lineage.get("starter").and_then(Value::as_object),
-        root.is_null(),
     ) else {
         return Value::Null;
     };
@@ -488,21 +488,10 @@ fn project_lineage(view: &Map<String, Value>) -> Value {
             .cloned()
             .unwrap_or(Value::Null)
     };
-    let parent = project_session_ref(lineage.get("parent"));
-    let adopted = project_session_ref(
-        view.get("lineage_adoption")
-            .and_then(|adoption| adoption.get("adopted_by")),
-    );
-    let effective_parent = if adopted.is_null() {
-        parent.clone()
-    } else {
-        adopted
-    };
     json!({
-        "parent": parent,
-        "effective_parent": effective_parent,
-        "root": root,
-        "depth": depth,
+        "parent": project_session_ref(lineage.get("parent")),
+        "opener": project_session_ref(lineage.get("opener")),
+        "parent_revision": revision,
         "starter": {"kind": text("kind"), "via": text("via")},
         "budget": lineage.get("budget").cloned().unwrap_or(Value::Null),
     })
@@ -865,21 +854,27 @@ mod tests {
         json!({"machine": "host-a", "session_id": id, "session_created_at": "2030-01-01T00:00:00Z"})
     }
 
-    /// `full_view` of a grandchild adopted by a steward, with work.
+    /// `full_view` of a child whose parent changed once after its opener
+    /// started it, with work.
     fn lineage_view() -> Value {
         let mut view = full_view();
         view["role"] = json!("coordinator");
         view["lineage"] = json!({
-            "schema_version": "agent-session.session-lineage.v1",
+            "schema_version": crate::lineage::LINEAGE_SCHEMA,
             "machine": "host-a",
+            "opener": {
+                "machine": "host-a",
+                "session_id": "opener",
+                "session_created_at": "2030-01-01T00:00:00Z",
+                "session_incarnation": "opener-launch"
+            },
             "parent": {
                 "machine": "host-a",
                 "session_id": "parent",
                 "session_created_at": "2030-01-01T00:00:00Z",
                 "session_incarnation": "parent-launch"
             },
-            "root": session_ref("root"),
-            "depth": 2,
+            "parent_revision": 1,
             "starter": {"kind": "session", "via": "console"},
             "budget": null
         });
@@ -901,9 +896,8 @@ mod tests {
             record["lineage"],
             json!({
                 "parent": session_ref("parent"),
-                "effective_parent": session_ref("parent"),
-                "root": session_ref("root"),
-                "depth": 2,
+                "opener": session_ref("opener"),
+                "parent_revision": 1,
                 "starter": {"kind": "session", "via": "console"},
                 "budget": null
             })
@@ -939,43 +933,16 @@ mod tests {
     }
 
     #[test]
-    fn the_effective_parent_is_the_adopting_steward() {
-        let mut view = lineage_view();
-        view["lineage_adoption"] = json!({
-            "adopted_by": {
-                "machine": "host-b",
-                "session_id": "steward",
-                "session_created_at": "2030-02-02T00:00:00Z",
-                "session_incarnation": "steward-launch"
-            },
-            "revision": 1,
-            "updated_at": "2030-02-02T00:00:00Z"
-        });
-        let record = project_record(&view, "host-a", None, false).expect("record");
-        assert_eq!(record["lineage"]["parent"], session_ref("parent"));
-        assert_eq!(
-            record["lineage"]["effective_parent"],
-            json!({"machine": "host-b", "session_id": "steward", "session_created_at": "2030-02-02T00:00:00Z"})
-        );
-        // A cleared adoption falls back to the parent.
-        view["lineage_adoption"]["adopted_by"] = Value::Null;
-        let record = project_record(&view, "host-a", None, false).expect("record");
-        assert_eq!(record["lineage"]["effective_parent"], session_ref("parent"));
-    }
-
-    #[test]
     fn a_root_session_has_null_parents_and_a_malformed_lineage_is_null() {
         let mut view = lineage_view();
         view["lineage"]["parent"] = Value::Null;
-        view["lineage"]["depth"] = json!(0);
+        view["lineage"]["opener"] = Value::Null;
         let record = project_record(&view, "host-a", None, false).expect("record");
         assert_eq!(record["lineage"]["parent"], Value::Null);
-        assert_eq!(record["lineage"]["effective_parent"], Value::Null);
-        assert_eq!(record["lineage"]["depth"], 0);
+        assert_eq!(record["lineage"]["opener"], Value::Null);
 
         for mutate in [
-            (|view: &mut Value| view["lineage"]["depth"] = json!("2")) as fn(&mut Value),
-            |view| view["lineage"]["root"] = Value::Null,
+            (|view: &mut Value| view["lineage"]["parent_revision"] = json!("2")) as fn(&mut Value),
             |view| view["lineage"]["starter"] = json!("session"),
         ] {
             let mut view = lineage_view();
@@ -1230,11 +1197,10 @@ mod tests {
         let mut record = stored_session(&context, "closing-child");
         record.role = Some("coordinator".to_string());
         record.lineage = serde_json::from_value(json!({
-            "schema_version": "agent-session.session-lineage.v1",
+            "schema_version": crate::lineage::LINEAGE_SCHEMA,
             "machine": "host-a",
+            "opener": session_ref("root"),
             "parent": session_ref("root"),
-            "root": session_ref("root"),
-            "depth": 1,
             "starter": {"kind": "session", "via": "cli"},
             "budget": null
         }))
@@ -1253,8 +1219,8 @@ mod tests {
             crate::lifecycle::stopped_observed_at(&context, &record).as_deref()
         );
         assert_eq!(closed["role"], "coordinator");
-        assert_eq!(closed["lineage"]["root"], session_ref("root"));
-        assert_eq!(closed["lineage"]["effective_parent"], session_ref("root"));
+        assert_eq!(closed["lineage"]["parent"], session_ref("root"));
+        assert_eq!(closed["lineage"]["opener"], session_ref("root"));
         assert_eq!(
             closed["work"],
             json!({

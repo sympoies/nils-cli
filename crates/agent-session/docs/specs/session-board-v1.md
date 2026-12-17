@@ -136,7 +136,7 @@ members are the aggregator annotations `console_owner`, `orphaned`, and
 `subtree` described in [Aggregator annotations](#aggregator-annotations),
 which are not board-record fields.
 
-`role`, `lineage`, and `work` are additive `lineage.v1` and `work.v1`
+`role`, `lineage`, and `work` are additive `lineage.v2` and `work.v1`
 extensions (see [Extensions](#extensions)). Each is `null` when the session
 has none, or when the record comes from a daemon or ledger entry that predates
 the extension. A session with lineage and work looks like this:
@@ -146,9 +146,8 @@ the extension. A session with lineage and work looks like this:
   "role": "coordinator",
   "lineage": {
     "parent": {"machine": "host-a", "session_id": "parent", "session_created_at": "2030-01-01T00:00:00Z"},
-    "effective_parent": {"machine": "host-a", "session_id": "parent", "session_created_at": "2030-01-01T00:00:00Z"},
-    "root": {"machine": "host-a", "session_id": "root", "session_created_at": "2030-01-01T00:00:00Z"},
-    "depth": 2,
+    "opener": {"machine": "host-a", "session_id": "opener", "session_created_at": "2030-01-01T00:00:00Z"},
+    "parent_revision": 1,
     "starter": {"kind": "session", "via": "console"},
     "budget": null
   },
@@ -206,9 +205,9 @@ the extension. A session with lineage and work looks like this:
 | Lifecycle | `last_terminal_activity_at` | string or null | `SessionView.last_terminal_activity_at`; the latest observed terminal activity, or null when unavailable or absent from an older record. A `deleted` or `archived` closed record always carries it: the observed exit time when one exists, otherwise the close time. Present when `terminal_activity.v1` is advertised. |
 | Lifecycle | `closed_at` | string or null | New. The ledger append time for `deleted` or `archived`; the aggregator's first confirmed absence for `vanished`. `null` unless `state` is `closed`. |
 | Lifecycle | `close_reason` | string or null | New. `deleted`, `archived`, `exited`, or `vanished`. See [Close reasons](#close-reasons). `null` unless `state` is `closed`. |
-| Role | `role` | string or null | `SessionView.role`: `coordinator`, or `null`. See [session-lineage-work-v1](session-lineage-work-v1.md#role). |
-| Lineage | `lineage` | object or null | `SessionView.lineage` and `SessionView.lineage_adoption`, projected to `{parent, effective_parent, root, depth, starter, budget}`; `null` for a session started before lineage existed. References are `{machine, session_id, session_created_at}` and never carry an incarnation. `parent` is `null` for a root; `effective_parent` is the adopting steward when `lineage adopt` named one, otherwise `parent`; `root` is the session itself for a root. Service-board views may redact any out-of-grant `parent`, `effective_parent`, or `root` to `null`; `depth` is 0 for a root; `starter` is `{kind, via}`; `budget` is the stored subtree budget, or `null`. See [session-lineage-work-v1](session-lineage-work-v1.md#lineage). |
-| Work | `work` | object or null | `SessionView.work`, projected to `{program, issues, inherited}` (provider references `{provider, repository, number}`); `null` for a session with no program or issue. The revision is not exposed. See [session-lineage-work-v1](session-lineage-work-v1.md#work). |
+| Role | `role` | string or null | `SessionView.role`: `coordinator`, or `null`. See [session-lineage-work-v2](session-lineage-work-v2.md#role). |
+| Lineage | `lineage` | object or null | `SessionView.lineage`, projected to `{parent, opener, parent_revision, starter, budget}`; `null` for a session started before lineage existed. References are `{machine, session_id, session_created_at}` and never carry an incarnation. `parent` is the session responsible for this one now, `null` for a root; `opener` is the session that started it, `null` for a console, operator or HTTP start; `parent_revision` counts parent changes. Root and depth are not projected: a reader derives them by following `parent` between records by `(session_id, session_created_at)`. Service-board views may redact any out-of-grant `parent` or `opener` to `null`; `starter` is `{kind, via}`; `budget` is the stored subtree budget, or `null`. See [session-lineage-work-v2](session-lineage-work-v2.md#lineage). |
+| Work | `work` | object or null | `SessionView.work`, projected to `{program, issues, inherited}` (provider references `{provider, repository, number}`); `null` for a session with no program or issue. The revision is not exposed. See [session-lineage-work-v2](session-lineage-work-v2.md#work). |
 | Reserved | `summary` | string or null | Reserved for the `agent-session.work-context.v1` `summary` (at most 240 UTF-8 bytes). v1 producers always emit `null`; v1 consumers accept a string or `null` and must not depend on it. |
 
 No `extensions` token advertises `codex_account` or the added `turn_state`
@@ -307,7 +306,7 @@ naming the additive capabilities the producer supports:
 
 | Extension | Adds |
 | --- | --- |
-| `lineage.v1` | Record `role` and `lineage`; aggregator annotations `orphaned` and `subtree`; the `root` query filter. |
+| `lineage.v2` | Record `role` and `lineage`; aggregator annotations `orphaned` and `subtree`; the `root` query filter. |
 | `work.v1` | Record `work`. |
 | `context_usage.v1` | Optional record `context_usage`; [raw context facts](session-context-usage-v1.md). |
 | `launch_env.v1` | Record `launch_env`, the public non-secret launch switches. |
@@ -340,7 +339,7 @@ strings, so a deployed reader that requires the exact v1 strings keeps working.
   "schema_version": "agent-session.board.v1",
   "record_schema": "agent-session.board-record.v1",
   "machine": "host-a",
-  "extensions": ["lineage.v1", "work.v1", "programs.v1", "context_usage.v1", "launch_env.v1", "terminal_activity.v1", "runtime_exit.v1", "boot_recovery.v1", "unsubmitted_attempt.v1", "auth_recovery.v1"],
+  "extensions": ["lineage.v2", "work.v1", "programs.v1", "context_usage.v1", "launch_env.v1", "terminal_activity.v1", "runtime_exit.v1", "boot_recovery.v1", "unsubmitted_attempt.v1", "auth_recovery.v1"],
   "generated_at": "2030-01-01T00:05:00Z",
   "ledger_cursor": "opaque",
   "records": [],
@@ -535,7 +534,7 @@ result in `data.board_closed`:
   "schema_version": "agent-session.board-closed.v1",
   "record_schema": "agent-session.board-record.v1",
   "machine": "host-a",
-  "extensions": ["lineage.v1", "work.v1", "context_usage.v1", "launch_env.v1", "review_handoff_retention.v1"],
+  "extensions": ["lineage.v2", "work.v1", "context_usage.v1", "launch_env.v1", "review_handoff_retention.v1"],
   "generated_at": "2030-01-01T00:05:00Z",
   "entries": [{"cursor": "opaque", "record": {}}],
   "next_cursor": "opaque",
@@ -685,7 +684,7 @@ session, as described in [Principal scope](#principal-scope).
 | `since` | duration `<n><unit>`, unit `m`, `h`, `d`, `w`, or `mo` (31 days) | the configured retention | Keeps `stopped` rows by `updated_at` and `closed` rows by `closed_at` within the window. `live` rows are always kept. |
 | `repo` | string | none | Exact, case-sensitive match on `repo_name`. |
 | `machine` | string | none | Exact match on `machine`. |
-| `root` | session id | none | Only the session tree of that root: each record whose `session_id` is the id, and every record whose `lineage.root` names one of those records by `(session_id, session_created_at)`. A session that reuses the id with a new `created_at` is a different root. When no record in the view carries the id (the root runs on a machine outside the view, or left the closed ledger), its `created_at` is unknown, so records whose `lineage.root.session_id` is the id are selected. Needs `lineage.v1`. |
+| `root` | session id | none | Only the session tree of that root: each record whose `session_id` is the id, and every record whose parent chain reaches one of them. Each step of the chain follows `lineage.parent` to the record with the same `(session_id, created_at)`, so a session that reuses the id with a new `created_at` is a different root; the chain ends at a parent that is not in the view, or after 64 steps. When no record in the view carries the id (the root runs on a machine outside the view, or left the closed ledger), its `created_at` is unknown, so a record is selected when the parent reference that ends its chain names the id. Needs `lineage.v2`. |
 
 `since` is capped by the aggregator's configured retention. The default
 retention is `3d`, and a deployment may configure `7d`, `2w`, or `1mo`
@@ -707,7 +706,7 @@ bearer is HTTP 401 or 403.
 {
   "schema_version": "agent-session.board-view.v1",
   "record_schema": "agent-session.board-record.v1",
-  "extensions": ["lineage.v1", "work.v1", "context_usage.v1", "launch_env.v1"],
+  "extensions": ["lineage.v2", "work.v1", "context_usage.v1", "launch_env.v1"],
   "generated_at": "2030-01-01T00:05:00Z",
   "retention": "3d",
   "effective_since": "2029-12-29T00:05:00Z",
@@ -763,20 +762,19 @@ board-record field:
 
 Whether an aggregator populates it is the aggregator's choice.
 
-With `lineage.v1` an aggregator view, and CLI local mode for its one machine,
+With `lineage.v2` an aggregator view, and CLI local mode for its one machine,
 may add two more annotations:
 
-- `orphaned` (bool): `true` on a non-closed record whose `lineage.effective_parent`
-  is a closed record, or is absent from every live machine, so the tree still
-  groups it under its `root` after an intermediate session disappears. A
-  record with no effective parent is not orphaned. Children keep their `root`.
-  CLI local mode sees one machine, so it judges only a parent that is closed
-  or named with that machine's label; a parent on another machine is never
-  reported as missing from here.
-- `subtree` (`{live, stopped}`): on a record that is its own root, or a
-  session without lineage that other records name as their root, the number
-  of other non-closed records whose `lineage.root` names it by
-  `(session_id, session_created_at)`.
+- `orphaned` (bool): `true` on a non-closed record whose `lineage.parent` is a
+  closed record, or is absent from every live machine. A record with no parent
+  is not orphaned. A closed parent still links its children into the tree; an
+  absent one ends their parent chain. CLI local mode sees one machine, so it
+  judges only a parent that is closed or named with that machine's label; a
+  parent on another machine is never reported as missing from here.
+- `subtree` (`{live, stopped}`): on a record with a `null` parent, or a
+  session without lineage that other records name as their parent, the number
+  of other non-closed records whose parent chain (as for the `root` filter)
+  reaches it.
 
 Both are display-only and never authorize anything. Like `console_owner`, a
 daemon never emits them; the relay route passes them through unchanged.

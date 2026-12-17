@@ -136,7 +136,7 @@ pub(super) fn enqueue(
         &current.notification
     };
     if notification.delivered_at.is_some()
-        || crate::lineage::effective_parent(&record).is_some()
+        || crate::lineage::parent_of(&record).is_some()
         || recovery && current.recovery_result != incident.recovery_result
     {
         return Ok(());

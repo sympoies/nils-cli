@@ -162,9 +162,9 @@ pub enum Command {
     Metadata(MetadataArgs),
     /// Assign a public workspace to a session.
     Workspace(crate::origin::WorkspaceArgs),
-    /// Name a later steward for a session (session lineage v1).
+    /// Change a session's parent or migrate lineage records (session lineage v2).
     Lineage(LineageArgs),
-    /// Change a session's program and issue references (session lineage v1).
+    /// Change a session's program and issue references (session lineage v2).
     Work(WorkArgs),
     /// Serve the control plane (HTTP) and PTY attach (WebSocket) over loopback.
     Serve(ServeArgs),
@@ -1314,8 +1314,10 @@ pub struct LineageArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum LineageCommand {
-    /// Record a later steward for a session; its original parent is kept.
+    /// Change a session's parent; the session that opened it is kept.
     Adopt(LineageAdoptArgs),
+    /// Convert v1 lineage records in this state directory to v2.
+    Migrate(crate::lineage::MigrateArgs),
 }
 
 #[derive(Debug, Args)]
@@ -1338,11 +1340,11 @@ pub struct LineageAdoptArgs {
     #[arg(long, value_name = "TIMESTAMP", requires_all = ["by", "by_machine"])]
     pub by_created_at: Option<String>,
 
-    /// Remove the steward; the original parent is effective again.
+    /// Remove the parent; the session becomes a root.
     #[arg(long, conflicts_with = "by")]
     pub clear: bool,
 
-    /// Expected current adoption revision (0 when never adopted).
+    /// Expected current parent revision (0 when the parent never changed).
     #[arg(long)]
     pub if_revision: Option<u64>,
 

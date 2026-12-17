@@ -7,8 +7,8 @@ use nils_common::mailbox_notice::{
 use serde::Serialize;
 
 use super::mailbox::StoredMessage;
-use crate::lineage::{LINEAGE_SCHEMA, MAX_DEPTH, SessionRef};
-use crate::{CliContext, SessionRecord, load_session_record};
+use crate::lineage::Ancestor;
+use crate::{CliContext, SessionRecord};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,7 +38,7 @@ pub(super) struct View {
 #[derive(Default)]
 pub(super) struct SenderRelations {
     machine: String,
-    ancestors: Vec<SessionRef>,
+    ancestors: Vec<Ancestor>,
     prompt_file: Option<String>,
 }
 
@@ -48,51 +48,21 @@ impl SenderRelations {
             prompt_file: recipient.prompt_file.clone(),
             ..Self::default()
         };
-        let Some(mut lineage) = recipient.lineage.clone() else {
+        let Some(lineage) = recipient.lineage.as_ref() else {
             return result;
         };
-        if lineage.schema_version != LINEAGE_SCHEMA
-            || lineage.machine.is_empty()
-            || lineage.depth > MAX_DEPTH
-        {
+        if lineage.machine.is_empty() {
             return result;
         }
         result.machine = lineage.machine.clone();
-        for _ in 0..lineage.depth {
-            let Some(parent) = lineage.parent.clone() else {
-                break;
-            };
-            if parent.machine != result.machine {
-                // The recorded remote parent and root are known identities;
-                // undiscovered intermediate remote ancestors remain peers.
-                result.ancestors.push(parent.clone());
-                if lineage.depth > 1 && !same_identity(&parent, &lineage.root) {
-                    result.ancestors.push(lineage.root.clone());
-                }
-                break;
-            }
-            let Ok(record) = load_session_record(context, &parent.session_id) else {
-                break;
-            };
-            if record.id != parent.session_id || record.created_at != parent.session_created_at {
-                break;
-            }
-            let Some(parent_lineage) = record.lineage else {
-                break;
-            };
-            if parent_lineage.schema_version != LINEAGE_SCHEMA
-                || parent_lineage.machine != parent.machine
-                || parent_lineage.depth.checked_add(1) != Some(lineage.depth)
-                || !same_identity(&parent_lineage.root, &lineage.root)
-            {
-                break;
-            }
-            result.ancestors.push(parent);
-            lineage = parent_lineage;
-        }
+        result.ancestors = crate::lineage::ancestors(context, recipient);
         result
     }
 
+    /// A local sender is an ancestor when its id names an ancestor whose
+    /// local record matched by creation time. A remote sender carries no
+    /// creation time, so its claimed `(machine, id)` is matched against an
+    /// ancestor that is not local, as a descriptive hint only.
     fn relation(&self, message: &StoredMessage) -> Relation {
         let remote = super::remote::sender_address(message);
         // Ingress machine names are claimed; real local senders are not remote-encoded.
@@ -102,15 +72,18 @@ impl SenderRelations {
         {
             return Relation::Peer;
         }
-        let (machine, id) = remote.as_ref().map_or(
-            (self.machine.as_str(), message.sender_session_id.as_str()),
-            |address| (address.machine.as_str(), address.session_id.as_str()),
-        );
-        match self
-            .ancestors
-            .iter()
-            .position(|reference| reference.machine == machine && reference.session_id == id)
-        {
+        let position = self.ancestors.iter().position(|ancestor| {
+            let reference = &ancestor.reference;
+            match &remote {
+                None => ancestor.local && reference.session_id == message.sender_session_id,
+                Some(address) => {
+                    !ancestor.local
+                        && reference.machine == address.machine
+                        && reference.session_id == address.session_id
+                }
+            }
+        });
+        match position {
             Some(0) => Relation::Parent,
             Some(_) => Relation::Ancestor,
             None => Relation::Peer,
@@ -170,12 +143,6 @@ impl SenderRelations {
         guidance.push('.');
         guidance
     }
-}
-
-fn same_identity(left: &SessionRef, right: &SessionRef) -> bool {
-    left.machine == right.machine
-        && left.session_id == right.session_id
-        && left.session_created_at == right.session_created_at
 }
 
 pub(super) fn inbox_guidance() -> String {
