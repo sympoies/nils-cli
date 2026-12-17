@@ -3,9 +3,11 @@
 
 ### Result
 
-- The signed resume-move plan carries the source session's lineage {opener,
-  parent, role}; the destination creates the moved session with them, on the
-  CLI start and on a Console-relayed move.
+- resume-move export signs the stopped source session's lineage {opener,
+  parent, role} into the stop proof. The destination validates it before
+  admitting the writer and creates the moved session with it, on the CLI start
+  and on a Console-relayed move.
+- start --move-id refuses --parent, --no-parent, --role and --forge-initiator.
 
 ### Why / context
 
@@ -14,8 +16,9 @@
 
 ### Evidence
 
-- The staged Codex move test was red before the change (prepare refused the
-  plan member) and passes after.
+- The staged Codex move test was red before the change and passes after. Tests
+  also cover a tampered proof, a proof without lineage, an unusable lineage
+  refused before admission, and the export signing the source lineage.
 
 ### Links
 
@@ -23,5 +26,6 @@
 
 ### Follow-ups
 
-- Both hosts of a move must run a version with this plan field, because the
-  plan refuses unknown members.
+- Both hosts of a move must run a version with the stop-proof lineage: an
+  older source's proof is refused by a new destination, and a new proof by an
+  older destination.

@@ -397,12 +397,12 @@ pub(super) fn admit(
     }
     let proof = verified.proof.ok_or_else(proof_missing)?;
     // An unusable lineage refuses the start before the writer is admitted.
-    let initial_lineage = proof
-        .record()
-        .lineage
-        .as_ref()
-        .map(|lineage| lineage.restore(&crate::board::machine_identity(None, context)))
-        .transpose()?;
+    let initial_lineage = Some(
+        proof
+            .record()
+            .lineage
+            .restore(&crate::board::machine_identity(None, context))?,
+    );
     let history = proof.record().history.clone();
     let claude_target = verified.claude_target;
     let unlaunched = Unlaunched {

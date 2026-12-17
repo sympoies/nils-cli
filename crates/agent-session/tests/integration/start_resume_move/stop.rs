@@ -151,6 +151,13 @@ fn managed_stop_retains_the_source_for_signed_export(agent: &str, replace_before
         "schema_version": "agent-session.session.v1", "id": "source", "agent": agent,
         "mode": "interactive", "cwd": root, "tmux_session": "fixture-source",
         "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+        "role": "reviewer",
+        "lineage": {
+            "schema_version": "agent-session.session-lineage.v2", "machine": "host-a",
+            "opener": {"machine": "host-a", "session_id": "opener", "session_created_at": "2026-01-01T00:00:00Z"},
+            "parent": {"machine": "host-a", "session_id": "steward", "session_created_at": "2026-01-01T00:00:00Z"},
+            "parent_revision": 2, "starter": {"kind": "session", "via": "cli"}
+        },
         "provider_resume": {
             "provider": agent, "session_id": THREAD,
             "captured_at": "2026-01-01T00:00:00Z", "capture_method": "fixture",
@@ -452,6 +459,15 @@ fn managed_stop_retains_the_source_for_signed_export(agent: &str, replace_before
     assert_eq!(
         payload["history"]["sha256"],
         sha256(history_bytes.as_bytes())
+    );
+    // The stopped source's opener, parent and role are signed into the proof.
+    assert_eq!(
+        payload["lineage"],
+        json!({
+            "opener": record["lineage"]["opener"],
+            "parent": record["lineage"]["parent"],
+            "role": "reviewer",
+        })
     );
     assert_eq!(fs::read(&record_path).unwrap(), record_bytes);
     assert_eq!(fs::read(&history).unwrap(), history_bytes.into_bytes());

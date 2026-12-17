@@ -151,7 +151,7 @@ fn staged_codex_move_launches_in_the_per_move_home_keeps_lineage_and_replays_one
             bytes: rollout.len() as u64,
             sha256: sha256(rollout.as_bytes()),
         },
-        lineage: Some(serde_json::from_value(lineage.clone()).unwrap()),
+        lineage: serde_json::from_value(lineage.clone()).unwrap(),
     };
     let signed_path = signers.sign_proof(&root, &proof);
     // A proof whose lineage was changed after signing is refused.
@@ -170,6 +170,30 @@ fn staged_codex_move_launches_in_the_per_move_home_keeps_lineage_and_replays_one
         tampered_path.to_str().unwrap(),
     ]);
     assert_ne!(refused.code, 0, "{}", refused.stdout_text());
+    assert_eq!(
+        refused.stdout_json()["error"]["code"],
+        "resume-move-proof-invalid"
+    );
+    // A proof from a source without the lineage member is refused, rather
+    // than moving the session without its lineage.
+    let mut without: Value = serde_json::to_value(&proof).unwrap();
+    without.as_object_mut().unwrap().remove("lineage");
+    let without_path =
+        signers.sign_payload(&root, "proof-without-lineage.json", without.to_string());
+    let refused = run(&[
+        "resume-move",
+        "stage",
+        "--move-id",
+        MOVE_ID,
+        "--proof-file",
+        without_path.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        refused.stdout_json()["error"]["code"],
+        "resume-move-proof-invalid",
+        "{}",
+        refused.stdout_text()
+    );
     let staged_result = run(&[
         "resume-move",
         "stage",

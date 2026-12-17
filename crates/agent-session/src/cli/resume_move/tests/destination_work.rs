@@ -27,14 +27,14 @@ pub(super) struct Staged {
 
 impl Staged {
     pub(super) fn prepare(fixture: &Fixture, state_name: &str) -> Self {
-        Self::prepare_with_lineage(fixture, state_name, None)
+        Self::prepare_with_lineage(fixture, state_name, Default::default())
     }
 
     /// [`Staged::prepare`] with a stop proof that carries `lineage`.
     pub(super) fn prepare_with_lineage(
         fixture: &Fixture,
         state_name: &str,
-        lineage: Option<crate::lineage::MovedLineage>,
+        lineage: crate::lineage::MovedLineage,
     ) -> Self {
         let root = fs::canonicalize(fixture.directory.path()).unwrap();
         let context = CliContext {
@@ -248,7 +248,7 @@ fn an_unusable_moved_lineage_is_refused_before_the_writer_is_admitted() {
         "role": "coordinator",
     }))
     .unwrap();
-    let staged = Staged::prepare_with_lineage(&fixture, "destination", Some(lineage));
+    let staged = Staged::prepare_with_lineage(&fixture, "destination", lineage);
     staged.stage(&fixture);
     let error = destination::admit(
         &staged.context,
