@@ -226,7 +226,7 @@ fn staged_claude_move(
             bytes: transcript.len() as u64,
             sha256: sha256(transcript.as_bytes()),
         },
-        lineage: None,
+        lineage: Default::default(),
     };
     let source_state = root.join("source-state");
     let source_options = options

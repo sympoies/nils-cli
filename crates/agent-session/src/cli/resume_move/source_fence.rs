@@ -96,7 +96,7 @@ pub(super) fn export(
         start_resume::matching_sources(context, agent, &binding.provider_session_id, None)?;
     let unknown = || start_resume::refusal("resume-source-unknown");
     let mut selected_identity = None;
-    let mut selected_lineage = None;
+    let mut selected_lineage = crate::lineage::MovedLineage::default();
     for record in &records {
         let verified = super::stop::VerifiedStoppedSource::observe(context, record, tmux)?;
         let identity = verified.identity;
