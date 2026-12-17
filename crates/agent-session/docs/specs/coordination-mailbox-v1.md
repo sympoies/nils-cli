@@ -37,10 +37,11 @@ are returned directly.
 
 Exhaustion returns the existing `wait-timeout` in either phase. Revision waits
 use exit 1. Any-unread waits use exit 69 with `same_cursor` recovery. An
-uncontended idle any-unread wait blocks on filesystem notifications. Registry
-reads, lock activity, and unrelated writes remain excluded from its event
-filter. A contended poll retries acquisition directly, without requiring
-another registry notification.
+idle any-unread wait wakes on filesystem notifications and rechecks the
+registry after at most 500 ms of silence to recover missed writes. Each wait
+stays within the remaining budget. The event filter still excludes registry
+reads, lock activity, and unrelated writes. A contended poll retries acquisition
+directly, without requiring another registry notification.
 
 Full registry maintenance prunes expired replay receipts and compacts the oldest acknowledged,
 expired, or deleted mail until both terminal-history limits hold. This may

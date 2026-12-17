@@ -599,10 +599,8 @@ fn mailbox_any_unread_deadline_read_refuses_broker_revoked_during_wait() {
         let outcome = mailbox::wait_with_cancellation(&thread_context, args, None);
         result.send(outcome).unwrap();
     });
-    // Authentication and one uncontended iteration precede the park: no
-    // registry write can wake the waiter earlier, so the blocked recv_timeout
-    // consumes the whole 1s budget and the exhausted budget routes the wait
-    // to the deadline read.
+    // Let the empty inbox checks exhaust the budget, then revoke at the
+    // deadline read so no earlier revalidation can observe revocation.
     assert!(matches!(receive(&checkpoints), Event::DeadlineRead(0)));
     let record = crate::load_session_record(&fixture.context, "recipient").unwrap();
     broker::revoke(&fixture.context, &record).unwrap();
@@ -818,4 +816,48 @@ fn mailbox_any_unread_wait_returns_mail_published_within_the_budget() {
         "only the in-budget send is unread: {value}"
     );
     assert_eq!(messages[0]["message_id"], message_id.as_str());
+}
+
+type WatchEvents = mpsc::Receiver<notify::Result<notify::Event>>;
+
+thread_local! {
+    static SILENT_WATCH: std::cell::Cell<Option<(mpsc::Sender<()>, WatchEvents)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn install_silent_watcher(events: &mut WatchEvents) {
+    if let Some((ready, silent)) = SILENT_WATCH.take() {
+        *events = silent;
+        ready.send(()).unwrap();
+    }
+}
+
+#[test]
+fn mailbox_any_unread_recovers_from_silent_watcher() {
+    let fixture = Fixture::new();
+    let context = fixture.context.clone();
+    let args = fixture.args(true, "30s");
+    let (ready, waiting) = mpsc::channel();
+    let (result, completed) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        // Keep the channel connected but never deliver any filesystem events.
+        let (_sender, silent) = mpsc::channel();
+        SILENT_WATCH.set(Some((ready, silent)));
+        let outcome = mailbox::wait_with_cancellation(&context, args, None);
+        result.send(outcome).unwrap();
+    });
+    // Publish only after the first read found no unread mail.
+    waiting.recv_timeout(WATCHDOG).unwrap();
+    let mut locked = lock_registry(&fixture.context).unwrap();
+    locked.registry.messages[0].state = "unread".into();
+    locked.save().unwrap();
+    drop(locked);
+
+    let arrival = completed.recv_timeout(Duration::from_secs(5));
+    assert!(arrival.is_ok());
+    waiter.join().unwrap();
+    assert_eq!(
+        arrival.unwrap().unwrap()["messages"][0]["message_id"],
+        "storm-arrival"
+    );
 }
