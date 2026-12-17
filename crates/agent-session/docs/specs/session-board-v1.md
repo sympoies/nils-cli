@@ -685,7 +685,7 @@ session, as described in [Principal scope](#principal-scope).
 | `since` | duration `<n><unit>`, unit `m`, `h`, `d`, `w`, or `mo` (31 days) | the configured retention | Keeps `stopped` rows by `updated_at` and `closed` rows by `closed_at` within the window. `live` rows are always kept. |
 | `repo` | string | none | Exact, case-sensitive match on `repo_name`. |
 | `machine` | string | none | Exact match on `machine`. |
-| `root` | session id | none | Only the session tree of that root: each record whose `session_id` is the id, and every record whose `lineage.root` names one of those records by `(session_id, session_created_at)`. A session that reuses the id with a new `created_at` is a different root. Needs `lineage.v1`. |
+| `root` | session id | none | Only the session tree of that root: each record whose `session_id` is the id, and every record whose `lineage.root` names one of those records by `(session_id, session_created_at)`. A session that reuses the id with a new `created_at` is a different root. When no record in the view carries the id (the root runs on a machine outside the view, or left the closed ledger), its `created_at` is unknown, so records whose `lineage.root.session_id` is the id are selected. Needs `lineage.v1`. |
 
 `since` is capped by the aggregator's configured retention. The default
 retention is `3d`, and a deployment may configure `7d`, `2w`, or `1mo`

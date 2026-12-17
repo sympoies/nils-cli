@@ -284,7 +284,12 @@ fn local_view(context: &CliContext, query: &Query, authenticated: bool) -> Resul
                 .as_deref()
                 .is_none_or(|name| record["machine"].as_str() == Some(name))
         })
-        .filter(|record| query.root.is_none() || in_tree_of(record, &roots))
+        .filter(|record| {
+            query
+                .root
+                .as_deref()
+                .is_none_or(|root| in_tree_of(record, &roots, root))
+        })
         .collect();
     records.sort_by(compare_records);
     let truncated = records.len() > MAX_RECORDS;
@@ -324,13 +329,20 @@ fn local_view(context: &CliContext, query: &Query, authenticated: bool) -> Resul
     Ok(view)
 }
 
-/// Whether `record` belongs to the session tree of one of `roots`, the board
-/// records that carry the requested root id: it is one of them, or its lineage
-/// names one of them as its root by `(session_id, session_created_at)`. A
-/// session that reuses an id with a new creation time is a different root.
-fn in_tree_of(record: &Value, roots: &[Value]) -> bool {
-    roots.iter().any(|root| {
-        record["session_id"] == root["session_id"] || same_session(&record["lineage"]["root"], root)
+/// Whether `record` belongs to the session tree of `root`. `roots` are the
+/// board records that carry that id: the record is one of them, or its
+/// lineage names one of them as its root by `(session_id,
+/// session_created_at)`, so a session that reuses an id with a new creation
+/// time is a different root. When no board record carries the id (the root
+/// runs on another machine or left the closed ledger), its creation time is
+/// unknown here, so the lineage root is matched by id.
+fn in_tree_of(record: &Value, roots: &[Value], root: &str) -> bool {
+    if roots.is_empty() {
+        return record["lineage"]["root"]["session_id"].as_str() == Some(root);
+    }
+    roots.iter().any(|candidate| {
+        record["session_id"] == candidate["session_id"]
+            || same_session(&record["lineage"]["root"], candidate)
     })
 }
 
@@ -651,14 +663,18 @@ mod tests {
         ];
         let tree: Vec<&str> = records
             .iter()
-            .filter(|record| in_tree_of(record, &records[..1]))
+            .filter(|record| in_tree_of(record, &records[..1], "root"))
             .map(|record| record["session_id"].as_str().unwrap())
             .collect();
         assert_eq!(tree, vec!["root", "child", "grandchild"]);
         // A session without lineage is its own tree only.
         let preexisting = json!({"session_id": "preexisting", "created_at": "2030-01-01T00:00:00Z", "lineage": null});
-        assert!(in_tree_of(&preexisting, std::slice::from_ref(&preexisting)));
-        assert!(!in_tree_of(&preexisting, &records[..1]));
+        assert!(in_tree_of(
+            &preexisting,
+            std::slice::from_ref(&preexisting),
+            "preexisting"
+        ));
+        assert!(!in_tree_of(&preexisting, &records[..1], "root"));
     }
 
     #[test]

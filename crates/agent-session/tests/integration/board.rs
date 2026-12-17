@@ -1609,3 +1609,22 @@ fn the_board_and_list_report_the_native_notice_verdict_per_incarnation() {
         );
     }
 }
+
+#[test]
+fn a_root_absent_from_the_board_selects_its_tree_by_id() {
+    // The root runs on another machine or left the closed ledger, so no board
+    // record carries its id and its creation time is unknown here.
+    let fixture = fixture();
+    let cwd = fixture.home.join("Project/board-repo");
+    write_never_launched_record(&fixture.state_dir, "absent-root-child", &cwd);
+    set_lineage(
+        &fixture,
+        "absent-root-child",
+        Some("absent-root"),
+        "absent-root",
+        None,
+    );
+    let output = cli_board(&fixture, &["--format", "json", "--root", "absent-root"]);
+    assert_eq!(output.code, 0, "stderr={}", output.stderr_text());
+    assert_eq!(board_ids(&output), vec!["absent-root-child"]);
+}
