@@ -136,7 +136,14 @@ fn allowlisted_commands_are_approved_and_recorded_without_their_text() {
 
 #[test]
 fn unlisted_commands_are_rejected_counted_and_recorded() {
-    for command in ["cargo build", "git status; id", "rm -rf x"] {
+    for command in [
+        "cargo build",
+        "git status; id",
+        "rm -rf x",
+        "git log #x",
+        "#",
+        "git status # comment",
+    ] {
         let (h, outcome) = ask(command);
         assert_eq!(
             outcome,
@@ -262,11 +269,11 @@ fn nested_executable_entries_and_escaping_links_keep_the_launch_refused() {
 
 /// The provider asks for permission while the bridge is still negotiating the
 /// session, before the policy would answer anything.
-fn setup_asking_provider() -> String {
+fn setup_asking_provider(request: &str) -> String {
     const ACK: &str = r#"printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'"#;
     let ask = format!(
         "printf '%s\\n' '{}'\nIFS= read -r reply || exit 40\nprintf '%s\\n' \"$reply\" >> setup-replies\n{ACK}",
-        permission_request("git status")
+        request
     );
     assert!(PROVIDER.contains(ACK));
     PROVIDER.replacen(ACK, &ask, 1)
@@ -274,7 +281,7 @@ fn setup_asking_provider() -> String {
 
 #[test]
 fn a_permission_request_during_setup_is_rejected_and_audited() {
-    let h = harness_with(&setup_asking_provider());
+    let h = harness_with(&setup_asking_provider(&permission_request("git status")));
     h.launch_with("agy-setup", &[], false).unwrap();
     h.wait_file("setup-replies");
     let reply: Value = serde_json::from_str(
@@ -345,4 +352,29 @@ fn execute_input_checks_the_directory_and_rejects_unknown_or_mistyped_fields() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn setup_write_denial_digests_only_the_input() {
+    let mut request: Value = serde_json::from_str(&permission_request("")).unwrap();
+    let input = json!({"Path": "/synthetic/file", "Content": "private text"});
+    request["params"]["toolCall"]["kind"] = json!("edit");
+    request["params"]["toolCall"]["rawInput"] = input.clone();
+    let h = harness_with(&setup_asking_provider(&request.to_string()));
+    h.launch_with("agy-setup", &[], false).unwrap();
+    h.wait_file("setup-replies");
+    let rows = audit(&h, "agy-setup");
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["decision"], "deny");
+    assert_eq!(row["reason"], "setup");
+    assert_eq!(
+        row["command_sha256"],
+        sha2::Sha256::digest(input.to_string())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    assert!(!row.to_string().contains("/synthetic/file"));
+    assert!(!row.to_string().contains("private text"));
 }

@@ -319,13 +319,19 @@ capability. agy performs the write itself after the bridge selects its option.
 A permission request of kind `edit`, `delete` or `move` is approved with the
 request's single `allow_once` option only when all of these hold:
 
-- `rawInput` has a string `Path` and only the observed keys: string
-  `Content`, `Target` and `Replacement`, and boolean `Overwrite`. An `args`
-  copy, if present, equals `rawInput`.
+- `rawInput` has a string `Path`. For an `edit`, `write_file` also requires
+  string `Content` and permits boolean `Overwrite`, while `edit_file` requires
+  both string `Target` and string `Replacement`. Other kinds use only `Path`.
+  Extra keys are refused. An `args` copy, if present, equals `rawInput`.
+- Each `content` item is a diff with a string `path` and `newText`.
+  Optional `oldText` is a string or null.
 - Every path in the request (`rawInput.Path`, each `locations[].path`, which
   may also carry `line`, and each `content[].path`) is absolute, has no `..`
   component, and after symbolic links are resolved lies inside the workspace
-  root or the session's private temporary directory. A missing trailing part
+  root or the session's private temporary directory. The latter must resolve
+  to the active backing directory owned by this session and state directory.
+  An inherited system temporary directory grants no write access.
+  A missing trailing part
   is resolved from its nearest existing ancestor. A link that does not
   resolve is refused, because a write would follow it.
 - The request offers exactly one option whose kind starts with `allow`.

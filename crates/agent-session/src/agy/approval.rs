@@ -3,7 +3,7 @@
 //! The bridge rejects every permission request except an `execute` request
 //! for one of: the recipient's own inbox read, a plain `git` or `forge-cli`
 //! command, or a command string declared in the workspace's `VALIDATION.toml`;
-//! and a write request whose paths all stay inside the same roots
+//! and a write request confined to the workspace or verified session temp
 //! (`write_approval`). Every decision is appended to a private audit file.
 //! The audit never holds the command text or file contents, only a digest and
 //! the classified kind and program.
@@ -243,18 +243,6 @@ fn workspace_root(cwd: &Path) -> &Path {
         .unwrap_or(cwd)
 }
 
-/// Where approved commands may name files: the workspace and the session's
-/// private temporary directory.
-fn workspace_roots(cwd: &Path) -> Vec<PathBuf> {
-    let mut roots = vec![workspace_root(cwd).to_path_buf()];
-    if let Some(tmp) = std::env::var_os("TMPDIR").map(PathBuf::from)
-        && tmp.is_absolute()
-    {
-        roots.push(tmp);
-    }
-    roots
-}
-
 fn declared_validation(cwd: &Path) -> Vec<String> {
     let root = workspace_root(cwd);
     let Some(text) = read_declaration(&root.join(VALIDATION_FILE)) else {
@@ -311,6 +299,7 @@ pub(super) struct Policy {
     inbox_read: Option<String>,
     validation: Vec<String>,
     roots: Vec<PathBuf>,
+    write_roots: Vec<PathBuf>,
     audit: PathBuf,
     session: String,
 }
@@ -324,10 +313,28 @@ impl Policy {
     ) -> Result<Self, CliError> {
         let dir = context.state_dir.join("agy-approvals");
         crate::ensure_private_dir(&dir)?;
+        let workspace = workspace_root(cwd);
+        let mut roots = vec![workspace.to_path_buf()];
+        let mut write_roots: Vec<_> = fs::canonicalize(workspace).into_iter().collect();
+        if let Some(tmp) = std::env::var_os("TMPDIR").map(PathBuf::from)
+            && tmp.is_absolute()
+        {
+            // Execute keeps its original roots. Pin the verified backing path
+            // for writes so replacing the short symlink cannot redirect it.
+            write_roots.extend(
+                crate::runtime_environment::session_tmp::verified_private_dir(
+                    &context.state_dir,
+                    session,
+                    &tmp,
+                ),
+            );
+            roots.push(tmp);
+        }
         Ok(Self {
             inbox_read,
             validation: declared_validation(cwd),
-            roots: workspace_roots(cwd),
+            roots,
+            write_roots,
             audit: dir.join(format!("{session}.jsonl")),
             session: session.to_owned(),
         })
@@ -340,6 +347,7 @@ impl Policy {
             inbox_read: None,
             validation: Vec::new(),
             roots: Vec::new(),
+            write_roots: Vec::new(),
             audit: PathBuf::from("/nonexistent/agy-approvals/deny-all.jsonl"),
             session: String::new(),
         }
@@ -352,18 +360,14 @@ impl Policy {
         let params = &message["params"];
         let kind = params["toolCall"]["kind"].as_str();
         let write = kind.is_some_and(|kind| write_approval::KINDS.contains(&kind));
-        // A write request has no command line; its digest covers the input.
-        let input = write.then(|| params["toolCall"]["rawInput"].to_string());
-        let command = input
-            .as_deref()
-            .or_else(|| params["toolCall"]["rawInput"]["CommandLine"].as_str());
+        let command = params["toolCall"]["rawInput"]["CommandLine"].as_str();
         let option =
             permission::inbox_read_option(message, conversation, self.inbox_read.as_deref());
         let (verdict, reason, program, subcommand) = if write {
             if params["sessionId"].as_str() != Some(conversation) {
                 (false, "other-conversation", None, None)
             } else {
-                match write_approval::check(params, &self.roots) {
+                match write_approval::check(params, &self.write_roots) {
                     Ok(()) => (true, "workspace-write", None, None),
                     Err(reason) => (false, reason, None, None),
                 }
@@ -396,7 +400,7 @@ impl Policy {
         } else {
             reason
         };
-        let recorded = self.record(approved, reason, kind, program, subcommand, command);
+        let recorded = self.record(approved, reason, &params["toolCall"], program, subcommand);
         (approved && recorded).then_some(option?)
     }
 
@@ -404,25 +408,24 @@ impl Policy {
     /// can answer (session setup). The command itself is only digested.
     pub(super) fn record_setup_denial(&self, message: &Value) {
         let call = &message["params"]["toolCall"];
-        self.record(
-            false,
-            "setup",
-            call["kind"].as_str(),
-            None,
-            None,
-            call["rawInput"]["CommandLine"].as_str(),
-        );
+        self.record(false, "setup", call, None, None);
     }
 
     fn record(
         &self,
         approved: bool,
         reason: &str,
-        kind: Option<&str>,
+        call: &Value,
         program: Option<&str>,
         subcommand: Option<String>,
-        command: Option<&str>,
     ) -> bool {
+        let kind = call["kind"].as_str();
+        let input = kind
+            .filter(|kind| write_approval::KINDS.contains(kind))
+            .map(|_| call["rawInput"].to_string());
+        let command = input
+            .as_deref()
+            .or_else(|| call["rawInput"]["CommandLine"].as_str());
         let digest = command.map(|command| {
             Sha256::digest(command.as_bytes())
                 .iter()

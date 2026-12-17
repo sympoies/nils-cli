@@ -15,15 +15,11 @@ use serde_json::Value;
 /// Tool kinds decided here. `execute` keeps the scoped delivery policy.
 pub(super) const KINDS: &[&str] = &["edit", "delete", "move"];
 
-/// Why the write request `params` is refused, if it is.
+/// Check the request against canonical roots pinned at policy load.
 pub(super) fn check(params: &Value, roots: &[PathBuf]) -> Result<(), &'static str> {
     let call = &params["toolCall"];
     let paths = request_paths(call).ok_or("unexpected-input")?;
-    let roots: Vec<PathBuf> = roots
-        .iter()
-        .filter_map(|root| fs::canonicalize(root).ok())
-        .collect();
-    if !paths.iter().all(|path| resolves_within(path, &roots)) {
+    if !paths.iter().all(|path| resolves_within(path, roots)) {
         return Err("path-outside-workspace");
     }
     let allow = params["options"]
@@ -55,12 +51,21 @@ fn request_paths(call: &Value) -> Option<Vec<&str>> {
         return None;
     }
     let mut paths = vec![input.get("Path")?.as_str()?];
-    let understood = input.iter().all(|(key, value)| match key.as_str() {
-        "Path" | "Content" | "Target" | "Replacement" => value.is_string(),
-        "Overwrite" => value.is_boolean(),
+    let complete = match call["kind"].as_str()? {
+        "edit" if call["name"] == "write_file" => {
+            input.get("Content")?.is_string()
+                && input.get("Overwrite").is_none_or(Value::is_boolean)
+                && input.len() == 2 + usize::from(input.contains_key("Overwrite"))
+        }
+        "edit" if call["name"] == "edit_file" => {
+            input.len() == 3
+                && input.get("Target")?.is_string()
+                && input.get("Replacement")?.is_string()
+        }
+        "delete" | "move" => input.len() == 1,
         _ => false,
-    });
-    if !understood {
+    };
+    if !complete {
         return None;
     }
     for location in optional_array(call, "locations")? {
@@ -71,9 +76,19 @@ fn request_paths(call: &Value) -> Option<Vec<&str>> {
         paths.push(location.get("path")?.as_str()?);
     }
     for item in optional_array(call, "content")? {
-        if let Some(path) = item.get("path") {
-            paths.push(path.as_str()?);
+        let diff = item.as_object()?;
+        if diff.get("type")? != "diff"
+            || !diff.get("newText")?.is_string()
+            || !diff
+                .get("oldText")
+                .is_none_or(|text| text.is_null() || text.is_string())
+            || !diff
+                .keys()
+                .all(|key| matches!(key.as_str(), "type" | "path" | "newText" | "oldText"))
+        {
+            return None;
         }
+        paths.push(diff.get("path")?.as_str()?);
     }
     Some(paths)
 }

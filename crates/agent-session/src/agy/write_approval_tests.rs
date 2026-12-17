@@ -137,7 +137,25 @@ fn an_in_workspace_edit_is_approved_and_recorded_by_digest_only() {
 
 #[test]
 fn writes_outside_the_roots_or_with_unknown_input_are_refused_counted_and_recorded() {
-    let cases: [(&str, &str, Build); 5] = [
+    let cases: [(&str, &str, Build); 8] = [
+        ("missing replacement", "unexpected-input", |root| {
+            let mut request = write_request(&inside(root, "notes.txt"));
+            let call = &mut request["params"]["toolCall"];
+            call["name"] = json!("edit_file");
+            call["rawInput"] = json!({"Path":call["rawInput"]["Path"], "Target":"x"});
+            call["args"] = call["rawInput"].clone();
+            request
+        }),
+        ("null item", "unexpected-input", |root| {
+            let mut request = write_request(&inside(root, "notes.txt"));
+            request["params"]["toolCall"]["content"] = json!([null]);
+            request
+        }),
+        ("missing diff path", "unexpected-input", |root| {
+            let mut request = write_request(&inside(root, "notes.txt"));
+            request["params"]["toolCall"]["content"] = json!([{"type":"diff","newText":"x"}]);
+            request
+        }),
         ("outside absolute path", "path-outside-workspace", |_| {
             write_request("/etc/agy-synthetic-outside.txt")
         }),
@@ -183,7 +201,10 @@ fn every_path_and_the_single_allow_option_are_checked() {
     let workspace = nils_test_support::tempdir::ScopedTempDir::new();
     let private_tmp = nils_test_support::tempdir::ScopedTempDir::new();
     let root = workspace.path();
-    let roots = [root.to_path_buf(), private_tmp.path().to_path_buf()];
+    let roots = [
+        root.canonicalize().unwrap(),
+        private_tmp.path().canonicalize().unwrap(),
+    ];
     fs::write(root.join("notes.txt"), "hello\n").unwrap();
     std::os::unix::fs::symlink("/etc/hosts", root.join("hosts")).unwrap();
     std::os::unix::fs::symlink("/nonexistent-agy-target/x", root.join("dangling")).unwrap();
@@ -261,5 +282,42 @@ fn every_path_and_the_single_allow_option_are_checked() {
             .unwrap()
             .push(extra);
         assert_eq!(check(request), Err("allow-option-ambiguous"), "{case}");
+    }
+}
+
+#[test]
+fn inherited_system_tmp_is_not_a_write_root() {
+    use crate::runtime_environment::session_tmp;
+    use nils_test_support::EnvGuard;
+    let h = harness_with(PROVIDER);
+    let system = nils_test_support::tempdir::ScopedTempDir::new();
+    let _opt = EnvGuard::set(
+        &h.lock,
+        session_tmp::OPT_OUT_KEY,
+        session_tmp::OPT_OUT_VALUE,
+    );
+    let _tmp = EnvGuard::set(&h.lock, "TMPDIR", system.path().to_str().unwrap());
+    let policy = super::approval::Policy::load(&h.context, ID, &h.root, None).unwrap();
+    let request = write_request(&inside(system.path(), "unrelated.txt"));
+    assert_eq!(
+        policy.decide(&request, request["params"]["sessionId"].as_str().unwrap()),
+        None
+    );
+}
+
+#[test]
+fn only_the_owning_session_can_write_to_its_private_tmp() {
+    let h = harness_with(PROVIDER);
+    h.start_idle(ID);
+    let workspace = h.root.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let tmp = h.root.join("agent-home/tmp").join(ID);
+    assert!(tmp.is_dir());
+    let _tmp = nils_test_support::EnvGuard::set(&h.lock, "TMPDIR", tmp.to_str().unwrap());
+    let request = write_request(&inside(&tmp, "scratch.txt"));
+    let conversation = request["params"]["sessionId"].as_str().unwrap();
+    for (session, expected) in [(ID, Some("allow")), ("other-session", None)] {
+        let policy = super::approval::Policy::load(&h.context, session, &workspace, None).unwrap();
+        assert_eq!(policy.decide(&request, conversation), expected, "{session}");
     }
 }

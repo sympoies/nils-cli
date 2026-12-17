@@ -237,6 +237,20 @@ fn owner_of(dir: &Path, id: &str, state_dir: &Path) -> Option<Owner> {
     read_owner(dir, id).filter(|owner| owner.state_dir == display_path(state_dir))
 }
 
+/// Resolve only the active private backing directory for this session.
+/// An inherited system TMPDIR is not proof of ownership.
+pub(crate) fn verified_private_dir(state_dir: &Path, id: &str, tmp: &Path) -> Option<PathBuf> {
+    validate_id(id).ok()?;
+    let dir = tmp_root(state_dir).ok()?.join(id);
+    if owner_of(&dir, id, state_dir)?.stopped_at_epoch.is_some()
+        || fs::symlink_metadata(&dir).ok()?.mode() & 0o077 != 0
+    {
+        return None;
+    }
+    let real = fs::canonicalize(dir).ok()?;
+    (fs::canonicalize(tmp).ok()? == real).then_some(real)
+}
+
 fn write_owner(dir: &Path, owner: &Owner) -> Result<(), CliError> {
     let bytes = serde_json::to_vec(owner)
         .map_err(|err| CliError::runtime("session-tmpdir-owner-invalid", err.to_string(), None))?;
