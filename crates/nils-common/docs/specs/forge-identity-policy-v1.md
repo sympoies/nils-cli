@@ -396,6 +396,38 @@ Both commit diagnostics use that same authoring selection; an explicit `--remote
 (including `--remote origin`) selects that remote instead. Unknown or ambiguous
 repositories/principals refuse.
 
+### Read fallback
+
+A principal may declare `read_fallback = "<principal-id>"`, naming a second principal
+that serves its `api_read` calls once when the provider rate-limits the primary
+credential. The policy never ships a mapping; each fallback is declared by the policy
+owner.
+
+```toml
+[principals.contributor]
+profiles = ["contributor"]
+default_profile = "contributor"
+default_repositories = ["github.com/example/default"]
+read_fallback = "reader"
+```
+
+Validation refuses (`identity_policy_invalid`) a fallback that names its own
+principal, an unknown principal, or a principal that has a `read_fallback` of its own,
+so a call makes at most one hop and chains or cycles cannot be configured. It also
+refuses a fallback whose profiles use only credentials the primary's profiles already
+use, because a fallback must be a distinct credential with its own budget. Credentials
+are compared by what they authenticate as (the `gh_user` user, the `env` name, or the
+App host and id), not by the id they are declared under.
+
+`Policy::resolve_read_fallback(principal, target, path)` resolves the fallback through
+the normal rules for the target, always for `api_read`. It returns nothing, and the
+caller keeps the original error, when no fallback is configured, no rule covers the
+target for the fallback principal, or the profile selected for the fallback uses the
+same credential as the primary's selection for that target.
+`LoadedPolicy::authorize_read_fallback` authorizes that selection as its own
+verification and audit record, inherits the primary's session binding, and never
+authorizes a write.
+
 ## Execution and refusal
 
 Identity preparation applies only to the child process. It does not change

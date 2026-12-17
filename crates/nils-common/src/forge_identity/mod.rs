@@ -3,6 +3,7 @@
 mod audit_log;
 pub mod caller_site;
 mod disk_cache;
+mod fallback;
 mod git;
 mod github_app;
 mod https;

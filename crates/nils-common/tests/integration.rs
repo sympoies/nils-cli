@@ -9,6 +9,8 @@ mod cli_contract;
 mod forge_identity;
 #[path = "integration/forge_identity_credential_kind.rs"]
 mod forge_identity_credential_kind;
+#[path = "integration/forge_identity_read_fallback.rs"]
+mod forge_identity_read_fallback;
 #[path = "integration/markdown_table_canonicalization.rs"]
 mod markdown_table_canonicalization;
 #[path = "integration/provider_runtime_contract.rs"]

@@ -58,6 +58,10 @@ pub struct Principal {
     pub default_profile: Option<String>,
     #[serde(default)]
     pub default_repositories: Vec<String>,
+    /// Another principal that serves this principal's `api_read` calls once, when the
+    /// provider rate-limits the primary credential. Never used for writes.
+    #[serde(default)]
+    pub read_fallback: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +74,17 @@ pub struct Profile {
     pub commit_email: String,
     pub signing_fingerprint: String,
     pub operations: Vec<Operation>,
+}
+impl Credential {
+    /// What the credential authenticates as, independent of the id it is declared under.
+    fn identity(&self) -> String {
+        match self {
+            Credential::GhUser { user } => format!("gh_user:{user}"),
+            Credential::Env { name } => format!("env:{name}"),
+            Credential::GithubApp(app) => format!("github_app:{}:{}", app.host, app.app_id),
+            Credential::Unsupported { kind } => format!("unsupported:{kind}"),
+        }
+    }
 }
 /// Deserialized by `policy_parse`, which keeps a kind this version does not know as
 /// `Unsupported` so that only selecting it fails.
@@ -310,6 +325,7 @@ impl Policy {
                 }
             }
         }
+        self.validate_read_fallbacks()?;
         let mut launch_ids = BTreeSet::new();
         for rule in &self.launch_rules {
             if !identifier(&rule.id)
@@ -407,6 +423,59 @@ impl Policy {
             _ => Err(Error::new("identity_app_owner_mismatch")),
         }?;
         app.check_key_file()
+    }
+    /// A fallback is one hop to a distinct credential: it must name another known
+    /// principal that has no fallback of its own, and it must be able to serve at least
+    /// one credential the primary does not use.
+    fn validate_read_fallbacks(&self) -> Result<()> {
+        let invalid = || Error::new("identity_policy_invalid");
+        for (id, principal) in &self.principals {
+            let Some(fallback_id) = &principal.read_fallback else {
+                continue;
+            };
+            let Some(fallback) = self.principals.get(fallback_id) else {
+                return Err(invalid());
+            };
+            if fallback_id == id || fallback.read_fallback.is_some() {
+                return Err(invalid());
+            }
+            let credentials = |p: &Principal| -> BTreeSet<String> {
+                p.profiles
+                    .iter()
+                    .filter_map(|profile| self.profiles.get(profile))
+                    .filter_map(|profile| self.credentials.get(&profile.credential))
+                    .map(Credential::identity)
+                    .collect()
+            };
+            if credentials(fallback).is_subset(&credentials(principal)) {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+    /// The selection a rate-limited `api_read` of `principal` may retry with once, or
+    /// `None` when no fallback is configured, no rule covers the target for the fallback
+    /// principal, or the fallback would use the primary's credential. The operation is
+    /// always `ApiRead`.
+    pub fn resolve_read_fallback(
+        &self,
+        principal: &str,
+        target: &Target,
+        managed_path: Option<&Path>,
+    ) -> Option<Selection> {
+        let fallback = self.principals.get(principal)?.read_fallback.as_deref()?;
+        let primary = self
+            .resolve(principal, target, managed_path, Operation::ApiRead)
+            .ok()?;
+        let selected = self
+            .resolve(fallback, target, managed_path, Operation::ApiRead)
+            .ok()?;
+        let identity = |s: &Selection| {
+            self.credentials
+                .get(&s.profile.credential)
+                .map(Credential::identity)
+        };
+        (identity(&primary)? != identity(&selected)?).then_some(selected)
     }
     pub fn resolve(
         &self,
