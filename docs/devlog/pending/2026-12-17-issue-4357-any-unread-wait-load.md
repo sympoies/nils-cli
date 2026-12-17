@@ -19,6 +19,12 @@
   the wait's wall-clock deadline, on the loop path and on the deadline read
   alike: a waiter descheduled across expiry cannot deliver mail published
   after its budget.
+- Each admitted message carries a publication stamp sampled under the
+  registry lock immediately before it is pushed and saved, on all three
+  production admission paths. The deadline gate binds stamped rows to that
+  stamp instead of the created time a sender samples before admission, and
+  unstamped rows keep the created-time bound, so a sender descheduled across
+  expiry publishes a row the deadline read excludes.
 
 ### Why / context
 
@@ -29,6 +35,11 @@
 - Review of the delivery (PR #4863) found the deadline read carried weaker
   authority than a loop iteration and that arrival collection ignored
   publication time; both were tightened with red-first regression tests.
+- Review of the first repair found the cutoff still gated on the created-time
+  sample, which the sender takes before admission and saves much later: a
+  sender paused between sampling and save published after the waiter's
+  deadline while its creation stamp stayed within budget, and the deadline
+  read delivered it. Eligibility is now bound to registry publication.
 
 ### Evidence
 
@@ -39,8 +50,13 @@
   zero-timeout acquisition, where a production broker revocation is refused
   instead of delivering the retained mail; the deadline-bound tests deliver
   post-deadline mail without the bound and refuse it with the bound.
+- Late-publication regression, red without the stamp and green with it: a
+  cfg(test) gate pauses a real send between created-time capture and
+  publication; the deadline read delivers the late row without the stamp and
+  refuses it with wait-timeout for that row alone with it, and a control wait
+  still returns a row published within budget.
 - Targeted suites green: mailbox_any_unread (14) and
-  mailbox_wait_contention_tests (9); a mutation that ignores arrivals still
+  mailbox_wait_contention_tests (11); a mutation that ignores arrivals still
   fails with the natural wait-timeout signal.
 - Stress 10/10 under one bounded background CPU worker with retries disabled;
   three runs under a private empty TMPDIR leave no temp-dir leftovers.
