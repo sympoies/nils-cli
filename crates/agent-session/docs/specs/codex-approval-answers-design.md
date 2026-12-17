@@ -109,19 +109,31 @@ and the single-writer rule is preserved.
 | --- | --- |
 | Slot ownership | The proxy MUST own the answer slot for each observed approval occurrence; it is the only holder of the raw request id and the only process that can inject the response. |
 | At most one answer | The proxy MUST inject at most one response per occurrence and MUST NOT inject after the slot is cleared, resolved, or already answered. |
-| TUI answer first | The proxy MUST clear the slot when it observes the TUI's own response frame for the raw id, before forwarding that frame. A later remote answer then fails with `permission-request-gone`. |
+| TUI answer first | Only a response matched to the live occurrence can claim its slot. The proxy MUST clear that slot before forwarding the frame unchanged. A later remote answer fails with `permission-request-gone`. |
 | Remote answer | A remote answer MUST be revalidated at injection time (live slot, approval kind, current incarnation, closed-set decision, single-flight) and MUST be decision-only. |
-| Race | Arbitration is atomic per occurrence and covers both orders. TUI first: the observed TUI response frame clears the slot synchronously before forwarding, so a later injected answer fails with `permission-request-gone`. Remote first: the injection clears the slot, and a TUI response frame that crosses later is contained by the late-response rule below. Whether the app-server settles on the first arriving response and how it treats a duplicate are provider behavior **[N]**, unmeasured until probe gates P1 and P5 verify them; whatever it is, the proxy MUST contain the anomaly exactly as it contains oversized frames and MUST NOT let it tear down a healthy TUI connection. |
-| Late TUI response | A TUI response frame whose raw id maps to a cleared slot (answered, resolved, or cancelled) and that was not re-armed by a newly observed occurrence MUST be withheld: the proxy MUST NOT forward it as an ordinary frame, MUST NOT tear down a healthy TUI connection, and records the containment event content-free. The TUI wire carries only the raw provider id, never the agent-session token, so slot state is the only arbitration signal. A frame whose id was cleared and re-armed by a newly observed occurrence is wire-indistinguishable from a response to the live occurrence: forwarding it can deliver a stale decision to the live occurrence (a remote deny settles A, B reuses the raw id, and a delayed TUI allow for A lands on B), and withholding every such frame blocks the live occurrence's legitimate TUI answer. Withholding therefore resolves only the not-re-armed case. The answer path MUST require either a distinguishable occurrence boundary on the TUI response wire or a provider no-reuse guarantee while stale frames are possible; both are provider behavior **[N]**, probe gate P5 measures them, and a version where neither holds stays outside the verified answer subset, where the fence refuses the answer path up front. |
-| Told how | The TUI receives no new signal: its dialog is expected to settle from the protocol exactly as it does when a human answers, because settlement is the only shared truth; that dismissal behavior is **[N]** until probe gate P5 verifies it. The remote client learns from the receipt; the activity projection settles on the exact `serverRequest/resolved`, as today. A synthetic "answered remotely" notice would be a provider-side feature and is **[N]**. |
+| Race | The proxy MUST atomically claim and clear the same occurrence's slot before either forwarding a TUI answer or injecting a remote decision. Resolution and cancellation also close the slot. Only the first successful claim can send a response. |
+| Late TUI response | The proxy MUST withhold a response matched to a closed approval occurrence, even if another occurrence now uses that id. Record the event without content, keep the TUI connection healthy and leave any newer slot untouched. |
+| Notification | The remote client learns from the receipt. Activity settles on the exact `serverRequest/resolved`. The design relies on the TUI dismissing the corresponding dialog without a new signal. Dismissal remains unmeasured **[N]** until P5. |
 | No replay | An answer with no observed settlement is never replayed to a new occurrence; a later occurrence has a fresh token. |
 
-The residual window is not bounded by one select-loop iteration: a TUI
-response can cross the proxy arbitrarily late, after settlement propagation or
-while a human answers a dialog the TUI still shows. The cleared-slot state is
-the single arbitration signal for both orders; P1 and P5 measure what the
-app-server does with duplicates and with late frames, and whether a cleared id
-can be reused while its stale frames are still possible.
+A TUI answer can arrive many iterations after settlement. Suppose a remote
+deny settles A, B reuses integer id `7`, then a delayed TUI allow for A arrives.
+The TUI response lacks the remote token. With only the typed id, a lookup
+finds B's live slot and could approve B. Withholding every response blocks B.
+Dropping the first also loses B's answer if A never replies or B replies first.
+
+Before enabling remote answers, P5 MUST establish one of two conditions **[N]**:
+
+- The proxy can distinguish A from B on the TUI response path. Match the
+  occurrence before consulting its slot, so a late A cannot claim B's slot.
+- The provider guarantees that the typed id cannot be reused while any A
+  response can still arrive, including one already in transit. Only after
+  that boundary may the proxy match by typed id alone.
+
+Without either condition, refuse remote answers up front under the version
+fence. Observing no collisions in a finite run cannot establish a guarantee.
+Provider first-wins behavior and duplicate handling remain unmeasured **[N]**
+pending P1 and P5. Proxy arbitration must work independently of both.
 
 ### Required change to the metadata-only proxy contract
 
@@ -136,13 +148,10 @@ retains no message content. The required change narrows, not abandons, it:
 2. The proxy MUST NOT modify a request's params, answer a request it did not
    observe as pending, answer clarification or elicitation occurrences, retain
    or project request content, or persist the raw id outside the process.
-3. The proxy MAY withhold one additional frame class: a TUI response frame
-   whose raw id maps to a cleared answer slot, as the late-response rule in
-   the single-answerer model requires. Withholding is containment, not
-   authorship; every other TUI frame is forwarded unchanged. A frame for a
-   cleared-and-re-armed slot is not resolvable by withholding or forwarding;
-   the version fence gates it, so the ambiguity never arises on a version in
-   the verified answer subset.
+3. The proxy MUST withhold only TUI approval responses matched to closed
+   occurrences under the rule above. This exception follows the occurrence,
+   even across typed id reuse. Forward B's own winning answer and all other
+   otherwise permitted TUI frames unchanged.
 4. The content-free projection, the fail-closed unhealthy marker and the
    bounded pending table are unchanged; the answer path is unavailable while
    attention authority is unhealthy or unknown.
@@ -296,15 +305,15 @@ fence makes the residual case safe.
 
 | Failure | Behavior |
 | --- | --- |
-| TUI answered first | The slot was cleared on the observed TUI response frame; the remote answer returns `permission-request-gone`. The TUI path is unchanged and carries no added latency. |
-| Race, both in flight | The proxy injected at most once; the audit records the injection and the observed settlement. Whether the app-server settles first-wins and how it treats the duplicate are **[N]** (P1); containment is required whatever it is. |
-| Remote answered first, TUI answers late | The slot was cleared by the injection; a late TUI response frame for a not-re-armed id is withheld per the late-response rule, never forwarded, and the TUI connection stays healthy. A frame for a cleared-and-re-armed id is wire-indistinguishable from a response to the live occurrence, so it is gated by the fence: the version must have a verified occurrence boundary or no-reuse guarantee (P5), and without one the answer path is refused up front instead of risking a stale delivery to the re-armed occurrence. |
+| TUI answered first | The matched TUI response claims its own slot before forwarding. The remote answer returns `permission-request-gone`. |
+| Race, both in flight | Only the winning claim sends a response. P1 and P5 must measure provider first-wins behavior and duplicate handling **[N]**. |
+| Remote answered first, TUI answers late | Withhold A's late response without closing the TUI connection. B can claim its own slot even if its answer arrives first or is the only frame. If P5 cannot establish safe matching, the fence refuses remote answers before injection. |
 | Request expired, resolved or cancelled first | `serverRequest/resolved`, the writer close (requirement 6 cancellation), or disappearance clears the slot; a later answer returns `permission-request-gone`. A fresh occurrence has a fresh token, so an old token can never land on it. |
 | Provider version without the needed request | No occurrence is ever created; a stale token returns `permission-request-gone`. An unanswerable runtime is refused up front with `codex-approval-answer-unsupported`. |
 | Raw or degraded runtime, hook authority, or unhealthy projection | `codex-approval-answer-unsupported`; the answer path fails closed and never falls back to keystrokes. |
 | Proxy crash or restart with an answer pending | Tokens and slots die with the generation; there is no cross-generation replay. The channel marker fails closed; the client re-lists and sees the new generation's occurrences, if any. |
 | Daemon restart while the proxy lives | In-flight daemon-side authorization state is lost; the client's attempt errors and is not replayed. An already-injected answer still settles through the normal resolution path. The channel is re-discovered from the runtime record and live marker. |
-| Injection without observed settlement | `codex-approval-resolution-unknown`; never replayed; recovery is pane/activity observation. The slot stays in-flight for the generation, so a second answer cannot double-inject. |
+| Injection without observed settlement | `codex-approval-resolution-unknown`; never replayed; recovery is pane/activity observation. The injection remains in flight for the generation and the slot stays closed to further answers. |
 | Account switch in flight | Unchanged: an approval keeps the turn non-idle, the switch applies at the `waiting` boundary as today, and an answer is a response, not a thread mutation, so it crosses no account or turn gate. |
 
 ### Pre-implementation probe gates
@@ -320,7 +329,25 @@ with per-version and per-method results recorded in the evidence document:
 | P2 | Confirm approval requests are issued only on the TUI connection and that a cross-connection response is refused. | The answer point and the channel design. |
 | P3 | Inject a real answer; measure the settlement delay to `serverRequest/resolved`. | The bounded receipt wait. |
 | P4 | Interrupt the turn or close the writer with a pending approval; confirm the observable resolution or disappearance. | That `permission-request-gone` is provable for the expired case. |
-| P5 | Inject the answer first, then answer late through the TUI on the same request id with an opposite decision; cover both answer orders, cancellation (writer close or turn interrupt), and a later occurrence reusing the id. Verify no stale response lands on the re-armed occurrence, the re-armed occurrence's legitimate TUI answer still delivers, TUI dismissal behaves as claimed, and the TUI connection stays healthy; establish whether the provider guarantees no id reuse while stale frames are possible or exposes a distinguishable occurrence boundary on the TUI response wire. | The late-response containment across both orders, opposite decisions, cancellation, and typed id reuse, legitimate-answer delivery under reuse, the TUI dismissal claim, and the no-reuse or boundary guarantee the fence requires. |
+| P5 | Run the arbitration and reuse cases below. | Safe occurrence matching, single delivery, cancellation and visible TUI dismissal **[N]**. |
+
+For P5, observe both the upstream responses and the TUI:
+
+1. Race remote deny against TUI allow for A, then swap decisions. Run each
+   pair in both arrival orders, delaying the loser beyond settlement. Verify
+   exactly one upstream answer, the winning decision, and observe A's dialog
+   close after settlement. Repeat with cancellation before either answer
+   (turn interrupt or writer close). Expect no answer for A and verify
+   dismissal on cancellation while the TUI remains connected.
+2. After remote settlement and after cancellation, exercise B with the same
+   typed id. Where occurrences are distinguishable, deliver A's stale frame
+   before B's answer, then after it in a separate run. Give A and B opposite
+   TUI decisions. For a no-reuse guarantee, verify its protocol basis and
+   that B cannot reuse the id until delayed A frames are excluded.
+3. Repeat with **no stale frame** from A. In every reuse case verify that
+   only B's own answer reaches B, exactly once, and A's dismissal cannot
+   close B's dialog. Observe B's dismissal on settlement and confirm the
+   surviving TUI connection remains usable.
 
 ## Recommendation
 
@@ -405,4 +432,5 @@ maintainer adopts this design:
   permissions row's canonical contract pointer, not its authentication.
 - [provider turn signal evidence](../provider-turn-signal-evidence.md) owns
   the evidence; adoption updates the metadata-only statement with the narrow
-  write-authority exception and the probe results.
+  exceptions for injecting a winning answer and withholding responses to
+  closed approval occurrences, along with the probe results.
