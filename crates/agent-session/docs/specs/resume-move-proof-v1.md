@@ -129,7 +129,10 @@ keep A fenced.
 with `cli.agent-session.resume-move-plan.v1`. Configure
 `AGENT_SESSION_RESUME_MOVE_HOST` with the source host's signing principal.
 Planning can run before the source stops and does not acquire a writer or
-resolve credentials.
+resolve credentials. When the source session has lineage or a role, the plan
+also carries `lineage {opener, parent, role}`. The destination keeps them on
+the moved session; see
+[session lineage, Resume](session-lineage-work-v2.md#resume).
 
 The plan returns the exact managed ID, incarnation and generation, provider
 conversation and settled account binding, source checkout digest, and file

@@ -516,6 +516,10 @@ pub(crate) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         extra: Default::default(),
     };
     let lineage = unlaunched.lineage();
+    let machine = crate::board::machine_identity(None, context);
+    if let Some(carried) = unlaunched.initial_lineage(&machine)? {
+        args.initial_lineage = Some(carried);
+    }
     let _writer = unlaunched.begin_launch(context)?;
     let view = lifecycle::attempt_created(context, &session_id, "start", || {
         crate::start_session_inner_unjournaled(
