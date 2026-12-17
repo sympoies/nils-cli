@@ -2763,6 +2763,7 @@ dependencies = [
 name = "nils-remote-cli"
 version = "1.47.7"
 dependencies = [
+ "base64 0.23.1",
  "clap",
  "clap_complete",
  "getrandom 0.4.4",
@@ -2775,6 +2776,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 

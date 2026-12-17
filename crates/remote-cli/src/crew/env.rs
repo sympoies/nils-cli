@@ -14,6 +14,8 @@ use reqwest::Url;
 use super::ENV_INVALID;
 use crate::Failure;
 
+const PREFIX: &str = "REMOTE_CLI_CREW_";
+
 pub(super) const URL_VAR: &str = "REMOTE_CLI_CREW_URL";
 pub(super) const FROM_VAR: &str = "REMOTE_CLI_CREW_FROM";
 pub(super) const TOKEN_FILE_VAR: &str = "REMOTE_CLI_CREW_TOKEN_FILE";
@@ -42,6 +44,18 @@ impl CrewEnv {
         let token_file = get(TOKEN_FILE_VAR).ok_or(ENV_INVALID)?;
         let token = read_token(Path::new(&token_file))?;
         Ok(Self { base, from, token })
+    }
+}
+
+/// Keep the operator's crew settings out of child processes: ssh expands
+/// the environment in some diagnostics, and only the wrapper needs them.
+pub(crate) fn scrub(command: &mut std::process::Command) {
+    // Everything with the prefix is the operator's, not only the names read
+    // here.
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(PREFIX.as_bytes()) {
+            command.env_remove(name);
+        }
     }
 }
 
