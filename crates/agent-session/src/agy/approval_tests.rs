@@ -88,6 +88,28 @@ fn anything_that_could_run_another_command_is_refused() {
     }
 }
 
+/// #4846: the shell starts a comment only at the start of an unquoted word.
+#[test]
+fn an_in_word_hash_is_literal_and_a_comment_hash_is_refused() {
+    for (line, class) in [
+        ("forge-cli issue view owner/repo#1", Class::ForgeCli),
+        (
+            "forge-cli pr view owner/repo#45 --comments",
+            Class::ForgeCli,
+        ),
+        ("git log --grep=fix#12", Class::Git("log".into())),
+    ] {
+        assert_eq!(classify(line, &[]), Ok(class), "{line}");
+    }
+    for line in ["git log #x", "#", "git status # comment", "git status #"] {
+        assert_eq!(
+            classify(line, &[]).is_err(),
+            true,
+            "{line:?} must be refused"
+        );
+    }
+}
+
 #[test]
 fn attached_and_abbreviated_helper_options_are_refused() {
     for line in [

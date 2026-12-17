@@ -253,8 +253,9 @@ on top of `HOME` and `PATH`. Nothing else is inherited.
 
 ### Scoped approval
 
-The bridge keeps rejecting every permission request except an `execute`
-request whose `rawInput.CommandLine` is one of
+The bridge keeps rejecting every permission request except the
+[write approvals](#write-approvals) and an `execute` request whose
+`rawInput.CommandLine` is one of
 
 1. the recipient's exact inbox read (unchanged);
 2. a plain `git` or `forge-cli` invocation, as defined below;
@@ -263,8 +264,11 @@ request whose `rawInput.CommandLine` is one of
    starts (private regular file, at most 64 KiB).
 
 A plain command is one command: no pipes, lists, redirects, substitutions,
-globbing or newlines. Single-quoted text is literal; double-quoted text may
-not contain `$`, a backtick or a backslash.
+globbing, comments or newlines. A `#` starts a comment only at the start of
+an unquoted word, so `owner/repo#12` is one literal word
+([#4846](https://github.com/sympoies/nils-cli/issues/4846)). Single-quoted
+text is literal; double-quoted text may not contain `$`, a backtick or a
+backslash.
 
 For `git`:
 
@@ -304,6 +308,50 @@ line. The command text itself is never recorded because it may carry
 arguments the operator did not intend to retain. The policy exists before
 the ACP handshake, so a permission request during session setup is rejected
 and recorded as reason `setup`.
+
+### Write approvals
+
+Owner-approved contract for slice N9
+([#4398](https://github.com/sympoies/nils-cli/issues/4398)). The restricted
+profile is unchanged: mode `plan`, no client filesystem, terminal or MCP
+capability. agy performs the write itself after the bridge selects its option.
+
+A permission request of kind `edit`, `delete` or `move` is approved with the
+request's single `allow_once` option only when all of these hold:
+
+- `rawInput` has a string `Path`. For an `edit`, `write_file` also requires
+  string `Content` and permits boolean `Overwrite`, while `edit_file` requires
+  both string `Target` and string `Replacement`. Other kinds use only `Path`.
+  Extra keys are refused. An `args` copy, if present, equals `rawInput`.
+- Each `content` item is a diff with a string `path` and `newText`.
+  Optional `oldText` is a string or null.
+- Every path in the request (`rawInput.Path`, each `locations[].path`, which
+  may also carry `line`, and each `content[].path`) is absolute, has no `..`
+  component, and after symbolic links are resolved lies inside the workspace
+  root or the session's private temporary directory. The latter must resolve
+  to the active backing directory owned by this session and state directory.
+  An inherited system temporary directory grants no write access.
+  A missing trailing part
+  is resolved from its nearest existing ancestor. A link that does not
+  resolve is refused, because a write would follow it.
+- The request offers exactly one option whose kind starts with `allow`.
+
+Reasons: `workspace-write` (approved), `path-outside-workspace`,
+`unexpected-input`, `allow-option-ambiguous` and `other-conversation`.
+Every rejection counts in `restricted_denial_count`. The audit row keeps the
+`agent-session.agy-approval.v1` format. `tool_kind` is the request kind,
+`program` and `subcommand` are null, and `command_sha256` is the SHA-256 of
+the serialized `rawInput`. File contents and paths are never recorded.
+Execute approvals keep the [scoped approval](#scoped-approval) rules.
+
+Observed with agy 1.5.32 in mode `plan`: the first turn writes its plan into
+agy's own state without a permission request. Once the plan is accepted, the
+`write_file` (`{Path, Content}`) and `edit_file` (`{Path, Target,
+Replacement}`) tools ask for kind `edit` with options `allow_once` and
+`reject_once`. agy offers no file delete or move tool; such work goes
+through `execute`. The resolution is checked when the request arrives.
+A link that a concurrent command creates afterwards is the same trust
+boundary as the `.agents/` snapshot below.
 
 ### `.agents/` workspaces
 
@@ -376,17 +424,13 @@ next prompt or wake. Use the existing
 allowlisted metadata from any hook. Missing, stale or ambiguous evidence
 leaves admission closed. [Antigravity hooks](https://antigravity.google/docs/hooks#stop).
 
-The initial restricted profile reports the denial count and exposes no
-approve/deny controls. Its only grant is the recipient's own inbox read,
-described with the wake route above. The plan uses N9 for the deferred write-capable
-permission slice. In that slice, a bound ACP `session/request_permission`
-enters the existing attention reducer. Session metadata and the turn view expose the
-pending approval via `needs_input`, approval kind and pending count.
-Authorized approve/deny must bind to the current runtime, turn and request.
-The request ID remains private. While approval is pending, guarded send
-returns `agent-blocked` and wake defers. Resolve attention only on a
-correlated decision, cancellation or terminal event.
-Automatic approval requires its own enforceable policy before enablement.
+The restricted profile reports the denial count and exposes no approve/deny
+controls. The bridge decides every permission request itself, when the
+request arrives, under the [scoped delivery policy](#scoped-delivery-policy):
+the recipient's own inbox read (described with the wake route above), the
+scoped delivery commands and, for N9, the [write approvals](#write-approvals).
+No request is left pending for an operator, so guarded send and wake never
+wait on an approval.
 
 ## Transcript and resume
 
@@ -481,7 +525,7 @@ standalone guarded send is enabled.
 | N6 Mailbox wake | M | Send one body-free wake per eligible generation to the exact idle recipient. Busy defers, and ambiguity retains the claim. | Deliver a test message, observe wake, and have the restricted recipient read its inbox. |
 | N7 Transcript read | L | Normalize synthetic provider rows into existing frames and pages. Verify wrong identity, unsafe path, partial or replaced file, and privacy canaries. | Ask real agy to produce a disposable two-turn transcript. Read its normalized frames through the authorized history route and verify diagnostic privacy. |
 | N8 Resume | M | Load the exact conversation once after verified stop. Refuse live writers, missing capability and ID mismatch. Replay creates no new turn. | Stop and resume a disposable session, verify continuity and exact-ID parity, then stop the new writer. |
-| N9 write-capable permission handling | Deferred | Requires a verified policy and authorization contract for approve/deny. Bind requests to the runtime and turn, and verify send refusal and wake deferral while pending. | Verify Console pending state and scoped approve/deny after approval of this slice. |
+| N9 write-capable permission handling | Implemented ([#4398](https://github.com/sympoies/nils-cli/issues/4398)) | Approve a non-`execute` write request only when every path resolves inside the workspace root or the private temporary directory; see [Write approvals](#write-approvals). | A disposable session edits a file in a scratch checkout and opens a draft PR through forge-cli. |
 
 ### Inventory dependencies
 
@@ -499,4 +543,4 @@ with what the slice withholds because of them.
 | N6 Mailbox wake | 3, 5, 9, 10 | Row 10 (supported per call): each inbox read needs a fresh `allow_once` and there is no persistent allow over ACP. Rows 5 and 9: the wake defers while the recipient is busy or uncertain and rides the single-writer path. |
 | N7 Transcript read | 8 | Row 8 is supported for append-only persistence, row types, identity and offsets, but partial write and compaction are unobserved: projection that depends on them is withheld and incomplete tails stay outside the cursor. |
 | N8 Resume | 2, 6, 9 | Row 2 (load supported): admitted for a managed resume of a stopped session. Row 9 (writer lock not supported by agy): agent-session enforces a cross-process writer lock instead. Row 6 (mode not persisted): mode is re-applied after load. `start --agent agy --resume`, restart, clear and automatic resume stay withheld. |
-| N9 write-capable permission handling (Deferred) | 3, 6, 10 | Row 6 (no enforceable write policy; mode not persisted) and row 10 (no persistent allow over ACP): every write-capable control stays withheld and the only grant remains the recipient's own inbox read. |
+| N9 write-capable permission handling | 3, 6, 10 | Row 6 (mode not persisted) and row 10 (no persistent allow over ACP) still hold: the profile stays `plan`, and each write is approved once, per request, under the [write approval](#write-approvals) path rules. |
