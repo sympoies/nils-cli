@@ -96,6 +96,7 @@ pub(super) fn export(
         start_resume::matching_sources(context, agent, &binding.provider_session_id, None)?;
     let unknown = || start_resume::refusal("resume-source-unknown");
     let mut selected_identity = None;
+    let mut selected_lineage = None;
     for record in &records {
         let verified = super::stop::VerifiedStoppedSource::observe(context, record, tmux)?;
         let identity = verified.identity;
@@ -122,6 +123,7 @@ pub(super) fn export(
                 return Err(cli_refusal(Refusal::AccountMismatch));
             }
             selected_identity = Some(identity);
+            selected_lineage = crate::lineage::MovedLineage::of(record);
         }
         let cwd = crate::resolve_cwd(Some(Path::new(&record.cwd))).map_err(|_| unknown())?;
         if sha256(cwd.as_os_str().as_encoded_bytes()) != selected.plan.source_checkout_sha256 {
@@ -145,6 +147,7 @@ pub(super) fn export(
         issued_at,
         expires_at,
         history,
+        lineage: selected_lineage,
     };
     let signed = verifier
         .sign_stop_proof(&proof, request.signing_key)

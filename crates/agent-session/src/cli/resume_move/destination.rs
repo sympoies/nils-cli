@@ -111,20 +111,14 @@ pub(super) struct Unlaunched {
     binding: Binding,
     source_generation: u64,
     session_id: String,
-    carried: Option<crate::lineage::MovedLineage>,
+    initial_lineage: Option<crate::InitialLineage>,
 }
 
 impl Unlaunched {
-    /// The source session's opener, parent and role for the moved session on
-    /// `machine`, from the verified plan.
-    pub(super) fn initial_lineage(
-        &self,
-        machine: &str,
-    ) -> Result<Option<crate::InitialLineage>, CliError> {
-        self.carried
-            .as_ref()
-            .map(|carried| carried.restore(machine))
-            .transpose()
+    /// The source session's opener, parent and role for the moved session,
+    /// restored from the verified stop proof before the move was admitted.
+    pub(super) fn take_initial_lineage(&mut self) -> Option<crate::InitialLineage> {
+        self.initial_lineage.take()
     }
 
     pub(super) fn lineage(&self) -> ResumeMoveLineage {
@@ -402,13 +396,20 @@ pub(super) fn admit(
         });
     }
     let proof = verified.proof.ok_or_else(proof_missing)?;
+    // An unusable lineage refuses the start before the writer is admitted.
+    let initial_lineage = proof
+        .record()
+        .lineage
+        .as_ref()
+        .map(|lineage| lineage.restore(&crate::board::machine_identity(None, context)))
+        .transpose()?;
     let history = proof.record().history.clone();
     let claude_target = verified.claude_target;
     let unlaunched = Unlaunched {
         binding: verified.ticket.record().binding.clone(),
         source_generation: proof.record().source_generation,
         session_id: request.managed_session_id(),
-        carried: verified.entry.plan.lineage.clone(),
+        initial_lineage,
     };
     let entry = entry_mut(&mut moves, request.move_id)?;
     entry.outcome = Outcome::WriterAdmitted;

@@ -211,12 +211,18 @@ A session that resumes another keeps its parent, its opener and its role.
   `created_at`, so it is a different session from the one archived: the
   children of the archived session are not moved to it. A coordinator role
   with a parent fails with `role-requires-root`.
-- **Resume-move.** The source host's `resume-move plan` carries the source
-  session's `lineage {opener, parent, role}` in the signed plan. The
-  destination creates the moved session with that opener, parent and role,
-  and `starter {"kind": "operator", "via": "cli"}`, both on the CLI start and
-  on a Console-relayed move. Both hosts must run a version with this field,
-  because the plan refuses unknown members.
+- **Resume-move.** `resume-move export` reads the stopped source session's
+  `lineage {opener, parent, role}` under the source locks and signs it into
+  the stop proof. The destination reads it only from the verified proof. It
+  validates the references and the role, and applies the coordinator rule
+  before the writer is admitted, so an unusable lineage refuses the start and
+  leaves the move abortable. It creates the moved session with that opener,
+  parent and role, and `starter {"kind": "operator", "via": "cli"}`, both on
+  the CLI start and on a Console-relayed move. A start with `--move-id` may
+  not pass `--parent`, `--no-parent`, `--role` or `--forge-initiator`
+  (`resume-move-lineage-from-source`); its work flags and launch origin still
+  apply. Both hosts must run a version with this field, because the stop proof
+  refuses unknown members.
 
 ## Changing the parent
 

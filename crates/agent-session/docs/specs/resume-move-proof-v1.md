@@ -21,7 +21,7 @@ duplicate fields, extra fields, and invalid field types refuse.
 | Schema and namespace | Signer | Payload fields in addition to `schema_version` and `binding` |
 | --- | --- | --- |
 | `agent-session.resume-move-ticket.v1` | Host B | `issued_at`, `expires_at` |
-| `agent-session.resume-move-stop-proof.v1` | Host A | `ticket_sha256`, `source_generation`, `account_binding_revision`, `source_checkout_sha256`, `stopped`, `issued_at`, `expires_at`, `history` |
+| `agent-session.resume-move-stop-proof.v1` | Host A | `ticket_sha256`, `source_generation`, `account_binding_revision`, `source_checkout_sha256`, `stopped`, `issued_at`, `expires_at`, `history`, and `lineage {opener, parent, role}` when the source session has lineage or a role |
 | `agent-session.resume-move-no-writer.v1` | Host B | `stop_proof_sha256`, `verdict` with the value `aborted_no_writer` |
 
 Every binding carries the following fields.
@@ -129,10 +129,7 @@ keep A fenced.
 with `cli.agent-session.resume-move-plan.v1`. Configure
 `AGENT_SESSION_RESUME_MOVE_HOST` with the source host's signing principal.
 Planning can run before the source stops and does not acquire a writer or
-resolve credentials. When the source session has lineage or a role, the plan
-also carries `lineage {opener, parent, role}`. The destination keeps them on
-the moved session; see
-[session lineage, Resume](session-lineage-work-v2.md#resume).
+resolve credentials.
 
 The plan returns the exact managed ID, incarnation and generation, provider
 conversation and settled account binding, source checkout digest, and file

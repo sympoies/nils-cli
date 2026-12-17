@@ -1,6 +1,6 @@
 //! The lineage and role a session passes on when another session continues
-//! it: a history archive for a history resume, and the signed plan of a
-//! resume-move (`session-lineage-work-v2`, "Resume").
+//! it: a history archive for a history resume, and the signed stop proof of
+//! a resume-move (`session-lineage-work-v2`, "Resume").
 
 use serde::{Deserialize, Serialize};
 
@@ -45,11 +45,11 @@ impl ArchivedLineage {
     }
 }
 
-/// The parent, opener and role a resume-move carries from the source session
-/// in its signed plan.
+/// The parent, opener and role a resume-move carries from the stopped source
+/// session in its signed stop proof.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct MovedLineage {
+pub struct MovedLineage {
     opener: Option<SessionRef>,
     parent: Option<SessionRef>,
     role: Option<String>,
@@ -67,14 +67,17 @@ impl MovedLineage {
         })
     }
 
-    /// The lineage of the moved session on `machine`.
+    /// The lineage of the moved session on `machine`. The references and
+    /// role are validated as a create body's are.
     pub(crate) fn restore(&self, machine: &str) -> Result<crate::InitialLineage, CliError> {
+        let checked =
+            |reference: &Option<SessionRef>| reference.clone().map(super::checked_ref).transpose();
         restore(
             machine,
             super::VIA_CLI,
-            self.opener.clone(),
-            self.parent.clone(),
-            self.role.clone(),
+            checked(&self.opener)?,
+            checked(&self.parent)?,
+            super::role_from_request(self.role.as_deref())?,
         )
     }
 }
