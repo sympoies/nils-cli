@@ -147,7 +147,7 @@ for policy requirements, supported runtimes, and retry backoff.
 
 ```bash
 agent-session work set <id> --issue sympoies/nils-cli#2040 --if-revision 1
-agent-session lineage adopt <child> --by <steward>   # successor becomes a child's parent
+agent-session lineage set-parent <child> --parent <successor> --if-revision 0  # hand a child to a successor
 agent-session lineage migrate --dry-run --format json # report the v1 -> v2 lineage conversion
 agent-session lineage migrate --format json           # back up, then convert v1 lineage records
 agent-session work-context status --format json
