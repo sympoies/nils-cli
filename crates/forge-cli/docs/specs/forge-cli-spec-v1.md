@@ -1754,8 +1754,10 @@ Two mechanisms harden this:
   `write_queue_job_invalid` and is not sent. It then re-authorizes from scratch as the
   stored principal for `api_write`, with fresh actor verification; the replaying
   process's own asserted principal does not apply. A refusal before any request is made
-  (session bound to another principal, `identity_session_principal_mismatch`, a missing
-  credential or any other `identity_*` refusal) is `skipped`: the job stays pending.
+  that clears by itself (a session bound to another principal, a missing credential or
+  session binding, an unavailable actor probe or audit stream, a missing backend) is
+  `skipped`: the job stays pending. Any other refusal, including one raised after the
+  request ran and a permanent policy denial, fails the job so it is never sent twice.
 
   Outcomes are `succeeded`, `failed` (with the error kind) and `rate_limited_again`. A
   job that is limited again returns to `pending` with a new `not_before` and `attempts`
