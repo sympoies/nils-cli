@@ -777,6 +777,158 @@ fn fold_refuses_each_new_placeholder_shape_until_its_evidence_is_real() {
     assert!(repo.root.join("docs/devlog/2020-04.md").exists());
 }
 #[test]
+fn check_and_fold_refuse_comment_only_list_items() {
+    let repo = Repo::new();
+    // Fragments with real evidence pass while the placeholder set below is
+    // absent.
+    new(&repo.root, "Real", "2020-04-20", "real");
+    success(&repo.root, &["check"]);
+    // Review finding F1: a comment-only Evidence bullet leaves a bare list
+    // marker once the comment is stripped. The marker is not evidence, so
+    // every marker shape the scanner treats as a list item is refused like an
+    // empty section.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-28-comment-item-dash.md"),
+        "## 2020-04-28 - Comment item dash\n\
+         <!-- devlog-id: 2020-04-28-comment-item-dash -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-29-comment-item-star.md"),
+        "## 2020-04-29 - Comment item star\n\
+         <!-- devlog-id: 2020-04-29-comment-item-star -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         * <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-30-comment-item-ordered.md"),
+        "## 2020-04-30 - Comment item ordered\n\
+         <!-- devlog-id: 2020-04-30-comment-item-ordered -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         1. <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    // The check refuses every bare-marker shape by name ...
+    let out = run(&repo.root, true, &["--format", "json", "check"]);
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-28-comment-item-dash.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-29-comment-item-star.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-30-comment-item-ordered.md",
+    );
+    // ... and so does the fold, which names the first offending fragment and
+    // writes no month file.
+    let out = run(&repo.root, true, &["fold"]);
+    assert_eq!(out.status.code(), Some(65));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("2020-04-28-comment-item-dash.md"),
+        "fold refusal should name the first bare marker: {stderr}"
+    );
+    assert!(
+        !repo.root.join("docs/devlog/2020-04.md").exists(),
+        "a refused fold must not write a month file"
+    );
+}
+#[test]
+fn check_and_fold_accept_fenced_comment_example_before_evidence() {
+    let repo = Repo::new();
+    // The writer seeds docs/devlog/pending so the hand-written fragment below
+    // has a directory to land in.
+    new(&repo.root, "Real", "2020-04-20", "real");
+    // Review finding F3: a fenced example under Why / context quotes a literal
+    // comment opener. The delimiters inside the fence are example content, not
+    // comment spans, so the scan keeps them and the real Evidence below the
+    // fence still reads as content.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-28-fenced-example.md"),
+        "## 2020-04-28 - Fenced comment example\n\
+         <!-- devlog-id: 2020-04-28-fenced-example -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed. The refused shape, quoted as an example:\n\
+         \n\
+         ~~~html\n\
+         <!-- recorded nothing\n\
+         ~~~\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - Ran the gate.\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    success(&repo.root, &["check"]);
+    success(&repo.root, &["fold"]);
+    assert!(repo.root.join("docs/devlog/2020-04.md").exists());
+}
+#[test]
 fn merge_keeps_one_sided_corrections_and_refuses_incompatible_corrections() {
     let repo = Repo::new();
     new(&repo.root, "Original", "2020-04-20", "original");

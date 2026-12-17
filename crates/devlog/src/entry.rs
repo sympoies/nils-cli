@@ -62,7 +62,11 @@ pub(crate) fn evidence_is_placeholder(text: &str) -> bool {
         if !in_evidence {
             continue;
         }
-        let line = line.trim();
+        // Removing a comment can leave a bare list marker ("- ", "* ",
+        // "1. "), which is not evidence. Strip the marker before the empty
+        // test — on the untrimmed line, so the marker's own space is still
+        // present — so a comment-only bullet reads as an empty section.
+        let line = strip_list_marker(line).trim();
         if line.is_empty() {
             continue;
         }
@@ -83,7 +87,14 @@ pub(crate) fn evidence_is_placeholder(text: &str) -> bool {
 /// placeholder bullet. The spans are removed rather than blanked to spaces
 /// because a removed comment leaves its surrounding newlines in place, which
 /// keeps every other line's content unchanged.
+///
+/// Fences are identified first: a `<!--` inside a fenced block quotes the
+/// delimiters as example content and never opens a span, so an example under
+/// Why / context cannot hide the Evidence below it. A span opened outside a
+/// fence still runs to its `-->` across any fence lines it crosses, because
+/// the comment renders as nothing either way.
 fn strip_html_comments(text: &str) -> String {
+    let fences = fenced_byte_ranges(text);
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
@@ -98,7 +109,11 @@ fn strip_html_comments(text: &str) -> String {
                 index = cursor;
                 continue;
             }
-        } else if bytes[index..].starts_with(b"<!--") {
+        } else if bytes[index..].starts_with(b"<!--")
+            && !fences
+                .iter()
+                .any(|(start, end)| *start <= index && index < *end)
+        {
             out.push_str(&text[cursor..index]);
             in_comment = true;
             comment_start = index;
@@ -114,6 +129,40 @@ fn strip_html_comments(text: &str) -> String {
     };
     out.push_str(&text[cursor..tail]);
     out
+}
+
+/// The byte range of every fenced block in `text`, from the first byte of
+/// the opening delimiter line up to the first byte of the line after the
+/// closing delimiter line (or the end of the text when the fence is never
+/// closed).
+///
+/// The ranges come from [`crate::model::structural_line_mask`] so every pass
+/// shares one fence rule: a delimiter quoted inside a fence is an example,
+/// and the comment scan must not read one as a live span opener.
+fn fenced_byte_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mask = crate::model::structural_line_mask(text.lines());
+    let mut ranges = Vec::new();
+    let mut start = None;
+    let mut offset = 0;
+    for (index, line) in text.lines().enumerate() {
+        if !mask[index] {
+            start.get_or_insert(offset);
+        } else if let Some(begin) = start.take() {
+            ranges.push((begin, offset));
+        }
+        offset += line.len();
+        // Step over the line terminator, which `lines()` does not include.
+        if text.as_bytes().get(offset) == Some(&b'\r') {
+            offset += 1;
+        }
+        if text.as_bytes().get(offset) == Some(&b'\n') {
+            offset += 1;
+        }
+    }
+    if let Some(begin) = start {
+        ranges.push((begin, text.len()));
+    }
+    ranges
 }
 
 /// Whether a bullet line is exactly the `TODO` placeholder `render` emits,
