@@ -45,6 +45,7 @@ Runs the full CI/parity checks from DEVELOPMENT.md:
   - bash scripts/ci/tests/prepare-release-bump.test.sh
   - python3 scripts/ci/tests/merge-lcov.test.py
   - bash scripts/ci/tests/prune-corrupt-profraw.test.sh
+  - bash scripts/ci/tests/partition-report-switch.test.sh
   - bash scripts/ci/test-stale-audit.sh --strict
   - bash scripts/ci/file-size-audit.sh --strict
   - bash scripts/ci/docs-prose-audit.sh --strict
@@ -94,6 +95,10 @@ Environment:
     target/coverage/lcov.info. No audit, script test, fmt, clippy, doc test or
     coverage floor runs: the caller runs those elsewhere and merges the
     partitions' reports with scripts/ci/merge-lcov.py, which enforces the floor.
+  NILS_CLI_SKIP_PARTITION_REPORT=1
+    With NILS_CLI_NEXTEST_PARTITION, skip the profraw prune and the LCOV
+    report, for a caller that never consumes the partition's LCOV. No
+    target/coverage/lcov.info is written. Default: 0 (report runs).
 
 Exit codes:
   0  all checks passed
@@ -203,9 +208,13 @@ if [[ -n "${NILS_CLI_NEXTEST_PARTITION:-}" ]]; then
   # instead of failing the lane after every test passed.
   run_test cargo llvm-cov nextest --profile ci --workspace --no-fail-fast \
     --partition "$NILS_CLI_NEXTEST_PARTITION" --no-report
-  run bash scripts/ci/prune-corrupt-profraw.sh \
-    "${CARGO_LLVM_COV_TARGET_DIR:-${CARGO_TARGET_DIR:-target}/llvm-cov-target}"
-  run cargo llvm-cov report --lcov --output-path target/coverage/lcov.info
+  if [[ "${NILS_CLI_SKIP_PARTITION_REPORT:-0}" == "1" ]]; then
+    echo "skip: prune and cargo llvm-cov report (NILS_CLI_SKIP_PARTITION_REPORT=1)"
+  else
+    run bash scripts/ci/prune-corrupt-profraw.sh \
+      "${CARGO_LLVM_COV_TARGET_DIR:-${CARGO_TARGET_DIR:-target}/llvm-cov-target}"
+    run cargo llvm-cov report --lcov --output-path target/coverage/lcov.info
+  fi
   echo "ok: nextest partition $NILS_CLI_NEXTEST_PARTITION passed"
   exit 0
 fi
@@ -241,6 +250,7 @@ run bash scripts/ci/tests/test-env-isolation-guard.test.sh
 run python3 scripts/ci/tests/gate-reports.test.py
 run python3 scripts/ci/tests/merge-lcov.test.py
 run bash scripts/ci/tests/prune-corrupt-profraw.test.sh
+run bash scripts/ci/tests/partition-report-switch.test.sh
 run python3 scripts/ci/assert-import-audit.py
 run python3 scripts/ci/tests/assert-import-audit.test.py
 run python3 scripts/ci/tests/merge-plan-ci.test.py

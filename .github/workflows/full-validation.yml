@@ -483,6 +483,9 @@ jobs:
           NILS_CLI_RUNNER_MAX: "2"
           NILS_CLI_TEST_RUNNER: llvm-cov
           NILS_CLI_NEXTEST_PARTITION: count:${{ matrix.partition }}/2
+          # The partition LCOV is neither uploaded nor merged for an ordinary
+          # merge group, so skip the report that produces it.
+          NILS_CLI_SKIP_PARTITION_REPORT: ${{ inputs.macos_partitions_only && '1' || '0' }}
           # A skip here would mean a lane that builds every binary lost coverage
           # silently; make it fatal instead. See `bin::sibling_or_skip`.
           NILS_TEST_REQUIRE_SIBLING_BINS: "1"
