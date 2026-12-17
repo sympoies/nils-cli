@@ -483,6 +483,9 @@ fn relay_operation(
             "a service start names a parent or no_parent, not both",
         ));
     }
+    if let Some(parent) = &parent {
+        lineage::require_depth_under(context, parent)?;
+    }
     lineage::require_root_for_role(role.as_deref(), !no_parent)?;
     let child = child_session(
         &config.machine,
@@ -499,11 +502,16 @@ fn relay_operation(
     if !Receipt::exists(context, &origin, operation_id)? {
         require_live(expires_at, entry.max_lifetime_seconds)?;
     }
-    let fingerprint = json!({
+    let mut fingerprint = json!({
         "operation_id": operation_id, "owner": request.owner, "machine": machine,
         "expires_at": expires_at, "session": session, "no_parent": no_parent,
-        "parent": parent, "role": role, "work": work.to_request_json()
+        "role": role, "work": work.to_request_json()
     });
+    // A request without a parent keeps the fingerprint an earlier version
+    // admitted, so its plain retry still replays.
+    if let Some(parent) = &parent {
+        fingerprint["parent"] = json!(parent);
+    }
     let (mut receipt, submit) =
         Receipt::begin(context, &origin, operation_id, &fingerprint, machine)?;
     if !submit {

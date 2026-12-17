@@ -46,14 +46,13 @@ impl ParentArgs {
     }
 }
 
-/// The lineage of an operator start under `parent`: nothing opened the new
-/// session. The new session may be at most 64 deep.
-pub(super) fn operator_seed(
+/// A new session under `parent` may be at most 64 deep. A parent that does
+/// not resolve here counts as a root.
+pub(crate) fn require_depth_under(
     context: &CliContext,
-    machine: &str,
-    parent: SessionRef,
-) -> Result<LineageSeed, CliError> {
-    let depth = super::depth_of(context, &parent) + 1;
+    parent: &SessionRef,
+) -> Result<(), CliError> {
+    let depth = super::depth_of(context, parent) + 1;
     if depth > MAX_DEPTH {
         return Err(CliError::usage(
             LINEAGE_DEPTH_EXCEEDED,
@@ -61,6 +60,17 @@ pub(super) fn operator_seed(
             Some(json!({ "parent": parent.session_id, "depth": depth })),
         ));
     }
+    Ok(())
+}
+
+/// The lineage of an operator start under `parent`: nothing opened the new
+/// session.
+pub(super) fn operator_seed(
+    context: &CliContext,
+    machine: &str,
+    parent: SessionRef,
+) -> Result<LineageSeed, CliError> {
+    require_depth_under(context, &parent)?;
     Ok(LineageSeed::under(
         machine,
         parent,
