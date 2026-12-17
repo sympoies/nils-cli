@@ -24,7 +24,7 @@ mod set_parent;
 pub(crate) use archived::ArchivedLineage;
 pub use migrate::MigrateArgs;
 pub use named_parent::ParentArgs;
-pub(crate) use named_parent::require_relay_own;
+pub(crate) use named_parent::{require_depth_under, require_relay_own};
 pub use set_parent::SetParentArgs;
 
 pub(crate) const LINEAGE_SCHEMA: &str = "agent-session.session-lineage.v2";

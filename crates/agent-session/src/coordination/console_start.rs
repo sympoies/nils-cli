@@ -197,6 +197,7 @@ fn forwarded(code: Option<&str>, message: &Value) -> CliError {
         | "role-invalid"
         | "role-requires-root"
         | "lineage-invalid"
+        | "lineage-depth-exceeded"
         | "lineage-parent-mismatch"
         | "work-ref-invalid"
         | "workspace-invalid"
@@ -1107,6 +1108,7 @@ mod tests {
             "role-invalid",
             "role-requires-root",
             "lineage-invalid",
+            "lineage-depth-exceeded",
             "lineage-parent-mismatch",
             "work-ref-invalid",
         ] {

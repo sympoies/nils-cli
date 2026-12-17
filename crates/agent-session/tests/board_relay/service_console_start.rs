@@ -1101,3 +1101,76 @@ fn service_start_names_a_parent_and_keeps_it_in_the_replay_identity() {
         parent
     );
 }
+
+#[test]
+fn service_start_refuses_a_parent_already_64_deep() {
+    let fixture = Fixture::new();
+    // d0 is a root and d{n} is n deep, all on the relaying daemon's machine.
+    let sessions = fixture.state_dir.join("sessions");
+    let template: Value = serde_json::from_slice(
+        &fs::read(sessions.join(SESSION).join("session.json")).expect("record"),
+    )
+    .expect("record json");
+    let reference = |id: &str| json!({"machine": MACHINE, "session_id": id, "session_created_at": template["created_at"]});
+    for depth in 0..=64 {
+        let id = format!("d{depth}");
+        let mut record = template.clone();
+        record["id"] = json!(id);
+        record["tmux_session"] = json!(format!("chain-{id}"));
+        record.as_object_mut().unwrap().remove("runtime");
+        let parent = (depth > 0).then(|| reference(&format!("d{}", depth - 1)));
+        record["lineage"] = json!({
+            "schema_version": "agent-session.session-lineage.v2", "machine": MACHINE,
+            "opener": parent, "parent": parent, "parent_revision": 0,
+            "starter": {"kind": "operator", "via": "cli"},
+        });
+        private_dir(&sessions.join(&id));
+        private_file(
+            &sessions.join(&id).join("session.json"),
+            &serde_json::to_vec(&record).unwrap(),
+        );
+    }
+    let aggregator = Aggregator::start();
+    let admission = Admission::new(&fixture);
+    let _serve = admission.serve(&fixture, &aggregator);
+    let credential = admission.credential.to_str().unwrap();
+    let expiry = at(600);
+    let start = |parent: &str| {
+        let operation = new_operation();
+        fixture.start_via_console(
+            &[
+                "--agent",
+                "claude",
+                "--service",
+                SERVICE,
+                "--service-generation",
+                GENERATION,
+                "--credential-file",
+                credential,
+                "--owner",
+                OWNER,
+                "--machine",
+                MACHINE,
+                "--expires-at",
+                &expiry,
+                "--operation-id",
+                &operation,
+                "--format",
+                "json",
+                "--parent",
+                parent,
+            ],
+            false,
+        )
+    };
+    let output = start("d64");
+    assert_eq!(output.code, 64, "{}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["error"]["code"],
+        "lineage-depth-exceeded"
+    );
+    assert_eq!(creates(&aggregator), 0);
+    created(&aggregator, "deep-child");
+    let output = start("d63");
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+}

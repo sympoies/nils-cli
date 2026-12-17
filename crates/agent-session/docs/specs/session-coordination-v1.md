@@ -701,7 +701,10 @@ body rejects unknown members:
 parent: a root, or, when the request names `parent` (`{machine, session_id, session_created_at}`
 with an optional `session_incarnation`), a session under that parent. The service is an
 operator-level principal, so it may name any parent; `parent` with `no_parent: true` is
-`console-start-service-invalid`, and a malformed reference is `lineage-invalid`. On the CLI,
+`console-start-service-invalid`, and a malformed reference is `lineage-invalid`. A parent that this
+daemon holds must not already be 64 deep (`lineage-depth-exceeded`), checked before any receipt or
+network call; a parent on another machine counts as a root here. The replay fingerprint includes
+`parent` only when the request names one. On the CLI,
 `start --via-console --service ... --parent SESSION` names it, with `--parent-machine` and
 `--parent-created-at` for a parent on another machine. Optional `no_parent`, `role`, and `work` use
 the direct start validation; work resolves without a parent. A reconcile body is exactly `service_id`, `service_generation`, `owner`,
