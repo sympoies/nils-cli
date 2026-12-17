@@ -369,6 +369,9 @@ pub struct StartArgs {
     #[arg(long)]
     pub no_parent: bool,
 
+    #[command(flatten)]
+    pub parent: crate::lineage::ParentArgs,
+
     /// Configurable launch role; stored once and never inherited. A coordinator requires a root.
     #[arg(long, value_name = "ROLE")]
     pub role: Option<String>,

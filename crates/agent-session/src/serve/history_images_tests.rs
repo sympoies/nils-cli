@@ -353,6 +353,7 @@ async fn history_attachment_reads_check_live_and_archived_session_identity() {
         created_at: "2026-10-16T00:00:00Z".into(),
         updated_at: "2026-10-16T00:00:00Z".into(),
         archived_at: "2026-10-16T00:00:00Z".into(),
+        hierarchy: Default::default(),
     };
     fs::remove_file(state_dir.join("sessions/archived/session.json")).unwrap();
     provider_history::write_archive(&archives, &archive)

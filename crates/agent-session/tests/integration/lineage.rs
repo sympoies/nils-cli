@@ -844,6 +844,9 @@ fn session_started_root_keeps_the_launch_initiator_only_with_a_role() {
 #[path = "lineage/migrate.rs"]
 mod migrate;
 
+#[path = "lineage/start_parent.rs"]
+mod start_parent;
+
 #[path = "lineage/set_parent.rs"]
 mod set_parent;
 
