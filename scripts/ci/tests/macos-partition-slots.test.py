@@ -20,13 +20,14 @@ class MacosPartitionSlots(unittest.TestCase):
         for name in ('NILS_CLI_RUNNER_MAX', 'CARGO_BUILD_JOBS'):
             self.assertIn(f'          {name}: {SELECT}\n', step)
 
-    def test_seat_value_is_defined_once_and_at_least_two(self):
+    def test_seat_value_is_defined_once_as_eight(self):
         values = re.findall(r'^  NILS_MACOS_SELF_HOSTED_SLOTS: "(\d+)"$', WORKFLOW, re.M)
-        self.assertEqual(len(values), 1)
-        self.assertGreaterEqual(int(values[0]), 2)
+        self.assertEqual(values, ['8'])
 
-    def test_retry_partitions_reuse_the_same_steps(self):
-        self.assertIn('steps: *macos_partition_steps', WORKFLOW)
+    def test_every_retry_wave_reuses_the_partition_steps(self):
+        for job in ('test_macos_partition_retry', 'test_macos_partition_retry2', 'test_macos_partition_retry3'):
+            body = WORKFLOW.split(f'\n  {job}:\n', 1)[1].split('\n  macos_', 1)[0]
+            self.assertIn('    steps: *macos_partition_steps\n', body, job)
 
 
 if __name__ == '__main__':
