@@ -151,3 +151,84 @@ async fn autonomous_permission_outside_a_turn_is_rejected_and_audited() {
     assert_eq!(row["reason"], "outside-active-turn");
     assert!(!audit.contains("synthetic-command"));
 }
+
+#[tokio::test]
+async fn autonomous_repair_refuses_idle_permission_queue_before_a_prompt() {
+    for initial in [true, false] {
+        let root = nils_test_support::tempdir::ScopedTempDir::new();
+        let context = crate::CliContext {
+            state_dir: root.path().join("state"),
+            host: None,
+        };
+        let policy = Policy::load(
+            &context,
+            "fixture",
+            root.path(),
+            None,
+            LaunchProfile::Autonomous,
+        )
+        .unwrap();
+        let frame: Value =
+            serde_json::from_str(&crate::agy::wake_tests::permission_request("pwd")).unwrap();
+        let conversation = frame["params"]["sessionId"].as_str().unwrap();
+        let (sender, mut frames) = mpsc::channel(1);
+        sender.send(Ok(frame.clone())).await.unwrap();
+        drop(sender);
+        let (_commands, receive) = mpsc::channel(1);
+        let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
+        let tracker = crate::agy::turn::Tracker::new(conversation, view);
+        let mut turns = Turns::new(tracker, receive, Box::new(|_| true));
+        let mut input = Vec::new();
+        if !initial {
+            // Model a send selected before an idle frame already in the reader's queue.
+            let (reply, _result) = tokio::sync::oneshot::channel();
+            turns
+                .command(
+                    &mut input,
+                    conversation,
+                    crate::agy::turn::Command::Send {
+                        text: "fixture".into(),
+                        reply,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let _ = drain(
+            &mut input,
+            &mut frames,
+            conversation,
+            "default",
+            &mut turns,
+            initial.then_some("fixture"),
+            &policy,
+        )
+        .await;
+        let response = input
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .find(|row| row["id"] == frame["id"])
+            .unwrap();
+        assert_eq!(response["result"]["outcome"]["optionId"], "reject");
+    }
+}
+
+#[tokio::test]
+async fn autonomous_repair_refuses_conflicting_mode_before_setup_ack() {
+    let payload = concat!(
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fixture","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fixture","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","type":"select","currentValue":"auto"}]}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":5,"result":{}}"#,
+        "\n",
+    );
+    let mut output = BufReader::new(std::io::Cursor::new(payload.as_bytes()));
+    let mut policy = Policy::deny_all();
+    policy.profile = LaunchProfile::Autonomous;
+    let result = select_mode(&mut Vec::new(), &mut output, &policy, "fixture", "default").await;
+    assert_eq!(
+        result.as_ref().err().map(CliError::code),
+        Some("agy-autonomous-mode-unverified"),
+    );
+}

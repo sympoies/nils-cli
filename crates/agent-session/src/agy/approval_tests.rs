@@ -258,3 +258,37 @@ fn autonomous_execute_requires_understood_attributable_auditable_requests() {
     std::fs::create_dir(&path).unwrap();
     assert_eq!(policy.decide(&request, conversation), None);
 }
+
+#[test]
+fn autonomous_repair_refuses_symlinked_cwd_and_unverified_tmpdir() {
+    let lock = nils_test_support::GlobalStateLock::new();
+    let root = nils_test_support::tempdir::ScopedTempDir::new();
+    let outside = nils_test_support::tempdir::ScopedTempDir::new();
+    let _tmp = nils_test_support::EnvGuard::set(&lock, "TMPDIR", outside.path().to_str().unwrap());
+    let root = root.path().canonicalize().unwrap();
+    let outside = outside.path().canonicalize().unwrap();
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let context = crate::CliContext {
+        state_dir: root.join("state"),
+        host: None,
+    };
+    let policy = super::approval::Policy::load(
+        &context,
+        "fixture",
+        &root,
+        None,
+        super::LaunchProfile::Autonomous,
+    )
+    .unwrap();
+    let request = super::wake_tests::permission_request("pwd");
+    for cwd in [&link, &outside] {
+        let mut request: serde_json::Value = serde_json::from_str(&request).unwrap();
+        request["params"]["toolCall"]["rawInput"]["Cwd"] = serde_json::json!(cwd);
+        assert_eq!(
+            policy.decide(&request, request["params"]["sessionId"].as_str().unwrap()),
+            None,
+            "{cwd:?}"
+        );
+    }
+}

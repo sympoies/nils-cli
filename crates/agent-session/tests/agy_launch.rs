@@ -37,8 +37,14 @@ impl Scenario {
     }
 
     fn command(&self, args: &[&str]) -> Output {
-        self.fixture
-            .command(nils_test_support::bin::resolve("agent-session"))
+        self.process(args).output().unwrap()
+    }
+
+    fn process(&self, args: &[&str]) -> std::process::Command {
+        let mut command = self
+            .fixture
+            .command(nils_test_support::bin::resolve("agent-session"));
+        command
             .env("PATH", "/usr/bin:/bin")
             .env("AGENT_HOME", self.fixture.temp_dir().join("agent-home"))
             .env("AGENT_SESSION_TMUX_BIN", &self.tmux)
@@ -46,9 +52,8 @@ impl Scenario {
             .arg("--state-dir")
             .arg(self.fixture.temp_dir().join("state"))
             .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        command
     }
 
     fn start(&self, cwd: &Path) -> Output {
@@ -757,5 +762,63 @@ fn autonomous_profile_is_bound_to_direct_agy_start() {
         "json",
     ]);
     assert_autonomous_refusal(&output, "launch-env-key-refused");
+    assert!(!f.version_marker().exists());
+}
+
+#[test]
+fn autonomous_repair_refuses_workspace_executables_before_probes() {
+    for selector in ["AGENT_SESSION_AGY_BIN", "PATH"] {
+        let f = Scenario::new();
+        let (workspace, _) = git_checkout(&f);
+        let candidate = workspace.join("agy");
+        fs::copy(&f.agent, &candidate).unwrap();
+        let value = if selector == "PATH" {
+            format!("{}:/usr/bin:/bin", workspace.display())
+        } else {
+            candidate.to_string_lossy().into_owned()
+        };
+        let output = f
+            .process(&[
+                "start",
+                "--agent",
+                "agy",
+                "--agy-profile",
+                "autonomous",
+                "--cwd",
+                workspace.to_str().unwrap(),
+                "--format",
+                "json",
+            ])
+            .env(selector, value)
+            .output()
+            .unwrap();
+        assert_autonomous_refusal(&output, "agy-autonomous-executable-untrusted");
+        assert!(!f.version_marker().exists(), "{selector}");
+    }
+}
+
+#[test]
+fn autonomous_repair_refuses_home_and_a_checkout_containing_home() {
+    let f = Scenario::new();
+    assert_autonomous_refusal(
+        &autonomous_start(&f, &f.fixture.temp_dir().join("home")),
+        "agy-autonomous-config-unverified",
+    );
+    assert!(!f.version_marker().exists());
+
+    let f = Scenario::new();
+    let cwd = f.fixture.temp_dir();
+    let status = f
+        .fixture
+        .command("git")
+        .current_dir(cwd)
+        .args(["init", "-q"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_autonomous_refusal(
+        &autonomous_start(&f, cwd),
+        "agy-autonomous-config-unverified",
+    );
     assert!(!f.version_marker().exists());
 }
