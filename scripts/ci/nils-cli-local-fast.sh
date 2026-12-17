@@ -631,8 +631,16 @@ echo "LOCAL_FAST_TEST_RUNNER=$test_runner"
 
 # Lanes sharing one cargo target directory can replace the executables under
 # test mid-run (#2697). Record them once built; fail clearly if they change.
+# A managed worktree's recorded build directory belongs to that worktree alone
+# (#4354): a rewrite there is an in-gate relink (a build script rerun between
+# snapshot and verify), reported per step instead of refused.
 target_guard_snapshot_file="$(mktemp)"
 trap 'rm -f "$target_guard_snapshot_file"' EXIT
+
+target_guard_worktree_build_dir=''
+if command -v git-cli >/dev/null 2>&1; then
+  target_guard_worktree_build_dir="$(git-cli worktree go "$repo_root" --build 2>/dev/null || true)"
+fi
 
 target_guard_snapshot() {
   # shellcheck source=scripts/ci/lib/cargo-target-dir.sh
@@ -652,12 +660,21 @@ guarded_test() {
   fi
 }
 
-target_guard_verify() {
+# Verify after each test step so a replacement is attributed to the step whose
+# window it appeared in. A failed test exits with its own status after an
+# informational guard report; otherwise the guard verdict stands.
+target_guard_step_verify() {
+  local step="$1"
+  local -a guard=(python3 scripts/ci/lib/target_guard.py verify
+    "$target_guard_snapshot_file" --step "$step")
+  if [[ -n "$target_guard_worktree_build_dir" ]]; then
+    guard+=(--worktree-build-dir "$target_guard_worktree_build_dir")
+  fi
   if [[ "$target_guard_test_status" -ne 0 ]]; then
-    python3 scripts/ci/lib/target_guard.py verify "$target_guard_snapshot_file" || true
+    "${guard[@]}" || true
     exit "$target_guard_test_status"
   fi
-  run python3 scripts/ci/lib/target_guard.py verify "$target_guard_snapshot_file"
+  run "${guard[@]}"
 }
 
 run cargo fmt --all -- --check
@@ -675,8 +692,9 @@ if [[ "$mode" == "workspace" ]]; then
   # so concurrent readers see a stable inode. Bounded, so it is not a leak.
   guarded_test bash scripts/ci/tempdir-leak-probe.sh --allow 'git-cli-test-worker.*' \
     -- --profile ci --workspace
+  target_guard_step_verify 'workspace suite (tempdir-leak probe)'
   guarded_test cargo test --workspace --doc
-  target_guard_verify
+  target_guard_step_verify 'workspace doc tests'
   # Re-run the representative tests under a poisoned environment (every home and
   # config variable pointing at a sentinel directory) and fail if any sentinel
   # changes; see docs/specs/test-environment-isolation-policy.md.
@@ -712,13 +730,15 @@ for package in ${packages[@]+"${packages[@]}"}; do
   target_guard_snapshot
   if [[ "$test_runner" == "nextest" ]]; then
     guarded_test cargo nextest run --profile ci -p "$package"
+    target_guard_step_verify "tests ($package)"
     if package_has_doctest "$package"; then
       guarded_test cargo test -p "$package" --doc
+      target_guard_step_verify "doc tests ($package)"
     fi
   else
     guarded_test cargo test -p "$package"
+    target_guard_step_verify "tests ($package)"
   fi
-  target_guard_verify
 done
 
 echo "ok: local-fast package checks passed (${#packages[@]} package(s))"

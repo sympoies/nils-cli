@@ -6,6 +6,13 @@ gate is testing, so a product test fails against code from another worktree
 (sympoies/nils-cli#2697). `snapshot` records the executables a gate built;
 `verify` fails with a "shared target replaced" error when any was rewritten or
 removed since.
+
+A `CARGO_TARGET_DIR` equal to the recorded build directory of the current
+managed worktree belongs to that worktree alone (sympoies/nils-cli#4354): a
+rewrite there is an in-gate relink (a build script rerun between snapshot and
+verify), so `verify --worktree-build-dir <dir>` reports the rewritten paths and
+the gate step (`--step`) as a warning, refreshes its baseline, and lets the run
+continue.
 """
 import argparse
 import json
@@ -62,7 +69,28 @@ def verify(args):
         if current.get(path) != identity)
     if not changed:
         return 0
+    owned = (args.worktree_build_dir is not None
+             and target_dir.resolve() == Path(args.worktree_build_dir).resolve())
+    if owned:
+        # #4354: only this worktree builds into its recorded build directory,
+        # so the rewrite is an in-gate relink. Report it, refresh the baseline
+        # so later steps stay attributable, and let the run continue.
+        print(f'warning: executables rewritten in the worktree-owned target '
+              f'during the gate: {target_dir}', file=sys.stderr)
+        if args.step:
+            print(f'changed during gate step: {args.step}', file=sys.stderr)
+        print('The target is the recorded build directory of this managed worktree, '
+              'allocated to this worktree alone; the rewrites are in-gate rebuilds, '
+              'not another lane building into it.', file=sys.stderr)
+        for path in changed:
+            state = 'removed' if path not in current else 'replaced'
+            print(f'  {state}: {path}', file=sys.stderr)
+        Path(args.snapshot).write_text(json.dumps(
+            {'target_dir': record['target_dir'], 'executables': current}, sort_keys=True))
+        return 0
     print(f'error: shared target replaced during the gate: {target_dir}', file=sys.stderr)
+    if args.step:
+        print(f'changed during gate step: {args.step}', file=sys.stderr)
     print('Executables built by this gate were rewritten or removed, so test results '
           'may not reflect this head. Rerun with a CARGO_TARGET_DIR no other lane '
           'builds into.', file=sys.stderr)
@@ -79,8 +107,12 @@ def main():
     snap.add_argument('--target-dir', required=True)
     snap.add_argument('--out', required=True)
     snap.set_defaults(func=snapshot)
-    check = commands.add_parser('verify', help='fail if a snapshotted executable changed')
+    check = commands.add_parser('verify', help='report or fail on a snapshotted executable change')
     check.add_argument('snapshot')
+    check.add_argument('--step', help='gate step whose window this verify covers; named in the report')
+    check.add_argument('--worktree-build-dir',
+                       help='recorded build directory of the current managed worktree; a target '
+                            'directory equal to it is worktree-owned and not refused on replacement')
     check.set_defaults(func=verify)
     args = parser.parse_args()
     sys.exit(args.func(args))

@@ -118,6 +118,30 @@ class LocalFastTargetGuardTest(unittest.TestCase):
             cwd=REPO, env=env, text=True, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, check=False)
 
+    def write_fake_git_cli(self, build_dir):
+        # Stand in for `git-cli worktree go <path> --build`, which prints the
+        # recorded build directory of a managed worktree.
+        git_cli = self.root / 'bin' / 'git-cli'
+        git_cli.write_text("#!/bin/sh\nprintf '%s\\n' '" + str(build_dir) + "'\n")
+        git_cli.chmod(0o755)
+
+    def test_replaced_binary_in_worktree_owned_target_is_reported_but_not_refused(self):
+        # #4354: the recorded build directory of a managed worktree belongs to
+        # that worktree alone; an in-gate relink is reported per step, not refused.
+        self.write_fake_git_cli(self.env['CARGO_TARGET_DIR'])
+        result = self.run_local_fast(LOCAL_FAST_TEST_REPLACE='1')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('worktree-owned target', result.stdout)
+        self.assertIn('debug/agent-session', result.stdout)
+        self.assertIn('tests (nils-agent-session)', result.stdout)
+
+    def test_replaced_binary_with_another_worktrees_build_dir_is_still_refused(self):
+        self.write_fake_git_cli(self.root / 'another-build')
+        result = self.run_local_fast(LOCAL_FAST_TEST_REPLACE='1')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('shared target replaced', result.stdout)
+        self.assertIn('debug/agent-session', result.stdout)
+
     def test_unreplaced_target_passes(self):
         result = self.run_local_fast()
         self.assertEqual(result.returncode, 0, result.stdout)
