@@ -132,34 +132,75 @@ test('a second capacity miss fails with an exhausted retry summary', async () =>
 const selection = ['self-hosted', 'macOS', 'ARM64', 'nils-macos'];
 const runner = JSON.stringify(selection);
 
-test('a selected self-hosted runner keeps the hosted validation result and single retry', async () => {
-  const missed = { ...unacquired(), labels: selection,
-    annotations: undefined };
-  const passed = { ...missed, name: 'full_validation / test_macos_partition (1/2)', conclusion: 'success' };
-  const selectedClippy = { ...clippy, labels: selection };
-  const success = apiFixture([selectedClippy, passed, { ...missed, conclusion: 'success' }]);
+// Wave 0 puts partition 2 on the selected runner (the self-hosted seat) and the
+// rest on hosted; each retry wave moves a job to the other pool.
+const partitionJob = (number, labels, extra = {}) => ({ ...unacquired(),
+  name: `full_validation / test_macos_partition${extra.retry || ''} (${number}/2)`, labels,
+  conclusion: 'success', ...extra.job });
+const merge = fixture => { fixture.context.eventName = 'merge_group'; return fixture; };
+
+test('with a runner selected, the first wave splits the partitions across both pools', async () => {
+  const success = apiFixture([clippy, partitionJob(1, ['macos-15']), partitionJob(2, selection)]);
   assert.equal(await reportMacosCapacity({ ...success, runner, clippy: true, partitions: [1, 2] }), true);
   assert.deepEqual(success.errors, []);
 
-  const capacity = apiFixture([selectedClippy, passed, missed]);
+  // A job that ran in the other pool than its routing is not evidence.
+  const swapped = apiFixture([clippy, partitionJob(1, selection), partitionJob(2, ['macos-15'])]);
+  assert.equal(await reportMacosCapacity({ ...swapped, runner, clippy: true, partitions: [1, 2] }), false);
+  const seatClippy = apiFixture([{ ...clippy, labels: selection }, partitionJob(1, ['macos-15']), partitionJob(2, selection)]);
+  assert.equal(await reportMacosCapacity({ ...seatClippy, runner, clippy: true, partitions: [1, 2] }), false);
+
+  // Unset, every job is hosted.
+  const hosted = apiFixture([clippy, partitionJob(1, ['macos-15']), partitionJob(2, ['macos-15'])]);
+  assert.equal(await reportMacosCapacity({ ...hosted, clippy: true, partitions: [1, 2] }), true);
+});
+
+test('a hosted miss retries on the seat and a seat miss retries on hosted', async () => {
+  const hostedMiss = apiFixture([clippy, { ...unacquired(), name: 'full_validation / test_macos_partition (1/2)' },
+    partitionJob(2, selection)]);
+  await reportMacosCapacity({ ...hostedMiss, runner, clippy: true, partitions: [1, 2] });
+  assert.deepEqual(hostedMiss.outputs.retry_partitions, [1]);
+  assert.match(hostedMiss.summary, /hosted runner capacity \(not acquired\)/);
+
+  const seatMiss = apiFixture([clippy, partitionJob(1, ['macos-15']),
+    { ...unacquired(), labels: selection }]);
+  const paginate = seatMiss.github.paginate;
+  seatMiss.github.paginate = async (route, args) => route === 'jobs' ? paginate(route, args)
+    : [{ annotation_level: 'failure', message: message.replace('hosted', 'self-hosted') }];
+  await reportMacosCapacity({ ...seatMiss, runner, clippy: true, partitions: [1, 2] });
+  assert.deepEqual(seatMiss.outputs.retry_partitions, [2]);
+  assert.match(seatMiss.summary, /self-hosted runner capacity \(not acquired\)/);
+});
+
+test('retry waves run each job in the opposite pool and keep the retry budget', async () => {
+  const retry = { retry: '_retry' };
+  // Wave 1: partition 1 moves to the seat, partition 2 to hosted, clippy to the seat.
+  const passed = merge(apiFixture([partitionJob(1, selection, retry), partitionJob(2, ['macos-15'], retry),
+    { ...clippy, name: 'full_validation / macos_clippy_retry', labels: selection }]));
+  assert.equal(await reportMacosCapacity({ ...passed, runner, clippy: true, partitions: [1, 2], retriesUsed: 1 }), true);
+
+  const same = merge(apiFixture([partitionJob(1, ['macos-15'], retry)]));
+  assert.equal(await reportMacosCapacity({ ...same, runner, clippy: false, partitions: [1], retriesUsed: 1 }), false);
+
+  // Wave 2 returns to the first-wave pools.
+  const second = { retry: '_retry2' };
+  const back = merge(apiFixture([partitionJob(1, ['macos-15'], second), partitionJob(2, selection, second)]));
+  assert.equal(await reportMacosCapacity({ ...back, runner, clippy: false, partitions: [1, 2], retriesUsed: 2 }), true);
+
+  // The retry wave can miss capacity too; the merge-group budget schedules another wave.
+  const capacity = merge(apiFixture([{ ...partitionJob(1, selection, retry), conclusion: 'cancelled', steps: [], runner_id: 0, runner_name: '' }]));
   const paginate = capacity.github.paginate;
   capacity.github.paginate = async (route, args) => route === 'jobs' ? paginate(route, args)
     : [{ annotation_level: 'failure', message: message.replace('hosted', 'self-hosted') }];
-  await reportMacosCapacity({ ...capacity, runner, clippy: true, partitions: [1, 2] });
-  assert.deepEqual(capacity.outputs.retry_partitions, [2]);
-  assert.match(capacity.summary, /self-hosted runner capacity \(not acquired\)/);
-
-  // A job that ran anywhere other than the selection is not evidence.
-  const elsewhere = apiFixture([clippy]);
-  assert.equal(await reportMacosCapacity({ ...elsewhere, runner, clippy: true, partitions: [] }), false);
+  await reportMacosCapacity({ ...capacity, runner, clippy: false, partitions: [1], retriesUsed: 1 });
+  assert.deepEqual(capacity.outputs.retry_partitions, [1]);
 });
 
-test('the final macOS check accepts a retry that ran on the selected runner', async () => {
-  const retried = { ...unacquired(), name: 'full_validation / test_macos_partition_retry (2/2)',
-    labels: selection, conclusion: 'success' };
+test('the final macOS check accepts a retry that ran on the other pool', async () => {
+  const retried = partitionJob(1, selection, { retry: '_retry' });
   const needs = {
     test_macos_partition: { result: 'cancelled' },
-    macos_retry_plan: { result: 'success', outputs: { retry_clippy: 'false', retry_partitions: '[2]' } },
+    macos_retry_plan: { result: 'success', outputs: { retry_clippy: 'false', retry_partitions: '[1]' } },
     test_macos_partition_retry: { result: 'success' },
   };
   const fixture = apiFixture([retried]);
