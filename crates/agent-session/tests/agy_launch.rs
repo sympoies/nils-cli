@@ -37,8 +37,14 @@ impl Scenario {
     }
 
     fn command(&self, args: &[&str]) -> Output {
-        self.fixture
-            .command(nils_test_support::bin::resolve("agent-session"))
+        self.process(args).output().unwrap()
+    }
+
+    fn process(&self, args: &[&str]) -> std::process::Command {
+        let mut command = self
+            .fixture
+            .command(nils_test_support::bin::resolve("agent-session"));
+        command
             .env("PATH", "/usr/bin:/bin")
             .env("AGENT_HOME", self.fixture.temp_dir().join("agent-home"))
             .env("AGENT_SESSION_TMUX_BIN", &self.tmux)
@@ -46,9 +52,8 @@ impl Scenario {
             .arg("--state-dir")
             .arg(self.fixture.temp_dir().join("state"))
             .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        command
     }
 
     fn start(&self, cwd: &Path) -> Output {
@@ -623,4 +628,206 @@ fn restricted_launch_refuses_nonrepository_ancestor_configuration() {
         fs::create_dir(root.join(".agents")).unwrap();
         fs::write(root.join(".agents/hooks.json"), "{}").unwrap();
     });
+}
+
+fn autonomous_start(f: &Scenario, cwd: &Path) -> Output {
+    f.command(&[
+        "start",
+        "--agent",
+        "agy",
+        "--agy-profile",
+        "autonomous",
+        "--agent-bin",
+        f.agent.to_str().unwrap(),
+        "--cwd",
+        cwd.to_str().unwrap(),
+        "--format",
+        "json",
+    ])
+}
+
+fn assert_autonomous_refusal(output: &Output, code: &str) {
+    let actual = serde_json::from_slice::<Value>(&output.stdout)
+        .ok()
+        .and_then(|value| value["error"]["code"].as_str().map(str::to_owned));
+    assert_eq!(actual.as_deref(), Some(code));
+    assert!(!output.status.success());
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("synthetic-config-canary"));
+    }
+}
+
+#[test]
+fn autonomous_launch_refuses_customization_and_credential_settings() {
+    for (path, content) in [
+        (".agents/hooks.json", "{}"),
+        ("home/.gemini/config/plugins/example/plugin.json", "{}"),
+        (
+            "home/.gemini/config/mcp_config.json",
+            r#"{"mcpServers":{"fixture":{"command":"false"}}}"#,
+        ),
+        (
+            "home/.gemini/antigravity-cli/settings.json",
+            r#"{"toolPermission":"always-proceed","apiKey":"synthetic-config-canary"}"#,
+        ),
+        (
+            "home/.gemini/antigravity-cli/settings.json",
+            r#"{"toolPermission":"always-proceed","useG1Credits":true}"#,
+        ),
+    ] {
+        let f = Scenario::new();
+        let (cwd, _) = git_checkout(&f);
+        let root = if path.starts_with("home/") {
+            f.fixture.temp_dir()
+        } else {
+            &cwd
+        };
+        write_private_file(&root.join(path), content);
+        assert_autonomous_refusal(
+            &autonomous_start(&f, &cwd),
+            "agy-autonomous-config-unverified",
+        );
+        assert!(!f.version_marker().exists(), "{path}");
+        assert!(
+            !f.fixture.temp_dir().join("home/provider-ran").exists(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn autonomous_launch_fails_before_acp_on_unverified_executable() {
+    for (version, code) in [
+        (None, "agy-autonomous-executable-unavailable"),
+        (Some("1.5.31"), "agy-autonomous-version-unsupported"),
+        (
+            Some("synthetic-config-canary"),
+            "agy-autonomous-version-unsupported",
+        ),
+        (Some("1.5.32"), "agy-autonomous-flags-unverified"),
+    ] {
+        let f = Scenario::new();
+        let (cwd, _) = git_checkout(&f);
+        let fixture = f.fixture.temp_dir();
+        if let Some(version) = version {
+            executable(
+                &f.agent,
+                &format!(
+                    "#!/bin/sh\ncase \"$*\" in\n  --version) echo 'agy {version}';;\n  'acp --help') echo '  --other  An unrelated flag';;\n  *) touch \"$HOME/provider-ran\";;\nesac\n"
+                ),
+            );
+        } else {
+            fs::remove_file(&f.agent).unwrap();
+        }
+        assert_autonomous_refusal(&autonomous_start(&f, &cwd), code);
+        assert!(!fixture.join("home/provider-ran").exists());
+        assert!(
+            !fixture.join("state/sessions").is_dir()
+                || fs::read_dir(fixture.join("state/sessions"))
+                    .unwrap()
+                    .next()
+                    .is_none()
+        );
+    }
+}
+
+#[test]
+fn autonomous_profile_is_bound_to_direct_agy_start() {
+    let f = Scenario::new();
+    for args in [
+        [
+            "start",
+            "--agent",
+            "codex",
+            "--agy-profile",
+            "autonomous",
+            "--format",
+            "json",
+        ]
+        .as_slice(),
+        [
+            "start",
+            "--agent",
+            "agy",
+            "--agy-profile",
+            "autonomous",
+            "--via-console",
+            "--format",
+            "json",
+        ]
+        .as_slice(),
+    ] {
+        assert_autonomous_refusal(&f.command(args), "agy-profile-unsupported");
+    }
+    let output = f.command(&[
+        "start",
+        "--agent",
+        "agy",
+        "--agy-profile",
+        "autonomous",
+        "--env",
+        "GEMINI_API_KEY=synthetic-config-canary",
+        "--format",
+        "json",
+    ]);
+    assert_autonomous_refusal(&output, "launch-env-key-refused");
+    assert!(!f.version_marker().exists());
+}
+
+#[test]
+fn autonomous_repair_refuses_workspace_executables_before_probes() {
+    for selector in ["AGENT_SESSION_AGY_BIN", "PATH"] {
+        let f = Scenario::new();
+        let (workspace, _) = git_checkout(&f);
+        let candidate = workspace.join("agy");
+        fs::copy(&f.agent, &candidate).unwrap();
+        let value = if selector == "PATH" {
+            format!("{}:/usr/bin:/bin", workspace.display())
+        } else {
+            candidate.to_string_lossy().into_owned()
+        };
+        let output = f
+            .process(&[
+                "start",
+                "--agent",
+                "agy",
+                "--agy-profile",
+                "autonomous",
+                "--cwd",
+                workspace.to_str().unwrap(),
+                "--format",
+                "json",
+            ])
+            .env(selector, value)
+            .output()
+            .unwrap();
+        assert_autonomous_refusal(&output, "agy-autonomous-executable-untrusted");
+        assert!(!f.version_marker().exists(), "{selector}");
+    }
+}
+
+#[test]
+fn autonomous_repair_refuses_home_and_a_checkout_containing_home() {
+    let f = Scenario::new();
+    assert_autonomous_refusal(
+        &autonomous_start(&f, &f.fixture.temp_dir().join("home")),
+        "agy-autonomous-config-unverified",
+    );
+    assert!(!f.version_marker().exists());
+
+    let f = Scenario::new();
+    let cwd = f.fixture.temp_dir();
+    let status = f
+        .fixture
+        .command("git")
+        .current_dir(cwd)
+        .args(["init", "-q"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_autonomous_refusal(
+        &autonomous_start(&f, cwd),
+        "agy-autonomous-config-unverified",
+    );
+    assert!(!f.version_marker().exists());
 }

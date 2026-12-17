@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Deserializer, de};
 
-use super::config::unverified;
+use super::{LaunchProfile, config::profile_unverified};
 use crate::CliError;
 
 #[cfg(test)]
@@ -26,7 +26,7 @@ const SETTINGS_LIMIT: u64 = 64 * 1024;
 // admission, and the absent key keeps the vendor default of off.
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct RestrictedSettings {
+struct Settings {
     #[serde(rename = "$schema")]
     _schema: String,
     #[serde(rename(deserialize = "agentMode"))]
@@ -60,7 +60,7 @@ struct StatusLine {
     _enabled: bool,
 }
 
-impl Default for RestrictedSettings {
+impl Default for Settings {
     fn default() -> Self {
         Self {
             _schema: String::new(),
@@ -110,7 +110,8 @@ where
     input.deserialize_map(ObjectVisitor(PhantomData))
 }
 
-pub(super) fn verify(path: &Path) -> Result<(), CliError> {
+pub(super) fn verify(path: &Path, profile: LaunchProfile) -> Result<(), CliError> {
+    let unverified = || profile_unverified(profile);
     // The shared reader refuses links and non-regular files and caps input.
     let bytes = match crate::coordination::read_private_file(path, SETTINGS_LIMIT) {
         Ok(bytes) => bytes,
@@ -118,13 +119,10 @@ pub(super) fn verify(path: &Path) -> Result<(), CliError> {
         Err(_) => return Err(unverified()),
     };
     let mut input = serde_json::Deserializer::from_slice(&bytes);
-    let settings: RestrictedSettings = deserialize_object(&mut input).map_err(|_| unverified())?;
+    let settings: Settings = deserialize_object(&mut input).map_err(|_| unverified())?;
     input.end().map_err(|_| unverified())?;
     if matches!(settings.agent_mode.as_str(), "" | "plan")
-        && matches!(
-            settings.tool_permission.as_str(),
-            "request-review" | "strict"
-        )
+        && profile.admits_tool_permission(&settings.tool_permission)
         && settings.permissions.allow.is_empty()
         && settings.status_line.command.is_empty()
         && !settings.use_g1_credits

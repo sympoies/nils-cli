@@ -4,7 +4,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use super::settings;
+use super::{LaunchProfile, settings};
 use crate::{CliContext, CliError};
 
 const WORKSPACE_CUSTOMIZATIONS: &[&str] = &[".agents", ".agent", "_agents", "_agent"];
@@ -24,12 +24,34 @@ pub(super) fn unverified() -> CliError {
     )
 }
 
-pub(super) fn verify(context: &CliContext, cwd: &Path, home: &Path) -> Result<(), CliError> {
-    verify_workspace(context, cwd)?;
-    verify_home(home)
+pub(super) fn profile_unverified(profile: LaunchProfile) -> CliError {
+    match profile {
+        LaunchProfile::Restricted => unverified(),
+        LaunchProfile::Autonomous => CliError::data(
+            "agy-autonomous-config-unverified",
+            "agy inherited configuration could not be admitted for autonomous launch",
+            None,
+        ),
+    }
 }
 
-fn verify_workspace(context: &CliContext, cwd: &Path) -> Result<(), CliError> {
+pub(super) fn verify<'a>(
+    context: &CliContext,
+    cwd: &'a Path,
+    home: &Path,
+    profile: LaunchProfile,
+) -> Result<&'a Path, CliError> {
+    let workspace = verify_workspace(context, cwd).map_err(|_| profile_unverified(profile))?;
+    if profile == LaunchProfile::Autonomous
+        && workspace.is_none_or(|workspace| home.starts_with(workspace))
+    {
+        return Err(profile_unverified(profile));
+    }
+    verify_home(home, profile).map_err(|_| profile_unverified(profile))?;
+    Ok(workspace.unwrap_or(cwd))
+}
+
+fn verify_workspace<'a>(context: &CliContext, cwd: &'a Path) -> Result<Option<&'a Path>, CliError> {
     if cwd.canonicalize().map_err(|_| unverified())? != cwd {
         return Err(unverified());
     }
@@ -48,10 +70,12 @@ fn verify_workspace(context: &CliContext, cwd: &Path) -> Result<(), CliError> {
             if root.as_deref() != Some(directory) {
                 return Err(unverified());
             }
-            return require_absent(&directory.join(".gemini/config.json"));
+            require_absent(&directory.join(".gemini/config.json"))?;
+            return Ok(Some(directory));
         }
     }
-    require_absent(&cwd.join(".gemini/config.json"))
+    require_absent(&cwd.join(".gemini/config.json"))?;
+    Ok(None)
 }
 
 /// Nesting and entry caps for the customization scan; a larger tree is not
@@ -147,7 +171,7 @@ fn require_empty_or_absent_dir(path: &Path) -> Result<(), CliError> {
     }
 }
 
-fn verify_home(home: &Path) -> Result<(), CliError> {
+fn verify_home(home: &Path, profile: LaunchProfile) -> Result<(), CliError> {
     require_owned_directory(home)?;
     let gemini = home.join(".gemini");
     if !optional_owned_directory(&gemini)? {
@@ -171,15 +195,21 @@ fn verify_home(home: &Path) -> Result<(), CliError> {
     }
     let app_data = gemini.join("antigravity-cli");
     if optional_owned_directory(&app_data)? {
-        settings::verify(&app_data.join("settings.json"))?;
+        settings::verify(&app_data.join("settings.json"), profile)?;
     }
     Ok(())
 }
 
 /// Admit the settings file again while a bridge runs, before each prompt.
 /// agy rewrites it itself, and `useG1Credits: true` must never reach a prompt.
-pub(super) fn reverify_settings(home: &Path) -> Result<(), CliError> {
-    settings::verify(&home.join(".gemini/antigravity-cli/settings.json"))
+pub(super) fn reverify_settings(home: &Path, profile: LaunchProfile) -> Result<(), CliError> {
+    if profile == LaunchProfile::Autonomous {
+        // Recheck ownership of parent directories before opening settings.
+        // The same check also refuses home customizations added since launch.
+        verify_home(home, profile).map_err(|_| profile_unverified(profile))
+    } else {
+        settings::verify(&home.join(".gemini/antigravity-cli/settings.json"), profile)
+    }
 }
 
 fn optional_metadata(path: &Path) -> Result<Option<Metadata>, CliError> {

@@ -16,7 +16,7 @@ use super::control::{
     CONTROL_LIMIT, Connection, Request, Response, SEND_WAIT_LIMIT, Unreachable, connect,
 };
 use super::turn::View;
-use super::{CONTROL_TIMEOUT, PROFILE_ID, PROFILE_KEY, protocol};
+use super::{CONTROL_TIMEOUT, LaunchProfile, protocol};
 
 /// Longest JSON-encoded prompt text a send carries. Escaping can multiply the
 /// raw size by six, so the encoded form is bounded, and it fits the control
@@ -125,7 +125,7 @@ pub(crate) fn dispatch(
     text: &str,
     wait: Duration,
 ) -> Result<Confirmation, SendRefusal> {
-    if crate::runtime_extra_string(record, PROFILE_KEY) != Some(PROFILE_ID) || !text_fits(text) {
+    if LaunchProfile::from_record(record).is_err() || !text_fits(text) {
         return Err(SendRefusal::Unavailable);
     }
     let wait = wait.min(SEND_WAIT_LIMIT);

@@ -38,6 +38,7 @@ pub(crate) fn start_wire(
         cwd,
     } = session;
     let args = cli::StartArgs {
+        agy_profile: None,
         resume: Some(resume),
         move_id: Some(move_id.clone()),
         check_resume: false,

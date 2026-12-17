@@ -20,8 +20,8 @@ use crate::activity::TurnEventKind;
 use crate::activity::agy_turn::{AgyTurn, MAX_RESTRICTED_DENIALS, Observation};
 use crate::{CliContext, CliError};
 
-use super::protocol;
 use super::send::{Confirmation, SendRefusal};
+use super::{LaunchProfile, protocol};
 
 /// Prompt request ids start above the handshake ids.
 pub(super) const FIRST_PROMPT_REQUEST: u64 = 100;
@@ -410,7 +410,7 @@ pub(super) struct Turns<'a> {
     commands: mpsc::Receiver<Command>,
     sink: Sink<'a>,
     /// Provider home whose settings are re-admitted before every prompt.
-    settings_home: Option<PathBuf>,
+    settings: Option<(PathBuf, LaunchProfile)>,
 }
 
 impl<'a> Turns<'a> {
@@ -419,18 +419,18 @@ impl<'a> Turns<'a> {
             tracker,
             commands,
             sink,
-            settings_home: None,
+            settings: None,
         }
     }
 
-    pub(super) fn guard_settings(mut self, home: PathBuf) -> Self {
-        self.settings_home = Some(home);
+    pub(super) fn guard_settings(mut self, home: PathBuf, profile: LaunchProfile) -> Self {
+        self.settings = Some((home, profile));
         self
     }
 
     fn settings_admitted(&self) -> Result<(), CliError> {
-        match &self.settings_home {
-            Some(home) => super::config::reverify_settings(home),
+        match &self.settings {
+            Some((home, profile)) => super::config::reverify_settings(home, *profile),
             None => Ok(()),
         }
     }
@@ -449,6 +449,21 @@ impl<'a> Turns<'a> {
     pub(super) fn observe(&mut self, message: &Value) {
         let observation = self.tracker.observe(message);
         self.report(observation);
+    }
+
+    pub(super) fn approval_turn(&self) -> Option<u64> {
+        let turn = self.tracker.active.as_ref()?;
+        (turn.interrupt.is_none()
+            && self
+                .tracker
+                .view
+                .lock()
+                .is_ok_and(|view| *view == View::Active))
+        .then_some(turn.request)
+    }
+
+    pub(super) fn close(&mut self) {
+        self.tracker.close();
     }
 
     pub(super) fn permitted(&mut self) {

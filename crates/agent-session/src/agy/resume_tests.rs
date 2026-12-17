@@ -377,3 +377,45 @@ fn restart_of_an_agy_session_stays_withheld() {
     }
     assert_eq!(methods(&h), Vec::<String>::new());
 }
+
+#[test]
+fn autonomous_resume_preserves_the_profile_and_rebinds_the_conversation() {
+    let provider = PROVIDER
+        .replace("--sandbox", "--stdio")
+        .replace("1.5.30", "1.5.32");
+    let mut h = harness_with(&provider);
+    h.use_worktree();
+    h.launch_with(ID, &["--agy-profile", "autonomous"], false)
+        .unwrap();
+    let before = crate::load_session_record(&h.context, ID).unwrap();
+    stop(&h, ID);
+    fs::write(h.root.join("methods.log"), b"").unwrap();
+    resume(&h, ID).unwrap();
+
+    let after = crate::load_session_record(&h.context, ID).unwrap();
+    assert_ne!(launch_id(&before), launch_id(&after));
+    let status = control::inspect(&h.context, &after).unwrap();
+    assert_eq!(status.conversation_id, SID);
+    assert_eq!(status.binding.profile, super::LaunchProfile::Autonomous);
+    assert_eq!(
+        methods(&h),
+        ["initialize", "session/load", "session/set_mode"]
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !pane(&h, &after).contains("agy ACP ready (read-only), mode default") {
+        assert!(
+            Instant::now() < deadline,
+            "default mode did not reach readiness"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    let mut altered = after;
+    altered
+        .runtime
+        .as_mut()
+        .unwrap()
+        .extra
+        .insert("agy_acp_profile".into(), json!("agy-restricted"));
+    assert!(control::inspect(&h.context, &altered).is_err());
+}

@@ -94,9 +94,48 @@ The bridge discards local pane input without echo or forwarding to ACP.
 `SendResult.tmux_session` names the real managed pane's tmux session.
 [Serve terminal transport](serve-terminal-v1.md#terminal-input-and-attach).
 
+## Provider permission scopes
+
+| Provider and launch scope | Commands, edits, and delivery | Configuration loaded at launch |
+| --- | --- | --- |
+| Codex | The selected Codex configuration and launch arguments set its sandbox and approval policy. The provider uses the managed app-server when configured. | Native Codex configuration and managed app-server integration. |
+| Claude | The selected Claude configuration and launch arguments set its permission mode and tool approvals. | Native Claude configuration and the managed notice plugin when configured. |
+| agy restricted | The ACP bridge runs `acp --sandbox` and grants scoped command and file approvals. It verifies plan mode when available and uses verified default mode as its fallback. | Reviewed agy settings and instruction-only workspace customization. Executable customizations and credential overrides are refused. |
+| agy autonomous | Explicit direct start runs `acp --stdio` and confirms default mode. The bridge selects a single verified `allow_once` for understood commands and scoped file requests during the bound conversation's active turn, after a private audit write. | The same customization and credential checks as restricted. The reviewed tool permission values also include `always-proceed`. |
+
+Codex and Claude permissions depend on their native configuration. Autonomous
+agy's shell commands run with the launching OS account's access, which
+lets tools reach their normal signing and network services. Direct ACP file
+approvals still require every referenced path to resolve inside the worktree
+or the verified private session temp directory. Native agy settings can
+decide a tool call before ACP sends a request. Git hooks, signing, forge
+authorization and branch protection govern delivery.
+[Antigravity ACP permissions and flags](https://antigravity.google/docs/ide/extensions/acp/#permissions).
+
+`agent-session start --agent agy --agy-profile autonomous` requires
+agy 1.5.32 or newer and a verified Git worktree whose root does not contain
+the provider home. Before probing the version and `--stdio` flag, the launcher
+verifies that the executable is an owner-controlled installation outside Git
+checkouts. The bridge rechecks the pinned executable identity before spawn. Omission or explicit
+`--agy-profile restricted` selects restricted. The selector is for local
+agy starts. Console starts retain the restricted scope. Managed resume
+loads the recorded conversation and reapplies the recorded profile, and
+guarded sends and interrupts bind to both the launch generation and profile.
+
+Both profiles start with empty ACP client capabilities and `mcpServers: []`.
+The child environment contains the canonical `HOME`, `PATH`, and validated
+public launch switches such as `FORGE_IDENTITY_PRINCIPAL`. Both admit only an
+empty `permissions.allow` and reject credential configuration keys. A
+permission request during ACP setup is always rejected. Autonomous approval
+uses the turn active when the bridge starts receiving the frame. A request
+received while idle or during an earlier turn is refused. Shell requests
+with an explicit working directory must resolve inside the verified
+worktree or the session's private temp directory. The private approval audit
+holds bounded decision categories and digests, with provider stderr discarded.
+
 ## Restricted launch and guarded input
 
-The launch slice is not pinned to an agy version (#4815): agy updates itself, and
+The restricted profile is not pinned to an agy version (#4815): agy updates itself, and
 each launch checks behavior instead. The profile id is `agy-restricted`. The
 launcher requires a runnable executable (`agy-restricted-policy-unverified`)
 whose `acp --help` lists `--sandbox` (`agy-restricted-flags-unverified`), then
@@ -161,16 +200,10 @@ provider memory without being saved is a residual risk. A started session record
 `agy_acp_credits: "disabled"` in the runtime record, and the launch publishes
 no other value.
 
-Admit only a verified restricted profile initially. Require sandboxing and
-effective restrictions on file writes, shell execution and external tools.
-Pin and verify the policy before submitting any prompt and after resume.
-Verify what settings, hooks, plugins and permission rules the provider loads
-from its home and workspace. Refuse profiles with inherited rules that can
-bypass the restriction. Supply no client filesystem, terminal or MCP
-capabilities in the initial profile. A requested write is rejected by policy.
-Project a bounded `current_turn.restricted_denial_count` and retain it as
-`last_turn.restricted_denial_count` when the turn finishes. Answer permission
-requests immediately with the ACP rejection or cancellation outcome.
+Both profiles project a bounded `current_turn.restricted_denial_count` and
+retain it as `last_turn.restricted_denial_count` when the turn finishes.
+Requests outside the selected approval policy receive a one-time rejection
+or cancellation.
 [ACP tool calls and permissions](https://agentclientprotocol.com/protocol/v1/tool-calls).
 
 agy owns its authentication. The integration never reads, copies or logs agy

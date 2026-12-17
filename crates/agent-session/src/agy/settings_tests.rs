@@ -15,7 +15,7 @@ fn verify_settings(contents: &str) -> Result<(), crate::CliError> {
         .unwrap()
         .write_all(contents.as_bytes())
         .unwrap();
-    super::verify(&path)
+    super::verify(&path, super::LaunchProfile::Restricted)
 }
 
 fn assert_refused(contents: &str) {

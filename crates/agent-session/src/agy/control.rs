@@ -15,8 +15,7 @@ use crate::{CliContext, CliError, SessionRecord, SessionTerminationFailure, Tmux
 use super::send::{Confirmation, SendRefusal};
 use super::turn::{Command, Outcome, Refusal, SharedView, View};
 use super::{
-    CONTROL_TIMEOUT, INTERRUPT_TIMEOUT, PROCESS_KEY, PROFILE_ID, PROFILE_KEY, protocol,
-    runtime_socket,
+    CONTROL_TIMEOUT, INTERRUPT_TIMEOUT, LaunchProfile, PROCESS_KEY, protocol, runtime_socket,
 };
 
 pub(super) const CONTROL_LIMIT: u64 = 64 * 1024;
@@ -31,7 +30,7 @@ pub(super) struct Binding {
     pub(super) launch_id: String,
     pub(super) generation: u64,
     pub(super) cwd: String,
-    pub(super) profile: String,
+    pub(super) profile: LaunchProfile,
 }
 
 impl Binding {
@@ -44,13 +43,11 @@ impl Binding {
         {
             return Err(invalid_binding());
         }
-        let profile =
-            crate::runtime_extra_string(record, PROFILE_KEY).ok_or_else(invalid_binding)?;
         Ok(Self {
             launch_id: runtime.launch_id.clone(),
             generation: runtime.generation,
             cwd: record.cwd.clone(),
-            profile: profile.into(),
+            profile: LaunchProfile::from_record(record)?,
         })
     }
 }
@@ -646,7 +643,7 @@ async fn send_prompt(control: &Control, text: String, wait_ms: u64) -> Response 
 
 /// Ask the bridge to cancel the active turn of the bound conversation.
 pub(super) fn interrupt(context: &CliContext, record: &SessionRecord) -> Result<Outcome, Refusal> {
-    if crate::runtime_extra_string(record, PROFILE_KEY) != Some(PROFILE_ID) {
+    if LaunchProfile::from_record(record).is_err() {
         return Err(Refusal::Unsupported);
     }
     let runtime = tokio::runtime::Builder::new_current_thread()

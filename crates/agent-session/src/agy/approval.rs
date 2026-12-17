@@ -1,10 +1,11 @@
-//! Scoped approval of delivery commands in the restricted profile.
+//! Audited approval of commands and worktree edits in managed agy turns.
 //!
-//! The bridge rejects every permission request except an `execute` request
+//! The restricted bridge rejects every permission request except an `execute` request
 //! for one of: the recipient's own inbox read, a plain `git` or `forge-cli`
 //! command, or a command string declared in the workspace's `VALIDATION.toml`;
 //! and a write request confined to the workspace or verified session temp
-//! (`write_approval`). Every decision is appended to a private audit file.
+//! (`write_approval`). Autonomous additionally approves understood shell
+//! commands during an active turn. Each decision goes in a private audit file.
 //! The audit never holds the command text or file contents, only a digest and
 //! the classified kind and program.
 
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{permission, write_approval};
+use super::{LaunchProfile, permission, write_approval};
 use crate::{CliContext, CliError};
 
 const VALIDATION_FILE: &str = "VALIDATION.toml";
@@ -235,17 +236,9 @@ pub(super) fn classify(
     }
 }
 
-/// The workspace's declared validation commands. The file is the nearest
-/// Git root's, or the cwd's outside a checkout.
-fn workspace_root(cwd: &Path) -> &Path {
-    cwd.ancestors()
-        .find(|dir| dir.join(".git").symlink_metadata().is_ok())
-        .unwrap_or(cwd)
-}
-
-fn declared_validation(cwd: &Path) -> Vec<String> {
-    let root = workspace_root(cwd);
-    let Some(text) = read_declaration(&root.join(VALIDATION_FILE)) else {
+/// The declared validation commands at the admitted workspace root.
+fn declared_validation(workspace: &Path) -> Vec<String> {
+    let Some(text) = read_declaration(&workspace.join(VALIDATION_FILE)) else {
         return Vec::new();
     };
     let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
@@ -281,21 +274,20 @@ fn read_declaration(path: &Path) -> Option<String> {
 
 /// Only the command line selects an action. Check the working directory and
 /// the types of the observed execute metadata before either approval path.
-fn input_understood(raw: &Value, roots: &[PathBuf]) -> bool {
+fn input_understood(raw: &Value, policy: &Policy) -> bool {
     let Some(input) = raw.as_object() else {
         return false;
     };
     input.iter().all(|(key, value)| match key.as_str() {
         "CommandLine" | "toolSummary" => value.is_string(),
         "WaitMsBeforeAsync" => value.is_u64(),
-        "Cwd" => value
-            .as_str()
-            .is_some_and(|dir| Path::new(dir).is_absolute() && within_roots(dir, roots)),
+        "Cwd" => value.as_str().is_some_and(|dir| policy.admits_cwd(dir)),
         _ => false,
     })
 }
 
 pub(super) struct Policy {
+    pub(super) profile: LaunchProfile,
     inbox_read: Option<String>,
     validation: Vec<String>,
     roots: Vec<PathBuf>,
@@ -308,19 +300,22 @@ impl Policy {
     pub(super) fn load(
         context: &CliContext,
         session: &str,
-        cwd: &Path,
+        workspace: &Path,
         inbox_read: Option<String>,
+        profile: LaunchProfile,
     ) -> Result<Self, CliError> {
         let dir = context.state_dir.join("agy-approvals");
         crate::ensure_private_dir(&dir)?;
-        let workspace = workspace_root(cwd);
         let mut roots = vec![workspace.to_path_buf()];
-        let mut write_roots: Vec<_> = fs::canonicalize(workspace).into_iter().collect();
+        let mut write_roots = match profile {
+            LaunchProfile::Restricted => fs::canonicalize(workspace).into_iter().collect(),
+            LaunchProfile::Autonomous => vec![workspace.to_path_buf()],
+        };
         if let Some(tmp) = std::env::var_os("TMPDIR").map(PathBuf::from)
             && tmp.is_absolute()
         {
-            // Execute keeps its original roots. Pin the verified backing path
-            // for writes so replacing the short symlink cannot redirect it.
+            // Pin the verified backing path for direct writes and autonomous
+            // execute Cwd. Restricted execute keeps its original roots.
             write_roots.extend(
                 crate::runtime_environment::session_tmp::verified_private_dir(
                     &context.state_dir,
@@ -331,8 +326,9 @@ impl Policy {
             roots.push(tmp);
         }
         Ok(Self {
+            profile,
             inbox_read,
-            validation: declared_validation(cwd),
+            validation: declared_validation(workspace),
             roots,
             write_roots,
             audit: dir.join(format!("{session}.jsonl")),
@@ -344,12 +340,34 @@ impl Policy {
     #[cfg(test)]
     pub(super) fn deny_all() -> Self {
         Self {
+            profile: LaunchProfile::Restricted,
             inbox_read: None,
             validation: Vec::new(),
             roots: Vec::new(),
             write_roots: Vec::new(),
             audit: PathBuf::from("/nonexistent/agy-approvals/deny-all.jsonl"),
             session: String::new(),
+        }
+    }
+
+    fn admits_cwd(&self, dir: &str) -> bool {
+        if !Path::new(dir).is_absolute() {
+            return false;
+        }
+        match self.profile {
+            LaunchProfile::Restricted => within_roots(dir, &self.roots),
+            LaunchProfile::Autonomous => {
+                !Path::new(dir)
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+                    && fs::canonicalize(dir).is_ok_and(|resolved| {
+                        resolved.is_dir()
+                            && self
+                                .write_roots
+                                .iter()
+                                .any(|root| resolved.starts_with(root))
+                    })
+            }
         }
     }
 
@@ -361,8 +379,11 @@ impl Policy {
         let kind = params["toolCall"]["kind"].as_str();
         let write = kind.is_some_and(|kind| write_approval::KINDS.contains(&kind));
         let command = params["toolCall"]["rawInput"]["CommandLine"].as_str();
-        let option =
-            permission::inbox_read_option(message, conversation, self.inbox_read.as_deref());
+        let option = if self.profile == LaunchProfile::Restricted {
+            permission::inbox_read_option(message, conversation, self.inbox_read.as_deref())
+        } else {
+            None
+        };
         let (verdict, reason, program, subcommand) = if write {
             if params["sessionId"].as_str() != Some(conversation) {
                 (false, "other-conversation", None, None)
@@ -372,7 +393,7 @@ impl Policy {
                     Err(reason) => (false, reason, None, None),
                 }
             }
-        } else if !input_understood(&params["toolCall"]["rawInput"], &self.roots) {
+        } else if !input_understood(&params["toolCall"]["rawInput"], self) {
             (false, "unexpected-input", None, None)
         } else if option.is_some() {
             (true, "inbox-read", Some("agent-session"), None)
@@ -380,6 +401,25 @@ impl Policy {
             (false, "other-conversation", None, None)
         } else if params["toolCall"]["kind"] != "execute" {
             (false, "not-execute", None, None)
+        } else if self.profile == LaunchProfile::Autonomous {
+            let call = &params["toolCall"];
+            if call
+                .get("args")
+                .is_some_and(|args| args != &call["rawInput"])
+            {
+                (false, "unexpected-input", None, None)
+            } else {
+                match command {
+                    None => (false, "no-command", None, None),
+                    Some(line) if line.len() > MAX_COMMAND_BYTES => {
+                        (false, "command-too-long", None, None)
+                    }
+                    Some(line) if line.trim().is_empty() || line.contains('\0') => {
+                        (false, "unexpected-input", None, None)
+                    }
+                    Some(_) => (true, "autonomous-execute", None, None),
+                }
+            }
         } else {
             match command.map(|command| classify(command, &self.validation, &self.roots)) {
                 Some(Ok(Class::Git(sub))) => (true, "allowlisted", Some("git"), Some(sub)),
@@ -411,6 +451,16 @@ impl Policy {
         self.record(false, "setup", call, None, None);
     }
 
+    pub(super) fn reject_outside_turn(&self, message: &Value) {
+        self.record(
+            false,
+            "outside-active-turn",
+            &message["params"]["toolCall"],
+            None,
+            None,
+        );
+    }
+
     fn record(
         &self,
         approved: bool,
@@ -438,7 +488,13 @@ impl Policy {
             "session_id": self.session,
             "decision": if approved { "approve" } else { "deny" },
             "reason": reason,
-            "tool_kind": kind,
+            "tool_kind": kind.map(|kind| {
+                if kind == "execute" || write_approval::KINDS.contains(&kind) {
+                    kind
+                } else {
+                    "other"
+                }
+            }),
             "program": program,
             "subcommand": subcommand,
             "command_sha256": digest,
