@@ -1,18 +1,37 @@
 {
-  "schema_version": "cli.agy-cli.usage.v1",
+  "schema_version": "agy-cli.diag.rate-limits.v1",
+  "command": "diag rate-limits",
+  "mode": "all",
   "ok": true,
-  "data": {
-    "provider": "agy",
-    "name": "current",
-    "target_file": "",
-    "status": "ok",
-    "ok": true,
-    "source": "agy",
-    "windows": [
-      { "label": "5h", "window_minutes": 300, "used_percent": 25, "remaining_percent": 75, "reset_at_epoch": 4102462800 },
-      { "label": "Weekly", "window_minutes": 10080, "used_percent": 40, "remaining_percent": 60, "reset_at_epoch": 4102963200 }
-    ],
-    "raw_usage": { "account": "user@example.invalid", "token": "SECRET-MARKER", "ai_credits": 0 },
-    "unknown_windows": 0
-  }
+  "results": [
+    {
+      "provider": "agy",
+      "name": "active",
+      "target_file": "",
+      "status": "ok",
+      "ok": true,
+      "source": "agy",
+      "windows": [
+        {
+          "label": "5h",
+          "window_minutes": 300,
+          "used_percent": 25,
+          "remaining_percent": 75,
+          "reset_at_epoch": 4102462800
+        },
+        {
+          "label": "Weekly",
+          "window_minutes": 10080,
+          "used_percent": 40,
+          "remaining_percent": 60,
+          "reset_at_epoch": 4102963200
+        }
+      ],
+      "raw_usage": {
+        "account": "user@example.invalid",
+        "token": "SECRET-MARKER",
+        "ai_credits": 0
+      }
+    }
+  ]
 }

@@ -274,6 +274,8 @@ struct Entry {
     reset_credits_not_queried: bool,
     /// The account's shared provider cooldown, as Unix seconds.
     backoff_until: Option<i64>,
+    /// The saved profile the live login matches; only agy sets it.
+    current: bool,
 }
 
 impl Entry {
@@ -292,6 +294,7 @@ impl Entry {
             reset_credits: None,
             reset_credits_not_queried: false,
             backoff_until: None,
+            current: false,
         }
     }
 
@@ -355,6 +358,9 @@ impl Entry {
         });
         if let Some(until) = self.backoff_until {
             value["backoff_until"] = json!(until);
+        }
+        if self.current {
+            value["current"] = json!(true);
         }
         value
     }
@@ -1831,6 +1837,14 @@ mod tests {
         assert_eq!(entry["ok"], false);
         assert_eq!(entry["reason_code"], "timeout");
         assert_eq!(entry["error"], "Codex usage refresh timed out.");
+    }
+
+    #[test]
+    fn current_is_omitted_unless_true() {
+        let mut entry = Entry::new(Provider::Agy, true);
+        assert!(entry.to_json().get("current").is_none());
+        entry.current = true;
+        assert_eq!(entry.to_json()["current"], true);
     }
 
     #[test]

@@ -22,6 +22,9 @@ _agy__cli() {
             agy__cli,completion)
                 cmd="agy__cli__completion"
                 ;;
+            agy__cli,diag)
+                cmd="agy__cli__diag"
+                ;;
             agy__cli,help)
                 cmd="agy__cli__help"
                 ;;
@@ -100,11 +103,26 @@ _agy__cli() {
             agy__cli__auth__remote__help,pull)
                 cmd="agy__cli__auth__remote__help__pull"
                 ;;
+            agy__cli__diag,help)
+                cmd="agy__cli__diag__help"
+                ;;
+            agy__cli__diag,rate-limits)
+                cmd="agy__cli__diag__rate__limits"
+                ;;
+            agy__cli__diag__help,help)
+                cmd="agy__cli__diag__help__help"
+                ;;
+            agy__cli__diag__help,rate-limits)
+                cmd="agy__cli__diag__help__rate__limits"
+                ;;
             agy__cli__help,auth)
                 cmd="agy__cli__help__auth"
                 ;;
             agy__cli__help,completion)
                 cmd="agy__cli__help__completion"
+                ;;
+            agy__cli__help,diag)
+                cmd="agy__cli__help__diag"
                 ;;
             agy__cli__help,help)
                 cmd="agy__cli__help__help"
@@ -142,6 +160,9 @@ _agy__cli() {
             agy__cli__help__auth__remote,pull)
                 cmd="agy__cli__help__auth__remote__pull"
                 ;;
+            agy__cli__help__diag,rate-limits)
+                cmd="agy__cli__help__diag__rate__limits"
+                ;;
             agy__cli__help__prompt__segment,check)
                 cmd="agy__cli__help__prompt__segment__check"
                 ;;
@@ -173,7 +194,7 @@ _agy__cli() {
 
     case "${cmd}" in
         agy__cli)
-            opts="-h -V --help --version auth models usage prompt-segment completion help"
+            opts="-h -V --help --version auth models usage prompt-segment diag completion help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -554,8 +575,82 @@ _agy__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        agy__cli__diag)
+            opts="-h --help rate-limits help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__diag__help)
+            opts="rate-limits help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__diag__help__help)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__diag__help__rate__limits)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__diag__rate__limits)
+            opts="-h --all --format --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         agy__cli__help)
-            opts="auth models usage prompt-segment completion help"
+            opts="auth models usage prompt-segment diag completion help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -697,6 +792,34 @@ _agy__cli() {
         agy__cli__help__completion)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__help__diag)
+            opts="rate-limits"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agy__cli__help__diag__rate__limits)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi

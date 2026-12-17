@@ -20,6 +20,8 @@ selects the executable; it defaults to `agy` on `PATH`.
   the active account; see `AGY_PROMPT_SEGMENT_*` in the specification.
 - `agy-cli models [--format text|json]` lists parsed model IDs and display names, retaining unparsed lines.
 - `agy-cli usage [--format text|json]` reports usage and shared rate-limit windows where the provider supplies the required fields.
+- `agy-cli diag rate-limits --all [--format text|json]` reads usage for every saved profile
+  and the live login, in bounded parallel, without writing any login.
 - `agy-cli completion bash|zsh` exports shell completion.
 
 Only the account and remote commands read or write the live login, the token

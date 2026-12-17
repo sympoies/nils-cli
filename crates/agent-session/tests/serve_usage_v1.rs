@@ -74,7 +74,7 @@ impl Stubs {
                 &[("diag", "codex-diag"), ("account", "codex-reset")][..],
             ),
             ("codex-account-broker", &[("list", "codex-list")][..]),
-            ("agy-cli", &[("usage", "agy-usage")][..]),
+            ("agy-cli", &[("diag", "agy-usage")][..]),
             (
                 "claude-cli",
                 &[("diag", "claude-diag"), ("auth", "claude-reset")][..],
@@ -411,7 +411,7 @@ fn usage_v1_agy_is_opt_in_and_codex_claude_output_is_unchanged() {
         providers_without_timestamps(&default, since),
         fixture("edge-usage-providers.json")
     );
-    assert!(stubs.calls("agy-cli", "usage").is_empty());
+    assert!(stubs.calls("agy-cli", "diag").is_empty());
 
     let both = serve.usage("/usage/v1?providers=codex,agy");
     let providers = both["data"]["usage"]["providers"].as_array().unwrap();
@@ -430,7 +430,10 @@ fn usage_v1_agy_projects_the_active_profile_without_credits_or_secrets() {
     let body = serve.usage("/usage/v1?providers=agy");
 
     assert_eq!(agy_entries(&body, since), fixture("edge-usage-agy.json"));
-    assert_eq!(stubs.calls("agy-cli", "usage"), vec!["usage --format json"]);
+    assert_eq!(
+        stubs.calls("agy-cli", "diag"),
+        vec!["diag rate-limits --all --format json"]
+    );
     assert_eq!(stubs.calls("codex-cli", "diag").len(), 0);
 }
 
@@ -499,10 +502,78 @@ fn usage_v1_agy_reports_unknown_on_read_errors_without_helper_text() {
 }
 
 #[test]
+fn usage_v1_agy_reports_one_entry_per_profile() {
+    let (tmp, stubs) = setup();
+    stubs.answer("agy-usage", &fixture("agy-usage-profiles.json"), 0);
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+    let since = now_epoch();
+
+    let body = serve.usage("/usage/v1?providers=agy");
+
+    assert_eq!(
+        agy_entries(&body, since),
+        fixture("edge-usage-agy-profiles.json")
+    );
+}
+
+#[test]
+fn usage_v1_agy_keeps_an_unmatched_active_login() {
+    let (tmp, stubs) = setup();
+    stubs.answer("agy-usage", &fixture("agy-usage-unmatched-active.json"), 0);
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+    let since = now_epoch();
+
+    let body = serve.usage("/usage/v1?providers=agy");
+
+    assert_eq!(
+        agy_entries(&body, since),
+        fixture("edge-usage-agy-unmatched-active.json")
+    );
+}
+
+#[test]
+fn usage_v1_agy_failing_profile_does_not_hide_the_other() {
+    let (tmp, stubs) = setup();
+    stubs.answer("agy-usage", &fixture("agy-usage-one-failing.json"), 1);
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+    let since = now_epoch();
+
+    let body = serve.usage("/usage/v1?providers=agy");
+
+    assert_eq!(
+        agy_entries(&body, since),
+        fixture("edge-usage-agy-one-failing.json")
+    );
+}
+
+#[test]
+fn usage_v1_agy_fixtures_and_responses_carry_no_secrets() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage-v1");
+    for entry in fs::read_dir(dir).expect("fixture dir") {
+        let path = entry.expect("fixture entry").path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name.starts_with("edge-usage-agy") {
+            assert_no_secret(&fs::read_to_string(&path).expect("edge fixture"));
+        }
+    }
+    for cli_fixture in [
+        "agy-usage-ok.json",
+        "agy-usage-profiles.json",
+        "agy-usage-unmatched-active.json",
+        "agy-usage-one-failing.json",
+    ] {
+        let (tmp, stubs) = setup();
+        stubs.answer("agy-usage", &fixture(cli_fixture), 0);
+        let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+        assert_no_secret(&serve.usage("/usage/v1?providers=agy").to_string());
+    }
+}
+
+#[test]
 fn usage_v1_agy_without_windows_is_unknown_not_zero() {
     let (tmp, stubs) = setup();
     let mut ok = fixture("agy-usage-ok.json");
-    ok["data"]["windows"] = Value::Null;
+    ok["results"][0]["windows"] = Value::Null;
     stubs.answer("agy-usage", &ok, 0);
     let serve = Serve::spawn(tmp.path(), &stubs, &[]);
 

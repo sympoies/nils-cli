@@ -1,4 +1,5 @@
 mod account;
+mod diag;
 mod prompt_segment;
 mod remote;
 mod store;
@@ -44,10 +45,26 @@ enum Commands {
     },
     /// Show the active account's rate limits as one prompt line.
     PromptSegment(PromptSegmentArgs),
+    /// Read rate limits for every saved profile.
+    Diag {
+        #[command(subcommand)]
+        command: DiagCommand,
+    },
     /// Generate shell completion.
     Completion {
         #[arg(value_enum)]
         shell: Shell,
+    },
+}
+#[derive(Subcommand)]
+enum DiagCommand {
+    /// Read usage for every saved profile and the live login, without writing any login.
+    RateLimits {
+        /// Read every saved profile and the live login
+        #[arg(long, required = true)]
+        all: bool,
+        #[arg(long, value_enum, default_value_t)]
+        format: OutputFormat,
     },
 }
 #[derive(Subcommand)]
@@ -210,6 +227,9 @@ fn main() {
         } => ("auth.status", format, auth()),
         Commands::Auth { command } => std::process::exit(run_account(command)),
         Commands::PromptSegment(args) => std::process::exit(run_prompt_segment(args)),
+        Commands::Diag {
+            command: DiagCommand::RateLimits { format, .. },
+        } => std::process::exit(diag::run_all(format)),
         Commands::Models { format } => ("models", format, models()),
         Commands::Usage { format } => ("usage", format, usage()),
         Commands::Completion { shell } => {
@@ -341,6 +361,15 @@ pub(crate) fn invoke_within(
     args: &[&str],
     deadline: Duration,
 ) -> Result<Output, (&'static str, &'static str, i32)> {
+    invoke_in(args, deadline, None)
+}
+
+/// Runs agy with `home` as its HOME, or the caller's HOME when `None`.
+pub(crate) fn invoke_in(
+    args: &[&str],
+    deadline: Duration,
+    home: Option<&std::path::Path>,
+) -> Result<Output, (&'static str, &'static str, i32)> {
     let bin = std::env::var_os("AGY_CLI_BIN")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "agy".into());
@@ -349,6 +378,9 @@ pub(crate) fn invoke_within(
         .args(args)
         .env(FILE_TOKEN_STORAGE_ENV, "1")
         .stdin(Stdio::null());
+    if let Some(home) = home {
+        command.env("HOME", home);
+    }
     output_with_limits(&mut command, deadline, 64 * 1024).map_err(|e| match e {
         ProcessOutputError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
             ("not-installed", "agy is not installed", 69)
@@ -361,8 +393,11 @@ pub(crate) fn invoke_within(
     })
 }
 
-fn checked(args: &[&str]) -> Result<Output, (&'static str, &'static str, i32)> {
-    let output = invoke(args)?;
+fn checked(
+    args: &[&str],
+    home: Option<&std::path::Path>,
+) -> Result<Output, (&'static str, &'static str, i32)> {
+    let output = invoke_in(args, Duration::from_secs(3), home)?;
     if output.status.success() {
         return Ok(output);
     }
@@ -446,7 +481,7 @@ pub(crate) fn parse_signed_in(text: &str) -> Option<(String, String)> {
     })
 }
 fn models() -> ResultValue {
-    let output = checked(&["models"])?;
+    let output = checked(&["models"], None)?;
     let text = std::str::from_utf8(&output.stdout)
         .map_err(|_| ("invalid-output", "agy returned invalid model text", 65))?;
     let mut models = Vec::new();
@@ -469,7 +504,12 @@ fn models() -> ResultValue {
     Ok(json!({"models": models, "unparsed_lines": raw}))
 }
 pub(crate) fn usage() -> ResultValue {
-    let mut raw = parse_usage(&checked(&["usage", "--json"])?)?;
+    usage_with(None)
+}
+
+/// Reads usage for the login under `home`, or the caller's HOME when `None`.
+pub(crate) fn usage_with(home: Option<&std::path::Path>) -> ResultValue {
+    let mut raw = parse_usage(&checked(&["usage", "--json"], home)?)?;
     let mut windows = Vec::new();
     let mut unknown = 0_u64;
     // The agy 1.5.22 fixtures supply both percentages in structured windows.

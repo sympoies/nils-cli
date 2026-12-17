@@ -1,5 +1,21 @@
 {
-  "schema_version": "cli.agy-cli.usage.v1",
+  "schema_version": "agy-cli.diag.rate-limits.v1",
+  "command": "diag rate-limits",
+  "mode": "all",
   "ok": false,
-  "error": { "code": "provider-failed", "message": "agy command failed SECRET-MARKER" }
+  "results": [
+    {
+      "provider": "agy",
+      "name": "active",
+      "target_file": "",
+      "status": "error",
+      "ok": false,
+      "source": "agy",
+      "reason_code": "service_unavailable",
+      "error": {
+        "code": "provider-failed",
+        "message": "agy command failed SECRET-MARKER"
+      }
+    }
+  ]
 }
