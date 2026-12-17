@@ -136,7 +136,14 @@ fn parse(text: &str) -> Result<Vec<Block<'_>>, Failure> {
         directives: Vec::new(),
     }];
     for line in text.lines() {
-        if line.chars().any(|c| c.is_control() && c != '\t') {
+        // ssh separates words only at spaces and tabs. Any other whitespace
+        // (for instance U+00A0) would be read by ssh as part of a word but
+        // split here, so the validated block could differ from the one ssh
+        // matches.
+        if line
+            .chars()
+            .any(|c| (c.is_control() || c.is_whitespace()) && c != '\t' && c != ' ')
+        {
             return Err(CONFIG_REJECTED);
         }
         let line = line.trim();
@@ -303,6 +310,23 @@ Host web-1
         // An alias block that has the value is as good as `Host *`.
         let alias_only = "Host web-1\n  BatchMode yes\n  StrictHostKeyChecking yes\n  UpdateHostKeys no\n  ConnectTimeout 3\n  HostKeyAlias a\n";
         assert!(validate_config(alias_only, "web-1").is_ok());
+    }
+
+    #[test]
+    fn whitespace_other_than_space_and_tab_is_rejected() {
+        for separator in ['\u{a0}', '\u{2003}', '\u{3000}', '\u{85}', '\u{b}'] {
+            let text = CREW_STYLE.replace("Host web-1", &format!("Host web-1{separator}other"));
+            assert_eq!(validate_config(&text, "web-1"), Err(CONFIG_REJECTED));
+        }
+        let tabbed = CREW_STYLE.replace("Host web-1", "Host\tweb-1\tother");
+        assert!(validate_config(&tabbed, "web-1").is_ok());
+    }
+
+    #[test]
+    fn a_missing_host_key_alias_alone_is_rejected() {
+        let text = CREW_STYLE.replace("    HostKeyAlias web-1.crew\n", "");
+        assert_ne!(text, CREW_STYLE);
+        assert_eq!(validate_config(&text, "web-1"), Err(CONFIG_REJECTED));
     }
 
     #[test]

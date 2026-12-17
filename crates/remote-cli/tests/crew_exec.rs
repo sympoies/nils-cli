@@ -279,13 +279,13 @@ fn exec_verifies_the_host_key_and_runs_ssh_with_the_pinned_config() {
         "ssh read <crew-config>/ssh_config\n"
     );
     let all = String::from_utf8_lossy(&output.stdout).into_owned();
-    for secret in [
-        dir.to_str().unwrap(),
-        TOKEN,
-        "UserKnownHostsFile",
-        "192.0.2.10",
+    for (label, secret) in [
+        ("private directory", dir.to_str().unwrap()),
+        ("token", TOKEN),
+        ("config directive", "UserKnownHostsFile"),
+        ("config host address", "192.0.2.10"),
     ] {
-        assert!(!all.contains(secret), "result leaked {secret}");
+        assert!(!all.contains(secret), "result leaked the {label}");
     }
     assert!(!dir.exists(), "temp dir left behind");
 }
@@ -632,7 +632,16 @@ fn a_route_alias_with_a_user_part_is_refused_before_matching_or_scanning() {
 #[test]
 fn crew_variables_never_reach_ssh_or_the_scanner() {
     let fx = Fixture::new();
-    let output = fx.exec(&[], &["true"]);
+    // Every variable with the prefix is the operator's, not only the three
+    // the wrapper reads.
+    let output = fx
+        .command()
+        .env("REMOTE_CLI_CREW_TOKEN", "extra-synthetic-token")
+        .env("REMOTE_CLI_CREW_BACKUP_URL", "https://backup.invalid")
+        .args(["--format", "json", "exec", "web-1", "--via", "crew"])
+        .args(["--", "true"])
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(fx.captured("crew-env"), "");
     let scanner_env = fs::read_to_string(format!("{}.env", fx.keyscan_capture.display())).unwrap();
@@ -648,7 +657,7 @@ fn crew_variables_never_reach_ssh_or_the_scanner() {
         .unwrap();
     assert_eq!(output.status.code(), Some(255), "{output:?}");
     let all = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(all.contains("Identity file"), "{all}");
+    assert!(all.contains("Identity file"), "diagnostic was not reported");
     assert!(
         !all.contains(&fx.server.url()),
         "result leaked the crew url"
@@ -666,4 +675,28 @@ fn environment_expansion_in_crew_values_is_refused() {
         assert_refused(&fx, &fx.exec(&[], &["true"]), 65, "crew-config-rejected");
         assert!(!fx.keyscan_started(), "scan ran for {value}");
     }
+}
+
+#[test]
+fn unsupported_whitespace_cannot_hide_a_host_pattern() {
+    // OpenSSH separates words only at spaces and tabs, so a no-break space
+    // makes `web-1<nbsp>other` one pattern that never matches the alias.
+    for separator in ['\u{a0}', '\u{2003}', '\u{3000}', '\u{85}'] {
+        let config = CONFIG.replace("Host web-1", &format!("Host web-1{separator}other"));
+        let fx = Fixture::with_config(&config);
+        assert_refused(&fx, &fx.exec(&[], &["true"]), 65, "crew-config-rejected");
+        assert!(
+            !fx.keyscan_started(),
+            "scan ran for U+{:04X}",
+            separator as u32
+        );
+    }
+}
+
+#[test]
+fn a_missing_host_key_alias_is_refused_even_when_everything_else_is_valid() {
+    let config = CONFIG.replace("    HostKeyAlias web-1.crew\n", "");
+    let fx = Fixture::with_config(&config);
+    assert_refused(&fx, &fx.exec(&[], &["true"]), 65, "crew-config-rejected");
+    assert!(!fx.keyscan_started());
 }
