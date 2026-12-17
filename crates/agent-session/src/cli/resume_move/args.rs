@@ -516,9 +516,18 @@ pub(crate) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         extra: Default::default(),
     };
     let lineage = unlaunched.lineage();
-    let machine = crate::board::machine_identity(None, context);
-    if let Some(carried) = unlaunched.initial_lineage(&machine)? {
-        args.initial_lineage = Some(carried);
+    // The source's parent, opener and role replace the start's; work and
+    // launch origin stay as the start resolved them.
+    let mut unlaunched = unlaunched;
+    if let Some(moved) = unlaunched.take_initial_lineage() {
+        args.initial_lineage = Some(match args.initial_lineage.take() {
+            Some(started) => crate::InitialLineage {
+                seed: moved.seed,
+                role: moved.role,
+                ..started
+            },
+            None => moved,
+        });
     }
     let _writer = unlaunched.begin_launch(context)?;
     let view = lifecycle::attempt_created(context, &session_id, "start", || {
@@ -555,6 +564,19 @@ fn admission_request<'a>(
     };
     if args.via_console || !args.agent_args.is_empty() {
         return Err(unsupported());
+    }
+    // A moved session keeps the source's parent, opener and role.
+    if args.no_parent
+        || args.parent.parent.is_some()
+        || args.role.is_some()
+        || args.forge_initiator.is_some()
+        || args.attest_role
+    {
+        return Err(CliError::usage(
+            "resume-move-lineage-from-source",
+            "a resume-move keeps the source session's parent, opener and role; --parent, --no-parent, --role and --forge-initiator do not apply",
+            None,
+        ));
     }
     if args
         .id

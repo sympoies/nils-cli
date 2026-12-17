@@ -3,6 +3,7 @@
 //! Authenticating a record and comparing observations does not consume a move.
 //! The lifecycle owner must make its own durable admission or abort transition.
 
+pub use crate::lineage::MovedLineage;
 use std::{error::Error, fmt};
 
 use serde::{Deserialize, Serialize};
@@ -184,6 +185,10 @@ pub struct StopProof {
     pub issued_at: i64,
     pub expires_at: i64,
     pub history: History,
+    /// The stopped source session's opener, parent and role, read under the
+    /// source locks; the destination keeps them on the moved session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineage: Option<MovedLineage>,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
