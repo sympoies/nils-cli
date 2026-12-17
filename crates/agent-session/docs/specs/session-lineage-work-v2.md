@@ -222,9 +222,9 @@ A session that resumes another keeps its parent, its opener and its role.
     references and the role and applies the coordinator rule before the writer
     is admitted, so an unusable lineage refuses the start and the move stays
     abortable.
-  - A start with `--move-id` may not pass `--parent`, `--no-parent`, `--role`
-    or `--forge-initiator` (`resume-move-lineage-from-source`); its work flags
-    and launch origin still apply.
+  - A start with `--move-id` may not pass `--parent`, `--no-parent`, `--role`,
+    `--forge-initiator` or `--attest-role` (`resume-move-lineage-from-source`);
+    its work flags and launch origin still apply.
   - Both hosts must run a version with the member: a new destination refuses a
     proof without it, and an older destination refuses a proof with it.
 
@@ -573,7 +573,7 @@ unchanged. Each is absent on records that have none; readers treat an absent
 | `identity_session_binding_untrusted` | usage / 400 | Generic HTTP creation supplied a forge launch context, or an attested Console create supplied caller-owned role, forge identity or attestation credentials. |
 | `role-invalid` | usage / 400 | A malformed role identifier or non-string role. |
 | `role-requires-root` | usage / 400 | A `role` on a start that has a parent, a parent named for a coordinator, or an attested Console create that supplies caller lineage or lacks explicit root intent. |
-| `lineage-parent-mismatch` | usage / 400 | The console edge found `lineage.parent` differing from the relaying session. `console_start` forwards it, with `role-invalid`, `lineage-invalid` and `work-ref-invalid`, as a usage error. |
+| `lineage-parent-mismatch` | usage / 400 | The console edge found `lineage.parent` differing from the relaying session. `console_start` forwards it, with `role-invalid`, `lineage-invalid`, `lineage-depth-exceeded` and `work-ref-invalid`, as a usage error. |
 | `lineage-depth-exceeded` | usage | A start whose parent's derived depth is already 64, or a parent change that would put the child or a descendant deeper than 64. |
 | `lineage-revision-conflict` | data | `lineage set-parent --if-revision` does not match. |
 | `lineage-set-parent-forbidden` | data | A managed session changes the parent of a session whose current parent it is not. |
