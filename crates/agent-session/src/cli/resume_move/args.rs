@@ -520,14 +520,10 @@ pub(crate) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
     // launch origin stay as the start resolved them.
     let mut unlaunched = unlaunched;
     if let Some(moved) = unlaunched.take_initial_lineage() {
-        args.initial_lineage = Some(match args.initial_lineage.take() {
-            Some(started) => crate::InitialLineage {
-                seed: moved.seed,
-                role: moved.role,
-                ..started
-            },
-            None => moved,
-        });
+        args.initial_lineage = Some(crate::lineage::moved_start(
+            moved,
+            args.initial_lineage.take(),
+        ));
     }
     let _writer = unlaunched.begin_launch(context)?;
     let view = lifecycle::attempt_created(context, &session_id, "start", || {

@@ -186,9 +186,9 @@ pub struct StopProof {
     pub expires_at: i64,
     pub history: History,
     /// The stopped source session's opener, parent and role, read under the
-    /// source locks; the destination keeps them on the moved session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lineage: Option<MovedLineage>,
+    /// source locks; the destination keeps them on the moved session. A proof
+    /// without it is refused.
+    pub lineage: MovedLineage,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]

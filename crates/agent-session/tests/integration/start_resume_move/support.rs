@@ -44,9 +44,13 @@ impl Signers {
 
     /// Sign the stop proof as the source host and write it as a private record file.
     pub(super) fn sign_proof(&self, root: &Path, proof: &StopProof) -> PathBuf {
-        let signed_path = root.join("proof.json");
-        let payload_path = root.join("payload");
-        let payload = serde_json::to_string(proof).unwrap();
+        self.sign_payload(root, "proof.json", serde_json::to_string(proof).unwrap())
+    }
+
+    /// Sign `payload` as a stop proof of the source host and write it to `name`.
+    pub(super) fn sign_payload(&self, root: &Path, name: &str, payload: String) -> PathBuf {
+        let signed_path = root.join(name);
+        let payload_path = root.join(format!("{name}.payload"));
         write_private(&payload_path, payload.as_bytes());
         assert!(
             Command::new(&self.ssh_keygen)
@@ -58,7 +62,7 @@ impl Signers {
                 .status
                 .success()
         );
-        let signature = fs::read_to_string(payload_path.with_extension("sig")).unwrap();
+        let signature = fs::read_to_string(root.join(format!("{name}.payload.sig"))).unwrap();
         write_private(
             &signed_path,
             &serde_json::to_vec(&SignedRecord { payload, signature }).unwrap(),
