@@ -5756,7 +5756,7 @@ fn history_resume_restores_the_archived_session_id_only_while_it_is_free() {
         Some("Saved topic - Saved activity")
     );
 
-    let restored = history_resume_identity(&context, &history).unwrap();
+    let restored = history_resume_identity(&context, MACHINE, &history).unwrap();
     assert_eq!(restored.id.as_deref(), Some("archived-owner"));
     assert_eq!(restored.title_state, record.title_state);
     assert_eq!(
@@ -5768,7 +5768,7 @@ fn history_resume_restores_the_archived_session_id_only_while_it_is_free() {
     let mut edited = history.clone();
     edited.title = Some("Edited by hand".to_string());
     assert_eq!(
-        history_resume_identity(&context, &edited)
+        history_resume_identity(&context, MACHINE, &edited)
             .unwrap()
             .title_state,
         None
@@ -5776,7 +5776,7 @@ fn history_resume_restores_the_archived_session_id_only_while_it_is_free() {
 
     // Another session took the id meanwhile: resume falls back to a new id.
     fs::create_dir_all(tmp.path().join("sessions/archived-owner")).unwrap();
-    let restored = history_resume_identity(&context, &history).unwrap();
+    let restored = history_resume_identity(&context, MACHINE, &history).unwrap();
     assert_eq!(restored.id, None);
 }
 

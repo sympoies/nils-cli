@@ -14,7 +14,6 @@ use super::{
 use crate::{CliContext, CliError, SessionRecord};
 
 const COMMAND: &str = "lineage-set-parent";
-const FORBIDDEN: &str = "lineage-set-parent-forbidden";
 
 /// `lineage set-parent`.
 #[derive(Debug, clap::Args)]
@@ -117,7 +116,7 @@ fn permit(caller: &Caller, record: &SessionRecord) -> Result<(), CliError> {
             Ok(())
         }
         Caller::Session { .. } => Err(super::forbidden(
-            FORBIDDEN,
+            super::LINEAGE_SET_PARENT_FORBIDDEN,
             "only an operator or the session's current parent may change its parent",
         )),
     }
@@ -155,10 +154,7 @@ fn check_placement(
     }
     // A parent that does not resolve here has a chain this machine cannot see;
     // it counts as a root.
-    let parent_depth = crate::load_session_record(context, &parent.session_id)
-        .ok()
-        .filter(|record| record.created_at == parent.session_created_at)
-        .map_or(0, |record| super::ancestors(context, &record).len() as u32);
+    let parent_depth = super::depth_of(context, parent);
     let deepest = parent_depth + 1 + subtree_height(context, child, &is_child);
     if deepest > MAX_DEPTH {
         return Err(CliError::usage(
@@ -195,29 +191,17 @@ fn subtree_height(
         .unwrap_or(0)
 }
 
-/// `--parent` as a session reference: a local session resolves to its exact
-/// identity and current incarnation; a parent on another machine is named
-/// with both `--parent-machine` and `--parent-created-at` (clap requires the
-/// pair).
 fn parent_ref(
     context: &CliContext,
     parent: &str,
     args: &SetParentArgs,
 ) -> Result<SessionRef, CliError> {
-    crate::validate_id(parent)?;
-    if let (Some(machine), Some(created_at)) = (&args.parent_machine, &args.parent_created_at) {
-        return super::checked_ref(SessionRef {
-            machine: machine.clone(),
-            session_id: parent.to_string(),
-            session_created_at: created_at.clone(),
-            session_incarnation: None,
-        });
-    }
-    let record = crate::load_session_record(context, parent)?;
-    Ok(SessionRef::of(
-        &super::own_machine(context, &record),
-        &record,
-    ))
+    super::named_ref(
+        context,
+        parent,
+        args.parent_machine.as_deref(),
+        args.parent_created_at.as_deref(),
+    )
 }
 
 fn render_text(result: &Value) -> String {

@@ -272,6 +272,7 @@ struct Request {
     expires_at: Option<String>,
     session: Option<Map<String, Value>>,
     no_parent: Option<bool>,
+    parent: Option<Value>,
     role: Option<Value>,
     work: Option<Value>,
 }
@@ -287,6 +288,7 @@ impl Request {
                 && request.expires_at.is_none()
                 && request.session.is_none()
                 && request.no_parent.is_none()
+                && request.parent.is_none()
                 && request.role.is_none()
                 && request.work.is_none()
         } else {
@@ -327,10 +329,13 @@ fn require_live(expires_at: &str, max_lifetime_seconds: u64) -> Result<(), CliEr
     Ok(())
 }
 
-/// The service's root session: lineage is set here, never by the caller.
+/// The service's session: lineage is set here, never by the caller's
+/// `session`. It is a root unless the request names its `parent`; nothing
+/// opened it either way.
 fn child_session(
     machine: &str,
     session: &Map<String, Value>,
+    parent: Option<lineage::SessionRef>,
     role: Option<&str>,
     work: &lineage::WorkRequest,
 ) -> Result<Map<String, Value>, CliError> {
@@ -343,10 +348,16 @@ fn child_session(
     }
     let mut session = session.clone();
     crate::coordination::resume_preflight::normalize_account(&mut session)?;
-    session.insert(
-        "lineage".into(),
-        LineageSeed::root(machine, lineage::STARTER_CONSOLE, lineage::VIA_CONSOLE).to_create_json(),
-    );
+    let seed = match parent {
+        Some(parent) => LineageSeed::under(
+            machine,
+            parent,
+            lineage::STARTER_CONSOLE,
+            lineage::VIA_CONSOLE,
+        ),
+        None => LineageSeed::root(machine, lineage::STARTER_CONSOLE, lineage::VIA_CONSOLE),
+    };
+    session.insert("lineage".into(), seed.to_create_json());
     if let Some(role) = role {
         session.insert("role".into(), json!(role));
     }
@@ -461,9 +472,28 @@ fn relay_operation(
         Some(value) => lineage::WorkRequest::from_request_json(value)?,
     };
     let no_parent = request.no_parent.unwrap_or(false);
+    let parent = request
+        .parent
+        .as_ref()
+        .filter(|value| !value.is_null())
+        .map(lineage::parent_from_request)
+        .transpose()?;
+    if no_parent && parent.is_some() {
+        return Err(invalid(
+            "a service start names a parent or no_parent, not both",
+        ));
+    }
     lineage::require_root_for_role(role.as_deref(), !no_parent)?;
-    let child = child_session(&config.machine, &session, role.as_deref(), &work)?;
-    let identity = json!({"no_parent": no_parent, "role": role, "work": child.get("work")});
+    let child = child_session(
+        &config.machine,
+        &session,
+        parent.clone(),
+        role.as_deref(),
+        &work,
+    )?;
+    let identity = json!({
+        "no_parent": no_parent, "parent": parent, "role": role, "work": child.get("work")
+    });
     origin.set_identity(identity);
     // An already admitted operation replays its stored outcome, even after expiry.
     if !Receipt::exists(context, &origin, operation_id)? {
@@ -472,7 +502,7 @@ fn relay_operation(
     let fingerprint = json!({
         "operation_id": operation_id, "owner": request.owner, "machine": machine,
         "expires_at": expires_at, "session": session, "no_parent": no_parent,
-        "role": role, "work": work.to_request_json()
+        "parent": parent, "role": role, "work": work.to_request_json()
     });
     let (mut receipt, submit) =
         Receipt::begin(context, &origin, operation_id, &fingerprint, machine)?;
@@ -521,6 +551,9 @@ pub(super) fn cli_body(
     body["session"] = session;
     if lineage.no_parent {
         body["no_parent"] = json!(true);
+    }
+    if let Some(parent) = &lineage.parent {
+        body["parent"] = json!(parent);
     }
     if let Some(role) = &lineage.role {
         body["role"] = json!(role);

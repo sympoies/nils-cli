@@ -9,6 +9,10 @@ use crate::cli;
 #[path = "serve/resume_tests.rs"]
 mod resume_tests;
 
+#[cfg(test)]
+#[path = "serve/history_lineage_tests.rs"]
+mod history_lineage_tests;
+
 #[derive(Debug, Deserialize)]
 pub(super) struct CreateBody {
     // Decode new metadata in the handler so malformed shapes use its envelope.

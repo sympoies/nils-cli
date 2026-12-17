@@ -696,10 +696,15 @@ body rejects unknown members:
 ```
 
 `session` may set only `agent`, `cwd`, `workspace`, `launch_env`, `title_mode`, `title`, `prompt`,
-`agent_args`, `agent_profile` and `account`. The daemon sets the lineage: a
-root with `parent: null` and `starter {"kind": "console", "via": "console"}`, no forge context and no
-origin parent. Optional `no_parent`, `role`, and `work` use the direct start validation;
-work resolves without a parent. A reconcile body is exactly `service_id`, `service_generation`, `owner`,
+`agent_args`, `agent_profile` and `account`. The daemon sets the lineage, with
+`starter {"kind": "console", "via": "console"}`, `opener: null`, no forge context and no origin
+parent: a root, or, when the request names `parent` (`{machine, session_id, session_created_at}`
+with an optional `session_incarnation`), a session under that parent. The service is an
+operator-level principal, so it may name any parent; `parent` with `no_parent: true` is
+`console-start-service-invalid`, and a malformed reference is `lineage-invalid`. On the CLI,
+`start --via-console --service ... --parent SESSION` names it, with `--parent-machine` and
+`--parent-created-at` for a parent on another machine. Optional `no_parent`, `role`, and `work` use
+the direct start validation; work resolves without a parent. A reconcile body is exactly `service_id`, `service_generation`, `owner`,
 `operation_id` and `reconcile: true`.
 
 A request is authorized only when, in this order and before any receipt or network call, the body is
@@ -792,7 +797,7 @@ Every success, replay and reconciliation carries `receipt`:
   "service_id": "integration", "service_generation": "generation-1", "owner": "owner-a",
   "machine": "host-a", "operation_id": "UUIDv7",
   "state": "created", "safe_to_retry": false,
-  "identity": {"no_parent": true, "role": "coordinator", "work": {"program": null, "issues": [{"provider": "github", "repository": "example/project", "number": 42}], "inherited": false}},
+  "identity": {"no_parent": true, "parent": null, "role": "coordinator", "work": {"program": null, "issues": [{"provider": "github", "repository": "example/project", "number": 42}], "inherited": false}},
   "session": {"id": "...", "agent": "claude", "session_incarnation": "..."}
 }
 ```
