@@ -247,7 +247,15 @@ impl Drop for WaitChild {
 }
 
 fn spawn_waiter(tmp: &Path) -> WaitChild {
-    spawn_waiter_for(tmp, "5s")
+    // The budget only bounds a failure: on success the waiter exits at the
+    // arrival, and a waiter that ignores arrivals exits at this budget, so
+    // the test never hangs and never needs a wall-clock gate of its own. The
+    // budget must absorb host-load scheduling of the harness itself (its
+    // 200 ms liveness wait and arrival publication), which on a loaded host
+    // can take seconds; 5 s raced that scheduling and flaked with
+    // wait-timeout (#4357). Keep it under the product's 60 s bound and under
+    // the nextest 60 s slow-timeout period so a failure stays unslow.
+    spawn_waiter_for(tmp, "30s")
 }
 
 fn spawn_waiter_for(tmp: &Path, timeout: &str) -> WaitChild {
@@ -314,7 +322,7 @@ fn any_unread_wait_accepts_arrival_in_one_waiter_process() {
         .read_to_string(&mut stdout)
         .expect("wait output");
     let status = child.0.wait().expect("waiter exit");
-    assert!(status.success(), "{stdout}");
+    assert_eq!(status.code(), Some(0), "{stdout}");
     let result: Value = serde_json::from_str(&stdout).expect("JSON output");
     assert!(
         result["data"]["messages"]

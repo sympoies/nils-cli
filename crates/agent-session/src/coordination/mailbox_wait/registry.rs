@@ -46,6 +46,28 @@ impl<'a> WaitBudget<'a> {
         })
     }
 
+    /// One non-blocking acquisition at an exhausted deadline: the final
+    /// re-read may complete only when the registry lock is free, and a
+    /// contended lock keeps the plain timeout error. Observational
+    /// maintenance persists nothing past the deadline.
+    pub(in crate::coordination) fn lock_registry_final(
+        &self,
+        context: &CliContext,
+    ) -> Result<LockedRegistry, CliError> {
+        match lock_registry_within(
+            context,
+            RegistryMaintenance::Observational,
+            lock_holder::HolderClass::Observational,
+            Duration::ZERO,
+        ) {
+            Ok(locked) => Ok(locked),
+            Err(error) if error.code() == "coordination-lock-timeout" => {
+                Err((self.timeout_error)())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub(in crate::coordination) fn lock_registry(
         &self,
         context: &CliContext,
