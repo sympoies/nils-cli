@@ -60,6 +60,13 @@ pub(crate) struct StoredMessage {
     pub remote_created_at_epoch: Option<i64>,
     #[serde(default)]
     pub created_at_epoch_millis: i64,
+    /// Registry publication stamp in epoch milliseconds: sampled under the
+    /// registry lock immediately before the message is pushed and saved, so
+    /// the wait deadline gate binds eligibility to publication rather than to
+    /// the earlier created-time sample (sympoies/nils-cli#4863). Rows written
+    /// before this stamp existed omit it and keep the created-time bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at_epoch_millis: Option<i64>,
     pub expires_at: String,
     pub expires_at_epoch: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1227,6 +1234,7 @@ fn send_authenticated(
         created_at_epoch: now,
         remote_created_at_epoch: None,
         created_at_epoch_millis: now_millis,
+        published_at_epoch_millis: None,
         expires_at: timestamp(expiry_epoch),
         expires_at_epoch: expiry_epoch,
         terminal_at_epoch: None,
@@ -1247,6 +1255,17 @@ fn send_authenticated(
         .expect("message metadata serializes as an object")
         .insert("notification".to_string(), json_value(notification)?);
     record_reply(&mut locked.registry, message.reply_to.as_deref(), now);
+    #[cfg(test)]
+    BEFORE_PUBLICATION.with(|hook| {
+        if let Some(hook) = hook.take() {
+            hook();
+        }
+    });
+    // Stamp publication as late as the lock allows: the wait deadline gate
+    // binds eligibility to this stamp, not to the created-time sample taken
+    // before admission, so a sender descheduled across a waiter's deadline
+    // publishes a row that the deadline read excludes (sympoies/nils-cli#4863).
+    message.published_at_epoch_millis = Some(now_epoch_millis());
     locked.registry.messages.push(message);
     super::mailbox_quota::admitted(
         &mut locked.registry,
@@ -1273,6 +1292,11 @@ fn send_authenticated(
 #[cfg(test)]
 thread_local! {
     pub(in crate::coordination) static AFTER_LABEL_CHECK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+    // Gate between the created-time capture and publication: pauses a real
+    // send inside the registry lock so a test can hold publication across a
+    // waiter's deadline (sympoies/nils-cli#4863).
+    pub(in crate::coordination) static BEFORE_PUBLICATION: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -2012,6 +2036,7 @@ mod tests {
             created_at: String::new(),
             created_at_epoch: NOW - 3_600,
             created_at_epoch_millis: (NOW - 3_600) * 1_000,
+            published_at_epoch_millis: None,
             expires_at: String::new(),
             expires_at_epoch: NOW + 3_600,
             terminal_at_epoch: (state == "acknowledged").then_some(NOW - 60 - index as i64),
@@ -2324,6 +2349,7 @@ mod tests {
             created_at: "time".to_string(),
             created_at_epoch: 0,
             created_at_epoch_millis: 0,
+            published_at_epoch_millis: None,
             expires_at: "time".to_string(),
             expires_at_epoch: 1,
             terminal_at_epoch: None,

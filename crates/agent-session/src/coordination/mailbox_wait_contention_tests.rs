@@ -628,3 +628,184 @@ fn mailbox_any_unread_deadline_read_refuses_broker_revoked_during_wait() {
         "the refusal must name the lost capability file: {details}"
     );
 }
+
+// Review of #4863 (F2-late): the deadline cutoff must bind to registry
+// publication, not to the created-time sample taken before admission. Gate a
+// real send after its created-time capture, let the deadline pass while the
+// sender still holds the registry lock, then finish saving before releasing
+// the deadline read: the row was published after expiry, so the deadline read
+// must refuse it with `wait-timeout` instead of delivering it.
+#[test]
+fn mailbox_any_unread_deadline_read_refuses_mail_published_after_the_deadline() {
+    let fixture = Fixture::new();
+    let (events, checkpoints) = mpsc::channel();
+    let (start, started) = mpsc::channel();
+    let (released, gate) = mpsc::channel();
+    let (gated, gated_rx) = mpsc::channel();
+    let (proceed, proceed_rx) = mpsc::channel();
+    let (send_outcome, sent) = mpsc::channel();
+    let (result, completed) = mpsc::channel();
+    let body = fixture._temp.path().join("late-publication-body.txt");
+    fs::write(&body, "MAILBOX-LATE-PUBLICATION-BODY-CANARY").unwrap();
+    let send_context = fixture.context.clone();
+    let send_args = cli::MessageSendArgs {
+        from_session: "recipient".into(),
+        to_session: Some("recipient".into()),
+        to_machine: None,
+        expect_label: None,
+        body_file: body,
+        capability_file: Some(capability_path(
+            &fixture.context,
+            "recipient",
+            "recipient-incarnation",
+        )),
+        idempotency_key: "late-publication-regression".into(),
+        reply_to: None,
+        reply_by: None,
+        expires_in: None,
+        category: None,
+        format: nils_common::cli_contract::OutputFormat::Json,
+    };
+    let thread_context = fixture.context.clone();
+    let args = fixture.args(true, "2s");
+    let waiter = thread::spawn(move || {
+        let _scope = Scope::install(Control {
+            id: 0,
+            acquisitions: 0,
+            failures: 0,
+            events,
+            start_polling: Some(started),
+            after_failure: None,
+            lock_budget: None,
+            park_deadline_read: Some(gate),
+        });
+        result
+            .send(mailbox::wait_with_cancellation(&thread_context, args, None))
+            .unwrap();
+    });
+    // The waiter authenticates and parks before its first polling read; the
+    // sender then takes the registry lock, samples its created time, and
+    // pauses before publication. Releasing the poll only after that pause
+    // proves the created-time sample precedes the budget the contended wait
+    // burns.
+    assert!(matches!(receive(&checkpoints), Event::Polling(0)));
+    let sender = thread::spawn(move || {
+        mailbox::BEFORE_PUBLICATION.with(|hook| {
+            hook.set(Some(Box::new(move || {
+                gated.send(()).unwrap();
+                proceed_rx.recv_timeout(WATCHDOG).expect("release sender");
+            })));
+        });
+        send_outcome
+            .send(mailbox::send(&send_context, send_args))
+            .unwrap();
+    });
+    gated_rx
+        .recv_timeout(WATCHDOG)
+        .expect("sender paused before publication");
+    start.send(()).unwrap();
+    // The contended polling read retries inside the budget until expiry and
+    // each failed acquisition reports contention. The deadline-read park
+    // proves the budget is exhausted while the sender is still inside the
+    // lock. A short margin keeps the publication stamp strictly past the
+    // deadline millisecond; the event ordering already guarantees expiry,
+    // so the margin widens that distance and selects no race.
+    loop {
+        match receive(&checkpoints) {
+            Event::DeadlineRead(0) => break,
+            Event::Contended(0) => continue,
+            other => panic!("expected contention before the deadline read: {other:?}"),
+        }
+    }
+    thread::sleep(Duration::from_millis(2));
+    proceed.send(()).unwrap();
+    let sent = sent.recv_timeout(WATCHDOG).unwrap();
+    assert!(sent.is_ok(), "the gated send must complete: {sent:?}");
+    sender.join().unwrap();
+    released.send(()).unwrap();
+    let outcome = completed.recv_timeout(WATCHDOG).unwrap();
+    waiter.join().unwrap();
+    let refusal_code = outcome.as_ref().err().map(|error| error.code().to_owned());
+    assert_eq!(
+        refusal_code.as_deref(),
+        Some("wait-timeout"),
+        "the deadline read must refuse mail published after the deadline: {outcome:?}"
+    );
+    let error = outcome.unwrap_err().into_inner();
+    assert_eq!(error.code, "wait-timeout");
+    assert_eq!(error.exit_code, 69);
+    assert_eq!(error.details.unwrap()["recovery"]["kind"], "same_cursor");
+}
+
+// Review of #4863 (F2): the publication bound must not over-exclude. A row
+// published within the budget is still returned, whether the loop observes it
+// through the notification wake or the deadline read covers a silent
+// notification stream.
+#[test]
+fn mailbox_any_unread_wait_returns_mail_published_within_the_budget() {
+    let fixture = Fixture::new();
+    let (events, _checkpoints) = mpsc::channel();
+    let (send_outcome, sent) = mpsc::channel();
+    let (result, completed) = mpsc::channel();
+    let body = fixture._temp.path().join("in-budget-body.txt");
+    fs::write(&body, "MAILBOX-IN-BUDGET-BODY-CANARY").unwrap();
+    let send_context = fixture.context.clone();
+    let send_args = cli::MessageSendArgs {
+        from_session: "recipient".into(),
+        to_session: Some("recipient".into()),
+        to_machine: None,
+        expect_label: None,
+        body_file: body,
+        capability_file: Some(capability_path(
+            &fixture.context,
+            "recipient",
+            "recipient-incarnation",
+        )),
+        idempotency_key: "in-budget-publication-control".into(),
+        reply_to: None,
+        reply_by: None,
+        expires_in: None,
+        category: None,
+        format: nils_common::cli_contract::OutputFormat::Json,
+    };
+    let sender = thread::spawn(move || {
+        send_outcome
+            .send(mailbox::send(&send_context, send_args))
+            .unwrap();
+    });
+    let thread_context = fixture.context.clone();
+    let args = fixture.args(true, "5s");
+    let waiter = thread::spawn(move || {
+        let _scope = Scope::install(Control {
+            id: 0,
+            acquisitions: 0,
+            failures: 0,
+            events,
+            start_polling: None,
+            after_failure: None,
+            lock_budget: None,
+            park_deadline_read: None,
+        });
+        result
+            .send(mailbox::wait_with_cancellation(&thread_context, args, None))
+            .unwrap();
+    });
+    let sent = sent.recv_timeout(WATCHDOG).unwrap();
+    let receipt = sent.expect("the send must complete within the budget");
+    let message_id = receipt["message_id"]
+        .as_str()
+        .expect("the receipt carries the message id")
+        .to_owned();
+    let outcome = completed.recv_timeout(WATCHDOG).unwrap();
+    sender.join().unwrap();
+    waiter.join().unwrap();
+    let value = outcome.expect("the in-budget arrival must be returned: {outcome:?}");
+    assert_eq!(value["status"], "arrived");
+    let messages = value["messages"].as_array().expect("arrival rows");
+    assert_eq!(
+        messages.len(),
+        1,
+        "only the in-budget send is unread: {value}"
+    );
+    assert_eq!(messages[0]["message_id"], message_id.as_str());
+}

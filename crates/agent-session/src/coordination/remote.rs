@@ -1728,6 +1728,7 @@ fn receive_admitted(
         created_at_epoch: now,
         remote_created_at_epoch: Some(envelope.created_at_epoch),
         created_at_epoch_millis: now_millis,
+        published_at_epoch_millis: None,
         expires_at: timestamp(envelope.expires_at_epoch),
         expires_at_epoch: envelope.expires_at_epoch,
         terminal_at_epoch: None,
@@ -1747,6 +1748,10 @@ fn receive_admitted(
     }
     let mut local_outcome = super::mailbox::message_projection(&message);
     local_outcome["notification"] = serde_json::to_value(notification).expect("notification");
+    // Stamp publication as late as the lock allows, like the local send path;
+    // the injected admission clock keeps delivery tests deterministic
+    // (sympoies/nils-cli#4863).
+    message.published_at_epoch_millis = Some(admission_millis());
     locked.registry.messages.push(message);
     super::mailbox_quota::admitted(
         &mut locked.registry,
