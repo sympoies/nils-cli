@@ -8,6 +8,7 @@ mod approval;
 mod approval_tests;
 mod config;
 mod control;
+mod delivery;
 #[cfg(test)]
 mod delivery_tests;
 mod launch_probe;
@@ -478,7 +479,8 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
     let mut provider = child_command(path, cwd, home);
     // The record's launch env passed the shared non-secret allowlist at start
     // and is checked again here; nothing else is added to the child.
-    provider.envs(crate::launch_env::from_record(&record)?);
+    let launch_env = crate::launch_env::from_record(&record)?;
+    provider.envs(&launch_env);
     provider.args(["acp", profile.launch_flag()]);
     let mut child = tokio::process::Command::from(provider)
         .current_dir(&record.cwd)
@@ -503,13 +505,21 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         );
         // Install the bound approval policy before ACP setup so setup
         // requests are rejected and audited too.
-        let policy = approval::Policy::load(
+        let mut policy = approval::Policy::load(
             context,
             &record.id,
             workspace,
             crate::coordination::mailbox_read_command(&record.id),
             profile,
         )?;
+        policy.delivery =
+            delivery::Server::start(context, &record, &binding, workspace, home, &launch_env).await;
+        let delivery_required = profile == LaunchProfile::Restricted
+            && launch_env.contains_key(nils_common::forge_identity::PRINCIPAL_ENV)
+            && workspace.join(".git").is_file();
+        if delivery_required && policy.delivery.is_none() {
+            return Err(delivery::unverified());
+        }
         let model = crate::runtime_extra_string(&record, MODEL_KEY);
         let session = tokio::time::timeout(START_TIMEOUT / 2, async {
             match resumed {
@@ -524,6 +534,14 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         })
         .await
         .map_err(|_| protocol::provider_unavailable())??;
+        if delivery_required
+            && !policy
+                .delivery
+                .as_ref()
+                .is_some_and(delivery::Server::advertised)
+        {
+            return Err(delivery::unsupported());
+        }
         let _conversation = match resumed {
             Some(_) => None,
             None => Some(crate::start_resume::conversation_lock(
@@ -566,7 +584,11 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
             ),
         )
         .guard_settings(home.to_path_buf(), profile);
-        let mut frames = protocol::ProviderFrames::new(output, profile);
+        let mut frames = if policy.delivery.is_some() {
+            protocol::ProviderFrames::tagged(output)
+        } else {
+            protocol::ProviderFrames::new(output, profile)
+        };
         let listener = control::Listener::bind(&socket)?;
         println!("agy ACP ready (read-only), mode {}", session.mode);
         tokio::select! {
@@ -633,6 +655,8 @@ fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliEr
         b"agy-acp-invalid-frame" => Some(protocol::invalid_frame()),
         b"agy-acp-identity-unverified" => Some(protocol::identity_unverified()),
         b"agy-acp-permission-unverified" => Some(protocol::permission_unverified()),
+        b"agy-delivery-context-unverified" => Some(delivery::unverified()),
+        b"agy-delivery-provider-mcp-unsupported" => Some(delivery::unsupported()),
         b"agy-initial-prompt-unavailable" => Some(protocol::prompt_unavailable()),
         b"agy-resume-unsupported" => Some(resume_unsupported()),
         b"agy-resume-conversation-mismatch" => Some(resume::conversation_mismatch()),

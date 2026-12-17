@@ -122,7 +122,8 @@ agy starts. Console starts retain the restricted scope. Managed resume
 loads the recorded conversation and reapplies the recorded profile, and
 guarded sends and interrupts bind to both the launch generation and profile.
 
-Both profiles start with empty ACP client capabilities and `mcpServers: []`.
+Both profiles start with empty ACP client capabilities. Restricted sessions
+can receive the [delivery tool](#managed-delivery-tool) through `mcpServers`.
 The child environment contains the canonical `HOME`, `PATH`, and validated
 public launch switches such as `FORGE_IDENTITY_PRINCIPAL`. Both admit only an
 empty `permissions.allow` and reject credential configuration keys. A
@@ -342,11 +343,52 @@ arguments the operator did not intend to retain. The policy exists before
 the ACP handshake, so a permission request during session setup is rejected
 and recorded as reason `setup`.
 
+### Managed delivery tool
+
+An agy author in a verified managed linked worktree can call the delivery tool
+during an active restricted turn. The launch must assert the configured forge
+principal through `FORGE_IDENTITY_PRINCIPAL`. The ACP provider must advertise
+HTTP MCP support. The bridge creates a separate loopback endpoint and credential
+for the launch. The provider shell continues to reject `BypassSandbox`.
+The ACP permission request grants one matching call in that turn. Ending
+or interrupting the turn clears unused grants.
+A restricted linked-worktree launch with a principal refuses before readiness
+if the execution context or HTTP MCP capability cannot be verified.
+[Antigravity CLI 1.5.26 release notes](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.26).
+
+The tool offers five operations:
+
+- `commit` with a semantic commit `message` for the staged changes.
+- `push` for the checked-out branch on `origin`.
+- `pr_create` with `title` and `body` for a draft PR from that branch.
+- `pr_update` with a replacement `title` or `body` for the open branch PR.
+- `pr_comment` with `body` for the same open branch PR.
+
+The bridge binds the checkout, branch, default base and remote at launch.
+It verifies those facts again before mutation, uses trusted installed
+`semantic-commit`, `git-cli` and `forge-cli` with the bound principal, and
+requires read-back of the repository and source branch before PR updates.
+Signing and installed hooks retain their normal checks. Git configuration
+and hook paths must resolve outside the provider's writable worktree and
+session temporary directory. Any non-default hooks path must be declared in the
+repository Git configuration by its owner. For a repository requiring
+test-first evidence, the dispatcher can bind the evidence directory with
+`--env AGENT_RUNTIME_TEST_FIRST_EVIDENCE_DIR=...`. The forge gate still
+verifies that evidence against the delivered head. The tool accepts only
+the fields of the selected operation and takes no shell command, paths,
+destination or flags from the call.
+
+The private `agy-approvals/<session>.delivery.jsonl` records refusals,
+admissions and observed exits. An attempt ID pairs the admission with its exit.
+Rows contain a request digest and bounded metadata. They omit request text,
+credentials, and output from the delivery process. If an admitted attempt has
+no verified result, check the branch or provider state before retrying.
+
 ### Write approvals
 
 Owner-approved contract for slice N9
 ([#4398](https://github.com/sympoies/nils-cli/issues/4398)). The restricted
-profile is unchanged: mode `plan`, no client filesystem, terminal or MCP
+profile uses mode `plan` and exposes no ACP client filesystem or terminal
 capability. agy performs the write itself after the bridge selects its option.
 
 A permission request of kind `edit`, `delete` or `move` is approved with the

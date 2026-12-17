@@ -288,6 +288,7 @@ fn input_understood(raw: &Value, policy: &Policy) -> bool {
 
 pub(super) struct Policy {
     pub(super) profile: LaunchProfile,
+    pub(super) delivery: Option<super::delivery::Server>,
     inbox_read: Option<String>,
     validation: Vec<String>,
     roots: Vec<PathBuf>,
@@ -327,6 +328,7 @@ impl Policy {
         }
         Ok(Self {
             profile,
+            delivery: None,
             inbox_read,
             validation: declared_validation(workspace),
             roots,
@@ -341,6 +343,7 @@ impl Policy {
     pub(super) fn deny_all() -> Self {
         Self {
             profile: LaunchProfile::Restricted,
+            delivery: None,
             inbox_read: None,
             validation: Vec::new(),
             roots: Vec::new(),
@@ -376,6 +379,25 @@ impl Policy {
     /// be recorded is not approved.
     pub(super) fn decide<'a>(&self, message: &'a Value, conversation: &str) -> Option<&'a str> {
         let params = &message["params"];
+        let call = &params["toolCall"];
+        if let Some(server) = self.delivery.as_ref().filter(|server| server.matches(call)) {
+            let option = single_allow_option(&params["options"]);
+            let admitted = params["sessionId"].as_str() == Some(conversation)
+                && option.is_some()
+                && server.grant(call, || {
+                    self.record(
+                        true,
+                        "delivery-permission",
+                        call,
+                        Some("nils-delivery"),
+                        None,
+                    )
+                });
+            if !admitted {
+                self.record(false, "delivery-tool-refused", call, None, None);
+            }
+            return option.filter(|_| admitted);
+        }
         let kind = params["toolCall"]["kind"].as_str();
         let write = kind.is_some_and(|kind| write_approval::KINDS.contains(&kind));
         let command = params["toolCall"]["rawInput"]["CommandLine"].as_str();

@@ -13,6 +13,8 @@ use super::wake_tests::{PROVIDER, permission_request, queue_wake, replies, wake}
 const PRINCIPAL: &str = "synthetic-principal";
 const VALIDATION: &str = "cargo test --workspace --quiet";
 
+mod adapter;
+
 /// The provider records the environment it was started with.
 fn probing_provider() -> String {
     PROVIDER.replacen(

@@ -139,14 +139,14 @@ pub(super) async fn handshake(
     cwd: &str,
     model: Option<&str>,
 ) -> Result<Session, CliError> {
-    initialize(input, output, policy).await?;
+    let initialize = initialize(input, output, policy).await?;
     let session = request(
         input,
         output,
         policy,
         2,
         "session/new",
-        json!({ "cwd": cwd, "mcpServers": [] }),
+        session_params(policy, &initialize, json!({"cwd": cwd, "mcpServers": []})),
     )
     .await?;
     let conversation = session["sessionId"]
@@ -174,7 +174,11 @@ pub(super) async fn resume(
         input,
         2,
         "session/load",
-        json!({ "sessionId": conversation, "cwd": cwd, "mcpServers": [] }),
+        session_params(
+            policy,
+            &initialize,
+            json!({"sessionId": conversation, "cwd": cwd, "mcpServers": []}),
+        ),
     )
     .await?;
     let other = |message: &Value| {
@@ -206,6 +210,16 @@ pub(super) async fn resume(
         return Err(super::resume::conversation_mismatch());
     }
     apply_profile(input, output, policy, &loaded, conversation, model).await
+}
+
+fn session_params(policy: &Policy, initialize: &Value, mut params: Value) -> Value {
+    if initialize["agentCapabilities"]["mcpCapabilities"]["http"] == true
+        && let Some(server) = &policy.delivery
+    {
+        params["mcpServers"] = json!([server.registration()]);
+        params["_meta"] = json!({"antigravity": {"eagerMcpServers": [server.name()]}});
+    }
+    params
 }
 
 /// Apply the configured model and the profile's mode to a new or loaded
@@ -460,7 +474,7 @@ pub(super) enum ProviderFrames<R> {
 impl<R: AsyncBufRead + Unpin + Send + 'static> ProviderFrames<R> {
     pub(super) fn new(mut output: R, profile: LaunchProfile) -> Self {
         if profile == LaunchProfile::Autonomous {
-            return Self::Autonomous(FrameReader::new(output));
+            return Self::tagged(output);
         }
         // Keep the restricted bridge's original buffered reader and fair
         // selection of control requests.
@@ -475,6 +489,10 @@ impl<R: AsyncBufRead + Unpin + Send + 'static> ProviderFrames<R> {
             }
         });
         Self::Restricted(receive)
+    }
+
+    pub(super) fn tagged(output: R) -> Self {
+        Self::Autonomous(FrameReader::new(output))
     }
 }
 
@@ -582,12 +600,18 @@ pub(super) async fn drain(
     policy: &Policy,
 ) -> Result<(), CliError> {
     let autonomous = policy.profile == LaunchProfile::Autonomous;
-    if !autonomous && let Some(text) = initial_prompt.take() {
+    let tagged = autonomous || policy.delivery.is_some();
+    let sync_delivery_turn = |turn| {
+        if let Some(delivery) = &policy.delivery {
+            delivery.set_turn(turn);
+        }
+    };
+    if !tagged && let Some(text) = initial_prompt.take() {
         turns.prompt(input, conversation, text).await?;
     }
     loop {
         let turn = turns.approval_turn();
-        let event = if autonomous && turn.is_none() {
+        let event = if tagged && turn.is_none() {
             // An already-readable idle frame must be classified before any
             // send can start a new turn. A partial idle frame keeps its tag.
             tokio::select! {
@@ -606,6 +630,14 @@ pub(super) async fn drain(
             Event::Frame(frame) => {
                 let mode_error = || profile_mode_unverified(policy.profile);
                 let message = frame.message;
+                // A terminal response or a foreign update can close the turn.
+                // Revoke before projecting it or responding on another path.
+                if message.get("method").is_none()
+                    || (message["method"] == "session/update"
+                        && message["params"]["sessionId"] != conversation)
+                {
+                    sync_delivery_turn(None);
+                }
                 if current_mode(&message, conversation)
                     .map_err(|_| mode_error())?
                     .is_some_and(|current| current != mode)
@@ -613,25 +645,39 @@ pub(super) async fn drain(
                         .map_err(|_| mode_error())?
                         .is_some_and(|current| current != mode)
                 {
+                    sync_delivery_turn(None);
                     return Err(mode_error());
                 }
                 let method = message["method"].as_str();
                 let permission_request =
                     method == Some("session/request_permission") && message.get("id").is_some();
-                if permission_request && autonomous && (frame.turn.is_none() || frame.turn != turn)
+                let delivery_request = policy
+                    .delivery
+                    .as_ref()
+                    .is_some_and(|server| server.matches(&message["params"]["toolCall"]));
+                if permission_request
+                    && (autonomous || delivery_request)
+                    && (frame.turn.is_none() || frame.turn != turn)
                 {
                     policy.reject_outside_turn(&message);
-                    turns.close();
+                    if autonomous {
+                        turns.close();
+                    } else {
+                        turns.denied();
+                    }
+                    sync_delivery_turn(turns.approval_turn());
                     handle_provider_message(input, &message, None).await?;
                 } else if let Some(option) = permission_request
                     .then(|| policy.decide(&message, conversation))
                     .flatten()
                 {
                     turns.permitted();
+                    sync_delivery_turn(turns.approval_turn());
                     allow_once(input, &message["id"], option).await?;
                 } else {
                     if permission_request {
                         turns.denied();
+                        sync_delivery_turn(turns.approval_turn());
                     }
                     if method.is_some() {
                         handle_provider_message(input, &message, None).await?;
@@ -644,8 +690,14 @@ pub(super) async fn drain(
                     turns.prompt(input, conversation, text).await?;
                 }
             }
-            Event::Command(command) => turns.command(input, conversation, command).await?,
+            Event::Command(command) => {
+                if matches!(command, super::turn::Command::Interrupt(_)) {
+                    sync_delivery_turn(None);
+                }
+                turns.command(input, conversation, command).await?;
+            }
         }
+        sync_delivery_turn(turns.approval_turn());
         // A flood of immediately-ready reads must still give the control
         // socket and provider-exit branch a chance to run.
         tokio::task::yield_now().await;

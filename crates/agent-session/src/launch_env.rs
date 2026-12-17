@@ -12,6 +12,7 @@ const DEFAULT_KEYS: &[&str] = &[
     "AGENT_RUNTIME_SUPPRESS_PREFLIGHT",
     "AGENT_RUNTIME_SUPPRESS_FINISH_GATE",
     crate::runtime_environment::session_tmp::OPT_OUT_KEY,
+    "AGENT_RUNTIME_TEST_FIRST_EVIDENCE_DIR",
     IDENTITY_KEY,
 ];
 /// The one non-`AGENT_RUNTIME_` name the channel carries: the forge identity
