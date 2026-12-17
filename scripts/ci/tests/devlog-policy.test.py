@@ -303,45 +303,54 @@ class DevlogPolicy(unittest.TestCase):
         result = self.gate()
         self.assertEqual(result.returncode, 0, result.stdout)
 
-    def test_fold_stays_valid_when_a_fragment_merges_first(self):
-        # A fold prepared earlier must still pass in the queue after an
-        # unrelated fragment lands on main: that fragment simply stays pending.
+    FUTURE = '2999-01-01'
+
+    def queue_fold(self, edit=None):
+        """Squash a fold onto a main that gained a retained fragment after preparation."""
         self.git('switch', '-q', 'main')
         self.new('accepted')
-        self.commit('Accepted fragment')
+        self.new('retained-a', date=self.FUTURE)
+        self.commit('Fragments')
         self.git('switch', '-q', '-c', 'chore/devlog-fold-release-123')
         self.run_cmd('devlog', 'fold')
+        if edit:
+            edit(self.repo / 'docs/devlog/README.md')
         self.commit('chore(devlog): fold accepted fragments')
         fold = self.git('rev-parse', 'HEAD')
         self.git('switch', '-q', 'main')
-        self.new('landed-first', date='2020-01-03')
+        self.new('landed-first', date='2999-01-02')
         self.commit('Fragment merged before the fold')
         base = self.git('rev-parse', 'main')
         self.git('switch', '-q', '-c', 'ci/queue', 'main')
         self.git('merge', '--squash', fold)
         self.commit('chore(devlog): fold accepted fragments (#123)')
         self.merge_group_event(base)
-        result = self.gate()
-        self.assertEqual(result.returncode, 0, result.stdout)
+        return self.gate()
 
-    def test_fold_index_cannot_list_a_fragment_that_is_not_pending(self):
-        self.git('switch', '-q', 'main')
-        self.new('accepted')
-        self.new('stays', date='2020-01-03')
-        self.commit('Fragments')
-        self.git('switch', '-q', '-c', 'chore/devlog-fold-release-123')
-        self.run_cmd('devlog', 'fold')
-        readme = self.repo / 'docs/devlog/README.md'
-        readme.write_text(readme.read_text() + '- [2020-01-09-invented](pending/2020-01-09-invented.md)\n')
-        self.commit('chore(devlog): fold accepted fragments')
-        base = self.git('rev-parse', 'main')
-        self.git('switch', '-q', '-c', 'ci/queue', 'main')
-        self.git('merge', '--squash', 'chore/devlog-fold-release-123')
-        self.commit('chore(devlog): fold accepted fragments (#123)')
-        self.merge_group_event(base)
-        result = self.gate()
+    def test_fold_stays_valid_when_a_fragment_merges_first(self):
+        # The landed fragment stays pending in its file but is not in the
+        # fold's generated index; the queue must still admit the fold.
+        result = self.queue_fold()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        readme = (self.repo / 'docs/devlog/README.md').read_text()
+        self.assertIn('retained-a', readme)
+        self.assertNotIn('landed-first', readme)
+
+    def assert_index_edit_rejected(self, edit):
+        result = self.queue_fold(edit)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('differ from deterministic fold', result.stdout)
+
+    def test_fold_index_cannot_list_a_fragment_that_is_not_pending(self):
+        self.assert_index_edit_rejected(lambda p: p.write_text(
+            p.read_text() + '- [2999-01-09-invented](pending/2999-01-09-invented.md)\n'))
+
+    def test_fold_index_cannot_gain_text_after_the_entries(self):
+        self.assert_index_edit_rejected(lambda p: p.write_text(p.read_text() + '\nArbitrary text.\n'))
+
+    def test_fold_index_cannot_lose_its_pending_marker(self):
+        self.assert_index_edit_rejected(lambda p: p.write_text(
+            p.read_text().replace('<!-- devlog-pending-index -->\n', '')))
 
     def test_release_merge_group_uses_folded_base_when_remote_ref_lags(self):
         self.accepted_fold()

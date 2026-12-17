@@ -3,8 +3,9 @@
 
 ### Result
 
-- The fold gate accepts a fold whose generated pending index omits fragments
-  that merged after preparation; they stay pending in their files.
+- The fold gate accepts a fold whose generated pending index omits entries of
+  retained fragments. The queue candidate carries no preparation base; the rest
+  of the README, month files and fragments stay exact.
 
 ### Why / context
 
@@ -14,7 +15,7 @@
 ### Evidence
 
 - devlog-policy.test.py covers a fragment merging first and rejects an invented
-  index entry.
+  entry, appended README text and a removed pending marker.
 
 ### Links
 
