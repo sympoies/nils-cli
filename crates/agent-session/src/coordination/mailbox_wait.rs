@@ -19,6 +19,9 @@ use crate::cli::MessageWaitArgs;
 mod registry;
 pub(super) use registry::WaitBudget;
 
+// An atomic replacement can produce no filesystem event. Bound the time
+// before we look for unread mail again even when the watcher stays silent.
+const REGISTRY_RECHECK_INTERVAL: Duration = Duration::from_millis(500);
 const CANCELLATION_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const CURSOR_SCHEMA: &str = "agent-session.message-wait-any-unread.cursor.v1";
 const MAX_CURSOR_BYTES: usize = 16 * 1024;
@@ -76,6 +79,8 @@ pub(super) fn wait_with_cancellation(
         .watch(&root, RecursiveMode::NonRecursive)
         .map_err(|_| notification_error())?;
 
+    #[cfg(test)]
+    let mut events_rx = events_rx;
     loop {
         let mut locked = match wait.lock_registry(context) {
             Ok(locked) => locked,
@@ -132,6 +137,9 @@ pub(super) fn wait_with_cancellation(
         }
         drop(locked);
 
+        #[cfg(test)]
+        super::mailbox_wait_contention_tests::install_silent_watcher(&mut events_rx);
+
         let remaining = wait.remaining();
         if remaining.is_zero() {
             return final_arrival(
@@ -146,7 +154,7 @@ pub(super) fn wait_with_cancellation(
         let wait_duration = if cancelled.is_some() {
             remaining.min(CANCELLATION_CHECK_INTERVAL)
         } else {
-            remaining
+            remaining.min(REGISTRY_RECHECK_INTERVAL)
         };
         match events_rx.recv_timeout(wait_duration) {
             Ok(Ok(_event)) => {}
@@ -161,8 +169,7 @@ pub(super) fn wait_with_cancellation(
 /// the budget must be returned even when the notification stream was silent
 /// until then (#4357): the loop's last `recv_timeout` consumed the remaining
 /// budget, and a plain timeout return would skip the registry read that
-/// would have observed the arrival. A single non-blocking read is not a
-/// periodic poll, so idle waiters stay CPU-bounded.
+/// would have observed the arrival. This final read never waits for the lock.
 ///
 /// This read re-runs capability revalidation exactly like the loop body: a
 /// deadline read must not carry weaker authority than an iteration read.
