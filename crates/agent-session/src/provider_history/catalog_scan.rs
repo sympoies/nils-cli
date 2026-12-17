@@ -5,6 +5,15 @@ use std::collections::BTreeSet;
 mod catalog_stamp;
 pub(super) use catalog_stamp::{IncrementalCatalogStamp, directory_identity};
 
+/// The discovery scan's time budget. The canonical tuning variable lets a
+/// throttled or slow host finish discovery; the built-in default is unchanged.
+pub(super) fn scan_max_duration() -> Duration {
+    Duration::from_millis(crate::env_u64(
+        "AGENT_SESSION_HISTORY_CATALOG_SCAN_MAX_DURATION_MS",
+        u64::try_from(SCAN_MAX_DURATION.as_millis()).unwrap_or(u64::MAX),
+    ))
+}
+
 pub(super) fn scan_catalog(
     sources: &[HistorySource],
     dsh_sources: &[DshHistorySource],
@@ -12,7 +21,7 @@ pub(super) fn scan_catalog(
     stars_root: &Path,
     session_state_dir: Option<&Path>,
 ) -> CatalogSnapshot {
-    let deadline = Instant::now() + SCAN_MAX_DURATION;
+    let deadline = Instant::now() + scan_max_duration();
     let mut truncated = false;
     // Saved metadata keeps its original precedence over transcript work.
     let archives = read_archives(archives_root, deadline, &mut truncated);
