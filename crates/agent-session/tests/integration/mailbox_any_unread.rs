@@ -546,3 +546,52 @@ fn any_unread_wait_rejects_independently_mismatched_cursor_fields() {
         );
     }
 }
+
+// Review of #4863 (F2): the wait budget bounds when mail may be delivered,
+// not merely how long the call blocks. Mail stamped past the deadline is not
+// an arrival of this budget, on the loop path or the deadline read.
+#[test]
+fn any_unread_wait_excludes_mail_timestamped_after_the_deadline() {
+    let tmp = fixture();
+    let now_millis = jiff::Timestamp::now().as_millisecond();
+    let within = send_at(tmp.path(), "within-deadline-0001", now_millis - 1_000);
+    send_at(tmp.path(), "after-deadline-0001", now_millis + 60_000);
+    let output = wait(tmp.path(), None);
+    assert_eq!(
+        output.code,
+        0,
+        "stdout={} stderr={}",
+        output.stdout_text(),
+        output.stderr_text()
+    );
+    let result: Value = serde_json::from_str(&output.stdout_text()).expect("JSON output");
+    let rows = result["data"]["messages"]
+        .as_array()
+        .expect("metadata messages");
+    assert!(rows.iter().any(|row| row["message_id"] == within));
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row["message_id"] == "after-deadline-0001"),
+        "post-deadline mail must not be delivered: {result}"
+    );
+}
+
+#[test]
+fn any_unread_wait_deadline_read_excludes_mail_timestamped_after_the_deadline() {
+    let tmp = fixture();
+    let now_millis = jiff::Timestamp::now().as_millisecond();
+    send_at(tmp.path(), "after-deadline-only-0001", now_millis + 60_000);
+    // The only unread mail is stamped past the deadline, so every loop
+    // iteration skips it and the budget expires into the final deadline read,
+    // which must still refuse it instead of delivering it.
+    let output = wait(tmp.path(), None);
+    assert_eq!(
+        output.code,
+        69,
+        "stdout={} stderr={}",
+        output.stdout_text(),
+        output.stderr_text()
+    );
+    assert_eq!(output.stdout_json()["error"]["code"], "wait-timeout");
+}

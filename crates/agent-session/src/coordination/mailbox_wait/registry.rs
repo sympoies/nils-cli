@@ -5,13 +5,14 @@ use std::time::{Duration, Instant};
 
 use crate::coordination::{
     LockedRegistry, RegistryMaintenance, capability, capability_token_from_file, lock_holder,
-    lock_registry_within,
+    lock_registry_within, mailbox,
 };
 use crate::{CliContext, CliError, SessionRecord};
 
 pub(in crate::coordination) struct WaitBudget<'a> {
     started: Instant,
     timeout: Duration,
+    deadline_epoch_millis: i64,
     cancelled: Option<&'a AtomicBool>,
     timeout_error: fn() -> CliError,
 }
@@ -25,6 +26,8 @@ impl<'a> WaitBudget<'a> {
         Self {
             started: Instant::now(),
             timeout,
+            deadline_epoch_millis: mailbox::now_epoch_millis()
+                .saturating_add(i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX)),
             cancelled,
             timeout_error,
         }
@@ -32,6 +35,15 @@ impl<'a> WaitBudget<'a> {
 
     pub(in crate::coordination) fn remaining(&self) -> Duration {
         self.timeout.saturating_sub(self.started.elapsed())
+    }
+
+    /// Wall-clock deadline of this budget, in epoch milliseconds. A message
+    /// is an in-budget arrival only when its publication timestamp is at or
+    /// before this bound. The bound is what keeps a waiter descheduled across
+    /// expiry from delivering mail published after the budget: the deadline
+    /// read (#4357) and every loop iteration observe the same bound.
+    pub(in crate::coordination) fn deadline_epoch_millis(&self) -> i64 {
+        self.deadline_epoch_millis
     }
 
     pub(in crate::coordination) fn authenticate(

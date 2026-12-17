@@ -16,6 +16,7 @@ const BODY: &str = "MAILBOX-WAIT-CONTENTION-BODY-CANARY";
 enum Event {
     Polling(usize),
     Contended(usize),
+    DeadlineRead(usize),
 }
 
 struct Control {
@@ -26,6 +27,7 @@ struct Control {
     start_polling: Option<mpsc::Receiver<()>>,
     after_failure: Option<mpsc::Receiver<()>>,
     lock_budget: Option<Duration>,
+    park_deadline_read: Option<mpsc::Receiver<()>>,
 }
 
 thread_local! {
@@ -59,6 +61,19 @@ pub(super) fn before_lock(timeout: Duration) -> Duration {
         {
             control.events.send(Event::Polling(control.id)).unwrap();
             start.recv_timeout(WATCHDOG).expect("release first poll");
+        }
+        // The deadline read is the only acquisition at timeout ZERO on an
+        // uncontended wait: park there so a test can change authority at the
+        // exact point the deadline read begins, after every loop iteration
+        // has already passed its own revalidation.
+        if timeout.is_zero()
+            && let Some(gate) = &control.park_deadline_read
+        {
+            control
+                .events
+                .send(Event::DeadlineRead(control.id))
+                .unwrap();
+            gate.recv_timeout(WATCHDOG).expect("release deadline read");
         }
         if control.acquisitions > 1 {
             timeout.min(control.lock_budget.unwrap_or(timeout))
@@ -189,6 +204,7 @@ fn mailbox_write_storm_all_twenty_waiters_observe_arrival() {
             start_polling: Some(started),
             after_failure: Some(resumed),
             lock_budget: Some(Duration::ZERO),
+            park_deadline_read: None,
         };
         let context = fixture.context.clone();
         let args = fixture.args(id % 2 == 0, "60s");
@@ -269,6 +285,7 @@ fn exhausted_deadline(any_unread: bool) {
             start_polling: Some(started),
             after_failure: None,
             lock_budget: None,
+            park_deadline_read: None,
         });
         let outcome = mailbox::wait_with_cancellation(&context, args, None);
         let failures = CONTROL.with_borrow(|slot| slot.as_ref().unwrap().failures);
@@ -327,6 +344,7 @@ fn mailbox_contention_cancellation_is_not_retried_as_contention() {
                 start_polling: Some(started),
                 after_failure: Some(resumed),
                 lock_budget: Some(Duration::ZERO),
+                park_deadline_read: None,
             });
             result
                 .send(mailbox::wait_with_cancellation(&context, args, Some(&flag)))
@@ -370,6 +388,7 @@ fn mailbox_polling_preserves_non_contention_errors_without_retry() {
                     start_polling: Some(started),
                     after_failure: None,
                     lock_budget: None,
+                    park_deadline_read: None,
                 });
                 let outcome = mailbox::wait_with_cancellation(&context, args, None);
                 let acquisitions = CONTROL.with_borrow(|slot| slot.as_ref().unwrap().acquisitions);
@@ -453,6 +472,7 @@ fn mailbox_authentication_recovers_from_registry_contention() {
                 start_polling: None,
                 after_failure: Some(resumed),
                 lock_budget: None,
+                park_deadline_read: None,
             };
             let context = &fixture.context;
             let args = fixture.args(any_unread, "60s");
@@ -516,6 +536,7 @@ fn authentication_deadline(any_unread: bool) {
                 start_polling: None,
                 after_failure: None,
                 lock_budget: None,
+                park_deadline_read: None,
             });
             let outcome = mailbox::wait_with_cancellation(context, args, None);
             let failures = CONTROL.with_borrow(|slot| slot.as_ref().unwrap().failures);
@@ -545,4 +566,65 @@ fn mailbox_authentication_revision_preserves_original_deadline() {
 #[test]
 fn mailbox_authentication_any_unread_preserves_original_deadline() {
     authentication_deadline(true);
+}
+
+// Review of #4863 (F1): the deadline read must not carry weaker authority
+// than a loop iteration. Production revocation stops the broker, clears its
+// capability digest, and removes the recipient's capability file while
+// retaining the recipient's unread rows. The loop's own revalidation refuses
+// a revoked session on its next iteration, so the deadline read is the only
+// read that can observe a loss no registry write wakes the loop for. Park the
+// deadline read before its lock acquisition — after every loop iteration has
+// passed its own revalidation — revoke exactly as production does, and
+// release: the deadline read must refuse instead of draining retained mail.
+#[test]
+fn mailbox_any_unread_deadline_read_refuses_broker_revoked_during_wait() {
+    let fixture = Fixture::new();
+    let (events, checkpoints) = mpsc::channel();
+    let (released, gate) = mpsc::channel();
+    let (result, completed) = mpsc::channel();
+    let thread_context = fixture.context.clone();
+    let args = fixture.args(true, "1s");
+    let thread = thread::spawn(move || {
+        let _scope = Scope::install(Control {
+            id: 0,
+            acquisitions: 0,
+            failures: 0,
+            events,
+            start_polling: None,
+            after_failure: None,
+            lock_budget: None,
+            park_deadline_read: Some(gate),
+        });
+        let outcome = mailbox::wait_with_cancellation(&thread_context, args, None);
+        result.send(outcome).unwrap();
+    });
+    // Authentication and one uncontended iteration precede the park: no
+    // registry write can wake the waiter earlier, so the blocked recv_timeout
+    // consumes the whole 1s budget and the exhausted budget routes the wait
+    // to the deadline read.
+    assert!(matches!(receive(&checkpoints), Event::DeadlineRead(0)));
+    let record = crate::load_session_record(&fixture.context, "recipient").unwrap();
+    broker::revoke(&fixture.context, &record).unwrap();
+    // Revocation retains unread rows; leave the recipient mail to drain so a
+    // weaker deadline read would deliver it.
+    let mut locked = lock_registry(&fixture.context).unwrap();
+    locked.registry.messages[0].state = "unread".into();
+    locked.save().unwrap();
+    drop(locked);
+    released.send(()).unwrap();
+    let outcome = completed.recv_timeout(WATCHDOG).unwrap();
+    thread.join().unwrap();
+    let refusal_code = outcome.as_ref().err().map(|error| error.code().to_owned());
+    assert_eq!(
+        refusal_code.as_deref(),
+        Some("coordination-unauthorized"),
+        "the deadline read must refuse the revoked session instead of delivering its retained mail: {outcome:?}"
+    );
+    let error = outcome.unwrap_err();
+    let details = error.details().unwrap();
+    assert_eq!(
+        details["reason_code"], "capability-file-invalid",
+        "the refusal must name the lost capability file: {details}"
+    );
 }

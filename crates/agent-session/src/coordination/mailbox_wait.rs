@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -87,6 +88,7 @@ pub(super) fn wait_with_cancellation(
                     &record,
                     &recipient_incarnation,
                     cursor.as_ref(),
+                    &capability_file,
                 );
             }
             Err(error) => return Err(error),
@@ -105,6 +107,7 @@ pub(super) fn wait_with_cancellation(
             &record,
             &recipient_incarnation,
             cursor.as_ref(),
+            wait.deadline_epoch_millis(),
         );
 
         if !rows.is_empty() {
@@ -137,6 +140,7 @@ pub(super) fn wait_with_cancellation(
                 &record,
                 &recipient_incarnation,
                 cursor.as_ref(),
+                &capability_file,
             );
         }
         let wait_duration = if cancelled.is_some() {
@@ -160,26 +164,40 @@ pub(super) fn wait_with_cancellation(
 /// would have observed the arrival. A single non-blocking read is not a
 /// periodic poll, so idle waiters stay CPU-bounded.
 ///
-/// This read does not re-run capability revalidation. Authority was verified
-/// by `authenticate` at wait start and revalidated on every loop iteration;
-/// `collect_arrival` is bound to the authenticated recipient incarnation, so
-/// the read can only surface mail for that incarnation. Revalidating here
-/// would let a broker heartbeat that aged out during a long wait turn the
-/// wait's own deadline into a `coordination-unauthorized` refusal, masking the
-/// `wait-timeout` outcome a bounded wait owes its caller.
+/// This read re-runs capability revalidation exactly like the loop body: a
+/// deadline read must not carry weaker authority than an iteration read.
+/// Revocation stops the broker and clears its capability digest but retains
+/// the recipient's unread rows, so without this check a session revoked while
+/// the wait was in flight could drain that retained mail here even though the
+/// loop would have refused it on the next iteration. Revalidation passes for
+/// a live broker and refuses only a dead or revoked one, so a bounded wait
+/// still owes its caller the `wait-timeout` outcome whenever authority holds.
 fn final_arrival(
     context: &CliContext,
     wait: &WaitBudget,
     record: &SessionRecord,
     recipient_incarnation: &str,
     cursor: Option<&WaitCursor>,
+    capability_file: &Path,
 ) -> Result<Value, CliError> {
     let mut locked = wait.lock_registry_final(context)?;
     // Expire stale mail for the filter without persisting: the deadline has
     // passed, so this read writes nothing back.
     clean_expired(&mut locked.registry, now_epoch());
-    let (rows, seen_message_ids) =
-        collect_arrival(&locked.registry, record, recipient_incarnation, cursor);
+    revalidate_capability_file(
+        context,
+        &locked.registry,
+        record,
+        recipient_incarnation,
+        capability_file,
+    )?;
+    let (rows, seen_message_ids) = collect_arrival(
+        &locked.registry,
+        record,
+        recipient_incarnation,
+        cursor,
+        wait.deadline_epoch_millis(),
+    );
     if rows.is_empty() {
         return Err(timeout_error());
     }
@@ -198,14 +216,18 @@ fn final_arrival(
 }
 
 /// Collect the unread arrivals a wait must return: messages for this
-/// recipient incarnation that are still unread and were not already
-/// delivered through the cursor. Returns the metadata rows and the updated
-/// seen-id set for the response cursor.
+/// recipient incarnation that are still unread, were published at or before
+/// the wait's deadline, and were not already delivered through the cursor.
+/// The deadline bound keeps the final deadline read (#4357) from delivering
+/// mail a waiter descheduled across expiry published after its budget; the
+/// loop observes the same bound, so no read path outruns it. Returns the
+/// metadata rows and the updated seen-id set for the response cursor.
 fn collect_arrival(
     registry: &super::Registry,
     record: &SessionRecord,
     recipient_incarnation: &str,
     cursor: Option<&WaitCursor>,
+    deadline_epoch_millis: i64,
 ) -> (Vec<mailbox::MessageMetadata>, BTreeSet<String>) {
     let current_unread_ids: BTreeSet<_> = registry
         .messages
@@ -224,6 +246,7 @@ fn collect_arrival(
         .iter()
         .filter(|message| {
             is_recipient_unread(message, record, recipient_incarnation)
+                && message.created_at_epoch_millis <= deadline_epoch_millis
                 && !seen_message_ids.contains(&message.message_id)
         })
         .collect();
