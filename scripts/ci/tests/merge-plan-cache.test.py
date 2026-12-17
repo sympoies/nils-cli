@@ -119,9 +119,10 @@ if args[0] == 'metadata':''')
         full = (fixtures.ROOT / '.github/workflows/full-validation.yml').read_text()
         full_linux = full.split('\n  test:\n', 1)[1].split('\n  test_containment:\n', 1)[0]
         partitions = full.split('\n  test_macos_partition:\n', 1)[1].split('\n  macos_retry_plan:\n', 1)[0]
-        for lane in (full_linux, partitions):
-            self.assertNotIn('NILS_CLI_MERGE_PLAN_PREPARE_METADATA', lane)
-        clippy = full.split('\n  macos_clippy:\n', 1)[1].split('\n  test_macos_partition:\n', 1)[0]
+        self.assertNotIn('NILS_CLI_MERGE_PLAN_PREPARE_METADATA', full_linux)
+        self.assertEqual(partitions.count('NILS_CLI_MERGE_PLAN_PREPARE_METADATA'), 1)
+        clippy = next(step for step in partitions.split('      - name: ')
+                      if 'python3 scripts/ci/nils-cli-macos-clippy.py' in step)
         self.assertIn('NILS_CLI_MERGE_PLAN_PREPARE_METADATA: "1"', clippy)
 
     def test_successful_preparation_cannot_replace_failed_offline_metadata(self):

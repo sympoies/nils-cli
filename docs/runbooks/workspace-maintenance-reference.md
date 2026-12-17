@@ -116,10 +116,9 @@ Bump the toolchain in one reviewed PR that does nothing else:
 3. Check that tooling reading the `target/` layout still handles it
    (`scripts/ci/lib/target_guard.py` and the test-binary resolvers).
 4. Run the Linux gates on the PR head before merge: required CI plus
-   `bash scripts/ci/nils-cli-checks-entrypoint.sh --local-fast` locally. Two jobs
-   cannot run on a PR head: `macos_clippy` runs only in merge groups, and
-   `full_validation` runs for nightly, manual and release-candidate runs on `main`.
-5. Merge through the queue. The merge group runs `macos_clippy` on the new toolchain
+   `bash scripts/ci/nils-cli-checks-entrypoint.sh --local-fast` locally. PR heads skip
+   macOS partition tests and macOS Clippy.
+5. Merge through the queue. Partition 1 runs Clippy on the new toolchain
    before anything lands, and a failure there dequeues the PR; fix it and queue again.
 6. Right after the merge, dispatch the manual full run on `main` so `full_validation`
    runs. It must be green before the next release; if it fails, a fix PR or a revert
@@ -516,8 +515,8 @@ In CI, the `changes` job runs `scripts/ci/detect-docs-only.sh` (sharing the
 every changed file is documentation, the Linux `test` job runs `--docs-only`.
 Dependency policy still runs, and the containment job reports success with its
 Rust steps skipped. The queue invokes the trusted scope planner on its combined
-tree even for docs or release changes. Every queue group also runs macOS
-compile/Clippy; PRs skip that check successfully.
+tree even for docs or release changes. Code and release groups also run
+macOS Clippy in partition 1. PRs and prose-only groups skip this check.
 
 ### 3.2 Local fast changed-scope checks
 
@@ -638,20 +637,16 @@ immutable base and candidate commits and compares their integer covered and
 total line counts by cross multiplication.
 
 PR and merge-group tests use affected-scope Linux checks with a full Linux
-fallback. Every merge group additionally runs affected-package
-`macos_clippy` on `macos-15` with `--all-targets --all-features -- -D warnings`,
+fallback. Code and release merge groups run affected-package
+Clippy in macOS partition 1 with `--all-targets --all-features -- -D warnings`,
 including integration test crates. It uses workspace scope on uncertain or
-empty selection, with no test execution or coverage. PRs skip this check
-successfully and are exempt from this job.
+empty selection. PRs and prose-only merge groups skip this step.
 
 The required contexts are `test`,
 `test_containment`, and `cargo-deny (advisories + bans)`. Required `test` waits
 for the shared validation gate to accept the exact merge-group commit. That
-gate requires successful Clippy for every group and both instrumented macOS
-partitions for every non-prose or release group. Per the
-[maintainer decision in #2809](https://github.com/sympoies/nils-cli/issues/2809#issuecomment-6356110500),
-no separate `macos_clippy` ruleset context is needed; add one only if that
-fail-closed dependency is loosened. There is no preview-driven deferral or labeler.
+gate requires both instrumented macOS partitions, including Clippy in
+partition 1, for every non-prose or release group.
 The maintainer applies the ruleset migration
 in the [delivery flow](delivery-and-releases.md). Full macOS has 75 minutes.
 See [the CI consumption contract](../specs/affected-scope-ci-consumption-v1.md)

@@ -25,7 +25,7 @@ const waveSuffix = wave => (wave === 0 ? '' : wave === 1 ? '_retry' : `_retry${w
 const planSuffix = wave => (wave > 1 ? String(wave) : '');
 
 function requiredMacosJob(job) {
-  return /(?:^| \/ )(?:macos_clippy(?:_retry\d*)?|test_macos_partition(?:_retry\d*)? \([12]\/2\))$/.test(job.name || '');
+  return /(?:^| \/ )test_macos_partition(?:_retry\d*)? \([12]\/2\)$/.test(job.name || '');
 }
 
 function unassignedMacosJob(job) {
@@ -116,13 +116,11 @@ async function collectMacosJobs({ github, context, expected, runner }) {
   return candidates;
 }
 
-async function reportMacosCapacity({ github, context, core, runner, clippy, partitions, retriesUsed = 0, allowRetry = true }) {
+async function reportMacosCapacity({ github, context, core, runner, partitions, retriesUsed = 0, allowRetry = true }) {
   const suffix = waveSuffix(retriesUsed);
   const budget = retryBudget(context);
-  const clippyName = `macos_clippy${suffix}`;
   const partitionName = partition => `test_macos_partition${suffix} (${partition}/2)`;
   const expected = partitions.map(partition => [partitionName(partition), onSelectedRunner(partition, retriesUsed)]);
-  if (clippy) expected.push([clippyName, retriesUsed % 2 === 1]);
   if (!expected.length) throw new Error('Missing required macOS jobs');
 
   const jobs = await collectMacosJobs({ github, context, expected, runner });
@@ -134,7 +132,6 @@ async function reportMacosCapacity({ github, context, core, runner, clippy, part
   const transientOnly = transient.length > 0 && transient.length === failed.length;
   const retry = allowRetry && retriesUsed < budget && transientOnly;
   const missed = name => transient.some(job => job.name === `full_validation / ${name}`);
-  core.setOutput('retry_clippy', retry && missed(clippyName));
   core.setOutput('retry_partitions', retry ? partitions.filter(partition => missed(partitionName(partition))) : []);
 
   let outcome = 'Required macOS jobs passed.';
@@ -155,10 +152,7 @@ async function reportMacosCapacity({ github, context, core, runner, clippy, part
 }
 
 async function requireMacosValidation({ github, context, core, runner, needs, partitionsRequired }) {
-  const checkClippy = context.eventName === 'merge_group';
-  const clippyMiss = checkClippy && needs.macos_clippy.result !== 'success';
-  const partitionMiss = partitionsRequired && needs.test_macos_partition.result !== 'success';
-  if (!clippyMiss && !partitionMiss) return;
+  if (!partitionsRequired || needs.test_macos_partition.result === 'success') return;
 
   // Each plan certified, from the API, that the previous wave only missed capacity or hit an
   // allowlisted set-up error, and scheduled the still-missing jobs. The last plan that ran owns
@@ -169,17 +163,12 @@ async function requireMacosValidation({ github, context, core, runner, needs, pa
   if (last === 0) throw new Error('Required macOS validation did not succeed');
   const plan = planOf(last);
   const suffix = planSuffix(last);
-  const clippy = plan.outputs.retry_clippy === 'true';
   const partitions = JSON.parse(plan.outputs.retry_partitions || '[]');
-  const planned = last === 1
-    ? clippy === clippyMiss && (partitions.length > 0) === partitionMiss
-    : clippy || partitions.length > 0;
-  if (plan.result === 'success' && planned) {
+  if (plan.result === 'success' && partitions.length > 0) {
     const passed = await reportMacosCapacity({
-      github, context, core, runner, clippy, partitions, retriesUsed: last, allowRetry: false,
+      github, context, core, runner, partitions, retriesUsed: last, allowRetry: false,
     });
-    if (passed && (!clippy || needs[`macos_clippy_retry${suffix}`].result === 'success') &&
-        (!partitions.length || needs[`test_macos_partition_retry${suffix}`].result === 'success')) return;
+    if (passed && needs[`test_macos_partition_retry${suffix}`].result === 'success') return;
   }
   throw new Error('Required macOS validation did not succeed');
 }
