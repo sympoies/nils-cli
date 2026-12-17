@@ -259,7 +259,7 @@ pub(crate) fn command_format(command: &Command) -> OutputFormat {
             cli::MetadataCommand::SetLabel(args) => args.format,
         },
         Command::Lineage(args) => match &args.command {
-            cli::LineageCommand::Adopt(args) => args.format,
+            cli::LineageCommand::SetParent(args) => args.format,
             cli::LineageCommand::Migrate(args) => args.format,
         },
         Command::Work(args) => match &args.command {
