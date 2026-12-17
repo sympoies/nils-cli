@@ -131,12 +131,19 @@ One host is the refresh authority; replicas hold an access-only copy.
   `id_token_email`. A field of another type, `token.refresh_token` and every
   other field are dropped, and the expiry is re-emitted from its parsed RFC 3339
   form. Without `--access-only` it exits 64; a missing login, invalid JSON or no
-  access token with a valid expiry exits 1. agy refreshes its login only when it runs, so an idle authority holds
-  an expired token: when the token expires within `--margin` seconds (default
-  600), export first runs `agy usage --json` (30 second deadline) to refresh it.
-  If the token is still expiring it exits 1 without output ("authority login
-  expired or expiring; sign in with agy on the authority host"). agy access
-  tokens last about an hour, so replicas pull again before expiry.
+  access token with a valid expiry exits 1.
+
+  agy refreshes its login only when it runs, so an idle authority holds an
+  expired token: when the token expires within `--margin` seconds (default
+  240), export first runs `agy usage --json` (30 second deadline) to refresh
+  it. If the token is still expiring it exits 1 without output ("authority
+  login expired or expiring; sign in with agy on the authority host"). agy
+  access tokens last about an hour, so replicas pull again before expiry.
+
+  agy renews its login only when fewer than about 300 seconds remain. The
+  default margin stays below that window so export runs agy only when agy can
+  renew; a larger `--margin` makes export fail for a token that is still valid
+  but not yet renewable. `auth remote pull` uses the default.
 - `auth remote pull --ssh <host> --access-only --write-active [--format json]`
   runs `ssh <host> agy-cli auth remote export --access-only` through the shared
   provider transport, re-applies the allowlist, requires an access token with a

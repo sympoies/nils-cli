@@ -21,7 +21,9 @@ use crate::store::{self, Login};
 const META_FIELDS: [&str; 2] = ["auth_method", "id_token_email"];
 
 /// By default an exported access token must stay valid at least this long.
-pub const DEFAULT_MARGIN_SECONDS: i64 = 600;
+/// agy renews its login only when fewer than about 300 s remain, so the default
+/// stays below that window: agy is run only when it can actually renew.
+pub const DEFAULT_MARGIN_SECONDS: i64 = 240;
 /// agy refreshes an expiring login when it runs a command; allow it time.
 const REFRESH_DEADLINE: Duration = Duration::from_secs(30);
 
