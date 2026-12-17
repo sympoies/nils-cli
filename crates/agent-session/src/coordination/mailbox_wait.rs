@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 use super::mailbox;
 use super::{CliError, clean_expired, coordination_root, now_epoch, revalidate_capability_file};
 use crate::CliContext;
+use crate::SessionRecord;
 use crate::cli::MessageWaitArgs;
 
 mod registry;
@@ -75,7 +77,22 @@ pub(super) fn wait_with_cancellation(
         .map_err(|_| notification_error())?;
 
     loop {
-        let mut locked = wait.lock_registry(context)?;
+        let mut locked = match wait.lock_registry(context) {
+            Ok(locked) => locked,
+            // The budget expired while acquiring the lock. One final re-read
+            // must not lose an arrival published within it (#4357).
+            Err(error) if error.code() == "wait-timeout" => {
+                return final_arrival(
+                    context,
+                    &wait,
+                    &record,
+                    &recipient_incarnation,
+                    cursor.as_ref(),
+                    &capability_file,
+                );
+            }
+            Err(error) => return Err(error),
+        };
         let registry_changed = clean_expired(&mut locked.registry, now_epoch());
         revalidate_capability_file(
             context,
@@ -85,44 +102,15 @@ pub(super) fn wait_with_cancellation(
             &capability_file,
         )?;
 
-        let current_unread_ids: BTreeSet<_> = locked
-            .registry
-            .messages
-            .iter()
-            .filter(|message| {
-                message.recipient_session_id == record.id
-                    && message.recipient_incarnation == recipient_incarnation
-                    && message.state == "unread"
-            })
-            .map(|message| message.message_id.clone())
-            .collect();
-        let mut seen_message_ids: BTreeSet<_> = cursor
-            .as_ref()
-            .map(|cursor| cursor.seen_message_ids.clone())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|message_id| current_unread_ids.contains(message_id))
-            .collect();
-        let unread: Vec<_> = locked
-            .registry
-            .messages
-            .iter()
-            .filter(|message| {
-                message.recipient_session_id == record.id
-                    && message.recipient_incarnation == recipient_incarnation
-                    && message.state == "unread"
-                    && !seen_message_ids.contains(&message.message_id)
-            })
-            .collect();
+        let (rows, seen_message_ids) = collect_arrival(
+            &locked.registry,
+            &record,
+            &recipient_incarnation,
+            cursor.as_ref(),
+            wait.deadline_epoch_millis(),
+        );
 
-        if !unread.is_empty() {
-            let rows: Vec<_> = unread
-                .iter()
-                .map(|message| {
-                    seen_message_ids.insert(message.message_id.clone());
-                    mailbox::metadata(message)
-                })
-                .collect();
+        if !rows.is_empty() {
             let cursor = WaitCursor {
                 schema_version: CURSOR_SCHEMA.to_string(),
                 recipient_session_id: record.id.clone(),
@@ -146,20 +134,146 @@ pub(super) fn wait_with_cancellation(
 
         let remaining = wait.remaining();
         if remaining.is_zero() {
-            return Err(timeout_error());
+            return final_arrival(
+                context,
+                &wait,
+                &record,
+                &recipient_incarnation,
+                cursor.as_ref(),
+                &capability_file,
+            );
         }
-        let wait = if cancelled.is_some() {
+        let wait_duration = if cancelled.is_some() {
             remaining.min(CANCELLATION_CHECK_INTERVAL)
         } else {
             remaining
         };
-        match events_rx.recv_timeout(wait) {
+        match events_rx.recv_timeout(wait_duration) {
             Ok(Ok(_event)) => {}
             Ok(Err(_)) => return Err(notification_error()),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(notification_error()),
         }
     }
+}
+
+/// One final re-read at an exhausted deadline. An arrival published within
+/// the budget must be returned even when the notification stream was silent
+/// until then (#4357): the loop's last `recv_timeout` consumed the remaining
+/// budget, and a plain timeout return would skip the registry read that
+/// would have observed the arrival. A single non-blocking read is not a
+/// periodic poll, so idle waiters stay CPU-bounded.
+///
+/// This read re-runs capability revalidation exactly like the loop body: a
+/// deadline read must not carry weaker authority than an iteration read.
+/// Revocation stops the broker and clears its capability digest but retains
+/// the recipient's unread rows, so without this check a session revoked while
+/// the wait was in flight could drain that retained mail here even though the
+/// loop would have refused it on the next iteration. Revalidation passes for
+/// a live broker and refuses only a dead or revoked one, so a bounded wait
+/// still owes its caller the `wait-timeout` outcome whenever authority holds.
+fn final_arrival(
+    context: &CliContext,
+    wait: &WaitBudget,
+    record: &SessionRecord,
+    recipient_incarnation: &str,
+    cursor: Option<&WaitCursor>,
+    capability_file: &Path,
+) -> Result<Value, CliError> {
+    let mut locked = wait.lock_registry_final(context)?;
+    // Expire stale mail for the filter without persisting: the deadline has
+    // passed, so this read writes nothing back.
+    clean_expired(&mut locked.registry, now_epoch());
+    revalidate_capability_file(
+        context,
+        &locked.registry,
+        record,
+        recipient_incarnation,
+        capability_file,
+    )?;
+    let (rows, seen_message_ids) = collect_arrival(
+        &locked.registry,
+        record,
+        recipient_incarnation,
+        cursor,
+        wait.deadline_epoch_millis(),
+    );
+    if rows.is_empty() {
+        return Err(timeout_error());
+    }
+    let cursor = WaitCursor {
+        schema_version: CURSOR_SCHEMA.to_string(),
+        recipient_session_id: record.id.clone(),
+        recipient_incarnation: recipient_incarnation.to_string(),
+        seen_message_ids,
+    };
+    Ok(json!({
+        "schema_version": "agent-session.message-wait-any-unread.v1",
+        "status": "arrived",
+        "messages": rows,
+        "cursor": encode_cursor(&cursor)?,
+    }))
+}
+
+/// Collect the unread arrivals a wait must return: messages for this
+/// recipient incarnation that are still unread, were published at or before
+/// the wait's deadline, and were not already delivered through the cursor.
+/// The deadline bound keeps the final deadline read (#4357) from delivering
+/// mail a waiter descheduled across expiry published after its budget; the
+/// loop observes the same bound, so no read path outruns it. A row carrying
+/// a publication stamp (#4863) is bound by that stamp, which the commit
+/// samples as it begins after every admission step; rows written before the
+/// stamp existed keep the created-time bound. Returns the metadata rows and
+/// the updated seen-id set for the response cursor.
+fn collect_arrival(
+    registry: &super::Registry,
+    record: &SessionRecord,
+    recipient_incarnation: &str,
+    cursor: Option<&WaitCursor>,
+    deadline_epoch_millis: i64,
+) -> (Vec<mailbox::MessageMetadata>, BTreeSet<String>) {
+    let current_unread_ids: BTreeSet<_> = registry
+        .messages
+        .iter()
+        .filter(|message| is_recipient_unread(message, record, recipient_incarnation))
+        .map(|message| message.message_id.clone())
+        .collect();
+    let mut seen_message_ids: BTreeSet<_> = cursor
+        .map(|cursor| cursor.seen_message_ids.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|message_id| current_unread_ids.contains(message_id))
+        .collect();
+    let unread: Vec<_> = registry
+        .messages
+        .iter()
+        .filter(|message| {
+            is_recipient_unread(message, record, recipient_incarnation)
+                && message.created_at_epoch_millis <= deadline_epoch_millis
+                && message
+                    .published_at_epoch_millis
+                    .is_none_or(|published| published <= deadline_epoch_millis)
+                && !seen_message_ids.contains(&message.message_id)
+        })
+        .collect();
+    let rows: Vec<_> = unread
+        .iter()
+        .map(|message| {
+            seen_message_ids.insert(message.message_id.clone());
+            mailbox::metadata(message)
+        })
+        .collect();
+    (rows, seen_message_ids)
+}
+
+fn is_recipient_unread(
+    message: &mailbox::StoredMessage,
+    record: &SessionRecord,
+    recipient_incarnation: &str,
+) -> bool {
+    message.recipient_session_id == record.id
+        && message.recipient_incarnation == recipient_incarnation
+        && message.state == "unread"
 }
 
 fn changes_registry(event: &Event, registry_path: &std::path::Path) -> bool {

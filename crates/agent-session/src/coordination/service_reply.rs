@@ -262,6 +262,7 @@ pub(super) fn commit(
         created_at_epoch: now,
         remote_created_at_epoch: None,
         created_at_epoch_millis: now_millis,
+        published_at_epoch_millis: None,
         expires_at: timestamp(expiry),
         expires_at_epoch: expiry,
         terminal_at_epoch: None,
@@ -292,7 +293,7 @@ pub(super) fn commit(
         &parent.message_id,
     )?;
     original.reply_sent_at_epoch.get_or_insert(now);
-    locked.registry.messages.push(message);
+    locked.admit_message(message);
     locked.save()?;
     Ok(outcome)
 }

@@ -20,6 +20,7 @@ mod mailbox_sender_relation;
 mod mailbox_wait;
 mod notice_delay;
 mod notification;
+mod publication;
 mod quiescence_attempt;
 mod retired_shape;
 pub(crate) mod wake_deferral;
@@ -190,6 +191,7 @@ pub(crate) struct LockedRegistry {
     holder: Option<lock_holder::PublishedHolder>,
     path: PathBuf,
     pub registry: Registry,
+    admitted: usize,
 }
 
 impl Drop for LockedRegistry {
@@ -214,6 +216,9 @@ impl LockedRegistry {
         retired_shape::require_supported(&self.registry.schema_version)?;
         // Preserve every admitted compatibility fence, including worker state.
         delegation::fence_registry(&mut self.registry);
+        // Stamp publication as the commit begins, under the lock and after
+        // every admission step (sympoies/nils-cli#4863).
+        self.stamp_admitted();
         let bytes = serde_json::to_vec(&self.registry).map_err(|_| store_corrupt())?;
         if bytes.len() as u64 > MAX_REGISTRY_BYTES {
             return Err(quota_exceeded(
@@ -1341,6 +1346,7 @@ fn lock_registry_within(
         holder,
         path,
         registry,
+        admitted: 0,
     };
     if renewed {
         locked.save()?;

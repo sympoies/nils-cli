@@ -1728,6 +1728,7 @@ fn receive_admitted(
         created_at_epoch: now,
         remote_created_at_epoch: Some(envelope.created_at_epoch),
         created_at_epoch_millis: now_millis,
+        published_at_epoch_millis: None,
         expires_at: timestamp(envelope.expires_at_epoch),
         expires_at_epoch: envelope.expires_at_epoch,
         terminal_at_epoch: None,
@@ -1747,7 +1748,7 @@ fn receive_admitted(
     }
     let mut local_outcome = super::mailbox::message_projection(&message);
     local_outcome["notification"] = serde_json::to_value(notification).expect("notification");
-    locked.registry.messages.push(message);
+    locked.admit_message(message);
     super::mailbox_quota::admitted(
         &mut locked.registry,
         &recipient.id,

@@ -1278,6 +1278,7 @@ mod tests {
             created_at: String::new(),
             created_at_epoch: 100,
             created_at_epoch_millis: 100_000,
+            published_at_epoch_millis: None,
             expires_at: String::new(),
             expires_at_epoch: expires_at,
             terminal_at_epoch: None,
