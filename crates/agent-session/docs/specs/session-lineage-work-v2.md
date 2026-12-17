@@ -235,6 +235,7 @@ The result (`cli.agent-session.lineage-migrate.v1`) carries:
 | `unchanged` | Session ids already v2, or without lineage. |
 | `skipped` | `{session_id, reason}` per record that cannot convert: `unreadable`, `unknown-lineage-schema`, `adoption-without-lineage` (an adoption on a record created before lineage existed), or `invalid-record`. A skipped record is left as it is. |
 | `violations` | `{session_id, rule}` per rule the converted state breaks: `role-requires-root` (a coordinator or domain coordinator with a parent) and `parent-cycle` (a local parent chain that returns to the session). Violations are reported, never repaired. |
+| `closed_ledger_migrated` | How many retained records of the [closed-session ledger](session-board-v1.md) carry the v1 board lineage projection. Each converts as `parent := effective_parent ?? parent`, `opener := parent`, `parent_revision := 0` (the adoption revision was never projected), with `effective_parent`, `root` and `depth` removed. |
 
 Without `--dry-run` the command converts the records:
 
@@ -246,9 +247,11 @@ Without `--dry-run` the command converts the records:
 2. It then rewrites each record under its record lock. A record whose bytes
    changed after it was backed up is left as it is and reported in `skipped`
    as `changed-during-migration`.
+3. It copies the closed-session ledger to `<backup>/board/closed-ledger.json`
+   and converts its retained records, both under the ledger lock.
 
 A second run finds every record already v2 and changes nothing: `migrated` is
-empty and `backup_dir` is `null`. An interrupted run is finished by running it
+empty, `closed_ledger_migrated` is `0`, and `backup_dir` is `null`. An interrupted run is finished by running it
 again.
 
 ## Closing a parent

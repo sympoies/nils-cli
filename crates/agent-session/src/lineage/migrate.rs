@@ -140,8 +140,9 @@ fn migrate(context: &CliContext, dry_run: bool) -> Result<Value, CliError> {
         }
     }
     let violations = violations(&entries);
+    let mut closed_ledger = crate::board::migrate_closed_lineage(context, None)?;
     let mut backup_dir = None;
-    if !dry_run && entries.iter().any(|entry| entry.converted.is_some()) {
+    if !dry_run && (closed_ledger > 0 || entries.iter().any(|entry| entry.converted.is_some())) {
         let backup = back_up(context, &entries)?;
         for entry in &mut entries {
             let Some(converted) = &entry.converted else {
@@ -152,6 +153,7 @@ fn migrate(context: &CliContext, dry_run: bool) -> Result<Value, CliError> {
                 entry.converted = None;
             }
         }
+        closed_ledger = crate::board::migrate_closed_lineage(context, Some(&backup))?;
         backup_dir = Some(backup);
     }
     let migrated: Vec<Value> = entries
@@ -178,6 +180,7 @@ fn migrate(context: &CliContext, dry_run: bool) -> Result<Value, CliError> {
         "unchanged": unchanged,
         "skipped": skipped,
         "violations": violations,
+        "closed_ledger_migrated": closed_ledger,
     }))
 }
 
@@ -187,7 +190,8 @@ fn failure(code: &str, message: &str) -> CliError {
 
 /// Copy every record that will change into a new private backup directory,
 /// `<state>/lineage-migrate-backup/<UTC time>/sessions/<id>/session.json`,
-/// before anything is written. Any failure stops the migration unchanged.
+/// before anything is written. Any failure stops the migration unchanged. The
+/// closed ledger is copied into the same directory under its own lock.
 fn back_up(context: &CliContext, entries: &[Entry]) -> Result<PathBuf, CliError> {
     let backup_failed = || {
         failure(
@@ -308,13 +312,14 @@ fn violations(entries: &[Entry]) -> Vec<Value> {
 fn render_text(result: &Value) -> String {
     let count = |key: &str| result[key].as_array().map_or(0, Vec::len);
     let mut text = format!(
-        "{} {} record(s); {} unchanged, {} skipped, {} violation(s)\n",
+        "{} {} record(s) and {} closed record(s); {} unchanged, {} skipped, {} violation(s)\n",
         if result["dry_run"] == true {
             "would migrate"
         } else {
             "migrated"
         },
         count("migrated"),
+        result["closed_ledger_migrated"],
         count("unchanged"),
         count("skipped"),
         count("violations"),

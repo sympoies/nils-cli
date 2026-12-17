@@ -93,5 +93,6 @@
       "session_id": "mig-coordinator",
       "rule": "role-requires-root"
     }
-  ]
+  ],
+  "closed_ledger_migrated": 1
 }

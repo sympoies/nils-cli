@@ -10,7 +10,8 @@ fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lineage-migrate")
 }
 
-/// Copy the fixture state into a private state directory.
+/// Copy the fixture state into a private state directory. The closed ledger
+/// entry is stamped as closed now, so ledger retention keeps it.
 fn migrate_state(fixture: &Fixture) {
     let source = fixture_dir().join("state/sessions");
     let sessions = Path::new(&fixture.state).join("sessions");
@@ -29,6 +30,17 @@ fn migrate_state(fixture: &Fixture) {
         )
         .expect("copy record");
     }
+    let board = Path::new(&fixture.state).join("board");
+    fs::create_dir_all(&board).expect("board dir");
+    fs::set_permissions(&board, fs::Permissions::from_mode(0o700)).expect("board mode");
+    let mut ledger: Value = serde_json::from_slice(
+        &fs::read(fixture_dir().join("state/board/closed-ledger.json")).expect("fixture ledger"),
+    )
+    .expect("ledger json");
+    ledger["entries"][0]["record"]["closed_at"] = json!(jiff::Timestamp::now().to_string());
+    let path = board.join("closed-ledger.json");
+    fs::write(&path, serde_json::to_vec(&ledger).expect("ledger")).expect("write ledger");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("ledger mode");
 }
 
 /// Every file under the state directory, by relative path.
@@ -125,6 +137,21 @@ fn lineage_migrate_backs_up_then_writes_and_a_second_run_changes_nothing() {
         assert!(adopted["lineage"].get(key).is_none(), "{key}");
     }
     assert!(adopted.get("lineage_adoption").is_none());
+    // The closed record keeps its adopting steward as its parent.
+    let ledger_path = PathBuf::from("board/closed-ledger.json");
+    assert_eq!(data["closed_ledger_migrated"], 1);
+    assert_eq!(
+        fs::read(backup.join(&ledger_path)).expect("ledger backup"),
+        before[&ledger_path]
+    );
+    let ledger: Value = serde_json::from_slice(&after[&ledger_path]).expect("ledger json");
+    let closed = &ledger["entries"][0]["record"]["lineage"];
+    let bare = |id: &str| json!({"machine": "fixture-host", "session_id": id, "session_created_at": "2030-01-01T00:00:00Z"});
+    assert_eq!(closed["parent"], bare("mig-steward"));
+    assert_eq!(closed["opener"], bare("mig-root"));
+    for key in ["effective_parent", "root", "depth"] {
+        assert!(closed.get(key).is_none(), "{key}");
+    }
     // The converted records load again.
     let output = fixture.operator(&["list"]);
     assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
@@ -133,6 +160,7 @@ fn lineage_migrate_backs_up_then_writes_and_a_second_run_changes_nothing() {
     assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
     let again = output.stdout_json()["data"].clone();
     assert_eq!(again["migrated"], json!([]));
+    assert_eq!(again["closed_ledger_migrated"], 0);
     assert_eq!(again["backup_dir"], Value::Null);
     assert_eq!(state_files(&fixture), after);
 }

@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 use crate::{CliContext, CliError, SessionRecord, SessionView};
 
 mod ledger;
+pub(crate) use ledger::migrate_lineage as migrate_closed_lineage;
 mod programs;
 mod relay;
 pub(crate) mod service;
