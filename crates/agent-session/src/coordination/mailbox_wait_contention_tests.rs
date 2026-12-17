@@ -737,14 +737,15 @@ fn mailbox_any_unread_deadline_read_refuses_mail_published_after_the_deadline() 
     assert_eq!(error.details.unwrap()["recovery"]["kind"], "same_cursor");
 }
 
-// Review of #4863 (F2): the publication bound must not over-exclude. A row
-// published within the budget is still returned, whether the loop observes it
-// through the notification wake or the deadline read covers a silent
-// notification stream.
+// Review of #4863 (round 3): the publication bound must not over-exclude.
+// The waiter is already running when the mail is published and the
+// notification stays delayed through expiry: the deadline read must still
+// return the row published within the budget.
 #[test]
 fn mailbox_any_unread_wait_returns_mail_published_within_the_budget() {
     let fixture = Fixture::new();
-    let (events, _checkpoints) = mpsc::channel();
+    let (events, checkpoints) = mpsc::channel();
+    let (start, started) = mpsc::channel();
     let (send_outcome, sent) = mpsc::channel();
     let (result, completed) = mpsc::channel();
     let body = fixture._temp.path().join("in-budget-body.txt");
@@ -768,20 +769,15 @@ fn mailbox_any_unread_wait_returns_mail_published_within_the_budget() {
         category: None,
         format: nils_common::cli_contract::OutputFormat::Json,
     };
-    let sender = thread::spawn(move || {
-        send_outcome
-            .send(mailbox::send(&send_context, send_args))
-            .unwrap();
-    });
     let thread_context = fixture.context.clone();
-    let args = fixture.args(true, "5s");
+    let args = fixture.args(true, "2s");
     let waiter = thread::spawn(move || {
         let _scope = Scope::install(Control {
             id: 0,
             acquisitions: 0,
             failures: 0,
             events,
-            start_polling: None,
+            start_polling: Some(started),
             after_failure: None,
             lock_budget: None,
             park_deadline_read: None,
@@ -790,12 +786,26 @@ fn mailbox_any_unread_wait_returns_mail_published_within_the_budget() {
             .send(mailbox::wait_with_cancellation(&thread_context, args, None))
             .unwrap();
     });
+    // The waiter is already running: it authenticates, installs its watcher,
+    // and parks before its first polling read. The real send then publishes
+    // within the budget while the notification stream stays silent.
+    assert!(matches!(receive(&checkpoints), Event::Polling(0)));
+    let sender = thread::spawn(move || {
+        send_outcome
+            .send(mailbox::send(&send_context, send_args))
+            .unwrap();
+    });
     let sent = sent.recv_timeout(WATCHDOG).unwrap();
     let receipt = sent.expect("the send must complete within the budget");
     let message_id = receipt["message_id"]
         .as_str()
         .expect("the receipt carries the message id")
         .to_owned();
+    // Cross the deadline with the notification still unprocessed: the parked
+    // first read resumes only after expiry, so the deadline read must cover
+    // the silent stream and return the in-budget row.
+    thread::sleep(Duration::from_millis(2300));
+    start.send(()).unwrap();
     let outcome = completed.recv_timeout(WATCHDOG).unwrap();
     sender.join().unwrap();
     waiter.join().unwrap();

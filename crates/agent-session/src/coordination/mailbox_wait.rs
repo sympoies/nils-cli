@@ -221,10 +221,10 @@ fn final_arrival(
 /// The deadline bound keeps the final deadline read (#4357) from delivering
 /// mail a waiter descheduled across expiry published after its budget; the
 /// loop observes the same bound, so no read path outruns it. A row carrying
-/// a publication stamp (#4863) is bound by that stamp rather than by its
-/// created time, which a sender samples before admission; rows written
-/// before the stamp existed keep the created-time bound. Returns the
-/// metadata rows and the updated seen-id set for the response cursor.
+/// a publication stamp (#4863) is bound by that stamp, which the commit
+/// samples as it begins after every admission step; rows written before the
+/// stamp existed keep the created-time bound. Returns the metadata rows and
+/// the updated seen-id set for the response cursor.
 fn collect_arrival(
     registry: &super::Registry,
     record: &SessionRecord,

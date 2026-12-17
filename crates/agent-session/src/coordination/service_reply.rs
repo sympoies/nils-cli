@@ -245,7 +245,7 @@ pub(super) fn commit(
     .map_err(|error| service_mailbox::quota_recovery(error, &destination))?;
 
     let operation = request.operation();
-    let mut message = mailbox::StoredMessage {
+    let message = mailbox::StoredMessage {
         schema_version: "agent-session.message.v1".into(),
         message_id: uuid::Uuid::new_v4().to_string(),
         sender_session_id: sender.into(),
@@ -293,10 +293,7 @@ pub(super) fn commit(
         &parent.message_id,
     )?;
     original.reply_sent_at_epoch.get_or_insert(now);
-    // Stamp publication as late as the lock allows, like the local send path
-    // (sympoies/nils-cli#4863).
-    message.published_at_epoch_millis = Some(mailbox::now_epoch_millis());
-    locked.registry.messages.push(message);
+    locked.admit_message(message);
     locked.save()?;
     Ok(outcome)
 }
