@@ -74,6 +74,7 @@ impl Staged {
                 relative_path: relative_path.clone(),
                 bytes: rollout.len() as u64,
             },
+            lineage: None,
         };
         let now = jiff::Timestamp::now().as_second();
         let destination_key = root.join("host-b");
