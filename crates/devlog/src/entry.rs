@@ -44,12 +44,15 @@ pub(crate) fn evidence_is_placeholder(text: &str) -> bool {
     // Section headings inside a fenced block are prose, so the scan honors the
     // same structural mask `check_contents` uses. Fenced lines still count as
     // content: an Evidence section that records command output in a fence is
-    // real evidence, not an empty one.
-    let mask = crate::model::structural_line_mask(text.lines());
+    // real evidence, not an empty one. HTML comments are invisible in the
+    // rendered entry and never carry evidence, so comment spans are removed
+    // before the scan and a comment-only line reads as empty.
+    let visible = strip_html_comments(text);
+    let mask = crate::model::structural_line_mask(visible.lines());
     let mut in_evidence = false;
     let mut content = 0;
     let mut placeholders = 0;
-    for (index, line) in text.lines().enumerate() {
+    for (index, line) in visible.lines().enumerate() {
         if mask[index]
             && let Some(label) = line.strip_prefix("### ")
         {
@@ -71,15 +74,73 @@ pub(crate) fn evidence_is_placeholder(text: &str) -> bool {
     content == 0 || content == placeholders
 }
 
+/// Remove every HTML comment span from `text`, keeping the rest byte for
+/// byte.
+///
+/// A comment opens at `<!--` and closes at the first `-->`; an unclosed span
+/// runs to the end of the text. HTML comments never render, so an Evidence
+/// section made only of comments is empty, and a comment cannot mask a
+/// placeholder bullet. The spans are removed rather than blanked to spaces
+/// because a removed comment leaves its surrounding newlines in place, which
+/// keeps every other line's content unchanged.
+fn strip_html_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut comment_start = 0;
+    let mut in_comment = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        if in_comment {
+            if bytes[index..].starts_with(b"-->") {
+                cursor = index + 3;
+                in_comment = false;
+                index = cursor;
+                continue;
+            }
+        } else if bytes[index..].starts_with(b"<!--") {
+            out.push_str(&text[cursor..index]);
+            in_comment = true;
+            comment_start = index;
+            index += 4;
+            continue;
+        }
+        index += 1;
+    }
+    let tail = if in_comment {
+        comment_start
+    } else {
+        bytes.len()
+    };
+    out.push_str(&text[cursor..tail]);
+    out
+}
+
 /// Whether a bullet line is exactly the `TODO` placeholder `render` emits,
-/// with any list marker removed.
+/// with an unordered (`-`, `*`, `+`) or ordered (`1.`, `2)`) list marker
+/// removed.
 fn is_todo_bullet(line: &str) -> bool {
-    let text = line
+    let text = strip_list_marker(line);
+    text.trim().eq_ignore_ascii_case("TODO")
+}
+
+/// Remove a leading unordered or ordered Markdown list marker from `line`.
+///
+/// `render` emits `- TODO`, but a hand-written fragment can mark the same
+/// placeholder with an ordered item; both carry the placeholder.
+fn strip_list_marker(line: &str) -> &str {
+    let line = line
         .strip_prefix("- ")
         .or_else(|| line.strip_prefix("* "))
         .or_else(|| line.strip_prefix("+ "))
         .unwrap_or(line);
-    text.trim().eq_ignore_ascii_case("TODO")
+    // An ordered marker is one or more digits followed by `.` or `)`.
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let marker = line.as_bytes().get(digits).copied();
+    if digits > 0 && matches!(marker, Some(b'.') | Some(b')')) {
+        return &line[digits + 1..];
+    }
+    line
 }
 
 /// A single devlog entry before it is rendered.

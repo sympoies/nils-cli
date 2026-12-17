@@ -393,6 +393,34 @@ fn check_and_fold_refuse_placeholder_evidence_fragments() {
          - <https://example.invalid>\n",
     )
     .unwrap();
+    // A fragment whose Evidence pairs real content with an HTML comment still
+    // passes: the comment is invisible in the rendered entry, the evidence is
+    // not.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-24-commented-real.md"),
+        "## 2020-04-24 - Commented real evidence\n\
+         <!-- devlog-id: 2020-04-24-commented-real -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - Ran the gate.\n\
+         \n\
+         <!-- recorded green -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
     success(&repo.root, &["check"]);
     // `devlog new` without --evidence renders the empty required section as a
     // `- TODO` bullet.
@@ -429,6 +457,82 @@ fn check_and_fold_refuse_placeholder_evidence_fragments() {
          - <https://example.invalid>\n",
     )
     .unwrap();
+    // Review findings on the first generation: a `TODO` bullet plus an HTML
+    // comment, an Evidence section that is only an HTML comment, and an
+    // ordered `1. TODO` item are all placeholder shapes. Comments are invisible
+    // in the rendered entry, and an ordered marker still carries the same
+    // placeholder.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-25-comment-after-todo.md"),
+        "## 2020-04-25 - Comment after TODO\n\
+         <!-- devlog-id: 2020-04-25-comment-after-todo -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - TODO\n\
+         \n\
+         <!-- looks like evidence but is invisible -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-26-comment-only.md"),
+        "## 2020-04-26 - Comment only evidence\n\
+         <!-- devlog-id: 2020-04-26-comment-only -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-27-ordered-todo.md"),
+        "## 2020-04-27 - Ordered TODO\n\
+         <!-- devlog-id: 2020-04-27-ordered-todo -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         1. TODO\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
     // Both placeholder shapes are refused by the ordinary check ...
     let out = run(&repo.root, true, &["--format", "json", "check"]);
     assert_problem(
@@ -440,6 +544,21 @@ fn check_and_fold_refuse_placeholder_evidence_fragments() {
         &out,
         "invalid-fragment",
         "docs/devlog/pending/2020-04-22-empty.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-25-comment-after-todo.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-26-comment-only.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-27-ordered-todo.md",
     );
     // ... and by the PR ownership gate.
     let out = run(
@@ -458,6 +577,11 @@ fn check_and_fold_refuse_placeholder_evidence_fragments() {
         &out,
         "invalid-fragment",
         "docs/devlog/pending/2020-04-21-placeholder.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-27-ordered-todo.md",
     );
     // The whole set is refused before any fold write: no month file appears and
     // every fragment, including the valid one, stays pending.
@@ -670,13 +794,15 @@ fn assert_problem(out: &Output, kind: &str, path: &str) {
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["schema_version"], "cli.devlog.check.v1");
     assert_eq!(json["ok"], false);
-    assert!(
-        json["error"]["details"]["problems"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["kind"] == kind && p["path"] == path),
-        "{json}"
+    let matching = json["error"]["details"]["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["kind"] == kind && p["path"] == path)
+        .count();
+    assert_eq!(
+        matching, 1,
+        "expected exactly one {kind} problem for {path}, got: {json}"
     );
 }
 
