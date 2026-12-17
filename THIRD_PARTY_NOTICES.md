@@ -3,8 +3,8 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `f140317868815ef4d7a5d2d6a8bcc4de9284700d409c870c04ae4df2b30436db`
-- Third-party crates (`source != null`): 482
+- Cargo.lock SHA256: `25c74e28ac07b55b0fc0a403907065a762b18cbaf628da0affbf7e18bb7a5273`
+- Third-party crates (`source != null`): 481
 
 ## Notice Extraction Policy
 
@@ -241,7 +241,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### aws-lc-rs 1.19.0
+### aws-lc-rs 1.20.0
 
 - License: `ISC AND (Apache-2.0 OR ISC)`
 - Source: `crates.io`
@@ -249,7 +249,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### aws-lc-sys 0.47.0
+### aws-lc-sys 0.48.0
 
 - License: `ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)`
 - Source: `crates.io`
@@ -469,7 +469,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### chrono 0.4.45
+### chrono 0.4.46
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -980,14 +980,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### fs_extra 1.3.0
-
-- License: `MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE`
-
 ### futures-channel 0.3.32
 
 - License: `MIT OR Apache-2.0`
@@ -1402,7 +1394,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### indexmap 2.14.2
+### indexmap 2.15.0
 
 - License: `Apache-2.0 OR MIT`
 - Source: `crates.io`
@@ -2629,7 +2621,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### roxmltree 0.21.2
+### roxmltree 0.21.3
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -2666,7 +2658,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-MIT`
   - `LICENSE-Apache-2.0_WITH_LLVM-exception`
 
-### rustls 0.23.48
+### rustls 0.23.49
 
 - License: `Apache-2.0 OR ISC OR MIT`
 - Source: `crates.io`
@@ -2817,7 +2809,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### serde 1.0.229
+### serde 1.0.230
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -2826,7 +2818,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### serde_core 1.0.229
+### serde_core 1.0.230
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -2835,7 +2827,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### serde_derive 1.0.229
+### serde_derive 1.0.230
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -3270,7 +3262,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-MIT.md`
   - `LICENSE-ZLIB.md`
 
-### tokio 1.54.1
+### tokio 1.54.2
 
 - License: `MIT`
 - Source: `crates.io`
@@ -3499,7 +3491,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-MIT`
   - `LICENSE-UNICODE`
 
-### unicode-script 0.5.8
+### unicode-script 0.5.9
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
