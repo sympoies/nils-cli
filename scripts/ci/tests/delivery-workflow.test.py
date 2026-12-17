@@ -150,6 +150,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn('partition: [1, 2]', partition)
         self.assertIn('NILS_CLI_NEXTEST_PARTITION: count:${{ matrix.partition }}/2', partition)
         self.assertIn('NILS_CLI_TEST_RUNNER: llvm-cov', partition)
+        self.assertIn("NILS_CLI_SKIP_PARTITION_REPORT: ${{ inputs.macos_partitions_only && '1' || '0' }}", partition)
         self.assertNotIn('fail-under', partition)
         merge = job(full, 'test_macos')
         self.assertIn('needs: macos_check', merge)
