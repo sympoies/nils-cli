@@ -14,6 +14,11 @@ use super::wake::Outcome;
 use super::wake_tests::{PROVIDER, queue_wake, replies, wake};
 
 const ID: &str = "agy-write";
+
+/// Builds a request from the workspace root.
+type Build = fn(&Path) -> Value;
+/// Edits a request's `toolCall`.
+type EditCall = fn(&mut Value);
 const CONTENT: &str = "synthetic-file-content\n";
 
 /// A `write_file` request for `path`, every path field set to it.
@@ -70,7 +75,7 @@ fn inside(root: &Path, name: &str) -> String {
 
 #[test]
 fn an_in_workspace_edit_is_approved_and_recorded_by_digest_only() {
-    let cases: [(&str, fn(&Path) -> Value); 3] = [
+    let cases: [(&str, Build); 3] = [
         ("new file in a new directory", |root| {
             write_request(&inside(root, "notes/new.md"))
         }),
@@ -132,7 +137,7 @@ fn an_in_workspace_edit_is_approved_and_recorded_by_digest_only() {
 
 #[test]
 fn writes_outside_the_roots_or_with_unknown_input_are_refused_counted_and_recorded() {
-    let cases: [(&str, &str, fn(&Path) -> Value); 5] = [
+    let cases: [(&str, &str, Build); 5] = [
         ("outside absolute path", "path-outside-workspace", |_| {
             write_request("/etc/agy-synthetic-outside.txt")
         }),
@@ -207,7 +212,7 @@ fn every_path_and_the_single_allow_option_are_checked() {
         assert_eq!(check(request), Err("path-outside-workspace"), "{case}");
     }
 
-    let edits: [(&str, &str, fn(&mut Value)); 4] = [
+    let edits: [(&str, &str, EditCall); 4] = [
         ("outside diff path", "path-outside-workspace", |call| {
             call["content"][0]["path"] = json!("/etc/hosts");
         }),
