@@ -929,6 +929,308 @@ fn check_and_fold_accept_fenced_comment_example_before_evidence() {
     assert!(repo.root.join("docs/devlog/2020-04.md").exists());
 }
 #[test]
+fn check_and_fold_refuse_indented_comment_only_list_items() {
+    let repo = Repo::new();
+    // Fragments with real evidence pass while the placeholder set below is
+    // absent.
+    new(&repo.root, "Real", "2020-04-20", "real");
+    success(&repo.root, &["check"]);
+    // Review round three: comment removal can leave an indented list marker
+    // ("  - ", "\t- "), and the marker strip missed the indentation, so a
+    // comment-only bullet at any indent read as content. Every marker shape
+    // the scanner treats as a list item is refused at any indentation, spaces
+    // or tabs, like an empty section. The fixture strings use \x20 escapes
+    // because Rust line continuations remove source indentation.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-01-comment-item-indent-dash.md"),
+        "## 2020-05-01 - Comment item indent dash\n\
+         <!-- devlog-id: 2020-05-01-comment-item-indent-dash -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         \x20\x20- <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-02-comment-item-indent-tab.md"),
+        "## 2020-05-02 - Comment item indent tab\n\
+         <!-- devlog-id: 2020-05-02-comment-item-indent-tab -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         \t- <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-03-comment-item-indent-star.md"),
+        "## 2020-05-03 - Comment item indent star\n\
+         <!-- devlog-id: 2020-05-03-comment-item-indent-star -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         \x20\x20* <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-04-comment-item-indent-plus.md"),
+        "## 2020-05-04 - Comment item indent plus\n\
+         <!-- devlog-id: 2020-05-04-comment-item-indent-plus -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         \x20\x20+ <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-05-comment-item-indent-ordered.md"),
+        "## 2020-05-05 - Comment item indent ordered\n\
+         <!-- devlog-id: 2020-05-05-comment-item-indent-ordered -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         \x20\x20\x201. <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    // The check refuses every indented bare-marker shape by name ...
+    let out = run(&repo.root, true, &["--format", "json", "check"]);
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-05-01-comment-item-indent-dash.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-05-02-comment-item-indent-tab.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-05-03-comment-item-indent-star.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-05-04-comment-item-indent-plus.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-05-05-comment-item-indent-ordered.md",
+    );
+    // ... and so does the fold, which names the first offending fragment and
+    // writes no month file.
+    let out = run(&repo.root, true, &["fold"]);
+    assert_eq!(out.status.code(), Some(65));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("2020-05-01-comment-item-indent-dash.md"),
+        "fold refusal should name the first indented marker: {stderr}"
+    );
+    assert!(
+        !repo.root.join("docs/devlog/2020-04.md").exists(),
+        "a refused fold must not write a month file"
+    );
+    assert!(
+        !repo.root.join("docs/devlog/2020-05.md").exists(),
+        "a refused fold must not write a month file"
+    );
+}
+#[test]
+fn check_and_fold_refuse_indented_comment_only_items_with_crlf() {
+    let repo = Repo::new();
+    new(&repo.root, "Real", "2020-04-20", "real");
+    success(&repo.root, &["check"]);
+    // Sibling sweep: the same indented comment-only bullet with CRLF line
+    // endings. The carriage return stays at the line end after comment
+    // removal, and the marker strip and trim must still read the line as
+    // empty.
+    let fragment = "## 2020-05-07 - Comment item indent crlf\n\
+         <!-- devlog-id: 2020-05-07-comment-item-indent-crlf -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         \x20\x20- <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n";
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-07-comment-item-indent-crlf.md"),
+        fragment.replace('\n', "\r\n"),
+    )
+    .unwrap();
+    let out = run(&repo.root, true, &["--format", "json", "check"]);
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-05-07-comment-item-indent-crlf.md",
+    );
+    let out = run(&repo.root, true, &["fold"]);
+    assert_eq!(out.status.code(), Some(65));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("2020-05-07-comment-item-indent-crlf.md"),
+        "fold refusal should name the CRLF fragment: {stderr}"
+    );
+    assert!(
+        !repo.root.join("docs/devlog/2020-04.md").exists(),
+        "a refused fold must not write a month file"
+    );
+    assert!(
+        !repo.root.join("docs/devlog/2020-05.md").exists(),
+        "a refused fold must not write a month file"
+    );
+}
+#[test]
+fn check_and_fold_accept_nested_list_evidence() {
+    let repo = Repo::new();
+    new(&repo.root, "Real", "2020-04-20", "real");
+    // Positive nested-list case retained by the review: a nested bullet with
+    // real content is evidence, and the indentation-tolerant marker strip
+    // must not turn it into an empty section.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-08-nested-list-evidence.md"),
+        "## 2020-05-08 - Nested list evidence\n\
+         <!-- devlog-id: 2020-05-08-nested-list-evidence -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - Ran the gate.\n\
+         \x20\x20- Nested detail with real content.\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    success(&repo.root, &["check"]);
+    success(&repo.root, &["fold"]);
+    assert!(repo.root.join("docs/devlog/2020-04.md").exists());
+    assert!(repo.root.join("docs/devlog/2020-05.md").exists());
+}
+#[test]
+fn check_and_fold_accept_indented_fence_evidence() {
+    let repo = Repo::new();
+    new(&repo.root, "Real", "2020-04-20", "real");
+    // Sibling sweep: indentation inside a fence. A fence delimited with
+    // leading indentation is still a fence, and its content is still real
+    // evidence; the marker strip must not eat fence lines or empty the
+    // section.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-09-indented-fence-evidence.md"),
+        "## 2020-05-09 - Indented fence evidence\n\
+         <!-- devlog-id: 2020-05-09-indented-fence-evidence -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         \x20\x20```text\n\
+         \x20\x20gate output line\n\
+         \x20\x20```\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    success(&repo.root, &["check"]);
+    success(&repo.root, &["fold"]);
+    assert!(repo.root.join("docs/devlog/2020-04.md").exists());
+    assert!(repo.root.join("docs/devlog/2020-05.md").exists());
+}
+#[test]
 fn merge_keeps_one_sided_corrections_and_refuses_incompatible_corrections() {
     let repo = Repo::new();
     new(&repo.root, "Original", "2020-04-20", "original");

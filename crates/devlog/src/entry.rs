@@ -64,9 +64,11 @@ pub(crate) fn evidence_is_placeholder(text: &str) -> bool {
         }
         // Removing a comment can leave a bare list marker ("- ", "* ",
         // "1. "), which is not evidence. Strip the marker before the empty
-        // test — on the untrimmed line, so the marker's own space is still
-        // present — so a comment-only bullet reads as an empty section.
-        let line = strip_list_marker(line).trim();
+        // test — on the line with its leading indentation removed, so the
+        // marker's own separator space is still present — so a comment-only
+        // bullet reads as an empty section at any indentation, spaces or
+        // tabs.
+        let line = strip_list_marker(line.trim_start()).trim();
         if line.is_empty() {
             continue;
         }
