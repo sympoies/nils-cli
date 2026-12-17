@@ -1,4 +1,4 @@
-## 2026-12-17 - agy scoped approvals accept an in-word #
+## 2026-12-17 - agy scoped approvals accept an in-word hash sign
 <!-- devlog-id: 2026-12-17-issue-4846-agy-in-word-hash -->
 
 ### Result
