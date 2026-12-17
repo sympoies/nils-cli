@@ -698,17 +698,22 @@ body rejects unknown members:
 `session` may set only `agent`, `cwd`, `workspace`, `launch_env`, `title_mode`, `title`, `prompt`,
 `agent_args`, `agent_profile` and `account`. The daemon sets the lineage, with
 `starter {"kind": "console", "via": "console"}`, `opener: null`, no forge context and no origin
-parent: a root, or, when the request names `parent` (`{machine, session_id, session_created_at}`
-with an optional `session_incarnation`), a session under that parent. The service is an
-operator-level principal, so it may name any parent; `parent` with `no_parent: true` is
-`console-start-service-invalid`, and a malformed reference is `lineage-invalid`. A parent that this
-daemon holds must not already be 64 deep (`lineage-depth-exceeded`), checked before any receipt or
-network call; a parent on another machine counts as a root here. The replay fingerprint includes
-`parent` only when the request names one. On the CLI,
-`start --via-console --service ... --parent SESSION` names it, with `--parent-machine` and
-`--parent-created-at` for a parent on another machine. Optional `no_parent`, `role`, and `work` use
-the direct start validation; work resolves without a parent. A reconcile body is exactly `service_id`, `service_generation`, `owner`,
-`operation_id` and `reconcile: true`.
+parent. Optional `no_parent`, `role`, and `work` use the direct start validation; work resolves
+without a parent.
+
+- Without `parent`, the session is a root.
+- With `parent` (`{machine, session_id, session_created_at}` and an optional
+  `session_incarnation`), the session starts under that parent. The service is an operator-level
+  principal, so it may name any parent. On the CLI, `start --via-console --service ... --parent
+  SESSION` names it, with `--parent-machine` and `--parent-created-at` for a remote parent.
+- `parent` with `no_parent: true` is `console-start-service-invalid`; a malformed reference is
+  `lineage-invalid`.
+- A parent this daemon holds must not already be 64 deep (`lineage-depth-exceeded`), checked
+  before any receipt or network call. A parent on another machine counts as a root here.
+- The replay fingerprint includes `parent` only when the request names one.
+
+A reconcile body is exactly `service_id`, `service_generation`, `owner`, `operation_id` and
+`reconcile: true`.
 
 A request is authorized only when, in this order and before any receipt or network call, the body is
 a closed request; the service ID, generation and credential match one admitted entry; `owner` is in
