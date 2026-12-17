@@ -20,7 +20,7 @@ nils-common = { version = "1.47.8", path = "../nils-common", package = "nils-com
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"
-walkdir = "2"
+walkdir = "3"
 
 [dev-dependencies]
 nils-test-support = { version = "1.47.8", path = "../nils-test-support" }
