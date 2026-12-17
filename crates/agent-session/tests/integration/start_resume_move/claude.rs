@@ -226,6 +226,7 @@ fn staged_claude_move(
             bytes: transcript.len() as u64,
             sha256: sha256(transcript.as_bytes()),
         },
+        lineage: None,
     };
     let source_state = root.join("source-state");
     let source_options = options
@@ -324,7 +325,6 @@ fn staged_claude_move(
             cwd.to_str().unwrap(),
             "--id",
             id,
-            "--no-parent",
             "--paste-delay-ms",
             "0",
         ];
@@ -491,7 +491,6 @@ fn staged_claude_move(
             cwd.to_str().unwrap(),
             "--id",
             "moved",
-            "--no-parent",
             "--format",
             "json",
         ],
