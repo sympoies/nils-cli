@@ -82,7 +82,7 @@ pub(super) enum Class {
 
 /// Split one simple command into words, or `None` when the line could do
 /// anything a single plain command does not (lists, pipes, redirects,
-/// substitutions, globs, line breaks, unterminated quotes).
+/// substitutions, globs, comments, line breaks, unterminated quotes).
 fn words(line: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word = String::new();
@@ -116,9 +116,11 @@ fn words(line: &str) -> Option<Vec<String>> {
                     }
                 }
             }
-            '~' if !in_word => return None,
+            // The shell starts a comment only at the start of a word; inside
+            // a word (`owner/repo#12`) `#` is literal.
+            '~' | '#' if !in_word => return None,
             ';' | '&' | '|' | '<' | '>' | '(' | ')' | '`' | '$' | '\\' | '*' | '?' | '[' | ']'
-            | '{' | '}' | '!' | '#' | '\n' | '\r' => return None,
+            | '{' | '}' | '!' | '\n' | '\r' => return None,
             c if c.is_control() => return None,
             c => {
                 in_word = true;

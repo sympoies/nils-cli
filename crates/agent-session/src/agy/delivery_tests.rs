@@ -103,6 +103,7 @@ fn allowlisted_commands_are_approved_and_recorded_without_their_text() {
     for (command, program, subcommand) in [
         ("git status --short", "git", Some("status")),
         ("forge-cli pr view 12", "forge-cli", None),
+        ("forge-cli issue view owner/repo#1", "forge-cli", None),
         (VALIDATION, "validation", None),
     ] {
         let (h, outcome) = ask(command);

@@ -263,8 +263,11 @@ request whose `rawInput.CommandLine` is one of
    starts (private regular file, at most 64 KiB).
 
 A plain command is one command: no pipes, lists, redirects, substitutions,
-globbing or newlines. Single-quoted text is literal; double-quoted text may
-not contain `$`, a backtick or a backslash.
+globbing, comments or newlines. A `#` starts a comment only at the start of
+an unquoted word, so `owner/repo#12` is one literal word
+([#4846](https://github.com/sympoies/nils-cli/issues/4846)). Single-quoted
+text is literal; double-quoted text may not contain `$`, a backtick or a
+backslash.
 
 For `git`:
 
