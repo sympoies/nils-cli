@@ -31,8 +31,8 @@ env:
   CARGO_BUILD_JOBS: "4"
   DEVLOG_LAYOUT: fragments
   # Test threads and build jobs for a macOS partition on a self-hosted runner.
-  # Hosted runners keep 2. Staged rollout: 4, then 8.
-  NILS_MACOS_SELF_HOSTED_SLOTS: "4"
+  # Hosted runners keep 2. Seat value: 8 threads and 8 build jobs.
+  NILS_MACOS_SELF_HOSTED_SLOTS: "8"
 
 jobs:
   cargo_deny:
