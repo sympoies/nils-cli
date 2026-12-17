@@ -14,7 +14,7 @@ on:
         description: Run instrumented macOS tests for an ordinary merge group
         default: false
         type: boolean
-      macos_clippy_only:
+      queue_docs_only:
         description: Skip instrumented partitions for an exact-base prose-only merge group
         default: false
         type: boolean
@@ -358,59 +358,13 @@ jobs:
   # wave moves a missed job to the other pool, so a capacity miss on either pool
   # still completes. Unset, every wave is hosted. Keep their event conditions
   # closed to pull requests. See docs/runbooks/delivery-and-releases.md.
-  # Every merge group compiles and lints the candidate, including prose-only groups.
-  macos_clippy:
-    if: github.event_name == 'merge_group'
-    runs-on: macos-15
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps: &macos_clippy_steps
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: 1.100.0
-          components: clippy
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          # Restore dependencies saved by the nightly full macOS lane on main.
-          # Queue refs are temporary, so saving their copies adds no reuse.
-          shared-key: macos-test
-          key: llvm-cov
-          save-if: false
-
-      - name: Compile and lint affected packages including integration tests
-        env:
-          NILS_CLI_MERGE_PLAN_PREPARE_METADATA: "1"
-        run: python3 scripts/ci/nils-cli-macos-clippy.py
-
-      - name: Upload macOS scope and validation receipt
-        if: always() && hashFiles('target/ci-macos-clippy/validation.json') != ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: merge-validation-macos-clippy
-          path: target/ci-macos-clippy
-
-  # The instrumented macOS suite runs as two nextest partitions on separate
-  # runners. Repository audits, script tests, fmt, clippy and doc tests are not
-  # repeated here: Linux validation runs them on the same commit and
-  # `macos_clippy` lints the macOS build on every queue entry. Only the tests
-  # and their coverage data run per partition; `test_macos` merges the data and
-  # enforces the floor in the full profile.
+  # Partition 1 also lints code merge groups. Retries reuse the same steps.
+  # Prose-only groups still run the exact-commit gate on Linux.
   test_macos_partition:
-    if: ${{ !inputs.macos_clippy_only && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
+    if: ${{ !inputs.queue_docs_only && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     name: test_macos_partition (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -434,7 +388,7 @@ jobs:
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.100.0
-          components: llvm-tools-preview
+          components: llvm-tools-preview, clippy
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -450,6 +404,20 @@ jobs:
           # evicts the main caches every run restores. A self-hosted host never
           # saves: hosted runners must not restore files from it.
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.partition == 1 && runner.environment == 'github-hosted' }}
+
+      - name: Compile and lint affected packages including integration tests
+        if: github.event_name == 'merge_group' && matrix.partition == 1
+        timeout-minutes: 30
+        env:
+          NILS_CLI_MERGE_PLAN_PREPARE_METADATA: "1"
+        run: python3 scripts/ci/nils-cli-macos-clippy.py
+
+      - name: Upload macOS scope and validation receipt
+        if: always() && github.event_name == 'merge_group' && matrix.partition == 1 && hashFiles('target/ci-macos-clippy/validation.json') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: merge-validation-macos-clippy
+          path: target/ci-macos-clippy
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -541,8 +509,8 @@ jobs:
           path: ${{ env.NILS_CLI_REPORT_DIR }}/nextest/ci/junit.xml
 
   macos_retry_plan:
-    needs: [macos_clippy, test_macos_partition, test, test_containment, cargo_deny, isolation_guard]
-    if: ${{ !cancelled() && ((github.event_name == 'merge_group' && needs.macos_clippy.result != 'success') || (!inputs.macos_clippy_only && needs.test_macos_partition.result != 'success')) }}
+    needs: [test_macos_partition, test, test_containment, cargo_deny, isolation_guard]
+    if: ${{ !cancelled() && !inputs.queue_docs_only && needs.test_macos_partition.result != 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -550,7 +518,6 @@ jobs:
       checks: read
       contents: read
     outputs:
-      retry_clippy: ${{ steps.plan.outputs.retry_clippy }}
       retry_partitions: ${{ steps.plan.outputs.retry_partitions }}
     steps:
       - name: Checkout exact validated commit
@@ -563,34 +530,23 @@ jobs:
         uses: actions/github-script@v9
         env:
           NON_MACOS_PASSED: ${{ (inputs.macos_partitions_only || (needs.test.result == 'success' && needs.test_containment.result == 'success' && needs.cargo_deny.result == 'success')) && (!inputs.isolation_guard || needs.isolation_guard.result == 'success') }}
-          PARTITIONS_REQUIRED: ${{ !inputs.macos_clippy_only }}
           MACOS_RUNNER: ${{ vars.NILS_MACOS_RUNNER }}
         with:
           script: |
             const { reportMacosCapacity } = require('./.github/scripts/macos-runner-capacity.cjs');
             await reportMacosCapacity({
               github, context, core, runner: process.env.MACOS_RUNNER,
-              clippy: context.eventName === 'merge_group',
-              partitions: process.env.PARTITIONS_REQUIRED === 'true' ? [1, 2] : [],
+              partitions: [1, 2],
               allowRetry: process.env.NON_MACOS_PASSED === 'true' &&
                 (context.eventName === 'merge_group' || context.ref === 'refs/heads/main'),
             });
-
-  macos_clippy_retry:
-    needs: macos_retry_plan
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan.result == 'success' && needs.macos_retry_plan.outputs.retry_clippy == 'true' }}
-    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps: *macos_clippy_steps
 
   test_macos_partition_retry:
     needs: macos_retry_plan
     if: ${{ !cancelled() && needs.macos_retry_plan.result == 'success' && needs.macos_retry_plan.outputs.retry_partitions != '' && needs.macos_retry_plan.outputs.retry_partitions != '[]' && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     name: test_macos_partition_retry (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && '"macos-15"' || vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -603,8 +559,8 @@ jobs:
   # Merge-group only: a capacity miss ejects every queued pull request, so a
   # still-missing job gets another wave after a short backoff.
   macos_retry_plan2:
-    needs: [macos_retry_plan, macos_clippy_retry, test_macos_partition_retry]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan.result == 'success' && ((needs.macos_clippy_retry.result == 'failure' || needs.macos_clippy_retry.result == 'cancelled') || (needs.test_macos_partition_retry.result == 'failure' || needs.test_macos_partition_retry.result == 'cancelled')) }}
+    needs: [macos_retry_plan, test_macos_partition_retry]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan.result == 'success' && (needs.test_macos_partition_retry.result == 'failure' || needs.test_macos_partition_retry.result == 'cancelled') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -612,7 +568,6 @@ jobs:
       checks: read
       contents: read
     outputs:
-      retry_clippy: ${{ steps.plan.outputs.retry_clippy }}
       retry_partitions: ${{ steps.plan.outputs.retry_partitions }}
     steps:
       - name: Checkout exact validated commit
@@ -626,7 +581,6 @@ jobs:
         id: plan
         uses: actions/github-script@v9
         env:
-          RETRY_CLIPPY: ${{ needs.macos_retry_plan.outputs.retry_clippy }}
           RETRY_PARTITIONS: ${{ needs.macos_retry_plan.outputs.retry_partitions }}
           MACOS_RUNNER: ${{ vars.NILS_MACOS_RUNNER }}
         with:
@@ -634,26 +588,16 @@ jobs:
             const { reportMacosCapacity } = require('./.github/scripts/macos-runner-capacity.cjs');
             await reportMacosCapacity({
               github, context, core, runner: process.env.MACOS_RUNNER,
-              clippy: process.env.RETRY_CLIPPY === 'true',
               partitions: JSON.parse(process.env.RETRY_PARTITIONS || '[]'),
               retriesUsed: 1,
             });
-
-  macos_clippy_retry2:
-    needs: macos_retry_plan2
-    if: ${{ !cancelled() && needs.macos_retry_plan2.result == 'success' && needs.macos_retry_plan2.outputs.retry_clippy == 'true' }}
-    runs-on: macos-15
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps: *macos_clippy_steps
 
   test_macos_partition_retry2:
     needs: macos_retry_plan2
     if: ${{ !cancelled() && needs.macos_retry_plan2.result == 'success' && needs.macos_retry_plan2.outputs.retry_partitions != '' && needs.macos_retry_plan2.outputs.retry_partitions != '[]' }}
     name: test_macos_partition_retry2 (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -666,8 +610,8 @@ jobs:
   # Merge-group only: a capacity miss ejects every queued pull request, so a
   # still-missing job gets another wave after a short backoff.
   macos_retry_plan3:
-    needs: [macos_retry_plan2, macos_clippy_retry2, test_macos_partition_retry2]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan2.result == 'success' && ((needs.macos_clippy_retry2.result == 'failure' || needs.macos_clippy_retry2.result == 'cancelled') || (needs.test_macos_partition_retry2.result == 'failure' || needs.test_macos_partition_retry2.result == 'cancelled')) }}
+    needs: [macos_retry_plan2, test_macos_partition_retry2]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan2.result == 'success' && (needs.test_macos_partition_retry2.result == 'failure' || needs.test_macos_partition_retry2.result == 'cancelled') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -675,7 +619,6 @@ jobs:
       checks: read
       contents: read
     outputs:
-      retry_clippy: ${{ steps.plan.outputs.retry_clippy }}
       retry_partitions: ${{ steps.plan.outputs.retry_partitions }}
     steps:
       - name: Checkout exact validated commit
@@ -689,7 +632,6 @@ jobs:
         id: plan
         uses: actions/github-script@v9
         env:
-          RETRY_CLIPPY: ${{ needs.macos_retry_plan2.outputs.retry_clippy }}
           RETRY_PARTITIONS: ${{ needs.macos_retry_plan2.outputs.retry_partitions }}
           MACOS_RUNNER: ${{ vars.NILS_MACOS_RUNNER }}
         with:
@@ -697,26 +639,16 @@ jobs:
             const { reportMacosCapacity } = require('./.github/scripts/macos-runner-capacity.cjs');
             await reportMacosCapacity({
               github, context, core, runner: process.env.MACOS_RUNNER,
-              clippy: process.env.RETRY_CLIPPY === 'true',
               partitions: JSON.parse(process.env.RETRY_PARTITIONS || '[]'),
               retriesUsed: 2,
             });
-
-  macos_clippy_retry3:
-    needs: macos_retry_plan3
-    if: ${{ !cancelled() && needs.macos_retry_plan3.result == 'success' && needs.macos_retry_plan3.outputs.retry_clippy == 'true' }}
-    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps: *macos_clippy_steps
 
   test_macos_partition_retry3:
     needs: macos_retry_plan3
     if: ${{ !cancelled() && needs.macos_retry_plan3.result == 'success' && needs.macos_retry_plan3.outputs.retry_partitions != '' && needs.macos_retry_plan3.outputs.retry_partitions != '[]' }}
     name: test_macos_partition_retry3 (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && '"macos-15"' || vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -727,7 +659,7 @@ jobs:
     steps: *macos_partition_steps
 
   macos_check:
-    needs: [macos_clippy, test_macos_partition, macos_retry_plan, macos_clippy_retry, test_macos_partition_retry, macos_retry_plan2, macos_clippy_retry2, test_macos_partition_retry2, macos_retry_plan3, macos_clippy_retry3, test_macos_partition_retry3]
+    needs: [test_macos_partition, macos_retry_plan, test_macos_partition_retry, macos_retry_plan2, test_macos_partition_retry2, macos_retry_plan3, test_macos_partition_retry3]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -745,7 +677,7 @@ jobs:
         uses: actions/github-script@v9
         env:
           MACOS_NEEDS: ${{ toJSON(needs) }}
-          PARTITIONS_REQUIRED: ${{ !inputs.macos_clippy_only }}
+          PARTITIONS_REQUIRED: ${{ !inputs.queue_docs_only }}
           MACOS_RUNNER: ${{ vars.NILS_MACOS_RUNNER }}
         with:
           script: |

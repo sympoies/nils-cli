@@ -1,7 +1,7 @@
 # Delivery and releases
 
-Pull requests and the merge queue protect development on `main`. Every merge
-group also compiles and lints affected packages on macOS, including test targets.
+Pull requests and the merge queue protect development on `main`. Code merge
+groups also compile and lint affected packages on macOS, including test targets.
 Every published release must separately pass full Linux and macOS validation:
 a fresh run on its exact tagged commit, or verified reuse of a complete
 successful release-candidate merge-group full validation at the same commit or
@@ -12,7 +12,7 @@ an identical tree. Ordinary PR or scoped queue checks do not authorize a release
 | Lane | Work | Failure blocks |
 | --- | --- | --- |
 | Pull request | Linux affected-package Clippy, binary builds, tests and doctests; workspace audits; dependency policy and containment checks | Merge |
-| Merge queue | Linux validation and macOS compile/Clippy on the combined candidate. Both instrumented macOS partitions for code and test inputs. Full validation for release candidates. | Merge |
+| Merge queue | Linux validation on the combined candidate. Code and test inputs require both macOS partitions, including Clippy in partition 1. Full validation for release candidates. | Merge |
 | Nightly / manual full CI | Full Linux tests and doctests, Linux containment, dependency policy, full instrumented macOS tests and workspace line coverage of at least 85% | Full CI; opens or updates the nightly tracker |
 | Release | Authorize the invocation, then the same full Linux/macOS/coverage workflow on the exact tag SHA (skipped only when complete merge-group evidence is verified for reuse), then build and package four platform targets, publish assets, and dispatch the tap update | Release builds, assets and tap update |
 | Push to `main` | Lightweight status only | No additional merge or release guarantee |
@@ -54,8 +54,7 @@ change stays on the planner. The release workflow still requires full validation
 of the tag, fresh or by verified reuse. Docs-only PRs run substantive
 documentation audits.
 
-Every merge group runs `macos_clippy` on `macos-15` (see
-[the self-hosted option](#self-hosted-macos-runner-opt-in)), using the same
+Code and release merge groups run Clippy in macOS partition 1 using the same
 trusted-base planner and exact candidate binding. It runs
 `cargo clippy --locked --all-targets --all-features -p <package> -- -D warnings`
 for affected packages and reverse dependencies, including integration test
@@ -63,9 +62,8 @@ crates. FULL, empty, or unavailable scope uses `--workspace`. It executes no
 tests or coverage.
 
 Scope and results are retained in
-`merge-validation-macos-clippy`. PRs skip this job successfully; ordinary and
-release queue groups both require its success through the required `test`
-check. The merge queue still invokes the planner for docs and release changes.
+`merge-validation-macos-clippy`. The required `test` check waits for this step
+through the partition verdict. PRs skip macOS Clippy.
 See the [scope consumption contract](../specs/affected-scope-ci-consumption-v1.md).
 
 For the instrumented gate, every code or test-input change selects both
@@ -75,7 +73,7 @@ commit. Its exemption covers regular Markdown in designated prose paths.
 Crate docs, specs, test-consumed runbooks, workflows, and shared dependencies
 can all affect tests. An empty diff or unavailable classification selects the
 partitions. Docs-only PRs retain their documentation audits, and prose-only
-queue groups retain the Linux planner and macOS Clippy.
+queue groups retain the Linux planner and skip macOS.
 
 The affected-package planner is suitable for compile and lint scope. Cargo's
 dependency graph cannot track every file a test reads at runtime or every
@@ -98,10 +96,8 @@ gh api repos/{owner}/{repo}/rules/branches/main \
   --jq '.[] | select(.type == "merge_queue") | .parameters.max_entries_to_build'
 ```
 
-With three code groups queued, only one requests macOS runners for Clippy and
-both partitions at once. The other two wait before CI starts. This bounds peak
-queue demand at three jobs instead of nine and also serializes Linux builds.
-Each group still needs its own exact-commit result.
+With three code groups queued, only one requests macOS runners. This bounds
+peak queue demand at two jobs and also serializes Linux builds.
 
 A cancellation with no runner, no steps and a confirmed acquisition error is
 a capacity miss. When only retryable jobs failed, the workflow retries just
@@ -119,7 +115,7 @@ failed, and one self-hosted seat alone is slow. The repository variable
 pools work on every run. Unset, every job uses `macos-15`.
 
 With the variable set, the first wave runs test partition 2 on that runner and
-`macos_clippy` and partition 1 on hosted `macos-15`. Each retry wave moves a
+partition 1 (including queue Clippy) on hosted `macos-15`. Each retry wave moves a
 missed job to the other pool, so a capacity miss on either pool still
 completes: a hosted miss retries on the self-hosted runner and a missed
 self-hosted job retries hosted. The exact-run and commit checks and the retry
@@ -161,8 +157,7 @@ Apple silicon macOS with the Xcode command line tools, Homebrew Bash at
 `/opt/homebrew/bin/bash`, `rg` and `tmux` preinstalled, and the tool cache
 directory that `actions/setup-python` requires, writable by the runner user.
 
-A run uses up to three macOS jobs. One runner executes them in sequence, which
-can exceed the 120-minute gate wait. Provide concurrent runners. A job waiting
+The two partitions run concurrently across pools. A job waiting
 for an offline self-hosted runner is not cancelled after
 the hosted acquisition window, and `timeout-minutes` does not bound queue time.
 Check that the runners are online before queueing. If they are not, delete the
@@ -196,14 +191,8 @@ After migration, both PRs and merge groups require these exact check names:
 - `cargo-deny (advisories + bans)`
 
 The previous required names are `test`, `test_macos`, and `coverage`.
-`test_macos` and `coverage` run in the full validation profile. The separate
-`macos_clippy` job runs on every merge group. The required `test` job rejects
-failed, cancelled, skipped, or missing macOS Clippy results.
-
-Retain the three Linux required contexts above. Per the
-[maintainer decision in #2809](https://github.com/sympoies/nils-cli/issues/2809#issuecomment-6356110500),
-no separate `macos_clippy` ruleset context is needed while required `test`
-enforces that dependency. Add it only if that wiring is loosened. Verify that
+`test_macos` and `coverage` run in the full validation profile. The required
+`test` job enforces the Clippy result through partition 1. Verify that
 code queue groups report successful macOS Clippy and both instrumented
 partitions. If either partition fails, the shared validation
 workflow fails and the required `test` job rejects the group. A cancelled,

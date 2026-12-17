@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   mailbox_any_unread:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7

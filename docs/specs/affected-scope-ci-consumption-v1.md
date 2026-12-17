@@ -9,11 +9,8 @@ release-only lanes retain their audits and provenance checks. The queue always
 invokes the planner on the combined candidate, with full Linux fallback.
 
 After the maintainer's ruleset migration, required names are `test`,
-`test_containment`, and `cargo-deny (advisories + bans)`. Every merge group
-runs `macos_clippy` to compile/lint macOS all-target/all-feature code; PRs skip
-that job successfully, and required `test` fails closed unless the queue result
-is `success`, so no separate `macos_clippy` ruleset context is needed
-(`docs/runbooks/delivery-and-releases.md`, maintainer decision in #2809).
+`test_containment`, and `cargo-deny (advisories + bans)`. Code and release
+merge groups run macOS Clippy for all targets and features in partition 1.
 The required Linux test job rejects failed change detection and requires both
 instrumented macOS partitions on code groups. The
 [delivery flow](../runbooks/delivery-and-releases.md) describes the prose
@@ -80,12 +77,12 @@ reconstructed source and the actual combined tree uses full fallback rather
 than granting scoped credit.
 
 The macOS consumer `scripts/ci/nils-cli-macos-clippy.py` reuses the same
-input binding and trusted-base planner on `macos-15`. Nonempty SCOPED
+input binding and trusted-base planner in partition 1. Nonempty SCOPED
 selection runs `cargo clippy --locked --all-targets --all-features` for affected
 packages and reverse dependencies, ending with `-- -D warnings`. All targets
 include integration tests and test-only helpers. FULL, empty, and unavailable
 planning select `--workspace`; invalid bindings fail before Cargo. No tests,
-doctests, binary builds, audits, or coverage executors run in this job.
+doctests, binary builds, audits, or coverage executors run in this step.
 
 Nightly and release full validation use the canonical full entrypoint directly;
 there is no docs, release-only, preview or affected-scope shortcut. Their final

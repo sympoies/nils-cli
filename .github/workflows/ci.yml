@@ -7,8 +7,8 @@ on:
   pull_request:
   # A required merge queue runs every required check on its temporary merge
   # branch before landing the pull request. Linux consumes the combined-tree
-  # affected plan; every group also compiles/lints macOS test targets.
-  # Non-prose groups run both instrumented macOS partitions. Release
+  # affected plan. Code groups run both instrumented macOS partitions
+  # with Clippy in partition 1. Prose-only groups skip macOS. Release
   # candidates additionally run the full Linux and coverage lanes.
   merge_group:
   schedule:
@@ -574,7 +574,7 @@ jobs:
     with:
       commit: ${{ github.sha }}
       macos_partitions_only: ${{ github.event_name == 'merge_group' && needs.changes.outputs.release_candidate != 'true' }}
-      macos_clippy_only: ${{ github.event_name == 'merge_group' && needs.changes.outputs.release_candidate != 'true' && needs.changes.outputs.queue_docs_only == 'true' }}
+      queue_docs_only: ${{ github.event_name == 'merge_group' && needs.changes.outputs.release_candidate != 'true' && needs.changes.outputs.queue_docs_only == 'true' }}
       # Nightly and manual runs also run the poisoned-environment isolation guard.
       isolation_guard: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 

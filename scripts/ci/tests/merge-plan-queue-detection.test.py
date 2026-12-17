@@ -62,7 +62,7 @@ class QueueDetectionTests(unittest.TestCase):
         workflow = (fixtures.ROOT / '.github/workflows/ci.yml').read_text()
         caller = workflow.split('\n  full_validation:\n', 1)[1].split('\n  nightly_report:', 1)[0]
         condition = caller.split('    if: ', 1)[1].splitlines()[0]
-        clippy_only = re.search(r'macos_clippy_only: \$\{\{ (.+) \}\}', caller).group(1)
+        docs_profile = re.search(r'queue_docs_only: \$\{\{ (.+) \}\}', caller).group(1)
         macos_only = re.search(r'macos_partitions_only: \$\{\{ (.+) \}\}', caller).group(1)
         context = {'github.event_name': 'merge_group', 'github.ref': 'refs/heads/queue',
                    'needs.changes.result': 'success'}
@@ -75,8 +75,8 @@ class QueueDetectionTests(unittest.TestCase):
             return eval(expression.replace('always()', 'True').replace('&&', 'and').replace('||', 'or'),
                         {'__builtins__': {}}, {})
 
-        self.assertTrue(evaluate(condition), 'shared macOS workflow must run for Clippy on every merge group')
-        self.assertEqual(not evaluate(clippy_only), instrumented_macos, 'instrumented macOS queue selection')
+        self.assertTrue(evaluate(condition), 'shared macOS workflow must run the exact-commit gate on every merge group')
+        self.assertEqual(not evaluate(docs_profile), instrumented_macos, 'instrumented macOS queue selection')
         self.assertEqual(not evaluate(macos_only), release_candidate == 'true', 'full release validation selection')
         self.assertEqual(outputs['queue_docs_only'], str(not instrumented_macos).lower())
 
