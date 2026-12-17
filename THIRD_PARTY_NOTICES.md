@@ -3,8 +3,8 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `f140317868815ef4d7a5d2d6a8bcc4de9284700d409c870c04ae4df2b30436db`
-- Third-party crates (`source != null`): 482
+- Cargo.lock SHA256: `1f77b6aabedb48884102a69becd43805bba75a09930482965a956d934d384bb5`
+- Third-party crates (`source != null`): 487
 
 ## Notice Extraction Policy
 
@@ -887,6 +887,51 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
+### fearless_simd 1.3.0
+
+- License: `Apache-2.0 OR MIT`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE-APACHE`
+  - `LICENSE-MIT`
+
+### filtra 0.1.1
+
+- License: `Apache-2.0 OR MIT`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE-APACHE`
+  - `LICENSE-MIT`
+
+### filtra_core 0.1.1
+
+- License: `Apache-2.0 OR MIT`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE-APACHE`
+  - `LICENSE-MIT`
+
+### filtra_kernels 0.1.1
+
+- License: `Apache-2.0 OR MIT`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE-APACHE`
+  - `LICENSE-MIT`
+
+### filtra_types 0.1.1
+
+- License: `Apache-2.0 OR MIT`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE-APACHE`
+  - `LICENSE-MIT`
+
 ### find-msvc-tools 0.1.9
 
 - License: `MIT OR Apache-2.0`
@@ -1129,13 +1174,14 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - Notice files: No explicit NOTICE file discovered.
 - License file reference: none declared
 
-### harfrust 0.15.0
+### harfrust 0.16.2
 
 - License: `MIT`
 - Source: `crates.io`
 - Notice files: No explicit NOTICE file discovered.
 - License file references:
   - `LICENSE`
+  - `LICENSE-UNICODE`
 
 ### hashbrown 0.12.3
 
@@ -2505,7 +2551,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### read-fonts 0.46.0
+### read-fonts 0.47.0
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -2593,7 +2639,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### resvg 0.50.0
+### resvg 0.51.0
 
 - License: `Apache-2.0 OR MIT`
 - Source: `crates.io`
@@ -3028,7 +3074,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `COPYING`
 
-### skrifa 0.49.0
+### skrifa 0.50.0
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -3575,7 +3621,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### usvg 0.50.0
+### usvg 0.51.0
 
 - License: `Apache-2.0 OR MIT`
 - Source: `crates.io`

@@ -3,8 +3,8 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `f140317868815ef4d7a5d2d6a8bcc4de9284700d409c870c04ae4df2b30436db`
-- Third-party crates (`source != null`): 482
+- Cargo.lock SHA256: `1f77b6aabedb48884102a69becd43805bba75a09930482965a956d934d384bb5`
+- Third-party crates (`source != null`): 487
 - Workspace crates (`source == null`, excluded below): 44
 
 ## Notes
@@ -19,7 +19,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | --- | ---: |
 | MIT OR Apache-2.0 | 224 |
 | MIT | 100 |
-| Apache-2.0 OR MIT | 41 |
+| Apache-2.0 OR MIT | 46 |
 | Zlib OR Apache-2.0 OR MIT | 21 |
 | Unicode-3.0 | 18 |
 | Unlicense OR MIT | 14 |
@@ -155,6 +155,11 @@ This file documents third-party Rust crate licenses used by this workspace.
 | fancy-regex | 0.19.0 | MIT | crates.io |
 | fastrand | 2.4.1 | Apache-2.0 OR MIT | crates.io |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 | crates.io |
+| fearless_simd | 1.3.0 | Apache-2.0 OR MIT | crates.io |
+| filtra | 0.1.1 | Apache-2.0 OR MIT | crates.io |
+| filtra_core | 0.1.1 | Apache-2.0 OR MIT | crates.io |
+| filtra_kernels | 0.1.1 | Apache-2.0 OR MIT | crates.io |
+| filtra_types | 0.1.1 | Apache-2.0 OR MIT | crates.io |
 | find-msvc-tools | 0.1.9 | MIT OR Apache-2.0 | crates.io |
 | flate2 | 1.1.9 | MIT OR Apache-2.0 | crates.io |
 | float-cmp | 0.9.0 | MIT | crates.io |
@@ -183,7 +188,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | gif | 0.14.2 | MIT OR Apache-2.0 | crates.io |
 | git2 | 0.21.0 | MIT OR Apache-2.0 | crates.io |
 | graphql-tools | 0.5.15 | MIT | crates.io |
-| harfrust | 0.15.0 | MIT | crates.io |
+| harfrust | 0.16.2 | MIT | crates.io |
 | hashbrown | 0.12.3 | MIT OR Apache-2.0 | crates.io |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 | crates.io |
 | heck | 0.5.0 | MIT OR Apache-2.0 | crates.io |
@@ -345,7 +350,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | rand_core | 0.6.4 | MIT OR Apache-2.0 | crates.io |
 | rand_core | 0.9.5 | MIT OR Apache-2.0 | crates.io |
 | rand_pcg | 0.10.2 | MIT OR Apache-2.0 | crates.io |
-| read-fonts | 0.46.0 | MIT OR Apache-2.0 | crates.io |
+| read-fonts | 0.47.0 | MIT OR Apache-2.0 | crates.io |
 | redox_syscall | 0.5.18 | MIT | crates.io |
 | ref-cast | 1.0.26 | MIT OR Apache-2.0 | crates.io |
 | ref-cast-impl | 1.0.26 | MIT OR Apache-2.0 | crates.io |
@@ -355,7 +360,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | regex-bites | 0.1.6 | MIT OR Apache-2.0 | crates.io |
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 | crates.io |
 | reqwest | 0.13.5 | MIT OR Apache-2.0 | crates.io |
-| resvg | 0.50.0 | Apache-2.0 OR MIT | crates.io |
+| resvg | 0.51.0 | Apache-2.0 OR MIT | crates.io |
 | rgb | 0.8.53 | MIT | crates.io |
 | ring | 0.17.14 | Apache-2.0 AND ISC | crates.io |
 | roxmltree | 0.20.0 | MIT OR Apache-2.0 | crates.io |
@@ -404,7 +409,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | simple_asn1 | 0.6.4 | ISC | crates.io |
 | simplecss | 0.2.2 | Apache-2.0 OR MIT | crates.io |
 | siphasher | 1.0.3 | MIT/Apache-2.0 | crates.io |
-| skrifa | 0.49.0 | MIT OR Apache-2.0 | crates.io |
+| skrifa | 0.50.0 | MIT OR Apache-2.0 | crates.io |
 | slab | 0.4.12 | MIT | crates.io |
 | slotmap | 1.1.1 | Zlib | crates.io |
 | smallvec | 1.15.2 | MIT OR Apache-2.0 | crates.io |
@@ -468,7 +473,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | untrusted | 0.9.0 | ISC | crates.io |
 | url | 2.5.9 | MIT OR Apache-2.0 | crates.io |
 | urlencoding | 2.1.3 | MIT | crates.io |
-| usvg | 0.50.0 | Apache-2.0 OR MIT | crates.io |
+| usvg | 0.51.0 | Apache-2.0 OR MIT | crates.io |
 | utf8_iter | 1.0.4 | Apache-2.0 OR MIT | crates.io |
 | utf8parse | 0.2.2 | Apache-2.0 OR MIT | crates.io |
 | uuid | 1.29.3 | Apache-2.0 OR MIT | crates.io |
