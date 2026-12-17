@@ -3,6 +3,9 @@
 //! this module reads raw session JSON and is the only reader of the v1 shape.
 
 use std::collections::BTreeMap;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use nils_common::cli_contract::OutputFormat;
 use serde_json::{Value, json};
@@ -18,7 +21,7 @@ const ROOT_ONLY_ROLES: [&str; 2] = [super::ROLE_COORDINATOR, "domain-coordinator
 #[derive(Debug, clap::Args)]
 pub struct MigrateArgs {
     /// Report the conversion without writing anything.
-    #[arg(long, required = true)]
+    #[arg(long)]
     pub dry_run: bool,
 
     /// Output format.
@@ -28,7 +31,7 @@ pub struct MigrateArgs {
 
 pub(super) fn run(context: &CliContext, args: MigrateArgs) -> i32 {
     let format = args.format;
-    match migrate(context) {
+    match migrate(context, args.dry_run) {
         Ok(result) => crate::render_single_success(COMMAND, format, &result, render_text),
         Err(error) => crate::render_error(COMMAND, format, error),
     }
@@ -81,11 +84,12 @@ pub(super) fn convert(record: &Value) -> Result<Option<Value>, &'static str> {
 /// One session directory's raw record and its planned conversion.
 struct Entry {
     id: String,
+    bytes: Vec<u8>,
     record: Value,
     converted: Option<Value>,
 }
 
-fn migrate(context: &CliContext) -> Result<Value, CliError> {
+fn migrate(context: &CliContext, dry_run: bool) -> Result<Value, CliError> {
     let sessions = context.state_dir.join("sessions");
     let mut ids: Vec<String> = match std::fs::read_dir(&sessions) {
         Ok(entries) => entries
@@ -106,10 +110,8 @@ fn migrate(context: &CliContext) -> Result<Value, CliError> {
     let mut unchanged = Vec::new();
     let mut skipped = Vec::new();
     for id in ids {
-        let Some(record) = std::fs::read(sessions.join(&id).join("session.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        else {
+        let bytes = std::fs::read(sessions.join(&id).join("session.json")).unwrap_or_default();
+        let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
             skipped.push(json!({"session_id": id, "reason": "unreadable"}));
             continue;
         };
@@ -118,6 +120,7 @@ fn migrate(context: &CliContext) -> Result<Value, CliError> {
                 unchanged.push(json!(id));
                 entries.push(Entry {
                     id,
+                    bytes,
                     record,
                     converted: None,
                 });
@@ -127,6 +130,7 @@ fn migrate(context: &CliContext) -> Result<Value, CliError> {
             {
                 entries.push(Entry {
                     id,
+                    bytes,
                     record,
                     converted: Some(converted),
                 });
@@ -134,6 +138,21 @@ fn migrate(context: &CliContext) -> Result<Value, CliError> {
             Ok(Some(_)) => skipped.push(json!({"session_id": id, "reason": "invalid-record"})),
             Err(reason) => skipped.push(json!({"session_id": id, "reason": reason})),
         }
+    }
+    let violations = violations(&entries);
+    let mut backup_dir = None;
+    if !dry_run && entries.iter().any(|entry| entry.converted.is_some()) {
+        let backup = back_up(context, &entries)?;
+        for entry in &mut entries {
+            let Some(converted) = &entry.converted else {
+                continue;
+            };
+            if !write(context, entry, converted)? {
+                skipped.push(json!({"session_id": entry.id, "reason": "changed-during-migration"}));
+                entry.converted = None;
+            }
+        }
+        backup_dir = Some(backup);
     }
     let migrated: Vec<Value> = entries
         .iter()
@@ -147,14 +166,93 @@ fn migrate(context: &CliContext) -> Result<Value, CliError> {
             }))
         })
         .collect();
+    skipped.sort_by(|left, right| {
+        left["session_id"]
+            .as_str()
+            .cmp(&right["session_id"].as_str())
+    });
     Ok(json!({
-        "dry_run": true,
-        "backup_dir": null,
+        "dry_run": dry_run,
+        "backup_dir": backup_dir,
         "migrated": migrated,
         "unchanged": unchanged,
         "skipped": skipped,
-        "violations": violations(&entries),
+        "violations": violations,
     }))
+}
+
+fn failure(code: &str, message: &str) -> CliError {
+    CliError::runtime(code, message, None)
+}
+
+/// Copy every record that will change into a new private backup directory,
+/// `<state>/lineage-migrate-backup/<UTC time>/sessions/<id>/session.json`,
+/// before anything is written. Any failure stops the migration unchanged.
+fn back_up(context: &CliContext, entries: &[Entry]) -> Result<PathBuf, CliError> {
+    let backup_failed = || {
+        failure(
+            "lineage-migrate-backup-failed",
+            "the session records could not be backed up; nothing was migrated",
+        )
+    };
+    let private_dir = |path: &Path, exclusive: bool| -> Result<(), CliError> {
+        let created = if exclusive {
+            std::fs::create_dir(path)
+        } else {
+            std::fs::create_dir_all(path)
+        };
+        created
+            .and_then(|()| std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)))
+            .map_err(|_| backup_failed())
+    };
+    let root = context.state_dir.join("lineage-migrate-backup");
+    private_dir(&root, false)?;
+    let backup = root.join(
+        jiff::Timestamp::now()
+            .strftime("%Y%m%dT%H%M%S%.fZ")
+            .to_string(),
+    );
+    private_dir(&backup, true)?;
+    for entry in entries.iter().filter(|entry| entry.converted.is_some()) {
+        let dir = backup.join("sessions").join(&entry.id);
+        private_dir(&dir, false)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join("session.json"))
+            .and_then(|mut file| {
+                file.write_all(&entry.bytes)?;
+                file.sync_all()
+            })
+            .map_err(|_| backup_failed())?;
+    }
+    Ok(backup)
+}
+
+/// Write one converted record under its record lock. `false` when the record
+/// changed after it was planned and backed up; it is then left as it is.
+fn write(context: &CliContext, entry: &Entry, converted: &Value) -> Result<bool, CliError> {
+    let _lock = crate::acquire_session_record_lock(context, &entry.id)?;
+    let current = std::fs::read(
+        context
+            .state_dir
+            .join("sessions")
+            .join(&entry.id)
+            .join("session.json"),
+    )
+    .unwrap_or_default();
+    if current != entry.bytes {
+        return Ok(false);
+    }
+    let record: SessionRecord = serde_json::from_value(converted.clone()).map_err(|_| {
+        failure(
+            "lineage-migrate-invalid",
+            "a converted record does not parse",
+        )
+    })?;
+    crate::write_session_document(context, &record)?;
+    Ok(true)
 }
 
 /// Rule violations of the converted state, reported and never repaired: a

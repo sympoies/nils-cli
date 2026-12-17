@@ -209,10 +209,15 @@ agent-session lineage adopt <CHILD> --clear [--if-revision N]
 
 ## Migration
 
-`agent-session lineage migrate --dry-run [--format json]` reports how every
-record in this state directory converts from v1 to v2, and writes nothing. It
-reads raw session JSON, because a v1 record no longer loads, and is the only
-reader of the v1 shape. Each v1 record converts as:
+```bash
+agent-session lineage migrate --dry-run [--format json]
+agent-session lineage migrate [--format json]
+```
+
+`--dry-run` reports how every record in this state directory converts from v1
+to v2, and writes nothing. The command reads raw session JSON, because a v1
+record no longer loads, and is the only reader of the v1 shape. Each v1 record
+converts as:
 
 - `parent := lineage_adoption.adopted_by ?? lineage.parent`;
 - `opener := lineage.parent`;
@@ -230,6 +235,21 @@ The result (`cli.agent-session.lineage-migrate.v1`) carries:
 | `unchanged` | Session ids already v2, or without lineage. |
 | `skipped` | `{session_id, reason}` per record that cannot convert: `unreadable`, `unknown-lineage-schema`, `adoption-without-lineage` (an adoption on a record created before lineage existed), or `invalid-record`. A skipped record is left as it is. |
 | `violations` | `{session_id, rule}` per rule the converted state breaks: `role-requires-root` (a coordinator or domain coordinator with a parent) and `parent-cycle` (a local parent chain that returns to the session). Violations are reported, never repaired. |
+
+Without `--dry-run` the command converts the records:
+
+1. It first copies every record it will change, byte for byte, to
+   `<state>/lineage-migrate-backup/<UTC time>/sessions/<id>/session.json`
+   (directories `0700`, files `0600`). If any copy fails, it stops with
+   `lineage-migrate-backup-failed` before writing anything. Backups are never
+   removed automatically.
+2. It then rewrites each record under its record lock. A record whose bytes
+   changed after it was backed up is left as it is and reported in `skipped`
+   as `changed-during-migration`.
+
+A second run finds every record already v2 and changes nothing: `migrated` is
+empty and `backup_dir` is `null`. An interrupted run is finished by running it
+again.
 
 ## Closing a parent
 
