@@ -113,9 +113,18 @@ and runner availability before requeueing.
 ## Self-hosted macOS runner (opt-in)
 
 Hosted macOS capacity can block a merge group or release although no test
-failed. The repository variable `NILS_MACOS_RUNNER` moves the macOS jobs of
-[`full-validation.yml`](../../.github/workflows/full-validation.yml) to another
-runner. Unset, the jobs use `macos-15`.
+failed, and one self-hosted seat alone is slow. The repository variable
+`NILS_MACOS_RUNNER` names a second runner pool for the macOS jobs of
+[`full-validation.yml`](../../.github/workflows/full-validation.yml), and both
+pools work on every run. Unset, every job uses `macos-15`.
+
+With the variable set, the first wave runs test partition 2 on that runner and
+`macos_clippy` and partition 1 on hosted `macos-15`. Each retry wave moves a
+missed job to the other pool, so a capacity miss on either pool still
+completes: a hosted miss retries on the self-hosted runner and a missed
+self-hosted job retries hosted. The exact-run and commit checks and the retry
+policy stay the same. Other macOS workflows and the release build jobs always
+use hosted runners.
 
 The value is the JSON form of `runs-on`. The intended value is:
 
@@ -123,11 +132,7 @@ The value is the JSON form of `runs-on`. The intended value is:
 ["self-hosted","macOS","ARM64","nils-macos"]
 ```
 
-It applies to `macos_clippy`, both test partitions and their retries. There is
-no automatic switch. The maintainer sets the variable and later deletes it.
-The exact-run and commit checks and the retry policy stay the same. Retries
-use the same runner selection. Other macOS workflows and the release build
-jobs always use hosted runners.
+The maintainer sets the variable and later deletes it.
 
 ### Safety rules
 

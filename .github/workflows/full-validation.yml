@@ -352,13 +352,16 @@ jobs:
       - name: Test isolation guard
         run: bash scripts/ci/test-env-isolation-guard.sh
 
-  # macOS jobs may run on a self-hosted runner selected by the repository
-  # variable NILS_MACOS_RUNNER (a JSON `runs-on` value). Keep their event
-  # conditions closed to pull requests. See docs/runbooks/delivery-and-releases.md.
+  # macOS work uses both pools. Wave 0 puts test partition 2 on the runner the
+  # repository variable NILS_MACOS_RUNNER selects (a JSON `runs-on` value, the
+  # self-hosted macOS seat) and everything else on hosted `macos-15`. Each retry
+  # wave moves a missed job to the other pool, so a capacity miss on either pool
+  # still completes. Unset, every wave is hosted. Keep their event conditions
+  # closed to pull requests. See docs/runbooks/delivery-and-releases.md.
   # Every merge group compiles and lints the candidate, including prose-only groups.
   macos_clippy:
     if: github.event_name == 'merge_group'
-    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    runs-on: macos-15
     timeout-minutes: 30
     permissions:
       contents: read
@@ -406,7 +409,7 @@ jobs:
   test_macos_partition:
     if: ${{ !inputs.macos_clippy_only && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     name: test_macos_partition (${{ matrix.partition }}/2)
-    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    runs-on: ${{ fromJSON(matrix.partition == 2 && vars.NILS_MACOS_RUNNER || '"macos-15"') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -586,7 +589,7 @@ jobs:
     needs: macos_retry_plan
     if: ${{ !cancelled() && needs.macos_retry_plan.result == 'success' && needs.macos_retry_plan.outputs.retry_partitions != '' && needs.macos_retry_plan.outputs.retry_partitions != '[]' && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     name: test_macos_partition_retry (${{ matrix.partition }}/2)
-    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    runs-on: ${{ fromJSON(matrix.partition == 2 && '"macos-15"' || vars.NILS_MACOS_RUNNER || '"macos-15"') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -639,7 +642,7 @@ jobs:
   macos_clippy_retry2:
     needs: macos_retry_plan2
     if: ${{ !cancelled() && needs.macos_retry_plan2.result == 'success' && needs.macos_retry_plan2.outputs.retry_clippy == 'true' }}
-    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    runs-on: macos-15
     timeout-minutes: 30
     permissions:
       contents: read
@@ -649,7 +652,7 @@ jobs:
     needs: macos_retry_plan2
     if: ${{ !cancelled() && needs.macos_retry_plan2.result == 'success' && needs.macos_retry_plan2.outputs.retry_partitions != '' && needs.macos_retry_plan2.outputs.retry_partitions != '[]' }}
     name: test_macos_partition_retry2 (${{ matrix.partition }}/2)
-    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    runs-on: ${{ fromJSON(matrix.partition == 2 && vars.NILS_MACOS_RUNNER || '"macos-15"') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -712,7 +715,7 @@ jobs:
     needs: macos_retry_plan3
     if: ${{ !cancelled() && needs.macos_retry_plan3.result == 'success' && needs.macos_retry_plan3.outputs.retry_partitions != '' && needs.macos_retry_plan3.outputs.retry_partitions != '[]' }}
     name: test_macos_partition_retry3 (${{ matrix.partition }}/2)
-    runs-on: ${{ fromJSON(vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    runs-on: ${{ fromJSON(matrix.partition == 2 && '"macos-15"' || vars.NILS_MACOS_RUNNER || '"macos-15"') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false

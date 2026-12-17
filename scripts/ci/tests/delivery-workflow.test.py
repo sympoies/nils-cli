@@ -23,6 +23,17 @@ def macos_runner(hosted):
     return f"runs-on: ${{{{ fromJSON(vars.NILS_MACOS_RUNNER || '\"{hosted}\"') }}}}"
 
 
+def seat():
+    return "vars.NILS_MACOS_RUNNER || '\"macos-15\"'"
+
+
+def partition_runner(on_seat_first):
+    # Wave 0 and wave 2 put partition 2 on the seat; waves 1 and 3 move it to hosted.
+    if on_seat_first:
+        return f"runs-on: ${{{{ fromJSON(matrix.partition == 2 && {seat()}) }}}}"
+    return f"runs-on: ${{{{ fromJSON(matrix.partition == 2 && '\"macos-15\"' || {seat()}) }}}}"
+
+
 def job(text, name):
     return re.split(r'\n  [a-z_]+:\n', text.split(f'\n  {name}:\n', 1)[1], maxsplit=1)[0]
 
@@ -54,7 +65,7 @@ class DeliveryTests(unittest.TestCase):
     def test_macos_clippy_runs_on_every_queue_group(self):
         macos = job(workflow('full-validation.yml'), 'macos_clippy')
         self.assertIn("if: github.event_name == 'merge_group'", macos)
-        self.assertIn(macos_runner('macos-15'), macos)
+        self.assertIn('runs-on: macos-15\n', macos)
         self.assertIn('ref: ${{ github.sha }}', macos)
         self.assertIn('fetch-depth: 0', macos)
         self.assertIn('components: clippy', macos)
@@ -84,8 +95,6 @@ class DeliveryTests(unittest.TestCase):
             self.assertIn('needs: macos_retry_plan', retried)
             self.assertIn(f'needs.macos_retry_plan.outputs.{output_condition}', retried)
             self.assertIn(f'steps: *{anchor}', retried)
-            self.assertIn(macos_runner(runner), job(full, primary))
-            self.assertIn(macos_runner(runner), retried)
         check = job(full, 'macos_check')
         self.assertIn('needs: [macos_clippy, test_macos_partition, macos_retry_plan, '
                       'macos_clippy_retry, test_macos_partition_retry, macos_retry_plan2, '
@@ -108,6 +117,17 @@ class DeliveryTests(unittest.TestCase):
         self.assertNotIn('validated_commit:', full)
         for filename in ('ci.yml', 'release.yml'):
             self.assertIn('actions: read', job(workflow(filename), 'full_validation'))
+
+    def test_macos_jobs_use_both_pools_and_each_retry_wave_swaps_them(self):
+        full = workflow('full-validation.yml')
+        fallback = macos_runner('macos-15')
+        # Waves 0 and 2: partition 2 on the selected runner, everything else hosted.
+        # Waves 1 and 3: the opposite pool. Unset, every expression resolves to macos-15.
+        for wave, on_seat in (('', True), ('_retry', False), ('_retry2', True), ('_retry3', False)):
+            # `job` does not end a section at names with digits, so read the first runs-on line.
+            runs_on = lambda name: re.search(r'(?m)^    (runs-on: .*)$', job(full, name)).group(1)
+            self.assertEqual(runs_on(f'test_macos_partition{wave}'), partition_runner(on_seat))
+            self.assertEqual(runs_on(f'macos_clippy{wave}'), 'runs-on: macos-15' if on_seat else fallback)
 
     def test_macos_jobs_are_unreachable_from_pull_requests(self):
         full = workflow('full-validation.yml')
@@ -161,7 +181,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertIn('persist-credentials: false', body)
             self.assertIn('timeout-minutes:', body)
         partition = job(full, 'test_macos_partition')
-        self.assertIn(macos_runner('macos-15'), partition)
+        self.assertIn(partition_runner(True), partition)
         self.assertIn('partition: [1, 2]', partition)
         self.assertIn('NILS_CLI_NEXTEST_PARTITION: count:${{ matrix.partition }}/2', partition)
         self.assertIn('NILS_CLI_TEST_RUNNER: llvm-cov', partition)

@@ -81,8 +81,15 @@ function capacityMiss(job) {
     annotation.annotation_level === 'failure' && NOT_ACQUIRED.test(annotation.message));
 }
 
+// Mirrors the `runs-on` of each wave in full-validation.yml: wave 0 puts test
+// partition 2 on the selected runner (the self-hosted seat) and everything else
+// on hosted; every retry wave moves a job to the other pool.
+function onSelectedRunner(partition, wave) {
+  return (partition === 2) !== (wave % 2 === 1);
+}
+
 async function collectMacosJobs({ github, context, expected, runner }) {
-  // `runner` is the NILS_MACOS_RUNNER JSON value; unset keeps each hosted label.
+  // `runner` is the NILS_MACOS_RUNNER JSON value; unset keeps every job hosted.
   const selected = runner ? [].concat(JSON.parse(runner)) : undefined;
   // Scope to this attempt so a recovered job cannot inherit an older capacity failure.
   const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
@@ -90,11 +97,11 @@ async function collectMacosJobs({ github, context, expected, runner }) {
     per_page: 100,
   });
   const candidates = [];
-  for (const [name, label] of expected) {
+  for (const [name, onSeat] of expected) {
     const matches = jobs.filter(job => job.name === `full_validation / ${name}`);
     const job = matches.length === 1 ? matches[0] : undefined;
     if (job?.status !== 'completed' || job.head_sha !== context.sha ||
-        !(selected || [label]).every(required => job.labels?.includes(required))) {
+        !(onSeat && selected ? selected : ['macos-15']).every(required => job.labels?.includes(required))) {
       candidates.push({ name });
       continue;
     }
@@ -114,8 +121,8 @@ async function reportMacosCapacity({ github, context, core, runner, clippy, part
   const budget = retryBudget(context);
   const clippyName = `macos_clippy${suffix}`;
   const partitionName = partition => `test_macos_partition${suffix} (${partition}/2)`;
-  const expected = partitions.map(partition => [partitionName(partition), 'macos-15']);
-  if (clippy) expected.push([clippyName, 'macos-15']);
+  const expected = partitions.map(partition => [partitionName(partition), onSelectedRunner(partition, retriesUsed)]);
+  if (clippy) expected.push([clippyName, retriesUsed % 2 === 1]);
   if (!expected.length) throw new Error('Missing required macOS jobs');
 
   const jobs = await collectMacosJobs({ github, context, expected, runner });
