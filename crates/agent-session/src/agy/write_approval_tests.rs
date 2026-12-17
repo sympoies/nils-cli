@@ -297,7 +297,14 @@ fn inherited_system_tmp_is_not_a_write_root() {
         session_tmp::OPT_OUT_VALUE,
     );
     let _tmp = EnvGuard::set(&h.lock, "TMPDIR", system.path().to_str().unwrap());
-    let policy = super::approval::Policy::load(&h.context, ID, &h.root, None).unwrap();
+    let policy = super::approval::Policy::load(
+        &h.context,
+        ID,
+        &h.root,
+        None,
+        super::LaunchProfile::Restricted,
+    )
+    .unwrap();
     let request = write_request(&inside(system.path(), "unrelated.txt"));
     assert_eq!(
         policy.decide(&request, request["params"]["sessionId"].as_str().unwrap()),
@@ -317,7 +324,14 @@ fn only_the_owning_session_can_write_to_its_private_tmp() {
     let request = write_request(&inside(&tmp, "scratch.txt"));
     let conversation = request["params"]["sessionId"].as_str().unwrap();
     for (session, expected) in [(ID, Some("allow")), ("other-session", None)] {
-        let policy = super::approval::Policy::load(&h.context, session, &workspace, None).unwrap();
+        let policy = super::approval::Policy::load(
+            &h.context,
+            session,
+            &workspace,
+            None,
+            super::LaunchProfile::Restricted,
+        )
+        .unwrap();
         assert_eq!(policy.decide(&request, conversation), expected, "{session}");
     }
 }

@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::restart::LaunchPlan;
 use crate::{AgentKind, CliContext, CliError, SessionRecord, SessionTerminationOperation};
 
-use super::{control, protocol};
+use super::{LaunchProfile, control, protocol};
 
 const CAPTURE_METHOD: &str = "agy-acp-session-new";
 
@@ -57,11 +57,21 @@ pub(crate) fn launch_plan(record: &SessionRecord) -> Result<LaunchPlan, CliError
     if record.mode != "interactive" {
         return Err(conversation_mismatch());
     }
+    let session = conversation(record)?;
+    LaunchProfile::from_record(record)?;
     Ok(LaunchPlan {
         agent: AgentKind::Agy,
         args: Vec::new(),
-        conversation: Some(conversation(record)?.into()),
+        conversation: Some(session.into()),
     })
+}
+
+pub(crate) fn configure_runtime(
+    context: &CliContext,
+    record: &mut SessionRecord,
+) -> Result<(), CliError> {
+    let profile = LaunchProfile::from_record(record)?;
+    super::configure(context, record, Some(profile))
 }
 
 /// Prove the prior launch's bridge and provider are gone and that no other

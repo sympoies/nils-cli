@@ -231,7 +231,9 @@ pub(super) fn resume_runtime<T>(
         claude_account::prepare_launch(&mut record)?;
     }
     // The bridge socket is named for the new launch id.
-    crate::agy::configure_runtime(context, &mut record)?;
+    if agy {
+        crate::agy::resume::configure_runtime(context, &mut record)?;
+    }
     let bootstrap = plan
         .conversation
         .is_none()

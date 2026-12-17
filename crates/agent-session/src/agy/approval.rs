@@ -1,10 +1,11 @@
-//! Scoped approval of delivery commands in the restricted profile.
+//! Audited approval of commands and worktree edits in managed agy turns.
 //!
-//! The bridge rejects every permission request except an `execute` request
+//! The restricted bridge rejects every permission request except an `execute` request
 //! for one of: the recipient's own inbox read, a plain `git` or `forge-cli`
 //! command, or a command string declared in the workspace's `VALIDATION.toml`;
 //! and a write request confined to the workspace or verified session temp
-//! (`write_approval`). Every decision is appended to a private audit file.
+//! (`write_approval`). Autonomous additionally approves understood shell
+//! commands during an active turn. Each decision goes in a private audit file.
 //! The audit never holds the command text or file contents, only a digest and
 //! the classified kind and program.
 
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{permission, write_approval};
+use super::{LaunchProfile, permission, write_approval};
 use crate::{CliContext, CliError};
 
 const VALIDATION_FILE: &str = "VALIDATION.toml";
@@ -296,6 +297,7 @@ fn input_understood(raw: &Value, roots: &[PathBuf]) -> bool {
 }
 
 pub(super) struct Policy {
+    pub(super) profile: LaunchProfile,
     inbox_read: Option<String>,
     validation: Vec<String>,
     roots: Vec<PathBuf>,
@@ -310,6 +312,7 @@ impl Policy {
         session: &str,
         cwd: &Path,
         inbox_read: Option<String>,
+        profile: LaunchProfile,
     ) -> Result<Self, CliError> {
         let dir = context.state_dir.join("agy-approvals");
         crate::ensure_private_dir(&dir)?;
@@ -331,6 +334,7 @@ impl Policy {
             roots.push(tmp);
         }
         Ok(Self {
+            profile,
             inbox_read,
             validation: declared_validation(cwd),
             roots,
@@ -344,6 +348,7 @@ impl Policy {
     #[cfg(test)]
     pub(super) fn deny_all() -> Self {
         Self {
+            profile: LaunchProfile::Restricted,
             inbox_read: None,
             validation: Vec::new(),
             roots: Vec::new(),
@@ -361,8 +366,11 @@ impl Policy {
         let kind = params["toolCall"]["kind"].as_str();
         let write = kind.is_some_and(|kind| write_approval::KINDS.contains(&kind));
         let command = params["toolCall"]["rawInput"]["CommandLine"].as_str();
-        let option =
-            permission::inbox_read_option(message, conversation, self.inbox_read.as_deref());
+        let option = if self.profile == LaunchProfile::Restricted {
+            permission::inbox_read_option(message, conversation, self.inbox_read.as_deref())
+        } else {
+            None
+        };
         let (verdict, reason, program, subcommand) = if write {
             if params["sessionId"].as_str() != Some(conversation) {
                 (false, "other-conversation", None, None)
@@ -380,6 +388,25 @@ impl Policy {
             (false, "other-conversation", None, None)
         } else if params["toolCall"]["kind"] != "execute" {
             (false, "not-execute", None, None)
+        } else if self.profile == LaunchProfile::Autonomous {
+            let call = &params["toolCall"];
+            if call
+                .get("args")
+                .is_some_and(|args| args != &call["rawInput"])
+            {
+                (false, "unexpected-input", None, None)
+            } else {
+                match command {
+                    None => (false, "no-command", None, None),
+                    Some(line) if line.len() > MAX_COMMAND_BYTES => {
+                        (false, "command-too-long", None, None)
+                    }
+                    Some(line) if line.trim().is_empty() || line.contains('\0') => {
+                        (false, "unexpected-input", None, None)
+                    }
+                    Some(_) => (true, "autonomous-execute", None, None),
+                }
+            }
         } else {
             match command.map(|command| classify(command, &self.validation, &self.roots)) {
                 Some(Ok(Class::Git(sub))) => (true, "allowlisted", Some("git"), Some(sub)),
@@ -411,6 +438,16 @@ impl Policy {
         self.record(false, "setup", call, None, None);
     }
 
+    pub(super) fn reject_outside_turn(&self, message: &Value) {
+        self.record(
+            false,
+            "outside-active-turn",
+            &message["params"]["toolCall"],
+            None,
+            None,
+        );
+    }
+
     fn record(
         &self,
         approved: bool,
@@ -438,7 +475,13 @@ impl Policy {
             "session_id": self.session,
             "decision": if approved { "approve" } else { "deny" },
             "reason": reason,
-            "tool_kind": kind,
+            "tool_kind": kind.map(|kind| {
+                if kind == "execute" || write_approval::KINDS.contains(&kind) {
+                    kind
+                } else {
+                    "other"
+                }
+            }),
             "program": program,
             "subcommand": subcommand,
             "command_sha256": digest,

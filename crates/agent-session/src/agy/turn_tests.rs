@@ -554,3 +554,124 @@ while IFS= read -r line; do :; done
     assert!(!leaked);
     assert!(!root.exists());
 }
+
+#[test]
+fn autonomous_launch_runs_an_unattended_command_and_worktree_write() {
+    use super::wake_tests::{PROVIDER as WAKE_PROVIDER, permission_request, queue_wake, wake};
+
+    const COMMAND: &str = "git rev-parse --is-inside-work-tree > command-output && \
+        semantic-commit commit --type test --subject smoke && git-cli push --format json && \
+        forge-cli pr create --kind feature --base main --title smoke --body-file pr.md";
+    let provider = WAKE_PROVIDER
+        .replace("--sandbox", "--stdio")
+        .replace("1.5.30", "1.5.32")
+        .replace(r#""id":4"#, r#""id":5"#)
+        .replace(r#""currentModeId":"plan""#, r#""currentModeId":"default""#)
+        .replace(
+            r#"printf '%s\n' "$reply" >> replies"#,
+            &format!(
+                r#"printf '%s\n' "$reply" >> replies
+        case "$reply" in
+          *'"optionId":"allow"'*) export PATH="$PWD/delivery-bin:$PATH"; {COMMAND} || exit 34 ;;
+        esac
+        printf '%s\n' "$(cat write-request)"
+        IFS= read -r reply || exit 33
+        printf '%s\n' "$reply" >> replies
+        case "$reply" in
+          *'"optionId":"allow"'*) printf '%s\n' 'fixture change' > worktree.txt ;;
+        esac"#
+            ),
+        )
+        .replacen(
+            "SID=f9bff36a",
+            "[ -z \"${GEMINI_API_KEY+x}\" ] || exit 39\nSID=f9bff36a",
+            1,
+        );
+    let h = harness_with(&provider);
+    let bin = h.root.join("delivery-bin");
+    fs::create_dir(&bin).unwrap();
+    for tool in ["semantic-commit", "git-cli", "forge-cli"] {
+        executable(
+            &bin.join(tool),
+            &format!("#!/bin/sh\nprintf '%s %s\\n' '{tool}' \"$*\" >> delivery-calls\n"),
+        );
+    }
+    let git = nils_test_support::fixture::Fixture::new();
+    let status = git
+        .command("git")
+        .current_dir(&h.root)
+        .args(["init", "--quiet"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let _credential = EnvGuard::set(&h.lock, "GEMINI_API_KEY", "synthetic-credential-canary");
+    fs::write(
+        h.root.join(".gemini/antigravity-cli/settings.json"),
+        r#"{"toolPermission":"always-proceed","useG1Credits":false}"#,
+    )
+    .unwrap();
+
+    const ID: &str = "agy-autonomous";
+    let started = h.launch_with(ID, &["--agy-profile", "autonomous"], false);
+    assert_eq!(started.as_ref().err().map(CliError::code), None);
+    let record = crate::load_session_record(&h.context, ID).unwrap();
+    assert_eq!(
+        crate::runtime_extra_string(&record, "agy_acp_profile"),
+        Some("agy-autonomous")
+    );
+
+    let execute: Value = serde_json::from_str(&permission_request(COMMAND)).unwrap();
+    fs::write(h.root.join("permission-request"), execute.to_string()).unwrap();
+    let path = h.root.join("worktree.txt");
+    let edit = json!({
+        "jsonrpc": "2.0", "method": "session/request_permission", "id": 32,
+        "params": {
+            "sessionId": execute["params"]["sessionId"],
+            "toolCall": {
+                "toolCallId": "edit-fixture", "kind": "edit", "name": "write_file",
+                "rawInput": {"Path": path, "Content": "fixture change\n"},
+                "locations": [{"path": path}]
+            },
+            "options": [
+                {"kind": "allow_once", "optionId": "allow"},
+                {"kind": "reject_once", "optionId": "reject"}
+            ]
+        }
+    });
+    fs::write(h.root.join("write-request"), edit.to_string()).unwrap();
+    h.touch("finish");
+    let candidate = queue_wake(&h, ID);
+    assert_eq!(wake(&h, ID, &candidate), super::wake::Outcome::Submitted);
+    let finished = h.wait_phase(ID, "waiting");
+    let replies = super::wake_tests::replies(&h);
+    assert_eq!(replies.len(), 2);
+    for reply in replies {
+        assert_eq!(reply["result"]["outcome"]["optionId"], "allow");
+    }
+    assert_eq!(
+        fs::read_to_string(h.root.join("command-output")).unwrap(),
+        "true\n"
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "fixture change\n");
+    assert_eq!(
+        fs::read_to_string(h.root.join("delivery-calls")).unwrap(),
+        concat!(
+            "semantic-commit commit --type test --subject smoke\n",
+            "git-cli push --format json\n",
+            "forge-cli pr create --kind feature --base main --title smoke --body-file pr.md\n",
+        ),
+    );
+    assert_eq!(finished["last_turn"]["restricted_denial_count"], 0);
+
+    fs::write(
+        h.root.join(".gemini/antigravity-cli/settings.json"),
+        r#"{"toolPermission":"always-proceed","useG1Credits":true}"#,
+    )
+    .unwrap();
+    let denied = super::send::dispatch(&h.context, &record, "next prompt", Duration::from_secs(1));
+    assert!(
+        denied.is_err(),
+        "credits-enabled agy must not receive a prompt"
+    );
+    assert_eq!(super::wake_tests::prompts(&h).len(), 1);
+}

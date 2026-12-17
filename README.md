@@ -105,9 +105,9 @@ Each crate is either a standalone CLI binary, a multi-binary crate, or a shared 
 - [crates/agent-memory](crates/agent-memory): Local agent memory-store resolver and manager (`path`, `index`, `init-agent`,
   `init-persona`, `doctor`, `completion`).
 - [crates/agent-out](crates/agent-out): Canonical `$AGENT_HOME/out/` path generator and layout auditor for agent workflow artifacts.
-- [crates/agent-session](crates/agent-session): tmux-backed Codex and Claude
-  Code session launcher (`agent-session`) with ordinary session lifecycle,
-  authenticated coordination, mailbox, and lineage.
+- [crates/agent-session](crates/agent-session): tmux-backed Codex, Claude Code,
+  and Antigravity CLI session launcher with lifecycle controls, coordination,
+  mailbox, lineage, and [provider permission scopes](crates/agent-session/docs/specs/agy-provider-design.md#provider-permission-scopes).
 - [crates/agent-hook](crates/agent-hook): shared, versioned Codex/Claude hook policy dispatcher and setup owner.
 - [crates/agent-scope-lock](crates/agent-scope-lock): Deterministic edit-scope lock CLI for agent workflows (`create`, `read`,
   `validate`, `clear`).

@@ -56,6 +56,7 @@ behavior. Run `agent-session <command> --help` for every flag.
 ```bash
 agent-session start --agent codex --cwd ~/Project/foo --prompt-file prompt.md
 agent-session start --agent agy --cwd ~/Project/foo
+agent-session start --agent agy --agy-profile autonomous --cwd "$WORKTREE" --prompt-file prompt.md
 agent-session start --agent claude --issue sympoies/nils-cli#2032   # child of this session; inherits its program
 agent-session list
 agent-session board --state live --since 3d --format json   # who else is working (session board v1)
@@ -71,24 +72,22 @@ agent-session tmp sweep --format json   # reclaim per-session TMPDIR dirs (24 h 
 agent-session completion zsh
 ```
 
-Antigravity launches use a read-only pane and are not tied to an agy version:
-agy updates itself, so each launch checks behavior instead. It requires a
-runnable executable whose `acp --help` lists `--sandbox`
-(`agy-restricted-flags-unverified` otherwise), and the ACP handshake and models
-listing checks still refuse with their own codes. The detected version is
-recorded as `agy_acp_version` and reported by `GET /sessions` as
-`capabilities.agy_version`; it never refuses a launch. While creation is
-refused, `capabilities.agy_create_refusal.code` names the reason. Google AI
-credits stay off by refusing to launch, not by an override: agy `acp` has none.
+Antigravity sessions use a read-only pane. The default `restricted` profile
+checks for a runnable agy whose ACP help lists `--sandbox`. Its detected
+version is recorded as `agy_acp_version` and reported by `GET /sessions` as
+`capabilities.agy_version`. Console creation uses the restricted profile.
+`capabilities.agy_create_refusal.code` gives its refusal reason when unavailable.
 
- A `useG1Credits: true` entry in `~/.gemini/antigravity-cli/settings.json`
-is refused at launch and before every prompt, so set it to `false` or remove
-it. The session record carries `agy_acp_credits: "disabled"`. Set
-`AGENT_SESSION_AGY_MODEL` to a model the launch host's `agy models` listing
-carries to select it at launch; a model the listing does not carry is refused.
-agy owns authentication in its default home. The launch slice exposes
-the managed incarnation and conversation identity, with prompt submission and
-resume gated on their own verification.
+A dispatcher can request `--agy-profile autonomous` on a direct local start
+for unattended commands, worktree edits, and delivery. This requires
+agy 1.5.32 or newer with `acp --stdio`. Only this explicit profile admits
+`"toolPermission": "always-proceed"` in the otherwise reviewed agy settings.
+The two profiles use agy's default home authentication and check that
+`useG1Credits` is false or absent before launch and each prompt. The session
+record carries `agy_acp_credits: "disabled"`. Set
+`AGENT_SESSION_AGY_MODEL` to a model from the launch host's `agy models`
+listing to select it at launch.
+[Provider permission scopes](docs/specs/agy-provider-design.md#provider-permission-scopes).
 
 Lineage and program/issue references are defined in
 [Session lineage and work v1](docs/specs/session-lineage-work-v1.md); the

@@ -8,9 +8,9 @@ use tokio::sync::mpsc;
 
 use crate::CliError;
 
-use super::CONTROL_TIMEOUT;
 use super::approval::Policy;
 use super::turn::Turns;
+use super::{CONTROL_TIMEOUT, LaunchProfile};
 
 const ACP_VERSION: u64 = 1;
 const FRAME_LIMIT: u64 = 64 * 1024;
@@ -75,6 +75,17 @@ pub(super) fn mode_unverified() -> CliError {
         "agy did not confirm the restricted session mode",
         None,
     )
+}
+
+pub(super) fn profile_mode_unverified(profile: LaunchProfile) -> CliError {
+    match profile {
+        LaunchProfile::Restricted => mode_unverified(),
+        LaunchProfile::Autonomous => CliError::data(
+            "agy-autonomous-mode-unverified",
+            "agy did not confirm or retain the autonomous session's default mode",
+            None,
+        ),
+    }
 }
 
 pub(super) async fn read_frame<T: DeserializeOwned>(
@@ -197,7 +208,7 @@ pub(super) async fn resume(
     apply_profile(input, output, policy, &loaded, conversation, model).await
 }
 
-/// Apply the configured model and the restricted mode to a new or loaded
+/// Apply the configured model and the profile's mode to a new or loaded
 /// conversation. agy does not persist the mode, so a load applies it again.
 async fn apply_profile(
     input: &mut (impl AsyncWrite + Unpin),
@@ -216,20 +227,22 @@ async fn apply_profile(
             }
         }
     }
+    let mode_error = || profile_mode_unverified(policy.profile);
     let modes = session["modes"]["availableModes"]
         .as_array()
-        .ok_or_else(mode_unverified)?;
+        .ok_or_else(mode_error)?;
     let mut mode = "default";
-    if modes.iter().any(|mode| mode["id"] == "plan")
-        && select_restricted_mode(input, output, policy, conversation, "plan").await?
+    if policy.profile == LaunchProfile::Restricted
+        && modes.iter().any(|mode| mode["id"] == "plan")
+        && select_mode(input, output, policy, conversation, "plan").await?
     {
         mode = "plan";
     }
     if mode == "default"
         && (!modes.iter().any(|mode| mode["id"] == "default")
-            || !select_restricted_mode(input, output, policy, conversation, "default").await?)
+            || !select_mode(input, output, policy, conversation, "default").await?)
     {
-        return Err(mode_unverified());
+        return Err(mode_error());
     }
     Ok(Session {
         id: conversation.into(),
@@ -276,13 +289,14 @@ fn echo_confirms_family(applied: &Value, initial: &Value, model: &str) -> bool {
 
 /// agy 1.5.22 sends an empty ACK and separately reports currentModeId.
 /// Require both observations for this exact session before publishing readiness.
-async fn select_restricted_mode(
+async fn select_mode(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
     policy: &Policy,
     conversation: &str,
     mode: &str,
 ) -> Result<bool, CliError> {
+    let mode_error = || profile_mode_unverified(policy.profile);
     let id = if mode == "plan" { 4 } else { 5 };
     write_request(
         input,
@@ -297,7 +311,9 @@ async fn select_restricted_mode(
         while !(acknowledged && confirmed) {
             let message = provider_frame(output).await?;
             if message.get("method").is_some() {
-                if let Some(current) = current_mode(&message, conversation)? {
+                if let Some(current) =
+                    current_mode(&message, conversation).map_err(|_| mode_error())?
+                {
                     confirmed = current == mode;
                 }
                 handle_provider_message(input, &message, Some(policy)).await?;
@@ -307,13 +323,13 @@ async fn select_restricted_mode(
                 }
                 acknowledged = message["result"].is_object();
             } else {
-                return Err(mode_unverified());
+                return Err(mode_error());
             }
         }
         Ok(true)
     })
     .await
-    .map_err(|_| mode_unverified())?
+    .map_err(|_| mode_error())?
 }
 
 fn current_mode<'a>(message: &'a Value, conversation: &str) -> Result<Option<&'a str>, CliError> {
@@ -490,21 +506,28 @@ pub(super) async fn drain(
         tokio::select! {
             frame = frames.recv() => {
                 let message = frame.ok_or_else(provider_unavailable)??;
-                if current_mode(&message, conversation)?.is_some_and(|current| current != mode)
-                    || configured_mode(&message, conversation)?.is_some_and(|current| current != mode)
+                let mode_error = || profile_mode_unverified(policy.profile);
+                if current_mode(&message, conversation).map_err(|_| mode_error())?.is_some_and(|current| current != mode)
+                    || configured_mode(&message, conversation).map_err(|_| mode_error())?.is_some_and(|current| current != mode)
                 {
-                    return Err(mode_unverified());
+                    return Err(mode_error());
                 }
                 let method = message["method"].as_str();
-                let allowed = (method == Some("session/request_permission")
-                    && message.get("id").is_some())
-                .then(|| policy.decide(&message, conversation))
-                .flatten();
+                let permission_request = method == Some("session/request_permission")
+                    && message.get("id").is_some();
+                let allowed = if !permission_request {
+                    None
+                } else if policy.profile == LaunchProfile::Autonomous && !turns.can_approve() {
+                    policy.reject_outside_turn(&message);
+                    None
+                } else {
+                    policy.decide(&message, conversation)
+                };
                 if let Some(option) = allowed {
                     turns.permitted();
                     allow_once(input, &message["id"], option).await?;
                 } else {
-                    if method == Some("session/request_permission") && message.get("id").is_some() {
+                    if permission_request {
                         turns.denied();
                     }
                     if message.get("method").is_some() {

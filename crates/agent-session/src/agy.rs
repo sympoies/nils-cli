@@ -14,6 +14,8 @@ mod launch_probe;
 #[cfg(test)]
 mod model_tests;
 mod permission;
+mod profile;
+pub use profile::LaunchProfile;
 mod protocol;
 mod write_approval;
 #[cfg(test)]
@@ -52,9 +54,6 @@ const SOCKET_KEY: &str = "agy_acp_socket";
 const MODEL_KEY: &str = "agy_acp_model";
 const HOME_KEY: &str = "agy_acp_home";
 const BINARY_KEY: &str = "agy_acp_binary";
-/// The restricted profile is defined by checked behavior, not an agy version
-/// (#4815): agy updates itself, so the version is only recorded and reported.
-const PROFILE_ID: &str = "agy-restricted";
 const VERSION_KEY: &str = "agy_acp_version";
 /// The longest installed version text recorded or reported.
 const VERSION_LIMIT: usize = 32;
@@ -147,8 +146,8 @@ fn binary_identity(path: &Path) -> Result<serde_json::Value, CliError> {
     ]))
 }
 
-/// The version the executable reports. It is informational: it is kept only
-/// as short plain text and never decides admission.
+/// Keep the executable version bounded. Restricted launches report it as
+/// metadata, while autonomous admission checks a canonical numeric version.
 fn installed_version(path: &Path, cwd: &Path, home: &Path) -> Result<String, CliError> {
     let mut command = child_command(path, cwd, home);
     command.arg("--version");
@@ -175,22 +174,35 @@ fn installed_version(path: &Path, cwd: &Path, home: &Path) -> Result<String, Cli
 /// The restricted launch runs `acp --sandbox`; refuse an agy whose `acp`
 /// help does not list the flag. agy prints help on stderr.
 fn verify_launch_flags(path: &Path, cwd: &Path, home: &Path) -> Result<(), CliError> {
+    check_launch_flag(path, cwd, home, LaunchProfile::Restricted)
+}
+
+fn check_launch_flag(
+    path: &Path,
+    cwd: &Path,
+    home: &Path,
+    profile: LaunchProfile,
+) -> Result<(), CliError> {
+    let refusal = match profile {
+        LaunchProfile::Restricted => flags_unverified,
+        LaunchProfile::Autonomous => profile::flags_unverified,
+    };
     let mut command = child_command(path, cwd, home);
     command.args(["acp", "--help"]);
     let output =
         crate::run_output_with_timeout_and_strict_cap(command, Duration::from_secs(3), 64 * 1024)
-            .map_err(|_| flags_unverified())?;
+            .map_err(|_| refusal())?;
     let lists_flag = [&output.stdout, &output.stderr].iter().any(|stream| {
         String::from_utf8_lossy(stream).lines().any(|line| {
             line.split_whitespace()
                 .next()
-                .is_some_and(|word| word == "--sandbox")
+                .is_some_and(|word| word == profile.launch_flag())
         })
     });
-    if lists_flag {
+    if lists_flag && (profile == LaunchProfile::Restricted || output.status.success()) {
         Ok(())
     } else {
-        Err(flags_unverified())
+        Err(refusal())
     }
 }
 
@@ -228,7 +240,24 @@ pub(super) fn is_ours(record: &SessionRecord) -> bool {
     record.agent == AgentKind::Agy.as_str()
 }
 
+pub(super) fn admit_profile(args: &cli::StartArgs) -> Result<(), CliError> {
+    if args.agy_profile.is_some()
+        && (args.agent != AgentKind::Agy
+            || args.via_console
+            || args.console_operation.reconcile
+            || args.agent_profile.is_some())
+    {
+        return Err(CliError::usage(
+            "agy-profile-unsupported",
+            "--agy-profile requires a direct local agy start",
+            None,
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
+    admit_profile(args)?;
     if args.agent != AgentKind::Agy {
         return Ok(());
     }
@@ -236,9 +265,15 @@ pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
         return Err(resume_unsupported());
     }
     if !args.agent_args.is_empty() {
+        let message = match args.agy_profile.unwrap_or_default() {
+            LaunchProfile::Restricted => "agy launch uses the verified restricted provider profile",
+            LaunchProfile::Autonomous => {
+                "agy autonomous launch does not accept extra provider arguments"
+            }
+        };
         return Err(CliError::usage(
             "agy-launch-overrides-unsupported",
-            "agy launch uses the verified restricted provider profile",
+            message,
             None,
         ));
     }
@@ -265,29 +300,38 @@ pub(super) fn resolve_workspace(
     }
 }
 
-pub(super) fn configure_runtime(
+pub(super) fn configure(
     context: &CliContext,
     record: &mut SessionRecord,
+    requested: Option<LaunchProfile>,
 ) -> Result<(), CliError> {
     if !is_ours(record) {
         return Ok(());
     }
+    let profile = requested.unwrap_or_default();
+    let unavailable = match profile {
+        LaunchProfile::Restricted => policy_unverified,
+        LaunchProfile::Autonomous => profile::executable_unavailable,
+    };
     let cwd = Path::new(&record.cwd);
     let home = provider_home()?
         .canonicalize()
-        .map_err(|_| config::unverified())?;
-    config::verify(context, cwd, &home)?;
+        .map_err(|_| config::profile_unverified(profile))?;
+    config::verify(context, cwd, &home, profile)?;
     let agent_bin = record
         .agent_bin
         .as_deref()
         .map(Path::new)
-        .ok_or_else(policy_unverified)?;
-    let agent_bin = verified_binary_path(agent_bin)?;
-    let binary = binary_identity(&agent_bin)?;
-    let version = installed_version(&agent_bin, cwd, &home)?;
-    verify_launch_flags(&agent_bin, cwd, &home)?;
-    if binary_identity(&agent_bin)? != binary {
-        return Err(policy_unverified());
+        .ok_or_else(unavailable)?;
+    let agent_bin = verified_binary_path(agent_bin).map_err(|_| unavailable())?;
+    let binary = binary_identity(&agent_bin).map_err(|_| unavailable())?;
+    let version = installed_version(&agent_bin, cwd, &home).map_err(|_| unavailable())?;
+    if profile == LaunchProfile::Autonomous {
+        profile::verify_autonomous_version(&version)?;
+    }
+    check_launch_flag(&agent_bin, cwd, &home, profile)?;
+    if binary_identity(&agent_bin).map_err(|_| unavailable())? != binary {
+        return Err(unavailable());
     }
     record.agent_bin = Some(crate::display_path(&agent_bin));
     let dir = crate::codex_app_server::private_runtime_dir(&context.state_dir)
@@ -301,7 +345,7 @@ pub(super) fn configure_runtime(
         .as_mut()
         .ok_or_else(control::invalid_binding)?;
     runtime.extra.insert(SOCKET_KEY.into(), json!(path));
-    runtime.extra.insert(PROFILE_KEY.into(), json!(PROFILE_ID));
+    runtime.extra.insert(PROFILE_KEY.into(), json!(profile));
     runtime.extra.insert(VERSION_KEY.into(), json!(version));
     runtime
         .extra
@@ -369,8 +413,8 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
     let record = crate::load_session_record(context, id)?;
     let socket = runtime_socket(&record)?;
     let binding = control::Binding::from_record(&record)?;
+    let profile = binding.profile;
     if !is_ours(&record)
-        || binding.profile != PROFILE_ID
         || crate::non_empty_env("AGENT_SESSION_ID").as_deref() != Some(id)
         || crate::non_empty_env("AGENT_SESSION_RUNTIME_ID").as_deref() != Some(&binding.launch_id)
         || !crate::launch_gate_path(&context.state_dir, &record).is_file()
@@ -402,30 +446,34 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         .map(|id| resume::writer_lock(context, id))
         .transpose()?;
     protocol::prepare_pane();
+    let unavailable = match profile {
+        LaunchProfile::Restricted => policy_unverified,
+        LaunchProfile::Autonomous => profile::executable_unavailable,
+    };
     let path = record
         .agent_bin
         .as_deref()
         .map(Path::new)
         .filter(|path| path.is_absolute())
-        .ok_or_else(policy_unverified)?;
+        .ok_or_else(unavailable)?;
     let expected = record
         .runtime
         .as_ref()
         .and_then(|rt| rt.extra.get(BINARY_KEY));
-    if expected != Some(&binary_identity(path)?) {
-        return Err(policy_unverified());
+    if expected != Some(&binary_identity(path).map_err(|_| unavailable())?) {
+        return Err(unavailable());
     }
     let home = crate::runtime_extra_string(&record, HOME_KEY)
         .map(Path::new)
         .filter(|path| path.is_absolute())
         .ok_or_else(policy_unverified)?;
     let cwd = Path::new(&record.cwd);
-    config::verify(context, cwd, home)?;
+    config::verify(context, cwd, home, profile)?;
     let mut provider = child_command(path, cwd, home);
     // The record's launch env passed the shared non-secret allowlist at start
     // and is checked again here; nothing else is added to the child.
     provider.envs(crate::launch_env::from_record(&record)?);
-    provider.args(["acp", "--sandbox"]);
+    provider.args(["acp", profile.launch_flag()]);
     let mut child = tokio::process::Command::from(provider)
         .current_dir(&record.cwd)
         .stdin(Stdio::piped())
@@ -447,14 +495,14 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
                 .take()
                 .ok_or_else(protocol::provider_unavailable)?,
         );
-        // The restricted profile runs only this recipient's own inbox read and
-        // the scoped delivery commands of the approval policy. It exists
-        // before setup so every permission request is audited.
+        // Install the bound approval policy before ACP setup so setup
+        // requests are rejected and audited too.
         let policy = approval::Policy::load(
             context,
             &record.id,
             cwd,
             crate::coordination::mailbox_read_command(&record.id),
+            profile,
         )?;
         let model = crate::runtime_extra_string(&record, MODEL_KEY);
         let session = tokio::time::timeout(START_TIMEOUT / 2, async {
@@ -511,7 +559,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
                 control.view.clone(),
             ),
         )
-        .guard_settings(home.to_path_buf());
+        .guard_settings(home.to_path_buf(), profile);
         let mut frames = protocol::spawn_reader(output);
         let listener = control::Listener::bind(&socket)?;
         println!("agy ACP ready (read-only), mode {}", session.mode);
@@ -562,6 +610,13 @@ fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliEr
     let code = crate::coordination::read_private_file(&path, 128).ok()?;
     match code.as_slice() {
         b"agy-restricted-policy-unverified" => Some(policy_unverified()),
+        b"agy-autonomous-executable-unavailable" => Some(profile::executable_unavailable()),
+        b"agy-autonomous-config-unverified" => {
+            Some(config::profile_unverified(LaunchProfile::Autonomous))
+        }
+        b"agy-autonomous-mode-unverified" => {
+            Some(protocol::profile_mode_unverified(LaunchProfile::Autonomous))
+        }
         b"agy-restricted-config-unverified" => Some(config::unverified()),
         b"agy-restricted-mode-unverified" => Some(protocol::mode_unverified()),
         b"agy-model-unverified" => Some(protocol::model_unverified()),
