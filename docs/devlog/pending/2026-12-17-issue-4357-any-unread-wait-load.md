@@ -10,10 +10,15 @@
 - WaitBudget::lock_registry_final performs that read under a single
   zero-timeout Observational acquisition: it persists nothing past the
   deadline, and a contended registry lock keeps the plain wait-timeout error.
-- Arrival collection is factored into collect_arrival and is_recipient_unread
-  with no behavior change on the normal path; the final re-read does not re-run
-  capability revalidation, which stays at wait start and on every loop
-  iteration.
+- Arrival collection is factored into collect_arrival and is_recipient_unread.
+  The deadline read re-runs capability revalidation exactly like every loop
+  iteration before returning rows: a session revoked while the wait was in
+  flight is refused instead of draining its retained unread mail, and a
+  bounded wait whose authority holds still owes the plain wait-timeout.
+- A message is an arrival of a wait only when it was published at or before
+  the wait's wall-clock deadline, on the loop path and on the deadline read
+  alike: a waiter descheduled across expiry cannot deliver mail published
+  after its budget.
 
 ### Why / context
 
@@ -21,13 +26,21 @@
   last recv_timeout consumed the whole budget so the next lock_registry
   rejected a zero remainder before re-reading; an in-budget arrival was lost
   and the wait returned wait-timeout (#4357).
+- Review of the delivery (PR #4863) found the deadline read carried weaker
+  authority than a loop iteration and that arrival collection ignored
+  publication time; both were tightened with red-first regression tests.
 
 ### Evidence
 
 - Red-first: a delayed-arrival injection reproduced the wait-timeout failure on
   base at the success assertion and is green after the fix.
-- Targeted suites green: mailbox_any_unread (12) and
-  mailbox_wait_contention_tests (8); a mutation that ignores arrivals still
+- Review-round regressions, red without the fix and green with it: the
+  deadline-read revalidation is gated in-process at the deadline read's only
+  zero-timeout acquisition, where a production broker revocation is refused
+  instead of delivering the retained mail; the deadline-bound tests deliver
+  post-deadline mail without the bound and refuse it with the bound.
+- Targeted suites green: mailbox_any_unread (14) and
+  mailbox_wait_contention_tests (9); a mutation that ignores arrivals still
   fails with the natural wait-timeout signal.
 - Stress 10/10 under one bounded background CPU worker with retries disabled;
   three runs under a private empty TMPDIR leave no temp-dir leftovers.
