@@ -15,6 +15,9 @@ mod launch_probe;
 mod model_tests;
 mod permission;
 mod protocol;
+mod write_approval;
+#[cfg(test)]
+mod write_approval_tests;
 pub(crate) use launch_probe::advertised as launch_advertised;
 #[cfg(test)]
 mod launch_create_tests;

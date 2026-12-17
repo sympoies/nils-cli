@@ -2,9 +2,11 @@
 //!
 //! The bridge rejects every permission request except an `execute` request
 //! for one of: the recipient's own inbox read, a plain `git` or `forge-cli`
-//! command, or a command string declared in the workspace's `VALIDATION.toml`.
-//! Every decision is appended to a private audit file. The audit never holds
-//! the command text, only its digest and the classified program.
+//! command, or a command string declared in the workspace's `VALIDATION.toml`;
+//! and a write request whose paths all stay inside the same roots
+//! (`write_approval`). Every decision is appended to a private audit file.
+//! The audit never holds the command text or file contents, only a digest and
+//! the classified kind and program.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -14,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::permission;
+use super::{permission, write_approval};
 use crate::{CliContext, CliError};
 
 const VALIDATION_FILE: &str = "VALIDATION.toml";
@@ -348,27 +350,41 @@ impl Policy {
     /// be recorded is not approved.
     pub(super) fn decide<'a>(&self, message: &'a Value, conversation: &str) -> Option<&'a str> {
         let params = &message["params"];
-        let command = params["toolCall"]["rawInput"]["CommandLine"].as_str();
+        let kind = params["toolCall"]["kind"].as_str();
+        let write = kind.is_some_and(|kind| write_approval::KINDS.contains(&kind));
+        // A write request has no command line; its digest covers the input.
+        let input = write.then(|| params["toolCall"]["rawInput"].to_string());
+        let command = input
+            .as_deref()
+            .or_else(|| params["toolCall"]["rawInput"]["CommandLine"].as_str());
         let option =
             permission::inbox_read_option(message, conversation, self.inbox_read.as_deref());
-        let (verdict, reason, program, subcommand) =
-            if !input_understood(&params["toolCall"]["rawInput"], &self.roots) {
-                (false, "unexpected-input", None, None)
-            } else if option.is_some() {
-                (true, "inbox-read", Some("agent-session"), None)
-            } else if params["sessionId"].as_str() != Some(conversation) {
+        let (verdict, reason, program, subcommand) = if write {
+            if params["sessionId"].as_str() != Some(conversation) {
                 (false, "other-conversation", None, None)
-            } else if params["toolCall"]["kind"] != "execute" {
-                (false, "not-execute", None, None)
             } else {
-                match command.map(|command| classify(command, &self.validation, &self.roots)) {
-                    Some(Ok(Class::Git(sub))) => (true, "allowlisted", Some("git"), Some(sub)),
-                    Some(Ok(Class::ForgeCli)) => (true, "allowlisted", Some("forge-cli"), None),
-                    Some(Ok(Class::Validation)) => (true, "validation", Some("validation"), None),
-                    Some(Err(reason)) => (false, reason, None, None),
-                    None => (false, "no-command", None, None),
+                match write_approval::check(params, &self.roots) {
+                    Ok(()) => (true, "workspace-write", None, None),
+                    Err(reason) => (false, reason, None, None),
                 }
-            };
+            }
+        } else if !input_understood(&params["toolCall"]["rawInput"], &self.roots) {
+            (false, "unexpected-input", None, None)
+        } else if option.is_some() {
+            (true, "inbox-read", Some("agent-session"), None)
+        } else if params["sessionId"].as_str() != Some(conversation) {
+            (false, "other-conversation", None, None)
+        } else if params["toolCall"]["kind"] != "execute" {
+            (false, "not-execute", None, None)
+        } else {
+            match command.map(|command| classify(command, &self.validation, &self.roots)) {
+                Some(Ok(Class::Git(sub))) => (true, "allowlisted", Some("git"), Some(sub)),
+                Some(Ok(Class::ForgeCli)) => (true, "allowlisted", Some("forge-cli"), None),
+                Some(Ok(Class::Validation)) => (true, "validation", Some("validation"), None),
+                Some(Err(reason)) => (false, reason, None, None),
+                None => (false, "no-command", None, None),
+            }
+        };
         let option = option.or_else(|| {
             verdict
                 .then(|| single_allow_option(&params["options"]))
@@ -380,7 +396,6 @@ impl Policy {
         } else {
             reason
         };
-        let kind = params["toolCall"]["kind"].as_str();
         let recorded = self.record(approved, reason, kind, program, subcommand, command);
         (approved && recorded).then_some(option?)
     }
