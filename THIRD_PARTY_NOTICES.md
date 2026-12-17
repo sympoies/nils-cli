@@ -3,8 +3,8 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `f140317868815ef4d7a5d2d6a8bcc4de9284700d409c870c04ae4df2b30436db`
-- Third-party crates (`source != null`): 482
+- Cargo.lock SHA256: `42f0f36891f765ad6eb851affc2f37028e8e39be07a313c08c8b62864565ce09`
+- Third-party crates (`source != null`): 483
 
 ## Notice Extraction Policy
 
@@ -3653,6 +3653,16 @@ This file documents third-party notice-file discovery for Rust crates used by th
 ### walkdir 2.5.1
 
 - License: `Unlicense/MIT`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE-MIT`
+  - `COPYING`
+  - `UNLICENSE`
+
+### walkdir 3.1.1
+
+- License: `Unlicense OR MIT`
 - Source: `crates.io`
 - Notice files: No explicit NOTICE file discovered.
 - License file references:

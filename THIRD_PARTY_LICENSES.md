@@ -3,8 +3,8 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `f140317868815ef4d7a5d2d6a8bcc4de9284700d409c870c04ae4df2b30436db`
-- Third-party crates (`source != null`): 482
+- Cargo.lock SHA256: `42f0f36891f765ad6eb851affc2f37028e8e39be07a313c08c8b62864565ce09`
+- Third-party crates (`source != null`): 483
 - Workspace crates (`source == null`, excluded below): 44
 
 ## Notes
@@ -22,7 +22,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | Apache-2.0 OR MIT | 41 |
 | Zlib OR Apache-2.0 OR MIT | 21 |
 | Unicode-3.0 | 18 |
-| Unlicense OR MIT | 14 |
+| Unlicense OR MIT | 15 |
 | MIT/Apache-2.0 | 11 |
 | ISC | 6 |
 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 5 |
@@ -478,6 +478,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | version_check | 0.9.5 | MIT/Apache-2.0 | crates.io |
 | vsimd | 0.8.0 | MIT | crates.io |
 | walkdir | 2.5.1 | Unlicense/MIT | crates.io |
+| walkdir | 3.1.1 | Unlicense OR MIT | crates.io |
 | want | 0.3.1 | MIT | crates.io |
 | wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | crates.io |
 | wasip2 | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | crates.io |
