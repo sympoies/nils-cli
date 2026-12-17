@@ -52,6 +52,38 @@ def is_fold_pr():
                                   re.fullmatch(re.escape(expected) + r' \(#[1-9]\d*\)', subject) is not None)
 
 
+def without_entries(data):
+    """README text minus pending-index entry lines, blank-line runs collapsed."""
+    lines = [line for line in data.decode().splitlines()
+             if not (line.startswith('- [') and '](pending/' in line)]
+    return re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).rstrip()
+
+
+def index_entries(data):
+    return [line for line in data.decode().splitlines() if line.startswith('- [') and '](pending/' in line]
+
+
+def matches_fold(view, expected):
+    """Exact fold, except the pending index may omit entries of retained fragments.
+
+    A merge-group squash does not carry the fold's preparation base, so the
+    gate cannot tell which retained fragments landed after preparation. It
+    accepts any omission of an entry the expected index lists; every other
+    byte of the README, the month files and all fragment files stay exact, and
+    an entry the expected index does not list is rejected. The next fold
+    regenerates the index.
+    """
+    if view == expected:
+        return True
+    readme = LOG + '/README.md'
+    if (view.keys() != expected.keys()
+            or any(view[p] != expected[p] for p in expected if p != readme)):
+        return False
+    rest = iter(index_entries(expected[readme]))
+    return (without_entries(view[readme]) == without_entries(expected[readme])
+            and all(entry in rest for entry in index_entries(view[readme])))
+
+
 def exact_fold(base, devlog, env):
     before = snapshot(base)
     after = working_snapshot()
@@ -81,7 +113,7 @@ def exact_fold(base, devlog, env):
         subprocess.run([devlog, 'index'], cwd=root, env=replay_env, check=True)
         expected = {p.relative_to(root).as_posix(): p.read_bytes()
                     for p in (root / LOG).rglob('*') if p.is_file()}
-    if after != expected:
+    if not matches_fold(after, expected):
         raise ValueError('fold PR devlog changes differ from deterministic fold')
     # Check the staged and committed views too: an unstaged restoration cannot
     # hide a disallowed change that would otherwise be shipped.
@@ -94,7 +126,7 @@ def exact_fold(base, devlog, env):
             raise ValueError('fold PR devlog index must contain regular resolved files')
         index[path] = subprocess.check_output(['git', 'cat-file', 'blob', oid])
     for view in (snapshot('HEAD'), index):
-        if view != before and view != expected:
+        if view != before and not matches_fold(view, expected):
             raise ValueError('staged or committed devlog differs from deterministic fold')
 
 

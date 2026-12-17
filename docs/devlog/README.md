@@ -116,7 +116,15 @@ requires the canonical branch and commit subject (also on the queue's squash
 commit), replays the retired baseline fragments with `devlog fold`, restores
 retained fragments and regenerates the index, then compares the complete log
 byte for byte. It admits only exact transfers and generated index changes,
-including when review crosses midnight. Arbitrary history edits and added or
+including when review crosses midnight. A fragment that merges to `main`
+after the fold was prepared stays pending in its file, but the fold's
+generated pending index does not list it. The queue candidate carries no
+preparation base, so the gate cannot tell which fragments landed later and
+accepts a fold whose index omits any entry the regenerated index would list,
+so the PR need not be regenerated or requeued. It rejects an entry the
+regenerated index would not list, and any other README difference. Month
+files and fragment files stay an exact match, and the next fold regenerates
+the index. Arbitrary history edits and added or
 modified fragments in a fold are rejected. For a manual fold, prepare again
 from the new base before review if a concurrent fold changes it.
 
