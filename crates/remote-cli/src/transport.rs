@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use nils_common::{cli_contract::exit, shell::quote_posix_single as quote};
 
+use crate::crew::{Verified, compose};
 use crate::{Failure, Remote, Work, interrupt::Interrupts};
 
 const SSH_UNAVAILABLE: Failure = Failure::new(
@@ -22,7 +24,7 @@ const INPUT_FILE: Failure = Failure::new(
     "input-file",
     "Could not open the input as a regular file",
 );
-const LOCAL_IO: Failure = Failure::new(
+pub(crate) const LOCAL_IO: Failure = Failure::new(
     exit::RUNTIME,
     "local-io",
     "Could not capture the OpenSSH result",
@@ -51,7 +53,13 @@ impl Capture {
     }
 }
 
-pub(super) fn run(remote: &Remote, work: &Work<'_>) -> Result<Capture, Failure> {
+/// `crew` runs ssh on a verified crew route with a private `-F` config.
+/// Without it ssh gets the plain argv below, unchanged.
+pub(super) fn run(
+    remote: &Remote,
+    work: &Work<'_>,
+    crew: Option<&Verified>,
+) -> Result<Capture, Failure> {
     let input = work.input().map(open_input).transpose()?;
     let forward_stdin =
         input.is_some() || (matches!(work, Work::Exec { .. }) && !io::stdin().is_terminal());
@@ -72,18 +80,36 @@ pub(super) fn run(remote: &Remote, work: &Work<'_>) -> Result<Capture, Failure> 
     let stdout = tempfile::tempfile().map_err(|_| LOCAL_IO)?;
     let stderr = tempfile::tempfile().map_err(|_| LOCAL_IO)?;
     let interrupts = Interrupts::install().map_err(|_| LOCAL_IO)?;
+    // Created after the handlers are installed, so every exit below, signals
+    // included, removes the private directory when `composed` drops.
+    let composed = crew
+        .map(|verified| compose(verified).map(|composed| (verified, composed)))
+        .transpose()?;
     let started_at = Timestamp::now();
     let started = Instant::now();
-    let mut child = Command::new("ssh")
-        .args(["-T", "-o", "BatchMode=yes", "-o"])
-        .arg(format!("ConnectTimeout={}", remote.connect_timeout))
-        .arg("-o")
-        .arg(if forward_stdin {
-            "StdinNull=no"
-        } else {
-            "StdinNull=yes"
-        })
-        .args(["--", &remote.host, &command])
+    let mut ssh = Command::new("ssh");
+    match &composed {
+        None => {
+            ssh.args(["-T", "-o", "BatchMode=yes", "-o"])
+                .arg(format!("ConnectTimeout={}", remote.connect_timeout))
+                .arg("-o")
+                .arg(if forward_stdin {
+                    "StdinNull=no"
+                } else {
+                    "StdinNull=yes"
+                })
+                .args(["--", &remote.host, &command]);
+        }
+        Some((verified, composed)) => {
+            ssh.args(crew_args(
+                composed.config(),
+                !forward_stdin,
+                &verified.route.alias,
+                &command,
+            ));
+        }
+    }
+    let mut child = ssh
         .stdin(stdin)
         .stdout(stdout.try_clone().map_err(|_| LOCAL_IO)?)
         .stderr(stderr.try_clone().map_err(|_| LOCAL_IO)?)
@@ -102,6 +128,9 @@ pub(super) fn run(remote: &Remote, work: &Work<'_>) -> Result<Capture, Failure> 
     let stdout = captured_bytes(&stdout).map_err(|_| LOCAL_IO)?;
     let mut stderr = captured_bytes(&stderr).map_err(|_| LOCAL_IO)?;
     let remote_255 = remove_marker(&mut stderr, &marker);
+    if let Some((_, composed)) = &composed {
+        composed.redact(&mut stderr);
+    }
     Ok(Capture {
         status,
         end_reason,
@@ -111,6 +140,18 @@ pub(super) fn run(remote: &Remote, work: &Work<'_>) -> Result<Capture, Failure> 
         started_at,
         elapsed_ms,
     })
+}
+
+/// The only options on the crew path come from the `-F` file: crew's
+/// config owns BatchMode, host-key checking and the connect timeout, and the
+/// destination follows `--` so an alias can never be read as an option.
+fn crew_args(config: &Path, stdin_null: bool, alias: &str, command: &str) -> Vec<OsString> {
+    let mut args = vec![OsString::from("-F"), config.into(), OsString::from("-T")];
+    if stdin_null {
+        args.push(OsString::from("-n"));
+    }
+    args.extend(["--", alias, command].map(OsString::from));
+    args
 }
 
 fn open_input(path: &Path) -> Result<File, Failure> {
@@ -246,8 +287,22 @@ fn remove_marker(stderr: &mut Vec<u8>, marker: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::remove_marker;
+    use super::{crew_args, remove_marker};
     use pretty_assertions::assert_eq;
+    use std::path::Path;
+
+    #[test]
+    fn crew_argv_is_config_then_destination_after_the_separator_and_never_dash_o() {
+        let config = Path::new("/private/ssh_config");
+        assert_eq!(
+            crew_args(config, false, "-web", "cmd"),
+            ["-F", "/private/ssh_config", "-T", "--", "-web", "cmd"]
+        );
+        assert_eq!(
+            crew_args(config, true, "web", "cmd"),
+            ["-F", "/private/ssh_config", "-T", "-n", "--", "web", "cmd"]
+        );
+    }
 
     #[test]
     fn exit_marker_preserves_other_stderr_bytes() {

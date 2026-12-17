@@ -1,0 +1,43 @@
+#!/bin/sh
+# Fake ssh for the crew path: -F <config> -T [-n] -- <alias> <command>.
+# Every invocation records itself under $FAKE_SSH_CAPTURE so a test can prove
+# whether ssh started and what it was given.
+set -eu
+cap=$FAKE_SSH_CAPTURE
+: > "$cap/started"
+printf '%s\0' "$@" > "$cap/argv"
+
+[ "$1" = -F ]
+cfg=$2
+printf '%s' "$cfg" > "$cap/config-path"
+cp "$cfg" "$cap/config"
+# The wrapper block is last, so the last UserKnownHostsFile line is its own.
+known_hosts=$(awk 'tolower($1) == "userknownhostsfile" { path = $2 } END { print path }' "$cfg")
+cp "$known_hosts" "$cap/known_hosts"
+for path in "$(dirname "$cfg")" "$cfg" "$known_hosts"; do
+  ls -ldn "$path" | cut -c1-10
+done > "$cap/modes"
+printf 'ssh read %s\n' "$cfg" >&2
+
+stdin_null=no
+while [ "$1" != -- ]; do
+  [ "$1" = -n ] && stdin_null=yes
+  shift
+done
+shift
+[ "$#" -eq 2 ]
+[ "$stdin_null" = yes ] && exec < /dev/null
+
+if [ "${FAKE_SSH_MODE:-}" = disconnect ]; then
+  printf 'connection closed' >&2
+  exit 255
+fi
+
+if [ "${FAKE_SSH_MODE:-}" = hold ]; then
+  printf '%s\n' "$$" > "$FAKE_SSH_PID_FILE"
+  exec /bin/sleep 30
+fi
+
+export HOME="$FIXTURE_REMOTE_HOME" SHELL="$FIXTURE_REMOTE_SHELL"
+cd "$HOME"
+exec /bin/sh -c "$2"

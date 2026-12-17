@@ -1,11 +1,14 @@
-//! Crew-routed ssh: client, validation and the read-only `crew resolve`.
+//! Crew-routed ssh: client, validation, host-key verification and the
+//! read-only `crew resolve`.
 //!
 //! Every failure here is a fixed `Failure`; no URL, token, response body or
 //! config text is ever part of an error. There is no fallback to the user's
 //! ssh config, raw ssh, or a cached config.
 
 mod client;
+mod compose;
 mod env;
+mod keyscan;
 mod validate;
 mod wire;
 
@@ -16,7 +19,10 @@ use serde::Serialize;
 
 use crate::{BINARY, Failure, emit_json};
 use client::Client;
+pub(crate) use compose::compose;
 pub use env::CrewEnv;
+use keyscan::HostKey;
+use validate::Settings;
 
 pub(crate) const ENV_INVALID: Failure = Failure::new(
     exit::USAGE,
@@ -69,6 +75,17 @@ pub(crate) const HOST_KEY_UNSUPPORTED: Failure = Failure::new(
     "Crew host key reference is not a SHA256 fingerprint",
 );
 
+pub(crate) const HOST_KEY_MISMATCH: Failure = Failure::new(
+    exit::DATA,
+    "crew-host-key-mismatch",
+    "Scanned host key does not match the crew fingerprint",
+);
+pub(crate) const HOST_KEY_SCAN_FAILED: Failure = Failure::new(
+    exit::UNAVAILABLE,
+    "crew-host-key-scan-failed",
+    "Could not scan a host key for the crew route",
+);
+
 /// A validated crew route for one target.
 pub struct Route {
     pub alias: String,
@@ -77,6 +94,29 @@ pub struct Route {
     pub config_revision: String,
     /// SHA256 fingerprint trust reference (`SHA256:<base64>`).
     pub host_key: String,
+    /// Validated crew config. Never part of any output.
+    pub(crate) config: String,
+    pub(crate) settings: Settings,
+}
+
+/// A route whose host key has been scanned and matched crew's fingerprint.
+pub(crate) struct Verified {
+    pub(crate) route: Route,
+    key: HostKey,
+}
+
+/// Resolve `target` and verify its host key; nothing is written and no
+/// command runs on the target. Every failure happens before ssh starts.
+pub(crate) fn prepare(target: &str) -> Result<Verified, Failure> {
+    let route = resolve(target, &CrewEnv::from_env()?)?;
+    let settings = &route.settings;
+    let key = keyscan::scan_and_verify(
+        &settings.hostname,
+        settings.port,
+        settings.connect_timeout,
+        &route.host_key,
+    )?;
+    Ok(Verified { route, key })
 }
 
 pub fn resolve(target: &str, env: &CrewEnv) -> Result<Route, Failure> {
@@ -102,7 +142,7 @@ pub fn resolve(target: &str, env: &CrewEnv) -> Result<Route, Failure> {
     {
         return Err(INVENTORY_MISMATCH);
     }
-    validate::validate_config(&config.text, &entry.alias)?;
+    let settings = validate::validate_config(&config.text, &entry.alias)?;
 
     Ok(Route {
         alias: entry.alias,
@@ -110,6 +150,8 @@ pub fn resolve(target: &str, env: &CrewEnv) -> Result<Route, Failure> {
         inventory_pin: hosts.inventory_pin,
         config_revision: config.revision,
         host_key: entry.host_key,
+        config: config.text,
+        settings,
     })
 }
 

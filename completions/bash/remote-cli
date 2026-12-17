@@ -182,12 +182,16 @@ _remote__cli() {
             return 0
             ;;
         remote__cli__exec)
-            opts="-h --cwd --sudo --timeout --connect-timeout --shell --sudo-user --stdin-file --format --help"
+            opts="-h --via --cwd --sudo --timeout --connect-timeout --shell --sudo-user --stdin-file --format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --via)
+                    COMPREPLY=($(compgen -W "crew" -- "${cur}"))
+                    return 0
+                    ;;
                 --cwd)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -333,12 +337,16 @@ _remote__cli() {
             return 0
             ;;
         remote__cli__shell)
-            opts="-h --cwd --sudo --timeout --connect-timeout --shell --script-file --format --help"
+            opts="-h --via --cwd --sudo --timeout --connect-timeout --shell --script-file --format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --via)
+                    COMPREPLY=($(compgen -W "crew" -- "${cur}"))
+                    return 0
+                    ;;
                 --cwd)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0

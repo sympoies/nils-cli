@@ -32,9 +32,10 @@ json\:"Single-record JSON envelope (snake_case)"))' \
         case $line[1] in
             (exec)
 _arguments "${_arguments_options[@]}" : \
+'--via=[Resolve the host through crew and run ssh with its verified config]:VIA:((crew\:"Route the host through the crew ssh service with a verified host key"))' \
 '--cwd=[Remote working directory (defaults to remote home)]:DIR:_default' \
 '--timeout=[Wall-clock timeout in seconds (0 disables the deadline)]:S:_default' \
-'--connect-timeout=[OpenSSH connect timeout in seconds]:S:_default' \
+'(--via)--connect-timeout=[OpenSSH connect timeout in seconds (crew config sets it with --via crew)]:S:_default' \
 '--shell=[Remote shell executable (defaults to the remote login shell)]:SHELL:_default' \
 '--sudo-user=[Run sudo as this user (requires --sudo)]:SUDO_USER:_default' \
 '--stdin-file=[Send this local file to the remote command on stdin]:STDIN_FILE:_files' \
@@ -43,15 +44,16 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '--sudo[Run the command via non-interactive sudo]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-':host -- OpenSSH host alias or user@host:_default' \
+':host -- OpenSSH host alias or user@host (a crew host alias with --via crew):_default' \
 '*::argv -- Remote program and literal arguments, after --:_cmdambivalent' \
 && ret=0
 ;;
 (shell)
 _arguments "${_arguments_options[@]}" : \
+'--via=[Resolve the host through crew and run ssh with its verified config]:VIA:((crew\:"Route the host through the crew ssh service with a verified host key"))' \
 '--cwd=[Remote working directory (defaults to remote home)]:DIR:_default' \
 '--timeout=[Wall-clock timeout in seconds (0 disables the deadline)]:S:_default' \
-'--connect-timeout=[OpenSSH connect timeout in seconds]:S:_default' \
+'(--via)--connect-timeout=[OpenSSH connect timeout in seconds (crew config sets it with --via crew)]:S:_default' \
 '--shell=[Remote shell executable (defaults to the remote login shell)]:SHELL:_default' \
 '--script-file=[Local script file to send on stdin]:SCRIPT_FILE:_files' \
 '--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"
@@ -59,7 +61,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '--sudo[Run the command via non-interactive sudo]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-':host -- OpenSSH host alias or user@host:_default' \
+':host -- OpenSSH host alias or user@host (a crew host alias with --via crew):_default' \
 && ret=0
 ;;
 (crew)
