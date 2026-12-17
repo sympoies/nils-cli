@@ -119,9 +119,10 @@ refuse. It then fetches `GET /v1/ssh/config?from=<selector>` and requires:
   already set them. `HostName` (default: the alias), `HostKeyAlias` and
   `Port` (default `22`) must be plain names and numbers: no `%` tokens, quotes,
   commas, wildcards or whitespace. A `HostKeyAlias` set in a `Host *` block is
-  not necessarily per host; the effective value is what is pinned. Values
-  containing `$` are refused, because ssh expands the environment in some of
-  them. `Host` patterns exclude `@`, and a route alias must be a plain host
+  not necessarily per host; the effective value is what is pinned;
+- no value containing `$`, because ssh expands the environment in some of
+  them, no whitespace other than space and tab (ssh would read it as part of
+  a word), and no `@` in `Host` patterns. A route alias must be a plain host
   label (no `user@` part, no leading `-`), since ssh splits `user@` off the
   destination before it matches `Host` blocks; such an alias is
   `crew-invalid`.
@@ -178,7 +179,7 @@ falls back to `~/.ssh/config`, plain `ssh` or a cached config.
    follows `--`. The directory is removed on success, failure, the local
    deadline and handled interruptions.
 
-The `REMOTE_CLI_CREW_*` variables are removed from the environment of
+Every `REMOTE_CLI_CREW_*` variable is removed from the environment of
 `ssh-keyscan` and `ssh`, so no diagnostic can echo them.
 
 The JSON result keeps the `exec` and `shell` schemas and adds the provenance
