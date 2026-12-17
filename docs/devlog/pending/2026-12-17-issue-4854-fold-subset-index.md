@@ -1,0 +1,21 @@
+## 2026-12-17 - Devlog fold stays valid when fragments merge first
+<!-- devlog-id: 2026-12-17-issue-4854-fold-subset-index -->
+
+### Result
+
+- The fold gate accepts a fold whose generated pending index omits fragments
+  that merged after preparation; they stay pending in their files.
+
+### Why / context
+
+- A serial merge queue made each fold go stale when an unrelated fragment
+  landed first, costing a slot or a regeneration.
+
+### Evidence
+
+- devlog-policy.test.py covers a fragment merging first and rejects an invented
+  index entry.
+
+### Links
+
+- <https://github.com/sympoies/nils-cli/issues/4854>

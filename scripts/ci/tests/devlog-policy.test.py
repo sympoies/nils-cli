@@ -303,6 +303,46 @@ class DevlogPolicy(unittest.TestCase):
         result = self.gate()
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_fold_stays_valid_when_a_fragment_merges_first(self):
+        # A fold prepared earlier must still pass in the queue after an
+        # unrelated fragment lands on main: that fragment simply stays pending.
+        self.git('switch', '-q', 'main')
+        self.new('accepted')
+        self.commit('Accepted fragment')
+        self.git('switch', '-q', '-c', 'chore/devlog-fold-release-123')
+        self.run_cmd('devlog', 'fold')
+        self.commit('chore(devlog): fold accepted fragments')
+        fold = self.git('rev-parse', 'HEAD')
+        self.git('switch', '-q', 'main')
+        self.new('landed-first', date='2020-01-03')
+        self.commit('Fragment merged before the fold')
+        base = self.git('rev-parse', 'main')
+        self.git('switch', '-q', '-c', 'ci/queue', 'main')
+        self.git('merge', '--squash', fold)
+        self.commit('chore(devlog): fold accepted fragments (#123)')
+        self.merge_group_event(base)
+        result = self.gate()
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_fold_index_cannot_list_a_fragment_that_is_not_pending(self):
+        self.git('switch', '-q', 'main')
+        self.new('accepted')
+        self.new('stays', date='2020-01-03')
+        self.commit('Fragments')
+        self.git('switch', '-q', '-c', 'chore/devlog-fold-release-123')
+        self.run_cmd('devlog', 'fold')
+        readme = self.repo / 'docs/devlog/README.md'
+        readme.write_text(readme.read_text() + '- [2020-01-09-invented](pending/2020-01-09-invented.md)\n')
+        self.commit('chore(devlog): fold accepted fragments')
+        base = self.git('rev-parse', 'main')
+        self.git('switch', '-q', '-c', 'ci/queue', 'main')
+        self.git('merge', '--squash', 'chore/devlog-fold-release-123')
+        self.commit('chore(devlog): fold accepted fragments (#123)')
+        self.merge_group_event(base)
+        result = self.gate()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('differ from deterministic fold', result.stdout)
+
     def test_release_merge_group_uses_folded_base_when_remote_ref_lags(self):
         self.accepted_fold()
         folded = self.git('rev-parse', 'HEAD')
