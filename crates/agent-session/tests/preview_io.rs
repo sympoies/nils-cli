@@ -103,6 +103,10 @@ fn preview(root: &Path, counter: &Path) -> (Value, [u64; 3]) {
         .env("AGENT_SESSION_STATE_DIR", root.join("state"))
         .env("AGENT_SESSION_TMUX_BIN", root.join("tmux-fixture"))
         .env("AGENT_SESSION_CODEX_SCAN_SLICE_MS", "5000")
+        .env(
+            "AGENT_SESSION_HISTORY_CATALOG_SCAN_MAX_DURATION_MS",
+            "120000",
+        )
         .env("AGENT_SESSION_FIXTURE_HISTORY_ROOT", root)
         .env(loader, counter)
         .args([
@@ -264,6 +268,20 @@ fn preview_history_io_stays_bounded_during_unrelated_activity() {
                 warm,
             );
             eprintln!("{provider} exec and subagent appends transcript I/O {warm:?}");
+            // An object source the readers do not know is not proven
+            // unrelated to this session: one new rollout must still force
+            // complete discovery instead of a cache hit.
+            let unknown_id = "44444444-4444-4444-8444-000000000003";
+            let unknown = histories.join(format!("{unknown_id}.jsonl"));
+            let contents = transcript(provider, unknown_id, "unknown source", 8);
+            let (header, rows) = contents.split_once('\n').unwrap();
+            let mut metadata: Value = serde_json::from_str(header).unwrap();
+            metadata["payload"]["source"] = json!({"future-object-source": {}});
+            fs::write(&unknown, format!("{metadata}\n{rows}")).unwrap();
+            let (fallback_data, fallback) = preview(&root, &counter);
+            assert_eq!(fallback_data, expected);
+            assert_full_scan(fallback, provider, "unknown object source");
+            eprintln!("{provider} unknown object source transcript I/O {fallback:?}");
         }
 
         let new_folder = if provider == "codex" {
