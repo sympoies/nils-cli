@@ -94,11 +94,21 @@ enum CompletionShell {
     Zsh,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum Via {
+    /// Route the host through the crew ssh service with a verified host key.
+    Crew,
+}
+
 #[derive(Args)]
 struct Remote {
-    /// OpenSSH host alias or user@host.
+    /// OpenSSH host alias or user@host (a crew host alias with --via crew).
     #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
     host: String,
+
+    /// Resolve the host through crew and run ssh with its verified config.
+    #[arg(long, value_enum)]
+    via: Option<Via>,
 
     /// Remote working directory (defaults to remote home).
     #[arg(long, value_name = "DIR")]
@@ -112,8 +122,8 @@ struct Remote {
     #[arg(long, value_name = "S", default_value_t = 40)]
     timeout: u32,
 
-    /// OpenSSH connect timeout in seconds.
-    #[arg(long, value_name = "S", default_value_t = 6, value_parser = clap::value_parser!(u32).range(..=i32::MAX as i64))]
+    /// OpenSSH connect timeout in seconds (crew config sets it with --via crew).
+    #[arg(long, value_name = "S", default_value_t = 6, conflicts_with = "via", value_parser = clap::value_parser!(u32).range(..=i32::MAX as i64))]
     connect_timeout: u32,
 
     /// Remote shell executable (defaults to the remote login shell).
@@ -176,6 +186,14 @@ struct ResultData<'a> {
     stdout: std::borrow::Cow<'a, str>,
     stderr: std::borrow::Cow<'a, str>,
     remote_outcome: RemoteOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_alias: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crew_from: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inventory_pin: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    config_revision: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,19 +226,16 @@ const SSH_TRANSPORT: Failure = Failure::new(
 
 fn run(remote: Remote, work: Work<'_>, format: OutputFormat) -> io::Result<i32> {
     let schema = schema_version_for(BINARY, work.name(), 1);
-    let capture = match transport::run(&remote, &work) {
+    let crew = match remote.via {
+        Some(Via::Crew) => match crew::prepare(&remote.host) {
+            Ok(verified) => Some(verified),
+            Err(failure) => return report_refusal(schema, failure, format),
+        },
+        None => None,
+    };
+    let capture = match transport::run(&remote, &work, crew.as_ref()) {
         Ok(capture) => capture,
-        Err(failure) => {
-            if format.is_json() {
-                emit_json(Envelope::<()>::failure(
-                    schema,
-                    EnvelopeError::new(failure.code, failure.message),
-                ))?;
-            } else {
-                writeln!(io::stderr().lock(), "error: {}", failure.message)?;
-            }
-            return Ok(failure.exit_code);
-        }
+        Err(failure) => return report_refusal(schema, failure, format),
     };
 
     let (outcome, failure) = match capture.end_reason {
@@ -269,7 +284,11 @@ fn run(remote: Remote, work: Work<'_>, format: OutputFormat) -> io::Result<i32> 
             sudo_user,
             started_at: capture.started_at.to_string(),
             elapsed_ms: capture.elapsed_ms,
-            connect_timeout_ms: u64::from(remote.connect_timeout) * 1_000,
+            connect_timeout_ms: u64::from(
+                crew.as_ref().map_or(remote.connect_timeout, |verified| {
+                    verified.route.settings.connect_timeout
+                }),
+            ) * 1_000,
             timeout_ms: u64::from(remote.timeout) * 1_000,
             ssh_exit_code: capture.status.code(),
             timed_out: matches!(capture.end_reason, EndReason::TimedOut),
@@ -281,6 +300,10 @@ fn run(remote: Remote, work: Work<'_>, format: OutputFormat) -> io::Result<i32> 
             stdout: String::from_utf8_lossy(&capture.stdout),
             stderr: String::from_utf8_lossy(&capture.stderr),
             remote_outcome: outcome,
+            route_alias: crew.as_ref().map(|v| v.route.alias.as_str()),
+            crew_from: crew.as_ref().map(|v| v.route.from.as_str()),
+            inventory_pin: crew.as_ref().map(|v| v.route.inventory_pin.as_str()),
+            config_revision: crew.as_ref().map(|v| v.route.config_revision.as_str()),
         };
         let mut envelope = Envelope::success(schema, data);
         if let Some(failure) = failure {
@@ -302,6 +325,20 @@ fn run(remote: Remote, work: Work<'_>, format: OutputFormat) -> io::Result<i32> 
         }
     }
     Ok(failure.map_or(exit::SUCCESS, |failure| failure.exit_code))
+}
+
+/// A failure before any remote result exists; ssh was not (or could not be)
+/// started.
+fn report_refusal(schema: String, failure: Failure, format: OutputFormat) -> io::Result<i32> {
+    if format.is_json() {
+        emit_json(Envelope::<()>::failure(
+            schema,
+            EnvelopeError::new(failure.code, failure.message),
+        ))?;
+    } else {
+        writeln!(io::stderr().lock(), "error: {}", failure.message)?;
+    }
+    Ok(failure.exit_code)
 }
 
 fn emit_json<T: Serialize>(envelope: Envelope<T>) -> io::Result<()> {

@@ -278,6 +278,33 @@ fn malformed_responses_are_invalid() {
 }
 
 #[test]
+fn response_bodies_are_capped_at_256_kib() {
+    const CAP: usize = 256 * 1024;
+    let padded = |body: &str, len: usize| format!("{body}{}", " ".repeat(len - body.len()));
+
+    // Exactly at the cap is accepted; one byte over is refused.
+    let at_cap = padded(&format!("{CONFIG}\n"), CAP);
+    let fx = Fixture::new();
+    fx.server
+        .add_route("GET", "/v1/ssh/config", config_response(&at_cap));
+    assert_eq!(fx.resolve("web-1").status.code(), Some(0));
+
+    for route in ["/v1/ssh/config", "/v1/ssh/hosts"] {
+        let fx = Fixture::new();
+        let body = if route == "/v1/ssh/config" {
+            config_response(&padded(&format!("{CONFIG}\n"), CAP + 1))
+        } else {
+            HttpResponse::new(
+                200,
+                padded(&hosts_body(&entry("web-1", "agent-a"), "pin-1"), CAP + 1),
+            )
+        };
+        fx.server.add_route("GET", route, body);
+        assert_failure(&fx.resolve("web-1"), 65, "crew-invalid");
+    }
+}
+
+#[test]
 fn unknown_or_foreign_targets_have_no_route() {
     let fx = Fixture::new();
     assert_failure(&fx.resolve("db-9"), 65, "crew-no-route");
