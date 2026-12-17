@@ -30,6 +30,9 @@ pub(crate) struct Plan {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) git_checkout: Option<GitCheckout>,
     pub(super) history: HistoryPlacement,
+    /// The source session's opener, parent and role, kept by the destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) lineage: Option<crate::lineage::MovedLineage>,
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -105,6 +108,7 @@ pub(super) fn inspect(
         .to_str()
         .ok_or_else(|| super::cli_refusal(Refusal::PathMismatch))?;
     let (history, history_path) = describe_history(provider, &root, &found.path)?;
+    let lineage = crate::lineage::MovedLineage::of(&record);
     let plan = Plan {
         source_host: source_host.to_owned(),
         destination_host: destination.to_owned(),
@@ -118,6 +122,7 @@ pub(super) fn inspect(
         source_checkout_sha256: sha256(cwd_text.as_bytes()),
         git_checkout: git_checkout(&cwd),
         history,
+        lineage,
     };
     Ok(Source {
         plan,

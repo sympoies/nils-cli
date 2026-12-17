@@ -211,6 +211,12 @@ A session that resumes another keeps its parent, its opener and its role.
   `created_at`, so it is a different session from the one archived: the
   children of the archived session are not moved to it. A coordinator role
   with a parent fails with `role-requires-root`.
+- **Resume-move.** The source host's `resume-move plan` carries the source
+  session's `lineage {opener, parent, role}` in the signed plan. The
+  destination creates the moved session with that opener, parent and role,
+  and `starter {"kind": "operator", "via": "cli"}`, both on the CLI start and
+  on a Console-relayed move. Both hosts must run a version with this field,
+  because the plan refuses unknown members.
 
 ## Changing the parent
 

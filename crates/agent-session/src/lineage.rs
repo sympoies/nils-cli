@@ -21,7 +21,7 @@ mod archived;
 mod migrate;
 mod named_parent;
 mod set_parent;
-pub(crate) use archived::ArchivedLineage;
+pub(crate) use archived::{ArchivedLineage, MovedLineage};
 pub use migrate::MigrateArgs;
 pub use named_parent::ParentArgs;
 pub(crate) use named_parent::{require_depth_under, require_relay_own};
@@ -435,17 +435,18 @@ impl LineageSeed {
         }
     }
 
-    /// A history resume over HTTP that keeps the opener and parent of the
-    /// archived session it restores.
+    /// A session that continues another (a history resume over HTTP, or a
+    /// resume-move from the CLI) and keeps its opener and parent.
     pub(crate) fn restored(
         machine: &str,
+        via: &str,
         opener: Option<SessionRef>,
         parent: Option<SessionRef>,
     ) -> Self {
         Self {
             opener,
             parent,
-            ..Self::root(machine, STARTER_OPERATOR, VIA_HTTP)
+            ..Self::root(machine, STARTER_OPERATOR, via)
         }
     }
 

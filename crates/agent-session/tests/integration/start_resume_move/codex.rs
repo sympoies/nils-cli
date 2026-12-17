@@ -15,7 +15,7 @@ const THREAD: &str = "00000000-0000-4000-8000-000000000028";
 const MOVE_ID: &str = "00000000-0000-4000-8000-000000000029";
 
 #[test]
-fn staged_codex_move_launches_in_the_per_move_home_and_replays_one_session() {
+fn staged_codex_move_launches_in_the_per_move_home_keeps_lineage_and_replays_one_session() {
     let ssh_keygen = Path::new("/usr/bin/ssh-keygen");
     if !ssh_keygen.is_file() {
         eprintln!("skipping Codex move fixture: ssh-keygen unavailable");
@@ -91,6 +91,13 @@ fn staged_codex_move_launches_in_the_per_move_home_and_replays_one_session() {
     }})
     .to_string();
     let source_checkout = sha256(cwd.as_os_str().as_encoded_bytes());
+    // The source session's place in its tree travels with the signed plan.
+    let source_ref = |id: &str| json!({"machine":"host-a","session_id":id,"session_created_at":"2026-01-01T00:00:00Z"});
+    let lineage = json!({
+        "opener": source_ref("source-opener"),
+        "parent": source_ref("source-parent"),
+        "role": "reviewer",
+    });
     let plan = root.join("plan.json");
     write_private(
         &plan,
@@ -104,6 +111,7 @@ fn staged_codex_move_launches_in_the_per_move_home_and_replays_one_session() {
                 "source_checkout_sha256":source_checkout,
                 "history":{"role":"codex_rollout","relative_path":relative_path,
                            "source_relative_path":relative_path,"bytes":rollout.len()},
+                "lineage":lineage,
             },
         }))
         .unwrap(),
@@ -192,6 +200,10 @@ fn staged_codex_move_launches_in_the_per_move_home_and_replays_one_session() {
         record["provider_resume"]["capture_method"],
         "cross-host-stop-proof-v1"
     );
+    // The moved session keeps the source's parent, opener and role.
+    assert_eq!(record["lineage"]["parent"], lineage["parent"]);
+    assert_eq!(record["lineage"]["opener"], lineage["opener"]);
+    assert_eq!(record["role"], "reviewer");
     let home = provider_home.to_str().unwrap();
     assert_eq!(
         record["runtime"]["agent_profile_provider_config_dir"], home,
