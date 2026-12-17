@@ -2,6 +2,7 @@
 # Fake ssh-keyscan: records its argv, then replays $FAKE_KEYSCAN_OUTPUT.
 set -eu
 printf '%s\0' "$@" > "$FAKE_KEYSCAN_CAPTURE"
+env | grep '^REMOTE_CLI_CREW_' > "$FAKE_KEYSCAN_CAPTURE.env" || true
 case "${FAKE_KEYSCAN_MODE:-}" in
   hang) exec /bin/sleep 30 ;;
   fail) exit 1 ;;

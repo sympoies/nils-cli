@@ -45,6 +45,14 @@ impl CrewEnv {
     }
 }
 
+/// Keep the operator's crew settings out of child processes: ssh expands
+/// the environment in some diagnostics, and only the wrapper needs them.
+pub(crate) fn scrub(command: &mut std::process::Command) {
+    for name in [URL_VAR, FROM_VAR, TOKEN_FILE_VAR] {
+        command.env_remove(name);
+    }
+}
+
 /// `from` is a selector, never access control, but it is still pinned to a
 /// conservative alphabet so it needs no escaping in the query string.
 pub(super) fn validate_from(from: &str) -> Result<(), Failure> {

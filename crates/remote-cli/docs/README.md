@@ -119,7 +119,12 @@ refuse. It then fetches `GET /v1/ssh/config?from=<selector>` and requires:
   already set them. `HostName` (default: the alias), `HostKeyAlias` and
   `Port` (default `22`) must be plain names and numbers: no `%` tokens, quotes,
   commas, wildcards or whitespace. A `HostKeyAlias` set in a `Host *` block is
-  not necessarily per host; the effective value is what is pinned.
+  not necessarily per host; the effective value is what is pinned. Values
+  containing `$` are refused, because ssh expands the environment in some of
+  them. `Host` patterns exclude `@`, and a route alias must be a plain host
+  label (no `user@` part, no leading `-`), since ssh splits `user@` off the
+  destination before it matches `Host` blocks; such an alias is
+  `crew-invalid`.
 
 Requests do not follow redirects and time out after 5 seconds to connect and 10
 seconds in total. There is no fallback to `~/.ssh/config`, raw `ssh`, or a
@@ -172,6 +177,9 @@ falls back to `~/.ssh/config`, plain `ssh` or a cached config.
    OpenSSH ignores the user and system `ssh_config`, and the destination
    follows `--`. The directory is removed on success, failure, the local
    deadline and handled interruptions.
+
+The `REMOTE_CLI_CREW_*` variables are removed from the environment of
+`ssh-keyscan` and `ssh`, so no diagnostic can echo them.
 
 The JSON result keeps the `exec` and `shell` schemas and adds the provenance
 fields listed above. `connect_timeout_ms` is the crew config's value. Output
