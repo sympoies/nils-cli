@@ -63,6 +63,11 @@ or integrating a specific subsystem.
   single-writer rule and per-provider signal map; the broader runtime is a
   design, while the Claude permission answer subsection describes an
   implemented path.
+- [Codex approval answers design](specs/codex-approval-answers-design.md):
+  proposed single-answerer model, metadata-only proxy contract change,
+  authorization, audit record and failure modes for answering Codex approval
+  requests via app-server; documentation only, pending the maintainer decision
+  on #3584.
 - [Antigravity CLI provider design](specs/agy-provider-design.md): proposed
   ACP runtime, restricted admission, history and resume mapping, and staged
   implementation checks.
