@@ -156,6 +156,86 @@ fn a_replay_refused_before_sending_stays_pending_and_can_run_later() {
 }
 
 #[test]
+fn a_request_that_ran_is_never_sent_again_even_when_its_audit_could_not_be_finished() {
+    let f = Fixture::new(false, "widget");
+    let id = queue(&f, None);
+    let audit = f.home.path().join("state/forge-cli/identity-audit.jsonl");
+    // The shim makes the audit file read-only while the request runs, so the record of its
+    // execution cannot be written: the request happened, and the job must not be retried.
+    let out = f.run("", RUN, &[("FIXTURE_LOCK_AUDIT", audit.to_str().unwrap())]);
+    fs::set_permissions(&audit, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(results(&out), ["failed"], "{}", text(&out));
+    assert_eq!(f.calls(), ["primary", "primary"]);
+    let shown = error_json(&f.run("", &["identity", "queue", "show", &id], &[]));
+    assert_eq!(shown["data"]["jobs"][0]["state"], "failed");
+    assert_eq!(
+        shown["data"]["jobs"][0]["error_kind"],
+        "identity_audit_failed_after_execution"
+    );
+    assert!(results(&f.run("", RUN, &[])).is_empty());
+    assert_eq!(f.calls(), ["primary", "primary"]);
+}
+
+#[test]
+fn a_permanent_refusal_fails_the_job_instead_of_leaving_it_pending() {
+    let f = Fixture::new(false, "widget");
+    let id = queue(&f, None);
+    // The policy no longer lets the principal write.
+    let policy = f.home.path().join("forge-cli/identity.toml");
+    let text_ = fs::read_to_string(&policy).unwrap();
+    fs::write(
+        &policy,
+        text_.replacen(
+            "operations = [\"api_read\", \"api_write\", \"git_read\", \"git_push\", \"commit\"]",
+            "operations = [\"api_read\"]",
+            1,
+        ),
+    )
+    .unwrap();
+    let out = f.run("", RUN, &[]);
+    assert_eq!(results(&out), ["failed"], "{}", text(&out));
+    assert_eq!(f.calls(), ["primary"]);
+    let shown = error_json(&f.run("", &["identity", "queue", "show", &id], &[]));
+    assert_eq!(shown["data"]["jobs"][0]["state"], "failed");
+    assert_eq!(
+        shown["data"]["jobs"][0]["error_kind"],
+        "identity_operation_denied"
+    );
+    assert!(queue_files(&f, "pending").is_empty());
+}
+
+#[test]
+fn a_replay_whose_send_cannot_be_recorded_is_skipped_before_the_request() {
+    let f = Fixture::new(false, "widget");
+    queue(&f, None);
+    let audit = f.home.path().join("state/forge-cli/identity-audit.jsonl");
+    fs::set_permissions(&audit, fs::Permissions::from_mode(0o400)).unwrap();
+    let out = f.run("", RUN, &[]);
+    fs::set_permissions(&audit, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(results(&out), ["skipped"], "{}", text(&out));
+    assert_eq!(f.calls(), ["primary"]);
+    assert_eq!(queue_files(&f, "pending").len(), 1);
+    assert_eq!(results(&f.run("", RUN, &[])), ["succeeded"]);
+}
+
+#[test]
+fn a_job_that_is_both_pending_and_running_is_unknown_and_not_sent() {
+    let f = Fixture::new(false, "widget");
+    let id = queue(&f, None);
+    let root = f.home.path().join("state/forge-cli/write-queue");
+    // A claim that linked the job into `running` but never removed it from `pending`.
+    fs::hard_link(
+        root.join(format!("pending/{id}.json")),
+        root.join(format!("running/{id}.json")),
+    )
+    .unwrap();
+    let shown = error_json(&f.run("", &["identity", "queue", "show", &id], &[]));
+    assert_eq!(shown["data"]["jobs"][0]["state"], "unknown");
+    assert_eq!(results(&f.run("", RUN, &[])), ["claimed_elsewhere"]);
+    assert_eq!(f.calls(), ["primary"]);
+}
+
+#[test]
 fn a_job_whose_content_no_longer_matches_its_id_is_failed_and_not_sent() {
     let f = Fixture::new(false, "widget");
     let id = queue(&f, None);

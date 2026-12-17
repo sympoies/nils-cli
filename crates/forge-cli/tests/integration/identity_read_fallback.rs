@@ -58,6 +58,7 @@ case "$GH_TOKEN" in
  FIXTURE_READER*) class=reader; login=reader-login;;
  *) class=unknown; login=unknown;;
 esac
+test -z "$FIXTURE_ACTOR" || login=$FIXTURE_ACTOR
 case "$1:$2" in
  api:user) printf '{"login":"%s"}' "$login"; exit 0;;
  api:rate_limit) printf '{"resources":{"core":{"limit":5000,"remaining":0,"reset":%s},"graphql":{"limit":5000,"remaining":4999,"reset":%s}}}' "${FIXTURE_RESET:-1700000000}" "${FIXTURE_RESET:-1700000000}"; exit 0;;
@@ -65,6 +66,7 @@ esac
 echo "$class" >> "$FIXTURE_CALL_LOG"
 echo "$*" >> "$FIXTURE_CALL_LOG.argv"
 test -z "$FIXTURE_SLOW" || sleep "$FIXTURE_SLOW"
+test -z "$FIXTURE_LOCK_AUDIT" || chmod 0400 "$FIXTURE_LOCK_AUDIT"
 case ",$FIXTURE_LIMITED," in
  *",$class,"*)
   if test -n "$FIXTURE_LIMITED_ONCE" && test -e "$FIXTURE_LIMITED_ONCE.$class"; then :; else

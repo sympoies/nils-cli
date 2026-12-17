@@ -171,14 +171,30 @@ enum Outcome {
     Skipped(String),
 }
 
-/// Refusals that happen before a request is made: the job was not sent and may be tried
-/// again, so it is skipped rather than failed.
+/// Refusals that are raised before any request is made and clear by themselves (a
+/// credential, session or probe that is not available yet): the job was not sent and may
+/// be tried again, so it is skipped. Everything else is final, in particular a refusal
+/// raised after the request ran, such as `identity_audit_failed_after_execution`, and
+/// permanent policy refusals; those fail the job so it is never sent twice or kept
+/// pending forever.
 fn not_sent(kind: &str) -> bool {
-    kind.starts_with("identity_")
-        || matches!(
-            kind,
-            "github_rate_limited" | "backend_missing" | "backend_unauthenticated"
-        )
+    matches!(
+        kind,
+        "identity_credential_missing"
+            | "identity_session_binding_missing"
+            | "identity_session_binding_unavailable"
+            | "identity_session_principal_mismatch"
+            | "identity_actor_unavailable"
+            | "identity_probe_timeout"
+            | "identity_probe_output_limit"
+            | "identity_probe_unavailable"
+            | "identity_audit_unavailable"
+            | "identity_audit_lock_timeout"
+            | "identity_config_unavailable"
+            | "github_rate_limited"
+            | "backend_missing"
+            | "backend_unauthenticated"
+    )
 }
 
 fn send(job: &Job) -> (Outcome, Option<i64>) {
