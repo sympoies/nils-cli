@@ -30,6 +30,9 @@ permissions:
 env:
   CARGO_BUILD_JOBS: "4"
   DEVLOG_LAYOUT: fragments
+  # Test threads and build jobs for a macOS partition on a self-hosted runner.
+  # Hosted runners keep 2. Seat value: 8 threads and 8 build jobs.
+  NILS_MACOS_SELF_HOSTED_SLOTS: "8"
 
 jobs:
   cargo_deny:
@@ -480,7 +483,8 @@ jobs:
       - name: Nextest partition (instrumented)
         id: validation
         env:
-          NILS_CLI_RUNNER_MAX: "2"
+          NILS_CLI_RUNNER_MAX: ${{ runner.environment == 'self-hosted' && env.NILS_MACOS_SELF_HOSTED_SLOTS || '2' }}
+          CARGO_BUILD_JOBS: ${{ runner.environment == 'self-hosted' && env.NILS_MACOS_SELF_HOSTED_SLOTS || '2' }}
           NILS_CLI_TEST_RUNNER: llvm-cov
           NILS_CLI_NEXTEST_PARTITION: count:${{ matrix.partition }}/2
           # The partition LCOV is neither uploaded nor merged for an ordinary
