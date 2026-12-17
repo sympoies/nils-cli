@@ -363,140 +363,6 @@ fn error_code(output: &CmdOutput) -> Value {
 }
 
 #[test]
-fn lineage_adopt_changes_the_parent_and_keeps_the_opener() {
-    let fixture = Fixture::new();
-    fixture.started("adopt-parent", &[], None);
-    let parent = fixture.record("adopt-parent");
-    let launch = parent["runtime"]["launch_id"].as_str().unwrap().to_string();
-    fixture.started("adopt-child", &[], Some(("adopt-parent", launch.as_str())));
-    fixture.started("adopt-steward", &[], None);
-    let steward = fixture.record("adopt-steward");
-    let opener = fixture.record("adopt-child")["lineage"]["opener"].clone();
-
-    let output = fixture.operator(&["lineage", "adopt", "adopt-child", "--by", "adopt-steward"]);
-    assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
-    let body = output.stdout_json();
-    assert_eq!(body["schema_version"], "cli.agent-session.lineage-adopt.v1");
-    let mut steward_ref = session_ref(&steward, true);
-    assert_eq!(body["data"]["lineage"]["parent"], steward_ref);
-    assert_eq!(body["data"]["lineage"]["parent_revision"], 1);
-    let child = fixture.record("adopt-child");
-    assert_eq!(child["lineage"]["parent"], steward_ref);
-    assert_eq!(child["lineage"]["opener"], opener);
-    assert_eq!(opener, session_ref(&parent, true));
-
-    // The parent revision fences concurrent changes.
-    let output = fixture.operator(&[
-        "lineage",
-        "adopt",
-        "adopt-child",
-        "--by",
-        "adopt-parent",
-        "--if-revision",
-        "0",
-    ]);
-    assert_eq!(output.code, 65, "stdout={}", output.stdout_text());
-    assert_eq!(error_code(&output), "lineage-revision-conflict");
-    assert_eq!(
-        output.stdout_json()["error"]["details"]["current_revision"],
-        1
-    );
-
-    // The list view carries the changed parent.
-    let output = fixture.operator(&["list"]);
-    let list = output.stdout_json();
-    let sessions = list["data"].as_array().expect("sessions");
-    let view = |id: &str| {
-        sessions
-            .iter()
-            .find(|session| session["id"] == id)
-            .unwrap_or_else(|| panic!("{id} listed"))
-            .clone()
-    };
-    assert_eq!(view("adopt-child")["lineage"], child["lineage"]);
-
-    // A steward on another machine is named by its full identity: machine and
-    // creation time together.
-    for args in [
-        vec![
-            "lineage",
-            "adopt",
-            "adopt-child",
-            "--by",
-            "remote-steward",
-            "--by-machine",
-            "far-host",
-        ],
-        vec![
-            "lineage",
-            "adopt",
-            "adopt-child",
-            "--by",
-            "adopt-steward",
-            "--by-created-at",
-            "2026-10-01T00:00:00Z",
-        ],
-    ] {
-        let output = fixture.operator(&args);
-        assert_eq!(output.code, 64, "{args:?}: stdout={}", output.stdout_text());
-    }
-    let output = fixture.operator(&[
-        "lineage",
-        "adopt",
-        "adopt-child",
-        "--by",
-        "remote-steward",
-        "--by-machine",
-        "far-host",
-        "--by-created-at",
-        "2026-10-01T00:00:00Z",
-        "--if-revision",
-        "1",
-    ]);
-    assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
-    steward_ref = json!({
-        "machine": "far-host",
-        "session_id": "remote-steward",
-        "session_created_at": "2026-10-01T00:00:00Z",
-    });
-    assert_eq!(
-        output.stdout_json()["data"]["lineage"]["parent"],
-        steward_ref
-    );
-
-    // The original parent can be named again.
-    let output = fixture.operator(&["lineage", "adopt", "adopt-child", "--by", "adopt-parent"]);
-    assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
-    let data = &output.stdout_json()["data"];
-    assert_eq!(data["lineage"]["parent"], session_ref(&parent, true));
-    assert_eq!(data["lineage"]["parent_revision"], 3);
-
-    let output = fixture.operator(&["lineage", "adopt", "adopt-child", "--by", "adopt-child"]);
-    assert_eq!(output.code, 64, "stdout={}", output.stdout_text());
-    assert_eq!(error_code(&output), "lineage-invalid");
-
-    // A parent cannot be adopted by its own child: that would be a loop.
-    let parent_before = fixture.record("adopt-parent");
-    let output = fixture.operator(&["lineage", "adopt", "adopt-parent", "--by", "adopt-child"]);
-    assert_eq!(output.code, 64, "stdout={}", output.stdout_text());
-    assert_eq!(error_code(&output), "lineage-invalid");
-    assert_eq!(fixture.record("adopt-parent"), parent_before);
-    // Nor through a steward: the child's steward cannot be adopted by it.
-    let output = fixture.operator(&["lineage", "adopt", "adopt-child", "--by", "adopt-steward"]);
-    assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
-    let output = fixture.operator(&["lineage", "adopt", "adopt-steward", "--by", "adopt-child"]);
-    assert_eq!(error_code(&output), "lineage-invalid");
-
-    // Clearing the parent makes the session a root; its opener stays.
-    let output = fixture.operator(&["lineage", "adopt", "adopt-child", "--clear"]);
-    assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
-    let data = &output.stdout_json()["data"];
-    assert_eq!(data["lineage"]["parent"], Value::Null);
-    assert_eq!(data["lineage"]["parent_revision"], 5);
-    assert_eq!(data["lineage"]["opener"], opener);
-}
-
-#[test]
 fn work_set_replaces_named_dimensions_under_a_revision_fence() {
     let fixture = Fixture::new();
     fixture.started("work-target", &[], None);
@@ -716,7 +582,15 @@ fn delete_refuses_a_session_whose_children_remain() {
     );
 
     // After the child gets a new parent, the new parent is the one guarded.
-    let output = fixture.operator(&["lineage", "adopt", "guard-child", "--by", "guard-steward"]);
+    let output = fixture.operator(&[
+        "lineage",
+        "set-parent",
+        "guard-child",
+        "--parent",
+        "guard-steward",
+        "--if-revision",
+        "0",
+    ]);
     assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
     let output = delete("guard-steward", &[]);
     assert_eq!(error_code(&output), "session-has-live-children");
@@ -969,6 +843,9 @@ fn session_started_root_keeps_the_launch_initiator_only_with_a_role() {
 
 #[path = "lineage/migrate.rs"]
 mod migrate;
+
+#[path = "lineage/set_parent.rs"]
+mod set_parent;
 
 #[path = "lineage/operator_rules.rs"]
 mod operator_rules;

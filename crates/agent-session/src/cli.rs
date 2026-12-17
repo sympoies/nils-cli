@@ -210,7 +210,7 @@ pub struct AutoResumeArgs {
 mod provider_runtime;
 pub use provider_runtime::{AgyLaunchProfile, CodexAppServerProxyArgs, ReadinessArgs};
 mod lineage_args;
-pub use lineage_args::{LineageAdoptArgs, LineageArgs, LineageCommand};
+pub use lineage_args::{LineageArgs, LineageCommand};
 
 #[derive(Debug, Args)]
 pub struct StartArgs {
