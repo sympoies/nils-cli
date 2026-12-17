@@ -523,7 +523,7 @@ unchanged. Each is absent on records that have none; readers treat an absent
 | Code | Exit class / HTTP | When |
 | --- | --- | --- |
 | `work-ref-invalid` | usage / 400 | A reference outside the grammar, more than 4 issues, or an invalid `work` object. |
-| `lineage-invalid` | usage / 400 | A create body `lineage` with an invalid shape. |
+| `lineage-invalid` | usage / 400 | A create body `lineage` with an invalid shape; a parent change that would make a cycle; a parent change on a session without lineage. |
 | `identity_session_binding_untrusted` | usage / 400 | Generic HTTP creation supplied a forge launch context, or an attested Console create supplied caller-owned role, forge identity or attestation credentials. |
 | `role-invalid` | usage / 400 | A malformed role identifier or non-string role. |
 | `role-requires-root` | usage / 400 | A `role` on a start that has a parent, a parent named for a coordinator, or an attested Console create that supplies caller lineage or lacks explicit root intent. |

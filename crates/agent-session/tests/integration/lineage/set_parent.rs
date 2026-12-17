@@ -235,3 +235,26 @@ fn set_parent_names_a_remote_parent_by_machine_and_creation_time() {
         })
     );
 }
+
+#[test]
+fn set_parent_refuses_a_caller_that_only_shares_the_parent_id() {
+    let fixture = Fixture::new();
+    fixture.started("sp-id-parent", &[], None);
+    let launch = fixture.launch_id("sp-id-parent");
+    fixture.started("sp-id-child", &[], Some(("sp-id-parent", launch.as_str())));
+    // The child's parent reference keeps the caller's id but names a session
+    // created at another time, so the caller is not that parent.
+    let path = Path::new(&fixture.state).join("sessions/sp-id-child/session.json");
+    let mut child = fixture.record("sp-id-child");
+    child["lineage"]["parent"]["session_created_at"] = json!("2020-01-01T00:00:00Z");
+    fs::write(&path, serde_json::to_vec_pretty(&child).expect("record")).expect("write");
+    let before = fixture.record("sp-id-child");
+
+    let output = fixture.set_parent(
+        Some("sp-id-parent"),
+        &["sp-id-child", "--clear", "--if-revision", "0"],
+    );
+    assert_eq!(output.code, 65, "stdout={}", output.stdout_text());
+    assert_eq!(error_code(&output), "lineage-set-parent-forbidden");
+    assert_eq!(fixture.record("sp-id-child"), before);
+}
