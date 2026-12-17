@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lineage-migrate")
@@ -95,7 +95,7 @@ fn lineage_migrate_backs_up_then_writes_and_a_second_run_changes_nothing() {
         .iter()
         .map(|entry| entry["session_id"].as_str().expect("id"))
         .collect();
-    assert_eq!(migrated.len(), 6, "{data}");
+    assert_eq!(migrated.len(), 7, "{data}");
 
     // Every changed file was copied, byte for byte, before it was rewritten.
     let backup = PathBuf::from(data["backup_dir"].as_str().expect("backup dir"));
@@ -115,7 +115,7 @@ fn lineage_migrate_backs_up_then_writes_and_a_second_run_changes_nothing() {
         );
     }
     let after = state_files(&fixture);
-    for id in ["mig-legacy", "mig-legacy-adopted"] {
+    for id in ["mig-prelineage", "mig-prelineage-adopted"] {
         assert_eq!(after[&record_path(id)], before[&record_path(id)], "{id}");
     }
 
@@ -137,6 +137,11 @@ fn lineage_migrate_backs_up_then_writes_and_a_second_run_changes_nothing() {
         assert!(adopted["lineage"].get(key).is_none(), "{key}");
     }
     assert!(adopted.get("lineage_adoption").is_none());
+    // A v1 child of a session that was already v2 joins the same tree.
+    assert_eq!(
+        fixture.record("mig-current-child")["lineage"]["parent"],
+        reference("mig-current")
+    );
     // The closed record keeps its adopting steward as its parent.
     let ledger_path = PathBuf::from("board/closed-ledger.json");
     assert_eq!(data["closed_ledger_migrated"], 1);
@@ -163,4 +168,78 @@ fn lineage_migrate_backs_up_then_writes_and_a_second_run_changes_nothing() {
     assert_eq!(again["closed_ledger_migrated"], 0);
     assert_eq!(again["backup_dir"], Value::Null);
     assert_eq!(state_files(&fixture), after);
+}
+
+#[test]
+fn lineage_migrate_stops_before_any_write_when_the_backup_fails() {
+    let fixture = Fixture::new();
+    migrate_state(&fixture);
+    // A file where the backup directory belongs makes every backup fail.
+    fs::write(
+        Path::new(&fixture.state).join("lineage-migrate-backup"),
+        b"blocker",
+    )
+    .expect("blocker");
+    let before = state_files(&fixture);
+
+    let output = fixture.operator(&["lineage", "migrate"]);
+    assert_ne!(output.code, 0, "stdout={}", output.stdout_text());
+    assert_eq!(error_code(&output), "lineage-migrate-backup-failed");
+    assert_eq!(state_files(&fixture), before);
+}
+
+#[test]
+fn lineage_migrate_converts_a_closed_ledger_left_behind_by_an_earlier_run() {
+    let fixture = Fixture::new();
+    migrate_state(&fixture);
+    let ledger_path = Path::new(&fixture.state).join("board/closed-ledger.json");
+    let v1_ledger = fs::read(&ledger_path).expect("ledger");
+    let output = fixture.operator(&["lineage", "migrate"]);
+    assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
+
+    // Every record is v2; only the closed ledger is v1 again.
+    fs::write(&ledger_path, &v1_ledger).expect("restore v1 ledger");
+    let output = fixture.operator(&["lineage", "migrate"]);
+    assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
+    let data = output.stdout_json()["data"].clone();
+    assert_eq!(data["migrated"], json!([]));
+    assert_eq!(data["closed_ledger_migrated"], 1);
+    let backup = PathBuf::from(data["backup_dir"].as_str().expect("backup dir"));
+    assert_eq!(
+        fs::read(backup.join("board/closed-ledger.json")).expect("ledger backup"),
+        v1_ledger
+    );
+    assert!(!backup.join("sessions").exists());
+}
+
+#[test]
+fn lineage_migrate_fails_while_a_record_still_does_not_load() {
+    let fixture = Fixture::new();
+    migrate_state(&fixture);
+    let path = Path::new(&fixture.state).join("sessions/mig-child/session.json");
+    let mut record: Value =
+        serde_json::from_slice(&fs::read(&path).expect("record")).expect("json");
+    record["lineage"]["schema_version"] = json!("agent-session.session-lineage.v0");
+    fs::write(&path, serde_json::to_vec_pretty(&record).expect("json")).expect("record");
+
+    for args in [
+        vec!["lineage", "migrate", "--dry-run"],
+        vec!["lineage", "migrate"],
+    ] {
+        let output = fixture.operator(&args);
+        assert_eq!(output.code, 65, "{args:?}: stdout={}", output.stdout_text());
+        assert_eq!(error_code(&output), "lineage-migrate-incomplete");
+        assert_eq!(
+            output.stdout_json()["error"]["details"]["skipped"],
+            json!([
+                {"session_id": "mig-child", "reason": "unknown-lineage-schema"},
+                {"session_id": "mig-prelineage-adopted", "reason": "adoption-without-lineage"},
+            ])
+        );
+    }
+    // The run still converted every record it could.
+    assert_eq!(
+        fixture.record("mig-root")["lineage"]["schema_version"],
+        "agent-session.session-lineage.v2"
+    );
 }

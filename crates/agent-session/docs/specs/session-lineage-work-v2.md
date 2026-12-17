@@ -8,8 +8,8 @@
   is an unversioned member of `agent-session.session.v1`.
 - Owner: `nils-agent-session`.
 - Compatibility: a record whose `lineage` is not v2 does not load. The one-time
-  [`lineage migrate`](#migration) converts v1 records; run it on every machine
-  as soon as this version is installed. A record created before lineage
+  [`lineage migrate`](#migration) converts v1 records; see its
+  [rollout order](#rollout-order). A record created before lineage
   existed has no `lineage` and still loads.
 - Design: sympoies/nils-cli#2032, sections 1 and 2, and its role amendment;
   the single mutable parent of sympoies/nils-cli#4836.
@@ -92,6 +92,17 @@ a reader.
 - **Root** is the last reference walked, or the session itself when it has no
   parent. When an ancestor's record is gone, the root is the topmost ancestor
   this machine can still reach.
+
+The 64-deep limit is checked on the machine that starts or moves a session,
+over the chain that machine can walk. A chain that crosses machines is not
+bounded as a whole: each machine counts only its own part, so a chain that
+alternates between machines can grow past 64. Readers stay safe because every
+walk stops after 64 steps. Checking a chain across machines belongs to the
+aggregator that sees every machine (the federated board) before it changes a
+parent.
+
+Mailbox sender relations follow the same walk: a sender is an `ancestor` only
+when the walk reaches it, so a remote session two or more hops up is a `peer`.
 
 ### Plain CLI start and run
 
@@ -250,9 +261,28 @@ Without `--dry-run` the command converts the records:
 3. It copies the closed-session ledger to `<backup>/board/closed-ledger.json`
    and converts its retained records, both under the ledger lock.
 
+The command exits with `lineage-migrate-incomplete` (data class, exit 65), with
+the full result in `details`, when any record is skipped as
+`unknown-lineage-schema`, `invalid-record` or `changed-during-migration`:
+those records still do not load. `unreadable` and `adoption-without-lineage`
+records are reported but do not fail the run, because neither blocks loading
+the records it converted.
+
 A second run finds every record already v2 and changes nothing: `migrated` is
 empty, `closed_ledger_migrated` is `0`, and `backup_dir` is `null`. An interrupted run is finished by running it
 again.
+
+### Rollout order
+
+A daemon of the previous version cannot load a converted record, and keeps
+writing v1 records that this version refuses. Convert a machine with no
+daemon running:
+
+1. Stop the agent-session daemons on the machine.
+2. Install this version.
+3. Run `agent-session lineage migrate --dry-run --format json`, review it, then
+   run `agent-session lineage migrate --format json` until it exits 0.
+4. Start the daemons.
 
 ## Closing a parent
 

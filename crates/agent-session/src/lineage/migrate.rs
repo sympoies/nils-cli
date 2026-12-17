@@ -16,6 +16,9 @@ use crate::{CliContext, CliError, SessionRecord};
 const LINEAGE_SCHEMA_V1: &str = "agent-session.session-lineage.v1";
 const COMMAND: &str = "lineage-migrate";
 const ROOT_ONLY_ROLES: [&str; 2] = [super::ROLE_COORDINATOR, "domain-coordinator"];
+const STILL_UNLOADABLE_UNKNOWN: &str = "unknown-lineage-schema";
+const STILL_UNLOADABLE_INVALID: &str = "invalid-record";
+const CHANGED_DURING_MIGRATION: &str = "changed-during-migration";
 
 /// `lineage migrate`.
 #[derive(Debug, clap::Args)]
@@ -54,7 +57,7 @@ pub(super) fn convert(record: &Value) -> Result<Option<Value>, &'static str> {
     match lineage["schema_version"].as_str() {
         Some(LINEAGE_SCHEMA) => return Ok(None),
         Some(LINEAGE_SCHEMA_V1) => {}
-        _ => return Err("unknown-lineage-schema"),
+        _ => return Err(STILL_UNLOADABLE_UNKNOWN),
     }
     let old_parent = lineage.get("parent").cloned().unwrap_or(Value::Null);
     let parent = adoption
@@ -68,7 +71,7 @@ pub(super) fn convert(record: &Value) -> Result<Option<Value>, &'static str> {
     let mut lineage = lineage
         .as_object()
         .cloned()
-        .ok_or("unknown-lineage-schema")?;
+        .ok_or(STILL_UNLOADABLE_UNKNOWN)?;
     lineage.remove("root");
     lineage.remove("depth");
     lineage.insert("schema_version".into(), json!(LINEAGE_SCHEMA));
@@ -135,7 +138,9 @@ fn migrate(context: &CliContext, dry_run: bool) -> Result<Value, CliError> {
                     converted: Some(converted),
                 });
             }
-            Ok(Some(_)) => skipped.push(json!({"session_id": id, "reason": "invalid-record"})),
+            Ok(Some(_)) => {
+                skipped.push(json!({"session_id": id, "reason": STILL_UNLOADABLE_INVALID}))
+            }
             Err(reason) => skipped.push(json!({"session_id": id, "reason": reason})),
         }
     }
@@ -149,7 +154,7 @@ fn migrate(context: &CliContext, dry_run: bool) -> Result<Value, CliError> {
                 continue;
             };
             if !write(context, entry, converted)? {
-                skipped.push(json!({"session_id": entry.id, "reason": "changed-during-migration"}));
+                skipped.push(json!({"session_id": entry.id, "reason": CHANGED_DURING_MIGRATION}));
                 entry.converted = None;
             }
         }
@@ -173,7 +178,7 @@ fn migrate(context: &CliContext, dry_run: bool) -> Result<Value, CliError> {
             .as_str()
             .cmp(&right["session_id"].as_str())
     });
-    Ok(json!({
+    let result = json!({
         "dry_run": dry_run,
         "backup_dir": backup_dir,
         "migrated": migrated,
@@ -181,7 +186,23 @@ fn migrate(context: &CliContext, dry_run: bool) -> Result<Value, CliError> {
         "skipped": skipped,
         "violations": violations,
         "closed_ledger_migrated": closed_ledger,
-    }))
+    });
+    // A record skipped for one of these reasons still carries an older
+    // lineage, so it does not load until a later run converts it.
+    let unloadable = skipped.iter().any(|entry| {
+        matches!(
+            entry["reason"].as_str(),
+            Some(STILL_UNLOADABLE_UNKNOWN | STILL_UNLOADABLE_INVALID | CHANGED_DURING_MIGRATION)
+        )
+    });
+    if unloadable {
+        return Err(CliError::data(
+            "lineage-migrate-incomplete",
+            "some records still carry an older lineage and do not load; fix or stop what writes them, then run lineage migrate again",
+            Some(result),
+        ));
+    }
+    Ok(result)
 }
 
 fn failure(code: &str, message: &str) -> CliError {
@@ -342,4 +363,48 @@ fn render_text(result: &Value) -> String {
         ));
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn a_record_that_changed_after_its_backup_is_left_as_it_is() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let context = CliContext {
+            state_dir: tmp.path().join("state"),
+            host: None,
+        };
+        let v1 = json!({
+            "schema_version": "agent-session.session.v1", "id": "moved", "agent": "codex",
+            "mode": "interactive", "title": null, "cwd": "/w", "tmux_session": "agent-moved",
+            "prompt_file": null, "log_file": null,
+            "created_at": "2030-01-01T00:00:00Z", "updated_at": "2030-01-01T00:00:00Z",
+            "lineage": {
+                "schema_version": LINEAGE_SCHEMA_V1, "machine": "h", "parent": null,
+                "root": {"machine": "h", "session_id": "moved", "session_created_at": "2030-01-01T00:00:00Z"},
+                "depth": 0, "starter": {"kind": "operator", "via": "cli"}, "budget": null
+            }
+        });
+        let dir = crate::session_dir(&context, "moved");
+        std::fs::create_dir_all(&dir).unwrap();
+        let planned = serde_json::to_vec(&v1).unwrap();
+        // The record was rewritten after the plan and its backup were made.
+        let mut rewritten = v1.clone();
+        rewritten["updated_at"] = json!("2030-01-02T00:00:00Z");
+        let on_disk = serde_json::to_vec(&rewritten).unwrap();
+        std::fs::write(dir.join("session.json"), &on_disk).unwrap();
+        let entry = Entry {
+            id: "moved".into(),
+            bytes: planned,
+            converted: convert(&v1).unwrap(),
+            record: v1,
+        };
+
+        let converted = entry.converted.clone().unwrap();
+        assert!(!write(&context, &entry, &converted).unwrap());
+        assert_eq!(std::fs::read(dir.join("session.json")).unwrap(), on_disk);
+    }
 }
