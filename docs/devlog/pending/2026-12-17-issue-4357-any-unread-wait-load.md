@@ -19,12 +19,14 @@
   the wait's wall-clock deadline, on the loop path and on the deadline read
   alike: a waiter descheduled across expiry cannot deliver mail published
   after its budget.
-- Each admitted message carries a publication stamp sampled under the
-  registry lock immediately before it is pushed and saved, on all three
-  production admission paths. The deadline gate binds stamped rows to that
-  stamp instead of the created time a sender samples before admission, and
-  unstamped rows keep the created-time bound, so a sender descheduled across
-  expiry publishes a row the deadline read excludes.
+- Each admitted message carries a publication stamp the commit operation
+  samples as it begins, under the exclusive lock and after every admission
+  step, before the registry is serialized: writers admit through
+  `LockedRegistry::admit_message`, and the save stamps the admitted rows, so
+  the deadline gate binds stamped rows to committed publication instead of
+  to a sample a sender takes before admission. Unstamped rows keep the
+  created-time bound, so a sender descheduled across expiry publishes a row
+  the deadline read excludes.
 
 ### Why / context
 
@@ -40,6 +42,12 @@
   sender paused between sampling and save published after the waiter's
   deadline while its creation stamp stayed within budget, and the deadline
   read delivered it. Eligibility is now bound to registry publication.
+- Review of the second repair found the publication stamp still sampled
+  before the registry commit: the writers stamped before quota accounting,
+  receipt storage, and the save itself, so a sender descheduled after its
+  sample committed after expiry carrying a within-budget stamp. Stamping now
+  happens on the commit path, after every admission step and under the lock,
+  centrally for all three admission writers.
 
 ### Evidence
 
@@ -50,11 +58,15 @@
   zero-timeout acquisition, where a production broker revocation is refused
   instead of delivering the retained mail; the deadline-bound tests deliver
   post-deadline mail without the bound and refuse it with the bound.
-- Late-publication regression, red without the stamp and green with it: a
-  cfg(test) gate pauses a real send between created-time capture and
-  publication; the deadline read delivers the late row without the stamp and
-  refuses it with wait-timeout for that row alone with it, and a control wait
-  still returns a row published within budget.
+- Late-publication regression, red without the commit-path stamp and green
+  with it: a cfg(test) gate pauses a real send after receipt storage and
+  before the commit; the deadline read delivers the late row without the
+  stamp and refuses it with wait-timeout for that row alone with it. With
+  the earlier writer-level sample and the gate held at the commit position
+  the deadline read still delivered the row, which is the red record for
+  this round. The control wait runs with the waiter already parked before
+  its first read and the notification delayed through expiry, and still
+  returns the row published within budget.
 - Targeted suites green: mailbox_any_unread (14) and
   mailbox_wait_contention_tests (11); a mutation that ignores arrivals still
   fails with the natural wait-timeout signal.
