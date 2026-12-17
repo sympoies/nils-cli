@@ -113,10 +113,16 @@ pub(super) fn validate_config(text: &str, alias: &str) -> Result<Settings, Failu
     })
 }
 
+/// A route alias becomes the ssh destination, so it has to be a plain host
+/// label: no `user@` part and nothing option-like.
+pub(super) fn plain_alias(alias: &str) -> bool {
+    plain_name(alias) && !alias.starts_with('-') && !alias.contains(':')
+}
+
 /// A name that is safe as an ssh-keyscan destination and as the host field
 /// of a known_hosts line: no token (`%h`), quote, comma, wildcard, marker
 /// (`@`), hash (`|`) or whitespace.
-fn plain_name(name: &str) -> bool {
+pub(super) fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
@@ -143,7 +149,9 @@ fn parse(text: &str) -> Result<Vec<Block<'_>>, Failure> {
         let key = line[..split].to_ascii_lowercase();
         let value = line[split..].trim_start();
         let value = value.strip_prefix('=').unwrap_or(value).trim();
-        if !ALLOWED.contains(&key.as_str()) || value.is_empty() {
+        // ssh expands `${VAR}` in some paths, which would put the wrapper's
+        // own environment into ssh diagnostics.
+        if !ALLOWED.contains(&key.as_str()) || value.is_empty() || value.contains('$') {
             return Err(CONFIG_REJECTED);
         }
         if key == "host" {
@@ -173,13 +181,14 @@ fn parse(text: &str) -> Result<Vec<Block<'_>>, Failure> {
 }
 
 /// Literal names and a bare `*` only. Other wildcards, negation and quoting
-/// would need ssh's full pattern semantics to evaluate safely.
+/// would need ssh's full pattern semantics to evaluate safely. `@` is out
+/// because ssh splits `user@` off the destination before matching `Host`.
 fn valid_pattern(pattern: &str) -> bool {
     pattern == "*"
         || (!pattern.is_empty()
-            && pattern.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'@')
-            }))
+            && pattern
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':')))
 }
 
 /// `host_key` is a trust reference the wrapper verifies itself: a
@@ -294,6 +303,37 @@ Host web-1
         // An alias block that has the value is as good as `Host *`.
         let alias_only = "Host web-1\n  BatchMode yes\n  StrictHostKeyChecking yes\n  UpdateHostKeys no\n  ConnectTimeout 3\n  HostKeyAlias a\n";
         assert!(validate_config(alias_only, "web-1").is_ok());
+    }
+
+    #[test]
+    fn user_parts_and_environment_expansion_are_rejected() {
+        for (from, to) in [
+            ("Host web-1", "Host ops@web-1"),
+            ("User deploy", "User deploy\n    IdentityFile ${HOME}/id"),
+            ("User deploy", "User deploy\n    IdentityFile $HOME/id"),
+        ] {
+            let text = CREW_STYLE.replace(from, to);
+            assert_eq!(
+                validate_config(&text, "web-1"),
+                Err(CONFIG_REJECTED),
+                "{to}"
+            );
+            assert_eq!(
+                validate_config(&text, "ops@web-1"),
+                Err(CONFIG_REJECTED),
+                "{to}"
+            );
+        }
+    }
+
+    #[test]
+    fn route_aliases_must_be_plain_and_not_option_like() {
+        for ok in ["web-1", "web_1.example", "a"] {
+            assert!(plain_alias(ok), "{ok}");
+        }
+        for bad in ["", "-web", "ops@web", "a b", "a,b", "a*", "a/b", "a%h"] {
+            assert!(!plain_alias(bad), "{bad}");
+        }
     }
 
     #[test]

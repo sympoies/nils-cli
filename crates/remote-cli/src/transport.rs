@@ -101,6 +101,7 @@ pub(super) fn run(
                 .args(["--", &remote.host, &command]);
         }
         Some((verified, composed)) => {
+            crate::crew::scrub(&mut ssh);
             ssh.args(crew_args(
                 composed.config(),
                 !forward_stdin,

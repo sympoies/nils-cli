@@ -607,3 +607,63 @@ fn private_files_are_removed_after_a_handled_signal() {
         assert_ne!(unsafe { libc::kill(ssh_pid, 0) }, 0, "ssh still running");
     }
 }
+
+#[test]
+fn a_route_alias_with_a_user_part_is_refused_before_matching_or_scanning() {
+    // OpenSSH splits `user@` off before matching Host blocks, so such an
+    // alias could land on a block that skips the validated settings.
+    let config = CONFIG.replace("Host web-1", "Host ops@web-1");
+    let fx = Fixture::with_config(&config);
+    fx.server.add_route(
+        "GET",
+        "/v1/ssh/hosts",
+        hosts_response("ops@web-1", FINGERPRINT),
+    );
+    let output = fx
+        .command()
+        .args(["--format", "json", "exec", "ops@web-1", "--via", "crew"])
+        .args(["--", "true"])
+        .output()
+        .unwrap();
+    assert_refused(&fx, &output, 65, "crew-invalid");
+    assert!(!fx.keyscan_started(), "scan ran for a non-plain alias");
+}
+
+#[test]
+fn crew_variables_never_reach_ssh_or_the_scanner() {
+    let fx = Fixture::new();
+    let output = fx.exec(&[], &["true"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(fx.captured("crew-env"), "");
+    let scanner_env = fs::read_to_string(format!("{}.env", fx.keyscan_capture.display())).unwrap();
+    assert_eq!(scanner_env, "");
+
+    // A diagnostic that expands the environment cannot expose the service.
+    let output = fx
+        .command()
+        .env("FAKE_SSH_MODE", "identity")
+        .args(["--format", "json", "exec", "web-1", "--via", "crew"])
+        .args(["--", "true"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(255), "{output:?}");
+    let all = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(all.contains("Identity file"), "{all}");
+    assert!(
+        !all.contains(&fx.server.url()),
+        "result leaked the crew url"
+    );
+}
+
+#[test]
+fn environment_expansion_in_crew_values_is_refused() {
+    for value in ["${HOME}/id", "$HOME/id", "${REMOTE_CLI_CREW_URL}"] {
+        let config = CONFIG.replace(
+            "User deploy",
+            &format!("User deploy\n    IdentityFile {value}"),
+        );
+        let fx = Fixture::with_config(&config);
+        assert_refused(&fx, &fx.exec(&[], &["true"]), 65, "crew-config-rejected");
+        assert!(!fx.keyscan_started(), "scan ran for {value}");
+    }
+}

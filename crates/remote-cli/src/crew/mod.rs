@@ -21,6 +21,7 @@ use crate::{BINARY, Failure, emit_json};
 use client::Client;
 pub(crate) use compose::compose;
 pub use env::CrewEnv;
+pub(crate) use env::scrub;
 use keyscan::HostKey;
 use validate::Settings;
 
@@ -132,6 +133,11 @@ pub fn resolve(target: &str, env: &CrewEnv) -> Result<Route, Failure> {
     let entry = matches.next().ok_or(NO_ROUTE)?;
     if matches.next().is_some() {
         return Err(AMBIGUOUS_ROUTE);
+    }
+    // The alias is the ssh destination: refuse one ssh would parse
+    // differently before it is matched against any config or scanned.
+    if !validate::plain_alias(&entry.alias) {
+        return Err(CREW_INVALID);
     }
     validate::validate_host_key(&entry.host_key)?;
 

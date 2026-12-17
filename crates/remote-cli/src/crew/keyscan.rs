@@ -88,7 +88,9 @@ fn blob_type(blob: &[u8]) -> Option<&[u8]> {
 
 fn scan(hostname: &str, port: u16, connect_timeout: u32) -> Result<Vec<u8>, Failure> {
     let stdout = tempfile::tempfile().map_err(|_| HOST_KEY_SCAN_FAILED)?;
-    let mut child = Command::new("ssh-keyscan")
+    let mut command = Command::new("ssh-keyscan");
+    super::env::scrub(&mut command);
+    let mut child = command
         .args(["-T", &connect_timeout.to_string(), "-p", &port.to_string()])
         .args(["--", hostname])
         .stdin(Stdio::null())
