@@ -73,6 +73,7 @@ pub(crate) fn start_wire(
         account: Some(account),
         agent_profile: None,
         no_parent: true,
+        parent: Default::default(),
         forge_initiator: None,
         attest_role: false,
         role: None,

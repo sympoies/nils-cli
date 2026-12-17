@@ -246,7 +246,7 @@ fn service_start_accepts_root_work_identity() {
     assert_eq!(body["session"]["lineage"]["parent"], Value::Null);
     assert_eq!(
         output.stdout_json()["data"]["receipt"]["identity"],
-        json!({"no_parent":true,"role":"coordinator","work":work})
+        json!({"no_parent":true,"parent":null,"role":"coordinator","work":work})
     );
     created(&aggregator, "direct-child");
     let direct = fixture.start_via_console(
@@ -303,7 +303,7 @@ fn service_start_creates_one_console_root_and_returns_the_owner_receipt() {
         "operation_id": operation,
         "state": "created",
         "safe_to_retry": false,
-        "identity": {"no_parent": false, "role": null, "work": null},
+        "identity": {"no_parent": false, "parent": null, "role": null, "work": null},
         "session": {
             "id": "service-child",
             "agent": "claude",
@@ -1039,4 +1039,65 @@ fn service_start_translates_old_account_and_rejects_conflicts() {
         let (_, body) = post(&serve, SERVICE_TOKEN, &request(session));
         assert_eq!(body["ok"], false, "{body}");
     }
+}
+
+#[test]
+fn service_start_names_a_parent_and_keeps_it_in_the_replay_identity() {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let admission = Admission::new(&fixture);
+    let _serve = admission.serve(&fixture, &aggregator);
+    let operation = new_operation();
+    let credential = admission.credential.to_str().unwrap();
+    let expiry = at(600);
+    created(&aggregator, "parented-child");
+    let output = fixture.start_via_console(
+        &[
+            "--agent",
+            "claude",
+            "--service",
+            SERVICE,
+            "--service-generation",
+            GENERATION,
+            "--credential-file",
+            credential,
+            "--owner",
+            OWNER,
+            "--machine",
+            MACHINE,
+            "--expires-at",
+            &expiry,
+            "--operation-id",
+            &operation,
+            "--format",
+            "json",
+            "--parent",
+            "resident-lead",
+            "--parent-machine",
+            "lead-host",
+            "--parent-created-at",
+            "2030-01-01T00:00:00Z",
+            "--role",
+            "steward",
+        ],
+        false,
+    );
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    let parent = json!({
+        "machine": "lead-host",
+        "session_id": "resident-lead",
+        "session_created_at": "2030-01-01T00:00:00Z",
+    });
+    let body = aggregator.seen()[0].body.clone().unwrap();
+    assert_eq!(body["session"]["role"], "steward");
+    assert_eq!(body["session"]["lineage"]["parent"], parent);
+    assert_eq!(body["session"]["lineage"]["opener"], Value::Null);
+    assert_eq!(
+        body["session"]["lineage"]["starter"],
+        json!({"kind": "console", "via": "console"})
+    );
+    assert_eq!(
+        output.stdout_json()["data"]["receipt"]["identity"]["parent"],
+        parent
+    );
 }
