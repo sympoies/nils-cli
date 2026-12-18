@@ -7,8 +7,19 @@ any partition is covered. Only line records (SF/DA/LF/LH) are written; the
 floor and the coverage summary read nothing else.
 """
 import argparse
+import re
 import sys
 from collections import defaultdict
+from pathlib import Path
+
+ROOT_PREFIX = f'{Path(__file__).resolve().parents[2]}/'
+
+
+def source_key(source):
+    # Partitions can come from other Actions workspaces on hosted or self-hosted runners.
+    if source.startswith(ROOT_PREFIX):
+        return source.removeprefix(ROOT_PREFIX)
+    return re.sub(r'^/(?:.*/)?_?work/nils-cli/nils-cli/', '', source)
 
 
 def read_lines(path, lines):
@@ -17,7 +28,7 @@ def read_lines(path, lines):
         for raw in report:
             record = raw.strip()
             if record.startswith('SF:'):
-                source = record[3:]
+                source = source_key(record[3:])
             elif record.startswith('DA:') and source is not None:
                 number, count = record[3:].split(',')[:2]
                 lines[source][int(number)] += int(count)
