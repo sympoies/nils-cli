@@ -1,5 +1,8 @@
 //! Host-side execution context for the delivery tool.
 
+#[cfg(any(target_os = "macos", test))]
+mod apple_git;
+
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -284,7 +287,17 @@ impl Runner {
         let mut hooks = self.common_dir.join("hooks");
         while let Some(origin) = fields.next() {
             let file = Path::new(origin.strip_prefix("file:")?);
-            if !file.is_absolute() || !self.trusted_path(file) {
+            if !file.is_absolute() {
+                return None;
+            }
+            let trusted = self.trusted_path(file);
+            #[cfg(target_os = "macos")]
+            let trusted = trusted
+                || (outside(file, &self.blocked_roots)
+                    && self
+                        .git(&["--exec-path"])
+                        .is_some_and(|exec| apple_git::system_config(file, Path::new(&exec))));
+            if !trusted {
                 return None;
             }
             let entry = fields.next()?;
