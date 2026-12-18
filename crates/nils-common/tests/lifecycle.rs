@@ -237,6 +237,31 @@ fn exception_requires_the_same_actor_request_step_and_field() {
 }
 
 #[test]
+fn exception_requires_fresh_evidence_and_a_reason() {
+    let mut c = with_unread_exception();
+    let unread = c.sample(Field::Unread);
+    unread.value = None;
+    unread.missing = Some(Missing::Offline);
+    let offline = c.run(100);
+    assert_eq!(offline.outcome, Outcome::EvidenceNeeded);
+    assert!(!offline.evidence.iter().any(|e| e.exempt));
+
+    let unread = c.sample(Field::Unread);
+    unread.missing = None;
+    unread.value = Some(4);
+    unread.observed_at = 79;
+    let stale = c.run(100);
+    assert_eq!(stale.outcome, Outcome::EvidenceNeeded);
+    assert!(!stale.evidence.iter().any(|e| e.exempt));
+
+    c.sample(Field::Unread).observed_at = 95;
+    c.policy.exceptions[0].reason_code.clear();
+    let unexplained = c.run(100);
+    assert_eq!(unexplained.outcome, Outcome::Denied);
+    assert!(!unexplained.evidence.iter().any(|e| e.exempt));
+}
+
+#[test]
 fn passing_check_does_not_use_an_exception_or_depend_on_its_expiry() {
     let mut c = with_unread_exception();
     let before = c.run(100);
