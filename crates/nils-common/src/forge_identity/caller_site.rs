@@ -16,7 +16,7 @@ pub fn set_command(command: Option<String>) {
     *COMMAND.lock().unwrap_or_else(|e| e.into_inner()) = command;
 }
 
-pub(super) fn command() -> Option<String> {
+pub fn command() -> Option<String> {
     COMMAND.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
@@ -47,7 +47,7 @@ pub fn set(label: Option<String>) {
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = label;
 }
 
-pub(super) fn current() -> Option<String> {
+pub fn current() -> Option<String> {
     CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

@@ -31,6 +31,7 @@ pub mod rate_limit;
 mod repo_bootstrap_args;
 pub mod tracker;
 pub mod validations;
+mod write_queue;
 
 use std::ffi::OsString;
 

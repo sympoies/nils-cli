@@ -1715,6 +1715,58 @@ Two mechanisms harden this:
   If the fallback is skipped, fails or is limited too, the caller gets the original
   error unchanged. Writes never use the fallback. Without `read_fallback`, read
   behaviour is unchanged.
+- Under an enforced identity policy, a write that fails with `backend_rate_limited`
+  is never retried in place. It becomes a durable job under
+  `<state>/forge-cli/write-queue/` (directories `0700`, files `0600`; symlinks,
+  foreign owners and wrong modes are refused) and the caller gets a
+  `write_queued` error (`UNAVAILABLE 69`, never success) whose `details` hold
+  `job_id`, `not_before` and `command`.
+
+  The job keeps the principal, target, program and original arguments, plus a
+  copy of every file the call would have sent (`--input`, `--body-file`,
+  `--notes-file`, `-F key=@path`, at most 1 MiB in total), with those arguments
+  rewritten to the copy; it holds no token. The job id is a digest of that
+  content, so queueing the same write again names the same job. `not_before` is
+  the reset time of the throttled quota read from the free `gh api rate_limit`
+  probe under the same identity, or now plus the poll interval when it cannot
+  be read.
+
+  A write that cannot be replayed faithfully (stdin payload, unreadable or
+  oversized file, a secret in its arguments, a release create or upload, a
+  non-GitHub backend) returns the original error with `details.queue` set to
+  `unsupported`. The operation stops at the queued call: writes it made earlier
+  were applied and later calls are not sent. Each queued job is one
+  `write_queued` audit record. Only a call that sends a change is queued; a read
+  made inside a write command, such as an existence guard, keeps its error. Without an enforced policy a write is not
+  classified and keeps its existing behaviour. This replaces the in-place retry
+  that `pr merge` and `pr ready` had under a policy.
+- `forge-cli identity queue list|show <id>|run [--id <id>]` (envelope
+  `cli.forge-cli.identity.queue.v1`; `list` and `show` are local reads, `run` is a
+  provider mutation). `run` sends each pending job whose `not_before` has passed, once.
+
+  A job is claimed by linking it from `pending/` into `running/`, which only one
+  process can do, so concurrent runs send it at most once; the others report
+  `claimed_elsewhere`. A job left in `running/` by a crash is reported as `unknown`
+  and is never sent again automatically.
+
+  Replay first checks that the job id is the digest of its content and that every
+  payload copy holds the bytes that were snapshotted; a job that fails is `failed` with
+  `write_queue_job_invalid` and is not sent. It then re-authorizes from scratch as the
+  stored principal for `api_write`, with fresh actor verification; the replaying
+  process's own asserted principal does not apply. A refusal before any request is made
+  that clears by itself (a session bound to another principal, a missing credential or
+  session binding, an unavailable actor probe or audit stream, a missing backend) is
+  `skipped`: the job stays pending. Any other refusal, including one raised after the
+  request ran and a permanent policy denial, fails the job so it is never sent twice.
+
+  Outcomes are `succeeded`, `failed` (with the error kind) and `rate_limited_again`. A
+  job that is limited again returns to `pending` with a new `not_before` and `attempts`
+  increased, because it was not executed; on the third such attempt it is `failed`. A
+  replay is never queued a second time. Terminal jobs move to `done/` and their payload
+  copies are removed. Replays are audited as `write_replayed` (a `sending` record before
+  the request, then the outcome) and `write_replay_skipped`, with the job id, principal and
+  reason; a replay whose `sending` record cannot be written is skipped, and `identity usage`
+  ignores these records.
 
 ## Editing timeline comments
 
