@@ -59,9 +59,13 @@ pub fn is_required_section(label: &str) -> bool {
 /// Only structural (non-fenced) `### ` headings move the section scan, and
 /// fenced lines inside the section never carry evidence items. Everything
 /// else under `### Evidence` — nested lists, quotes, fenced blocks,
-/// multi-line comments, inline-code tricks — is ignored. The section carries
-/// no evidence item when no line qualifies, and the fragment is refused with
-/// the format named in the error. Every shape is a row of the table-driven
+/// multi-line comments, inline-code tricks — is ignored. A multi-line comment
+/// block, an `<!--` opener whose `-->` closer appears on a later structural
+/// line, hides the lines it spans: an interior line carries no item and moves
+/// no heading. An opener whose closer never appears is the dangling shape
+/// above and hides nothing beyond its own line. The section carries no
+/// evidence item when no line qualifies, and the fragment is refused with the
+/// format named in the error. Every shape is a row of the table-driven
 /// integration tests (`evidence_shape_*`), each exercised in both `check`
 /// and `fold`.
 pub(crate) fn evidence_is_placeholder(text: &str) -> bool {
@@ -69,9 +73,13 @@ pub(crate) fn evidence_is_placeholder(text: &str) -> bool {
     // the same structural mask `check_contents` uses. Fenced lines never
     // carry evidence items under the strict contract.
     let mask = crate::model::structural_line_mask(text.lines());
+    // A complete multi-line comment block hides the lines it spans
+    // (generation-6 F1): blank them before the section scan so an interior
+    // "- " line cannot count as an item or move a heading.
+    let visible = blank_cross_line_comment_lines(text, &mask);
     let mut in_evidence = false;
     let mut items = 0;
-    for (index, line) in text.lines().enumerate() {
+    for (index, line) in visible.iter().enumerate() {
         if !mask[index] {
             continue;
         }
@@ -125,6 +133,80 @@ fn strip_inline_comments(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Blank the lines hidden by complete multi-line HTML comment blocks.
+///
+/// The Evidence scan must not count a `- ` line that lives inside comment
+/// markup (generation-6 F1): an `<!--` opener and a `-->` closer on different
+/// structural lines open and close one block, and the lines the block spans
+/// are comment content. Delimiters pair on structural lines only — the same
+/// mask `check_contents` uses — so a fence quoting delimiters as an example
+/// opens and closes nothing, and scanning resumes after the closer line. An
+/// opener with no closer on any later structural line is the accepted
+/// dangling shape: [`strip_inline_comments`] swallows only the rest of its
+/// own line and it hides nothing beyond that line.
+///
+/// Same-line complete comments are left in place for
+/// [`strip_inline_comments`] so the documented line-local behavior is
+/// untouched; the opener line keeps its visible prefix and the closer line
+/// keeps its text after `-->`.
+fn blank_cross_line_comment_lines(text: &str, mask: &[bool]) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut visible: Vec<String> = lines.iter().map(|line| (*line).to_string()).collect();
+    let mut at = 0usize;
+    while at < lines.len() {
+        if !mask[at] {
+            at += 1;
+            continue;
+        }
+        // Walk the line's openers, skipping complete same-line comments; the
+        // first opener without a same-line closer is the block opener.
+        let line = lines[at];
+        let mut cursor = 0usize;
+        let mut opener: Option<usize> = None;
+        while let Some(rel) = line[cursor..].find("<!--") {
+            let open = cursor + rel;
+            let after = open + "<!--".len();
+            match line[after..].find("-->") {
+                Some(rel) => cursor = after + rel + "-->".len(),
+                None => {
+                    opener = Some(open);
+                    break;
+                }
+            }
+        }
+        let Some(open) = opener else {
+            at += 1;
+            continue;
+        };
+        // Pair the opener with the first closer on a later structural line.
+        let mut close: Option<(usize, usize)> = None;
+        let mut scan = at + 1;
+        while scan < lines.len() {
+            if mask[scan]
+                && let Some(pos) = lines[scan].find("-->")
+            {
+                close = Some((scan, pos));
+                break;
+            }
+            scan += 1;
+        }
+        let Some((close_line, close_pos)) = close else {
+            // Dangling opener: the line-local rule already covers it.
+            at += 1;
+            continue;
+        };
+        visible[at] = line[..open].to_string();
+        for mid in at + 1..close_line {
+            if mask[mid] {
+                visible[mid].clear();
+            }
+        }
+        visible[close_line] = lines[close_line][close_pos + "-->".len()..].to_string();
+        at = close_line + 1;
+    }
+    visible
 }
 
 /// A single devlog entry before it is rendered.

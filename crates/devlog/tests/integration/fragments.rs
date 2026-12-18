@@ -1342,8 +1342,9 @@ macro_rules! evidence_shape_tests {
 
 evidence_shape_tests! {
     // Refused shapes: no top-level "- " line whose text, after complete
-    // same-line comment removal, is non-empty and not a placeholder token
-    // (TODO, TBD, n/a, -, >, case-insensitive).
+    // same-line comment removal and multi-line comment-block blanking, is
+    // non-empty and not a placeholder token (TODO, TBD, n/a, -, >,
+    // case-insensitive).
     evidence_shape_refuses_empty_section => EvidenceShape { slug: "2020-05-01-empty-section", why: NEEDED, evidence: "", crlf: false, accept: false, links: true };
     evidence_shape_refuses_dash_space_todo => EvidenceShape { slug: "2020-05-02-dash-space-todo", why: NEEDED, evidence: "- TODO", crlf: false, accept: false, links: true };
     evidence_shape_refuses_ordered_dot_todo => EvidenceShape { slug: "2020-05-03-ordered-dot-todo", why: NEEDED, evidence: "1. TODO", crlf: false, accept: false, links: true };
@@ -1414,6 +1415,13 @@ evidence_shape_tests! {
     // of a multi-line comment and does not count.
     evidence_shape_accepts_visible_text_before_dangling_opener => EvidenceShape { slug: "2020-04-25-dangling-visible", why: NEEDED, evidence: "- Visible text before <!-- opens a comment that never closes", crlf: false, accept: true, links: true };
     evidence_shape_refuses_dangling_opener_only => EvidenceShape { slug: "2020-04-26-dangling-only", why: NEEDED, evidence: "- <!-- opens a comment that never closes", crlf: false, accept: false, links: true };
+    // Generation 6 F1: a complete multi-line comment block hides its interior
+    // lines. The "- " line between "<!--" and "-->" is comment content, not an
+    // evidence item, so the section carries no qualifying line and is refused.
+    evidence_shape_refuses_comment_block_interior => EvidenceShape { slug: "2020-04-27-comment-block-interior", why: NEEDED, evidence: "<!--\n- Ran the gate.\n-->", crlf: false, accept: false, links: true };
+    // The accept side of generation 6 F1: the block hides its interior lines
+    // only; a real bullet after the closer is scannable again and qualifies.
+    evidence_shape_accepts_real_item_after_comment_block => EvidenceShape { slug: "2020-04-28-hidden-then-real", why: NEEDED, evidence: "<!--\n- Hidden bullet.\n-->\n- Ran the gate.", crlf: false, accept: true, links: true };
 }
 
 #[test]
