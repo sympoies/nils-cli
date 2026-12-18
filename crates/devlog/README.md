@@ -80,19 +80,21 @@ keeps its own `Pending` prose intact when no fragments exist. Authors need not r
 pending list being absent or not yet refreshed.
 
 Every reader also refuses a fragment whose `### Evidence` section carries no
-evidence item under the strict Evidence contract. An item is a top-level list line (a dash and a space at column 0) whose
-text, after complete same-line
-`<!-- ... -->` comments are removed, is non-empty and is not exactly a
-placeholder token (`TODO`, `TBD`, `n/a`, `-`, `>`, case-insensitive).
-Everything else under `### Evidence` — nested lists, quotes, fenced blocks,
-multi-line comments, inline-code tricks — is ignored; text after an
-unterminated `<!--` on the same line is comment start and does not count.
+evidence item under the strict Evidence contract. An item is a top-level
+list line (a dash and a space at column 0) whose text, after complete
+same-line `<!-- ... -->` comments are removed, is non-empty and is not
+exactly a placeholder token (`TODO`, `TBD`, `n/a`, `-`, `>`,
+case-insensitive). Everything else under `### Evidence` — nested lists,
+quotes, fenced blocks, multi-line comments, inline-code tricks — is
+ignored; text after an unterminated `<!--` on the same line is comment
+start and does not count.
+
 `check` reports a fragment with no qualifying line as `invalid-fragment`
 (exit 65), and `fold`, `search` and `index` fail on it. The rendered `TODO`
 bullet is the shape this exists to catch; two of them reached the v1.46.4
-release fold before this rule existed (#4322). Record the validation actually
-run. Month history is immutable and is not re-checked, so a correction for a
-folded entry is a new entry.
+release fold before this rule existed (#4322). Record the validation
+actually run. Month history is immutable and is not re-checked, so a
+correction for a folded entry is a new entry.
 
 ### Fragment-only PR checks
 
