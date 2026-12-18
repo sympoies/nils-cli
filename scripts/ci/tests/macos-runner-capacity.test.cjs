@@ -416,3 +416,99 @@ test('a prose-only merge group needs no macOS jobs', async () => {
   await assert.doesNotReject(requireMacosValidation({ ...fixture, needs, partitionsRequired: false }));
   assert.deepEqual(fixture.calls, []);
 });
+
+// Issue #4913: a self-hosted seat's job-started hook refuses a job whose
+// available memory is below the admission floor. The runner logs the refusal
+// and exits 78; the runner-injected `Set up runner` step fails after
+// `Set up job` succeeded, every user step is skipped, and only the runner's
+// post steps and the workflow's always() cleanup steps complete. Captured
+// from merge-group runs 50253603886 and 50261490589 on 2026-12-18.
+const seatSelection = ['self-hosted', 'nils-macos'];
+const admissionRefusal = 'Process completed with exit code 78.';
+const admissionAnnotations = [{ annotation_level: 'failure', message: admissionRefusal }];
+const replaceStep = (steps, name, conclusion) =>
+  steps.map(entry => (entry.name === name ? { ...entry, conclusion } : entry));
+function admissionRefused(extra = {}) {
+  const step = (number, name, conclusion) => ({ number, name, status: 'completed', conclusion });
+  return {
+    name: 'full_validation / test_macos_partition (2/2)',
+    conclusion: 'failure', status: 'completed', head_sha: sha,
+    labels: [...seatSelection], runner_id: 100, runner_name: 'nils-seat-1',
+    check_run_url: 'https://api.github.com/repos/example/project/check-runs/3',
+    steps: [
+      step(1, 'Set up job', 'success'),
+      step(2, 'Set up runner', 'failure'),
+      step(3, 'Configure gate reports', 'skipped'),
+      step(4, 'Checkout', 'skipped'),
+      step(5, 'Set up Rust', 'skipped'),
+      step(6, 'Cache cargo', 'skipped'),
+      step(7, 'Compile and lint affected packages including integration tests', 'skipped'),
+      step(8, 'Upload macOS scope and validation receipt', 'skipped'),
+      step(9, 'Set up Node.js', 'skipped'),
+      step(10, 'Set up Python for schema fixtures', 'skipped'),
+      step(11, 'Install schema fixture dependency', 'skipped'),
+      step(12, 'Install bash + ripgrep + tmux', 'skipped'),
+      step(13, 'Install cargo-nextest + cargo-llvm-cov', 'skipped'),
+      step(14, 'Nextest partition (instrumented)', 'skipped'),
+      step(15, 'Upload partition LCOV', 'skipped'),
+      step(16, 'Cleanup coverage outputs (avoid bloating cache)', 'success'),
+      step(17, 'Locate JUnit report', 'success'),
+      step(18, 'Publish JUnit report', 'skipped'),
+      step(19, 'Upload JUnit XML', 'skipped'),
+      step(20, 'Complete runner', 'success'),
+      step(21, 'Complete job', 'success'),
+    ],
+    annotations: [...admissionAnnotations],
+    ...extra,
+  };
+}
+
+test('an admission-floor refusal at the runner set-up step schedules the retry wave', async () => {
+  const fixture = apiFixture([admissionRefused()], admissionAnnotations);
+  await reportMacosCapacity({ ...fixture, runner: JSON.stringify(seatSelection), partitions: [2] });
+  assert.deepEqual(fixture.outputs.retry_partitions, [2]);
+  assert.match(fixture.summary, /runner admission rejection/);
+  assert.deepEqual(fixture.errors, []);
+});
+
+test('the same refusal annotation on a hosted job is not retried', async () => {
+  const hosted = admissionRefused({ labels: ['macos-15'], runner_id: 12, runner_name: 'assigned-runner' });
+  const fixture = apiFixture([hosted], admissionAnnotations);
+  await reportMacosCapacity({ ...fixture, partitions: [2] });
+  assert.deepEqual(fixture.outputs.retry_partitions, []);
+  assert.match(fixture.errors[0], /required macOS jobs did not pass/);
+});
+
+test('a failed user step on the seat is not retried', async () => {
+  const steps = replaceStep(replaceStep(admissionRefused().steps, 'Set up runner', 'success'),
+    'Nextest partition (instrumented)', 'failure');
+  const fixture = apiFixture([admissionRefused({ steps })], admissionAnnotations);
+  await reportMacosCapacity({ ...fixture, runner: JSON.stringify(seatSelection), partitions: [2] });
+  assert.deepEqual(fixture.outputs.retry_partitions, []);
+  assert.match(fixture.errors[0], /required macOS jobs did not pass/);
+});
+
+test('only the complete admission-refusal signature on a self-hosted job is retryable', () => {
+  const base = admissionRefused();
+  for (const change of [
+    { conclusion: 'cancelled' }, { conclusion: 'success' }, { conclusion: 'timed_out' },
+    // No failed step at all, a user step that ran, and a second failure.
+    { steps: replaceStep(base.steps, 'Set up runner', 'success') },
+    { steps: replaceStep(base.steps, 'Checkout', 'success') },
+    { steps: replaceStep(base.steps, 'Cleanup coverage outputs (avoid bloating cache)', 'failure') },
+    // The refusal annotation only ever comes from a self-hosted seat's hook.
+    { labels: ['macos-15'] }, { labels: ['ubuntu-latest'] },
+    { annotations: [] },
+    { annotations: [{ annotation_level: 'notice', message: admissionRefusal }] },
+    // Exact full-message comparison, never a loose substring match:
+    { annotations: [{ annotation_level: 'failure', message: 'Process completed with exit code 78' }] },
+    { annotations: [{ annotation_level: 'failure', message: 'Process completed with exit code 79.' }] },
+    { annotations: [{ annotation_level: 'failure', message: `Step aborted: ${admissionRefusal}` }] },
+    { name: 'test' },
+  ]) {
+    assert.equal(setupErrorReason([{ ...base, ...change }]), '', JSON.stringify(change));
+  }
+  const reason = setupErrorReason([base]);
+  assert.match(reason, /runner admission rejection/);
+  assert.ok(reason.includes(admissionRefusal), reason);
+});
