@@ -81,8 +81,9 @@ version is recorded as `agy_acp_version` and reported by `GET /sessions` as
 refusal reason when creation is unavailable. The reviewed agy settings admit
 `"toolPermission": "always-proceed"`. The launch uses agy's default home
 authentication and checks that `useG1Credits` is false or absent before
-launch and each prompt. The session
-record carries `agy_acp_credits: "disabled"`. Set
+launch and each prompt.
+
+The session record carries `agy_acp_credits: "disabled"`. Set
 `AGENT_SESSION_AGY_MODEL` to a model from the launch host's `agy models`
 listing to select it at launch.
 [Provider permission scopes](docs/specs/agy-provider-design.md#provider-permission-scopes).
