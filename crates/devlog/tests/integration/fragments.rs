@@ -96,9 +96,18 @@ fn new(root: &Path, title: &str, date: &str, slug: &str) {
 fn fragment_new_never_changes_shared_files_and_readers_find_it() {
     let repo = Repo::new();
     // No --slug: the opt-in writer must isolate even an ordinary invocation.
+    // Real evidence: readers refuse a fragment whose Evidence is a placeholder.
     success(
         &repo.root,
-        &["new", "--title", "Isolated change", "--date", "2020-04-20"],
+        &[
+            "new",
+            "--title",
+            "Isolated change",
+            "--date",
+            "2020-04-20",
+            "--evidence",
+            "Verified.",
+        ],
     );
     assert_eq!(repo.read("README.md"), INDEX);
     assert!(
@@ -355,6 +364,1112 @@ fn fold_validates_the_entire_set_before_writing_and_today_only_is_no_op() {
     assert_eq!(repo.read("README.md"), INDEX);
 }
 #[test]
+fn check_and_fold_refuse_placeholder_evidence_fragments() {
+    let repo = Repo::new();
+    // Fragments with real Evidence content pass: a top-level bullet carries
+    // the evidence item.
+    new(&repo.root, "Real", "2020-04-20", "real");
+    // A fragment whose Evidence pairs real content with an HTML comment still
+    // passes: the comment is invisible in the rendered entry, the evidence is
+    // not.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-24-commented-real.md"),
+        "## 2020-04-24 - Commented real evidence\n\
+         <!-- devlog-id: 2020-04-24-commented-real -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - Ran the gate.\n\
+         \n\
+         <!-- recorded green -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    success(&repo.root, &["check"]);
+    // `devlog new` without --evidence renders the empty required section as a
+    // `- TODO` bullet.
+    success(
+        &repo.root,
+        &[
+            "new",
+            "--title",
+            "Placeholder",
+            "--date",
+            "2020-04-21",
+            "--slug",
+            "placeholder",
+        ],
+    );
+    // A hand-written fragment can leave the required section empty.
+    std::fs::write(
+        repo.root.join("docs/devlog/pending/2020-04-22-empty.md"),
+        "## 2020-04-22 - Empty evidence\n\
+         <!-- devlog-id: 2020-04-22-empty -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    // Under the strict Evidence contract a fenced block is not an evidence
+    // item: the fragment whose Evidence is only a fenced block of recorded
+    // output is refused like every other section without a qualifying line.
+    std::fs::write(
+        repo.root.join("docs/devlog/pending/2020-04-23-fenced.md"),
+        "## 2020-04-23 - Fenced evidence\n\
+         <!-- devlog-id: 2020-04-23-fenced -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         ```text\n\
+         149 passed; 0 failed\n\
+         ```\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    // Review findings on the first generation: a `TODO` bullet plus an HTML
+    // comment, an Evidence section that is only an HTML comment, and an
+    // ordered `1. TODO` item are all placeholder shapes. Comments are invisible
+    // in the rendered entry, and an ordered marker still carries the same
+    // placeholder.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-25-comment-after-todo.md"),
+        "## 2020-04-25 - Comment after TODO\n\
+         <!-- devlog-id: 2020-04-25-comment-after-todo -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - TODO\n\
+         \n\
+         <!-- looks like evidence but is invisible -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-26-comment-only.md"),
+        "## 2020-04-26 - Comment only evidence\n\
+         <!-- devlog-id: 2020-04-26-comment-only -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-27-ordered-todo.md"),
+        "## 2020-04-27 - Ordered TODO\n\
+         <!-- devlog-id: 2020-04-27-ordered-todo -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         1. TODO\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    // Both placeholder shapes are refused by the ordinary check ...
+    let out = run(&repo.root, true, &["--format", "json", "check"]);
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-21-placeholder.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-22-empty.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-25-comment-after-todo.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-26-comment-only.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-27-ordered-todo.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-23-fenced.md",
+    );
+    // ... and by the PR ownership gate.
+    let out = run(
+        &repo.root,
+        true,
+        &[
+            "--format",
+            "json",
+            "check",
+            "--base",
+            "main",
+            "--fragments-only",
+        ],
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-21-placeholder.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-27-ordered-todo.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-23-fenced.md",
+    );
+    // The whole set is refused before any fold write: no month file appears and
+    // every fragment, including the valid one, stays pending.
+    assert_eq!(run(&repo.root, true, &["fold"]).status.code(), Some(65));
+    assert!(!repo.root.join("docs/devlog/2020-04.md").exists());
+    assert!(
+        repo.root
+            .join("docs/devlog/pending/2020-04-20-real.md")
+            .exists()
+    );
+    assert_eq!(repo.read("README.md"), INDEX);
+}
+#[test]
+fn fold_refuses_each_new_placeholder_shape_until_its_evidence_is_real() {
+    let repo = Repo::new();
+    new(&repo.root, "Real", "2020-04-20", "real");
+    // The three placeholder shapes from the first review round. Fold loads the
+    // same fragments the check refuses, so each shape must be refused here by
+    // name, not merely absent from a passing check.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-25-comment-after-todo.md"),
+        "## 2020-04-25 - Comment after TODO\n\
+         <!-- devlog-id: 2020-04-25-comment-after-todo -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - TODO\n\
+         \n\
+         <!-- looks like evidence but is invisible -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-26-comment-only.md"),
+        "## 2020-04-26 - Comment only evidence\n\
+         <!-- devlog-id: 2020-04-26-comment-only -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-27-ordered-todo.md"),
+        "## 2020-04-27 - Ordered TODO\n\
+         <!-- devlog-id: 2020-04-27-ordered-todo -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         1. TODO\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    // Fold refuses the set and names the first offending fragment.
+    let out = run(&repo.root, true, &["fold"]);
+    assert_eq!(out.status.code(), Some(65));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("2020-04-25-comment-after-todo.md"),
+        "fold refusal should name the first placeholder: {stderr}"
+    );
+    assert!(
+        !repo.root.join("docs/devlog/2020-04.md").exists(),
+        "a refused fold must not write a month file"
+    );
+    // Repairing the first shape moves the refusal to the next one.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-25-comment-after-todo.md"),
+        "## 2020-04-25 - Comment after TODO\n\
+         <!-- devlog-id: 2020-04-25-comment-after-todo -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - Ran the gate.\n\
+         \n\
+         <!-- recorded green -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    let out = run(&repo.root, true, &["fold"]);
+    assert_eq!(out.status.code(), Some(65));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("2020-04-26-comment-only.md"),
+        "fold refusal should move to the second placeholder: {stderr}"
+    );
+    // ... and again to the third.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-26-comment-only.md"),
+        "## 2020-04-26 - Comment only evidence\n\
+         <!-- devlog-id: 2020-04-26-comment-only -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - Ran the check.\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    let out = run(&repo.root, true, &["fold"]);
+    assert_eq!(out.status.code(), Some(65));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("2020-04-27-ordered-todo.md"),
+        "fold refusal should move to the ordered placeholder: {stderr}"
+    );
+    // With every fragment carrying real evidence, fold succeeds and writes the
+    // month file.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-27-ordered-todo.md"),
+        "## 2020-04-27 - Ordered TODO\n\
+         <!-- devlog-id: 2020-04-27-ordered-todo -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - Ran the fold.\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    success(&repo.root, &["fold"]);
+    assert!(repo.root.join("docs/devlog/2020-04.md").exists());
+}
+#[test]
+fn check_and_fold_refuse_comment_only_list_items() {
+    let repo = Repo::new();
+    // Fragments with real evidence pass while the placeholder set below is
+    // absent.
+    new(&repo.root, "Real", "2020-04-20", "real");
+    success(&repo.root, &["check"]);
+    // Review finding F1: a comment-only Evidence bullet leaves a bare list
+    // marker once the comment is stripped. The marker is not evidence, so
+    // every marker shape the scanner treats as a list item is refused like an
+    // empty section.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-28-comment-item-dash.md"),
+        "## 2020-04-28 - Comment item dash\n\
+         <!-- devlog-id: 2020-04-28-comment-item-dash -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-29-comment-item-star.md"),
+        "## 2020-04-29 - Comment item star\n\
+         <!-- devlog-id: 2020-04-29-comment-item-star -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         * <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-30-comment-item-ordered.md"),
+        "## 2020-04-30 - Comment item ordered\n\
+         <!-- devlog-id: 2020-04-30-comment-item-ordered -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         1. <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    // The check refuses every bare-marker shape by name ...
+    let out = run(&repo.root, true, &["--format", "json", "check"]);
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-28-comment-item-dash.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-29-comment-item-star.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-04-30-comment-item-ordered.md",
+    );
+    // ... and so does the fold, which names the first offending fragment and
+    // writes no month file.
+    let out = run(&repo.root, true, &["fold"]);
+    assert_eq!(out.status.code(), Some(65));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("2020-04-28-comment-item-dash.md"),
+        "fold refusal should name the first bare marker: {stderr}"
+    );
+    assert!(
+        !repo.root.join("docs/devlog/2020-04.md").exists(),
+        "a refused fold must not write a month file"
+    );
+}
+#[test]
+fn check_and_fold_accept_fenced_comment_example_before_evidence() {
+    let repo = Repo::new();
+    // The writer seeds docs/devlog/pending so the hand-written fragment below
+    // has a directory to land in.
+    new(&repo.root, "Real", "2020-04-20", "real");
+    // Review finding F3: a fenced example under Why / context quotes a literal
+    // comment opener. The delimiters inside the fence are example content, not
+    // comment spans, so the scan keeps them and the real Evidence below the
+    // fence still reads as content.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-04-28-fenced-example.md"),
+        "## 2020-04-28 - Fenced comment example\n\
+         <!-- devlog-id: 2020-04-28-fenced-example -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed. The refused shape, quoted as an example:\n\
+         \n\
+         ~~~html\n\
+         <!-- recorded nothing\n\
+         ~~~\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - Ran the gate.\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    success(&repo.root, &["check"]);
+    success(&repo.root, &["fold"]);
+    assert!(repo.root.join("docs/devlog/2020-04.md").exists());
+}
+#[test]
+fn check_and_fold_refuse_indented_comment_only_list_items() {
+    let repo = Repo::new();
+    // Fragments with real evidence pass while the placeholder set below is
+    // absent.
+    new(&repo.root, "Real", "2020-04-20", "real");
+    success(&repo.root, &["check"]);
+    // Review round three: comment removal can leave an indented list marker
+    // ("  - ", "\t- "), and the marker strip missed the indentation, so a
+    // comment-only bullet at any indent read as content. Every marker shape
+    // the scanner treats as a list item is refused at any indentation, spaces
+    // or tabs, like an empty section. The fixture strings use \x20 escapes
+    // because Rust line continuations remove source indentation.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-01-comment-item-indent-dash.md"),
+        "## 2020-05-01 - Comment item indent dash\n\
+         <!-- devlog-id: 2020-05-01-comment-item-indent-dash -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         \x20\x20- <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-02-comment-item-indent-tab.md"),
+        "## 2020-05-02 - Comment item indent tab\n\
+         <!-- devlog-id: 2020-05-02-comment-item-indent-tab -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         \t- <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-03-comment-item-indent-star.md"),
+        "## 2020-05-03 - Comment item indent star\n\
+         <!-- devlog-id: 2020-05-03-comment-item-indent-star -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         \x20\x20* <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-04-comment-item-indent-plus.md"),
+        "## 2020-05-04 - Comment item indent plus\n\
+         <!-- devlog-id: 2020-05-04-comment-item-indent-plus -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         \x20\x20+ <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-05-comment-item-indent-ordered.md"),
+        "## 2020-05-05 - Comment item indent ordered\n\
+         <!-- devlog-id: 2020-05-05-comment-item-indent-ordered -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         \x20\x20\x201. <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    // The check refuses every indented bare-marker shape by name ...
+    let out = run(&repo.root, true, &["--format", "json", "check"]);
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-05-01-comment-item-indent-dash.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-05-02-comment-item-indent-tab.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-05-03-comment-item-indent-star.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-05-04-comment-item-indent-plus.md",
+    );
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-05-05-comment-item-indent-ordered.md",
+    );
+    // ... and so does the fold, which names the first offending fragment and
+    // writes no month file.
+    let out = run(&repo.root, true, &["fold"]);
+    assert_eq!(out.status.code(), Some(65));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("2020-05-01-comment-item-indent-dash.md"),
+        "fold refusal should name the first indented marker: {stderr}"
+    );
+    assert!(
+        !repo.root.join("docs/devlog/2020-04.md").exists(),
+        "a refused fold must not write a month file"
+    );
+    assert!(
+        !repo.root.join("docs/devlog/2020-05.md").exists(),
+        "a refused fold must not write a month file"
+    );
+}
+#[test]
+fn check_and_fold_refuse_indented_comment_only_items_with_crlf() {
+    let repo = Repo::new();
+    new(&repo.root, "Real", "2020-04-20", "real");
+    success(&repo.root, &["check"]);
+    // Sibling sweep: the same indented comment-only bullet with CRLF line
+    // endings. The carriage return stays at the line end after comment
+    // removal, and the marker strip and trim must still read the line as
+    // empty.
+    let fragment = "## 2020-05-07 - Comment item indent crlf\n\
+         <!-- devlog-id: 2020-05-07-comment-item-indent-crlf -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         \x20\x20- <!-- recorded nothing -->\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n";
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-07-comment-item-indent-crlf.md"),
+        fragment.replace('\n', "\r\n"),
+    )
+    .unwrap();
+    let out = run(&repo.root, true, &["--format", "json", "check"]);
+    assert_problem(
+        &out,
+        "invalid-fragment",
+        "docs/devlog/pending/2020-05-07-comment-item-indent-crlf.md",
+    );
+    let out = run(&repo.root, true, &["fold"]);
+    assert_eq!(out.status.code(), Some(65));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("2020-05-07-comment-item-indent-crlf.md"),
+        "fold refusal should name the CRLF fragment: {stderr}"
+    );
+    assert!(
+        !repo.root.join("docs/devlog/2020-04.md").exists(),
+        "a refused fold must not write a month file"
+    );
+    assert!(
+        !repo.root.join("docs/devlog/2020-05.md").exists(),
+        "a refused fold must not write a month file"
+    );
+}
+#[test]
+fn check_and_fold_accept_nested_list_evidence() {
+    let repo = Repo::new();
+    new(&repo.root, "Real", "2020-04-20", "real");
+    // Positive nested-list case retained by the review: a nested bullet with
+    // real content is evidence, and the indentation-tolerant marker strip
+    // must not turn it into an empty section.
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending/2020-05-08-nested-list-evidence.md"),
+        "## 2020-05-08 - Nested list evidence\n\
+         <!-- devlog-id: 2020-05-08-nested-list-evidence -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         - Needed.\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         - Ran the gate.\n\
+         \x20\x20- Nested detail with real content.\n\
+         \n\
+         ### Links\n\
+         \n\
+         - <https://example.invalid>\n",
+    )
+    .unwrap();
+    success(&repo.root, &["check"]);
+    success(&repo.root, &["fold"]);
+    assert!(repo.root.join("docs/devlog/2020-04.md").exists());
+    assert!(repo.root.join("docs/devlog/2020-05.md").exists());
+}
+// The strict Evidence contract, enumerated once: every shape below is a row
+// here, tested in both check and fold, so a sibling shape cannot hide between
+// rounds. The production rule lives in `crate::entry::evidence_is_placeholder`;
+// the rows are the contract.
+
+/// One row of the Evidence shape table: a fragment whose Why / context and
+/// Evidence bodies are given, and whether the shape carries real evidence.
+struct EvidenceShape {
+    /// Fragment slug; also the filename stem and the devlog-id.
+    slug: &'static str,
+    /// Why / context body; may quote delimiters as examples.
+    why: &'static str,
+    /// Evidence body; the judged section.
+    evidence: &'static str,
+    /// Write the fragment with CRLF line endings.
+    crlf: bool,
+    /// Include the optional Links section after Evidence. False leaves
+    /// Evidence as the last section, so the entry-text right trim applies to
+    /// its final line.
+    links: bool,
+    /// True: the shape carries real evidence (check and fold pass, the month
+    /// files are written). False: placeholder (both refuse, no month file).
+    accept: bool,
+}
+
+const NEEDED: &str = "- Needed.";
+
+fn fragment_body(slug: &str, why: &str, evidence: &str, links: bool) -> String {
+    let date = &slug[..10];
+    let title = &slug[11..];
+    let tail = if links {
+        "### Links\n\n- <https://example.invalid>\n"
+    } else {
+        ""
+    };
+    format!(
+        "## {date} - {title}\n\
+         <!-- devlog-id: {slug} -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         {why}\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         {evidence}\n\
+         \n\
+         {tail}"
+    )
+}
+
+fn run_evidence_shape(shape: &EvidenceShape) {
+    let repo = Repo::new();
+    new(&repo.root, "Real", "2020-04-20", "real");
+    success(&repo.root, &["check"]);
+    let filename = format!("{}.md", shape.slug);
+    let mut body = fragment_body(shape.slug, shape.why, shape.evidence, shape.links);
+    if shape.crlf {
+        body = body.replace('\n', "\r\n");
+    }
+    std::fs::write(repo.root.join("docs/devlog/pending").join(&filename), body).unwrap();
+    if shape.accept {
+        let out = run(&repo.root, true, &["check"]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "check must accept {}: {}{}",
+            shape.slug,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        let out = run(&repo.root, true, &["fold"]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "fold must accept {}: {}{}",
+            shape.slug,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(
+            repo.root.join("docs/devlog/2020-04.md").exists(),
+            "the seeded fragment must fold: {}",
+            shape.slug
+        );
+        assert!(
+            repo.root
+                .join(format!("docs/devlog/{}.md", &shape.slug[..7]))
+                .exists(),
+            "accepted shape {} must fold into its month file",
+            shape.slug
+        );
+    } else {
+        let out = run(&repo.root, true, &["--format", "json", "check"]);
+        assert_problem(
+            &out,
+            "invalid-fragment",
+            &format!("docs/devlog/pending/{filename}"),
+        );
+        let out = run(&repo.root, true, &["fold"]);
+        assert_eq!(
+            out.status.code(),
+            Some(65),
+            "fold must refuse the placeholder shape {}",
+            shape.slug
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(
+            stderr.contains(&filename),
+            "fold refusal should name {}: {stderr}",
+            shape.slug
+        );
+        assert!(
+            !repo.root.join("docs/devlog/2020-04.md").exists()
+                && !repo.root.join("docs/devlog/2020-05.md").exists(),
+            "a refused fold must not write a month file"
+        );
+    }
+}
+
+macro_rules! evidence_shape_tests {
+    ($($test:ident => $shape:expr;)*) => {
+        $(
+            #[test]
+            fn $test() {
+                run_evidence_shape(&$shape);
+            }
+        )*
+    };
+}
+
+evidence_shape_tests! {
+    // Refused shapes: no top-level "- " line whose text, after complete
+    // same-line comment removal and multi-line comment-block blanking, is
+    // non-empty and not a placeholder token (TODO, TBD, n/a, -, >,
+    // case-insensitive).
+    evidence_shape_refuses_empty_section => EvidenceShape { slug: "2020-05-01-empty-section", why: NEEDED, evidence: "", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_dash_space_todo => EvidenceShape { slug: "2020-05-02-dash-space-todo", why: NEEDED, evidence: "- TODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_ordered_dot_todo => EvidenceShape { slug: "2020-05-03-ordered-dot-todo", why: NEEDED, evidence: "1. TODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_ordered_paren_todo => EvidenceShape { slug: "2020-05-04-ordered-paren-todo", why: NEEDED, evidence: "2) TODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_comment_dash_space => EvidenceShape { slug: "2020-05-05-comment-dash-space", why: NEEDED, evidence: "- <!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_comment_indent_spaces => EvidenceShape { slug: "2020-05-06-comment-indent-spaces", why: NEEDED, evidence: "\x20\x20- <!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_comment_indent_tab => EvidenceShape { slug: "2020-05-07-comment-indent-tab", why: NEEDED, evidence: "\t- <!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    // Generation 4 F1: a tab after the marker, and a bare marker at the end
+    // of the section (the document trim turns a trailing "- " into "-").
+    evidence_shape_refuses_comment_dash_tab => EvidenceShape { slug: "2020-05-08-comment-dash-tab", why: NEEDED, evidence: "\x20\x20-\t<!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_star_tab_todo => EvidenceShape { slug: "2020-05-09-star-tab-todo", why: NEEDED, evidence: "*\tTODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_plus_tab_todo => EvidenceShape { slug: "2020-05-10-plus-tab-todo", why: NEEDED, evidence: "+\tTODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_bare_dash_trailing_space => EvidenceShape { slug: "2020-05-11-bare-dash-trailing-space", why: NEEDED, evidence: "- ", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_bare_dash => EvidenceShape { slug: "2020-05-12-bare-dash", why: NEEDED, evidence: "-", crlf: false, accept: false, links: true };
+    // Generation 4 F1 prose: a blockquote marker left after comment removal
+    // or around a TODO bullet.
+    evidence_shape_refuses_blockquote_comment => EvidenceShape { slug: "2020-05-13-blockquote-comment", why: NEEDED, evidence: "> <!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_blockquote_todo => EvidenceShape { slug: "2020-05-14-blockquote-todo", why: NEEDED, evidence: "> - TODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_comment_dash_tab_crlf => EvidenceShape { slug: "2020-05-15-comment-dash-tab-crlf", why: NEEDED, evidence: "\x20\x20-\t<!-- recorded nothing -->", crlf: true, accept: false, links: true };
+    // A comment removal that leaves a bare marker (no space was ever there)
+    // reads as an empty bullet under the end-of-line rule.
+    evidence_shape_refuses_comment_dash_nospace => EvidenceShape { slug: "2020-05-16-comment-dash-nospace", why: NEEDED, evidence: "-<!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    // Ordered markers with a tab separator and a bare ordered marker.
+    evidence_shape_refuses_ordered_tab_todo => EvidenceShape { slug: "2020-05-17-ordered-tab-todo", why: NEEDED, evidence: "1.\tTODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_ordered_bare_eof => EvidenceShape { slug: "2020-05-18-ordered-bare-eof", why: NEEDED, evidence: "1.", crlf: false, accept: false, links: true };
+    // The strict rule judges only Evidence lines; an unterminated comment
+    // under Why is Why prose and cannot hide the Evidence below it.
+    evidence_shape_accepts_real_unterminated_comment => EvidenceShape { slug: "2020-05-19-real-unterminated-comment", why: "- Needed. <!-- opened here and never closes", evidence: "- Ran the gate.", crlf: false, accept: true, links: true };
+    // Mixed leading whitespace with a space after the marker (round three).
+    evidence_shape_refuses_mixed_indent_space_marker => EvidenceShape { slug: "2020-05-20-mixed-indent-space-marker", why: NEEDED, evidence: "\x20\x20\t- <!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    // Accepted shapes: real evidence under the grammar.
+    evidence_shape_accepts_real_evidence => EvidenceShape { slug: "2020-05-21-real-evidence", why: NEEDED, evidence: "- Ran the gate.", crlf: false, accept: true, links: true };
+    evidence_shape_accepts_fenced_opener_under_why => EvidenceShape { slug: "2020-05-22-fenced-opener-under-why", why: "- Needed. The refused shape, quoted as an example:\n\n~~~html\n<!-- recorded nothing\n~~~", evidence: "- Ran the gate.", crlf: false, accept: true, links: true };
+    // Generation 4 F4: an inline code span quoting the comment opener is an
+    // example, not a live span; the real Evidence below stays visible.
+    evidence_shape_accepts_inline_opener_under_why => EvidenceShape { slug: "2020-05-23-inline-opener-under-why", why: "- Needed. The parser recognizes the `<!--` opener.", evidence: "- Ran the gate.", crlf: false, accept: true, links: true };
+    evidence_shape_accepts_nested_list_detail => EvidenceShape { slug: "2020-05-24-nested-list-detail", why: NEEDED, evidence: "- Ran the gate.\n\x20\x20- Nested detail with real content.", crlf: false, accept: true, links: true };
+    // Under the strict rule only top-level "- " lines count: a fenced block
+    // and a blockquoted bullet are not evidence items, so a section holding
+    // only them carries no qualifying line.
+    evidence_shape_refuses_indented_fence_evidence => EvidenceShape { slug: "2020-05-25-indented-fence-evidence", why: NEEDED, evidence: "\x20\x20```text\ngate output line\n\x20\x20```", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_blockquote_real => EvidenceShape { slug: "2020-05-26-blockquote-real", why: NEEDED, evidence: "> - Ran the gate.", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_fenced_todo_in_evidence => EvidenceShape { slug: "2020-05-27-fenced-todo-in-evidence", why: NEEDED, evidence: "```text\n- TODO\n```", crlf: false, accept: false, links: true };
+    // Links is optional, so Evidence can be the last section; the entry text
+    // is right-trimmed when parsed, so a fragment ending in "- " ends in a
+    // bare dash. The end-of-line marker rule must catch it.
+    evidence_shape_refuses_bare_dash_at_eof => EvidenceShape { slug: "2020-05-28-bare-dash-at-eof", why: NEEDED, evidence: "- ", crlf: false, accept: false, links: false };
+    // Generation 5 F1 shapes under the strict rule: a comment removal that
+    // leaves exactly a placeholder token (`>`, `-`) reads as a placeholder,
+    // while the rule does not recurse into quote or marker prefixes, so a
+    // residue that is not exactly a placeholder token still qualifies.
+    evidence_shape_refuses_marker_quote_comment => EvidenceShape { slug: "2020-05-29-marker-quote-comment", why: NEEDED, evidence: "- > <!-- hidden -->", crlf: false, accept: false, links: true };
+    evidence_shape_accepts_marker_quote_todo => EvidenceShape { slug: "2020-05-30-marker-quote-todo", why: NEEDED, evidence: "- > TODO", crlf: false, accept: true, links: true };
+    evidence_shape_refuses_nested_marker_comment => EvidenceShape { slug: "2020-05-31-nested-marker-comment", why: NEEDED, evidence: "- - <!-- hidden -->", crlf: false, accept: false, links: true };
+    // The control for the above: a nested bullet with real content still
+    // counts as evidence. Rows past May 31 move into April so every slug
+    // carries a real calendar date.
+    evidence_shape_accepts_nested_real_item => EvidenceShape { slug: "2020-04-21-nested-real-item", why: NEEDED, evidence: "- - Ran the gate.", crlf: false, accept: true, links: true };
+    // Generation 5 F4: a fence closed by a longer run, a stray double-backtick
+    // run, and ticks inside comments must not break the inline-code matching;
+    // A and B stay accepted (the quoted opener is literal), C is refused (both
+    // comments are removed and nothing else remains).
+    evidence_shape_accepts_fence_closed_by_longer_run => EvidenceShape { slug: "2020-04-22-fence-longer-close", why: "```text\nexample\n````\n\n- Use `<!--`.", evidence: "- Ran tests.", crlf: false, accept: true, links: true };
+    evidence_shape_accepts_stray_double_run => EvidenceShape { slug: "2020-04-23-stray-double-run", why: "- Stray `` followed by `<!--`.", evidence: "- Ran tests.", crlf: false, accept: true, links: true };
+    evidence_shape_refuses_comment_containing_tick => EvidenceShape { slug: "2020-04-24-comment-with-tick", why: NEEDED, evidence: "- <!-- ` -->\n- <!-- ` -->", crlf: false, accept: false, links: true };
+    // Dangling openers: text before an unterminated "<!--" on the same line
+    // is visible text and counts; from the opener on, the line is the start
+    // of a multi-line comment and does not count.
+    evidence_shape_accepts_visible_text_before_dangling_opener => EvidenceShape { slug: "2020-04-25-dangling-visible", why: NEEDED, evidence: "- Visible text before <!-- opens a comment that never closes", crlf: false, accept: true, links: true };
+    evidence_shape_refuses_dangling_opener_only => EvidenceShape { slug: "2020-04-26-dangling-only", why: NEEDED, evidence: "- <!-- opens a comment that never closes", crlf: false, accept: false, links: true };
+    // Generation 6 F1: a complete multi-line comment block hides its interior
+    // lines. The "- " line between "<!--" and "-->" is comment content, not an
+    // evidence item, so the section carries no qualifying line and is refused.
+    evidence_shape_refuses_comment_block_interior => EvidenceShape { slug: "2020-04-27-comment-block-interior", why: NEEDED, evidence: "<!--\n- Ran the gate.\n-->", crlf: false, accept: false, links: true };
+    // The accept side of generation 6 F1: the block hides its interior lines
+    // only; a real bullet after the closer is scannable again and qualifies.
+    evidence_shape_accepts_real_item_after_comment_block => EvidenceShape { slug: "2020-04-28-hidden-then-real", why: NEEDED, evidence: "<!--\n- Hidden bullet.\n-->\n- Ran the gate.", crlf: false, accept: true, links: true };
+    // Generation 8: two complete comment blocks sharing a boundary line. The
+    // first block ends mid-line at "-->"; the " <!--" after it opens a second
+    // block whose closer is two lines later, so the hidden bullet between
+    // them is comment content and the section carries no qualifying line.
+    evidence_shape_refuses_shared_boundary_comment_blocks => EvidenceShape { slug: "2020-06-01-shared-boundary-blocks", why: NEEDED, evidence: "<!--\n--> <!--\n- Ran the gate.\n-->", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_hidden_boundary_bullet => EvidenceShape { slug: "2020-04-29-hidden-boundary-bullet", why: NEEDED, evidence: "<!--\n- Hidden --> <!--\n-->", crlf: false, accept: false, links: true };
+}
+
+#[test]
+fn evidence_refusal_names_the_required_format() {
+    let repo = Repo::new();
+    new(&repo.root, "Real", "2020-04-20", "real");
+    success(&repo.root, &["check"]);
+    let slug = "2020-05-27-message-format";
+    let body = fragment_body(slug, NEEDED, "- TODO", true);
+    std::fs::write(
+        repo.root
+            .join("docs/devlog/pending")
+            .join(format!("{slug}.md")),
+        body,
+    )
+    .unwrap();
+    let out = run(&repo.root, true, &["--format", "json", "check"]);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let detail = json["error"]["details"]["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["kind"] == "invalid-fragment")
+        .map(|p| p["detail"].as_str().unwrap_or_default())
+        .unwrap_or_default()
+        .to_string();
+    let missing: Vec<&str> = [
+        "top-level '- '",
+        "TODO, TBD, n/a",
+        "record the validation actually run",
+    ]
+    .into_iter()
+    .filter(|phrase| !detail.contains(phrase))
+    .collect();
+    assert_eq!(
+        missing,
+        Vec::<&str>::new(),
+        "the refusal must name the required format; detail: {detail}"
+    );
+}
+
+#[test]
 fn merge_keeps_one_sided_corrections_and_refuses_incompatible_corrections() {
     let repo = Repo::new();
     new(&repo.root, "Original", "2020-04-20", "original");
@@ -554,13 +1669,15 @@ fn assert_problem(out: &Output, kind: &str, path: &str) {
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["schema_version"], "cli.devlog.check.v1");
     assert_eq!(json["ok"], false);
-    assert!(
-        json["error"]["details"]["problems"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["kind"] == kind && p["path"] == path),
-        "{json}"
+    let matching = json["error"]["details"]["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["kind"] == kind && p["path"] == path)
+        .count();
+    assert_eq!(
+        matching, 1,
+        "expected exactly one {kind} problem for {path}, got: {json}"
     );
 }
 
