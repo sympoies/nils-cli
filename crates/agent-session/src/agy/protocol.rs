@@ -39,6 +39,14 @@ pub(super) fn invalid_frame() -> CliError {
     )
 }
 
+pub(super) fn not_logged_in() -> CliError {
+    CliError::data(
+        "agy-not-logged-in",
+        "agy is not logged in; sign in with agy on this host, then start the session again",
+        None,
+    )
+}
+
 pub(super) fn identity_unverified() -> CliError {
     CliError::data(
         "agy-acp-identity-unverified",
@@ -419,10 +427,19 @@ async fn request(
                 .and_then(|message| message.remove("result"))
                 .filter(Value::is_object)
                 .ok_or_else(invalid_frame);
+        } else if message["id"].as_u64() == Some(id) && authentication_required(&message["error"]) {
+            return Err(not_logged_in());
         } else {
             return Err(invalid_frame());
         }
     }
+}
+
+/// agy 1.6.0 without a usable unified login answers `session/new` with exactly
+/// this JSON-RPC error. Any other error stays an invalid frame.
+fn authentication_required(error: &Value) -> bool {
+    error["code"].as_i64() == Some(-32000)
+        && error["message"].as_str() == Some("Authentication required")
 }
 
 /// A model set the session answers with a JSON-RPC error is unverified; a

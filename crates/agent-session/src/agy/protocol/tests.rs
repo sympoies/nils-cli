@@ -246,3 +246,52 @@ async fn autonomous_repair_retains_the_receipt_turn_of_a_partial_frame() {
     assert_eq!(received.turn, None);
     assert_eq!(received.message["id"], 1);
 }
+
+/// agy 1.6.0 without a usable login answers `session/new` with this JSON-RPC
+/// error after a normal `initialize` result (captured from `agy acp` under an
+/// empty HOME).
+#[tokio::test]
+async fn unauthenticated_session_new_is_a_not_logged_in_refusal() {
+    let frames = concat!(
+        r#"{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.6.0"},"authMethods":[{"id":"oauth-personal","name":"Continue with Google"}]},"id":1}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","error":{"code":-32000,"message":"Authentication required"},"id":2}"#,
+        "\n",
+    );
+    let mut provider_input = Vec::new();
+    let error = handshake(
+        &mut provider_input,
+        &mut BufReader::new(frames.as_bytes()),
+        &Policy::deny_all(),
+        "/example/workspace",
+        None,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(error.code(), "agy-not-logged-in");
+}
+
+#[tokio::test]
+async fn other_provider_errors_stay_invalid_frames() {
+    for error in [
+        r#"{"code":-32000,"message":"Something else"}"#,
+        r#"{"code":-32603,"message":"Authentication required"}"#,
+    ] {
+        let frames = format!(
+            "{{\"jsonrpc\":\"2.0\",\"result\":{{\"protocolVersion\":1}},\"id\":1}}\n{{\"jsonrpc\":\"2.0\",\"error\":{error},\"id\":2}}\n"
+        );
+        let mut provider_input = Vec::new();
+        let result = handshake(
+            &mut provider_input,
+            &mut BufReader::new(frames.as_bytes()),
+            &Policy::deny_all(),
+            "/example/workspace",
+            None,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(result.code(), "agy-acp-invalid-frame");
+    }
+}
