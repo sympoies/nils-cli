@@ -31,8 +31,8 @@ pub fn is_required_section(label: &str) -> bool {
     REQUIRED_SECTIONS.contains(&label)
 }
 
-/// Whether an entry's `Evidence` section is an unfilled placeholder: empty, or
-/// carrying only `TODO` bullets.
+/// Whether an entry's `Evidence` section carries no evidence item under the
+/// strict Evidence contract.
 ///
 /// [`Entry::render`] emits a `TODO` bullet for an empty required section as a
 /// visible gap marker. Two of those placeholders reached the v1.46.4 release
@@ -41,244 +41,90 @@ pub fn is_required_section(label: &str) -> bool {
 /// history is immutable and is not re-checked: corrections for it are new
 /// entries.
 ///
-/// The marker and comment grammar is enumerated here once, and every shape is
-/// a row of the table-driven integration tests (`evidence_shape_*`), each
-/// exercised in both `check` and `fold`:
+/// The contract is deliberately strict so one rule decides every shape and no
+/// enumeration of scanner corner cases is needed. An Evidence item is:
 ///
-/// - An unordered marker is `-`, `*`, or `+` followed by a space, a tab, or
-///   the end of the line; an ordered marker is one or more digits followed by
-///   `.` or `)`. A marker with nothing after it — at the end of the line, or
-///   at the end of the entry text, which the parser right-trims — is an empty
-///   bullet, not evidence.
-/// - Leading indentation (spaces or tabs) before a marker is removed first;
-///   nested-list detail counts once its own content is checked.
-/// - Leading blockquote markers (`>`, repeated, with spaces or tabs) are
-///   removed before the marker strip, so a quoted bullet is judged on its own
-///   content.
-/// - An HTML comment span opens at `<!--` and closes at the first `-->`; an
-///   unclosed span runs to the end of the text. A span opens only outside a
-///   fenced block and outside an inline code span: a delimiter quoted in
-///   either stays literal and cannot hide the Evidence below it. A
-///   comment-only bullet at any marker shape, indentation, or comment
-///   placement — including a comment glued to the marker with no space —
-///   reads as empty.
-/// - Fenced content is real evidence: a fenced `TODO` is quoted content, not
-///   a placeholder bullet, and an unterminated fence masks the rest of the
-///   text.
+/// - a top-level line: `- ` (dash and space) at column 0. Nested-list detail,
+///   blockquoted bullets, ordered markers, star and plus markers, and
+///   indented bullets are not evidence items;
+/// - its remaining text, after complete same-line HTML comments (`<!-- ...`
+///   `-->`, opener and closer both on the line) are removed, is non-empty and
+///   is not exactly a placeholder token — `TODO`, `TBD`, `n/a`, `-`, or `>`,
+///   case-insensitive;
+/// - text after an unterminated `<!--` on the same line is the start of a
+///   multi-line comment and does not count, so a bullet whose visible text is
+///   only a dangling comment opener reads as empty; a stray `-->` without an
+///   opener is literal text and stays.
 ///
-/// The section is a placeholder when it carries no content at all, or when
-/// every content line is a `TODO` placeholder bullet (case-insensitive).
+/// Only structural (non-fenced) `### ` headings move the section scan, and
+/// fenced lines inside the section never carry evidence items. Everything
+/// else under `### Evidence` — nested lists, quotes, fenced blocks,
+/// multi-line comments, inline-code tricks — is ignored. The section carries
+/// no evidence item when no line qualifies, and the fragment is refused with
+/// the format named in the error. Every shape is a row of the table-driven
+/// integration tests (`evidence_shape_*`), each exercised in both `check`
+/// and `fold`.
 pub(crate) fn evidence_is_placeholder(text: &str) -> bool {
-    // Section headings inside a fenced block are prose, so the scan honors the
-    // same structural mask `check_contents` uses. Fenced lines still count as
-    // content: an Evidence section that records command output in a fence is
-    // real evidence, not an empty one. HTML comments are invisible in the
-    // rendered entry and never carry evidence, so comment spans are removed
-    // before the scan and a comment-only line reads as empty.
-    let visible = strip_html_comments(text);
-    let mask = crate::model::structural_line_mask(visible.lines());
+    // Section headings inside a fenced block are prose, so the scan honors
+    // the same structural mask `check_contents` uses. Fenced lines never
+    // carry evidence items under the strict contract.
+    let mask = crate::model::structural_line_mask(text.lines());
     let mut in_evidence = false;
-    let mut content = 0;
-    let mut placeholders = 0;
-    for (index, line) in visible.lines().enumerate() {
-        if mask[index]
-            && let Some(label) = line.strip_prefix("### ")
-        {
+    let mut items = 0;
+    for (index, line) in text.lines().enumerate() {
+        if !mask[index] {
+            continue;
+        }
+        if let Some(label) = line.strip_prefix("### ") {
             in_evidence = label.trim() == "Evidence";
             continue;
         }
         if !in_evidence {
             continue;
         }
-        // Removing a comment can leave a bare list marker, and a quoted
-        // bullet carries its quote marker: strip blockquote prefixes, then
-        // the list marker, before the empty test. The marker separator may
-        // be a space or a tab, and a marker with nothing after it — at the
-        // end of the line, or at the end of the right-trimmed entry text —
-        // is empty too, so a comment-only or quote-only bullet reads as an
-        // empty section at any indentation.
-        let line = strip_list_marker(strip_blockquote_prefixes(line.trim_start())).trim();
-        if line.is_empty() {
-            continue;
-        }
-        content += 1;
-        if mask[index] && is_todo_bullet(line) {
-            placeholders += 1;
+        if let Some(rest) = line.strip_prefix("- ") {
+            let stripped = strip_inline_comments(rest);
+            let rest = stripped.trim();
+            if !rest.is_empty() && !is_placeholder_token(rest) {
+                items += 1;
+            }
         }
     }
-    content == 0 || content == placeholders
+    items == 0
 }
 
-/// Remove every HTML comment span from `text`, keeping the rest byte for
-/// byte.
+/// The placeholder tokens a strict-contract Evidence item must not be exactly.
+const PLACEHOLDER_TOKENS: [&str; 5] = ["TODO", "TBD", "N/A", "-", ">"];
+
+/// Whether `text` is exactly one of [`PLACEHOLDER_TOKENS`], case-insensitively.
+fn is_placeholder_token(text: &str) -> bool {
+    PLACEHOLDER_TOKENS
+        .iter()
+        .any(|token| text.eq_ignore_ascii_case(token))
+}
+
+/// Remove every complete same-line HTML comment from `text`.
 ///
-/// A comment opens at `<!--` and closes at the first `-->`; an unclosed span
-/// runs to the end of the text. HTML comments never render, so an Evidence
-/// section made only of comments is empty, and a comment cannot mask a
-/// placeholder bullet. The spans are removed rather than blanked to spaces
-/// because a removed comment leaves its surrounding newlines in place, which
-/// keeps every other line's content unchanged.
-///
-/// Fences and inline code spans are identified first: a `<!--` inside either
-/// quotes the delimiters as example content and never opens a span, so an
-/// example under Why / context cannot hide the Evidence below it. A span
-/// opened outside both still runs to its `-->` across any fence or code lines
-/// it crosses, because the comment renders as nothing either way.
-fn strip_html_comments(text: &str) -> String {
-    let fences = fenced_byte_ranges(text);
-    let code = inline_code_ranges(text);
-    let bytes = text.as_bytes();
+/// A comment opens at `<!--` and closes at the first `-->`. Text after an
+/// unterminated `<!--` is the start of a multi-line comment and does not
+/// render on this line, so it is dropped too: a bullet whose visible text is
+/// only a dangling comment opener reads as empty. A stray `-->` without an
+/// opener is literal text and stays.
+fn strip_inline_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut cursor = 0;
-    let mut comment_start = 0;
-    let mut in_comment = false;
-    let mut index = 0;
-    while index < bytes.len() {
-        if in_comment {
-            if bytes[index..].starts_with(b"-->") {
-                cursor = index + 3;
-                in_comment = false;
-                index = cursor;
-                continue;
+    let mut rest = text;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        match rest[start + "<!--".len()..].find("-->") {
+            Some(end) => {
+                rest = &rest[start + "<!--".len() + end + "-->".len()..];
             }
-        } else if bytes[index..].starts_with(b"<!--")
-            && !fences
-                .iter()
-                .any(|(start, end)| *start <= index && index < *end)
-            && !code
-                .iter()
-                .any(|(start, end)| *start <= index && index < *end)
-        {
-            out.push_str(&text[cursor..index]);
-            in_comment = true;
-            comment_start = index;
-            index += 4;
-            continue;
+            // Unterminated: the rest of the line is comment start.
+            None => return out,
         }
-        index += 1;
     }
-    let tail = if in_comment {
-        comment_start
-    } else {
-        bytes.len()
-    };
-    out.push_str(&text[cursor..tail]);
+    out.push_str(rest);
     out
-}
-
-/// The byte range of every fenced block in `text`, from the first byte of
-/// the opening delimiter line up to the first byte of the line after the
-/// closing delimiter line (or the end of the text when the fence is never
-/// closed).
-///
-/// The ranges come from [`crate::model::structural_line_mask`] so every pass
-/// shares one fence rule: a delimiter quoted inside a fence is an example,
-/// and the comment scan must not read one as a live span opener.
-fn fenced_byte_ranges(text: &str) -> Vec<(usize, usize)> {
-    let mask = crate::model::structural_line_mask(text.lines());
-    let mut ranges = Vec::new();
-    let mut start = None;
-    let mut offset = 0;
-    for (index, line) in text.lines().enumerate() {
-        if !mask[index] {
-            start.get_or_insert(offset);
-        } else if let Some(begin) = start.take() {
-            ranges.push((begin, offset));
-        }
-        offset += line.len();
-        // Step over the line terminator, which `lines()` does not include.
-        if text.as_bytes().get(offset) == Some(&b'\r') {
-            offset += 1;
-        }
-        if text.as_bytes().get(offset) == Some(&b'\n') {
-            offset += 1;
-        }
-    }
-    if let Some(begin) = start {
-        ranges.push((begin, text.len()));
-    }
-    ranges
-}
-
-/// The byte range of every inline code span in `text`.
-///
-/// A span opens at a run of N backticks and closes at the next run of exactly
-/// N backticks; a run with no matching close is a literal delimiter, not a
-/// span (CommonMark). The ranges include both delimiter runs, so a `<!--`
-/// opener quoted inside a span stays literal and cannot open a live comment
-/// span that would hide the Evidence below it.
-fn inline_code_ranges(text: &str) -> Vec<(usize, usize)> {
-    let bytes = text.as_bytes();
-    let mut ranges = Vec::new();
-    let mut open: Option<(usize, usize)> = None;
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] != b'`' {
-            index += 1;
-            continue;
-        }
-        let start = index;
-        while index < bytes.len() && bytes[index] == b'`' {
-            index += 1;
-        }
-        let run = index - start;
-        match open {
-            None => open = Some((run, start)),
-            Some((open_run, open_start)) if open_run == run => {
-                ranges.push((open_start, index));
-                open = None;
-            }
-            // A run of a different length is literal content of the open
-            // span; keep scanning for the matching close.
-            Some(_) => {}
-        }
-    }
-    ranges
-}
-
-/// Whether a bullet line is exactly the `TODO` placeholder `render` emits,
-/// with an unordered (`-`, `*`, `+`) or ordered (`1.`, `2)`) list marker
-/// removed.
-fn is_todo_bullet(line: &str) -> bool {
-    let text = strip_list_marker(line);
-    text.trim().eq_ignore_ascii_case("TODO")
-}
-
-/// Remove leading blockquote markers from `line`: `>` followed by spaces or
-/// tabs, repeated for nested quotes. A quoted bullet is judged on its own
-/// content, so the quote marker must not count as evidence.
-fn strip_blockquote_prefixes(line: &str) -> &str {
-    let mut rest = line;
-    while let Some(after) = rest.strip_prefix('>') {
-        rest = after.trim_start_matches([' ', '\t']);
-    }
-    rest
-}
-
-/// Remove a leading unordered or ordered Markdown list marker from `line`.
-///
-/// An unordered marker is `-`, `*`, or `+` followed by a space, a tab, or the
-/// end of the line: `render` emits `- TODO`, but a hand-written fragment can
-/// use any of the three markers with a space or tab separator, and a bare
-/// marker at the end of the line — including at the end of the right-trimmed
-/// entry text — is an empty bullet. An ordered marker is one or more digits
-/// followed by `.` or `)`; the separator after it is optional. A marker glued
-/// to other text (`-x`) is not a list marker.
-fn strip_list_marker(line: &str) -> &str {
-    // The unordered marker bytes are ASCII, so slicing at one byte is safe.
-    if matches!(line.as_bytes().first(), Some(b'-' | b'*' | b'+')) {
-        let rest = &line[1..];
-        if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t') {
-            return rest;
-        }
-    }
-    // An ordered marker is one or more digits followed by `.` or `)`.
-    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    let marker = line.as_bytes().get(digits).copied();
-    if digits > 0 && matches!(marker, Some(b'.') | Some(b')')) {
-        return &line[digits + 1..];
-    }
-    line
 }
 
 /// A single devlog entry before it is rendered.

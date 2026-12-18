@@ -109,14 +109,15 @@ pub(crate) fn load(path: &Path) -> Result<Fragment, DevlogError> {
             "fragment entry does not satisfy the entry template",
         ));
     }
-    // The template only requires the section to exist. A fragment whose
-    // Evidence is the rendered `TODO` placeholder or empty once carried that
-    // placeholder into a release fold (#4322), so every reader refuses it here
-    // before it can merge or fold.
+    // The template only requires the section to exist. The strict Evidence
+    // contract (#4322) refuses a fragment whose Evidence carries no item: a
+    // top-level "- " line whose text, after complete same-line comments are
+    // removed, is non-empty and not exactly a placeholder token. The rendered
+    // `TODO` bullet is the shape this exists to catch.
     if crate::entry::evidence_is_placeholder(&entry.text) {
         return Err(invalid(
             path,
-            "fragment Evidence section is empty or only a TODO placeholder; record the validation actually run",
+            "fragment Evidence section has no evidence item: each item must be a top-level '- ' line whose text, after complete <!-- ... --> comments are removed, is non-empty and is not exactly a placeholder (TODO, TBD, n/a, -, >); record the validation actually run",
         ));
     }
     Ok(Fragment {
