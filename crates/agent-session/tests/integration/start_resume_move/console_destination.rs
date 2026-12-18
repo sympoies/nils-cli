@@ -1,5 +1,5 @@
 use std::fs;
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::thread;
@@ -40,9 +40,11 @@ pub(super) struct Fixture<'a> {
 
 impl Fixture<'_> {
     fn daemon(&self, ingress: bool, allowlist: Option<&Path>, fail_launch: bool) -> Daemon {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
+        // The daemon binds an ephemeral port itself and publishes the real
+        // address; pre-selecting a port here would let another process take
+        // it before the daemon binds (sympoies/nils-cli#4455).
+        let endpoint = self.state.join("coordination/daemon-endpoint.json");
+        let _ = fs::remove_file(&endpoint);
         let mut command = crate::serve_fixture::command(
             self.root,
             nils_test_support::bin::resolve("agent-session"),
@@ -52,7 +54,7 @@ impl Fixture<'_> {
                 command
                     .args([
                         "--bind",
-                        &address.to_string(),
+                        "127.0.0.1:0",
                         "--machine",
                         "destination",
                         "--token",
@@ -89,26 +91,18 @@ impl Fixture<'_> {
                 }
             },
         );
-        let mut daemon = Daemon {
-            child: command.spawn().unwrap(),
+        let mut child = command.spawn().unwrap();
+        let base = wait_for_endpoint(&mut child, &endpoint, "destination");
+        Daemon {
+            child,
             client: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(20))
                 .build()
                 .unwrap(),
-            base: format!("http://{address}"),
-        };
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while TcpStream::connect(address).is_err() {
-            assert!(daemon.child.try_wait().unwrap().is_none());
-            assert!(
-                Instant::now() < deadline,
-                "destination daemon did not listen"
-            );
-            thread::sleep(Duration::from_millis(10));
+            base,
         }
-        daemon
     }
 
     fn move_id(&self) -> &str {
@@ -188,6 +182,45 @@ impl Drop for Daemon {
             let _ = self.child.wait();
         }
     }
+}
+
+/// Wait for a fixture daemon to bind its ephemeral loopback port and publish
+/// the resulting URL in `coordination/daemon-endpoint.json`, then confirm the
+/// published endpoint accepts connections. The daemon binds port 0, so the
+/// kernel assigns a free port atomically and the fixture outcome never depends
+/// on a test-side port selection (sympoies/nils-cli#4455).
+fn wait_for_endpoint(child: &mut Child, endpoint: &Path, who: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let published = fs::read(endpoint)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|value| value["url"].as_str().map(str::to_owned));
+        if let Some(url) = published
+            && reachable(&url)
+        {
+            return url;
+        }
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "{who} daemon exited before it became reachable"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "{who} daemon did not publish a reachable endpoint"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn reachable(url: &str) -> bool {
+    let Some(address) = url
+        .strip_prefix("http://")
+        .and_then(|host| host.parse::<SocketAddr>().ok())
+    else {
+        return false;
+    };
+    TcpStream::connect(address).is_ok()
 }
 
 fn bind(request: RequestBuilder, binding: &Value) -> RequestBuilder {
