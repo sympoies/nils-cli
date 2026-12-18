@@ -148,10 +148,11 @@ Reverse reads retain the
 10,000-line and two-second message limits. The browser receives neither provider transcript paths nor raw
 provider JSONL records.
 
-For agy 1.5.22, history comes from the canonical JSONL file for the bound
-managed conversation. The list omits agy prompt previews. The messages route
-projects user requests and assistant replies and leaves incomplete lines out
-of every page. File offsets distinguish rows with repeated step indices.
+For agy 1.6.0, history reads `transcript_full.jsonl` for the bound managed
+conversation. The list omits agy prompt previews. The messages route shows
+user requests, assistant replies and tool names. Typed parts omit tool
+arguments and results. The final completed planner reply represents the end
+of the turn. Every page excludes incomplete lines. File offsets distinguish rows with repeated step indices.
 A replaced or truncated transcript invalidates its old cursors.
 
 Both history reads require the server bearer because conversation content is more sensitive than the live

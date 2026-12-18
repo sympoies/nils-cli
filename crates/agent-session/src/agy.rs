@@ -558,6 +558,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         let status = control::BridgeStatus {
             binding,
             conversation_id: session.id,
+            model: session.model,
             processes: control::Processes {
                 bridge,
                 child: child_identity,
@@ -668,6 +669,13 @@ fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliEr
 pub(super) fn wait_ready(context: &CliContext, record: &mut SessionRecord) -> Result<(), CliError> {
     let status = wait_bridge(context, record)?;
     control::publish(record, &status)?;
+    if let Some(model) = status.model {
+        crate::session_model::ModelSettings {
+            model: Some(model),
+            reasoning_effort: None,
+        }
+        .store(record, Some(&status.conversation_id));
+    }
     record.provider_resume = Some(ProviderResume {
         provider: AgentKind::Agy.as_str().into(),
         session_id: status.conversation_id,

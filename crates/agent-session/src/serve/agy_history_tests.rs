@@ -85,7 +85,7 @@ impl Fixture {
             .root
             .join("brain")
             .join(id)
-            .join(".system_generated/logs/transcript.jsonl");
+            .join(".system_generated/logs/transcript_full.jsonl");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, contents).unwrap();
         file
@@ -542,4 +542,51 @@ async fn agy_transcript_continuation_places_mailbox_events_once() {
     let second = fixture.page(ID, &format!("limit=1&cursor={cursor}")).await;
     assert_eq!(second["messages"].as_array().unwrap().len(), 1);
     assert_eq!(second["messages"][0]["role"], "assistant");
+}
+
+#[test]
+fn agy_acp_preview_pages_keep_tool_calls_and_the_final_answer() {
+    // agy 1.6.0 writes end_turn as the last DONE planner response.
+    // The compact log can truncate the closing USER_REQUEST tag.
+    let fixture = Fixture::new();
+    let mut calls = assistant("");
+    calls.as_object_mut().unwrap().remove("content");
+    calls["tool_calls"] = json!([
+        {"name":"read_file","args":{"Path":"private-path"}},
+        {"name":"run_command","args":{"CommandLine":"private-command"}}
+    ]);
+    let mut answer = assistant("Final answer");
+    answer["model"] = json!("fixture-neon-high");
+    let prompt = "a".repeat(5000);
+    fixture.write(
+        ID,
+        &format!(
+            "{}\n{calls}\n{}\n{answer}\n",
+            user(&prompt),
+            row("GENERIC", "MODEL", "private-result")
+        ),
+    );
+    let history = provider_history::stable_history_id("agy", None, ID);
+    for parts in [false, true] {
+        for direction in [
+            HistoryMessageDirection::Forward,
+            HistoryMessageDirection::Latest,
+        ] {
+            let rows = fixture
+                .catalog
+                .messages_with_mailbox_events(&history, None, 10, direction, parts)
+                .unwrap()
+                .messages;
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0]["role"], "user");
+            assert_eq!(rows[1]["text"], "Tool call: read_file, run_command");
+            assert_eq!(rows[2]["role"], "assistant");
+            assert_eq!(rows[2]["text"], "Final answer");
+            if parts {
+                assert_eq!(rows[1]["parts"][0]["kind"], "tool_call");
+                assert_eq!(rows[1]["parts"][1]["name"], "run_command");
+            }
+            assert!(!json!(rows).to_string().contains("private-"));
+        }
+    }
 }
