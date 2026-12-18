@@ -29,6 +29,9 @@ Workspace-level keep/delete ownership decisions are tracked in
 
 ## Modules and purpose
 
+- `lifecycle::decide` evaluates one step for session and forge operations. Callers supply an authenticated actor, a target-bound
+  policy, authoritative samples, prior receipts and Unix time in seconds. The decision ID identifies a candidate for revalidation.
+  Adapters still own authentication, locks, conditional writes and readback. Use opaque identifiers and reason codes only.
 - `worktree_lifecycle`: private, canonical checkout-keyed cross-process exclusion
   shared by session startup and worktree removal. Immediate lock contention
   returns a structured result; callers own error text and retain the RAII guard
