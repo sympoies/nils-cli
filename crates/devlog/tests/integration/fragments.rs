@@ -1230,6 +1230,190 @@ fn check_and_fold_accept_indented_fence_evidence() {
     assert!(repo.root.join("docs/devlog/2020-04.md").exists());
     assert!(repo.root.join("docs/devlog/2020-05.md").exists());
 }
+
+// The Evidence placeholder grammar, enumerated once for review rounds one to
+// four: every shape below is a row here, tested in both check and fold, so a
+// sibling shape cannot hide between rounds. The production rule lives in
+// `crate::entry::evidence_is_placeholder`; the rows are the contract.
+
+/// One row of the Evidence shape table: a fragment whose Why / context and
+/// Evidence bodies are given, and whether the shape carries real evidence.
+struct EvidenceShape {
+    /// Fragment slug; also the filename stem and the devlog-id.
+    slug: &'static str,
+    /// Why / context body; may quote delimiters as examples.
+    why: &'static str,
+    /// Evidence body; the judged section.
+    evidence: &'static str,
+    /// Write the fragment with CRLF line endings.
+    crlf: bool,
+    /// Include the optional Links section after Evidence. False leaves
+    /// Evidence as the last section, so the entry-text right trim applies to
+    /// its final line.
+    links: bool,
+    /// True: the shape carries real evidence (check and fold pass, the month
+    /// files are written). False: placeholder (both refuse, no month file).
+    accept: bool,
+}
+
+const NEEDED: &str = "- Needed.";
+
+fn fragment_body(slug: &str, why: &str, evidence: &str, links: bool) -> String {
+    let date = &slug[..10];
+    let title = &slug[11..];
+    let tail = if links {
+        "### Links\n\n- <https://example.invalid>\n"
+    } else {
+        ""
+    };
+    format!(
+        "## {date} - {title}\n\
+         <!-- devlog-id: {slug} -->\n\
+         \n\
+         ### Result\n\
+         \n\
+         - Shipped.\n\
+         \n\
+         ### Why / context\n\
+         \n\
+         {why}\n\
+         \n\
+         ### Evidence\n\
+         \n\
+         {evidence}\n\
+         \n\
+         {tail}"
+    )
+}
+
+fn run_evidence_shape(shape: &EvidenceShape) {
+    let repo = Repo::new();
+    new(&repo.root, "Real", "2020-04-20", "real");
+    success(&repo.root, &["check"]);
+    let filename = format!("{}.md", shape.slug);
+    let mut body = fragment_body(shape.slug, shape.why, shape.evidence, shape.links);
+    if shape.crlf {
+        body = body.replace('\n', "\r\n");
+    }
+    std::fs::write(repo.root.join("docs/devlog/pending").join(&filename), body).unwrap();
+    if shape.accept {
+        let out = run(&repo.root, true, &["check"]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "check must accept {}: {}{}",
+            shape.slug,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        let out = run(&repo.root, true, &["fold"]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "fold must accept {}: {}{}",
+            shape.slug,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(
+            repo.root.join("docs/devlog/2020-04.md").exists(),
+            "the seeded fragment must fold: {}",
+            shape.slug
+        );
+        assert!(
+            repo.root.join("docs/devlog/2020-05.md").exists(),
+            "accepted shape {} must fold into its month file",
+            shape.slug
+        );
+    } else {
+        let out = run(&repo.root, true, &["--format", "json", "check"]);
+        assert_problem(
+            &out,
+            "invalid-fragment",
+            &format!("docs/devlog/pending/{filename}"),
+        );
+        let out = run(&repo.root, true, &["fold"]);
+        assert_eq!(
+            out.status.code(),
+            Some(65),
+            "fold must refuse the placeholder shape {}",
+            shape.slug
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(
+            stderr.contains(&filename),
+            "fold refusal should name {}: {stderr}",
+            shape.slug
+        );
+        assert!(
+            !repo.root.join("docs/devlog/2020-04.md").exists()
+                && !repo.root.join("docs/devlog/2020-05.md").exists(),
+            "a refused fold must not write a month file"
+        );
+    }
+}
+
+macro_rules! evidence_shape_tests {
+    ($($test:ident => $shape:expr;)*) => {
+        $(
+            #[test]
+            fn $test() {
+                run_evidence_shape(&$shape);
+            }
+        )*
+    };
+}
+
+evidence_shape_tests! {
+    // Refused shapes: empty or TODO-only Evidence after the grammar strip.
+    evidence_shape_refuses_empty_section => EvidenceShape { slug: "2020-05-01-empty-section", why: NEEDED, evidence: "", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_dash_space_todo => EvidenceShape { slug: "2020-05-02-dash-space-todo", why: NEEDED, evidence: "- TODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_ordered_dot_todo => EvidenceShape { slug: "2020-05-03-ordered-dot-todo", why: NEEDED, evidence: "1. TODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_ordered_paren_todo => EvidenceShape { slug: "2020-05-04-ordered-paren-todo", why: NEEDED, evidence: "2) TODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_comment_dash_space => EvidenceShape { slug: "2020-05-05-comment-dash-space", why: NEEDED, evidence: "- <!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_comment_indent_spaces => EvidenceShape { slug: "2020-05-06-comment-indent-spaces", why: NEEDED, evidence: "\x20\x20- <!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_comment_indent_tab => EvidenceShape { slug: "2020-05-07-comment-indent-tab", why: NEEDED, evidence: "\t- <!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    // Generation 4 F1: a tab after the marker, and a bare marker at the end
+    // of the section (the document trim turns a trailing "- " into "-").
+    evidence_shape_refuses_comment_dash_tab => EvidenceShape { slug: "2020-05-08-comment-dash-tab", why: NEEDED, evidence: "\x20\x20-\t<!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_star_tab_todo => EvidenceShape { slug: "2020-05-09-star-tab-todo", why: NEEDED, evidence: "*\tTODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_plus_tab_todo => EvidenceShape { slug: "2020-05-10-plus-tab-todo", why: NEEDED, evidence: "+\tTODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_bare_dash_trailing_space => EvidenceShape { slug: "2020-05-11-bare-dash-trailing-space", why: NEEDED, evidence: "- ", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_bare_dash => EvidenceShape { slug: "2020-05-12-bare-dash", why: NEEDED, evidence: "-", crlf: false, accept: false, links: true };
+    // Generation 4 F1 prose: a blockquote marker left after comment removal
+    // or around a TODO bullet.
+    evidence_shape_refuses_blockquote_comment => EvidenceShape { slug: "2020-05-13-blockquote-comment", why: NEEDED, evidence: "> <!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_blockquote_todo => EvidenceShape { slug: "2020-05-14-blockquote-todo", why: NEEDED, evidence: "> - TODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_comment_dash_tab_crlf => EvidenceShape { slug: "2020-05-15-comment-dash-tab-crlf", why: NEEDED, evidence: "\x20\x20-\t<!-- recorded nothing -->", crlf: true, accept: false, links: true };
+    // A comment removal that leaves a bare marker (no space was ever there)
+    // reads as an empty bullet under the end-of-line rule.
+    evidence_shape_refuses_comment_dash_nospace => EvidenceShape { slug: "2020-05-16-comment-dash-nospace", why: NEEDED, evidence: "-<!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    // Ordered markers with a tab separator and a bare ordered marker.
+    evidence_shape_refuses_ordered_tab_todo => EvidenceShape { slug: "2020-05-17-ordered-tab-todo", why: NEEDED, evidence: "1.\tTODO", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_ordered_bare_eof => EvidenceShape { slug: "2020-05-18-ordered-bare-eof", why: NEEDED, evidence: "1.", crlf: false, accept: false, links: true };
+    // A real unterminated comment (no fence, no inline code) hides the
+    // Evidence heading itself; the section then reads as empty.
+    evidence_shape_refuses_real_unterminated_comment => EvidenceShape { slug: "2020-05-19-real-unterminated-comment", why: "- Needed. <!-- opened here and never closes", evidence: "- Ran the gate.", crlf: false, accept: false, links: true };
+    // Mixed leading whitespace with a space after the marker (round three).
+    evidence_shape_refuses_mixed_indent_space_marker => EvidenceShape { slug: "2020-05-20-mixed-indent-space-marker", why: NEEDED, evidence: "\x20\x20\t- <!-- recorded nothing -->", crlf: false, accept: false, links: true };
+    // Accepted shapes: real evidence under the grammar.
+    evidence_shape_accepts_real_evidence => EvidenceShape { slug: "2020-05-21-real-evidence", why: NEEDED, evidence: "- Ran the gate.", crlf: false, accept: true, links: true };
+    evidence_shape_accepts_fenced_opener_under_why => EvidenceShape { slug: "2020-05-22-fenced-opener-under-why", why: "- Needed. The refused shape, quoted as an example:\n\n~~~html\n<!-- recorded nothing\n~~~", evidence: "- Ran the gate.", crlf: false, accept: true, links: true };
+    // Generation 4 F4: an inline code span quoting the comment opener is an
+    // example, not a live span; the real Evidence below stays visible.
+    evidence_shape_accepts_inline_opener_under_why => EvidenceShape { slug: "2020-05-23-inline-opener-under-why", why: "- Needed. The parser recognizes the `<!--` opener.", evidence: "- Ran the gate.", crlf: false, accept: true, links: true };
+    evidence_shape_accepts_nested_list_detail => EvidenceShape { slug: "2020-05-24-nested-list-detail", why: NEEDED, evidence: "- Ran the gate.\n\x20\x20- Nested detail with real content.", crlf: false, accept: true, links: true };
+    evidence_shape_accepts_indented_fence_evidence => EvidenceShape { slug: "2020-05-25-indented-fence-evidence", why: NEEDED, evidence: "\x20\x20```text\ngate output line\n\x20\x20```", crlf: false, accept: true, links: true };
+    evidence_shape_accepts_blockquote_real => EvidenceShape { slug: "2020-05-26-blockquote-real", why: NEEDED, evidence: "> - Ran the gate.", crlf: false, accept: true, links: true };
+    // Fenced content inside Evidence is real evidence; a fenced TODO is
+    // quoted content, not a placeholder bullet.
+    evidence_shape_accepts_fenced_todo_in_evidence => EvidenceShape { slug: "2020-05-27-fenced-todo-in-evidence", why: NEEDED, evidence: "```text\n- TODO\n```", crlf: false, accept: true, links: true };
+    // Links is optional, so Evidence can be the last section; the entry text
+    // is right-trimmed when parsed, so a fragment ending in "- " ends in a
+    // bare dash. The end-of-line marker rule must catch it.
+    evidence_shape_refuses_bare_dash_at_eof => EvidenceShape { slug: "2020-05-28-bare-dash-at-eof", why: NEEDED, evidence: "- ", crlf: false, accept: false, links: false };
+}
+
 #[test]
 fn merge_keeps_one_sided_corrections_and_refuses_incompatible_corrections() {
     let repo = Repo::new();
