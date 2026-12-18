@@ -759,9 +759,8 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
     receipt.composer_cleanup = terminal::ComposerCleanup::from_details(details);
     // Ids and codes only: this is the one record of why a send ended unresolved.
     eprintln!(
-        "prompt-receipt request={} session={} status={} code={}",
+        "prompt-receipt request={} status={} code={}",
         receipt.request_id,
-        receipt.session_id,
         status.as_u16(),
         if code.is_empty() { "-" } else { code }
     );

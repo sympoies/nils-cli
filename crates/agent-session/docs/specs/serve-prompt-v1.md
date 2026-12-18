@@ -211,7 +211,7 @@ the contract below describes implemented behavior.
   A Claude prompt that failed before it was pasted, or whose paste the daemon
   removed from a composer that still held it, is `refused` with the original
   error code, never `unknown`. It was not sent and may be retried. The daemon
-  logs one line per unresolved keyed attempt with request id, session id, status
+  logs one line per unresolved keyed attempt with request id, status
   and error code (no prompt text).
 
   For a submitted Codex prompt, history may include a `prompt_request` object on the
