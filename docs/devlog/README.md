@@ -191,5 +191,9 @@ bullet — is refused by `devlog check` before it can merge or fold.
 
 <!-- devlog-pending-index -->
 
-- [2026-12-17-identity-read-fallback-schema](pending/2026-12-17-identity-read-fallback-schema.md)
-- [2026-12-17-issue-4821-agy-export-margin](pending/2026-12-17-issue-4821-agy-export-margin.md)
+- [2026-12-18-agy-apple-git-context](pending/2026-12-18-agy-apple-git-context.md)
+- [2026-12-18-agy-autonomous-launch-profile](pending/2026-12-18-agy-autonomous-launch-profile.md)
+- [2026-12-18-agy-scoped-delivery-adapter](pending/2026-12-18-agy-scoped-delivery-adapter.md)
+- [2026-12-18-issue-4880-mailbox-recheck](pending/2026-12-18-issue-4880-mailbox-recheck.md)
+- [2026-12-18-issue-4906-hidden-evidence](pending/2026-12-18-issue-4906-hidden-evidence.md)
+- [2026-12-18-queue-macos-partitions](pending/2026-12-18-queue-macos-partitions.md)
