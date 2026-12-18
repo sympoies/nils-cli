@@ -80,8 +80,8 @@ keeps its own `Pending` prose intact when no fragments exist. Authors need not r
 pending list being absent or not yet refreshed.
 
 Every reader also refuses a fragment whose `### Evidence` section carries no
-evidence item under the strict Evidence contract. An item is a top-level
-`- ` line (dash and space at column 0) whose text, after complete same-line
+evidence item under the strict Evidence contract. An item is a top-level list line (a dash and a space at column 0) whose
+text, after complete same-line
 `<!-- ... -->` comments are removed, is non-empty and is not exactly a
 placeholder token (`TODO`, `TBD`, `n/a`, `-`, `>`, case-insensitive).
 Everything else under `### Evidence` — nested lists, quotes, fenced blocks,

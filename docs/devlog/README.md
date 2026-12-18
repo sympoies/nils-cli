@@ -163,8 +163,9 @@ change to this policy; `devlog fix` is not an ordinary authoring step.
 `Result`, `Why / context`, and `Evidence` are required. `Links` and `Follow-ups`
 are optional: omit the whole section rather than leaving a placeholder in it.
 `Evidence` must record the validation actually run. The strict Evidence
-contract: an evidence item is a top-level `- ` line (dash and space at column
-0) whose text, after complete same-line `<!-- ... -->` comments are removed,
+contract: an evidence item is a top-level list line (a dash and a space at
+column 0) whose text, after complete same-line `<!-- ... -->` comments are
+removed,
 is non-empty and is not exactly a placeholder token (`TODO`, `TBD`, `n/a`,
 `-`, `>`, case-insensitive). Nested lists, quotes, fenced blocks, and
 multi-line comments under `Evidence` do not count as items. A fragment whose
