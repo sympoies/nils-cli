@@ -1427,6 +1427,7 @@ evidence_shape_tests! {
     // block whose closer is two lines later, so the hidden bullet between
     // them is comment content and the section carries no qualifying line.
     evidence_shape_refuses_shared_boundary_comment_blocks => EvidenceShape { slug: "2020-06-01-shared-boundary-blocks", why: NEEDED, evidence: "<!--\n--> <!--\n- Ran the gate.\n-->", crlf: false, accept: false, links: true };
+    evidence_shape_refuses_hidden_boundary_bullet => EvidenceShape { slug: "2020-04-29-hidden-boundary-bullet", why: NEEDED, evidence: "<!--\n- Hidden --> <!--\n-->", crlf: false, accept: false, links: true };
 }
 
 #[test]

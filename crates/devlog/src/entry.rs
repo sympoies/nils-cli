@@ -207,7 +207,7 @@ fn blank_cross_line_comment_lines(text: &str, mask: &[bool]) -> Vec<String> {
             col = 0;
             continue;
         };
-        visible[at] = line[..open].to_string();
+        visible[at] = line[col..open].to_string();
         for mid in at + 1..close_line {
             if mask[mid] {
                 visible[mid].clear();
@@ -612,12 +612,7 @@ mod tests {
         let text = "<!--\n--> <!--\n- Ran the gate.\n-->";
         assert_eq!(
             visible_lines(text),
-            vec![
-                String::new(),
-                "--> ".to_string(),
-                String::new(),
-                String::new(),
-            ]
+            vec![String::new(), " ".to_string(), String::new(), String::new()]
         );
     }
 }
