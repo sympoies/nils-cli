@@ -155,6 +155,11 @@ printf '%s\n' "$FORGE_IDENTITY_PRINCIPAL" > commit-observed
 "#,
     );
     // Keep the override alive until the tmux pane is launched.
+    let _leases = EnvGuard::set(
+        &h.lock,
+        "AGENT_RUNTIME_CHECKOUT_LEASE_STATE_HOME",
+        home.join("checkout-leases").to_str().unwrap(),
+    );
     let trust = EnvGuard::set(
         &h.lock,
         "AGENT_RUNTIME_TRUSTED_CLI_ROOT",
