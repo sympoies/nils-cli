@@ -226,7 +226,15 @@ async fn autonomous_repair_refuses_conflicting_mode_before_setup_ack() {
     let mut output = BufReader::new(std::io::Cursor::new(payload.as_bytes()));
     let mut policy = Policy::deny_all();
     policy.profile = LaunchProfile::Autonomous;
-    let result = select_mode(&mut Vec::new(), &mut output, &policy, "fixture", "default").await;
+    let result = select_mode(
+        &mut Vec::new(),
+        &mut output,
+        &policy,
+        "fixture",
+        "default",
+        None,
+    )
+    .await;
     assert_eq!(
         result.as_ref().err().map(CliError::code),
         Some("agy-autonomous-mode-unverified"),
@@ -294,4 +302,51 @@ async fn other_provider_errors_stay_invalid_frames() {
         .unwrap();
         assert_eq!(result.code(), "agy-acp-invalid-frame");
     }
+}
+
+/// agy 1.6.0 acknowledges a set to the mode the session already reports and
+/// sends no `current_mode_update`, because nothing changed.
+#[tokio::test]
+async fn autonomous_noop_set_mode_is_confirmed_by_ack_and_initial_state() {
+    let session = json!({"modes": {
+        "currentModeId": "default",
+        "availableModes": [{"id": "default"}, {"id": "plan"}],
+    }});
+    let mut policy = Policy::deny_all();
+    policy.profile = LaunchProfile::Autonomous;
+
+    let ack = concat!(r#"{"jsonrpc":"2.0","id":5,"result":{}}"#, "\n");
+    let mut output = BufReader::new(std::io::Cursor::new(ack.as_bytes()));
+    let applied = apply_profile(
+        &mut Vec::new(),
+        &mut output,
+        &policy,
+        &session,
+        "fixture",
+        None,
+    )
+    .await;
+    assert_eq!(applied.as_ref().err().map(CliError::code), None);
+    assert_eq!(applied.unwrap().mode, "default");
+
+    let conflicting = concat!(
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fixture","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":5,"result":{}}"#,
+        "\n",
+    );
+    let mut output = BufReader::new(std::io::Cursor::new(conflicting.as_bytes()));
+    let refused = apply_profile(
+        &mut Vec::new(),
+        &mut output,
+        &policy,
+        &session,
+        "fixture",
+        None,
+    )
+    .await;
+    assert_eq!(
+        refused.as_ref().err().map(CliError::code),
+        Some("agy-autonomous-mode-unverified"),
+    );
 }

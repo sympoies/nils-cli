@@ -253,16 +253,17 @@ async fn apply_profile(
     let modes = session["modes"]["availableModes"]
         .as_array()
         .ok_or_else(mode_error)?;
+    let initial = session["modes"]["currentModeId"].as_str();
     let mut mode = "default";
     if policy.profile == LaunchProfile::Restricted
         && modes.iter().any(|mode| mode["id"] == "plan")
-        && select_mode(input, output, policy, conversation, "plan").await?
+        && select_mode(input, output, policy, conversation, "plan", initial).await?
     {
         mode = "plan";
     }
     if mode == "default"
         && (!modes.iter().any(|mode| mode["id"] == "default")
-            || !select_mode(input, output, policy, conversation, "default").await?)
+            || !select_mode(input, output, policy, conversation, "default", initial).await?)
     {
         return Err(mode_error());
     }
@@ -317,12 +318,16 @@ fn echo_confirms_family(applied: &Value, initial: &Value, model: &str) -> bool {
 
 /// agy 1.5.22 sends an empty ACK and separately reports currentModeId.
 /// Require both observations for this exact session before publishing readiness.
+/// agy 1.6.0 sends no update for a set that changes nothing, so a requested
+/// mode equal to this session's `session/new` `initial` mode is already
+/// confirmed and only the ACK is awaited.
 async fn select_mode(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
     policy: &Policy,
     conversation: &str,
     mode: &str,
+    initial: Option<&str>,
 ) -> Result<bool, CliError> {
     let mode_error = || profile_mode_unverified(policy.profile);
     let id = if mode == "plan" { 4 } else { 5 };
@@ -335,7 +340,7 @@ async fn select_mode(
     .await?;
     tokio::time::timeout(CONTROL_TIMEOUT, async {
         let mut acknowledged = false;
-        let mut confirmed = false;
+        let mut confirmed = initial == Some(mode);
         while !(acknowledged && confirmed) {
             let message = provider_frame(output).await?;
             if message.get("method").is_some() {
