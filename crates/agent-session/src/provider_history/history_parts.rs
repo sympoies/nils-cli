@@ -9,7 +9,7 @@ use redaction::{appears_path_or_url, owner_text, owner_value, redact_text, redac
 
 const MAX_PART_SUMMARY_CHARS: usize = 2_048;
 const MAX_QUESTION_CHARS: usize = 4_096;
-const MAX_PARTS_PER_MESSAGE: usize = 256;
+pub(in crate::provider_history) const MAX_PARTS_PER_MESSAGE: usize = 256;
 const MAX_PART_BYTES_PER_MESSAGE: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -185,7 +185,7 @@ pub(crate) fn record_parts(
     (bound_parts(parts), role)
 }
 
-pub(super) fn bound_parts(parts: Vec<HistoryPart>) -> Vec<HistoryPart> {
+pub(in crate::provider_history) fn bound_parts(parts: Vec<HistoryPart>) -> Vec<HistoryPart> {
     let mut output = Vec::new();
     let mut used: usize = 2;
     for mut part in parts {
@@ -485,7 +485,7 @@ fn push_text(text: &str, id: &str, timestamp: Option<&str>, parts: &mut Vec<Hist
     }
 }
 
-fn push_tool_call(
+pub(in crate::provider_history) fn push_tool_call(
     name: &str,
     input: Option<&Value>,
     id: &str,

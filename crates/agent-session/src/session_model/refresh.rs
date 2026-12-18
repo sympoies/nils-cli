@@ -10,7 +10,7 @@
 //! in `unavailable` and the response carries the current account views.
 use serde_json::{Value, json};
 
-use super::{KEY, ModelSettings};
+use super::ModelSettings;
 use crate::cli::SessionRefArgs;
 use crate::{
     CliContext, CliError, SessionRecord, display_metadata, lineage::SessionWork, provider_prompt,
@@ -55,6 +55,8 @@ impl Evidence {
         let (model, effort) = if record.agent == "claude" {
             // Claude transcripts record the model but never the effort.
             (provider_prompt::latest_claude_model(record).flatten(), None)
+        } else if record.agent == "agy" {
+            (crate::provider_history::agy::latest_model(record), None)
         } else {
             provider_prompt::latest_codex_turn_settings(record).unwrap_or_default()
         };
@@ -90,10 +92,10 @@ impl Evidence {
 pub(crate) fn refresh(context: &CliContext, id: &str) -> Result<Value, CliError> {
     crate::validate_id(id)?;
     let observed = crate::load_session_record(context, id)?;
-    if !matches!(observed.agent.as_str(), "claude" | "codex") {
+    if !matches!(observed.agent.as_str(), "claude" | "codex" | "agy") {
         return Err(CliError::usage(
             "refresh-unsupported-agent",
-            "only claude and codex sessions have a provider transcript to re-read",
+            "only claude, codex and agy sessions have a provider transcript to re-read",
             None,
         ));
     }
@@ -149,15 +151,7 @@ fn apply(record: &mut SessionRecord, evidence: &Evidence) -> Result<Vec<&'static
         changed.push("reasoning_effort");
     }
     if !changed.is_empty() {
-        record.extra.insert(
-            KEY.to_string(),
-            json!({
-                "model": settings.model,
-                "reasoning_effort": settings.reasoning_effort,
-                "runtime_id": evidence.launch_id,
-                "provider_session_id": evidence.provider_session_id,
-            }),
-        );
+        settings.store(record, evidence.provider_session_id.as_deref());
     }
     if regenerate_title(record)? {
         changed.push("title");

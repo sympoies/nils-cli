@@ -127,6 +127,18 @@ impl ModelSettings {
         Self::from_launch(&record.agent, &record.agent_args)
     }
 
+    pub(crate) fn store(&self, record: &mut SessionRecord, provider_id: Option<&str>) {
+        record.extra.insert(
+            KEY.to_string(),
+            json!({
+                "model": self.model,
+                "reasoning_effort": self.reasoning_effort,
+                "runtime_id": record.runtime.as_ref().map(|runtime| &runtime.launch_id),
+                "provider_session_id": provider_id,
+            }),
+        );
+    }
+
     pub(crate) fn store_launch(record: &mut SessionRecord) {
         let settings = Self::from_launch(&record.agent, &record.agent_args);
         record.extra.insert(
@@ -349,10 +361,7 @@ fn observe_inner(
         if effort_observed {
             settings.reasoning_effort = effort;
         }
-        record.extra.insert(KEY.to_string(), json!({
-            "model": settings.model, "reasoning_effort": settings.reasoning_effort, "runtime_id": runtime_id,
-            "provider_session_id": provider_session_id,
-        }));
+        settings.store(&mut record, Some(provider_session_id));
         crate::write_session_document(context, &record)
     })()
 }

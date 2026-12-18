@@ -47,7 +47,7 @@ impl Keyed {
         let transcript = Path::new(home)
             .join(".gemini/antigravity-cli/brain")
             .join(provider)
-            .join(".system_generated/logs/transcript.jsonl");
+            .join(".system_generated/logs/transcript_full.jsonl");
         Self {
             harness,
             state,

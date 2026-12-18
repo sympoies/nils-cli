@@ -1,4 +1,4 @@
-//! The agy 1.5.22 JSONL history surface. Only managed conversation bindings
+//! The agy 1.6.0 JSONL history surface. Only managed conversation bindings
 //! select a file. File offsets distinguish rows even when step indices repeat.
 use super::*;
 use history_images::{ImageReadError, open_beneath_root};
@@ -7,7 +7,7 @@ const PROVIDER: &str = "agy";
 const CURSOR_VERSION: &str = "agy-v1";
 const UNSUPPORTED_ROW: &str = "Unsupported agy transcript row";
 const APP_DATA_DIR: &str = ".gemini/antigravity-cli";
-const TRANSCRIPT: &str = ".system_generated/logs/transcript.jsonl";
+const TRANSCRIPT: &str = ".system_generated/logs/transcript_full.jsonl";
 
 fn binding(record: &crate::SessionRecord) -> Option<(&str, &Path)> {
     let resume = record.provider_resume.as_ref()?;
@@ -106,6 +106,31 @@ pub(crate) fn matching_user_turns(
             count += 1;
         }
     }
+}
+
+pub(crate) fn latest_model(record: &crate::SessionRecord) -> Option<String> {
+    let (id, home) = binding(record)?;
+    let (mut file, len) = open_transcript(home, &transcript_path(id)).ok()?;
+    let start = len.saturating_sub(REVERSE_MESSAGE_MAX_BYTES);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail = Vec::new();
+    file.take(len - start).read_to_end(&mut tail).ok()?;
+    let mut lines = tail.split(|byte| *byte == b'\n');
+    lines.next_back()?; // Only newline-terminated records are complete.
+    if start != 0 {
+        lines.next()?;
+    }
+    lines.rev().take(MAX_MESSAGE_SCAN_LINES).find_map(|line| {
+        if line.len() >= MAX_LINE_BYTES {
+            return None;
+        }
+        let row: Value = serde_json::from_slice(line).ok()?;
+        (row["type"] == "PLANNER_RESPONSE"
+            && row["source"] == "MODEL"
+            && row["status"] == "DONE"
+            && row["step_index"].is_u64())
+        .then(|| crate::session_model::model_label(row["model"].as_str()?))?
+    })
 }
 
 fn open_transcript(root: &Path, relative: &Path) -> Result<(fs::File, u64), HistoryError> {
@@ -377,7 +402,24 @@ pub(super) fn project(
         _ => return None,
     };
     let content = &row["content"];
-    if role == "assistant" && content.is_null() {
+    // agy 1.6.0 emits tool-only planner steps before the final text.
+    // Never project arguments, thinking, or the GENERIC result rows.
+    let tools: Vec<_> = row["tool_calls"]
+        .as_array()
+        .into_iter()
+        .filter(|_| role == "assistant")
+        .flatten()
+        .filter_map(|call| call["name"].as_str())
+        .filter(|name| {
+            !name.is_empty()
+                && name.len() <= 128
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+        })
+        .take(history_images::history_parts::MAX_PARTS_PER_MESSAGE)
+        .collect();
+    if role == "assistant" && content.is_null() && tools.is_empty() {
         return None;
     }
     let display_text = content.as_str().and_then(|text| {
@@ -387,7 +429,12 @@ pub(super) fn project(
             Some(text)
         }
     });
+    let summary;
     let (role, text) = match display_text.map(str::trim) {
+        None | Some("") if !tools.is_empty() => {
+            summary = format!("Tool call: {}", tools.join(", "));
+            (role, summary.as_str())
+        }
         Some("") => return None,
         Some(text) if role == "user" && text.starts_with("<!-- agent-notice:") => return None,
         Some(text) => (role, text),
@@ -401,20 +448,32 @@ pub(super) fn project(
     let id = format!("{}-{offset}", session.id);
     use history_images::history_parts::HistoryPart;
     let parts = include_parts.then(|| {
-        vec![if role == "notice" {
-            HistoryPart::Notice {
+        let mut parts = Vec::new();
+        if role == "notice" {
+            parts.push(HistoryPart::Notice {
                 id: format!("{id}-notice-0"),
                 timestamp: timestamp.clone(),
                 notice: text.clone(),
-            }
-        } else {
-            HistoryPart::Text {
+            });
+        } else if display_text.is_some_and(|value| !value.trim().is_empty()) {
+            parts.push(HistoryPart::Text {
                 id: format!("{id}-text-0"),
                 text: text.clone(),
                 timestamp: timestamp.clone(),
                 presentation: None,
-            }
-        }]
+            });
+        }
+        for (index, name) in tools.iter().enumerate() {
+            history_images::history_parts::push_tool_call(
+                name,
+                None,
+                &format!("{id}-tool-{index}"),
+                None,
+                timestamp.as_deref(),
+                &mut parts,
+            );
+        }
+        history_images::history_parts::bound_parts(parts)
     });
     Some(HistoryMessage {
         id,

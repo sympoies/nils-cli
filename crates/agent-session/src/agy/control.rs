@@ -71,6 +71,7 @@ struct Published {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BridgeStatus {
+    pub(super) model: Option<String>,
     pub(super) binding: Binding,
     pub(super) conversation_id: String,
     pub(super) processes: Processes,

@@ -112,8 +112,10 @@ same display projection as a start-time pinned title.
 body) re-read the facts a session displays from live provider state. They run
 only when asked; nothing polls.
 
-- `model`: the latest model in the provider transcript (Claude) or rollout
-  turn context (Codex), read from a bounded tail window.
+- `model` comes from a bounded tail of the Claude transcript, the Codex
+  rollout turn context or the bound agy transcript. For agy, launch records
+  the confirmed selection or ACP session model. Refresh reads the latest
+  completed planner response with a valid model label.
 - `reasoning_effort`: the latest rollout turn-context effort (Codex). Claude
   assistant transcript rows and every Claude hook payload carry `effort`, but
   refresh does not read it for Claude yet, so a Claude model change clears the
@@ -128,6 +130,6 @@ re-detected in `unavailable`, and the refreshed session view as `session`. The
 provider account is always `unavailable`: the account brokers are token-free and
 report no signed-in identity (tracked in sympoies/nils-cli#3029), so the response carries the current
 `codex_account` / `claude_account` views unchanged. A refresh with nothing new
-does not rewrite the record. Sessions other than Claude and Codex fail with
+does not rewrite the record. Sessions other than Claude, Codex and agy fail with
 `refresh-unsupported-agent`. The serve envelope is
 `{"machine": ..., "refresh": {...}}`.

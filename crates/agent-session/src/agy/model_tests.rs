@@ -101,6 +101,7 @@ fn launch_admits_a_model_listed_by_agy_models() {
     let h = harness_with(PROVIDER);
     let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", MODEL);
     let view = h.start_idle("agy-model-listed");
+    assert_eq!(view["model"], MODEL);
     assert_eq!(view["startup"]["state"], "ready");
     assert!(
         h.root.join("model-set").is_file(),
@@ -247,4 +248,30 @@ fn launch_refuses_a_set_reply_without_an_echo() {
     // The session answered the set without a model option; nothing echoes a
     // family, so nothing confirms.
     assert!(h.root.join("model-set").is_file());
+}
+
+#[test]
+fn agy_acp_model_tracks_the_selected_id_and_refreshes_from_the_bound_transcript() {
+    let provider = super::turn_tests::PROVIDER.replace(
+        r#""modes":"#,
+        r#""models":{"currentModelId":"fixture-neon-high"},"configOptions":[{"id":"model","type":"select","currentValue":"fixture-neon"}],"modes":"#,
+    );
+    let h = harness_with(&provider);
+    let id = "agy-selected";
+    h.start_idle(id);
+    let views = crate::session_views::list_sessions(&h.context, Some(&h.tmux.0)).unwrap();
+    assert_eq!(
+        serde_json::to_value(&views[0]).unwrap()["model"],
+        "fixture-neon-high"
+    );
+    let logs = h.root.join(
+        ".gemini/antigravity-cli/brain/f9bff36a-8b35-4a34-8be3-706623580c78/.system_generated/logs",
+    );
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(logs.join("transcript_full.jsonl"), concat!(
+        r#"{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","model":"fixture-carbon","content":"Answer"}"#, "\n",
+        r#"{"step_index":2,"type":"GENERIC","source":"MODEL","status":"DONE","model":"ignored"}"#, "\n",
+    )).unwrap();
+    let result = crate::session_model::refresh::refresh(&h.context, id).unwrap();
+    assert_eq!(result["session"]["model"], "fixture-carbon");
 }

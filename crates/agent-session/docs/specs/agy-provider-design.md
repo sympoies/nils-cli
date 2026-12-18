@@ -512,8 +512,8 @@ wait on an approval.
 ## Transcript and resume
 
 The canonical transcript for reads is the on-disk JSONL at
-`<app_data_dir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`,
-subject to confirming its use in ACP. Resolve exactly that relative path
+`<app_data_dir>/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`,
+which retains complete request envelopes in agy 1.6.0. Resolve that relative path
 under the configured root for the bound launch, using the validated
 conversation ID. Use a hook-supplied path only as a consistency check.
 Restrict lookup to bound sessions. Reuse

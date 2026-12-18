@@ -268,11 +268,17 @@ async fn apply_profile(
     }
     Ok(Session {
         id: conversation.into(),
+        // agy 1.6.0 reports a family in configOptions and a concrete ID
+        // in models. A confirmed explicit selection supersedes session/new.
+        model: model
+            .or_else(|| session["models"]["currentModelId"].as_str())
+            .and_then(crate::session_model::model_label),
         mode,
     })
 }
 
 pub(super) struct Session {
+    pub(super) model: Option<String>,
     pub(super) id: String,
     pub(super) mode: &'static str,
 }
