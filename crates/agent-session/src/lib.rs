@@ -1623,7 +1623,7 @@ fn start_session_inner_unjournaled(
         return Err(err);
     }
 
-    if let Err(error) = agy::configure(context, &mut created.record, args.agy_profile) {
+    if let Err(error) = agy::configure(context, &mut created.record) {
         cleanup_created_record(context, &created);
         return Err(error);
     }

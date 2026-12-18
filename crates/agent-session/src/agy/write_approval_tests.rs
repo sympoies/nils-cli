@@ -297,14 +297,7 @@ fn inherited_system_tmp_is_not_a_write_root() {
         session_tmp::OPT_OUT_VALUE,
     );
     let _tmp = EnvGuard::set(&h.lock, "TMPDIR", system.path().to_str().unwrap());
-    let policy = super::approval::Policy::load(
-        &h.context,
-        ID,
-        &h.root,
-        None,
-        super::LaunchProfile::Restricted,
-    )
-    .unwrap();
+    let policy = super::approval::Policy::load(&h.context, ID, &h.root).unwrap();
     let request = write_request(&inside(system.path(), "unrelated.txt"));
     assert_eq!(
         policy.decide(&request, request["params"]["sessionId"].as_str().unwrap()),
@@ -318,20 +311,13 @@ fn only_the_owning_session_can_write_to_its_private_tmp() {
     h.start_idle(ID);
     let workspace = h.root.join("workspace");
     fs::create_dir(&workspace).unwrap();
-    let tmp = h.root.join("agent-home/tmp").join(ID);
+    let tmp = h.home().join("agent-home/tmp").join(ID);
     assert!(tmp.is_dir());
     let _tmp = nils_test_support::EnvGuard::set(&h.lock, "TMPDIR", tmp.to_str().unwrap());
     let request = write_request(&inside(&tmp, "scratch.txt"));
     let conversation = request["params"]["sessionId"].as_str().unwrap();
     for (session, expected) in [(ID, Some("allow")), ("other-session", None)] {
-        let policy = super::approval::Policy::load(
-            &h.context,
-            session,
-            &workspace,
-            None,
-            super::LaunchProfile::Restricted,
-        )
-        .unwrap();
+        let policy = super::approval::Policy::load(&h.context, session, &workspace).unwrap();
         assert_eq!(policy.decide(&request, conversation), expected, "{session}");
     }
 }

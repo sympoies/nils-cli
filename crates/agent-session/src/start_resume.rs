@@ -14,9 +14,6 @@ pub struct StartView {
 
 pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
     let format = args.format;
-    if let Err(error) = agy::admit_profile(&args) {
-        return render_error(START_COMMAND, format, error);
-    }
     if args.agent == AgentKind::Agy && args.resume.is_some() {
         let command = if args.check_resume {
             CHECK_COMMAND

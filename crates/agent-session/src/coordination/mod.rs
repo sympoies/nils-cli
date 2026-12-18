@@ -795,8 +795,6 @@ pub(crate) fn defer_notification_unbound_unobservable_composer(
 
 pub(crate) const NOTIFICATION_REASON_HOOK_DELIVERED: &str = notification::REASON_HOOK_DELIVERED;
 
-pub(crate) use notification::mailbox_read_command;
-
 pub(crate) fn notification_prompt(candidate: &NotificationCandidate) -> String {
     candidate
         .prompt

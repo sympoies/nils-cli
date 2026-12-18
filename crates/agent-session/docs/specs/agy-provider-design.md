@@ -32,7 +32,7 @@ Direct interactive tmux would depend on version-specific composer, approval,
 and output parsing. Print-mode stream-json is the design fallback if agy
 fails a required ACP gate. Its documented init, step and result records
 could supply identity, progress and completion. Before selecting it, verify
-equivalent restricted policy, input confirmation, cancellation, full idle and
+equivalent permission policy, input confirmation, cancellation, full idle and
 exact-ID resume. Its permission policy can soft-deny tools while reporting
 run success. Any fallback is a separate design decision before launch.
 A failed or uncertain live ACP attempt remains bound to its original
@@ -44,8 +44,8 @@ Reuse [managed tmux launch](../../src/startup.rs), runtime incarnation and
 generation, verified stop/restart/delete, and the
 [single-writer rule](session-runtime-v1.md#single-writer-rule). The bridge
 holds the conversation lease and records child identity for process-tree
-verification. It accepts control only in the current runtime, workspace,
-provider profile and conversation binding. Publish the verified bridge
+verification. It accepts control only in the current runtime, workspace
+and conversation binding. Publish the verified bridge
 ownership before releasing the launch gate. The bridge outlives a serve
 restart. Reuse the lifecycle and local-control patterns of the
 [Codex controller](../../src/codex_app_server.rs) where the evidence fits.
@@ -69,7 +69,7 @@ those checks. [Send contract](send-v1.md),
 
 | Situation | Required behavior |
 | --- | --- |
-| Startup or provider death | Readiness requires the ACP version, exact provider identity, restricted policy, and initial idle evidence. Child exit, EOF, or a malformed handshake fences further input and invalidates idle. Record the exit category and preserve any unresolved send receipt. |
+| Startup or provider death | Readiness requires the ACP version, exact provider identity, verified launch mode, and initial idle evidence. Child exit, EOF, or a malformed handshake fences further input and invalidates idle. Record the exit category and preserve any unresolved send receipt. |
 | Hung turn | Time-bound the client request and preserve an uncertain receipt after a possibly effective write. Keep admission closed. The interrupt path can cancel the exact turn. A missing terminal response leaves the outcome unknown and routes recovery through verified stop or restart. |
 | Serve restart | Reconnect to the live bridge after verifying its socket, runtime generation, and conversation. Reconcile the current frontier and outstanding receipt before authorizing input. An uncertain or replaced bridge cannot authorize replay or a second writer. |
 | Orphan cleanup | The child stays inside the recorded runtime ownership boundary. Bridge exit closes ACP and requests child termination. Reuse verified runtime teardown to reap remaining descendants and remove the bound socket. Missing stop proof blocks another writer even if the pane has vanished. |
@@ -100,68 +100,68 @@ The bridge discards local pane input without echo or forwarding to ACP.
 | --- | --- | --- |
 | Codex | The selected Codex configuration and launch arguments set its sandbox and approval policy. The provider uses the managed app-server when configured. | Native Codex configuration and managed app-server integration. |
 | Claude | The selected Claude configuration and launch arguments set its permission mode and tool approvals. | Native Claude configuration and the managed notice plugin when configured. |
-| agy restricted | The ACP bridge runs `acp --sandbox` and grants scoped command and file approvals. It verifies plan mode when available and uses verified default mode as its fallback. | Reviewed agy settings and instruction-only workspace customization. Executable customizations and credential overrides are refused. |
-| agy autonomous | Explicit direct start runs `acp --stdio` and confirms default mode. The bridge selects a single verified `allow_once` for understood commands and scoped file requests during the bound conversation's active turn, after a private audit write. | The same customization and credential checks as restricted. The reviewed tool permission values also include `always-proceed`. |
+| agy | The ACP bridge runs `acp --stdio` with full access and confirms `default` mode. The bridge selects a single verified `allow_once` for understood commands and scoped file requests during the bound conversation's active turn, after a private audit write. | Reviewed agy settings and instruction-only workspace customization. Executable customizations and credential overrides are refused. |
 
-Codex and Claude permissions depend on their native configuration. Autonomous
-agy's shell commands run with the launching OS account's access, which
-lets tools reach their normal signing and network services. Direct ACP file
+Codex and Claude permissions depend on their native configuration. agy
+shell commands run with the launching OS account's access, which lets tools
+reach their normal signing and network services. Direct ACP file
 approvals still require every referenced path to resolve inside the worktree
 or the verified private session temp directory. Native agy settings can
 decide a tool call before ACP sends a request. Git hooks, signing, forge
 authorization and branch protection govern delivery.
 [Antigravity ACP permissions and flags](https://antigravity.google/docs/ide/extensions/acp/#permissions).
 
-`agent-session start --agent agy --agy-profile autonomous` requires
-agy 1.5.32 or newer and a verified Git worktree whose root does not contain
-the provider home. Before probing the version and `--stdio` flag, the launcher
-verifies that the executable is an owner-controlled installation outside Git
-checkouts. The bridge rechecks the pinned executable identity before spawn. Omission or explicit
-`--agy-profile restricted` selects restricted. The selector is for local
-agy starts. Console starts retain the restricted scope. Managed resume
-loads the recorded conversation and reapplies the recorded profile, and
-guarded sends and interrupts bind to both the launch generation and profile.
+`agent-session start --agent agy` and a Console create launch the same single
+mode. The launch requires agy 1.5.32 or newer and a verified Git worktree
+whose root does not contain the provider home. Before probing the version
+and `--stdio` flag, the launcher verifies that the executable is an
+owner-controlled installation outside Git checkouts. The bridge rechecks the
+pinned executable identity before spawn. Managed resume loads the recorded
+conversation in the same mode, and guarded sends and interrupts bind to the
+launch generation. A record written before the single mode can carry an
+`agy_acp_profile` runtime value; the launch ignores it.
 
-Both profiles start with empty ACP client capabilities. Restricted sessions
-can receive the [delivery tool](#managed-delivery-tool) through `mcpServers`.
+The session starts with empty ACP client capabilities and no MCP servers.
 The child environment contains the canonical `HOME`, `PATH`, and validated
-public launch switches such as `FORGE_IDENTITY_PRINCIPAL`. Both admit only an
-empty `permissions.allow` and reject credential configuration keys. A
-permission request during ACP setup is always rejected. Autonomous approval
-uses the turn active when the bridge starts receiving the frame. A request
-received while idle or during an earlier turn is refused. Shell requests
-with an explicit working directory must resolve inside the verified
-worktree or the session's private temp directory. The private approval audit
-holds bounded decision categories and digests, with provider stderr discarded.
+public launch switches such as `FORGE_IDENTITY_PRINCIPAL`. The launch admits
+only an empty `permissions.allow` and rejects credential configuration keys. A
+permission request during ACP setup is always rejected. Approval uses the
+turn active when the bridge starts receiving the frame. A request received
+while idle or during an earlier turn is refused. Shell requests with an
+explicit working directory must resolve inside the verified worktree or the
+session's private temp directory. The private approval audit holds bounded
+decision categories and digests, with provider stderr discarded.
 
-## Restricted launch and guarded input
+## Launch and guarded input
 
-The restricted profile is not pinned to an agy version (#4815): agy updates itself, and
-each launch checks behavior instead. The profile id is `agy-restricted`. The
-launcher requires a runnable executable (`agy-restricted-policy-unverified`)
-whose `acp --help` lists `--sandbox` (`agy-restricted-flags-unverified`), then
-runs the ACP handshake and models listing checks below. The reported version is
-recorded as `agy_acp_version` and is informational only.
+The launch is not pinned to one agy version (#4815): agy updates itself, and
+each launch checks behavior instead. The launcher requires a runnable
+executable (`agy-autonomous-executable-unavailable`) of agy 1.5.32 or newer
+(`agy-autonomous-version-unsupported`) whose `acp --help` lists `--stdio`
+(`agy-autonomous-flags-unverified`), then runs the ACP handshake and models
+listing checks below. The version is recorded as `agy_acp_version`. The serve
+`agy_create` capability runs the same executable, version and flag checks and
+reports the first refusal as `agy_create_refusal`.
 
-The launch uses fixed
-`acp --sandbox` arguments in the
-canonical caller cwd and the provider's default home directories. The launcher's
-`HOME` selects the provider home. The launcher canonicalizes and verifies that
-directory and pins it for the bridge and its child. The launcher admits a
-models-listed `AGENT_SESSION_AGY_MODEL`; the bridge reapplies and verifies the
-mode and selects the model, requiring a confirmed family echo. The pane reports the
-verified mode. A mode change in either ACP update shape fences bridge control.
-It selects the provider's `reject_once` option on permission requests, except for the scoped approvals below, and supplies no client filesystem,
-terminal or MCP capabilities. The sandbox flag has no runtime readback.
+The launch uses fixed `acp --stdio` arguments in the canonical caller cwd and
+the provider's default home directories. The launcher's `HOME` selects the
+provider home. The launcher canonicalizes and verifies that directory and pins
+it for the bridge and its child. The launcher admits a models-listed
+`AGENT_SESSION_AGY_MODEL`; the bridge selects the model, requiring a
+confirmed family echo, and selects and verifies `default` mode. The pane
+reports the verified mode. A mode change in either ACP update shape fences
+bridge control. The bridge selects the provider's reject option on every
+permission request it does not approve and supplies no client filesystem,
+terminal or MCP capabilities.
 See [the capability inventory](https://github.com/sympoies/nils-cli/issues/4391#issuecomment-7353341108)
 and [the launch decision](https://github.com/sympoies/nils-cli/issues/4392).
 
 The launcher checks inherited settings before the version probe and again in
 the held bridge before ACP starts. An unverified configuration returns
-`agy-restricted-config-unverified`. The checked surfaces are
+`agy-autonomous-config-unverified`. The checked surfaces are
 
 - Workspace directories from the canonical caller cwd through the nearest Git
-  root, or through the filesystem root outside a checkout. The launch refuses executable customizations in `.agents`, `.agent`,
+  root. A cwd outside a checkout is refused. The launch refuses executable customizations in `.agents`, `.agent`,
   `_agents` and `_agent` (see [`.agents/` workspaces](#agents-workspaces)), and
   the repository's `.gemini/config.json` discovery redirect.
   [Customization discovery](https://antigravity.google/docs/customization-discovery?tab=cli)
@@ -173,7 +173,7 @@ the held bridge before ACP starts. An unverified configuration returns
   [Personal configuration locations](https://antigravity.google/docs/settings)
 - Owner-private `~/.gemini/antigravity-cli/settings.json`. The reviewed keys are
   `$schema`, `agentMode` (the empty value or `plan`), `toolPermission`
-  (`request-review` or `strict`), and `permissions` with string arrays
+  (`request-review`, `strict` or `always-proceed`), and `permissions` with string arrays
   `ask` and `deny` and an empty `allow` array. The file may omit reviewed
   keys. The file may also hold the keys agy writes by default (listed below).
   A malformed file, unknown keys or values, and unverified directory or
@@ -201,10 +201,10 @@ provider memory without being saved is a residual risk. A started session record
 `agy_acp_credits: "disabled"` in the runtime record, and the launch publishes
 no other value.
 
-Both profiles project a bounded `current_turn.restricted_denial_count` and
-retain it as `last_turn.restricted_denial_count` when the turn finishes.
-Requests outside the selected approval policy receive a one-time rejection
-or cancellation.
+The bridge projects a bounded `current_turn.restricted_denial_count` and
+retains it as `last_turn.restricted_denial_count` when the turn finishes.
+Requests outside the [approval policy](#approval-policy) receive a one-time
+rejection or cancellation.
 [ACP tool calls and permissions](https://agentclientprotocol.com/protocol/v1/tool-calls).
 
 agy owns its authentication. The integration never reads, copies or logs agy
@@ -245,34 +245,17 @@ coalescing, generation and receipt policies, and the
 [body-free reminder](../../src/coordination/notification_notice.rs).
 Defer while the recipient is busy, needs input or has uncertain readiness.
 Resolve ambiguous dispatches through the claimed generation's receipt.
-Confirm a recipient-authorized read path within the restricted profile before
-enabling wakes. If a helper is required, restrict it to the trusted
-executable and exact recipient-scoped mailbox read. Other shell execution
-stays disabled except the scoped delivery commands below.
-
 The wake is the existing one-line text wake, the only wake form agy accepts,
 and it rides the guarded send above: the bridge loop stays the only writer,
 and the idempotency key `mailbox-<incarnation>-<generation>` makes a
 generation wake at most once. A refusal before the write releases the claim
 and defers the generation. A write without provider evidence keeps the
 consumed claim, marks the attempt unknown and is never replayed. The
-restricted recipient reads its inbox because the bridge allows an `execute`
-permission whose command line is exactly the trusted helper's inbox read for
-that session. Each matching request is allowed once, by its single `allow_once`
-option. The grant is not scoped to a wake or a turn, because the command only
-reads the recipient's own inbox.
-
-That allowed read is provider work, not a restricted denial. Every request
-the [scoped delivery policy](#scoped-delivery-policy) does not approve is
-rejected and counted as before. The bridge and the wake derive that
-command from the same trusted helper, so both must resolve the same executable.
+recipient reads its inbox with a command the
+[approval policy](#approval-policy) approves during the wake's turn.
 [Mailbox notification contract](coordination-mailbox-v1.md#notification-ownership).
 
-## Scoped delivery policy
-
-An agy author must deliver work (git, forge-cli, validation) without opening
-general shell execution. Three decisions, tracked in
-[#4758](https://github.com/sympoies/nils-cli/issues/4758).
+## Approval policy
 
 ### Environment channel
 
@@ -285,112 +268,35 @@ or unlisted name is refused at start and again when the bridge reloads the
 record. The bridge's `env_clear` child receives the record's validated values
 on top of `HOME` and `PATH`. Nothing else is inherited.
 
-### Scoped approval
+### Command approval
 
-The bridge keeps rejecting every permission request except the
-[write approvals](#write-approvals) and an `execute` request whose
-`rawInput.CommandLine` is one of
-
-1. the recipient's exact inbox read (unchanged);
-2. a plain `git` or `forge-cli` invocation, as defined below;
-3. exactly one command string declared in the workspace Git root's
-   `VALIDATION.toml` (`[[validation]] commands`), read once when the bridge
-   starts (private regular file, at most 64 KiB).
-
-A plain command is one command: no pipes, lists, redirects, substitutions,
-globbing, comments or newlines. A `#` starts a comment only at the start of
-an unquoted word, so `owner/repo#12` is one literal word
-([#4846](https://github.com/sympoies/nils-cli/issues/4846)). Single-quoted
-text is literal; double-quoted text may not contain `$`, a backtick or a
-backslash.
-
-For `git`:
-
-- Only a fixed list of delivery subcommands is accepted (no aliases, `config`,
-  `submodule`), and only `--no-pager`, `--no-optional-locks` and `-P` may
-  precede it.
-- Options that run another program, write a named file or read outside the
-  repository are refused: `--exec`, `-x`, `--upload-pack`, `--receive-pack`,
-  `--open-files-in-pager`, `-O`, `--output`, `--no-index`.
-- Git accepts abbreviated long options and clustered short options, so a long
-  option that is a prefix of a refused one, and any single-dash word containing
-  `x` or `O` at any position, is refused too.
-
-For both programs, a path operand (also after `--option=`) must stay inside
-the workspace or the session's private temporary directory. A `..` component,
-a `~` or `file:` form, and an absolute path under neither root are refused.
-An attached value counts as an operand even in a cluster (`-saF/path`).
-
+During the bound conversation's active turn the bridge approves an `execute`
+request by its single `allow_once` option when the request is understood.
 The [observed execute request](agy-capability-inventory.md) has a string
 `CommandLine` and two metadata fields in `rawInput`. The bridge accepts
 optional `WaitMsBeforeAsync` (nonnegative integer milliseconds) and
-`toolSummary` (string). Only `CommandLine` selects the action. An optional
-`Cwd` must be an absolute path string inside the same roots. Unknown keys,
-wrong types and invalid directories cause an `unexpected-input` rejection
-even for an inbox read.
-
-Approvals use the request's single `allow_once` option and are not scoped to a
-turn. Allowed commands are provider work, not restricted denials. Everything
-else is rejected as before and counted in `restricted_denial_count`.
+`toolSummary` (string). An optional `Cwd` must be an absolute path string
+that resolves inside the workspace or the session's private temporary
+directory. An `args` copy, if present, equals `rawInput`. A missing, empty,
+NUL-bearing or over-8-KiB `CommandLine`, unknown keys, wrong types and
+invalid directories are refused. Approved commands are provider work, not
+denials. Everything else is rejected and counted in
+`restricted_denial_count`.
 
 ### Audit record
 
 Every decision (approve or deny) appends one JSON line to a private file next
 to the bridge socket: timestamp, session id, decision, reason code, tool kind,
-program and git subcommand when classified, and the SHA-256 of the command
-line. The command text itself is never recorded because it may carry
-arguments the operator did not intend to retain. The policy exists before
-the ACP handshake, so a permission request during session setup is rejected
-and recorded as reason `setup`.
-
-### Managed delivery tool
-
-An agy author in a verified managed linked worktree can call the delivery tool
-during an active restricted turn. The launch must assert the configured forge
-principal through `FORGE_IDENTITY_PRINCIPAL`. The ACP provider must advertise
-HTTP MCP support. The bridge creates a separate loopback endpoint and credential
-for the launch. The provider shell continues to reject `BypassSandbox`.
-
-The ACP permission request grants one matching call in that turn. Ending
-or interrupting the turn clears unused grants.
-A restricted linked-worktree launch with a principal refuses before readiness
-if the execution context or HTTP MCP capability cannot be verified.
-[Antigravity CLI 1.5.26 release notes](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.26).
-
-The tool offers five operations:
-
-- `commit` with a semantic commit `message` for the staged changes.
-- `push` for the checked-out branch on `origin`.
-- `pr_create` with `title` and `body` for a draft PR from that branch.
-- `pr_update` with a replacement `title` or `body` for the open branch PR.
-- `pr_comment` with `body` for the same open branch PR.
-
-The bridge binds the checkout, branch, default base and remote at launch.
-It verifies those facts again before mutation, uses trusted installed
-`semantic-commit`, `git-cli` and `forge-cli` with the bound principal, and
-requires read-back of the repository and source branch before PR updates.
-
-Signing and installed hooks retain their normal checks. Git configuration
-and hook paths must resolve outside the provider's writable worktree and
-session temporary directory. Any non-default hooks path must be declared in the
-repository Git configuration by its owner. For a repository requiring
-test-first evidence, the dispatcher can bind the evidence directory with
-`--env AGENT_RUNTIME_TEST_FIRST_EVIDENCE_DIR=...`. The forge gate still
-verifies that evidence against the delivered head. The tool accepts only
-the fields of the selected operation and takes no shell command, paths,
-destination or flags from the call.
-
-The private `agy-approvals/<session>.delivery.jsonl` records refusals,
-admissions and observed exits. An attempt ID pairs the admission with its exit.
-Rows contain a request digest and bounded metadata. They omit request text,
-credentials, and output from the delivery process. If an admitted attempt has
-no verified result, check the branch or provider state before retrying.
+and the SHA-256 of the command line. The command text itself is never
+recorded because it may carry arguments the operator did not intend to
+retain. The policy exists before the ACP handshake, so a permission request
+during session setup is rejected and recorded as reason `setup`.
 
 ### Write approvals
 
 Owner-approved contract for slice N9
-([#4398](https://github.com/sympoies/nils-cli/issues/4398)). The restricted
-profile uses mode `plan` and exposes no ACP client filesystem or terminal
+([#4398](https://github.com/sympoies/nils-cli/issues/4398)). The session
+uses mode `default` and exposes no ACP client filesystem or terminal
 capability. agy performs the write itself after the bridge selects its option.
 
 A permission request of kind `edit`, `delete` or `move` is approved with the
@@ -416,10 +322,10 @@ request's single `allow_once` option only when all of these hold:
 Reasons: `workspace-write` (approved), `path-outside-workspace`,
 `unexpected-input`, `allow-option-ambiguous` and `other-conversation`.
 Every rejection counts in `restricted_denial_count`. The audit row keeps the
-`agent-session.agy-approval.v1` format. `tool_kind` is the request kind,
-`program` and `subcommand` are null, and `command_sha256` is the SHA-256 of
-the serialized `rawInput`. File contents and paths are never recorded.
-Execute approvals keep the [scoped approval](#scoped-approval) rules.
+`agent-session.agy-approval.v1` format. `tool_kind` is the request kind and
+`command_sha256` is the SHA-256 of the serialized `rawInput`. File contents
+and paths are never recorded. Execute approvals keep the
+[command approval](#command-approval) rules.
 
 Observed with agy 1.5.32 in mode `plan`: the first turn writes its plan into
 agy's own state without a permission request. Once the plan is accepted, the
@@ -455,7 +361,7 @@ Sources: [customization discovery](https://antigravity.google/docs/customization
 
 The repository's `.gemini/config.json` redirect stays refused.
 
-Admission is a snapshot taken at launch. An approved `git` command can later
+Admission is a snapshot taken at launch. An approved command can later
 write a refused entry such as `.agents/hooks.json` into the checkout. The
 operator rule is to restart the session after such a change; the bridge does
 not re-scan per prompt. Names are compared exactly, so a case variant on a
@@ -501,11 +407,10 @@ next prompt or wake. Use the existing
 allowlisted metadata from any hook. Missing, stale or ambiguous evidence
 leaves admission closed. [Antigravity hooks](https://antigravity.google/docs/hooks#stop).
 
-The restricted profile reports the denial count and exposes no approve/deny
-controls. The bridge decides every permission request itself, when the
-request arrives, under the [scoped delivery policy](#scoped-delivery-policy):
-the recipient's own inbox read (described with the wake route above), the
-scoped delivery commands and, for N9, the [write approvals](#write-approvals).
+The bridge reports the denial count and exposes no approve/deny controls.
+It decides every permission request itself, when the request arrives, under
+the [approval policy](#approval-policy): the [command approval](#command-approval)
+and, for N9, the [write approvals](#write-approvals).
 No request is left pending for an operator, so guarded send and wake never
 wait on an approval.
 
@@ -546,8 +451,7 @@ Resume admits only a managed `agent-session resume` of a stopped
 interactive agy session; `start --agent agy --resume`, restart, clear and
 automatic resume stay refused. Resume loads the conversation the prior
 launch published, and only after it proves that launch's bridge and
-provider stopped. Resume stays same-host and same-profile, with exact IDs
-throughout.
+provider stopped. Resume stays same-host, with exact IDs throughout.
 
 The new bridge takes the
 [conversation lock](../../src/start_resume.rs) before it spawns the
@@ -560,7 +464,7 @@ then sends `session/load` once with that ID and the bound working
 directory. It consumes the replay without opening a turn or writing the
 pane. A replay frame or load result for another conversation is refused as
 `agy-resume-conversation-mismatch`. The bridge then re-applies the model
-and the restricted mode, which agy does not persist, before readiness.
+and the `default` mode, which agy does not persist, before readiness.
 [ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup).
 
 The published process record carries its launch ID, so readiness compares
@@ -579,9 +483,9 @@ a single observation, not a reliability rate.
 
 | Assumption to verify | Gate if unresolved |
 | --- | --- |
-| ACP spans turns, returns a bindable identity, and preserves an enforceable restricted profile across launch and resume. Determine the supported read-only authentication-status surface. | Withhold restricted launch if the profile cannot be proved. Withhold operations requiring account identity if it cannot be proved. |
+| ACP spans turns, returns a bindable identity, and preserves the verified launch mode across launch and resume. Determine the supported read-only authentication-status surface. | Withhold launch if the mode cannot be proved. Withhold operations requiring account identity if it cannot be proved. |
 | ACP provides attributable input evidence and a correlated terminal outcome, including on cancellation. Verify whether the response proves full idle or requires a bound hook. | Withhold send, interrupt or idle admission as affected. |
-| A woken recipient can invoke the authorized inbox reader under restricted policy. | Keep wakes deferred. |
+| A woken recipient can invoke the authorized inbox reader under the approval policy. | Keep wakes deferred. |
 | ACP persists the documented transcript file. Verify supported row types, identity and offset behavior across append, partial write and compaction. | Withhold transcript projection. |
 | ACP advertises load and resumes the same persisted conversation selected by `--conversation`, using a stable ID or verified mapping. Verify prior-writer detection. | Withhold resume. |
 
@@ -596,10 +500,10 @@ standalone guarded send is enabled.
 
 | Slice | Size | Fake-provider assertion | Manual smoke on real agy |
 | --- | --- | --- | --- |
-| N3 Launch and identity | L | Bind one bridge and child to the managed incarnation. Refuse missing policy, invalid peer or runtime binding, and unproved teardown. Verify read-only attach metadata and input refusal, serve reconnect, and bounded buffering. | Run `agent-session start --agent agy` for a restricted session, check its read-only pane and identity, reconnect serve, and verify teardown. |
-| N4 Idle, completion and interrupt | M | Correlate work, denial counts and terminal events. Cancel only the active turn and return the typed interrupt refusals. Missing evidence, transport loss, or background activity keeps admission closed. | Observe working and idle through `activity status`. Trigger a restricted denial, interrupt an active turn, and observe its terminal result. |
+| N3 Launch and identity | L | Bind one bridge and child to the managed incarnation. Refuse missing policy, invalid peer or runtime binding, and unproved teardown. Verify read-only attach metadata and input refusal, serve reconnect, and bounded buffering. | Run `agent-session start --agent agy`, check its read-only pane and identity, reconnect serve, and verify teardown. |
+| N4 Idle, completion and interrupt | M | Correlate work, denial counts and terminal events. Cancel only the active turn and return the typed interrupt refusals. Missing evidence, transport loss, or background activity keeps admission closed. | Observe working and idle through `activity status`. Trigger a denial, interrupt an active turn, and observe its terminal result. |
 | N5 Guarded send | M | Dispatch one eligible text prompt. Busy, identity drift and a possible write followed by timeout preserve guard, claim and receipt semantics. | Send a harmless prompt and verify receipts and refusal while another turn runs. |
-| N6 Mailbox wake | M | Send one body-free wake per eligible generation to the exact idle recipient. Busy defers, and ambiguity retains the claim. | Deliver a test message, observe wake, and have the restricted recipient read its inbox. |
+| N6 Mailbox wake | M | Send one body-free wake per eligible generation to the exact idle recipient. Busy defers, and ambiguity retains the claim. | Deliver a test message, observe wake, and have the recipient read its inbox. |
 | N7 Transcript read | L | Normalize synthetic provider rows into existing frames and pages. Verify wrong identity, unsafe path, partial or replaced file, and privacy canaries. | Ask real agy to produce a disposable two-turn transcript. Read its normalized frames through the authorized history route and verify diagnostic privacy. |
 | N8 Resume | M | Load the exact conversation once after verified stop. Refuse live writers, missing capability and ID mismatch. Replay creates no new turn. | Stop and resume a disposable session, verify continuity and exact-ID parity, then stop the new writer. |
 | N9 write-capable permission handling | Implemented ([#4398](https://github.com/sympoies/nils-cli/issues/4398)) | Approve a non-`execute` write request only when every path resolves inside the workspace root or the private temporary directory; see [Write approvals](#write-approvals). | A disposable session edits a file in a scratch checkout and opens a draft PR through forge-cli. |
@@ -614,10 +518,10 @@ with what the slice withholds because of them.
 
 | Slice | Inventory rows | Unknown or not supported, and what the slice withholds |
 | --- | --- | --- |
-| N3 Launch and identity | 1, 2, 3, 6, 7 | Row 6 (mode not persisted; sandbox unknown): the profile is re-applied and re-verified at every launch and sandbox is admitted by flag alone. Row 7 (identity not supported): account identity stays unknown and operations requiring a verified identity are refused. |
+| N3 Launch and identity | 1, 2, 3, 6, 7 | Row 6 (mode not persisted): the mode is re-applied and re-verified at every launch. Row 7 (identity not supported): account identity stays unknown and operations requiring a verified identity are refused. |
 | N4 Idle, completion and interrupt | 3, 4, 5 | Row 5 (idle unknown beyond the prompt response): the response is the only idle proof, so missing or unattributable evidence closes admission. Row 3 is supported with gaps (no turn or message id): correlate by request and session. |
 | N5 Guarded send | 3, 5, 9 | Row 9 (writer lock not supported): the provider loses a second writer's turn, so the bridge loop is the only writer and a concurrent sender is refused busy. Row 5 (idle unknown): a turn opens only while the bridge proves idle. |
 | N6 Mailbox wake | 3, 5, 9, 10 | Row 10 (supported per call): each inbox read needs a fresh `allow_once` and there is no persistent allow over ACP. Rows 5 and 9: the wake defers while the recipient is busy or uncertain and rides the single-writer path. |
 | N7 Transcript read | 8 | Row 8 is supported for append-only persistence, row types, identity and offsets, but partial write and compaction are unobserved: projection that depends on them is withheld and incomplete tails stay outside the cursor. |
 | N8 Resume | 2, 6, 9 | Row 2 (load supported): admitted for a managed resume of a stopped session. Row 9 (writer lock not supported by agy): agent-session enforces a cross-process writer lock instead. Row 6 (mode not persisted): mode is re-applied after load. `start --agent agy --resume`, restart, clear and automatic resume stay withheld. |
-| N9 write-capable permission handling | 3, 6, 10 | Row 6 (mode not persisted) and row 10 (no persistent allow over ACP) still hold: the profile stays `plan`, and each write is approved once, per request, under the [write approval](#write-approvals) path rules. |
+| N9 write-capable permission handling | 3, 6, 10 | Row 6 (mode not persisted) and row 10 (no persistent allow over ACP) still hold: the mode stays `default`, and each write is approved once, per request, under the [write approval](#write-approvals) path rules. |
