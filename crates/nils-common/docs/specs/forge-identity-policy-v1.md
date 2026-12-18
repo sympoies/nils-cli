@@ -103,6 +103,32 @@ reason category (for example "profiles.account-a: unknown field `commit_nmae`"),
 a value or a source line. Failures of the cross-reference checks after parsing stay
 bare.
 
+### GitHub review-handoff publishers
+
+The optional `review_handoff_publishers` table configures publication
+verification independently of credential selection. The reader uses the entry
+for the exact GitHub `host/owner/repository` regardless of the viewing
+principal or identity activation mode.
+
+```toml
+[review_handoff_publishers."github.com/example/project"]
+repository_id = "R_EXAMPLE"
+require = false
+
+[[review_handoff_publishers."github.com/example/project".allow]]
+actor_id = 101
+app_id = 201
+```
+
+Use the repository's GraphQL node ID and the GitHub REST numeric author and
+App IDs. Each allowlist row authorizes the pair for this repository. By
+default, unavailable provenance is reported by inspection and ordinary ledger
+admission continues. Set `require = true` only after every retained record on
+the affected handoff ledgers can be verified. A configured requirement refuses
+an unverifiable retained record with `review_publisher_unavailable` (exit 69).
+The table lives in the installed identity policy. Repository files and
+provider comment bodies cannot grant publisher authority.
+
 ### GitHub App installation credentials
 
 ```toml

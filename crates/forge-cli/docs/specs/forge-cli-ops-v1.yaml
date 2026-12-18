@@ -1230,6 +1230,8 @@ operations:
       # exact independent confirmation of the complete comparison/manifest.
       # Published specialist Reviewable uses the same exact reference binding as pr.review; an optional full-SHA qualifier must match the native review head; mismatch returns awaiting_designated_review with detail review_id=<id>; field=Reviewable; cause=<validation message>.
       # Current-head specialist format failures return awaiting_designated_review with the validator reason and cause=invalid_specialist_review_report.
+    error_kinds:
+      - review_publisher_unavailable
     backends:
       github:
         argv: ["gh", "api", "graphql"]
@@ -1245,6 +1247,11 @@ operations:
         handoff_digest: string|null
         handoff: object|null # base_ref (provider base branch) is recorded by assign; absent on older records
         status: string
+        publisher_provenance: object<{schema_version,repository,repository_id,records}> # inspect JSON on a retained GitHub handoff only
+        # Publisher records are ordered by the validated chain and carry
+        # record_digest, comment_id, publisher, installation_id (null),
+        # installation_status (unavailable) and, when authorized,
+        # actor_id, app_id, installation_basis and optional actor_type.
         ignored_stale_records: array<string> # omitted when empty
         sync_carry_over: object<{review_url,reviewed_head,head,base_commit,merge_tree}> # check/inspect only; omitted when absent
         approval_policy: enum<source-pass|final-approval>

@@ -6,7 +6,7 @@
 //! optional compact issue activity mirror.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     ffi::OsString,
     fs,
     io::Read,
@@ -28,6 +28,18 @@ use crate::validations::{no_agent_attribution, no_escaped_control_markdown, no_l
 
 mod language_check;
 mod pr_review_append;
+mod publisher;
+mod state_reader;
+pub(crate) use publisher::PublisherProvenance;
+pub(crate) use state_reader::{
+    ReviewLoopStateView, read_handoff_state_view, read_review_loop_state_view,
+};
+#[cfg(test)]
+use state_reader::{ReviewStateComment, parse_review_state_page};
+use state_reader::{
+    ReviewStateSnapshot, build_github_review_state_comments_call, read_review_state_after,
+    read_review_state_snapshot,
+};
 mod specialist_report;
 pub(crate) use pr_review_append::{ReviewStateAppend, append_review_state_payload};
 pub(crate) use specialist_report::validate_specialist_review_report;
@@ -39,8 +51,6 @@ const REVIEW_THREAD_FILE_MAX_BYTES: u64 = 256 * 1024;
 const REVIEW_THREAD_MAX_COUNT: usize = 50;
 const REVIEW_THREAD_PATH_MAX_BYTES: usize = 1024;
 const REVIEW_THREAD_BODY_MAX_BYTES: usize = 16 * 1024;
-const MAX_REVIEW_STATE_PAGES: usize = 100;
-const MAX_REVIEW_STATE_PAGE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Placeholder `review_url` used only to validate the generated issue mirror
 /// body *before* the PR comment is posted. The real URL is provider-returned
@@ -54,7 +64,6 @@ const GITHUB_ADD_PENDING_REVIEW_MUTATION: &str = "mutation($pullRequestId: ID!, 
 const GITHUB_ADD_REVIEW_THREAD_MUTATION: &str = "mutation($reviewId: ID!, $path: String!, $body: String!, $line: Int, $side: DiffSide!, $startLine: Int, $startSide: DiffSide, $subjectType: PullRequestReviewThreadSubjectType!) { addPullRequestReviewThread(input: {pullRequestReviewId: $reviewId, path: $path, body: $body, line: $line, side: $side, startLine: $startLine, startSide: $startSide, subjectType: $subjectType}) { thread { id path line subjectType comments(first: 1) { nodes { url } } } } }";
 const GITHUB_SUBMIT_REVIEW_MUTATION: &str = "mutation($reviewId: ID!, $event: PullRequestReviewEvent!, $body: String) { submitPullRequestReview(input: {pullRequestReviewId: $reviewId, event: $event, body: $body}) { pullRequestReview { url } } }";
 const GITHUB_DELETE_PENDING_REVIEW_MUTATION: &str = "mutation($reviewId: ID!) { deletePullRequestReview(input: {pullRequestReviewId: $reviewId}) { pullRequestReview { id url } } }";
-const GITHUB_REVIEW_STATE_COMMENTS_QUERY: &str = "query($owner: String!, $name: String!, $pr: Int!, $after: String) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $pr) { comments(first: 100, after: $after) { nodes { author { login } authorAssociation body createdAt } pageInfo { hasNextPage endCursor } } } } }";
 
 /// Which `glab` review-note form to emit for a GitLab `pr review`, resolved by
 /// probing the local `glab` build (see [`glab_note_form`]). Covers every glab
@@ -2087,15 +2096,7 @@ fn ensure_review_run_receipt<R: BackendRunner>(
     // metadata label so the timeline never shows a blank comment.
     let body = review_state::render_state_comment_body(&record, None)?;
     let append_result = runner.run(&build_issue_comment_call(ctx, number, &body));
-    let observed = read_review_state_after(
-        runner,
-        ctx,
-        repository,
-        number,
-        state.end_cursor.as_deref(),
-        Some(&state.viewer_login),
-        state.trusted_comments.clone(),
-    )?;
+    let observed = read_review_state_after(runner, ctx, repository, number, Some(state), false)?;
     if receipt_is_recorded(&observed.chain, receipt)? {
         return Ok(());
     }
@@ -2145,66 +2146,6 @@ pub(crate) fn read_review_state_chain<R: BackendRunner>(
     number: u64,
 ) -> Result<review_state::ReviewStateChain, ForgeError> {
     Ok(read_review_state_snapshot(runner, ctx, repository, number)?.chain)
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct ReviewLoopStateView {
-    pub chain: review_state::ReviewStateChain,
-    pub tip_created_at: Option<String>,
-    pub handoff_created_at: Option<String>,
-    /// Raw bodies of the privileged comments this chain was parsed from. Needed
-    /// to answer presentation questions the chain deliberately cannot, such as
-    /// whether a delivery outcome was already posted alongside the tip record.
-    pub trusted_comment_bodies: Vec<String>,
-}
-
-pub(crate) fn read_review_loop_state_view<R: BackendRunner>(
-    runner: &R,
-    ctx: &ProviderContext,
-    repository: &str,
-    number: u64,
-) -> Result<ReviewLoopStateView, ForgeError> {
-    let snapshot = read_review_state_snapshot(runner, ctx, repository, number)?;
-    let tip_created_at = snapshot.chain.tip_digest.as_deref().and_then(|tip| {
-        snapshot.trusted_comments.iter().find_map(|comment| {
-            review_state::parse_state_marker(&comment.body)
-                .ok()
-                .flatten()
-                .filter(|record| record.record_digest == tip)
-                .map(|_| comment.created_at.clone())
-        })
-    });
-    let handoff_created_at = snapshot
-        .chain
-        .records
-        .iter()
-        .rev()
-        .find(|r| {
-            matches!(
-                r.payload,
-                review_state::ReviewStatePayload::ReviewHandoff { .. }
-            )
-        })
-        .and_then(|record| {
-            snapshot.trusted_comments.iter().find_map(|c| {
-                review_state::parse_state_marker(&c.body)
-                    .ok()
-                    .flatten()
-                    .filter(|r| r.record_digest == record.record_digest)
-                    .map(|_| c.created_at.clone())
-            })
-        });
-    let trusted_comment_bodies = snapshot
-        .trusted_comments
-        .iter()
-        .map(|comment| comment.body.clone())
-        .collect();
-    Ok(ReviewLoopStateView {
-        chain: snapshot.chain,
-        tip_created_at,
-        handoff_created_at,
-        trusted_comment_bodies,
-    })
 }
 
 /// One review-loop ledger append, with its compare-and-swap inputs and the
@@ -2262,270 +2203,6 @@ pub(crate) fn append_review_loop_state<R: BackendRunner>(
             policy_remote: None,
         },
     )
-}
-
-#[derive(Debug, Clone)]
-struct ReviewStateSnapshot {
-    chain: review_state::ReviewStateChain,
-    trusted_comments: Vec<ReviewStateComment>,
-    viewer_login: String,
-    end_cursor: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ReviewStateComment {
-    body: String,
-    created_at: String,
-}
-
-struct ReviewStatePage {
-    trusted_comments: Vec<ReviewStateComment>,
-    viewer_login: String,
-    has_next_page: bool,
-    end_cursor: Option<String>,
-}
-
-fn read_review_state_snapshot<R: BackendRunner>(
-    runner: &R,
-    ctx: &ProviderContext,
-    repository: &str,
-    number: u64,
-) -> Result<ReviewStateSnapshot, ForgeError> {
-    read_review_state_after(runner, ctx, repository, number, None, None, Vec::new())
-}
-
-fn read_review_state_after<R: BackendRunner>(
-    runner: &R,
-    ctx: &ProviderContext,
-    repository: &str,
-    number: u64,
-    initial_cursor: Option<&str>,
-    expected_viewer: Option<&str>,
-    mut trusted_comments: Vec<ReviewStateComment>,
-) -> Result<ReviewStateSnapshot, ForgeError> {
-    let mut cursor = initial_cursor.map(str::to_string);
-    let mut seen_cursors = BTreeSet::new();
-    let mut viewer_login = expected_viewer.map(str::to_string);
-
-    for page_index in 0..MAX_REVIEW_STATE_PAGES {
-        let output = runner.run(&build_github_review_state_comments_page_call(
-            ctx,
-            repository,
-            number,
-            cursor.as_deref(),
-        ))?;
-        let page = parse_review_state_page(&output)?;
-        if viewer_login
-            .as_deref()
-            .is_some_and(|viewer| viewer != page.viewer_login)
-        {
-            return Err(ForgeError::validation(
-                schema_err(),
-                "review_state_conflict",
-                "the authenticated viewer changed while reading review transaction state",
-                None,
-            ));
-        }
-        viewer_login.get_or_insert(page.viewer_login);
-        trusted_comments.extend(page.trusted_comments);
-        if !page.has_next_page {
-            let chain = review_state::parse_chain(
-                trusted_comments.iter().map(|comment| comment.body.as_str()),
-                repository,
-                number,
-            )?;
-            return Ok(ReviewStateSnapshot {
-                chain,
-                trusted_comments,
-                viewer_login: viewer_login.unwrap_or_default(),
-                end_cursor: page.end_cursor,
-            });
-        }
-        let next = page.end_cursor.ok_or_else(|| {
-            ForgeError::validation(
-                schema_err(),
-                "review_state_snapshot_incomplete",
-                "review-state comment pagination is missing endCursor",
-                Some(format!("page={}", page_index + 1)),
-            )
-        })?;
-        if !seen_cursors.insert(next.clone()) {
-            return Err(ForgeError::validation(
-                schema_err(),
-                "review_state_snapshot_incomplete",
-                "review-state comment pagination repeated a cursor",
-                Some(format!("page={}; cursor={next}", page_index + 1)),
-            ));
-        }
-        cursor = Some(next);
-    }
-    Err(ForgeError::validation(
-        schema_err(),
-        "review_state_snapshot_incomplete",
-        "review-state comment pagination exceeded the safety page limit",
-        Some(format!("max_pages={MAX_REVIEW_STATE_PAGES}")),
-    ))
-}
-
-fn parse_review_state_page(
-    output: &crate::backend::BackendSuccess,
-) -> Result<ReviewStatePage, ForgeError> {
-    if output.stdout.len() > MAX_REVIEW_STATE_PAGE_BYTES {
-        return Err(ForgeError::validation(
-            schema_err(),
-            "review_state_snapshot_incomplete",
-            "a review-state comment page exceeds the safety byte limit",
-            Some(format!(
-                "page_bytes={}; max_bytes={MAX_REVIEW_STATE_PAGE_BYTES}",
-                output.stdout.len()
-            )),
-        ));
-    }
-    let value: serde_json::Value = serde_json::from_str(output.stdout.trim()).map_err(|error| {
-        ForgeError::software(
-            schema_err(),
-            "review-state comment response is invalid JSON",
-            Some(error.to_string()),
-        )
-    })?;
-    if value
-        .get("errors")
-        .and_then(|errors| errors.as_array())
-        .is_some_and(|errors| !errors.is_empty())
-    {
-        return Err(ForgeError::validation(
-            schema_err(),
-            "review_state_snapshot_incomplete",
-            "GitHub returned partial review-state comment data",
-            None,
-        ));
-    }
-    let viewer_login = value
-        .pointer("/data/viewer/login")
-        .and_then(|item| item.as_str())
-        .filter(|item| !item.is_empty())
-        .ok_or_else(|| {
-            ForgeError::validation(
-                schema_err(),
-                "review_state_snapshot_incomplete",
-                "review-state comments are missing the authenticated viewer",
-                None,
-            )
-        })?
-        .to_string();
-    let comments = value
-        .pointer("/data/repository/pullRequest/comments")
-        .ok_or_else(|| {
-            ForgeError::validation(
-                schema_err(),
-                "review_state_snapshot_incomplete",
-                "review-state response is missing pull-request comments",
-                None,
-            )
-        })?;
-    let nodes = comments
-        .get("nodes")
-        .and_then(|item| item.as_array())
-        .ok_or_else(|| {
-            ForgeError::validation(
-                schema_err(),
-                "review_state_snapshot_incomplete",
-                "review-state response is missing comment nodes",
-                None,
-            )
-        })?;
-    let trusted_comments = nodes
-        .iter()
-        .filter(|node| {
-            let author = node.pointer("/author/login").and_then(|item| item.as_str());
-            let association = node.get("authorAssociation").and_then(|item| item.as_str());
-            author.is_some_and(|author| github_comment_author_is_viewer(author, &viewer_login))
-                || matches!(association, Some("OWNER" | "MEMBER" | "COLLABORATOR"))
-        })
-        .filter_map(|node| {
-            Some(ReviewStateComment {
-                body: node.get("body")?.as_str()?.to_string(),
-                created_at: node
-                    .get("createdAt")
-                    .and_then(|item| item.as_str())
-                    .unwrap_or_default()
-                    .to_string(),
-            })
-        })
-        .collect();
-    let page_info = comments.get("pageInfo").ok_or_else(|| {
-        ForgeError::validation(
-            schema_err(),
-            "review_state_snapshot_incomplete",
-            "review-state response is missing pageInfo",
-            None,
-        )
-    })?;
-    let has_next_page = page_info
-        .get("hasNextPage")
-        .and_then(|item| item.as_bool())
-        .ok_or_else(|| {
-            ForgeError::validation(
-                schema_err(),
-                "review_state_snapshot_incomplete",
-                "review-state pageInfo is missing hasNextPage",
-                None,
-            )
-        })?;
-    let end_cursor = page_info
-        .get("endCursor")
-        .and_then(|item| item.as_str())
-        .filter(|item| !item.is_empty())
-        .map(str::to_string);
-    Ok(ReviewStatePage {
-        trusted_comments,
-        viewer_login,
-        has_next_page,
-        end_cursor,
-    })
-}
-
-fn github_comment_author_is_viewer(author: &str, viewer: &str) -> bool {
-    author == viewer
-        || viewer
-            .strip_suffix("[bot]")
-            .is_some_and(|canonical| !canonical.is_empty() && author == canonical)
-}
-
-fn build_github_review_state_comments_call(
-    ctx: &ProviderContext,
-    repository: &str,
-    number: u64,
-) -> BackendCall {
-    build_github_review_state_comments_page_call(ctx, repository, number, None)
-}
-
-fn build_github_review_state_comments_page_call(
-    ctx: &ProviderContext,
-    repository: &str,
-    number: u64,
-    after: Option<&str>,
-) -> BackendCall {
-    let (owner, name) = repository.split_once('/').unwrap_or((repository, ""));
-    let mut argv = vec![OsString::from("api"), OsString::from("graphql")];
-    ctx.push_github_api_hostname(&mut argv);
-    argv.extend([
-        OsString::from("-f"),
-        OsString::from(format!("query={GITHUB_REVIEW_STATE_COMMENTS_QUERY}")),
-        OsString::from("-f"),
-        OsString::from(format!("owner={owner}")),
-        OsString::from("-f"),
-        OsString::from(format!("name={name}")),
-        OsString::from("-F"),
-        OsString::from(format!("pr={number}")),
-    ]);
-    if let Some(after) = after {
-        argv.extend([
-            OsString::from("-f"),
-            OsString::from(format!("after={after}")),
-        ]);
-    }
-    BackendCall::new(BackendProgram::Gh, argv)
 }
 
 fn find_submitted_review_run<R: BackendRunner>(
@@ -4287,7 +3964,11 @@ mod tests {
             trusted_comments: vec![ReviewStateComment {
                 body: prior_marker,
                 created_at: "2026-07-20T00:00:00Z".to_string(),
+                comment_id: None,
+                unedited: false,
             }],
+            repository_scope: None,
+            publisher_provenance: None,
             viewer_login: "review-bot".to_string(),
             end_cursor: Some("state-tip".to_string()),
         };

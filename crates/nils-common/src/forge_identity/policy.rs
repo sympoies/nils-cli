@@ -42,6 +42,24 @@ pub struct Policy {
     pub credentials: BTreeMap<String, Credential>,
     #[serde(default)]
     pub rules: Vec<Rule>,
+    #[serde(default)]
+    pub review_handoff_publishers: BTreeMap<String, ReviewHandoffPublishers>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewHandoffPublishers {
+    pub repository_id: String,
+    #[serde(default)]
+    pub require: bool,
+    pub allow: Vec<ReviewHandoffPublisher>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewHandoffPublisher {
+    pub actor_id: u64,
+    pub app_id: u64,
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -240,6 +258,24 @@ impl Policy {
             || self.gitlab_hosts.iter().collect::<BTreeSet<_>>().len() != self.gitlab_hosts.len()
         {
             return Err(invalid());
+        }
+        for (key, publishers) in &self.review_handoff_publishers {
+            let target = Target::from_key(key).map_err(|_| invalid())?;
+            if target.key() != *key
+                || target.host == "gitlab.com"
+                || self.gitlab_hosts.contains(&target.host)
+                || publishers.repository_id.is_empty()
+                || publishers.repository_id.len() > 128
+                || crate::redact::token_secret_regex().is_match(&publishers.repository_id)
+                || publishers.allow.is_empty()
+                || publishers
+                    .allow
+                    .iter()
+                    .any(|pair| pair.actor_id == 0 || pair.app_id == 0)
+                || publishers.allow.iter().collect::<BTreeSet<_>>().len() != publishers.allow.len()
+            {
+                return Err(invalid());
+            }
         }
         if self.principals.is_empty() || self.profiles.is_empty() || self.credentials.is_empty() {
             return Err(invalid());
