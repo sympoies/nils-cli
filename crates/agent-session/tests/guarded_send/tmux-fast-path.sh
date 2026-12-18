@@ -77,12 +77,23 @@ ascii_wrap_proof() {
         return 0
     fi
 
+    # A marker alone does not prove that tmux was asked for joined rows.
+    # Delegate unfamiliar queues before logging so the model owns the call.
+    target=modeled-guarded:0.0
+    pane='capture-pane -p -e -N -T'
     marker=
-    for arg in "$@"; do
-        case "$arg" in
-        nils-multiline-*) marker=$arg ;;
-        esac
-    done
+    case "$#:$*" in
+    "4:capture-pane -p -t $target" | "7:$pane -t $target") ;;
+    34:*)
+        marker=${14}
+        case "$marker" in nils-multiline-?*) simple "$marker" || return 1 ;; *) return 1 ;; esac
+        display="; display-message -p -t $target"
+        joined="$pane -J -t $target $display $marker"
+        physical="$pane -t $target $display $marker"
+        [ "$*" = "$joined ; $physical $display #{cursor_x} #{cursor_y}" ] || return 1
+        ;;
+    *) return 1 ;;
+    esac
     log_call "$@"
     border='────────────────────────────────────────────────────────────────────────────────'
     if [ -n "$marker" ]; then
