@@ -1,5 +1,8 @@
 //! Host-side execution context for the delivery tool.
 
+#[cfg(any(target_os = "macos", test))]
+mod apple_git;
+
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -284,7 +287,17 @@ impl Runner {
         let mut hooks = self.common_dir.join("hooks");
         while let Some(origin) = fields.next() {
             let file = Path::new(origin.strip_prefix("file:")?);
-            if !file.is_absolute() || !self.trusted_path(file) {
+            if !file.is_absolute() {
+                return None;
+            }
+            let trusted = self.trusted_path(file);
+            #[cfg(target_os = "macos")]
+            let trusted = trusted
+                || (outside(file, &self.blocked_roots)
+                    && self
+                        .git(&["--exec-path"])
+                        .is_some_and(|exec| apple_git::system_config(file, Path::new(&exec))));
+            if !trusted {
                 return None;
             }
             let entry = fields.next()?;
@@ -553,23 +566,6 @@ fn owned_path(path: &Path) -> bool {
     let uid = unsafe { libc::geteuid() };
     path.ancestors().enumerate().all(|(index, part)| {
         part.symlink_metadata().is_ok_and(|meta| {
-            // Apple Git reads Xcode's system config under the root:admin
-            // applications directory. Keep checking the bundle and file.
-            #[cfg(target_os = "macos")]
-            if part == Path::new("/Applications")
-                && meta.is_dir()
-                && meta.uid() == 0
-                && meta.gid() == 80 // macOS admin
-                && meta.mode() & 0o777 == 0o775
-                && let Ok(relative) = path.strip_prefix(part)
-                && let Some(bundle) = relative.iter().next()
-                && Path::new(bundle).extension().is_some_and(|ext| ext == "app")
-                && relative.strip_prefix(bundle).is_ok_and(|file| {
-                    file == Path::new("Contents/Developer/usr/share/git-core/gitconfig")
-                })
-            {
-                return true;
-            }
             (meta.uid() == 0 || meta.uid() == uid)
                 && (meta.is_symlink()
                     || meta.mode() & 0o022 == 0
