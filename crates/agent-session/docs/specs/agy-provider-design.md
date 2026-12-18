@@ -245,6 +245,7 @@ coalescing, generation and receipt policies, and the
 [body-free reminder](../../src/coordination/notification_notice.rs).
 Defer while the recipient is busy, needs input or has uncertain readiness.
 Resolve ambiguous dispatches through the claimed generation's receipt.
+
 The wake is the existing one-line text wake, the only wake form agy accepts,
 and it rides the guarded send above: the bridge loop stays the only writer,
 and the idempotency key `mailbox-<incarnation>-<generation>` makes a
