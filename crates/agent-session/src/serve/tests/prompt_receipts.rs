@@ -965,3 +965,25 @@ exec {program} "$@"
         ),
     );
 }
+
+#[tokio::test]
+async fn keyed_claude_prompt_refused_before_paste_is_not_unknown() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let launch = seed_claude_prompt_session(tmp.path(), "not-running");
+    let tmux = tmp.path().join("dead-tmux");
+    fs::write(&tmux, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
+    let st = state(tmp.path(), Some(TOKEN), tmux);
+    let (_, result) = call(
+        router(st),
+        post_json(
+            "/sessions/not-running/prompt/v2",
+            Some(TOKEN),
+            keyed_body(&launch),
+        ),
+    )
+    .await;
+    let receipt = &result["error"]["details"]["receipt"];
+    assert_eq!(receipt["outcome"], "refused", "{result}");
+    assert_eq!(receipt["code"], "session-not-running", "{result}");
+}

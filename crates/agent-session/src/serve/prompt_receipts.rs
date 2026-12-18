@@ -757,7 +757,15 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
     let code = body["error"]["code"].as_str().unwrap_or("");
     let details = &body["error"]["details"];
     receipt.composer_cleanup = terminal::ComposerCleanup::from_details(details);
-    let safe_guard_refusal = terminal::nothing_sent(details);
+    // Ids and codes only: this is the one record of why a send ended unresolved.
+    eprintln!(
+        "prompt-receipt request={} session={} status={} code={}",
+        receipt.request_id,
+        receipt.session_id,
+        status.as_u16(),
+        if code.is_empty() { "-" } else { code }
+    );
+    let safe_guard_refusal = terminal::nothing_sent(details) || details["not_sent"] == true;
     if safe_guard_refusal
         || matches!(
             code,
