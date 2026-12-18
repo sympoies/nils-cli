@@ -71,7 +71,9 @@ possibly delivered incident.
 External refresh produces `credentials_refreshed` or `refresh_failed`; refreshed
 credentials alone do not claim a healthy model turn. Reporting failures do not
 prevent the provider's existing refresh path from running. Sessions without an
-owner route report `owner_unavailable` in the notification receipt.
+owner route report `owner_unavailable` in the notification receipt. So does a
+session whose owner is local but whose owner id now names a local session with a
+different `created_at`: that is a different session, and it is never notified.
 
 A session with no effective parent (for example a root coordinator) cannot
 receive its own incident, and input to a quarantined runtime stays refused.

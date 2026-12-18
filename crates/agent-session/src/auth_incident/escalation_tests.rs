@@ -175,6 +175,23 @@ fn child_with_an_owner_route_never_uses_the_alert_spool() {
 }
 
 #[test]
+fn a_local_session_reusing_the_owner_id_with_a_new_created_at_is_not_the_owner() {
+    let child = with_owner(record());
+    let (_tmp, context) = failed(&child);
+    // The owner id now names a different local session, created later.
+    let mut reused = record();
+    reused.id = "owner-fixture".into();
+    reused.created_at = "2031-01-01T00:00:00Z".into();
+    fs::create_dir_all(session_dir(&context, &reused.id)).unwrap();
+    crate::write_session_record(&context, &reused).unwrap();
+    tick_once(&context, &child);
+
+    let receipt = incident(&context, &child)["notification"].clone();
+    assert_eq!(receipt["degraded_reason"], "owner_unavailable");
+    assert_eq!(receipt["message_id"], Value::Null);
+}
+
+#[test]
 fn quarantined_root_keeps_its_input_guard_while_the_alert_needs_no_input() {
     let record = record();
     let (_tmp, context) = failed(&record);

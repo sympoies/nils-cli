@@ -253,6 +253,13 @@ fn local_view(context: &CliContext, query: &Query, authenticated: bool) -> Resul
 
     let mut every_record: Vec<Value> = open_records.into_iter().chain(closed_records).collect();
     annotate_lineage(&mut every_record, &machine);
+    let roots: Vec<Value> = query.root.as_deref().map_or_else(Vec::new, |root| {
+        every_record
+            .iter()
+            .filter(|record| record["session_id"].as_str() == Some(root))
+            .cloned()
+            .collect()
+    });
     let mut records: Vec<Value> = every_record
         .into_iter()
         .filter(|record| {
@@ -281,7 +288,7 @@ fn local_view(context: &CliContext, query: &Query, authenticated: bool) -> Resul
             query
                 .root
                 .as_deref()
-                .is_none_or(|root| in_tree_of(record, root))
+                .is_none_or(|root| in_tree_of(record, &roots, root))
         })
         .collect();
     records.sort_by(compare_records);
@@ -322,11 +329,21 @@ fn local_view(context: &CliContext, query: &Query, authenticated: bool) -> Resul
     Ok(view)
 }
 
-/// Whether `record` belongs to the session tree of `root`: it is the root
-/// itself, or its lineage names `root` as its root.
-fn in_tree_of(record: &Value, root: &str) -> bool {
-    record["session_id"].as_str() == Some(root)
-        || record["lineage"]["root"]["session_id"].as_str() == Some(root)
+/// Whether `record` belongs to the session tree of `root`. `roots` are the
+/// board records that carry that id: the record is one of them, or its
+/// lineage names one of them as its root by `(session_id,
+/// session_created_at)`, so a session that reuses an id with a new creation
+/// time is a different root. When no board record carries the id (the root
+/// runs on another machine or left the closed ledger), its creation time is
+/// unknown here, so the lineage root is matched by id.
+fn in_tree_of(record: &Value, roots: &[Value], root: &str) -> bool {
+    if roots.is_empty() {
+        return record["lineage"]["root"]["session_id"].as_str() == Some(root);
+    }
+    roots.iter().any(|candidate| {
+        record["session_id"] == candidate["session_id"]
+            || same_session(&record["lineage"]["root"], candidate)
+    })
 }
 
 fn same_session(reference: &Value, record: &Value) -> bool {
@@ -367,24 +384,24 @@ fn annotate_lineage(records: &mut [Value], machine: &str) {
         .iter()
         .map(|record| {
             let id = record["session_id"].as_str()?;
+            // A member names this record as its root by identity, so a record
+            // that reuses an id with a new creation time has no members.
+            let member = |other: &Value| {
+                other["session_id"].as_str() != Some(id)
+                    && same_session(&other["lineage"]["root"], record)
+            };
             // A session started before lineage existed is the root of the
             // children that name it, so it counts as a root when any do.
-            let is_root = match record["lineage"]["root"]["session_id"].as_str() {
-                Some(root) => root == id,
-                None => records.iter().any(|other| {
-                    other["session_id"].as_str() != Some(id)
-                        && other["lineage"]["root"]["session_id"].as_str() == Some(id)
-                }),
+            let is_root = if record["lineage"]["root"].is_object() {
+                same_session(&record["lineage"]["root"], record)
+            } else {
+                records.iter().any(member)
             };
             is_root.then(|| {
                 let count = |state: &str| {
                     records
                         .iter()
-                        .filter(|other| {
-                            other["state"] == state
-                                && other["session_id"].as_str() != Some(id)
-                                && other["lineage"]["root"]["session_id"].as_str() == Some(id)
-                        })
+                        .filter(|other| other["state"] == state && member(other))
                         .count()
                 };
                 json!({"live": count("live"), "stopped": count("stopped")})
@@ -646,14 +663,18 @@ mod tests {
         ];
         let tree: Vec<&str> = records
             .iter()
-            .filter(|record| in_tree_of(record, "root"))
+            .filter(|record| in_tree_of(record, &records[..1], "root"))
             .map(|record| record["session_id"].as_str().unwrap())
             .collect();
         assert_eq!(tree, vec!["root", "child", "grandchild"]);
         // A session without lineage is its own tree only.
-        let preexisting = json!({"session_id": "preexisting", "lineage": null});
-        assert!(in_tree_of(&preexisting, "preexisting"));
-        assert!(!in_tree_of(&preexisting, "root"));
+        let preexisting = json!({"session_id": "preexisting", "created_at": "2030-01-01T00:00:00Z", "lineage": null});
+        assert!(in_tree_of(
+            &preexisting,
+            std::slice::from_ref(&preexisting),
+            "preexisting"
+        ));
+        assert!(!in_tree_of(&preexisting, &records[..1], "root"));
     }
 
     #[test]
