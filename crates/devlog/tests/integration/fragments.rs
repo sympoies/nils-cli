@@ -1422,6 +1422,11 @@ evidence_shape_tests! {
     // The accept side of generation 6 F1: the block hides its interior lines
     // only; a real bullet after the closer is scannable again and qualifies.
     evidence_shape_accepts_real_item_after_comment_block => EvidenceShape { slug: "2020-04-28-hidden-then-real", why: NEEDED, evidence: "<!--\n- Hidden bullet.\n-->\n- Ran the gate.", crlf: false, accept: true, links: true };
+    // Generation 8: two complete comment blocks sharing a boundary line. The
+    // first block ends mid-line at "-->"; the " <!--" after it opens a second
+    // block whose closer is two lines later, so the hidden bullet between
+    // them is comment content and the section carries no qualifying line.
+    evidence_shape_refuses_shared_boundary_comment_blocks => EvidenceShape { slug: "2020-06-01-shared-boundary-blocks", why: NEEDED, evidence: "<!--\n--> <!--\n- Ran the gate.\n-->", crlf: false, accept: false, links: true };
 }
 
 #[test]

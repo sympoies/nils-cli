@@ -142,28 +142,36 @@ fn strip_inline_comments(text: &str) -> String {
 /// structural lines open and close one block, and the lines the block spans
 /// are comment content. Delimiters pair on structural lines only — the same
 /// mask `check_contents` uses — so a fence quoting delimiters as an example
-/// opens and closes nothing, and scanning resumes after the closer line. An
-/// opener with no closer on any later structural line is the accepted
-/// dangling shape: [`strip_inline_comments`] swallows only the rest of its
-/// own line and it hides nothing beyond that line.
+/// opens and closes nothing. An opener with no closer on any later
+/// structural line is the accepted dangling shape: [`strip_inline_comments`]
+/// swallows only the rest of its own line and it hides nothing beyond that
+/// line.
 ///
 /// Same-line complete comments are left in place for
 /// [`strip_inline_comments`] so the documented line-local behavior is
 /// untouched; the opener line keeps its visible prefix and the closer line
-/// keeps its text after `-->`.
+/// keeps its text after `-->`. That remainder is rescanned in place from the
+/// not-in-comment state (generation 8), so a second complete block opening
+/// on the closer line hides the lines it spans too.
 fn blank_cross_line_comment_lines(text: &str, mask: &[bool]) -> Vec<String> {
     let lines: Vec<&str> = text.lines().collect();
     let mut visible: Vec<String> = lines.iter().map(|line| (*line).to_string()).collect();
     let mut at = 0usize;
+    // The first unprocessed column of the current line: zero on a fresh
+    // line, the end of the consumed "-->" while a closer line's remainder
+    // is rescanned in place.
+    let mut col = 0usize;
     while at < lines.len() {
         if !mask[at] {
             at += 1;
+            col = 0;
             continue;
         }
-        // Walk the line's openers, skipping complete same-line comments; the
-        // first opener without a same-line closer is the block opener.
+        // Walk the line's unprocessed openers, skipping complete same-line
+        // comments; the first opener without a same-line closer is the
+        // block opener.
         let line = lines[at];
-        let mut cursor = 0usize;
+        let mut cursor = col;
         let mut opener: Option<usize> = None;
         while let Some(rel) = line[cursor..].find("<!--") {
             let open = cursor + rel;
@@ -178,6 +186,7 @@ fn blank_cross_line_comment_lines(text: &str, mask: &[bool]) -> Vec<String> {
         }
         let Some(open) = opener else {
             at += 1;
+            col = 0;
             continue;
         };
         // Pair the opener with the first closer on a later structural line.
@@ -195,6 +204,7 @@ fn blank_cross_line_comment_lines(text: &str, mask: &[bool]) -> Vec<String> {
         let Some((close_line, close_pos)) = close else {
             // Dangling opener: the line-local rule already covers it.
             at += 1;
+            col = 0;
             continue;
         };
         visible[at] = line[..open].to_string();
@@ -203,8 +213,12 @@ fn blank_cross_line_comment_lines(text: &str, mask: &[bool]) -> Vec<String> {
                 visible[mid].clear();
             }
         }
+        // The closer line keeps its text after "-->", and scanning resumes
+        // at that text on the same line (generation 8): a second complete
+        // block may open in the remainder and hide its own interior lines.
         visible[close_line] = lines[close_line][close_pos + "-->".len()..].to_string();
-        at = close_line + 1;
+        at = close_line;
+        col = close_pos + "-->".len();
     }
     visible
 }
@@ -553,4 +567,57 @@ fn bare_url_end(text: &str, at: usize) -> Option<usize> {
 
     // A scheme with nothing after it is not a URL worth linking.
     (url.len() > scheme.len()).then(|| at + url.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use crate::model::structural_line_mask;
+
+    use super::blank_cross_line_comment_lines;
+
+    fn visible_lines(text: &str) -> Vec<String> {
+        let mask = structural_line_mask(text.lines());
+        blank_cross_line_comment_lines(text, &mask)
+    }
+
+    // Generation-8 class guard: one-line closer/opener combinations. A stray
+    // closer with no opener before it is plain text, a same-line complete
+    // comment is skipped by the opener walk, and a dangling opener is the
+    // accepted line-local shape, so no combination hides any line: the
+    // visible output is the input unchanged.
+    #[test]
+    fn one_line_closer_opener_combinations_hide_nothing() {
+        for input in [
+            "-->",
+            "--> <!--",
+            "--> x <!-- y -->",
+            "<!-- a --> <!--",
+            "--> <!-- b --> <!--",
+        ] {
+            assert_eq!(
+                visible_lines(input),
+                vec![input.to_string()],
+                "input {input:?}"
+            );
+        }
+    }
+
+    // Generation 8: the remainder of a closer line is rescanned from the
+    // not-in-comment state in place, so a second complete block opening on
+    // the closer line hides its interior lines too.
+    #[test]
+    fn closer_line_remainder_reopens_a_second_block() {
+        let text = "<!--\n--> <!--\n- Ran the gate.\n-->";
+        assert_eq!(
+            visible_lines(text),
+            vec![
+                String::new(),
+                "--> ".to_string(),
+                String::new(),
+                String::new(),
+            ]
+        );
+    }
 }
