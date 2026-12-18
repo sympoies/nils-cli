@@ -69,8 +69,10 @@ def verify(args):
         if current.get(path) != identity)
     if not changed:
         return 0
-    owned = (args.worktree_build_dir is not None
-             and target_dir.resolve() == Path(args.worktree_build_dir).resolve())
+    build_dir = Path(args.worktree_build_dir) if args.worktree_build_dir else None
+    # Resolving a symlink at the recorded build location can disguise a shared target.
+    owned = (build_dir is not None and not build_dir.is_symlink()
+             and target_dir.resolve() == build_dir.resolve())
     if owned:
         # #4354: only this worktree builds into its recorded build directory,
         # so the rewrite is an in-gate relink. Report it, refresh the baseline
@@ -85,6 +87,9 @@ def verify(args):
         for path in changed:
             state = 'removed' if path not in current else 'replaced'
             print(f'  {state}: {path}', file=sys.stderr)
+        # A missing identity stays quiet until the tracked executable returns.
+        for path in record['executables']:
+            current.setdefault(path, None)
         Path(args.snapshot).write_text(json.dumps(
             {'target_dir': record['target_dir'], 'executables': current}, sort_keys=True))
         return 0

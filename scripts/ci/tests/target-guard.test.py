@@ -169,6 +169,37 @@ class TargetGuardTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('shared target replaced', result.stdout)
 
+    def test_recorded_build_symlink_to_shared_target_keeps_refusing(self):
+        build = self.root / 'build'
+        build.symlink_to(self.target, target_is_directory=True)
+        self.snapshot()
+        write_exec(self.bin, 'shared-rewrite', 2_000_000_000)
+        result = self.guard('verify', str(self.snapshot_file),
+                            '--worktree-build-dir', str(build))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('shared target replaced', result.stdout)
+        self.assertIn('debug/agent-session', result.stdout)
+
+    def test_owned_binary_return_is_reported_once(self):
+        self.snapshot()
+        verify = ('verify', str(self.snapshot_file), '--worktree-build-dir', str(self.target))
+        self.bin.unlink()
+        removed = self.guard(*verify, '--step', 'suite')
+        self.assertEqual(removed.returncode, 0, removed.stdout)
+        self.assertIn('removed: debug/agent-session', removed.stdout)
+        missing = self.guard(*verify, '--step', 'next suite')
+        self.assertEqual(missing.returncode, 0, missing.stdout)
+        self.assertNotIn('debug/agent-session', missing.stdout)
+
+        write_exec(self.bin, 'bin-v1', 1_000_000_000)
+        returned = self.guard(*verify, '--step', 'docs')
+        self.assertEqual(returned.returncode, 0, returned.stdout)
+        self.assertIn('replaced: debug/agent-session', returned.stdout)
+        self.assertIn('changed during gate step: docs', returned.stdout)
+        unchanged = self.guard(*verify, '--step', 'next docs')
+        self.assertEqual(unchanged.returncode, 0, unchanged.stdout)
+        self.assertNotIn('debug/agent-session', unchanged.stdout)
+
     def test_missing_target_dir_snapshots_empty(self):
         result = self.guard(
             'snapshot', '--target-dir', str(self.root / 'absent'),
