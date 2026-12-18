@@ -12,6 +12,8 @@ mod launch;
 mod launch_probe;
 #[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod policy_tests;
 mod protocol;
 mod write_approval;
 #[cfg(test)]
