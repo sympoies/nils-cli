@@ -1,8 +1,8 @@
 //! Scoped approval of write-capable permission requests (#4398, slice N9).
 //!
-//! The restricted profile is unchanged: mode `plan` and no client filesystem,
-//! terminal or MCP capability, so agy itself performs the write. A
-//! non-`execute` write request is approved only when every path it names
+//! The session runs in mode `default` with no client filesystem, terminal or
+//! MCP capability, so agy itself performs the write. A non-`execute` write
+//! request is approved only when every path it names
 //! resolves, with symbolic links followed, inside the workspace root or the
 //! session's private temporary directory, and the request offers exactly one
 //! allow option.
@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-/// Tool kinds decided here. `execute` keeps the scoped delivery policy.
+/// Tool kinds decided here. `execute` is decided in `approval`.
 pub(super) const KINDS: &[&str] = &["edit", "delete", "move"];
 
 /// Check the request against canonical roots pinned at policy load.

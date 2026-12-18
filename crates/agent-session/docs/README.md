@@ -69,7 +69,7 @@ or integrating a specific subsystem.
   requests via app-server; documentation only, pending the maintainer decision
   on #3584.
 - [Antigravity CLI provider design](specs/agy-provider-design.md): proposed
-  ACP runtime, restricted admission, history and resume mapping, and staged
+  ACP runtime, launch admission, history and resume mapping, and staged
   implementation checks.
 - [Antigravity CLI capability inventory](specs/agy-capability-inventory.md):
   sanitized observation record for agy 1.5.22: ten observed rows with

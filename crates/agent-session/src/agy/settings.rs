@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Deserializer, de};
 
-use super::{LaunchProfile, config::profile_unverified};
+use super::config::unverified;
 use crate::CliError;
 
 #[cfg(test)]
@@ -110,8 +110,7 @@ where
     input.deserialize_map(ObjectVisitor(PhantomData))
 }
 
-pub(super) fn verify(path: &Path, profile: LaunchProfile) -> Result<(), CliError> {
-    let unverified = || profile_unverified(profile);
+pub(super) fn verify(path: &Path) -> Result<(), CliError> {
     // The shared reader refuses links and non-regular files and caps input.
     let bytes = match crate::coordination::read_private_file(path, SETTINGS_LIMIT) {
         Ok(bytes) => bytes,
@@ -122,7 +121,10 @@ pub(super) fn verify(path: &Path, profile: LaunchProfile) -> Result<(), CliError
     let settings: Settings = deserialize_object(&mut input).map_err(|_| unverified())?;
     input.end().map_err(|_| unverified())?;
     if matches!(settings.agent_mode.as_str(), "" | "plan")
-        && profile.admits_tool_permission(&settings.tool_permission)
+        && matches!(
+            settings.tool_permission.as_str(),
+            "request-review" | "strict" | "always-proceed"
+        )
         && settings.permissions.allow.is_empty()
         && settings.status_line.command.is_empty()
         && !settings.use_g1_credits

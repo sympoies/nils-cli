@@ -1,14 +1,14 @@
 //! Metadata-only agy turn evidence reported by the managed ACP bridge.
 //!
 //! The bridge correlates one `session/prompt` request with its terminal
-//! response and counts restricted permission denials for that request. Only
+//! response and counts the bridge's permission denials for that request. Only
 //! the count and a fixed stop-reason vocabulary enter activity; prompts,
 //! responses, tool inputs and provider identifiers never do.
 
 use super::*;
 
 /// The largest denial count the view reports. Larger counts saturate.
-pub(crate) const MAX_RESTRICTED_DENIALS: u32 = 9_999;
+pub(crate) const MAX_DENIALS: u32 = 9_999;
 
 const STOP_REASONS: [&str; 5] = [
     "end_turn",
@@ -36,7 +36,7 @@ pub(super) fn validate(event: &TurnEvent) -> Result<(), CliError> {
         TurnEventKind::TurnCompleted | TurnEventKind::TurnFailed
     );
     let valid = event.provider == AgentKind::Agy.as_str()
-        && turn.restricted_denial_count <= MAX_RESTRICTED_DENIALS
+        && turn.restricted_denial_count <= MAX_DENIALS
         && match turn.stop_reason.as_deref() {
             Some(reason) => terminal && STOP_REASONS.contains(&reason),
             None => true,

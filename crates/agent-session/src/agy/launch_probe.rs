@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use super::launch;
 use crate::AgentKind;
 
 /// How long one probe result answers repeated `/sessions` calls.
@@ -15,7 +16,7 @@ const TTL: Duration = Duration::from_secs(30);
 /// What one probe learned about the resolved agy executable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Advertised {
-    /// The version the executable reported; informational, never a refusal.
+    /// The version the executable reported.
     pub(crate) version: Option<String>,
     /// The refusal code of the first failed launch check; `None` when creation
     /// is advertised.
@@ -75,7 +76,7 @@ static SERVE_PROBE: LaunchProbe = LaunchProbe::new();
 fn run_probe(agent_bin: &Path) -> Advertised {
     let refused = |version| Advertised {
         version,
-        refusal: Some(super::POLICY_UNVERIFIED_CODE),
+        refusal: Some(launch::EXECUTABLE_UNAVAILABLE_CODE),
     };
     let Ok(home) = super::provider_home() else {
         return refused(None);
@@ -86,10 +87,15 @@ fn run_probe(agent_bin: &Path) -> Advertised {
     let Ok(version) = super::installed_version(&path, &home, &home) else {
         return refused(None);
     };
+    let refusal = if launch::verify_version(&version).is_err() {
+        Some(launch::VERSION_UNSUPPORTED_CODE)
+    } else if super::check_launch_flag(&path, &home, &home).is_err() {
+        Some(launch::FLAGS_UNVERIFIED_CODE)
+    } else {
+        None
+    };
     Advertised {
-        refusal: super::verify_launch_flags(&path, &home, &home)
-            .err()
-            .map(|_| super::FLAGS_UNVERIFIED_CODE),
+        refusal,
         version: Some(version),
     }
 }
@@ -103,7 +109,7 @@ pub(crate) async fn advertised() -> Advertised {
     .await
     .unwrap_or(Advertised {
         version: None,
-        refusal: Some(super::POLICY_UNVERIFIED_CODE),
+        refusal: Some(launch::EXECUTABLE_UNAVAILABLE_CODE),
     })
 }
 
@@ -117,7 +123,7 @@ mod tests {
 
     /// A fake agy that reports a version and lists the launch flag.
     const GOOD_AGY: &str =
-        "[ \"$1\" = acp ] && { echo '  --sandbox  x' >&2; exit 0; }\necho 'agy 1.5.31'";
+        "[ \"$1\" = acp ] && { echo '  --stdio  x' >&2; exit 0; }\necho 'agy 1.5.32'";
 
     fn fixture(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
@@ -127,23 +133,27 @@ mod tests {
     }
 
     #[test]
-    fn usable_only_for_a_runnable_binary_with_the_launch_flag() {
+    fn usable_only_for_a_supported_binary_with_the_launch_flag() {
         let tmp = tempfile::tempdir().unwrap();
         let good = fixture(tmp.path(), "good", GOOD_AGY);
-        let newer = fixture(tmp.path(), "newer", &GOOD_AGY.replace("1.5.31", "9.9.9"));
+        let newer = fixture(tmp.path(), "newer", &GOOD_AGY.replace("1.5.32", "9.9.9"));
+        let older = fixture(tmp.path(), "older", &GOOD_AGY.replace("1.5.32", "1.5.31"));
         let no_flag = fixture(
             tmp.path(),
             "no-flag",
-            "[ \"$1\" = acp ] && { echo '  --other  x' >&2; exit 0; }\necho 'agy 1.5.31'",
+            "[ \"$1\" = acp ] && { echo '  --sandbox  x' >&2; exit 0; }\necho 'agy 1.5.32'",
         );
         let failing = fixture(tmp.path(), "failing", "exit 3");
         assert_eq!(run_probe(&good).create(), true);
         let newer = run_probe(&newer);
         assert_eq!(newer.create(), true);
         assert_eq!(newer.version.as_deref(), Some("9.9.9"));
+        let older = run_probe(&older);
+        assert_eq!(older.refusal, Some(launch::VERSION_UNSUPPORTED_CODE));
+        assert_eq!(older.version.as_deref(), Some("1.5.31"));
         let no_flag = run_probe(&no_flag);
-        assert_eq!(no_flag.refusal, Some(super::super::FLAGS_UNVERIFIED_CODE));
-        assert_eq!(no_flag.version.as_deref(), Some("1.5.31"));
+        assert_eq!(no_flag.refusal, Some(launch::FLAGS_UNVERIFIED_CODE));
+        assert_eq!(no_flag.version.as_deref(), Some("1.5.32"));
         assert_eq!(run_probe(&failing).create(), false);
         assert_eq!(run_probe(&tmp.path().join("missing")).create(), false);
     }

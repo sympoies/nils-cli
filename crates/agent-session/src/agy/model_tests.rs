@@ -28,8 +28,8 @@ const MODEL: &str = "fixture-neon-medium";
 /// `echo-unadvertised-family` echoes a boundary prefix the session never
 /// advertises; `echo-missing` answers the set without a model option.
 const PROVIDER: &str = r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
-if [ "$*" = "acp --help" ]; then echo '  --sandbox  Run in a sandbox'; exit 0; fi
+if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
+if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
 if [ "$*" = "models" ]; then
   if [ -f listing-prefix-only ]; then
     printf 'fixture-neon\tFixture Neon\n'
@@ -55,7 +55,7 @@ if [ "$*" = "models" ]; then
   printf 'fixture-carbon\tFixture Carbon\n'
   exit 0
 fi
-[ "$*" = "acp --sandbox" ] || exit 10
+[ "$*" = "acp --stdio" ] || exit 10
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 IFS= read -r line || exit 11
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
@@ -88,11 +88,11 @@ else
 fi
 IFS= read -r line || exit 15
 case "$line" in
-  *'"method":"session/set_mode"'*'"modeId":"plan"'*) ;;
+  *'"method":"session/set_mode"'*'"modeId":"default"'*) ;;
   *) exit 16 ;;
 esac
-printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'
-printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}'
 exec cat
 "#;
 

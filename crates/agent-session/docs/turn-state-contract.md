@@ -432,7 +432,7 @@ an `agy` event is admitted only with the optional `agy_turn` object
 (`restricted_denial_count`, plus `stop_reason` on the terminal event). The
 bridge correlates one `session/prompt` request with its terminal response and
 reports `turn_started` at dispatch, `progress` as provider updates and
-restricted permission denials arrive, and `turn_completed` or `turn_failed`
+permission denials arrive, and `turn_completed` or `turn_failed`
 from the matching response only.
 
 - `current_turn.restricted_denial_count` counts rejected permission requests of

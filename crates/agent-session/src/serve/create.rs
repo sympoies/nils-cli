@@ -89,7 +89,7 @@ pub(super) async fn create_handler_inner(
     if agent == AgentKind::Agy && body.agent_profile.is_some() {
         return envelope_err(CliError::usage(
             "agy-launch-overrides-unsupported",
-            "agy launch uses the verified restricted provider profile",
+            "agy launch does not accept a provider launch profile",
             None,
         ));
     }
@@ -328,7 +328,6 @@ pub(super) async fn create_handler_inner(
     let prompt = body.prompt;
     let deferred_prompt = selected_account.as_ref().and_then(|_| prompt.clone());
     let args = cli::StartArgs {
-        agy_profile: None,
         resume: body.resume,
         move_id: None,
         check_resume: false,

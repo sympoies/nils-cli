@@ -1,4 +1,4 @@
-//! Correlation of one agy ACP prompt turn: work, restricted denials and the
+//! Correlation of one agy ACP prompt turn: work, permission denials and the
 //! terminal response, plus the typed interrupt outcomes.
 //!
 //! The tracker is a pure state machine over decoded frames. It keeps no
@@ -17,11 +17,11 @@ use tokio::io::AsyncWrite;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::activity::TurnEventKind;
-use crate::activity::agy_turn::{AgyTurn, MAX_RESTRICTED_DENIALS, Observation};
+use crate::activity::agy_turn::{AgyTurn, MAX_DENIALS, Observation};
 use crate::{CliContext, CliError};
 
+use super::protocol;
 use super::send::{Confirmation, SendRefusal};
-use super::{LaunchProfile, protocol};
 
 /// Prompt request ids start above the handshake ids.
 pub(super) const FIRST_PROMPT_REQUEST: u64 = 100;
@@ -222,7 +222,7 @@ impl Tracker {
         }
     }
 
-    /// A permission the profile grants is provider work, not a denial.
+    /// A permission the bridge grants is provider work, not a denial.
     pub(super) fn permitted(&mut self) {
         let Some(active) = self.active.as_mut() else {
             // A permission request outside a turn is work nobody started.
@@ -239,7 +239,7 @@ impl Tracker {
             self.close();
             return None;
         };
-        active.denials = (active.denials + 1).min(MAX_RESTRICTED_DENIALS);
+        active.denials = (active.denials + 1).min(MAX_DENIALS);
         active.last_progress = Instant::now();
         let turn = AgyTurn {
             restricted_denial_count: active.denials,
@@ -410,7 +410,7 @@ pub(super) struct Turns<'a> {
     commands: mpsc::Receiver<Command>,
     sink: Sink<'a>,
     /// Provider home whose settings are re-admitted before every prompt.
-    settings: Option<(PathBuf, LaunchProfile)>,
+    settings: Option<PathBuf>,
 }
 
 impl<'a> Turns<'a> {
@@ -423,14 +423,14 @@ impl<'a> Turns<'a> {
         }
     }
 
-    pub(super) fn guard_settings(mut self, home: PathBuf, profile: LaunchProfile) -> Self {
-        self.settings = Some((home, profile));
+    pub(super) fn guard_settings(mut self, home: PathBuf) -> Self {
+        self.settings = Some(home);
         self
     }
 
     fn settings_admitted(&self) -> Result<(), CliError> {
         match &self.settings {
-            Some((home, profile)) => super::config::reverify_settings(home, *profile),
+            Some(home) => super::config::reverify_settings(home),
             None => Ok(()),
         }
     }

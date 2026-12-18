@@ -90,7 +90,6 @@ Checklist:
 | argument or flag | provider type | source location | context-aware behavior | tests |
 | --- | --- | --- | --- | --- |
 | `--agent` | command-specific value parser | `crates/agent-session/src/cli.rs` | start offers `codex`, `claude`, and `agy` | completion freshness/flag parity |
-| `start --agy-profile` | `ValueEnum` | `crates/agent-session/src/agy/profile.rs` | static `restricted` and `autonomous` values | completion freshness/flag parity |
 | `--coordination-mode` | `ValueEnum` | `crates/agent-session/src/cli.rs` | static `advisory`, `enforce`, `off` values | completion freshness/flag parity |
 | `--format` | `ValueEnum` | `nils_common::cli_contract::OutputFormat` | static `text`, `json` values | completion freshness/flag parity |
 | `send --key` | `ValueEnum` | `crates/agent-session/src/cli.rs` | static `enter`, `escape`, `backspace`, `c-c`, `up`, `down`, `left`, `shift-left`, `right`, `tab` values | completion freshness/flag parity |
