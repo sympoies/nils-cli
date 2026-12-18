@@ -21,7 +21,10 @@ pub use git::{
     authoring_remote, prepare_git, prepare_git_with_deadline, target_for_remote, verify_key,
 };
 pub use github_app::GithubApp;
-pub use policy::{Credential, Operation, Policy, Profile, Selection, Target};
+pub use policy::{
+    Credential, Operation, Policy, Profile, ReviewHandoffPublisher, ReviewHandoffPublishers,
+    Selection, Target,
+};
 pub use probe::with_deadline as with_probe_deadline;
 pub use quota_cache::QuotaScope;
 pub use replay::execute_replay_commit;
@@ -135,6 +138,16 @@ pub fn load() -> Result<Option<LoadedPolicy>> {
 pub fn load_ungated() -> Result<Option<LoadedPolicy>> {
     Ok(read_policy()?.filter(|l| !passes_through(&l.policy)))
 }
+/// Load publication policy independently of the identity making the read.
+pub fn review_handoff_publishers(target: &Target) -> Result<Option<ReviewHandoffPublishers>> {
+    Ok(read_policy()?.and_then(|mut loaded| {
+        loaded
+            .policy
+            .review_handoff_publishers
+            .remove(&target.key())
+    }))
+}
+
 pub fn principal() -> Result<String> {
     let p = std::env::var(PRINCIPAL_ENV).map_err(|_| Error::new("identity_principal_missing"))?;
     if !policy::identifier(&p) {

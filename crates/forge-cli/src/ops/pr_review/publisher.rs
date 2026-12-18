@@ -1,0 +1,294 @@
+//! Publisher attribution for the records selected by the existing ledger reader.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+};
+
+use nils_common::forge_identity::{
+    ReviewHandoffPublisher, ReviewHandoffPublishers, Target, review_handoff_publishers,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::state_reader::{
+    MAX_REVIEW_STATE_PAGE_BYTES, MAX_REVIEW_STATE_PAGES, ReviewStateComment, ReviewStateSnapshot,
+};
+use crate::backend::{BackendCall, BackendProgram, BackendRunner};
+use crate::error::ForgeError;
+use crate::ops::review_state::{self, ReviewStatePayload};
+use crate::provider::{Provider, ProviderContext};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RepositoryScope {
+    id: String,
+    owner_id: String,
+}
+
+impl RepositoryScope {
+    pub(super) fn parse(repository: &Value) -> Option<Self> {
+        Some(Self {
+            id: node_id(repository.get("id")?)?,
+            owner_id: node_id(repository.pointer("/owner/id")?)?,
+        })
+    }
+}
+
+fn node_id(value: &Value) -> Option<String> {
+    let id = value.as_str()?;
+    (!id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_+-/=".contains(&b))
+        && !nils_common::redact::token_secret_regex().is_match(id))
+    .then(|| id.to_owned())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct PublisherProvenance {
+    schema_version: &'static str,
+    repository: String,
+    repository_id: Option<String>,
+    records: Vec<PublisherEvidence>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PublisherEvidence {
+    record_digest: String,
+    comment_id: Option<u64>,
+    installation_id: Option<u64>,
+    installation_status: &'static str,
+    #[serde(flatten)]
+    attribution: Attribution,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "publisher", rename_all = "snake_case")]
+enum Attribution {
+    Available {
+        actor_id: u64,
+        app_id: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor_type: Option<&'static str>,
+        installation_basis: InstallationBasis,
+    },
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct InstallationBasis {
+    kind: &'static str,
+    app_id: u64,
+    repository_owner_id: String,
+}
+
+#[derive(Deserialize)]
+struct IssueComment {
+    user: Option<Actor>,
+    performed_via_github_app: Option<App>,
+    created_at: String,
+    updated_at: String,
+    body: String,
+}
+
+#[derive(Deserialize)]
+struct Actor {
+    id: u64,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct App {
+    id: u64,
+}
+
+pub(super) fn verify_publishers<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repository: &str,
+    number: u64,
+    snapshot: &ReviewStateSnapshot,
+    include_provenance: bool,
+) -> Result<Option<PublisherProvenance>, ForgeError> {
+    let chain = &snapshot.chain;
+    let scope = snapshot.repository_scope.as_ref();
+    if !chain
+        .records
+        .iter()
+        .any(|record| matches!(record.payload, ReviewStatePayload::ReviewHandoff { .. }))
+    {
+        return Ok(None);
+    }
+
+    let target = Target::new(&ctx.host, repository).ok();
+    let configured = match &target {
+        Some(target) => review_handoff_publishers(target).map_err(|_| unavailable())?,
+        None => None,
+    };
+    let require = configured.as_ref().is_some_and(|policy| policy.require);
+    if !include_provenance && !require {
+        return Ok(None);
+    }
+
+    // Use the same first retained comment that supplies the reader's timestamps.
+    // A later copy of the same marker cannot replace that comment's provenance.
+    let mut first_by_digest = BTreeMap::new();
+    for comment in &snapshot.trusted_comments {
+        if let Ok(Some(record)) = review_state::parse_state_marker(&comment.body) {
+            first_by_digest
+                .entry(record.record_digest)
+                .or_insert(comment);
+        }
+    }
+    let binding = scope
+        .zip(configured.as_ref())
+        .filter(|(scope, policy)| scope.id == policy.repository_id);
+    let provider_comments = match binding {
+        Some(_) => {
+            let ids = chain
+                .records
+                .iter()
+                .filter_map(|record| {
+                    let comment = first_by_digest.get(&record.record_digest)?;
+                    comment.comment_id.filter(|_| comment.unedited)
+                })
+                .collect();
+            read_issue_comments(runner, ctx, repository, number, &ids).unwrap_or_default()
+        }
+        None => BTreeMap::new(),
+    };
+    let records = chain
+        .records
+        .iter()
+        .map(|record| {
+            let observed = first_by_digest.get(&record.record_digest).copied();
+            let comment_id = observed.and_then(|comment| comment.comment_id);
+            let attribution = binding
+                .zip(observed)
+                .and_then(|((scope, policy), observed)| {
+                    let provider = provider_comments.get(&comment_id?)?.as_ref()?;
+                    verify_publisher(scope, policy, observed, provider)
+                })
+                .unwrap_or(Attribution::Unavailable);
+            PublisherEvidence {
+                record_digest: record.record_digest.clone(),
+                comment_id,
+                installation_id: None,
+                installation_status: "unavailable",
+                attribution,
+            }
+        })
+        .collect::<Vec<_>>();
+    if require
+        && records
+            .iter()
+            .any(|row| matches!(row.attribution, Attribution::Unavailable))
+    {
+        return Err(unavailable());
+    }
+
+    Ok(Some(PublisherProvenance {
+        schema_version: "forge-cli.review-handoff-publisher.v1",
+        repository: target.map_or_else(
+            || format!("{}/{repository}", ctx.host),
+            |target| target.key(),
+        ),
+        repository_id: scope.map(|scope| scope.id.clone()),
+        records,
+    }))
+}
+
+fn verify_publisher(
+    scope: &RepositoryScope,
+    policy: &ReviewHandoffPublishers,
+    selected: &ReviewStateComment,
+    provider: &IssueComment,
+) -> Option<Attribution> {
+    if !selected.unedited
+        || selected.body != provider.body
+        || selected.created_at != provider.created_at
+        || provider.updated_at != provider.created_at
+    {
+        return None;
+    }
+    let actor = provider.user.as_ref()?;
+    let actor_id = actor.id;
+    let actor_type = match actor.kind.as_deref() {
+        Some("Bot") => Some("Bot"),
+        Some("User") => Some("User"),
+        _ => None,
+    };
+    let app_id = provider.performed_via_github_app.as_ref()?.id;
+    policy
+        .allow
+        .contains(&ReviewHandoffPublisher { actor_id, app_id })
+        .then(|| Attribution::Available {
+            actor_id,
+            app_id,
+            actor_type,
+            installation_basis: InstallationBasis {
+                kind: "app_id_and_repository_owner",
+                app_id,
+                repository_owner_id: scope.owner_id.clone(),
+            },
+        })
+}
+
+fn read_issue_comments<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repository: &str,
+    number: u64,
+    ids: &BTreeSet<u64>,
+) -> Option<BTreeMap<u64, Option<IssueComment>>> {
+    let mut matched = BTreeMap::new();
+    if ids.is_empty() {
+        return Some(matched);
+    }
+    for page in 1..=MAX_REVIEW_STATE_PAGES {
+        let mut argv = vec![OsString::from("api")];
+        ctx.push_github_api_hostname(&mut argv);
+        argv.push(
+            format!("repos/{repository}/issues/{number}/comments?per_page=100&page={page}").into(),
+        );
+        let call =
+            BackendCall::new(BackendProgram::Gh, argv).with_host(Provider::GitHub, &ctx.host);
+        let output = runner.run(&call).ok()?;
+        if output.stdout.len() > MAX_REVIEW_STATE_PAGE_BYTES {
+            return None;
+        }
+        let rows: Vec<Value> = serde_json::from_str(&output.stdout).ok()?;
+        let count = rows.len();
+        for row in rows {
+            if let Some(id) = row
+                .get("id")
+                .and_then(Value::as_u64)
+                .filter(|id| ids.contains(id))
+            {
+                match matched.entry(id) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(serde_json::from_value(row).ok());
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        entry.insert(None);
+                    }
+                }
+            }
+        }
+        if matched.len() == ids.len() || count < 100 {
+            return Some(matched);
+        }
+    }
+    None
+}
+
+fn unavailable() -> ForgeError {
+    ForgeError::unavailable(
+        "cli.forge-cli.pr.review-handoff.v1",
+        "review_publisher_unavailable",
+        "the publisher of a retained review ledger record could not be verified",
+        None,
+    )
+}

@@ -577,6 +577,53 @@ Designated publication admission additionally enforces
 [test-change declarations and independent reviewer confirmation](test-change-admission-v1.md)
 for deleted tests, assertion changes and new skips in the PR comparison.
 
+#### Publisher provenance in inspection JSON
+
+For a retained GitHub handoff, `pr review-handoff inspect --format json`
+returns `data.publisher_provenance` with
+`schema_version: forge-cli.review-handoff-publisher.v1`. It includes the
+canonical `repository` (host and owner/repository), its GraphQL
+`repository_id` (null when unavailable), and `records` in validated
+ledger order. The evidence is outside of the ledger bytes and digests.
+
+Each row contains `record_digest`, `comment_id` (the numeric GitHub issue
+comment ID or null), and `publisher` (`available` or `unavailable`).
+The reader matches the selected comment by numeric ID, creation time and
+unedited body against the GitHub REST list of comments on that same pull
+request. The first selected copy supplies each retained digest's evidence.
+A later copy cannot replace it. Scope must agree across the ledger pages.
+The REST `user.id` and `performed_via_github_app.id` must match one pair
+in the installed repository allowlist, with the repository node ID matching
+that rule. A login, author association or the viewing identity cannot
+authorize a publisher. Unavailable rows omit `actor_id`, `app_id` and
+`installation_basis`.
+
+Available rows expose `actor_id`, `app_id`, an optional `actor_type` for
+GitHub's `Bot` or `User` types, and an `installation_basis`
+object with `kind: app_id_and_repository_owner`, `app_id` and
+`repository_owner_id` (the owner node ID). GitHub scopes an App installation
+to an account even when several repositories are granted access. The basis
+describes that scope using the observed owner. The publishing installation's
+historical ID remains unavailable, including after reinstallation or a repo
+transfer. Every row reports `installation_id: null` and
+`installation_status: unavailable`.
+[GitHub Apps documentation](https://docs.github.com/en/apps/creating-github-apps/writing-code-for-a-github-app/building-ci-checks-with-a-github-app#authenticating-as-an-installation)
+
+A read-only client can compare these IDs with its installed repository
+allowlist and correlate the ordered `record_digest` rows with
+`handoff_digest` and `state_tip_digest`. Compare `head_sha`, `status`,
+and `handoff.assignment_generation` for the same current head. Inspection
+performs reads only and omits comment bodies, credentials, and raw provider
+responses.
+
+Existing digest, head, scope, generation, and designated review
+proof checks still apply. Inspection omits the evidence block when the ledger
+has no retained handoff. With default policy an unavailable publisher
+preserves the inspection result. If the repository's trusted identity policy
+requires verified publishers, the shared reader returns `review_publisher_unavailable` (exit 69) for an
+unverifiable retained record.
+[Forge identity policy](../../../nils-common/docs/specs/forge-identity-policy-v1.md#github-review-handoff-publishers)
+
 ### `pr review-loop inspect` / `observe` / `extend` / `validate`
 
 - These GitHub-only commands make the repair/re-review loop resumable from the

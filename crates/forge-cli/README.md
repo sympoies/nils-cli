@@ -659,6 +659,12 @@ It requires a current-head published review and a reviewer-owned closed ledger;
 mailbox verdicts never replace provider evidence. See the
 [handoff contract](docs/specs/forge-cli-spec-v1.md#pr-review-handoff-assign--inspect--check--surrender--recover)
 for assignment, writer fencing, generation-bound surrender/recovery, and privacy boundaries.
+
+GitHub `inspect --format json` reports versioned publisher provenance for retained
+handoff ledgers. See the
+[publisher provenance contract](docs/specs/forge-review-state-v1.md#publisher-provenance-in-inspection-json)
+for repository policy, immutable actor and App matching, and unavailable evidence.
+
 `inspect`, `check` and `pr merge` stop with exit 69 after
 `FORGE_CLI_MAX_PROVIDER_CALLS` (default 2000) provider calls
 (`provider_call_budget_exhausted`), after `FORGE_CLI_MAX_PROVIDER_SECONDS`

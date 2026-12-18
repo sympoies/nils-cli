@@ -93,6 +93,8 @@ struct HandoffPayload {
     state_tip_digest: Option<String>,
     handoff: Option<ReviewHandoff>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    publisher_provenance: Option<pr_review::PublisherProvenance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     sync_carry_over: Option<SyncCarryOver>,
     status: &'static str,
     approval_policy: ApprovalPolicy,
@@ -1306,7 +1308,12 @@ fn execute(
             view.body.as_deref().unwrap_or_default(),
         )?;
     }
-    let state = pr_review::read_review_loop_state_view(runner, &ctx, &repository, id)?;
+    let inspecting = matches!(args.command, PrReviewHandoffCommand::Inspect(_));
+    let state = if inspecting && matches!(format, OutputFormat::Json) {
+        pr_review::read_handoff_state_view(runner, &ctx, &repository, id)?
+    } else {
+        pr_review::read_review_loop_state_view(runner, &ctx, &repository, id)?
+    };
     let mut chain = state.chain;
     let mut status = match latest(&chain) {
         Some(h) if h.returned_reason.is_some() => "returned-to-coordinator",
@@ -1680,6 +1687,7 @@ fn execute(
         ignored_stale_records: chain.ignored_stale_records.clone(),
         state_tip_digest: chain.tip_digest.clone(),
         handoff: latest(&chain).cloned(),
+        publisher_provenance: inspecting.then_some(state.publisher_provenance).flatten(),
         sync_carry_over,
         status,
         approval_policy,

@@ -1,0 +1,397 @@
+//! Shared GitHub ledger snapshot and ordered provider comment reads.
+
+use std::{collections::BTreeSet, ffi::OsString};
+
+use super::{
+    publisher::{self, PublisherProvenance, RepositoryScope},
+    schema_err,
+};
+use crate::backend::{BackendCall, BackendProgram, BackendRunner};
+use crate::error::ForgeError;
+use crate::ops::review_state;
+use crate::provider::ProviderContext;
+
+pub(super) const MAX_REVIEW_STATE_PAGES: usize = 100;
+pub(super) const MAX_REVIEW_STATE_PAGE_BYTES: usize = 8 * 1024 * 1024;
+const GITHUB_REVIEW_STATE_COMMENTS_QUERY: &str = "query($owner: String!, $name: String!, $pr: Int!, $after: String) { viewer { login } repository(owner: $owner, name: $name) { id owner { id } pullRequest(number: $pr) { comments(first: 100, after: $after) { nodes { fullDatabaseId lastEditedAt author { login } authorAssociation body createdAt } pageInfo { hasNextPage endCursor } } } } }";
+
+#[derive(Debug, Clone)]
+pub(crate) struct ReviewLoopStateView {
+    pub chain: review_state::ReviewStateChain,
+    pub publisher_provenance: Option<PublisherProvenance>,
+    pub tip_created_at: Option<String>,
+    pub handoff_created_at: Option<String>,
+    /// Raw bodies of the privileged comments this chain was parsed from. Needed
+    /// to answer presentation questions the chain deliberately cannot, such as
+    /// whether a delivery outcome was already posted alongside the tip record.
+    pub trusted_comment_bodies: Vec<String>,
+}
+
+pub(crate) fn read_review_loop_state_view<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repository: &str,
+    number: u64,
+) -> Result<ReviewLoopStateView, ForgeError> {
+    review_loop_state_view(runner, ctx, repository, number, false)
+}
+
+pub(crate) fn read_handoff_state_view<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repository: &str,
+    number: u64,
+) -> Result<ReviewLoopStateView, ForgeError> {
+    review_loop_state_view(runner, ctx, repository, number, true)
+}
+
+fn review_loop_state_view<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repository: &str,
+    number: u64,
+    include_provenance: bool,
+) -> Result<ReviewLoopStateView, ForgeError> {
+    let snapshot =
+        read_review_state_after(runner, ctx, repository, number, None, include_provenance)?;
+    let tip_created_at = snapshot.chain.tip_digest.as_deref().and_then(|tip| {
+        snapshot.trusted_comments.iter().find_map(|comment| {
+            review_state::parse_state_marker(&comment.body)
+                .ok()
+                .flatten()
+                .filter(|record| record.record_digest == tip)
+                .map(|_| comment.created_at.clone())
+        })
+    });
+    let handoff_created_at = snapshot
+        .chain
+        .records
+        .iter()
+        .rev()
+        .find(|r| {
+            matches!(
+                r.payload,
+                review_state::ReviewStatePayload::ReviewHandoff { .. }
+            )
+        })
+        .and_then(|record| {
+            snapshot.trusted_comments.iter().find_map(|c| {
+                review_state::parse_state_marker(&c.body)
+                    .ok()
+                    .flatten()
+                    .filter(|r| r.record_digest == record.record_digest)
+                    .map(|_| c.created_at.clone())
+            })
+        });
+    let trusted_comment_bodies = snapshot
+        .trusted_comments
+        .iter()
+        .map(|comment| comment.body.clone())
+        .collect();
+    Ok(ReviewLoopStateView {
+        chain: snapshot.chain,
+        publisher_provenance: snapshot.publisher_provenance,
+        tip_created_at,
+        handoff_created_at,
+        trusted_comment_bodies,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ReviewStateSnapshot {
+    pub(super) chain: review_state::ReviewStateChain,
+    pub(super) repository_scope: Option<RepositoryScope>,
+    pub(super) publisher_provenance: Option<PublisherProvenance>,
+    pub(super) trusted_comments: Vec<ReviewStateComment>,
+    pub(super) viewer_login: String,
+    pub(super) end_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReviewStateComment {
+    pub(super) body: String,
+    pub(super) created_at: String,
+    pub(super) comment_id: Option<u64>,
+    pub(super) unedited: bool,
+}
+
+pub(super) struct ReviewStatePage {
+    repository_scope: Option<RepositoryScope>,
+    pub(super) trusted_comments: Vec<ReviewStateComment>,
+    pub(super) viewer_login: String,
+    pub(super) has_next_page: bool,
+    pub(super) end_cursor: Option<String>,
+}
+
+pub(super) fn read_review_state_snapshot<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repository: &str,
+    number: u64,
+) -> Result<ReviewStateSnapshot, ForgeError> {
+    read_review_state_after(runner, ctx, repository, number, None, false)
+}
+
+pub(super) fn read_review_state_after<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repository: &str,
+    number: u64,
+    previous: Option<&ReviewStateSnapshot>,
+    include_provenance: bool,
+) -> Result<ReviewStateSnapshot, ForgeError> {
+    let mut cursor = previous.and_then(|s| s.end_cursor.clone());
+    let mut trusted_comments = previous
+        .map(|s| s.trusted_comments.clone())
+        .unwrap_or_default();
+    let mut seen_cursors = BTreeSet::new();
+    let mut viewer_login = previous.map(|s| s.viewer_login.clone());
+    let mut repository_scope = previous.and_then(|s| s.repository_scope.clone());
+
+    for page_index in 0..MAX_REVIEW_STATE_PAGES {
+        let output = runner.run(&build_github_review_state_comments_page_call(
+            ctx,
+            repository,
+            number,
+            cursor.as_deref(),
+        ))?;
+        let page = parse_review_state_page(&output)?;
+        if viewer_login
+            .as_deref()
+            .is_some_and(|viewer| viewer != page.viewer_login)
+        {
+            return Err(ForgeError::validation(
+                schema_err(),
+                "review_state_conflict",
+                "the authenticated viewer changed while reading review transaction state",
+                None,
+            ));
+        }
+        viewer_login.get_or_insert(page.viewer_login);
+        if page_index == 0 && previous.is_none() {
+            repository_scope = page.repository_scope;
+        } else if repository_scope != page.repository_scope {
+            repository_scope = None;
+        }
+        trusted_comments.extend(page.trusted_comments);
+        if !page.has_next_page {
+            let chain = review_state::parse_chain(
+                trusted_comments.iter().map(|comment| comment.body.as_str()),
+                repository,
+                number,
+            )?;
+            let mut snapshot = ReviewStateSnapshot {
+                chain,
+                repository_scope,
+                publisher_provenance: None,
+                trusted_comments,
+                viewer_login: viewer_login.unwrap_or_default(),
+                end_cursor: page.end_cursor,
+            };
+            snapshot.publisher_provenance = publisher::verify_publishers(
+                runner,
+                ctx,
+                repository,
+                number,
+                &snapshot,
+                include_provenance,
+            )?;
+            return Ok(snapshot);
+        }
+        let next = page.end_cursor.ok_or_else(|| {
+            ForgeError::validation(
+                schema_err(),
+                "review_state_snapshot_incomplete",
+                "review-state comment pagination is missing endCursor",
+                Some(format!("page={}", page_index + 1)),
+            )
+        })?;
+        if !seen_cursors.insert(next.clone()) {
+            return Err(ForgeError::validation(
+                schema_err(),
+                "review_state_snapshot_incomplete",
+                "review-state comment pagination repeated a cursor",
+                Some(format!("page={}; cursor={next}", page_index + 1)),
+            ));
+        }
+        cursor = Some(next);
+    }
+    Err(ForgeError::validation(
+        schema_err(),
+        "review_state_snapshot_incomplete",
+        "review-state comment pagination exceeded the safety page limit",
+        Some(format!("max_pages={MAX_REVIEW_STATE_PAGES}")),
+    ))
+}
+
+pub(super) fn parse_review_state_page(
+    output: &crate::backend::BackendSuccess,
+) -> Result<ReviewStatePage, ForgeError> {
+    if output.stdout.len() > MAX_REVIEW_STATE_PAGE_BYTES {
+        return Err(ForgeError::validation(
+            schema_err(),
+            "review_state_snapshot_incomplete",
+            "a review-state comment page exceeds the safety byte limit",
+            Some(format!(
+                "page_bytes={}; max_bytes={MAX_REVIEW_STATE_PAGE_BYTES}",
+                output.stdout.len()
+            )),
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_str(output.stdout.trim()).map_err(|error| {
+        ForgeError::software(
+            schema_err(),
+            "review-state comment response is invalid JSON",
+            Some(error.to_string()),
+        )
+    })?;
+    if value
+        .get("errors")
+        .and_then(|errors| errors.as_array())
+        .is_some_and(|errors| !errors.is_empty())
+    {
+        return Err(ForgeError::validation(
+            schema_err(),
+            "review_state_snapshot_incomplete",
+            "GitHub returned partial review-state comment data",
+            None,
+        ));
+    }
+    let viewer_login = value
+        .pointer("/data/viewer/login")
+        .and_then(|item| item.as_str())
+        .filter(|item| !item.is_empty())
+        .ok_or_else(|| {
+            ForgeError::validation(
+                schema_err(),
+                "review_state_snapshot_incomplete",
+                "review-state comments are missing the authenticated viewer",
+                None,
+            )
+        })?
+        .to_string();
+    let comments = value
+        .pointer("/data/repository/pullRequest/comments")
+        .ok_or_else(|| {
+            ForgeError::validation(
+                schema_err(),
+                "review_state_snapshot_incomplete",
+                "review-state response is missing pull-request comments",
+                None,
+            )
+        })?;
+    let nodes = comments
+        .get("nodes")
+        .and_then(|item| item.as_array())
+        .ok_or_else(|| {
+            ForgeError::validation(
+                schema_err(),
+                "review_state_snapshot_incomplete",
+                "review-state response is missing comment nodes",
+                None,
+            )
+        })?;
+    let trusted_comments = nodes
+        .iter()
+        .filter(|node| {
+            let author = node.pointer("/author/login").and_then(|item| item.as_str());
+            let association = node.get("authorAssociation").and_then(|item| item.as_str());
+            author.is_some_and(|author| github_comment_author_is_viewer(author, &viewer_login))
+                || matches!(association, Some("OWNER" | "MEMBER" | "COLLABORATOR"))
+        })
+        .filter_map(|node| {
+            Some(ReviewStateComment {
+                body: node.get("body")?.as_str()?.to_string(),
+                comment_id: node.get("fullDatabaseId").and_then(|id| {
+                    id.as_u64()
+                        .or_else(|| id.as_str()?.parse().ok())
+                        .filter(|id| *id > 0)
+                }),
+                unedited: node
+                    .get("lastEditedAt")
+                    .is_some_and(serde_json::Value::is_null),
+                created_at: node
+                    .get("createdAt")
+                    .and_then(|item| item.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+        })
+        .collect();
+    let page_info = comments.get("pageInfo").ok_or_else(|| {
+        ForgeError::validation(
+            schema_err(),
+            "review_state_snapshot_incomplete",
+            "review-state response is missing pageInfo",
+            None,
+        )
+    })?;
+    let has_next_page = page_info
+        .get("hasNextPage")
+        .and_then(|item| item.as_bool())
+        .ok_or_else(|| {
+            ForgeError::validation(
+                schema_err(),
+                "review_state_snapshot_incomplete",
+                "review-state pageInfo is missing hasNextPage",
+                None,
+            )
+        })?;
+    let end_cursor = page_info
+        .get("endCursor")
+        .and_then(|item| item.as_str())
+        .filter(|item| !item.is_empty())
+        .map(str::to_string);
+    Ok(ReviewStatePage {
+        repository_scope: value
+            .pointer("/data/repository")
+            .and_then(RepositoryScope::parse),
+        trusted_comments,
+        viewer_login,
+        has_next_page,
+        end_cursor,
+    })
+}
+
+fn github_comment_author_is_viewer(author: &str, viewer: &str) -> bool {
+    author == viewer
+        || viewer
+            .strip_suffix("[bot]")
+            .is_some_and(|canonical| !canonical.is_empty() && author == canonical)
+}
+
+pub(super) fn build_github_review_state_comments_call(
+    ctx: &ProviderContext,
+    repository: &str,
+    number: u64,
+) -> BackendCall {
+    build_github_review_state_comments_page_call(ctx, repository, number, None)
+}
+
+fn build_github_review_state_comments_page_call(
+    ctx: &ProviderContext,
+    repository: &str,
+    number: u64,
+    after: Option<&str>,
+) -> BackendCall {
+    let (owner, name) = repository.split_once('/').unwrap_or((repository, ""));
+    let mut argv = vec![OsString::from("api"), OsString::from("graphql")];
+    ctx.push_github_api_hostname(&mut argv);
+    argv.extend([
+        OsString::from("-f"),
+        OsString::from(format!("query={GITHUB_REVIEW_STATE_COMMENTS_QUERY}")),
+        OsString::from("-f"),
+        OsString::from(format!("owner={owner}")),
+        OsString::from("-f"),
+        OsString::from(format!("name={name}")),
+        OsString::from("-F"),
+        OsString::from(format!("pr={number}")),
+    ]);
+    if let Some(after) = after {
+        argv.extend([
+            OsString::from("-f"),
+            OsString::from(format!("after={after}")),
+        ]);
+    }
+    BackendCall::new(BackendProgram::Gh, argv)
+}

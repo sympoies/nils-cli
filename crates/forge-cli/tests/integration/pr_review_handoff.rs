@@ -2442,6 +2442,8 @@ fn qualified_reviewable_must_name_the_native_review_head() {
 mod approval;
 #[path = "pr_review_handoff/inspection.rs"]
 mod inspection;
+#[path = "pr_review_handoff/publisher.rs"]
+mod publisher;
 #[path = "pr_review_handoff/retired_coordinator.rs"]
 mod retired_coordinator;
 
