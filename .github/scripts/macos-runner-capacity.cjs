@@ -4,17 +4,46 @@
 // annotation text comes from GitHub and names the runner type.
 const NOT_ACQUIRED = /^The job was not acquired by Runner of type (?:self-)?hosted even after multiple attempts$/;
 
-// Provider set-up errors a runner emits before any user step runs when an
-// action-manifest download is corrupt (issue #4020). The message names the
-// failing action, so entries are anchored full-message matches, never
-// substring searches: a user-step failure that merely mentions one of these
-// strings must not be retried. Extend only with provider messages observed
-// in evidence.
-const SETUP_ERROR_ANNOTATIONS = Object.freeze([
-  /^Failed to load [^\s]+\/action\.yml$/,
+// Set-up errors a runner emits before any user step runs. Each entry is an
+// anchored full-message match, never a substring search: a user-step failure
+// that merely mentions one of these strings must not be retried. Each entry
+// also names the labels a job must carry, so an annotation only a self-hosted
+// seat can emit is never retried on a hosted runner. Extend only with
+// messages observed in evidence.
+const SETUP_ERRORS = Object.freeze([
+  // Issue #4020: a corrupt action-manifest download fails the set-up step;
+  // the message names the failing action.
+  {
+    labels: ['macos-15', 'self-hosted'],
+    pattern: /^Failed to load [^\s]+\/action\.yml$/,
+    reason: 'provider set-up error (allowlisted)',
+  },
+  // Issue #4913: the seat's job-started hook refuses a job whose available
+  // memory is below the admission floor. The runner logs the refusal and
+  // exits 78, which surfaces as the exit-code annotation below.
+  {
+    labels: ['self-hosted'],
+    pattern: /^Process completed with exit code 78\.$/,
+    reason: 'runner admission rejection (exit 78)',
+  },
 ]);
 
-const SETUP_STEP = 'Set up job';
+// The runner's set-up steps: `Set up job` is where a corrupt action manifest
+// fails (#4020); `Set up runner` is the runner-injected step where a
+// self-hosted seat's job-started hook runs (#4913).
+const SETUP_STEPS = Object.freeze(['Set up job', 'Set up runner']);
+
+// Steps that are not user work: the runner's own post steps and the
+// workflow's always() cleanup/report steps may complete on their own after
+// the set-up step failed (evidence: the admission refusals in merge-group
+// runs 50253603886 and 50261490589). Any other step that ran means a user
+// step ran, and the miss is not transient.
+const POST_SETUP_STEPS = Object.freeze([
+  'Cleanup coverage outputs (avoid bloating cache)',
+  'Locate JUnit report',
+  'Complete runner',
+  'Complete job',
+]);
 
 // A merge group is the only event where a transient miss ejects the other queued
 // pull requests, so it alone gets extra retry waves (_retry, _retry2, _retry3).
@@ -36,28 +65,36 @@ function unassignedMacosJob(job) {
 }
 
 // The set-up step is the only failed step and no user step ran: every other
-// step must be skipped or still queued. A job that failed while the runner
-// resolved a corrupt action manifest carries just this step (evidence: merge
-// group run 45405365649).
+// step must be skipped or still queued, or be a step that is not user work.
+// A job that failed while the runner resolved a corrupt action manifest
+// carries just the set-up step (evidence: merge group run 45405365649); a
+// job the seat's hook refused carries the skipped user steps plus the
+// post-set-up steps (evidence: merge group runs 50253603886 and 50261490589).
 function setupFailureSteps(steps) {
   if (!Array.isArray(steps)) return false;
   const failed = steps.filter(step => step.conclusion === 'failure');
-  if (failed.length !== 1 || failed[0].name !== SETUP_STEP) return false;
-  return steps.every(step => step.name === SETUP_STEP || step.conclusion === 'skipped' ||
-    step.status === 'queued' || step.status === 'waiting');
+  if (failed.length !== 1 || !SETUP_STEPS.includes(failed[0].name)) return false;
+  return steps.every(step => SETUP_STEPS.includes(step.name) || POST_SETUP_STEPS.includes(step.name) ||
+    step.conclusion === 'skipped' || step.status === 'queued' || step.status === 'waiting');
 }
 
-function setupErrorAnnotation(job) {
-  return job.annotations?.find(annotation =>
-    annotation.annotation_level === 'failure' &&
-    SETUP_ERROR_ANNOTATIONS.some(pattern => pattern.test(annotation.message)));
+// The first failure annotation matching an allowlisted set-up error whose
+// labels the job carries, or undefined.
+function setupErrorMatch(job) {
+  for (const annotation of job.annotations ?? []) {
+    if (annotation.annotation_level !== 'failure') continue;
+    const entry = SETUP_ERRORS.find(candidate =>
+      candidate.pattern.test(annotation.message) &&
+      candidate.labels.some(label => job.labels?.includes(label)));
+    if (entry) return { entry, message: annotation.message };
+  }
+  return undefined;
 }
 
 function setupFailureMiss(job) {
   return requiredMacosJob(job) && job.conclusion === 'failure' &&
     setupFailureSteps(job.steps) &&
-    job.labels?.some(label => ['macos-15', 'self-hosted'].includes(label)) &&
-    setupErrorAnnotation(job) !== undefined;
+    setupErrorMatch(job) !== undefined;
 }
 
 function capacityReason(jobs = []) {
@@ -72,8 +109,11 @@ function capacityReason(jobs = []) {
 function setupErrorReason(jobs = []) {
   const failed = jobs.filter(setupFailureMiss);
   if (!failed.length) return '';
-  const detail = failed.map(job => `${job.name}: ${setupErrorAnnotation(job).message}`);
-  return `provider set-up error (allowlisted): ${detail.join('; ')}`;
+  const detail = failed.map(job => {
+    const match = setupErrorMatch(job);
+    return `${match.entry.reason}: ${job.name}: ${match.message}`;
+  });
+  return detail.join('; ');
 }
 
 function capacityMiss(job) {
