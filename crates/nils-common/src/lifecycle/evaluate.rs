@@ -45,7 +45,7 @@ fn check(e: &Evidence, rule: Rule, now: i64) -> Option<Reason> {
             (cutoff, e.value.is_some_and(|v| v <= cutoff))
         }
     };
-    if passes || e.exempt {
+    if passes {
         return None;
     }
     Some(Reason {
@@ -107,7 +107,7 @@ fn stage<'a>(
                 })
         })
     {
-        return Err((Outcome::EvidenceNeeded, ReasonCode::InvalidPlan));
+        return Err((Outcome::Denied, ReasonCode::InvalidPlan));
     }
     let Some(receipt) = &prior.receipt else {
         return Ok(policy.steps.first());
@@ -125,7 +125,14 @@ fn stage<'a>(
     Ok(policy.steps.get(receipt.confirmed.len()))
 }
 
-fn evaluate(d: &mut Decision, stage: &Stage, facts: &Facts, policy: &Policy, as_of: i64) {
+fn evaluate<'a>(
+    d: &mut Decision,
+    stage: &Stage,
+    facts: &Facts,
+    policy: &'a Policy,
+    as_of: i64,
+) -> Vec<&'a Exception> {
+    let mut applied = Vec::new();
     d.step = Some(stage.step);
     for (&field, &rule) in &stage.checks {
         let mut e = observe(
@@ -134,8 +141,10 @@ fn evaluate(d: &mut Decision, stage: &Stage, facts: &Facts, policy: &Policy, as_
             as_of,
             policy.max_age_seconds,
         );
-        e.exempt = e.missing.is_none()
-            && policy.exceptions.iter().any(|x| {
+        let failure = check(&e, rule, as_of);
+        if failure.is_some()
+            && e.missing.is_none()
+            && let Some(grant) = policy.exceptions.iter().find(|x| {
                 x.actor == policy.actor
                     && x.intent == policy.intent
                     && x.step == stage.step
@@ -143,11 +152,17 @@ fn evaluate(d: &mut Decision, stage: &Stage, facts: &Facts, policy: &Policy, as_
                     && !x.used
                     && !x.reason_code.is_empty()
                     && x.expires_at > as_of
-            });
+            })
+        {
+            e.exempt = true;
+            applied.push(grant);
+        }
         if let Some(revision) = e.revision {
             d.expected_versions.sources.push((field, revision));
         }
-        if let Some(r) = check(&e, rule, as_of) {
+        if let Some(r) = failure
+            && !e.exempt
+        {
             if e.missing.is_none() {
                 d.outcome = Outcome::Denied;
             } else if d.outcome != Outcome::Denied {
@@ -159,6 +174,7 @@ fn evaluate(d: &mut Decision, stage: &Stage, facts: &Facts, policy: &Policy, as_
         d.evidence.push(e);
     }
     d.reasons.sort_by_key(|r| r.actual.is_none());
+    applied
 }
 
 fn digest(input: &impl Serialize) -> String {
@@ -192,8 +208,9 @@ pub fn decide(
     };
     let current = stage(intent, actor, facts, policy, prior);
     let evaluated = matches!(current, Ok(Some(_)));
+    let mut applied = Vec::new();
     match current {
-        Ok(Some(s)) => evaluate(&mut d, s, facts, policy, as_of),
+        Ok(Some(s)) => applied = evaluate(&mut d, s, facts, policy, as_of),
         Ok(None) => d.outcome = Outcome::Complete,
         Err((outcome, code)) => {
             d.outcome = outcome;
@@ -246,11 +263,6 @@ pub fn decide(
         })
         .collect();
     let blockers: Vec<_> = d.reasons.iter().map(|r| (&r.code, r.field)).collect();
-    let scoped: Vec<_> = policy
-        .exceptions
-        .iter()
-        .filter(|x| x.intent == *intent && x.actor == *actor && Some(x.step) == d.step)
-        .collect();
     d.decision_id = digest(&(
         intent,
         actor,
@@ -258,7 +270,7 @@ pub fn decide(
         policy.revision,
         policy.max_age_seconds,
         &policy.steps,
-        scoped,
+        applied,
         &prior.receipt,
         values,
         blockers,

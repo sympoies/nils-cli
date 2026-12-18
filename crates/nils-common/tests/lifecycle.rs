@@ -187,10 +187,8 @@ fn replay_is_bound_to_identity_parameters_and_the_first_unconfirmed_step() {
     assert_eq!(c.run(100).outcome, Outcome::Denied);
 }
 
-#[test]
-fn exemption_is_scoped_expires_and_cannot_hide_another_blocker() {
+fn with_unread_exception() -> Case {
     let mut c = fixture();
-    c.sample(Field::Unread).value = Some(4);
     c.policy.exceptions.push(Exception {
         actor: c.actor.clone(),
         intent: c.intent.clone(),
@@ -200,6 +198,78 @@ fn exemption_is_scoped_expires_and_cannot_hide_another_blocker() {
         reason_code: "approved".into(),
         used: false,
     });
+    c
+}
+
+#[test]
+fn exception_requires_the_same_actor_request_step_and_field() {
+    let mut c = with_unread_exception();
+    c.sample(Field::Unread).value = Some(4);
+    let grant = c.policy.exceptions[0].clone();
+    let mut other = c.intent.clone();
+    other.request_id = "r2".into();
+    for mismatch in [
+        Exception {
+            actor: session("different"),
+            ..grant.clone()
+        },
+        Exception {
+            intent: other,
+            ..grant.clone()
+        },
+        Exception {
+            step: Step::Finalize,
+            ..grant.clone()
+        },
+        Exception {
+            field: Field::LastProgress,
+            ..grant
+        },
+    ] {
+        c.policy.exceptions[0] = mismatch;
+        assert_eq!(
+            c.run(100).outcome,
+            Outcome::Denied,
+            "{:?}",
+            c.policy.exceptions[0]
+        );
+    }
+}
+
+#[test]
+fn passing_check_does_not_use_an_exception_or_depend_on_its_expiry() {
+    let mut c = with_unread_exception();
+    let before = c.run(100);
+    assert_eq!(before.outcome, Outcome::Eligible);
+    assert!(!before.evidence.iter().any(|e| e.exempt));
+    c.prior.candidate = Some(before.decision_id.clone());
+    assert_eq!(c.run(105).outcome, Outcome::Eligible);
+    c.policy.exceptions.clear();
+    assert_eq!(c.run(105).decision_id, before.decision_id);
+}
+
+#[test]
+fn invalid_plan_requires_correction_instead_of_fresh_evidence() {
+    let mut c = fixture();
+    c.policy.steps[0]
+        .checks
+        .insert(Field::Unread, Rule::IdleFor(10));
+    let decision = c.run(100);
+    assert_eq!(decision.outcome, Outcome::Denied);
+    assert_eq!(decision.next, Next::ResolveBlocker);
+    assert!(matches!(decision.reasons[0].code, ReasonCode::InvalidPlan));
+}
+
+#[test]
+fn exemption_is_scoped_expires_and_cannot_hide_another_blocker() {
+    let mut c = with_unread_exception();
+    c.sample(Field::Unread).value = Some(4);
+    assert!(
+        c.run(100)
+            .evidence
+            .iter()
+            .any(|e| e.field == Field::Unread && e.exempt)
+    );
     assert_eq!(c.run(100).outcome, Outcome::Eligible);
     assert_eq!(c.run(105).outcome, Outcome::Denied);
     assert_eq!(c.run(99).outcome, Outcome::Denied);
