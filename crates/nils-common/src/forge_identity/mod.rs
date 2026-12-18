@@ -10,6 +10,7 @@ mod https;
 mod policy;
 mod policy_parse;
 mod probe;
+mod queue_audit;
 mod quota_cache;
 mod rate_limit;
 mod replay;
@@ -23,6 +24,7 @@ pub use git::{
 pub use github_app::GithubApp;
 pub use policy::{Credential, Operation, Policy, Profile, Selection, Target};
 pub use probe::with_deadline as with_probe_deadline;
+pub use queue_audit::WriteJobEvent;
 pub use quota_cache::QuotaScope;
 pub use replay::execute_replay_commit;
 pub use unasserted::{
