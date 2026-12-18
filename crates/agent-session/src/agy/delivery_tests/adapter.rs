@@ -256,6 +256,25 @@ fn restricted_delivery_tool_uses_bound_context_and_audits_exit() {
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
+    let unauthenticated = client
+        .post(url)
+        .header("Content-Type", "application/json")
+        .body(" ".repeat(32 * 1024 + 1))
+        .send()
+        .unwrap();
+    assert_eq!(
+        unauthenticated.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "delivery authenticates before reading the body"
+    );
+    let duplicate = client
+        .post(url)
+        .header("Authorization", token)
+        .header("Content-Type", "application/json")
+        .body(r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}"#)
+        .send()
+        .unwrap();
+    assert_eq!(duplicate.status(), reqwest::StatusCode::BAD_REQUEST);
     let rpc = |message: Value| {
         client
             .post(url)

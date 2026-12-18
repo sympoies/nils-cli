@@ -11,12 +11,13 @@ use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex};
 
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{net::TcpListener, sync::Mutex, task::JoinHandle};
@@ -47,7 +48,7 @@ pub(super) fn unsupported() -> CliError {
     )
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     Commit {
@@ -138,6 +139,7 @@ impl Server {
         let router = Router::new()
             .route(PATH, post(handle))
             .layer(DefaultBodyLimit::max(LIMIT))
+            .route_layer(middleware::from_fn_with_state(session.clone(), authorize))
             .with_state(session.clone());
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
@@ -219,12 +221,39 @@ impl Drop for Server {
     }
 }
 
-#[derive(Deserialize)]
-struct Call {
-    params: ToolCall,
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RpcRequest {
+    jsonrpc: RpcVersion,
+    id: Option<RpcId>,
+    method: String,
+    params: Option<RpcParams>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
+enum RpcVersion {
+    #[serde(rename = "2.0")]
+    V2,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum RpcId {
+    Text(String),
+    Signed(i64),
+    Unsigned(u64),
+}
+
+/// Only the closed ToolCall schema can represent a delivery operation.
+/// Other JSON parameters allow MCP negotiation and are never executable.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum RpcParams {
+    Call(ToolCall),
+    Other(Value),
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ToolCall {
     name: String,
@@ -233,7 +262,8 @@ struct ToolCall {
     _meta: Option<Value>,
 }
 
-async fn handle(State(session): State<Arc<Session>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn authorize(State(session): State<Arc<Session>>, request: Request, next: Next) -> Response {
+    let headers = request.headers();
     let header = |name| headers.get(name).and_then(|value| value.to_str().ok());
     let local_origin = format!("http://{}", session.authority);
     if header(header::HOST) != Some(session.authority.as_str())
@@ -246,29 +276,40 @@ async fn handle(State(session): State<Arc<Session>>, headers: HeaderMap, body: B
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Ok(request) = serde_json::from_slice::<Value>(&body) else {
-        return StatusCode::BAD_REQUEST.into_response();
+    next.run(request).await
+}
+
+async fn handle(
+    State(session): State<Arc<Session>>,
+    body: Result<Json<RpcRequest>, JsonRejection>,
+) -> Response {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
-    if request["jsonrpc"] != "2.0" {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let method = request["method"].as_str();
-    let id = &request["id"];
-    if method == Some("notifications/initialized") && request.get("id").is_none() {
+    if request.method == "notifications/initialized" && request.id.is_none() {
         return StatusCode::ACCEPTED.into_response();
     }
-    if !(id.is_string() || id.is_i64() || id.is_u64()) {
+    let Some(id) = request.id.as_ref() else {
         return StatusCode::BAD_REQUEST.into_response();
-    }
-    let result = match method {
-        Some("initialize") => json!({
+    };
+    let result = match request.method.as_str() {
+        "initialize" => json!({
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "nils-delivery", "version": env!("CARGO_PKG_VERSION")},
         }),
-        Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools": [tool()]}),
-        Some("tools/call") => execute(session, body).await,
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": [tool()]}),
+        "tools/call" => {
+            let Ok(encoded) = serde_json::to_vec(&request) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            execute(session, request.params, &encoded).await
+        }
         _ => return Json(json!({
             "jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not available"},
         })).into_response(),
@@ -294,18 +335,16 @@ fn tool() -> Value {
     })
 }
 
-async fn execute(session: Arc<Session>, body: Bytes) -> Value {
+async fn execute(session: Arc<Session>, params: Option<RpcParams>, encoded: &[u8]) -> Value {
     let turn = session.turn.load(Ordering::Acquire);
-    let digest = Sha256::digest(&body)
+    let digest = Sha256::digest(encoded)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     let attempt = Uuid::new_v4();
-    let call = serde_json::from_slice::<Call>(&body)
-        .ok()
-        .map(|call| call.params)
-        .filter(|call| call.name == TOOL_NAME);
-    let Some(ToolCall { arguments, .. }) = call else {
+    let Some(RpcParams::Call(ToolCall { arguments, .. })) =
+        params.filter(|params| matches!(params, RpcParams::Call(call) if call.name == TOOL_NAME))
+    else {
         return session.refuse(attempt, &digest, None, "unexpected-input");
     };
     let name = Some(arguments.name());
