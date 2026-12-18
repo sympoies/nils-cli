@@ -112,6 +112,94 @@ class TargetGuardTest(unittest.TestCase):
         result = self.guard('verify', str(self.snapshot_file))
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_owned_target_replacement_is_reported_but_not_refused(self):
+        # #4354: a worktree-owned target's executables can be relinked by the
+        # gate's own build between snapshot and verify; that is not a
+        # shared-target collision, so the run continues with a report.
+        self.snapshot()
+        write_exec(self.bin, 'bin-relinked-in-gate', 2_000_000_000)
+        result = self.guard(
+            'verify', str(self.snapshot_file), '--step', 'workspace doc tests',
+            '--worktree-build-dir', str(self.target))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('worktree-owned target', result.stdout)
+        self.assertIn('workspace doc tests', result.stdout)
+        self.assertIn('debug/agent-session', result.stdout)
+
+    def test_owned_target_verify_refreshes_its_baseline(self):
+        self.snapshot()
+        write_exec(self.bin, 'bin-relinked-in-gate', 2_000_000_000)
+        first = self.guard(
+            'verify', str(self.snapshot_file), '--step', 'tests (nils-agent-session)',
+            '--worktree-build-dir', str(self.target))
+        self.assertEqual(first.returncode, 0, first.stdout)
+        # The reported rewrite left the baseline; a later step still sees a new
+        # rewrite and nothing from the reported one.
+        second = self.guard(
+            'verify', str(self.snapshot_file), '--step', 'doc tests (nils-agent-session)',
+            '--worktree-build-dir', str(self.target))
+        self.assertEqual(second.returncode, 0, second.stdout)
+        self.assertNotIn('debug/agent-session', second.stdout)
+        write_exec(self.test_bin, 'test-relinked-in-gate', 3_000_000_000)
+        third = self.guard(
+            'verify', str(self.snapshot_file), '--step', 'doc tests (nils-agent-session)',
+            '--worktree-build-dir', str(self.target))
+        self.assertEqual(third.returncode, 0, third.stdout)
+        self.assertIn('debug/deps/agent_session-0123abcd', third.stdout)
+        self.assertNotIn('debug/agent-session', third.stdout)
+
+    def test_shared_target_replacement_with_step_names_the_step(self):
+        self.snapshot()
+        write_exec(self.bin, 'bin-from-another-worktree', 2_000_000_000)
+        result = self.guard(
+            'verify', str(self.snapshot_file), '--step', 'workspace doc tests')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('shared target replaced', result.stdout)
+        self.assertIn('changed during gate step: workspace doc tests', result.stdout)
+        self.assertIn('debug/agent-session', result.stdout)
+
+    def test_different_worktree_build_dir_keeps_refusing(self):
+        # Only the current worktree's recorded build directory is owned; any
+        # other directory keeps the shared-target refusal.
+        self.snapshot()
+        write_exec(self.bin, 'bin-from-another-worktree', 2_000_000_000)
+        result = self.guard(
+            'verify', str(self.snapshot_file),
+            '--worktree-build-dir', str(self.root / 'another-build'))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('shared target replaced', result.stdout)
+
+    def test_recorded_build_symlink_to_shared_target_keeps_refusing(self):
+        build = self.root / 'build'
+        build.symlink_to(self.target, target_is_directory=True)
+        self.snapshot()
+        write_exec(self.bin, 'shared-rewrite', 2_000_000_000)
+        result = self.guard('verify', str(self.snapshot_file),
+                            '--worktree-build-dir', str(build))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('shared target replaced', result.stdout)
+        self.assertIn('debug/agent-session', result.stdout)
+
+    def test_owned_binary_return_is_reported_once(self):
+        self.snapshot()
+        verify = ('verify', str(self.snapshot_file), '--worktree-build-dir', str(self.target))
+        self.bin.unlink()
+        removed = self.guard(*verify, '--step', 'suite')
+        self.assertEqual(removed.returncode, 0, removed.stdout)
+        self.assertIn('removed: debug/agent-session', removed.stdout)
+        missing = self.guard(*verify, '--step', 'next suite')
+        self.assertEqual(missing.returncode, 0, missing.stdout)
+        self.assertNotIn('debug/agent-session', missing.stdout)
+
+        write_exec(self.bin, 'bin-v1', 1_000_000_000)
+        returned = self.guard(*verify, '--step', 'docs')
+        self.assertEqual(returned.returncode, 0, returned.stdout)
+        self.assertIn('replaced: debug/agent-session', returned.stdout)
+        self.assertIn('changed during gate step: docs', returned.stdout)
+        unchanged = self.guard(*verify, '--step', 'next docs')
+        self.assertEqual(unchanged.returncode, 0, unchanged.stdout)
+        self.assertNotIn('debug/agent-session', unchanged.stdout)
+
     def test_missing_target_dir_snapshots_empty(self):
         result = self.guard(
             'snapshot', '--target-dir', str(self.root / 'absent'),
