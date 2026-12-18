@@ -350,6 +350,7 @@ during an active restricted turn. The launch must assert the configured forge
 principal through `FORGE_IDENTITY_PRINCIPAL`. The ACP provider must advertise
 HTTP MCP support. The bridge creates a separate loopback endpoint and credential
 for the launch. The provider shell continues to reject `BypassSandbox`.
+
 The ACP permission request grants one matching call in that turn. Ending
 or interrupting the turn clears unused grants.
 A restricted linked-worktree launch with a principal refuses before readiness
@@ -368,6 +369,7 @@ The bridge binds the checkout, branch, default base and remote at launch.
 It verifies those facts again before mutation, uses trusted installed
 `semantic-commit`, `git-cli` and `forge-cli` with the bound principal, and
 requires read-back of the repository and source branch before PR updates.
+
 Signing and installed hooks retain their normal checks. Git configuration
 and hook paths must resolve outside the provider's writable worktree and
 session temporary directory. Any non-default hooks path must be declared in the
