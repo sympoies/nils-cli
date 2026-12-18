@@ -323,7 +323,7 @@ mod tests {
         let glab = BackendCall::new(BackendProgram::Glab, ["api", "x"]);
         for call in [missing, stdin, upload, secret, glab] {
             let result = enqueue(&call, &actor, 1, |_| panic!("nothing is recorded"));
-            assert_eq!(result.err(), Some(Refusal::Unsupported), "{call:?}");
+            assert_eq!(result.err(), Some(Refusal::Unsupported));
         }
     }
 
