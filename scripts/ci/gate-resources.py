@@ -20,6 +20,11 @@ SYSTEMD_RUN = '/usr/bin/systemd-run'
 SYSTEMCTL = '/usr/bin/systemctl'
 SELF_CGROUP = Path('/proc/self/cgroup')
 CGROUP_ROOT = Path('/sys/fs/cgroup')
+# The kernel throttles a cgroup over memory.high instead of failing it; a build
+# that cannot fit can then hold its gate slot for hours. Sustained over-high
+# throttling ends with this exit code and a message naming the cap.
+THROTTLE_STOP_EXIT = 124
+THROTTLE_POLL_SECONDS = 2
 
 
 def unavailable(reason):
@@ -439,6 +444,75 @@ def stop_process_group(worker):
         worker.wait()
 
 
+def memory_high_events(directory):
+    """Count of over-high throttle events for one gate cgroup; None when unobservable."""
+    try:
+        lines = (directory / 'memory.events').read_text().splitlines()
+    except (OSError, UnicodeError):
+        return None
+    for line in lines:
+        fields = line.split()
+        if fields[:1] == ['high']:
+            try:
+                return int(fields[1])
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+def throttle_watch_directories():
+    """The executing cgroup and its parent slice; both carry the gate's MemoryHigh cap."""
+    try:
+        entries = SELF_CGROUP.read_text().splitlines()
+    except OSError:
+        return []
+    unified = [line[3:] for line in entries if line.startswith('0::')]
+    if not unified:
+        return []
+    relative = unified[0]
+    if not relative.startswith('/') or '..' in relative.split('/'):
+        return []
+    directory = CGROUP_ROOT / relative.lstrip('/')
+    parent = directory.parent
+    if parent == directory or parent == CGROUP_ROOT:
+        return [directory]
+    return [directory, parent]
+
+
+def run_workload(command, directories, throttle_seconds, high_gib, poll_seconds=None):
+    """Run the workload in its own process group and stop it on sustained throttling.
+
+    Sampling the high event counters turns over-high throttling that persists
+    for throttle_seconds into a fast named failure instead of an indefinite
+    stall. A quiet window resets the streak; unobservable counters stay passive.
+    """
+    poll_seconds = THROTTLE_POLL_SECONDS if poll_seconds is None else poll_seconds
+    worker = subprocess.Popen(command, start_new_session=True)
+    counts = {path: memory_high_events(path) for path in directories}
+    throttled_since = None
+    while worker.poll() is None:
+        time.sleep(poll_seconds)
+        current = {path: memory_high_events(path) for path in directories}
+        timestamp = time.monotonic()
+        if any(previous is not None and value is not None and value > previous
+               for previous, value in zip(counts.values(), current.values())):
+            throttled_since = timestamp if throttled_since is None else throttled_since
+            sustained = timestamp - throttled_since >= throttle_seconds
+        else:
+            throttled_since = None
+            sustained = False
+        counts = current
+        if sustained and worker.poll() is None:
+            stop_process_group(worker)
+            print(f'error: gate stopped: workload throttled over memory.high={high_gib}GiB '
+                  f'for at least {throttle_seconds}s; exit code {THROTTLE_STOP_EXIT}; raise '
+                  f'NILS_CLI_GATE_MEMORY_HIGH_GIB to fit the build, or raise '
+                  f'NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS to tolerate longer throttling',
+                  file=sys.stderr, flush=True)
+            return THROTTLE_STOP_EXIT
+    return worker.wait()
+
+
 def run_gate(command, linux):
     maximum = positive('NILS_CLI_GATE_MEMORY_MAX_GIB', 16, 1048576)
     high = positive('NILS_CLI_GATE_MEMORY_HIGH_GIB', max(1, maximum * 3 // 4), maximum)
@@ -505,14 +579,19 @@ def main(arguments):
     if inside:
         # A late scope launch after supervisor death must not start a workload.
         os.kill(int(os.environ['NILS_CLI_GATE_SUPERVISOR_PID']), 0)
+        high = None
+        throttle = None
         try:
             if sys.platform == 'linux':
                 maximum = positive('NILS_CLI_GATE_MEMORY_MAX_GIB', 16, 1048576)
                 high = positive('NILS_CLI_GATE_MEMORY_HIGH_GIB', max(1, maximum * 3 // 4), maximum)
+                throttle = positive('NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS', 300)
                 subprocess.run(slice_command(os.environ['NILS_CLI_GATE_SLICE'], high, maximum),
                                check=True, timeout=10)
         finally:
             write_resource_receipt(sys.platform == 'linux')
+        if sys.platform == 'linux':
+            return run_workload(command, throttle_watch_directories(), throttle, high)
         return subprocess.call(command)
     linux = sys.platform == 'linux'
     if linux:

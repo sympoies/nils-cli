@@ -19,6 +19,19 @@ spec.loader.exec_module(resources)
 GIB = resources.GIB
 
 
+class CompletedWorkload:
+    """Popen stand-in whose workload already exited with the given status."""
+    def __init__(self, status):
+        self.status = status
+        self.pid = os.getpid()
+
+    def poll(self):
+        return self.status
+
+    def wait(self, timeout=None):
+        return self.status
+
+
 class EffectiveLimits(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -54,7 +67,9 @@ class EffectiveLimits(unittest.TestCase):
              patch.object(resources, 'CGROUP_ROOT', self.tree, create=True), \
              patch.object(resources.subprocess, 'run'), \
              contextlib.redirect_stderr(io.StringIO()), \
-             patch.object(resources.subprocess, 'call', side_effect=workload):
+             patch.object(resources.subprocess, 'call', side_effect=workload), \
+             patch.object(resources.subprocess, 'Popen',
+                          side_effect=lambda command, **kwargs: CompletedWorkload(workload(command))):
             self.assertEqual(resources.main(['--inside', '--', 'fixture-workload']), 7)
         return json.loads(self.receipt.read_text())
 
@@ -170,7 +185,7 @@ class ReceiptFailures(unittest.TestCase):
     group = EffectiveLimits.group
 
     def run_worker(self, stderr=None, setup_error=None):
-        self.launch = Mock(return_value=7)
+        self.launch = Mock(side_effect=lambda command, **kwargs: CompletedWorkload(7))
         env = {'NILS_CLI_GATE_SUPERVISOR_PID': str(os.getpid()),
                'NILS_CLI_GATE_SLICE': 'fixture.slice',
                'NILS_CLI_GATE_RECEIPT': str(self.receipt)}
@@ -179,10 +194,10 @@ class ReceiptFailures(unittest.TestCase):
              patch.object(resources, 'SELF_CGROUP', self.proc), \
              patch.object(resources, 'CGROUP_ROOT', self.tree), \
              patch.object(resources.subprocess, 'run', side_effect=setup_error), \
-             patch.object(resources.subprocess, 'call', self.launch), \
+             patch.object(resources.subprocess, 'Popen', self.launch), \
              contextlib.redirect_stderr(stderr if stderr is not None else io.StringIO()):
             result = resources.main(['--inside', '--', 'fixture-workload'])
-        self.launch.assert_called_once_with(['fixture-workload'])
+        self.launch.assert_called_once_with(['fixture-workload'], start_new_session=True)
         return result
 
     def test_unwritable_receipt_keeps_workload_status(self):
