@@ -413,21 +413,23 @@ process group before releasing admission. This fallback does not change
 `agent-hook`'s Linux-only contained-execution support.
 
 The kernel throttles a cgroup over its `memory.high` instead of failing it, so
-a build that cannot fit can run for hours while holding its gate. While a Linux
-gate workload runs, the wrapper samples the `high` counter of the workload's
-`memory.events` and of its slice's `memory.events`, and the full memory stall
-total of `memory.pressure`. The `high` counter counts throttle events, page
-cache included, so a progressing cache-bound build raises it too; the counter
-alone is not a stall signal. The wrapper stops the workload's process group and
-exits `124` only when the counter keeps rising across consecutive samples for
+a build that cannot fit can run for hours while holding its gate. While a
+Linux gate workload runs, the wrapper samples the `high` counter of the
+workload's `memory.events` and of its slice's `memory.events`, and the full
+memory stall total of `memory.pressure`. The `high` counter counts throttle
+events, page cache included, so a progressing cache-bound build raises it too;
+the counter alone is not a stall signal.
+
+The wrapper stops the workload's process group and exits `124` only when the
+counter keeps rising across consecutive samples for
 `NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS` seconds and the full memory stall
 fraction over that window is at least 20% (`PSI_STALL_FRACTION`); the message
-names the cap, the measured stall fraction, and the override variables. A build
-progressing over the cap keeps its own exit status, and a build under the cap is
-unaffected. An unreadable `memory.pressure` file leaves the counter streak in
-charge, which preserves the over-high protection on kernels without PSI;
-missing or unreadable `memory.events` files leave the monitor passive, and macOS
-keeps its documented no-op.
+names the cap, the measured stall fraction, and the override variables. A
+build progressing over the cap keeps its own exit status, and a build under
+the cap is unaffected. An unreadable `memory.pressure` file leaves the counter
+streak in charge, which preserves the over-high protection on kernels without
+PSI; missing or unreadable `memory.events` files leave the monitor passive,
+and macOS keeps its documented no-op.
 
 Before starting the workload, the inner gate worker writes a JSON resource
 receipt to a unique `gate-<id>.json` in `NILS_CLI_RESOURCE_STATE_DIR` and prints
