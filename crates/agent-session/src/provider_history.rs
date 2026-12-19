@@ -7,7 +7,9 @@ mod catalog_scan;
 use catalog_scan::scan_catalog;
 #[cfg(test)]
 use exact_lookup::{enrich_latest_prompt_previews, enrich_latest_prompt_previews_with};
+mod archive_read;
 mod exact_lookup;
+pub(crate) use archive_read::read_archive;
 pub(crate) mod history_images;
 use exact_lookup::inspect_history_file;
 use exact_lookup::{HistoryReadCache, PromptBindingsCache};
@@ -102,6 +104,8 @@ pub(crate) struct ArchivedSession {
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
     pub(crate) archived_at: String,
+    #[serde(default, flatten)]
+    pub(crate) hierarchy: crate::lineage::ArchivedLineage,
 }
 
 /// A star is stored on its own, keyed by history id, rather than inside the
@@ -2172,16 +2176,6 @@ fn matches_metadata(session: &HistorySession, machine: &str, query: Option<&str>
 }
 
 /// The archive record for one history id, if a readable one exists.
-fn read_archive(root: &Path, history_id: &str) -> Option<ArchivedSession> {
-    let path = root.join(format!("{history_id}.json"));
-    if fs::metadata(&path).ok()?.len() > MAX_ARCHIVE_BYTES {
-        return None;
-    }
-    serde_json::from_slice::<ArchivedSession>(&fs::read(path).ok()?)
-        .ok()
-        .filter(|archive| archive.history_id == history_id)
-}
-
 fn read_archives(
     root: &Path,
     deadline: Instant,
@@ -2717,6 +2711,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
                 created_at: "2026-09-30T00:00:00Z".to_string(),
                 updated_at: "2026-09-30T00:00:00Z".to_string(),
                 archived_at: "2026-09-30T00:00:01Z".to_string(),
+                hierarchy: Default::default(),
             },
         )
         .unwrap()
@@ -4911,6 +4906,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
                 created_at: "2026-08-31T00:00:00Z".into(),
                 updated_at: "2026-08-31T00:00:01Z".into(),
                 archived_at: "2026-08-31T00:00:02Z".into(),
+                hierarchy: Default::default(),
             },
         )
         .unwrap()
@@ -4981,6 +4977,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
                 created_at: "2026-08-31T00:00:00Z".into(),
                 updated_at: "2026-08-31T00:00:01Z".into(),
                 archived_at: "2026-08-31T00:00:02Z".into(),
+                hierarchy: Default::default(),
             },
         )
         .unwrap()
@@ -5021,6 +5018,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
             created_at: "2026-08-31T00:00:00Z".to_string(),
             updated_at: "2026-08-31T00:00:01Z".to_string(),
             archived_at: "2026-08-31T00:00:02Z".to_string(),
+            hierarchy: Default::default(),
         };
         write_archive(&root, &archive).unwrap().commit();
         let path = root.join(format!("{}.json", archive.history_id));

@@ -17,8 +17,15 @@ use std::path::Path;
 
 use crate::{CliContext, CliError, SessionRecord};
 
+mod archived;
 mod migrate;
+mod named_parent;
+mod set_parent;
+pub(crate) use archived::ArchivedLineage;
 pub use migrate::MigrateArgs;
+pub use named_parent::ParentArgs;
+pub(crate) use named_parent::{require_depth_under, require_relay_own};
+pub use set_parent::SetParentArgs;
 
 pub(crate) const LINEAGE_SCHEMA: &str = "agent-session.session-lineage.v2";
 /// The longest parent chain. A deeper start fails, and every parent walk
@@ -43,12 +50,11 @@ const ROLE_REQUIRES_ROOT: &str = "role-requires-root";
 const LINEAGE_INVALID: &str = "lineage-invalid";
 const LINEAGE_DEPTH_EXCEEDED: &str = "lineage-depth-exceeded";
 const WORK_REF_INVALID: &str = "work-ref-invalid";
-const LINEAGE_ADOPT_FORBIDDEN: &str = "lineage-adopt-forbidden";
 const LINEAGE_REVISION_CONFLICT: &str = "lineage-revision-conflict";
 const WORK_SET_FORBIDDEN: &str = "work-set-forbidden";
 const WORK_REVISION_CONFLICT: &str = "work-revision-conflict";
 const SESSION_HAS_LIVE_CHILDREN: &str = "session-has-live-children";
-pub(crate) const LINEAGE_ADOPT_COMMAND: &str = "lineage-adopt";
+const LINEAGE_SET_PARENT_FORBIDDEN: &str = "lineage-set-parent-forbidden";
 pub(crate) const WORK_SET_COMMAND: &str = "work-set";
 
 /// One session, as `(machine, session_id, session_created_at)`. The
@@ -420,6 +426,34 @@ impl LineageSeed {
         }
     }
 
+    /// A start that an operator or a service places under `parent`; nothing
+    /// opened it.
+    pub(crate) fn under(machine: &str, parent: SessionRef, kind: &str, via: &str) -> Self {
+        Self {
+            parent: Some(parent),
+            ..Self::root(machine, kind, via)
+        }
+    }
+
+    /// A history resume over HTTP that keeps the opener and parent of the
+    /// archived session it restores.
+    pub(crate) fn restored(
+        machine: &str,
+        opener: Option<SessionRef>,
+        parent: Option<SessionRef>,
+    ) -> Self {
+        Self {
+            opener,
+            parent,
+            ..Self::root(machine, STARTER_OPERATOR, VIA_HTTP)
+        }
+    }
+
+    /// The parent the new session records.
+    pub(crate) fn parent(&self) -> Option<&SessionRef> {
+        self.parent.as_ref()
+    }
+
     /// Whether the new session has a parent.
     pub(crate) fn has_parent(&self) -> bool {
         self.parent.is_some()
@@ -573,9 +607,9 @@ impl LineageSeed {
         };
         let opener = input.opener.map(checked).transpose()?;
         let parent = input.parent.map(checked).transpose()?;
-        if opener.is_some() != parented || parent != opener {
+        if opener.is_some() != parented || (parented && parent != opener) {
             return Err(lineage_invalid(
-                "a session start names its opener as its parent; a console or operator start names neither",
+                "a session start names its opener as its parent; a console or operator start names no opener and at most a parent",
             ));
         }
         Ok(Self {
@@ -601,6 +635,37 @@ pub(crate) fn resolve_cli_start(
     role: Option<&str>,
     work: &WorkRequest,
 ) -> Result<(crate::InitialLineage, Option<String>), CliError> {
+    resolve_cli_start_named(context, no_parent, &ParentArgs::default(), role, work)
+}
+
+/// [`resolve_cli_start`] for a start that may name its parent (`--parent`).
+pub(crate) fn resolve_cli_start_named(
+    context: &CliContext,
+    no_parent: bool,
+    named_parent: &ParentArgs,
+    role: Option<&str>,
+    work: &WorkRequest,
+) -> Result<(crate::InitialLineage, Option<String>), CliError> {
+    if let Some(named) = named_parent.resolve(context)? {
+        // An operator places the session anywhere; a managed session only
+        // under itself, which is what its own start records.
+        if crate::non_empty_env("AGENT_SESSION_ID").is_some() {
+            let (initial, warning) = resolve_cli_start(context, false, role, work)?;
+            let resolved = initial.seed.parent().filter(|_| warning.is_none());
+            named_parent::require_own(&named, resolved)?;
+            return Ok((initial, None));
+        }
+        let machine = crate::board::machine_identity(None, context);
+        return Ok((
+            crate::InitialLineage {
+                seed: named_parent::operator_seed(context, &machine, named)?,
+                origin: crate::origin::cli(context),
+                work: work.resolve(None),
+                role: None,
+            },
+            None,
+        ));
+    }
     let machine = crate::board::machine_identity(None, context);
     let root = || crate::InitialLineage {
         seed: LineageSeed::root(&machine, STARTER_OPERATOR, VIA_CLI),
@@ -705,6 +770,60 @@ fn checked_ref(reference: SessionRef) -> Result<SessionRef, CliError> {
         return Err(lineage_invalid("a lineage session reference is invalid"));
     }
     Ok(reference)
+}
+
+/// `name` as a session reference: a local session resolves to its exact
+/// identity, its own `lineage.machine` label and its current incarnation; a
+/// session on another machine is named with both `machine` and `created_at`.
+fn named_ref(
+    context: &CliContext,
+    name: &str,
+    machine: Option<&str>,
+    created_at: Option<&str>,
+) -> Result<SessionRef, CliError> {
+    crate::validate_id(name)?;
+    if let (Some(machine), Some(created_at)) = (machine, created_at) {
+        return checked_ref(SessionRef {
+            machine: machine.to_string(),
+            session_id: name.to_string(),
+            session_created_at: created_at.to_string(),
+            session_incarnation: None,
+        });
+    }
+    let record = crate::load_session_record(context, name)?;
+    Ok(SessionRef::of(&own_machine(context, &record), &record))
+}
+
+/// A session reference a request names, such as a service start's `parent`:
+/// `{machine, session_id, session_created_at}` with an optional
+/// `session_incarnation`, and nothing else.
+pub(crate) fn parent_from_request(value: &Value) -> Result<SessionRef, CliError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        machine: String,
+        session_id: String,
+        session_created_at: String,
+        #[serde(default)]
+        session_incarnation: Option<String>,
+    }
+    let input: Input = serde_json::from_value(value.clone())
+        .map_err(|_| lineage_invalid("parent must be {machine, session_id, session_created_at}"))?;
+    checked_ref(SessionRef {
+        machine: input.machine,
+        session_id: input.session_id,
+        session_created_at: input.session_created_at,
+        session_incarnation: input.session_incarnation,
+    })
+}
+
+/// The derived depth of the session `reference` names, when this state
+/// directory holds it; a session that does not resolve here counts as a root.
+fn depth_of(context: &CliContext, reference: &SessionRef) -> u32 {
+    crate::load_session_record(context, &reference.session_id)
+        .ok()
+        .filter(|record| record.created_at == reference.session_created_at)
+        .map_or(0, |record| ancestors(context, &record).len() as u32)
 }
 
 fn launch_id(record: &SessionRecord) -> Option<&str> {
@@ -861,18 +980,7 @@ fn revision_conflict(code: &str, current: u64, expected: u64) -> CliError {
 pub(crate) fn run_lineage(context: &CliContext, args: crate::cli::LineageArgs) -> i32 {
     match args.command {
         crate::cli::LineageCommand::Migrate(args) => migrate::run(context, args),
-        crate::cli::LineageCommand::Adopt(args) => {
-            let format = args.format;
-            match adopt(context, args) {
-                Ok(result) => crate::render_single_success(
-                    LINEAGE_ADOPT_COMMAND,
-                    format,
-                    &result,
-                    render_adopt_text,
-                ),
-                Err(error) => crate::render_error(LINEAGE_ADOPT_COMMAND, format, error),
-            }
-        }
+        crate::cli::LineageCommand::SetParent(args) => set_parent::run(context, args),
     }
 }
 
@@ -891,63 +999,6 @@ pub(crate) fn run_work(context: &CliContext, args: crate::cli::WorkArgs) -> i32 
             }
         }
     }
-}
-
-fn adopt(context: &CliContext, args: crate::cli::LineageAdoptArgs) -> Result<Value, CliError> {
-    crate::validate_id(&args.child)?;
-    let caller = caller(context, args.capability_file.as_deref())?;
-    let steward = match &args.by {
-        None => None,
-        Some(by) => Some(steward_ref(context, by, &args)?),
-    };
-    if let Caller::Session { id, created_at } = &caller {
-        // A remote steward cannot be the caller: a managed session names
-        // itself only through its own local record.
-        let own = args.by_machine.is_none()
-            && steward.as_ref().is_some_and(|steward| {
-                steward.session_id == *id && steward.session_created_at == *created_at
-            });
-        if !own {
-            return Err(forbidden(
-                LINEAGE_ADOPT_FORBIDDEN,
-                "a managed session may only adopt children for itself; run as an operator to name another steward or clear one",
-            ));
-        }
-    }
-    crate::mutate_session_record(context, &args.child, |record| {
-        if steward
-            .as_ref()
-            .is_some_and(|steward| reaches(context, steward, &record.id, &record.created_at))
-        {
-            return Err(CliError::usage(
-                LINEAGE_INVALID,
-                "a session cannot adopt itself or one of its own stewards or ancestors",
-                None,
-            ));
-        }
-        let Some(lineage) = record.lineage.as_mut() else {
-            return Err(lineage_invalid(
-                "the session has no lineage; it was started before lineage existed",
-            ));
-        };
-        let current = lineage.parent_revision;
-        if let Some(expected) = args.if_revision
-            && expected != current
-        {
-            return Err(revision_conflict(
-                LINEAGE_REVISION_CONFLICT,
-                current,
-                expected,
-            ));
-        }
-        lineage.parent = steward.clone();
-        lineage.parent_revision = current + 1;
-        record.updated_at = jiff::Timestamp::now().to_string();
-        Ok(json!({
-            "session_id": record.id,
-            "lineage": record.lineage,
-        }))
-    })
 }
 
 /// Whether following parents up from `start` through this state directory
@@ -971,27 +1022,6 @@ fn reaches(context: &CliContext, start: &SessionRef, id: &str, created_at: &str)
         current = parent_of(&record).cloned();
     }
     false
-}
-
-/// `--by` as a session reference: a local session resolves to its exact
-/// identity and current incarnation; a steward on another machine is named
-/// with both `--by-machine` and `--by-created-at` (clap requires the pair).
-fn steward_ref(
-    context: &CliContext,
-    by: &str,
-    args: &crate::cli::LineageAdoptArgs,
-) -> Result<SessionRef, CliError> {
-    crate::validate_id(by)?;
-    if let (Some(by_machine), Some(created_at)) = (&args.by_machine, &args.by_created_at) {
-        return checked_ref(SessionRef {
-            machine: by_machine.clone(),
-            session_id: by.to_string(),
-            session_created_at: created_at.clone(),
-            session_incarnation: None,
-        });
-    }
-    let record = crate::load_session_record(context, by)?;
-    Ok(SessionRef::of(&own_machine(context, &record), &record))
 }
 
 fn set_work(context: &CliContext, args: crate::cli::WorkSetArgs) -> Result<Value, CliError> {
@@ -1056,14 +1086,6 @@ fn set_work(context: &CliContext, args: crate::cli::WorkSetArgs) -> Result<Value
         record.updated_at = jiff::Timestamp::now().to_string();
         Ok(json!({ "session_id": record.id, "work": record.work }))
     })
-}
-
-fn render_adopt_text(result: &Value) -> String {
-    let id = result["session_id"].as_str().unwrap_or_default();
-    match result["lineage"]["parent"]["session_id"].as_str() {
-        Some(parent) => format!("{id} now has parent {parent}\n"),
-        None => format!("{id} now has no parent\n"),
-    }
 }
 
 fn render_work_text(result: &Value) -> String {
@@ -1352,6 +1374,13 @@ mod tests {
         assert_eq!(
             LineageSeed::from_create_json("host-b", &value).unwrap(),
             seed
+        );
+
+        // An operator or service start may name a parent that opened nothing.
+        let placed = LineageSeed::under("host-b", parent.clone(), STARTER_CONSOLE, VIA_CONSOLE);
+        assert_eq!(
+            LineageSeed::from_create_json("host-b", &placed.to_create_json()).unwrap(),
+            placed
         );
 
         let root = LineageSeed::root("host-b", STARTER_CONSOLE, VIA_CONSOLE);

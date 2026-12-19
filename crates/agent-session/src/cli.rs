@@ -210,7 +210,7 @@ pub struct AutoResumeArgs {
 mod provider_runtime;
 pub use provider_runtime::{AgyLaunchProfile, CodexAppServerProxyArgs, ReadinessArgs};
 mod lineage_args;
-pub use lineage_args::{LineageAdoptArgs, LineageArgs, LineageCommand};
+pub use lineage_args::{LineageArgs, LineageCommand};
 
 #[derive(Debug, Args)]
 pub struct StartArgs {
@@ -368,6 +368,9 @@ pub struct StartArgs {
     /// Start a new lineage root. Launch origin still records the caller.
     #[arg(long)]
     pub no_parent: bool,
+
+    #[command(flatten)]
+    pub parent: crate::lineage::ParentArgs,
 
     /// Configurable launch role; stored once and never inherited. A coordinator requires a root.
     #[arg(long, value_name = "ROLE")]

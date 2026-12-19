@@ -115,11 +115,16 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
             Err(err) => render_error(command, format, err),
         };
     }
-    let (mut initial_lineage, warning) =
-        match lineage::resolve_cli_start(context, args.no_parent, args.role.as_deref(), &work) {
-            Ok(resolved) => resolved,
-            Err(err) => return render_error(START_COMMAND, format, err),
-        };
+    let (mut initial_lineage, warning) = match lineage::resolve_cli_start_named(
+        context,
+        args.no_parent,
+        &args.parent,
+        args.role.as_deref(),
+        &work,
+    ) {
+        Ok(resolved) => resolved,
+        Err(err) => return render_error(START_COMMAND, format, err),
+    };
     if let Some(warning) = warning {
         eprintln!("warning: {warning}");
     }

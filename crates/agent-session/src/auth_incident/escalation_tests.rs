@@ -95,7 +95,7 @@ fn parentless_incident_records_one_deduplicated_alert_without_claiming_delivery(
         alert.recovery_action.as_deref(),
         Some(
             format!(
-                "{} lineage adopt <CHILD> --by <SESSION>",
+                "{} lineage set-parent <CHILD> --parent <SESSION> --if-revision <N>",
                 crate::command_identity::executable()
             )
             .as_str()

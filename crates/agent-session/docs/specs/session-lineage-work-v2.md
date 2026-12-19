@@ -124,6 +124,24 @@ when the walk reaches it, so a remote session two or more hops up is a `peer`.
 A start whose parent's derived depth is already 64 fails with
 `lineage-depth-exceeded` before anything is created.
 
+### Naming a parent at start
+
+`start --parent <SESSION>` names the new session's parent instead of the
+calling session. A parent on another machine is named with `--parent-machine`
+and `--parent-created-at` together. `--parent` conflicts with `--no-parent`.
+
+- An operator (no `AGENT_SESSION_ID`) may name any parent. The new session has
+  that parent, `opener: null` and `starter {"kind": "operator", "via": "cli"}`;
+  it does not inherit the parent's work.
+- Inside a managed session a start may name only that session itself, which
+  is what its start records anyway. Naming any other session fails with
+  `lineage-set-parent-forbidden` before anything is created. The same rule
+  applies to `start --via-console --parent`.
+- `--role` is checked against the final parent: a coordinator still needs a
+  root (`role-requires-root`).
+- A service console start may name a parent too; see
+  [the service console start](session-coordination-v1.md).
+
 ### Serve create
 
 `POST /sessions` accepts an optional `lineage` object, the caller's statement of
@@ -142,7 +160,8 @@ stores it after validating its shape:
 - `schema_version` is optional; when present it must be
   `agent-session.session-lineage.v2`.
 - A `session` start names its `opener`, and `parent` equal to it. A `console`
-  or `operator` start names neither.
+  or `operator` start names no opener, and may name a `parent` that an operator
+  or service chose.
 - `machine` is 1 to 64 printable ASCII bytes, `session_id` a valid session id,
   `session_created_at` an RFC 3339 timestamp, and `session_incarnation` 1 to
   128 printable ASCII bytes.
@@ -151,8 +170,7 @@ stores it after validating its shape:
   `lineage-invalid` before anything is created. The sender enforces the depth
   limit, because the target daemon cannot walk a remote chain.
 - Without `lineage` the session is a root with
-  `starter {"kind": "operator", "via": "http"}`. A session restored from
-  provider history is created the same way.
+  `starter {"kind": "operator", "via": "http"}`.
 - The stored lineage starts with `parent_revision: 0`.
 
 The create response's `session` echoes the stored `lineage` and `work`. A
@@ -182,41 +200,65 @@ source_incarnation)` and forwards both members in the target daemon's
 `session` members, so the child is then created as an HTTP operator root and
 the aggregator's own dispatcher mark stays the only parent link.
 
+## Resume
+
+A session that resumes another keeps its parent, its opener and its role.
+
+- **History resume.** Archiving a session records its `opener`, `parent` and
+  `role` in the history archive (`lineage {opener, parent}` and `role`). A
+  history resume restores them on the new record, with
+  `starter {"kind": "operator", "via": "http"}`. The new record has a new
+  `created_at`, so it is a different session from the one archived: the
+  children of the archived session are not moved to it. A coordinator role
+  with a parent fails with `role-requires-root`.
+
 ## Changing the parent
 
-`parent` is the only lineage fact that changes. A later steward, for example a
-successor dispatcher that takes over its predecessor's open children, becomes
-the parent; `opener` keeps who started the session.
+`parent` is the only lineage fact that changes. A successor that takes over a
+session, for example a new dispatcher taking its predecessor's open children,
+becomes its parent; `opener` keeps who started the session.
 
 ```bash
-agent-session lineage adopt <CHILD> --by <SESSION> [--if-revision N]
-agent-session lineage adopt <CHILD> --by <SESSION> --by-machine <MACHINE> --by-created-at <TIMESTAMP>
-agent-session lineage adopt <CHILD> --clear [--if-revision N]
+agent-session lineage set-parent <CHILD> --parent <SESSION> --if-revision N
+agent-session lineage set-parent <CHILD> --parent <SESSION> --parent-machine <MACHINE> --parent-created-at <TIMESTAMP> --if-revision N
+agent-session lineage set-parent <CHILD> --clear --if-revision N
 ```
 
 - The command runs on the child's machine and changes only the child's record,
   under its record lock. A child without lineage fails with `lineage-invalid`.
-- `--by` names a session in this state directory, recorded with its exact
+- `--parent` names a session in this state directory, recorded with its exact
   identity, its own `lineage.machine` label, and its current incarnation. A
-  parent on another machine is named with `--by-machine` and
-  `--by-created-at` together; either one alone is a usage error, because a
-  remote creation time cannot be looked up locally.
+  parent on another machine is named with `--parent-machine` and
+  `--parent-created-at` together; either one alone is a usage error, because
+  a remote creation time cannot be looked up locally.
 - `--clear` sets the parent to `null`: the child becomes a root.
-- Each change increments `parent_revision`. With `--if-revision N`, a revision
-  other than `N` fails with `lineage-revision-conflict` and
-  `details.current_revision`.
-- A change cannot create a loop: when the new parent is local, the command
-  follows parents up from it through this state directory (at most 64 hops)
-  and fails with `lineage-invalid` if it reaches the child, including the
-  child itself. A remote parent ends the walk.
-- **Authorization.** Inside a managed session (`AGENT_SESSION_ID` set) the
-  caller authenticates with its capability (`coordination-unauthorized`
-  otherwise) and may only name itself, through its local record, as the new
-  parent; naming another session, any remote session, or clearing the parent
-  fails with `lineage-adopt-forbidden`. A caller outside any managed session is
-  an operator and may do either.
-- The result (`cli.agent-session.lineage-adopt.v1`) carries `session_id` and
-  the new `lineage`.
+- `--if-revision` is required: the child's current `parent_revision`. Any other
+  value fails with `lineage-revision-conflict` and `details.current_revision`.
+  Each change increments `parent_revision`.
+- **Who may call it.** An operator, outside any managed session, may change
+  any parent. A managed session (`AGENT_SESSION_ID` set) authenticates with its
+  capability (`coordination-unauthorized` otherwise) and may change only the
+  parent of a session whose current parent it is, matched by
+  `(session_id, session_created_at)`; it may hand the session to another
+  parent or clear it. Anything else fails with `lineage-set-parent-forbidden`,
+  so a root is re-parented by an operator only. The rule is checked before the
+  record lock and again under it.
+- **Coordinators.** A `coordinator` never has a parent: naming one for it
+  fails with `role-requires-root`. A `domain-coordinator` follows the
+  [operator rules](../runbooks/operator-rules.md), as a start does.
+- **Cycles.** When the new parent is local, the command follows parents up
+  from it through this state directory (at most 64 hops) and fails with
+  `lineage-invalid` if it reaches the child, including the child itself. A
+  remote parent ends the walk.
+- **Depth.** The new parent's derived depth, plus one for the child, plus the
+  height of the child's local descendants must stay at most 64; otherwise the
+  change fails with `lineage-depth-exceeded`. A parent that does not resolve
+  on this machine counts as a root.
+- The cycle and depth checks read other records without their locks, so two
+  concurrent changes on different records can still race into a cycle; every
+  parent walk stops after 64 steps, so a reader never hangs.
+- The result (`cli.agent-session.lineage-set-parent.v1`) carries `session_id`
+  and the new `lineage`.
 
 ## Migration
 
@@ -402,8 +444,9 @@ lineage.
 - `agent-session start --role ROLE` sets it.
   By default a coordinator is a root: the role is accepted only on a start with no
   parent. Inside a managed session that means `--no-parent`; a successor
-  coordinator is started with `--no-parent --role coordinator`, and its
-  predecessor's live children are moved with `lineage adopt --by <successor>`.
+  coordinator is started with `--no-parent --role coordinator`, and an
+  operator moves its predecessor's live children with
+  `lineage set-parent <child> --parent <successor>`.
   Without `--no-parent` inside a managed session the start fails with
   `role-requires-root` before anything is created, on `start` and on
   `start --via-console`.
@@ -510,14 +553,14 @@ unchanged. Each is absent on records that have none; readers treat an absent
 | Code | Exit class / HTTP | When |
 | --- | --- | --- |
 | `work-ref-invalid` | usage / 400 | A reference outside the grammar, more than 4 issues, or an invalid `work` object. |
-| `lineage-invalid` | usage / 400 | A create body `lineage` with an invalid shape. |
+| `lineage-invalid` | usage / 400 | A create body `lineage` with an invalid shape; a parent change that would make a cycle; a parent change on a session without lineage. |
 | `identity_session_binding_untrusted` | usage / 400 | Generic HTTP creation supplied a forge launch context, or an attested Console create supplied caller-owned role, forge identity or attestation credentials. |
 | `role-invalid` | usage / 400 | A malformed role identifier or non-string role. |
-| `role-requires-root` | usage / 400 | A `role` on a start that has a parent, or an attested Console create that supplies caller lineage or lacks explicit root intent. |
+| `role-requires-root` | usage / 400 | A `role` on a start that has a parent, a parent named for a coordinator, or an attested Console create that supplies caller lineage or lacks explicit root intent. |
 | `lineage-parent-mismatch` | usage / 400 | The console edge found `lineage.parent` differing from the relaying session. `console_start` forwards it, with `role-invalid`, `lineage-invalid` and `work-ref-invalid`, as a usage error. |
-| `lineage-depth-exceeded` | usage | A start whose parent's derived depth is already 64. |
-| `lineage-revision-conflict` | data | `lineage adopt --if-revision` does not match. |
-| `lineage-adopt-forbidden` | data | A managed session names a parent other than itself, or clears one. |
+| `lineage-depth-exceeded` | usage | A start whose parent's derived depth is already 64, or a parent change that would put the child or a descendant deeper than 64. |
+| `lineage-revision-conflict` | data | `lineage set-parent --if-revision` does not match. |
+| `lineage-set-parent-forbidden` | data | A managed session changes the parent of a session whose current parent it is not. |
 | `work-revision-conflict` | data | `work set --if-revision` does not match. |
 | `work-set-forbidden` | data | A managed session sets another session's work. |
 | `session-has-live-children` | data / 409 | A delete or archive of a session that local sessions name as their parent, without `--orphan-children`. |

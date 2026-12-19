@@ -83,7 +83,7 @@ the daemon-independent observation spool, as described in
 `auth-incident`, code `auth-owner-unavailable` (or
 `auth-recovery-owner-unavailable` for the final result), correlation
 `sha256:` plus the `incident_id`, and for the incident a `recovery_action` that
-names `lineage adopt` to give the session an owner. A consumer deduplicates on
+names `lineage set-parent` to give the session an owner. A consumer deduplicates on
 the correlation and joins the typed incident from list or board JSON. Recording
 the event is not delivery: `delivered_at` stays null and a later restored owner
 route still delivers through the mailbox.

@@ -132,7 +132,7 @@ fn event(incident: &AuthIncident, recovery: bool, now: i64) -> Result<Event, Fie
         Ok(event)
     } else {
         event.with_recovery_action(&format!(
-            "{} lineage adopt <CHILD> --by <SESSION>",
+            "{} lineage set-parent <CHILD> --parent <SESSION> --if-revision <N>",
             crate::command_identity::executable()
         ))
     }

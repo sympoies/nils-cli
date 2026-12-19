@@ -100,8 +100,15 @@ fn build_args(
         };
         session["account"] = json!(account);
     }
+    // A service, an operator-level principal, may name any parent; a
+    // relaying session only itself, which the relay records anyway.
+    let parent = args.parent.resolve(context)?;
+    if args.console_operation.service.service.is_none() {
+        lineage::require_relay_own(context, parent.as_ref())?;
+    }
     let lineage = super::ChildLineage {
         no_parent: args.no_parent,
+        parent,
         work: work.clone(),
         role: args.role.clone(),
     };

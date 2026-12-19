@@ -93,6 +93,9 @@ fn invalid_operation_id() -> CliError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChildLineage {
     pub(crate) no_parent: bool,
+    /// The parent a service start names; a relayed session start records
+    /// its caller instead.
+    pub(crate) parent: Option<lineage::SessionRef>,
     pub(crate) work: WorkRequest,
     pub(crate) role: Option<String>,
 }
@@ -101,6 +104,7 @@ impl Default for ChildLineage {
     fn default() -> Self {
         Self {
             no_parent: false,
+            parent: None,
             role: None,
             work: WorkRequest {
                 inherit: true,
@@ -193,6 +197,7 @@ fn forwarded(code: Option<&str>, message: &Value) -> CliError {
         | "role-invalid"
         | "role-requires-root"
         | "lineage-invalid"
+        | "lineage-depth-exceeded"
         | "lineage-parent-mismatch"
         | "work-ref-invalid"
         | "workspace-invalid"
@@ -999,6 +1004,7 @@ mod tests {
         let start = |role: Option<&str>| {
             let request = ChildLineage {
                 no_parent: true,
+                parent: None,
                 role: role.map(str::to_owned),
                 work: WorkRequest::default(),
             };
@@ -1046,6 +1052,7 @@ mod tests {
             lineage,
             ChildLineage {
                 no_parent: true,
+                parent: None,
                 role: None,
                 work: WorkRequest::from_flags(None, &["a/b#1".to_string()], true).unwrap(),
             }
@@ -1101,6 +1108,7 @@ mod tests {
             "role-invalid",
             "role-requires-root",
             "lineage-invalid",
+            "lineage-depth-exceeded",
             "lineage-parent-mismatch",
             "work-ref-invalid",
         ] {
