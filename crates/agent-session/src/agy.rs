@@ -223,6 +223,11 @@ pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
             None,
         ));
     }
+    // Refuse an unusable nickname before any record, grant or journal entry
+    // exists. `configure` resolves it again for the recorded home.
+    if let Some(nickname) = args.agy.agy_account.as_deref() {
+        account::home_for(nickname)?;
+    }
     Ok(())
 }
 
