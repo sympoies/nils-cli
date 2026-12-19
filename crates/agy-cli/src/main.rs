@@ -58,11 +58,14 @@ enum Commands {
 }
 #[derive(Subcommand)]
 enum DiagCommand {
-    /// Read usage for every saved profile and the live login, without writing any login.
+    /// Read usage or check a saved nickname for exhaustion.
     RateLimits {
         /// Read every saved profile and the live login
-        #[arg(long, required = true)]
+        #[arg(long, required_unless_present = "name", conflicts_with = "name")]
         all: bool,
+        /// Check exhaustion for exactly one saved nickname without renewing
+        #[arg(long)]
+        name: Option<String>,
         #[arg(long, value_enum, default_value_t)]
         format: OutputFormat,
     },
@@ -112,7 +115,7 @@ enum Auth {
 
 #[derive(Subcommand)]
 enum RemoteCommand {
-    /// Pull an access-only login over SSH and make it the live login.
+    /// Pull an access-only login over SSH into a live or isolated HOME.
     Pull {
         /// SSH destination of the token authority
         #[arg(long, value_name = "host")]
@@ -120,14 +123,23 @@ enum RemoteCommand {
         /// Required: never transfer a refresh token
         #[arg(long)]
         access_only: bool,
-        /// Required: write the pulled login as the live login
+        /// Install under DIR/NAME as an isolated HOME
+        #[arg(long, requires = "name", conflicts_with = "write_active")]
+        into: Option<std::path::PathBuf>,
+        /// Fetch exactly this saved nickname
+        #[arg(long, requires = "into")]
+        name: Option<String>,
+        /// Write the pulled login as the live login
         #[arg(long)]
         write_active: bool,
         #[arg(long, value_enum, default_value_t)]
         format: OutputFormat,
     },
-    /// Print the live login's access-only payload for SSH transport.
+    /// Print the selected login's access-only payload for SSH transport.
     Export {
+        /// Select a saved nickname instead of the live login
+        #[arg(long)]
+        name: Option<String>,
         /// Required: never print a refresh token
         #[arg(long)]
         access_only: bool,
@@ -228,8 +240,11 @@ fn main() {
         Commands::Auth { command } => std::process::exit(run_account(command)),
         Commands::PromptSegment(args) => std::process::exit(run_prompt_segment(args)),
         Commands::Diag {
-            command: DiagCommand::RateLimits { format, .. },
-        } => std::process::exit(diag::run_all(format)),
+            command: DiagCommand::RateLimits { format, name, .. },
+        } => std::process::exit(match name {
+            Some(name) => remote::probe(&name, format.is_json()).unwrap_or(1),
+            None => diag::run_all(format),
+        }),
         Commands::Models { format } => ("models", format, models()),
         Commands::Usage { format } => ("usage", format, usage()),
         Commands::Completion { shell } => {
@@ -312,17 +327,26 @@ fn run_account(command: Auth) -> i32 {
                 RemoteCommand::Export {
                     access_only,
                     margin,
+                    name,
                 },
-        } => Ok(remote::export(access_only, margin)),
+        } => Ok(remote::export(access_only, margin, name.as_deref())),
         Auth::Remote {
             command:
                 RemoteCommand::Pull {
                     ssh,
                     access_only,
                     write_active,
+                    name,
+                    into,
                     format,
                 },
-        } => remote::pull(&ssh, access_only, write_active, format.is_json()),
+        } => remote::pull(
+            &ssh,
+            access_only,
+            write_active,
+            format.is_json(),
+            name.as_deref().zip(into.as_deref()),
+        ),
     };
     result.unwrap_or_else(|error| {
         eprintln!("agy-cli: {error}");

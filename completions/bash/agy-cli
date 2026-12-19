@@ -394,12 +394,16 @@ _agy__cli() {
             return 0
             ;;
         agy__cli__auth__remote__export)
-            opts="-h --access-only --margin --help"
+            opts="-h --name --access-only --margin --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --name)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --margin)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -468,13 +472,21 @@ _agy__cli() {
             return 0
             ;;
         agy__cli__auth__remote__pull)
-            opts="-h --ssh --access-only --write-active --format --help"
+            opts="-h --ssh --access-only --into --name --write-active --format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --ssh)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --into)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --name)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -632,12 +644,16 @@ _agy__cli() {
             return 0
             ;;
         agy__cli__diag__rate__limits)
-            opts="-h --all --format --help"
+            opts="-h --all --name --format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --name)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --format)
                     COMPREPLY=($(compgen -W "text json" -- "${cur}"))
                     return 0

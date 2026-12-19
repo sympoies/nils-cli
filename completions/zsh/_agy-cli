@@ -106,16 +106,19 @@ _arguments "${_arguments_options[@]}" : \
             (pull)
 _arguments "${_arguments_options[@]}" : \
 '--ssh=[SSH destination of the token authority]:host:_default' \
+'(--write-active)--into=[Install under DIR/NAME as an isolated HOME]:INTO:_files' \
+'--name=[Fetch exactly this saved nickname]:NAME:_default' \
 '--format=[]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--access-only[Required\: never transfer a refresh token]' \
-'--write-active[Required\: write the pulled login as the live login]' \
+'--write-active[Write the pulled login as the live login]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (export)
 _arguments "${_arguments_options[@]}" : \
+'--name=[Select a saved nickname instead of the live login]:NAME:_default' \
 '--margin=[Refresh, or refuse, a token that expires within this many seconds]:seconds:_default' \
 '--access-only[Required\: never print a refresh token]' \
 '-h[Print help]' \
@@ -320,9 +323,10 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (rate-limits)
 _arguments "${_arguments_options[@]}" : \
+'--name=[Check exhaustion for exactly one saved nickname without renewing]:NAME:_default' \
 '--format=[]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
-'--all[Read every saved profile and the live login]' \
+'(--name)--all[Read every saved profile and the live login]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -560,8 +564,8 @@ _agy-cli__subcmd__auth__subcmd__help__subcmd__help_commands() {
 (( $+functions[_agy-cli__subcmd__auth__subcmd__help__subcmd__remote_commands] )) ||
 _agy-cli__subcmd__auth__subcmd__help__subcmd__remote_commands() {
     local commands; commands=(
-'pull:Pull an access-only login over SSH and make it the live login' \
-'export:Print the live login'\''s access-only payload for SSH transport' \
+'pull:Pull an access-only login over SSH into a live or isolated HOME' \
+'export:Print the selected login'\''s access-only payload for SSH transport' \
     )
     _describe -t commands 'agy-cli auth help remote commands' commands "$@"
 }
@@ -598,8 +602,8 @@ _agy-cli__subcmd__auth__subcmd__help__subcmd__use_commands() {
 (( $+functions[_agy-cli__subcmd__auth__subcmd__remote_commands] )) ||
 _agy-cli__subcmd__auth__subcmd__remote_commands() {
     local commands; commands=(
-'pull:Pull an access-only login over SSH and make it the live login' \
-'export:Print the live login'\''s access-only payload for SSH transport' \
+'pull:Pull an access-only login over SSH into a live or isolated HOME' \
+'export:Print the selected login'\''s access-only payload for SSH transport' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'agy-cli auth remote commands' commands "$@"
@@ -612,8 +616,8 @@ _agy-cli__subcmd__auth__subcmd__remote__subcmd__export_commands() {
 (( $+functions[_agy-cli__subcmd__auth__subcmd__remote__subcmd__help_commands] )) ||
 _agy-cli__subcmd__auth__subcmd__remote__subcmd__help_commands() {
     local commands; commands=(
-'pull:Pull an access-only login over SSH and make it the live login' \
-'export:Print the live login'\''s access-only payload for SSH transport' \
+'pull:Pull an access-only login over SSH into a live or isolated HOME' \
+'export:Print the selected login'\''s access-only payload for SSH transport' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'agy-cli auth remote help commands' commands "$@"
@@ -666,7 +670,7 @@ _agy-cli__subcmd__completion_commands() {
 (( $+functions[_agy-cli__subcmd__diag_commands] )) ||
 _agy-cli__subcmd__diag_commands() {
     local commands; commands=(
-'rate-limits:Read usage for every saved profile and the live login, without writing any login' \
+'rate-limits:Read usage or check a saved nickname for exhaustion' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'agy-cli diag commands' commands "$@"
@@ -674,7 +678,7 @@ _agy-cli__subcmd__diag_commands() {
 (( $+functions[_agy-cli__subcmd__diag__subcmd__help_commands] )) ||
 _agy-cli__subcmd__diag__subcmd__help_commands() {
     local commands; commands=(
-'rate-limits:Read usage for every saved profile and the live login, without writing any login' \
+'rate-limits:Read usage or check a saved nickname for exhaustion' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'agy-cli diag help commands' commands "$@"
@@ -727,8 +731,8 @@ _agy-cli__subcmd__help__subcmd__auth__subcmd__current_commands() {
 (( $+functions[_agy-cli__subcmd__help__subcmd__auth__subcmd__remote_commands] )) ||
 _agy-cli__subcmd__help__subcmd__auth__subcmd__remote_commands() {
     local commands; commands=(
-'pull:Pull an access-only login over SSH and make it the live login' \
-'export:Print the live login'\''s access-only payload for SSH transport' \
+'pull:Pull an access-only login over SSH into a live or isolated HOME' \
+'export:Print the selected login'\''s access-only payload for SSH transport' \
     )
     _describe -t commands 'agy-cli help auth remote commands' commands "$@"
 }
@@ -770,7 +774,7 @@ _agy-cli__subcmd__help__subcmd__completion_commands() {
 (( $+functions[_agy-cli__subcmd__help__subcmd__diag_commands] )) ||
 _agy-cli__subcmd__help__subcmd__diag_commands() {
     local commands; commands=(
-'rate-limits:Read usage for every saved profile and the live login, without writing any login' \
+'rate-limits:Read usage or check a saved nickname for exhaustion' \
     )
     _describe -t commands 'agy-cli help diag commands' commands "$@"
 }

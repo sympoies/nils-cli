@@ -387,3 +387,137 @@ fn pull_keeps_the_token_directory_private() {
     assert_eq!(mode(&dir), 0o700);
     assert_eq!(mode(&env.token("replica")), 0o600);
 }
+
+fn saved_pair(env: &Env) {
+    for name in ["empty", "ready"] {
+        let mut login = authority_login();
+        login["token"]["access_token"] = json!(name);
+        env.login("authority", &login);
+        assert_eq!(env.run("authority", &["auth", "save", name]).0, 0);
+    }
+    for home in ["authority", "replica"] {
+        env.login(home, &authority_login());
+    }
+}
+
+#[test]
+fn named_transport_is_exact_private_and_leaves_both_defaults_alone() {
+    let env = Env::new();
+    saved_pair(&env);
+    let root = env.dir.path().join("bindings");
+    let args = [
+        "auth",
+        "remote",
+        "pull",
+        "--ssh",
+        "authority",
+        "--access-only",
+        "--name",
+        "ready",
+        "--into",
+        root.to_str().unwrap(),
+        "--format",
+        "json",
+    ];
+    let (code, stdout, _) = env.run("replica", &args);
+    assert_eq!(code, 0);
+    let receipt: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(receipt["result"]["name"], "ready");
+    assert_eq!(receipt["result"]["has_refresh_token"], false);
+    let path = env.token("bindings/ready");
+    let installed = fs::read(&path).unwrap();
+    let value: Value = serde_json::from_slice(&installed).unwrap();
+    assert!(value["token"]["access_token"] == "ready");
+    assert!(value["token"].get("refresh_token").is_none());
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let fake = env.dir.path().join("wrong");
+    let mut wrong = authority_login();
+    wrong["name"] = json!("empty");
+    fs::write(&fake, serde_json::to_vec(&wrong).unwrap()).unwrap();
+    let (code, out, err) =
+        env.run_env("replica", &args, &[("FAKE_EXPORT", fake.to_str().unwrap())]);
+    assert_ne!(code, 0);
+    assert!(!format!("{out}{err}").contains(REFRESH));
+    assert!(fs::read(path).unwrap() == installed);
+    for home in ["authority", "replica"] {
+        assert!(
+            fs::read(env.token(home)).unwrap() == serde_json::to_vec(&authority_login()).unwrap()
+        );
+    }
+}
+
+#[test]
+fn named_refresh_commits_only_a_successful_renewal() {
+    let env = Env::new();
+    let mut due = authority_login();
+    due["token"]["expiry"] = json!("2000-01-01T00:00:00Z");
+    env.login("authority", &due);
+    assert_eq!(env.run("authority", &["auth", "save", "due"]).0, 0);
+    env.login("authority", &authority_login());
+    let path = env
+        .dir
+        .path()
+        .join("authority/.config/agy_secrets/due.json");
+    let before = fs::read(&path).unwrap();
+    let args = [
+        "auth",
+        "remote",
+        "export",
+        "--access-only",
+        "--name",
+        "due",
+        "--margin",
+        "60",
+    ];
+    let (code, out, _) = env.run("authority", &args);
+    assert_ne!(code, 0);
+    assert!(out.is_empty() && fs::read(&path).unwrap() == before);
+    let fresh = env.dir.path().join("fresh/renewed");
+    fs::write(&fresh, serde_json::to_vec(&authority_login()).unwrap()).unwrap();
+    script(
+        &env.dir.path().join("bin/agy"),
+        "#!/bin/sh\ncp \"$NEW_LOGIN\" \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"\n",
+    );
+    let (code, out, _) = env.run_env(
+        "authority",
+        &args,
+        &[("NEW_LOGIN", fresh.to_str().unwrap())],
+    );
+    assert_eq!(code, 0);
+    assert!(!out.contains(REFRESH));
+    assert!(fs::read(&path).unwrap() != before);
+    assert_eq!(env.run("authority", &args).0, 0);
+}
+
+#[test]
+fn named_probe_uses_only_the_requested_access_without_refresh() {
+    let env = Env::new();
+    saved_pair(&env);
+    script(
+        &env.dir.path().join("bin/agy"),
+        r#"#!/bin/sh
+file="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+grep -q refresh_token "$file" && exit 1
+if grep -q empty "$file"; then left=0; elif grep -q ready "$file"; then left=70; else exit 1; fi
+printf '{"windows":[{"label":"daily","used_percent":%s,"remaining_percent":%s}]}' "$((100-left))" "$left"
+"#,
+    );
+    let probe = |name: &str| {
+        env.run(
+            "authority",
+            &["diag", "rate-limits", "--name", name, "--format", "json"],
+        )
+    };
+    for (name, exhausted) in [("empty", true), ("ready", false)] {
+        let (code, out, _) = probe(name);
+        assert_eq!(code, 0);
+        let value: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["schema_version"], "agy-cli.diag.named-rate-limits.v1");
+        assert_eq!(value["result"]["name"], name);
+        assert_eq!(value["result"]["exhausted"], exhausted);
+    }
+    assert_ne!(probe("missing").0, 0);
+}

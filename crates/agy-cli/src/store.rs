@@ -95,6 +95,10 @@ pub fn read_live() -> StoreResult<Option<Login>> {
 /// Install `login` as the live login atomically with mode 0600 in a 0700 directory.
 pub fn write_live(login: &Login) -> StoreResult<()> {
     let path = token_file().ok_or_else(|| StoreError::new("home-not-set", "HOME is not set"))?;
+    write_login(&path, login)
+}
+
+pub fn write_login(path: &Path, login: &Login) -> StoreResult<()> {
     let failed = || StoreError::new("login-write-failed", "the live login could not be written");
     if let Some(dir) = path.parent() {
         // New directories are created private; the token directory is tightened
@@ -106,7 +110,7 @@ pub fn write_live(login: &Login) -> StoreResult<()> {
         std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .map_err(|_| failed())?;
     }
-    fs::write_atomic(&path, &login.payload, fs::SECRET_FILE_MODE).map_err(|_| failed())
+    fs::write_atomic(path, &login.payload, fs::SECRET_FILE_MODE).map_err(|_| failed())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -224,6 +228,20 @@ pub fn match_live(
         }
     }
     identity
+}
+
+/// Serialize saved-profile mutations across refresh, save, use and removal.
+pub fn writer_lock(dir: &Path) -> StoreResult<std::fs::File> {
+    use std::os::unix::fs::DirBuilderExt;
+    let failed = |_| StoreError::new("profile-lock-failed", "cannot lock saved profiles");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(dir)
+        .map_err(failed)?;
+    let file = std::fs::File::open(dir).map_err(failed)?;
+    file.lock().map_err(failed)?;
+    Ok(file)
 }
 
 #[cfg(test)]

@@ -111,6 +111,10 @@ pub fn save(target: &str, yes: bool, output_json: bool) -> Result<i32> {
         Ok(dir) => dir,
         Err(error) => return store_fail(&out, error),
     };
+    let _writer = match store::writer_lock(&dir) {
+        Ok(lock) => lock,
+        Err(error) => return store_fail(&out, error),
+    };
     let live = match store::read_live() {
         Ok(Some(live)) => live,
         Ok(None) => {
@@ -193,6 +197,10 @@ pub fn use_profile(target: &str, output_json: bool) -> Result<i32> {
     let Some(dir) = store::secret_dir() else {
         return secret_not_found(&out, target);
     };
+    let _writer = match store::writer_lock(&dir) {
+        Ok(lock) => lock,
+        Err(error) => return store_fail(&out, error),
+    };
     let file = match accounts::resolve_account(&ProfileStore(&dir), target) {
         AccountResolution::Exact(file) => file,
         AccountResolution::Ambiguous { candidates } => {
@@ -268,6 +276,10 @@ pub fn remove(target: &str, yes: bool, output_json: bool) -> Result<i32> {
     }
     let dir = match store::required_secret_dir() {
         Ok(dir) => dir,
+        Err(error) => return store_fail(&out, error),
+    };
+    let _writer = match store::writer_lock(&dir) {
+        Ok(lock) => lock,
         Err(error) => return store_fail(&out, error),
     };
     let target_file = dir.join(accounts::account_file_name(target));
