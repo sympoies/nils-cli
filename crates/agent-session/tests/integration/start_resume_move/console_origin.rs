@@ -115,17 +115,20 @@ impl<'a> Origin<'a> {
                 }
             },
         );
-        let mut child = command.spawn().unwrap();
-        let base = wait_for_endpoint(&mut child, &endpoint, "origin");
-        Daemon {
-            child,
+        // Build the Daemon wrapper before waiting: Daemon::drop reaps the
+        // child (SIGINT then wait), so a deadline panic in the wait cannot
+        // leak the serve process.
+        let mut daemon = Daemon {
+            child: command.spawn().unwrap(),
             client: Client::builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(20))
                 .build()
                 .unwrap(),
-            base,
-        }
+            base: String::new(),
+        };
+        daemon.base = wait_for_endpoint(&mut daemon.child, &endpoint, "origin");
+        daemon
     }
 
     fn post(

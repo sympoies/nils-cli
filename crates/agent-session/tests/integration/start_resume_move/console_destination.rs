@@ -91,18 +91,21 @@ impl Fixture<'_> {
                 }
             },
         );
-        let mut child = command.spawn().unwrap();
-        let base = wait_for_endpoint(&mut child, &endpoint, "destination");
-        Daemon {
-            child,
+        // Build the Daemon wrapper before waiting: Daemon::drop reaps the
+        // child (SIGINT then wait), so a deadline panic in the wait cannot
+        // leak the serve process.
+        let mut daemon = Daemon {
+            child: command.spawn().unwrap(),
             client: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(20))
                 .build()
                 .unwrap(),
-            base,
-        }
+            base: String::new(),
+        };
+        daemon.base = wait_for_endpoint(&mut daemon.child, &endpoint, "destination");
+        daemon
     }
 
     fn move_id(&self) -> &str {
