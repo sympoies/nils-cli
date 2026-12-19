@@ -28,6 +28,11 @@ NOTICE = HEADER + NOTICE_BODY
 LOOKALIKE = HEADER + "Synthetic user lookalike."
 TOKEN = "synthetic-local-fixture-operator"
 NOTICE_ARGS = ("--kind", KIND, "--source", SOURCE, "--text-stdin")
+# Backstop for the post-notice settle wait, not the wait's target: the wait
+# returns as soon as the observed settle signal appears. Acceptance hosts
+# measured real-CLI settles at 14.4-14.7 s on a loaded host against the old
+# fixed 12 s bound (#4426).
+SETTLE_BOUND_SECONDS = 60
 
 
 class Refused(Exception):
@@ -261,7 +266,9 @@ def exercise(agent):
                 return True
         return None
 
-    wait_for(notice_settled, 12, "provider-not-ready-after-notice")
+    # Return on the observed settle signal; the bound is only a backstop for
+    # a turn that never settles, and a refused settle names the timeout.
+    wait_for(notice_settled, SETTLE_BOUND_SECONDS, "provider-settle-timeout")
     run_cli("send", session_id, "--text-stdin", "--key", "enter", text=LOOKALIKE)
     try:
         proof = wait_for(lambda: observe_rows(history_id), 12, "history-lookalike-missing")

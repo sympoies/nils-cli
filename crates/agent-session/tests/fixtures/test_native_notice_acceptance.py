@@ -6,6 +6,15 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest import mock
+
+
+FIXTURE_DIR = Path(__file__).resolve().parent
+if str(FIXTURE_DIR) not in sys.path:
+    # Isolated interpreter runs (-I) do not add the script directory.
+    sys.path.insert(0, str(FIXTURE_DIR))
+
+import native_notice_runtime as runtime
 
 
 PROFILE = Path(__file__).with_name("native-notice-acceptance.py")
@@ -79,6 +88,116 @@ class NativeNoticeAcceptance(unittest.TestCase):
             for agent in HARNESS_TRANSPORTS
         })
         self.assertEqual(result["created"], 0)
+
+
+class FakeClock:
+    """Monotonic clock that only advances while the fixture polls."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class ControlStub:
+    """Session view and history rows for one fixture harness."""
+
+    def __init__(self, clock, settle_at):
+        self.clock = clock
+        self.settle_at = settle_at
+        self.noticed = False
+        self.lookalike_sent = False
+
+    def settled(self):
+        return (
+            self.noticed
+            and self.settle_at is not None
+            and self.clock.now >= self.settle_at
+        )
+
+    def rows(self):
+        rows = [{"text": runtime.SEED, "role": "user"}]
+        if self.noticed:
+            rows.append({"text": runtime.NOTICE, "role": "notice", "row_class": "notice"})
+            if self.settled():
+                rows.append({"text": runtime.inference.REPLY, "role": "assistant"})
+        if self.lookalike_sent:
+            rows.append({"text": runtime.LOOKALIKE, "role": "user"})
+        return rows
+
+    def request(self, path, body=None, timeout=3):
+        if path == "/sessions":
+            phase = "waiting" if not self.noticed or self.settled() else "working"
+            return {"sessions": [{
+                "id": "claude-fixture",
+                "turn_state": {"phase": phase},
+                "provider_resume": {"session_id": "provider-1"},
+                "session_incarnation": "incarnation-1",
+            }]}
+        if path.startswith("/history/sessions/"):
+            return {"messages": self.rows(), "next_cursor": None}
+        if path.startswith("/history/sessions?"):
+            return {"sessions": [{"provider_session_id": "provider-1", "id": "history-1"}]}
+        raise AssertionError(f"unexpected control path: {path}")
+
+
+def drive_exercise(settle_at):
+    """Run the Claude harness on a fake clock against stubbed control and CLI.
+
+    Returns ``(result, clock, refusal)``: ``result`` is the harness report or
+    ``None`` when the run was refused, and ``refusal`` is the refusal code.
+    """
+    clock = FakeClock()
+    stub = ControlStub(clock, settle_at)
+
+    def run_cli(*args, text=None):
+        if args[0] == "notice":
+            stub.noticed = True
+            return {"native": {"transport": "claude_mod"}, "submission": {"enter_presses": 0}}
+        if args[0] == "send":
+            stub.lookalike_sent = True
+            return {}
+        raise AssertionError(f"unexpected CLI invocation: {args}")
+
+    with mock.patch.object(runtime, "time", clock), \
+            mock.patch.object(runtime, "request", stub.request), \
+            mock.patch.object(runtime, "run_cli", run_cli):
+        try:
+            return runtime.exercise("claude"), clock, None
+        except runtime.Refused as err:
+            return None, clock, err.code
+
+
+class NativeNoticeSettleWait(unittest.TestCase):
+    """The post-notice settle wait is signal-driven with a generous backstop."""
+
+    def test_slow_real_provider_settle_still_passes(self):
+        # Acceptance hosts measured real-CLI settles at 14.4-14.7 s on a
+        # loaded host against the old fixed 12 s bound (#4426).
+        result, _, refusal = drive_exercise(settle_at=14.7)
+        self.assertIsNone(refusal, f"settle wait refused the 14.7 s signal: {refusal}")
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["transport"], "claude_mod")
+        self.assertEqual(result["notice"], {"count": 1, "role": "notice", "row_class": "notice"})
+        self.assertEqual(result["lookalike"], {"count": 1, "role": "user", "row_class": None})
+
+    def test_forced_non_settle_fails_with_a_clear_refusal(self):
+        result, _, refusal = drive_exercise(settle_at=None)
+        self.assertIsNone(result)
+        self.assertEqual(refusal, "provider-settle-timeout")
+
+    def test_settle_wait_returns_when_the_signal_arrives(self):
+        # Event-driven: the wait returns on the observed signal, not after
+        # consuming the outer bound.
+        result, clock, refusal = drive_exercise(settle_at=1.0)
+        self.assertIsNone(refusal)
+        self.assertEqual(result["status"], "PASS")
+        self.assertLess(clock.now, 10)
+
 
 if __name__ == "__main__":
     unittest.main()
