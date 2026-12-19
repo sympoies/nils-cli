@@ -775,6 +775,10 @@ async fn idle_claude_guard_cleans_stuck_prompt_and_returns_terminal_receipt() {
         result["error"]["details"]["receipt"]["composer_cleanup"],
         json!({"cleared":true,"remaining_input":"empty"})
     );
+    // Enter was pressed before cleanup emptied the composer, so the provider
+    // may still take the prompt: the receipt must not claim it was not sent.
+    assert!(tmp.path().join("enter-count").exists());
+    assert!(result["error"]["details"].get("not_sent").is_none());
     assert_eq!(fs::read_to_string(tmp.path().join("composer")).unwrap(), "");
     assert!(!tmp.path().join("submitted").exists());
     let (_, replay) = call(router(st), post_json(uri, Some(TOKEN), body)).await;
@@ -964,4 +968,26 @@ exec {program} "$@"
 "#
         ),
     );
+}
+
+#[tokio::test]
+async fn keyed_claude_prompt_refused_before_paste_is_not_unknown() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let launch = seed_claude_prompt_session(tmp.path(), "not-running");
+    let tmux = tmp.path().join("dead-tmux");
+    fs::write(&tmux, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
+    let st = state(tmp.path(), Some(TOKEN), tmux);
+    let (_, result) = call(
+        router(st),
+        post_json(
+            "/sessions/not-running/prompt/v2",
+            Some(TOKEN),
+            keyed_body(&launch),
+        ),
+    )
+    .await;
+    let receipt = &result["error"]["details"]["receipt"];
+    assert_eq!(receipt["outcome"], "refused", "{result}");
+    assert_eq!(receipt["code"], "session-not-running", "{result}");
 }

@@ -195,6 +195,42 @@ pub(crate) fn deliver_claude_structured_prompt_locked(
     tmux_bin: &Path,
     before_paste: &dyn Fn() -> Result<(), CliError>,
 ) -> Result<ClaudePromptDelivery, CliError> {
+    let pasting = std::cell::Cell::new(false);
+    deliver_claude_structured_prompt_inner(
+        context,
+        id,
+        expected_launch_id,
+        text,
+        tmux_bin,
+        before_paste,
+        &pasting,
+    )
+    .map_err(|error| mark_not_sent_before_paste(error, pasting.get()))
+}
+
+/// Only an error raised before the paste proves the provider never took the
+/// prompt. After the paste, Enter may already have been pressed, so the
+/// outcome stays `unknown` and the original code rides in the receipt.
+fn mark_not_sent_before_paste(mut error: CliError, pasted: bool) -> CliError {
+    if !pasted {
+        let details = error.0.details.get_or_insert_with(|| json!({}));
+        if !details.is_object() {
+            *details = json!({});
+        }
+        details["not_sent"] = json!(true);
+    }
+    error
+}
+
+fn deliver_claude_structured_prompt_inner(
+    context: &CliContext,
+    id: &str,
+    expected_launch_id: &str,
+    text: &str,
+    tmux_bin: &Path,
+    before_paste: &dyn Fn() -> Result<(), CliError>,
+    pasting: &std::cell::Cell<bool>,
+) -> Result<ClaudePromptDelivery, CliError> {
     let _record_lock = acquire_session_record_lock(context, id)?;
     let mut record = load_session_record(context, id)?;
     let actual_launch_id = record
@@ -262,6 +298,7 @@ pub(crate) fn deliver_claude_structured_prompt_locked(
         Some(rendered)
     };
     let mut stranded_evidence = None;
+    pasting.set(true);
     let delivered = paste_prompt_file_observing(
         tmux_bin,
         &record,

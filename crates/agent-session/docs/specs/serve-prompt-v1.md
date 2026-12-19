@@ -208,6 +208,13 @@ the contract below describes implemented behavior.
   HTTP 500 with `error.code: structured-prompt-outcome-unknown`, except for
   guarded dispatch failures described below, which return HTTP 409.
 
+  A Claude prompt that failed before it was pasted is `refused` with the
+  original error code, never `unknown`. It was not sent and may be retried. A
+  failure after the paste stays `unknown`, even when cleanup left the composer
+  empty, because the provider may have taken the prompt. The daemon logs one
+  line per non-success keyed attempt with request id, status and error code
+  (no prompt text).
+
   For a submitted Codex prompt, history may include a `prompt_request` object on the
   matching user message. Its `request_id`, `session_id` and
   `session_incarnation` equal the keyed receipt fields. The daemon joins these
