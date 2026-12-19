@@ -186,10 +186,7 @@ pub(in crate::provider_history) fn enrich_latest_prompt_previews_with<F>(
     if budget == 0 {
         return;
     }
-    for session in sessions
-        .iter_mut()
-        .filter(|session| session.agy_session_id.is_none())
-    {
+    for session in sessions.iter_mut() {
         let Ok(metadata) = fs::metadata(&session.transcript_path) else {
             continue;
         };
@@ -204,12 +201,16 @@ pub(in crate::provider_history) fn enrich_latest_prompt_previews_with<F>(
             session.last_user_prompt_preview = entry.preview.clone();
             continue;
         }
-        let preview = ProviderPromptSource::for_history(
-            &session.provider,
-            session.provider_session_id.clone(),
-            session.transcript_path.clone(),
-        )
-        .and_then(|source| read_preview(&source, budget));
+        let preview = if session.agy_session_id.is_some() {
+            agy::latest_user_preview(session, budget)
+        } else {
+            ProviderPromptSource::for_history(
+                &session.provider,
+                session.provider_session_id.clone(),
+                session.transcript_path.clone(),
+            )
+            .and_then(|source| read_preview(&source, budget))
+        };
         session.last_user_prompt_preview = preview.clone();
         cache.insert(
             session.transcript_path.clone(),
