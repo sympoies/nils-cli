@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { holdRegistryLock } from './remote-mailbox-registry-contention.mjs';
 
 export function serviceReplyCases({
   root, source, service, origin, serviceEntry, admission, privateWrite, registry, runCli, payload, submit,
@@ -161,18 +162,27 @@ export function serviceReplyCases({
   }
 
   async function fullInboxRefusal(parent, firstReply) {
-    const stored = registry(source);
-    const seed = stored.messages.find(message => message.message_id === firstReply.message_id);
     const limit = 256;
-    // Seed older, still-live mail so pair rate limits do not mask the quota.
-    for (let i = 1; i < limit; i++) {
-      stored.messages.push({
-        ...seed, message_id: randomUUID(),
-        created_at_epoch: seed.created_at_epoch - 61,
-        created_at_epoch_millis: seed.created_at_epoch_millis - 61_000,
-      });
+    // The daemon repeats locked load -> mutate -> save registry cycles (its
+    // notification loop saves under registry.lock). Seed under the same lock
+    // so a cycle that loaded the pre-seed registry cannot save over the seed
+    // and swallow the quota refusal. Release before the reply POST.
+    const release = await holdRegistryLock(source);
+    try {
+      const stored = registry(source);
+      const seed = stored.messages.find(message => message.message_id === firstReply.message_id);
+      // Seed older, still-live mail so pair rate limits do not mask the quota.
+      for (let i = 1; i < limit; i++) {
+        stored.messages.push({
+          ...seed, message_id: randomUUID(),
+          created_at_epoch: seed.created_at_epoch - 61,
+          created_at_epoch_millis: seed.created_at_epoch_millis - 61_000,
+        });
+      }
+      privateWrite(join(source.root, 'coordination', 'registry.json'), stored);
+    } finally {
+      await release();
     }
-    privateWrite(join(source.root, 'coordination', 'registry.json'), stored);
 
     const { error } = await postReply(source, parent.message_id, parent.revision, 'service-quota-reply');
     assert.equal(error.code, 'quota-exceeded');
