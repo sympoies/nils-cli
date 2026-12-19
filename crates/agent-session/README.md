@@ -55,8 +55,7 @@ behavior. Run `agent-session <command> --help` for every flag.
 
 ```bash
 agent-session start --agent codex --cwd ~/Project/foo --prompt-file prompt.md
-agent-session start --agent agy --cwd ~/Project/foo
-agent-session start --agent agy --agy-profile autonomous --cwd "$WORKTREE" --prompt-file prompt.md
+agent-session start --agent agy --cwd "$WORKTREE" --prompt-file prompt.md
 agent-session start --agent claude --issue sympoies/nils-cli#2032   # child of this session; inherits its program
 agent-session list
 agent-session board --state live --since 3d --format json   # who else is working (session board v1)
@@ -72,20 +71,19 @@ agent-session tmp sweep --format json   # reclaim per-session TMPDIR dirs (24 h 
 agent-session completion zsh
 ```
 
-Antigravity sessions use a read-only pane. The default `restricted` profile
-checks for a runnable agy whose ACP help lists `--sandbox`. Its detected
+Antigravity sessions use a read-only pane and launch with full access, like
+the Claude and Codex providers: unattended commands, worktree edits, and
+delivery. A direct start and Console creation launch the same mode. It
+requires an owner-controlled agy 1.5.32 or newer installation outside Git
+checkouts, `acp --stdio` support, and a verified Git worktree. The detected
 version is recorded as `agy_acp_version` and reported by `GET /sessions` as
-`capabilities.agy_version`. Console creation uses the restricted profile.
-`capabilities.agy_create_refusal.code` gives its refusal reason when unavailable.
+`capabilities.agy_version`; `capabilities.agy_create_refusal.code` gives the
+refusal reason when creation is unavailable. The reviewed agy settings admit
+`"toolPermission": "always-proceed"`. The launch uses agy's default home
+authentication and checks that `useG1Credits` is false or absent before
+launch and each prompt.
 
-A dispatcher can request `--agy-profile autonomous` on a direct local start
-for unattended commands, worktree edits, and delivery. This requires
-an owner-controlled agy 1.5.32 or newer installation outside Git checkouts,
-`acp --stdio` support, and a verified Git worktree. Only this explicit profile admits
-`"toolPermission": "always-proceed"` in the otherwise reviewed agy settings.
-The two profiles use agy's default home authentication and check that
-`useG1Credits` is false or absent before launch and each prompt. The session
-record carries `agy_acp_credits: "disabled"`. Set
+The session record carries `agy_acp_credits: "disabled"`. Set
 `AGENT_SESSION_AGY_MODEL` to a model from the launch host's `agy models`
 listing to select it at launch.
 [Provider permission scopes](docs/specs/agy-provider-design.md#provider-permission-scopes).

@@ -15,7 +15,7 @@ fn verify_settings(contents: &str) -> Result<(), crate::CliError> {
         .unwrap()
         .write_all(contents.as_bytes())
         .unwrap();
-    super::verify(&path, super::LaunchProfile::Restricted)
+    super::verify(&path)
 }
 
 fn assert_refused(contents: &str) {
@@ -24,7 +24,7 @@ fn assert_refused(contents: &str) {
             .err()
             .as_ref()
             .map(crate::CliError::code),
-        Some("agy-restricted-config-unverified"),
+        Some("agy-autonomous-config-unverified"),
         "{contents}"
     );
 }

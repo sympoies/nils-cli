@@ -24,16 +24,16 @@ fn serve_advertises_agy_create_and_creates_a_fresh_agy_session() {
     let h = harness_with(PROVIDER);
 
     // The daemon's PATH carries no agy, so creation is not advertised.
-    let (daemon, url) = launch_serve(&h.context, &h.tmux, &h.root);
+    let (daemon, url) = launch_serve(&h.context, &h.tmux, h.home());
     let listed = sessions(&url);
     assert_ne!(listed["data"]["capabilities"]["agy_create"], true);
     drop(daemon);
 
-    let provider = h.root.join("fake-agy");
+    let provider = h.home().join("fake-agy");
     let (_daemon, url) = launch_serve_with_env(
         &h.context,
         &h.tmux,
-        &h.root,
+        h.home(),
         &[("AGENT_SESSION_AGY_BIN", provider.as_path())],
     );
     assert_eq!(sessions(&url)["data"]["capabilities"]["agy_create"], true);
@@ -53,16 +53,23 @@ fn serve_advertises_agy_create_and_creates_a_fresh_agy_session() {
     let body: Value = response.json().unwrap();
     assert_eq!(status, 200, "body={body}");
     assert_eq!(body["data"]["session"]["agent"], "agy");
+    // The fixture provider runs only as `acp --stdio`, and readiness requires
+    // the verified `default` mode: a Console create launches the one mode.
     assert_eq!(body["data"]["session"]["startup"]["state"], "ready");
+    let record = crate::load_session_record(&h.context, "agy-created").unwrap();
+    assert_eq!(
+        crate::runtime_extra_string(&record, "agy_acp_version"),
+        Some("1.5.32")
+    );
 }
 
 fn capabilities_for(provider: &str) -> Value {
     let h = harness_with(provider);
-    let binary = h.root.join("fake-agy");
+    let binary = h.home().join("fake-agy");
     let (_daemon, url) = launch_serve_with_env(
         &h.context,
         &h.tmux,
-        &h.root,
+        h.home(),
         &[("AGENT_SESSION_AGY_BIN", binary.as_path())],
     );
     sessions(&url)["data"]["capabilities"].clone()
@@ -70,7 +77,7 @@ fn capabilities_for(provider: &str) -> Value {
 
 #[test]
 fn serve_admits_any_agy_version_that_passes_the_behavior_checks() {
-    let capabilities = capabilities_for(&PROVIDER.replace("agy 1.5.30", "agy 1.5.32"));
+    let capabilities = capabilities_for(PROVIDER);
     assert_eq!(capabilities["agy_create"], true);
     assert_eq!(capabilities["agy_version"], "1.5.32");
     assert_eq!(capabilities["agy_create_refusal"], Value::Null);
@@ -78,11 +85,11 @@ fn serve_admits_any_agy_version_that_passes_the_behavior_checks() {
 
 #[test]
 fn serve_reports_the_reason_when_agy_lacks_a_launch_flag() {
-    let capabilities = capabilities_for(&PROVIDER.replace("  --sandbox  Run", "  --other  Run"));
+    let capabilities = capabilities_for(&PROVIDER.replace("  --stdio  Run", "  --other  Run"));
     assert_eq!(capabilities["agy_create"], false);
-    assert_eq!(capabilities["agy_version"], "1.5.30");
+    assert_eq!(capabilities["agy_version"], "1.5.32");
     assert_eq!(
         capabilities["agy_create_refusal"],
-        json!({"code": "agy-restricted-flags-unverified"})
+        json!({"code": "agy-autonomous-flags-unverified"})
     );
 }

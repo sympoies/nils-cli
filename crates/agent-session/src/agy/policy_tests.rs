@@ -1,4 +1,5 @@
-//! Env channel and scoped approval against a scripted stdio provider.
+//! Env channel, configuration admission and the approval policy against a
+//! scripted stdio provider.
 
 use std::fs;
 
@@ -11,9 +12,6 @@ use super::wake::Outcome;
 use super::wake_tests::{PROVIDER, permission_request, queue_wake, replies, wake};
 
 const PRINCIPAL: &str = "synthetic-principal";
-const VALIDATION: &str = "cargo test --workspace --quiet";
-
-mod adapter;
 
 /// The provider records the environment it was started with.
 fn probing_provider() -> String {
@@ -84,11 +82,6 @@ fn ask(command: &str) -> (Harness, Value) {
 /// workspace root.
 fn ask_with(command: &str, edit: impl FnOnce(&mut Value, &std::path::Path)) -> (Harness, Value) {
     let h = harness_with(PROVIDER);
-    fs::write(
-        h.root.join("VALIDATION.toml"),
-        format!("[[validation]]\ncontext = \"project-dev\"\ncommands = [\"{VALIDATION}\"]\n"),
-    )
-    .unwrap();
     h.start_idle("agy-approve");
     let mut request: Value = serde_json::from_str(&permission_request(command)).unwrap();
     edit(&mut request, &h.root);
@@ -101,13 +94,8 @@ fn ask_with(command: &str, edit: impl FnOnce(&mut Value, &std::path::Path)) -> (
 }
 
 #[test]
-fn allowlisted_commands_are_approved_and_recorded_without_their_text() {
-    for (command, program, subcommand) in [
-        ("git status --short", "git", Some("status")),
-        ("forge-cli pr view 12", "forge-cli", None),
-        ("forge-cli issue view owner/repo#1", "forge-cli", None),
-        (VALIDATION, "validation", None),
-    ] {
+fn understood_commands_are_approved_and_recorded_without_their_text() {
+    for command in ["git status --short", "cargo build --quiet | tail -n 1"] {
         let (h, outcome) = ask(command);
         assert_eq!(
             outcome,
@@ -120,8 +108,7 @@ fn allowlisted_commands_are_approved_and_recorded_without_their_text() {
         assert_eq!(rows.len(), 1, "{command}");
         assert_eq!(rows[0]["decision"], "approve");
         assert_eq!(rows[0]["tool_kind"], "execute");
-        assert_eq!(rows[0]["program"], program);
-        assert_eq!(rows[0]["subcommand"], json!(subcommand));
+        assert_eq!(rows[0]["reason"], "autonomous-execute");
         let digest: String = sha2::Sha256::digest(command.as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -130,32 +117,9 @@ fn allowlisted_commands_are_approved_and_recorded_without_their_text() {
         let raw = fs::read_to_string(h.context.state_dir.join("agy-approvals/agy-approve.jsonl"))
             .unwrap();
         assert!(
-            !raw.contains("status --short") && !raw.contains("pr view"),
+            !raw.contains("status --short") && !raw.contains("cargo build"),
             "{raw}"
         );
-    }
-}
-
-#[test]
-fn unlisted_commands_are_rejected_counted_and_recorded() {
-    for command in [
-        "cargo build",
-        "git status; id",
-        "rm -rf x",
-        "git log #x",
-        "#",
-        "git status # comment",
-    ] {
-        let (h, outcome) = ask(command);
-        assert_eq!(
-            outcome,
-            json!({"outcome": "selected", "optionId": "reject"}),
-            "{command}"
-        );
-        h.wait_denials("agy-approve", 1);
-        let rows = audit(&h, "agy-approve");
-        assert_eq!(rows.len(), 1, "{command}");
-        assert_eq!(rows[0]["decision"], "deny");
     }
 }
 
@@ -190,7 +154,7 @@ fn a_workspace_agents_dir_is_admitted_only_without_executable_customizations() {
         let error = launch().unwrap_err();
         assert_eq!(
             error.code(),
-            "agy-restricted-config-unverified",
+            "agy-autonomous-config-unverified",
             "{dir}/{entry}"
         );
         fs::remove_file(path.join(entry)).unwrap();
@@ -199,7 +163,7 @@ fn a_workspace_agents_dir_is_admitted_only_without_executable_customizations() {
         let path = h.root.join(dir).join(sub);
         fs::create_dir_all(&path).unwrap();
         let error = launch().unwrap_err();
-        assert_eq!(error.code(), "agy-restricted-config-unverified", "{sub}");
+        assert_eq!(error.code(), "agy-autonomous-config-unverified", "{sub}");
         fs::remove_dir_all(h.root.join(dir).join(sub.split('/').next().unwrap())).unwrap();
     }
 }
@@ -260,7 +224,7 @@ fn nested_executable_entries_and_escaping_links_keep_the_launch_refused() {
     ] {
         setup();
         let error = h.launch_with("agy-nested-1", &[], false).unwrap_err();
-        assert_eq!(error.code(), "agy-restricted-config-unverified", "{case}");
+        assert_eq!(error.code(), "agy-autonomous-config-unverified", "{case}");
         let _ = fs::remove_file(agents.join("skills/x/hooks.json"));
         let _ = fs::remove_file(agents.join("skills/x/mcp_config.json"));
         let _ = fs::remove_file(agents.join("rules/outside.md"));
@@ -272,7 +236,7 @@ fn nested_executable_entries_and_escaping_links_keep_the_launch_refused() {
 /// The provider asks for permission while the bridge is still negotiating the
 /// session, before the policy would answer anything.
 fn setup_asking_provider(request: &str) -> String {
-    const ACK: &str = r#"printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'"#;
+    const ACK: &str = r#"printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}'"#;
     let ask = format!(
         "printf '%s\\n' '{}'\nIFS= read -r reply || exit 40\nprintf '%s\\n' \"$reply\" >> setup-replies\n{ACK}",
         request
@@ -306,26 +270,18 @@ fn a_permission_request_during_setup_is_rejected_and_audited() {
 }
 
 #[test]
-fn observed_execute_input_allows_git_and_the_recipients_inbox_read() {
-    for program in ["git", "agent-session"] {
-        let (h, outcome) = ask_with("git status", |request, _| {
-            let input = &mut request["params"]["toolCall"]["rawInput"];
-            if program == "agent-session" {
-                // Resolve the recipient's helper after the harness isolates its environment.
-                let inbox = crate::coordination::mailbox_read_command("agy-approve");
-                input["CommandLine"] = json!(inbox.expect("trusted helper"));
-            }
-            input["WaitMsBeforeAsync"] = json!(500);
-            input["toolSummary"] = json!("Read status");
-        });
-        let rows = audit(&h, "agy-approve");
-        assert_eq!(
-            outcome,
-            json!({"outcome": "selected", "optionId": "allow"}),
-            "{rows:?}"
-        );
-        assert_eq!(rows[0]["program"], program);
-    }
+fn observed_execute_metadata_is_understood() {
+    let (h, outcome) = ask_with("git status", |request, _| {
+        let input = &mut request["params"]["toolCall"]["rawInput"];
+        input["WaitMsBeforeAsync"] = json!(500);
+        input["toolSummary"] = json!("Read status");
+    });
+    let rows = audit(&h, "agy-approve");
+    assert_eq!(
+        outcome,
+        json!({"outcome": "selected", "optionId": "allow"}),
+        "{rows:?}"
+    );
 }
 
 #[test]

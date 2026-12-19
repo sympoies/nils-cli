@@ -4,13 +4,12 @@ use std::os::fd::AsRawFd;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
 
 use crate::CliError;
 
+use super::CONTROL_TIMEOUT;
 use super::approval::Policy;
 use super::turn::Turns;
-use super::{CONTROL_TIMEOUT, LaunchProfile};
 
 const ACP_VERSION: u64 = 1;
 const FRAME_LIMIT: u64 = 64 * 1024;
@@ -79,21 +78,10 @@ pub(super) fn model_unverified() -> CliError {
 
 pub(super) fn mode_unverified() -> CliError {
     CliError::data(
-        "agy-restricted-mode-unverified",
-        "agy did not confirm the restricted session mode",
+        "agy-autonomous-mode-unverified",
+        "agy did not confirm or retain the autonomous session's default mode",
         None,
     )
-}
-
-pub(super) fn profile_mode_unverified(profile: LaunchProfile) -> CliError {
-    match profile {
-        LaunchProfile::Restricted => mode_unverified(),
-        LaunchProfile::Autonomous => CliError::data(
-            "agy-autonomous-mode-unverified",
-            "agy did not confirm or retain the autonomous session's default mode",
-            None,
-        ),
-    }
 }
 
 pub(super) async fn read_frame<T: DeserializeOwned>(
@@ -147,21 +135,21 @@ pub(super) async fn handshake(
     cwd: &str,
     model: Option<&str>,
 ) -> Result<Session, CliError> {
-    let initialize = initialize(input, output, policy).await?;
+    initialize(input, output, policy).await?;
     let session = request(
         input,
         output,
         policy,
         2,
         "session/new",
-        session_params(policy, &initialize, json!({"cwd": cwd, "mcpServers": []})),
+        json!({"cwd": cwd, "mcpServers": []}),
     )
     .await?;
     let conversation = session["sessionId"]
         .as_str()
         .filter(|id| valid_conversation_id(id))
         .ok_or_else(invalid_frame)?;
-    apply_profile(input, output, policy, &session, conversation, model).await
+    apply_session_options(input, output, policy, &session, conversation, model).await
 }
 
 /// Load the recorded conversation exactly once. Its replay is history: the
@@ -182,11 +170,7 @@ pub(super) async fn resume(
         input,
         2,
         "session/load",
-        session_params(
-            policy,
-            &initialize,
-            json!({"sessionId": conversation, "cwd": cwd, "mcpServers": []}),
-        ),
+        json!({"sessionId": conversation, "cwd": cwd, "mcpServers": []}),
     )
     .await?;
     let other = |message: &Value| {
@@ -217,22 +201,12 @@ pub(super) async fn resume(
     if other(&loaded) {
         return Err(super::resume::conversation_mismatch());
     }
-    apply_profile(input, output, policy, &loaded, conversation, model).await
+    apply_session_options(input, output, policy, &loaded, conversation, model).await
 }
 
-fn session_params(policy: &Policy, initialize: &Value, mut params: Value) -> Value {
-    if initialize["agentCapabilities"]["mcpCapabilities"]["http"] == true
-        && let Some(server) = &policy.delivery
-    {
-        params["mcpServers"] = json!([server.registration()]);
-        params["_meta"] = json!({"antigravity": {"eagerMcpServers": [server.name()]}});
-    }
-    params
-}
-
-/// Apply the configured model and the profile's mode to a new or loaded
+/// Apply the configured model and the `default` mode to a new or loaded
 /// conversation. agy does not persist the mode, so a load applies it again.
-async fn apply_profile(
+async fn apply_session_options(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
     policy: &Policy,
@@ -249,23 +223,14 @@ async fn apply_profile(
             }
         }
     }
-    let mode_error = || profile_mode_unverified(policy.profile);
     let modes = session["modes"]["availableModes"]
         .as_array()
-        .ok_or_else(mode_error)?;
+        .ok_or_else(mode_unverified)?;
     let initial = session["modes"]["currentModeId"].as_str();
-    let mut mode = "default";
-    if policy.profile == LaunchProfile::Restricted
-        && modes.iter().any(|mode| mode["id"] == "plan")
-        && select_mode(input, output, policy, conversation, "plan", initial).await?
+    if !modes.iter().any(|mode| mode["id"] == MODE)
+        || !select_mode(input, output, policy, conversation, MODE, initial).await?
     {
-        mode = "plan";
-    }
-    if mode == "default"
-        && (!modes.iter().any(|mode| mode["id"] == "default")
-            || !select_mode(input, output, policy, conversation, "default", initial).await?)
-    {
-        return Err(mode_error());
+        return Err(mode_unverified());
     }
     Ok(Session {
         id: conversation.into(),
@@ -274,9 +239,12 @@ async fn apply_profile(
         model: model
             .or_else(|| session["models"]["currentModelId"].as_str())
             .and_then(crate::session_model::model_label),
-        mode,
+        mode: MODE,
     })
 }
+
+/// The ACP session mode of the full-access launch.
+const MODE: &str = "default";
 
 pub(super) struct Session {
     pub(super) model: Option<String>,
@@ -329,8 +297,7 @@ async fn select_mode(
     mode: &str,
     initial: Option<&str>,
 ) -> Result<bool, CliError> {
-    let mode_error = || profile_mode_unverified(policy.profile);
-    let id = if mode == "plan" { 4 } else { 5 };
+    let id = 5;
     write_request(
         input,
         id,
@@ -344,14 +311,12 @@ async fn select_mode(
         while !(acknowledged && confirmed) {
             let message = provider_frame(output).await?;
             if message.get("method").is_some() {
-                let current = current_mode(&message, conversation).map_err(|_| mode_error())?;
-                if policy.profile == LaunchProfile::Autonomous
-                    && (current.is_some_and(|current| current != mode)
-                        || configured_mode(&message, conversation)
-                            .map_err(|_| mode_error())?
-                            .is_some_and(|configured| configured != mode))
+                let current = current_mode(&message, conversation)?;
+                if current.is_some_and(|current| current != mode)
+                    || configured_mode(&message, conversation)?
+                        .is_some_and(|configured| configured != mode)
                 {
-                    return Err(mode_error());
+                    return Err(mode_unverified());
                 }
                 if let Some(current) = current {
                     confirmed = current == mode;
@@ -363,13 +328,13 @@ async fn select_mode(
                 }
                 acknowledged = message["result"].is_object();
             } else {
-                return Err(mode_error());
+                return Err(mode_unverified());
             }
         }
         Ok(true)
     })
     .await
-    .map_err(|_| mode_error())?
+    .map_err(|_| mode_unverified())?
 }
 
 fn current_mode<'a>(message: &'a Value, conversation: &str) -> Result<Option<&'a str>, CliError> {
@@ -494,48 +459,6 @@ async fn set_model_option(
     }
 }
 
-pub(super) enum ProviderFrames<R> {
-    Restricted(mpsc::Receiver<Result<Value, CliError>>),
-    Autonomous(FrameReader<R>),
-}
-
-impl<R: AsyncBufRead + Unpin + Send + 'static> ProviderFrames<R> {
-    pub(super) fn new(mut output: R, profile: LaunchProfile) -> Self {
-        if profile == LaunchProfile::Autonomous {
-            return Self::tagged(output);
-        }
-        // Keep the restricted bridge's original buffered reader and fair
-        // selection of control requests.
-        let (frames, receive) = mpsc::channel(64);
-        tokio::spawn(async move {
-            loop {
-                let frame = provider_frame(&mut output).await;
-                let failed = frame.is_err();
-                if frames.send(frame).await.is_err() || failed {
-                    break;
-                }
-            }
-        });
-        Self::Restricted(receive)
-    }
-
-    pub(super) fn tagged(output: R) -> Self {
-        Self::Autonomous(FrameReader::new(output))
-    }
-}
-
-impl<R: AsyncBufRead + Unpin> ProviderFrames<R> {
-    async fn receive(&mut self, turn: Option<u64>) -> Result<ReceivedFrame, CliError> {
-        match self {
-            Self::Restricted(frames) => Ok(ReceivedFrame {
-                message: frames.recv().await.ok_or_else(provider_unavailable)??,
-                turn: None,
-            }),
-            Self::Autonomous(reader) => reader.receive(turn).await,
-        }
-    }
-}
-
 /// Keep partial bytes across select cancellation, including the turn active
 /// when the first bytes arrived. Read on the bridge task so a parked reader
 /// cannot retag already queued provider output after the next prompt starts.
@@ -546,7 +469,7 @@ pub(super) struct FrameReader<R> {
 }
 
 impl<R: AsyncBufRead + Unpin> FrameReader<R> {
-    fn new(output: R) -> Self {
+    pub(super) fn new(output: R) -> Self {
         Self {
             output,
             bytes: Vec::new(),
@@ -620,26 +543,16 @@ pub(super) async fn write_cancel(
 
 pub(super) async fn drain(
     input: &mut (impl AsyncWrite + Unpin),
-    frames: &mut ProviderFrames<impl AsyncBufRead + Unpin>,
+    frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
     conversation: &str,
     mode: &str,
     turns: &mut Turns<'_>,
     mut initial_prompt: Option<&str>,
     policy: &Policy,
 ) -> Result<(), CliError> {
-    let autonomous = policy.profile == LaunchProfile::Autonomous;
-    let tagged = autonomous || policy.delivery.is_some();
-    let sync_delivery_turn = |turn| {
-        if let Some(delivery) = &policy.delivery {
-            delivery.set_turn(turn);
-        }
-    };
-    if !tagged && let Some(text) = initial_prompt.take() {
-        turns.prompt(input, conversation, text).await?;
-    }
     loop {
         let turn = turns.approval_turn();
-        let event = if tagged && turn.is_none() {
+        let event = if turn.is_none() {
             // An already-readable idle frame must be classified before any
             // send can start a new turn. A partial idle frame keeps its tag.
             tokio::select! {
@@ -656,56 +569,29 @@ pub(super) async fn drain(
         };
         match event {
             Event::Frame(frame) => {
-                let mode_error = || profile_mode_unverified(policy.profile);
                 let message = frame.message;
-                // A terminal response or a foreign update can close the turn.
-                // Revoke before projecting it or responding on another path.
-                if message.get("method").is_none()
-                    || (message["method"] == "session/update"
-                        && message["params"]["sessionId"] != conversation)
-                {
-                    sync_delivery_turn(None);
-                }
-                if current_mode(&message, conversation)
-                    .map_err(|_| mode_error())?
-                    .is_some_and(|current| current != mode)
-                    || configured_mode(&message, conversation)
-                        .map_err(|_| mode_error())?
+                if current_mode(&message, conversation)?.is_some_and(|current| current != mode)
+                    || configured_mode(&message, conversation)?
                         .is_some_and(|current| current != mode)
                 {
-                    sync_delivery_turn(None);
-                    return Err(mode_error());
+                    return Err(mode_unverified());
                 }
                 let method = message["method"].as_str();
                 let permission_request =
                     method == Some("session/request_permission") && message.get("id").is_some();
-                let delivery_request = policy
-                    .delivery
-                    .as_ref()
-                    .is_some_and(|server| server.matches(&message["params"]["toolCall"]));
-                if permission_request
-                    && (autonomous || delivery_request)
-                    && (frame.turn.is_none() || frame.turn != turn)
-                {
+                if permission_request && (frame.turn.is_none() || frame.turn != turn) {
                     policy.reject_outside_turn(&message);
-                    if autonomous {
-                        turns.close();
-                    } else {
-                        turns.denied();
-                    }
-                    sync_delivery_turn(turns.approval_turn());
+                    turns.close();
                     handle_provider_message(input, &message, None).await?;
                 } else if let Some(option) = permission_request
                     .then(|| policy.decide(&message, conversation))
                     .flatten()
                 {
                     turns.permitted();
-                    sync_delivery_turn(turns.approval_turn());
                     allow_once(input, &message["id"], option).await?;
                 } else {
                     if permission_request {
                         turns.denied();
-                        sync_delivery_turn(turns.approval_turn());
                     }
                     if method.is_some() {
                         handle_provider_message(input, &message, None).await?;
@@ -719,13 +605,9 @@ pub(super) async fn drain(
                 }
             }
             Event::Command(command) => {
-                if matches!(command, super::turn::Command::Interrupt(_)) {
-                    sync_delivery_turn(None);
-                }
                 turns.command(input, conversation, command).await?;
             }
         }
-        sync_delivery_turn(turns.approval_turn());
         // A flood of immediately-ready reads must still give the control
         // socket and provider-exit branch a chance to run.
         tokio::task::yield_now().await;
@@ -774,7 +656,7 @@ async fn handle_provider_message(
         policy.record_setup_denial(message);
     }
     let rejected = permission
-        .then(|| reject_once_option(&message["params"]["options"]))
+        .then(|| reject_option(&message["params"]["options"]))
         .flatten();
     let response = match (permission, rejected) {
         (true, Some(option)) => json!({
@@ -814,7 +696,9 @@ async fn allow_once(
         .map_err(|_| provider_unavailable())
 }
 
-fn reject_once_option(options: &Value) -> Option<&str> {
+/// A request the bridge does not approve gets the single ACP option of kind
+/// `reject_once`: the provider's own refusal of this one call.
+fn reject_option(options: &Value) -> Option<&str> {
     let options = options.as_array()?;
     let mut reject = options
         .iter()

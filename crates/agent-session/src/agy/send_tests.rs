@@ -17,17 +17,17 @@ use crate::{CliError, cli};
 /// ends when `finish` appears. `silent` leaves the prompt without any
 /// provider evidence at all.
 pub(crate) const PROVIDER: &str = r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
-if [ "$*" = "acp --help" ]; then echo '  --sandbox  Run in a sandbox'; exit 0; fi
-[ "$*" = "acp --sandbox" ] || exit 10
+if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
+if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
+[ "$*" = "acp --stdio" ] || exit 10
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 IFS= read -r line || exit 11
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
 IFS= read -r line || exit 12
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"'$SID'","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}}}'
 IFS= read -r line || exit 13
-printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'
-printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}'
 while IFS= read -r line; do
   case "$line" in
     *'"method":"session/prompt"'*)
@@ -124,7 +124,7 @@ fn enabling_credits_after_launch_refuses_the_next_prompt() {
     h.start_idle("agy-send");
     assert_eq!(prompts(&h), 0);
     // agy rewrites its own settings while the held bridge runs.
-    let settings = h.root.join(".gemini/antigravity-cli/settings.json");
+    let settings = h.home().join(".gemini/antigravity-cli/settings.json");
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
     fs::write(&settings, br#"{"useG1Credits":true}"#).unwrap();
     fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();

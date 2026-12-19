@@ -4,7 +4,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use super::{LaunchProfile, settings};
+use super::settings;
 use crate::{CliContext, CliError};
 
 const WORKSPACE_CUSTOMIZATIONS: &[&str] = &[".agents", ".agent", "_agents", "_agent"];
@@ -18,40 +18,28 @@ const GLOBAL_EXTENSION_DIRS: &[&str] = &["plugins", "agents"];
 
 pub(super) fn unverified() -> CliError {
     CliError::data(
-        "agy-restricted-config-unverified",
-        "agy inherited configuration could not be admitted for restricted launch",
+        "agy-autonomous-config-unverified",
+        "agy inherited configuration could not be admitted for autonomous launch",
         None,
     )
 }
 
-pub(super) fn profile_unverified(profile: LaunchProfile) -> CliError {
-    match profile {
-        LaunchProfile::Restricted => unverified(),
-        LaunchProfile::Autonomous => CliError::data(
-            "agy-autonomous-config-unverified",
-            "agy inherited configuration could not be admitted for autonomous launch",
-            None,
-        ),
-    }
-}
-
+/// Admit the launch configuration and return the repository root the launch
+/// works in. The provider home must lie outside it.
 pub(super) fn verify<'a>(
     context: &CliContext,
     cwd: &'a Path,
     home: &Path,
-    profile: LaunchProfile,
 ) -> Result<&'a Path, CliError> {
-    let workspace = verify_workspace(context, cwd).map_err(|_| profile_unverified(profile))?;
-    if profile == LaunchProfile::Autonomous
-        && workspace.is_none_or(|workspace| home.starts_with(workspace))
-    {
-        return Err(profile_unverified(profile));
+    let workspace = verify_workspace(context, cwd)?;
+    if home.starts_with(workspace) {
+        return Err(unverified());
     }
-    verify_home(home, profile).map_err(|_| profile_unverified(profile))?;
-    Ok(workspace.unwrap_or(cwd))
+    verify_home(home)?;
+    Ok(workspace)
 }
 
-fn verify_workspace<'a>(context: &CliContext, cwd: &'a Path) -> Result<Option<&'a Path>, CliError> {
+fn verify_workspace<'a>(context: &CliContext, cwd: &'a Path) -> Result<&'a Path, CliError> {
     if cwd.canonicalize().map_err(|_| unverified())? != cwd {
         return Err(unverified());
     }
@@ -71,11 +59,10 @@ fn verify_workspace<'a>(context: &CliContext, cwd: &'a Path) -> Result<Option<&'
                 return Err(unverified());
             }
             require_absent(&directory.join(".gemini/config.json"))?;
-            return Ok(Some(directory));
+            return Ok(directory);
         }
     }
-    require_absent(&cwd.join(".gemini/config.json"))?;
-    Ok(None)
+    Err(unverified())
 }
 
 /// Nesting and entry caps for the customization scan; a larger tree is not
@@ -171,7 +158,7 @@ fn require_empty_or_absent_dir(path: &Path) -> Result<(), CliError> {
     }
 }
 
-fn verify_home(home: &Path, profile: LaunchProfile) -> Result<(), CliError> {
+fn verify_home(home: &Path) -> Result<(), CliError> {
     require_owned_directory(home)?;
     let gemini = home.join(".gemini");
     if !optional_owned_directory(&gemini)? {
@@ -195,21 +182,17 @@ fn verify_home(home: &Path, profile: LaunchProfile) -> Result<(), CliError> {
     }
     let app_data = gemini.join("antigravity-cli");
     if optional_owned_directory(&app_data)? {
-        settings::verify(&app_data.join("settings.json"), profile)?;
+        settings::verify(&app_data.join("settings.json"))?;
     }
     Ok(())
 }
 
 /// Admit the settings file again while a bridge runs, before each prompt.
 /// agy rewrites it itself, and `useG1Credits: true` must never reach a prompt.
-pub(super) fn reverify_settings(home: &Path, profile: LaunchProfile) -> Result<(), CliError> {
-    if profile == LaunchProfile::Autonomous {
-        // Recheck ownership of parent directories before opening settings.
-        // The same check also refuses home customizations added since launch.
-        verify_home(home, profile).map_err(|_| profile_unverified(profile))
-    } else {
-        settings::verify(&home.join(".gemini/antigravity-cli/settings.json"), profile)
-    }
+/// Recheck ownership of parent directories before opening settings. The same
+/// check also refuses home customizations added since launch.
+pub(super) fn reverify_settings(home: &Path) -> Result<(), CliError> {
+    verify_home(home)
 }
 
 fn optional_metadata(path: &Path) -> Result<Option<Metadata>, CliError> {

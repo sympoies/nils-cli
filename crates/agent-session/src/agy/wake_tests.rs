@@ -1,5 +1,5 @@
-//! Mailbox wake and the restricted inbox read against a scripted stdio
-//! provider, synthetic mailbox rows and isolated state.
+//! Mailbox wake against a scripted stdio provider, synthetic mailbox rows and
+//! isolated state.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -20,17 +20,17 @@ const BODY: &str = "synthetic-private-mailbox-body";
 /// appears. Each permission reply is recorded in `replies`. `silent` leaves a
 /// prompt without any provider evidence.
 pub(super) const PROVIDER: &str = r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
-if [ "$*" = "acp --help" ]; then echo '  --sandbox  Run in a sandbox'; exit 0; fi
-[ "$*" = "acp --sandbox" ] || exit 10
+if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
+if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
+[ "$*" = "acp --stdio" ] || exit 10
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 IFS= read -r line || exit 11
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
 IFS= read -r line || exit 12
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"'$SID'","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}}}'
 IFS= read -r line || exit 13
-printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'
-printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}'
 while IFS= read -r line; do
   case "$line" in
     *'"method":"session/prompt"'*)
@@ -219,103 +219,4 @@ pub(super) fn replies(h: &Harness) -> Vec<Value> {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
-}
-
-/// Runs one wake whose turn asks permission for the command `ask` builds from
-/// the recipient's own inbox read, and returns the reply the bridge sent.
-fn reply_after_request(ask: impl FnOnce(&str) -> String, denials: u64) -> Value {
-    let h = harness();
-    h.start_idle("agy-wake");
-    let own = crate::coordination::mailbox_read_command("agy-wake").expect("trusted helper");
-    let command = ask(&own);
-    fs::write(
-        h.root.join("permission-request"),
-        permission_request(&command),
-    )
-    .unwrap();
-    let candidate = queue_wake(&h, "agy-wake");
-    assert_eq!(wake(&h, "agy-wake", &candidate), Outcome::Submitted);
-    h.wait_file("replies");
-    let replies = replies(&h);
-    assert_eq!(replies.len(), 1);
-    if denials > 0 {
-        h.wait_denials("agy-wake", denials);
-    } else {
-        // Projection is asynchronous: give a wrongly counted denial time to land.
-        std::thread::sleep(Duration::from_millis(400));
-    }
-    assert_eq!(
-        h.turn_state("agy-wake")["current_turn"]["restricted_denial_count"],
-        json!(denials),
-        "{command}"
-    );
-    replies[0]["result"]["outcome"].clone()
-}
-
-#[test]
-fn the_recipients_own_inbox_read_is_allowed_without_a_denial() {
-    let outcome = reply_after_request(|own| own.to_string(), 0);
-    assert_eq!(outcome, json!({"outcome": "selected", "optionId": "allow"}));
-}
-
-#[test]
-fn any_other_command_stays_rejected_and_counted() {
-    type Ask = fn(&str) -> String;
-    let asks: [Ask; 9] = [
-        |own| own.replace("message inbox", "message ack"),
-        |own| format!("env X=1 {own}"),
-        |own| format!("{own} | cat"),
-        |own| format!("sh -c '{own}'"),
-        |_| crate::coordination::mailbox_read_command("another-session").unwrap(),
-        |own| format!("{own}; echo extra"),
-        |own| format!("{own} --all"),
-        |_| "agent-session message inbox --session agy-wake --format json".to_string(),
-        |_| "ls".to_string(),
-    ];
-    for ask in asks {
-        let outcome = reply_after_request(ask, 1);
-        assert_eq!(
-            outcome,
-            json!({"outcome": "selected", "optionId": "reject"})
-        );
-    }
-}
-
-#[test]
-fn each_request_guard_rejects_what_the_command_alone_would_allow() {
-    const COMMAND: &str = "/bin/agent-session message inbox --session s --format json";
-    const SESSION: &str = "f9bff36a-8b35-4a34-8be3-706623580c78";
-    let request = || serde_json::from_str::<Value>(&permission_request(COMMAND)).unwrap();
-    fn option(message: &Value) -> Option<&str> {
-        super::permission::inbox_read_option(message, SESSION, Some(COMMAND))
-    }
-    assert_eq!(option(&request()), Some("allow"));
-
-    let mut other_conversation = request();
-    other_conversation["params"]["sessionId"] = json!("another-conversation");
-    assert_eq!(option(&other_conversation), None);
-
-    let mut other_kind = request();
-    other_kind["params"]["toolCall"]["kind"] = json!("edit");
-    assert_eq!(option(&other_kind), None);
-
-    let mut two_allows = request();
-    two_allows["params"]["options"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"kind": "allow_once", "optionId": "allow-again"}));
-    assert_eq!(option(&two_allows), None);
-
-    let mut no_allow = request();
-    no_allow["params"]["options"] = json!([{"kind": "reject_once", "optionId": "reject"}]);
-    assert_eq!(option(&no_allow), None);
-
-    let mut always = request();
-    always["params"]["options"] = json!([{"kind": "allow_always", "optionId": "always"}]);
-    assert_eq!(option(&always), None);
-
-    assert_eq!(
-        super::permission::inbox_read_option(&request(), SESSION, None),
-        None
-    );
 }
