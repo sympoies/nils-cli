@@ -521,3 +521,131 @@ printf '{"windows":[{"label":"daily","used_percent":%s,"remaining_percent":%s}]}
     }
     assert_ne!(probe("missing").0, 0);
 }
+
+fn pull_named<'a>(root: &'a str, name: &'a str) -> [&'a str; 12] {
+    [
+        "auth",
+        "remote",
+        "pull",
+        "--ssh",
+        "authority",
+        "--access-only",
+        "--name",
+        name,
+        "--into",
+        root,
+        "--format",
+        "json",
+    ]
+}
+
+#[test]
+fn named_renewal_is_refused_unless_identity_and_validity_hold() {
+    let env = Env::new();
+    let mut due = authority_login();
+    due["token"]["expiry"] = json!("2000-01-01T00:00:00Z");
+    env.login("authority", &due);
+    assert_eq!(env.run("authority", &["auth", "save", "due"]).0, 0);
+    let path = env
+        .dir
+        .path()
+        .join("authority/.config/agy_secrets/due.json");
+    let before = fs::read(&path).unwrap();
+    script(
+        &env.dir.path().join("bin/agy"),
+        "#!/bin/sh\ncp \"$NEW_LOGIN\" \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"\n",
+    );
+    let args = [
+        "auth",
+        "remote",
+        "export",
+        "--access-only",
+        "--name",
+        "due",
+        "--margin",
+        "60",
+    ];
+    let mut other = authority_login();
+    other["id_token_email"] = json!("other@example.invalid");
+    let mut stale = authority_login();
+    stale["token"]["expiry"] = json!("2000-01-02T00:00:00Z");
+    for (label, renewed) in [("identity", other), ("validity", stale)] {
+        let file = env.dir.path().join(format!("fresh/{label}"));
+        fs::write(&file, serde_json::to_vec(&renewed).unwrap()).unwrap();
+        let (code, out, _) =
+            env.run_env("authority", &args, &[("NEW_LOGIN", file.to_str().unwrap())]);
+        assert_ne!(code, 0, "{label} mismatch must refuse");
+        assert!(out.is_empty(), "{label}");
+        assert!(fs::read(&path).unwrap() == before, "{label}");
+    }
+}
+
+#[test]
+fn named_probe_fails_on_an_expired_profile_or_an_unrecognized_window() {
+    let env = Env::new();
+    let mut expired = authority_login();
+    expired["token"]["expiry"] = json!("2000-01-01T00:00:00Z");
+    env.login("authority", &expired);
+    assert_eq!(env.run("authority", &["auth", "save", "expired"]).0, 0);
+    env.login("authority", &authority_login());
+    assert_eq!(env.run("authority", &["auth", "save", "partial"]).0, 0);
+    script(
+        &env.dir.path().join("bin/agy"),
+        r#"#!/bin/sh
+if grep -q 2000-01-01 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"; then
+  printf '{"windows":[{"label":"daily","used_percent":10,"remaining_percent":90}]}'
+else
+  printf '{"windows":[{"label":"daily","used_percent":10,"remaining_percent":90},{"label":"weekly"}]}'
+fi
+"#,
+    );
+    for name in ["expired", "partial"] {
+        let (code, out, _) = env.run(
+            "authority",
+            &["diag", "rate-limits", "--name", name, "--format", "json"],
+        );
+        assert_ne!(code, 0, "{name} must fail the check");
+        assert!(!out.contains("\"exhausted\""), "{name}");
+    }
+}
+
+#[test]
+fn named_pull_refuses_hostile_names_and_destinations() {
+    let env = Env::new();
+    let p = env.dir.path();
+    env.login("replica", &authority_login());
+    let live = fs::read(env.token("replica")).unwrap();
+    let fake = p.join("hostile");
+    let export = |name: &str| {
+        let mut value = authority_login();
+        value["name"] = json!(name);
+        fs::write(&fake, serde_json::to_vec(&value).unwrap()).unwrap();
+    };
+    let fake_env = [("FAKE_EXPORT", fake.to_str().unwrap())];
+    let root = p.join("bindings");
+    let root_str = root.to_str().unwrap();
+    for name in ["../escape", "ready.json", "a/b"] {
+        export(name);
+        let (code, _, _) = env.run_env("replica", &pull_named(root_str, name), &fake_env);
+        assert_ne!(code, 0, "{name}");
+    }
+    assert!(!p.join("escape").exists() && !root.join("ready.json").exists());
+    // A symlinked DIR/NAME is not followed.
+    let outside = p.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+    export("linked");
+    let (code, _, _) = env.run_env("replica", &pull_named(root_str, "linked"), &fake_env);
+    assert_ne!(code, 0);
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    // DIR/NAME equal to the caller's HOME would replace its live login.
+    export("replica");
+    let (code, _, _) = env.run_env(
+        "replica",
+        &pull_named(p.to_str().unwrap(), "replica"),
+        &fake_env,
+    );
+    assert_ne!(code, 0);
+    assert!(fs::read(env.token("replica")).unwrap() == live);
+}

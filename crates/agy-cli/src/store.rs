@@ -230,15 +230,20 @@ pub fn match_live(
     identity
 }
 
-/// Serialize saved-profile mutations across refresh, save, use and removal.
-pub fn writer_lock(dir: &Path) -> StoreResult<std::fs::File> {
+/// Create the saved-profile directory (private); only `auth save` creates it.
+pub fn create_secret_dir(dir: &Path) -> StoreResult<()> {
     use std::os::unix::fs::DirBuilderExt;
-    let failed = |_| StoreError::new("profile-lock-failed", "cannot lock saved profiles");
     std::fs::DirBuilder::new()
         .mode(0o700)
         .recursive(true)
         .create(dir)
-        .map_err(failed)?;
+        .map_err(|_| StoreError::new("profile-lock-failed", "cannot create saved profiles"))
+}
+
+/// Serialize saved-profile mutations across refresh, save, use and removal.
+/// Never creates the directory.
+pub fn writer_lock(dir: &Path) -> StoreResult<std::fs::File> {
+    let failed = |_| StoreError::new("profile-lock-failed", "cannot lock saved profiles");
     let file = std::fs::File::open(dir).map_err(failed)?;
     file.lock().map_err(failed)?;
     Ok(file)
