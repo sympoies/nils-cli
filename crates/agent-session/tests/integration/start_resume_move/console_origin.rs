@@ -4,6 +4,7 @@ use agent_session::cli::resume_move::sha256;
 use nils_test_support::cmd::{CmdOptions, run_resolved};
 use pretty_assertions::assert_eq;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 
@@ -84,10 +85,11 @@ impl<'a> Origin<'a> {
     }
 
     fn daemon(&self, relay: Option<&str>) -> Daemon {
-        let address = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // The daemon binds an ephemeral port itself and publishes the real
+        // address; pre-selecting a port here would let another process take
+        // it before the daemon binds (sympoies/nils-cli#4455).
+        let endpoint = self.state.join("coordination/daemon-endpoint.json");
+        let _ = fs::remove_file(&endpoint);
         let mut command = crate::serve_fixture::command(
             &self.root,
             nils_test_support::bin::resolve("agent-session"),
@@ -97,7 +99,7 @@ impl<'a> Origin<'a> {
                 command
                     .args([
                         "--bind",
-                        &address.to_string(),
+                        "127.0.0.1:0",
                         "--machine",
                         "origin",
                         "--token",
@@ -113,6 +115,9 @@ impl<'a> Origin<'a> {
                 }
             },
         );
+        // Build the Daemon wrapper before waiting: Daemon::drop reaps the
+        // child (SIGINT then wait), so a deadline panic in the wait cannot
+        // leak the serve process.
         let mut daemon = Daemon {
             child: command.spawn().unwrap(),
             client: Client::builder()
@@ -120,27 +125,9 @@ impl<'a> Origin<'a> {
                 .timeout(Duration::from_secs(20))
                 .build()
                 .unwrap(),
-            base: format!("http://{address}"),
+            base: String::new(),
         };
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while TcpStream::connect(address).is_err() {
-            assert!(daemon.child.try_wait().unwrap().is_none());
-            assert!(Instant::now() < deadline, "origin daemon did not listen");
-            thread::sleep(Duration::from_millis(10));
-        }
-        let endpoint = self.state.join("coordination/daemon-endpoint.json");
-        while !fs::read(&endpoint)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .is_some_and(|published| published["url"] == daemon.base)
-        {
-            assert!(daemon.child.try_wait().unwrap().is_none());
-            assert!(
-                Instant::now() < deadline,
-                "origin endpoint was not published"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        daemon.base = wait_for_endpoint(&mut daemon.child, &endpoint, "origin");
         daemon
     }
 
