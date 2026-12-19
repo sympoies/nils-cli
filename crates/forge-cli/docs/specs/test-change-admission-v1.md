@@ -329,7 +329,8 @@ Test changes confirmed: sha256:<digest> (forge-cli <version>)
 The line may also appear as a Markdown list item: one leading `-` or `*`
 marker, each followed by a space, and surrounding whitespace are stripped
 before matching. The `Test-only evidence reproduced` line below is treated
-the same way.
+the same way. Nothing else may share the line: text before or after the
+confirmation does not match, so the confirmation must stand on its own line.
 
 The digest binds the immutable head/base comparison and the declaration section.
 A changed head, base, diff or declaration invalidates confirmation. The ordinary
@@ -357,7 +358,10 @@ accepts it.
 
 A missing or stale confirmation fails with
 `test_changes_unconfirmed` and the
-exact line the reviewer must publish. A carried source review across a base
+exact line the reviewer must publish, restating that the confirmation must
+stand on its own line. When a report line carries the current confirmation
+digest inside other text, the refusal also names the near miss and its line
+number. A carried source review across a base
 sync must also satisfy the current comparison's confirmation.
 
 When the PR declares [test-only evidence](forge-cli-spec-v1.md#test_first--test-first-evidence-gate),
