@@ -3,6 +3,7 @@
 //! Authenticating a record and comparing observations does not consume a move.
 //! The lifecycle owner must make its own durable admission or abort transition.
 
+pub use crate::lineage::MovedLineage;
 use std::{error::Error, fmt};
 
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,7 @@ mod tests;
 pub(crate) mod transport;
 
 pub use args::MoveArgs;
-pub(crate) use args::{move_preflight, run, start};
+pub(crate) use args::{move_preflight, refuse_lineage_flags, run, start};
 pub use ssh::Verifier;
 
 pub const TICKET_SCHEMA: &str = "agent-session.resume-move-ticket.v1";
@@ -184,6 +185,10 @@ pub struct StopProof {
     pub issued_at: i64,
     pub expires_at: i64,
     pub history: History,
+    /// The stopped source session's opener, parent and role, read under the
+    /// source locks; the destination keeps them on the moved session. A proof
+    /// without it is refused.
+    pub lineage: MovedLineage,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]

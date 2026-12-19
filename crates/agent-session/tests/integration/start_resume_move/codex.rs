@@ -6,7 +6,7 @@ use agent_session::cli::resume_move::{
     History, HistoryRole, STOP_PROOF_SCHEMA, SignedRecord, StopProof, Verifier, sha256,
 };
 use nils_test_support::cmd::{CmdOptions, run_resolved, run_with};
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 use serde_json::{Value, json};
 
 use super::support::{Signers, write_private};
@@ -15,7 +15,7 @@ const THREAD: &str = "00000000-0000-4000-8000-000000000028";
 const MOVE_ID: &str = "00000000-0000-4000-8000-000000000029";
 
 #[test]
-fn staged_codex_move_launches_in_the_per_move_home_and_replays_one_session() {
+fn staged_codex_move_launches_in_the_per_move_home_keeps_lineage_and_replays_one_session() {
     let ssh_keygen = Path::new("/usr/bin/ssh-keygen");
     if !ssh_keygen.is_file() {
         eprintln!("skipping Codex move fixture: ssh-keygen unavailable");
@@ -91,6 +91,13 @@ fn staged_codex_move_launches_in_the_per_move_home_and_replays_one_session() {
     }})
     .to_string();
     let source_checkout = sha256(cwd.as_os_str().as_encoded_bytes());
+    // The source session's place in its tree travels in the signed stop proof.
+    let source_ref = |id: &str| json!({"machine":"host-a","session_id":id,"session_created_at":"2026-01-01T00:00:00Z"});
+    let lineage = json!({
+        "opener": source_ref("source-opener"),
+        "parent": source_ref("source-parent"),
+        "role": "reviewer",
+    });
     let plan = root.join("plan.json");
     write_private(
         &plan,
@@ -144,8 +151,49 @@ fn staged_codex_move_launches_in_the_per_move_home_and_replays_one_session() {
             bytes: rollout.len() as u64,
             sha256: sha256(rollout.as_bytes()),
         },
+        lineage: serde_json::from_value(lineage.clone()).unwrap(),
     };
     let signed_path = signers.sign_proof(&root, &proof);
+    // A proof whose lineage was changed after signing is refused.
+    let mut tampered: Value = serde_json::from_slice(&fs::read(&signed_path).unwrap()).unwrap();
+    let mut payload: Value = serde_json::from_str(tampered["payload"].as_str().unwrap()).unwrap();
+    payload["lineage"]["role"] = json!("coordinator");
+    tampered["payload"] = json!(payload.to_string());
+    let tampered_path = root.join("tampered-proof.json");
+    write_private(&tampered_path, &serde_json::to_vec(&tampered).unwrap());
+    let refused = run(&[
+        "resume-move",
+        "stage",
+        "--move-id",
+        MOVE_ID,
+        "--proof-file",
+        tampered_path.to_str().unwrap(),
+    ]);
+    assert_ne!(refused.code, 0, "{}", refused.stdout_text());
+    assert_eq!(
+        refused.stdout_json()["error"]["code"],
+        "resume-move-proof-invalid"
+    );
+    // A proof from a source without the lineage member is refused, rather
+    // than moving the session without its lineage.
+    let mut without: Value = serde_json::to_value(&proof).unwrap();
+    without.as_object_mut().unwrap().remove("lineage");
+    let without_path =
+        signers.sign_payload(&root, "proof-without-lineage.json", without.to_string());
+    let refused = run(&[
+        "resume-move",
+        "stage",
+        "--move-id",
+        MOVE_ID,
+        "--proof-file",
+        without_path.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        refused.stdout_json()["error"]["code"],
+        "resume-move-proof-invalid",
+        "{}",
+        refused.stdout_text()
+    );
     let staged_result = run(&[
         "resume-move",
         "stage",
@@ -171,11 +219,36 @@ fn staged_codex_move_launches_in_the_per_move_home_and_replays_one_session() {
             cwd.to_str().unwrap(),
             "--id",
             "moved",
-            "--no-parent",
             "--paste-delay-ms",
             "0",
         ])
     };
+    // The source decides the parent, opener and role; a start cannot override them.
+    let refused = run(&[
+        "start",
+        "--agent",
+        "codex",
+        "--resume",
+        THREAD,
+        "--move-id",
+        MOVE_ID,
+        "--account",
+        "fixture-account",
+        "--cwd",
+        cwd.to_str().unwrap(),
+        "--id",
+        "moved",
+        "--role",
+        "coordinator",
+        "--paste-delay-ms",
+        "0",
+    ]);
+    assert_eq!(refused.code, 64, "{}", refused.stdout_text());
+    assert_eq!(
+        refused.stdout_json()["error"]["code"],
+        "resume-move-lineage-from-source"
+    );
+    assert!(!state.join("sessions").exists());
     let started = start();
     assert_eq!(
         started.code,
@@ -192,6 +265,10 @@ fn staged_codex_move_launches_in_the_per_move_home_and_replays_one_session() {
         record["provider_resume"]["capture_method"],
         "cross-host-stop-proof-v1"
     );
+    // The moved session keeps the source's parent, opener and role.
+    assert_eq!(record["lineage"]["parent"], lineage["parent"]);
+    assert_eq!(record["lineage"]["opener"], lineage["opener"]);
+    assert_eq!(record["role"], "reviewer");
     let home = provider_home.to_str().unwrap();
     assert_eq!(
         record["runtime"]["agent_profile_provider_config_dir"], home,

@@ -27,6 +27,15 @@ pub(super) struct Staged {
 
 impl Staged {
     pub(super) fn prepare(fixture: &Fixture, state_name: &str) -> Self {
+        Self::prepare_with_lineage(fixture, state_name, Default::default())
+    }
+
+    /// [`Staged::prepare`] with a stop proof that carries `lineage`.
+    pub(super) fn prepare_with_lineage(
+        fixture: &Fixture,
+        state_name: &str,
+        lineage: crate::lineage::MovedLineage,
+    ) -> Self {
         let root = fs::canonicalize(fixture.directory.path()).unwrap();
         let context = CliContext {
             state_dir: root.join(state_name),
@@ -117,6 +126,7 @@ impl Staged {
                     bytes: rollout.len() as u64,
                     sha256: sha256(rollout.as_bytes()),
                 },
+                lineage,
             },
         );
         Self {
@@ -225,4 +235,39 @@ fn destination_abort_and_writer_admission_have_one_winner() {
         }
         _ => panic!("admission and terminal no-writer abort must have exactly one winner"),
     }
+}
+
+#[test]
+fn an_unusable_moved_lineage_is_refused_before_the_writer_is_admitted() {
+    let Some(fixture) = Fixture::new(Provider::Codex) else {
+        return;
+    };
+    let lineage = serde_json::from_value(json!({
+        "opener": null,
+        "parent": {"machine": "host-a", "session_id": "lead", "session_created_at": "2026-01-01T00:00:00Z"},
+        "role": "coordinator",
+    }))
+    .unwrap();
+    let staged = Staged::prepare_with_lineage(&fixture, "destination", lineage);
+    staged.stage(&fixture);
+    let error = destination::admit(
+        &staged.context,
+        &fixture.verifier,
+        staged.request(),
+        staged.now,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.code(), "role-requires-root");
+    assert!(!staged.writer_path().exists());
+    // The move was never admitted, so it still ends without a writer.
+    destination::abort(
+        &staged.context,
+        &staged.binding.move_id,
+        &fixture.verifier,
+        &staged.destination_key,
+        &staged.binding.destination_host,
+        None,
+    )
+    .unwrap();
 }
