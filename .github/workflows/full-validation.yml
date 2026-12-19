@@ -11,11 +11,11 @@ on:
         required: true
         type: string
       macos_partitions_only:
-        description: Run instrumented macOS tests for an ordinary merge group
+        description: Run plain (uninstrumented) macOS tests for an ordinary merge group
         default: false
         type: boolean
       queue_docs_only:
-        description: Skip instrumented partitions for an exact-base prose-only merge group
+        description: Skip macOS partitions for an exact-base prose-only merge group
         default: false
         type: boolean
       isolation_guard:
@@ -357,9 +357,10 @@ jobs:
   # without this job every ordinary group would build its dependencies cold. It
   # lives in this workflow so the workflow-level env that rust-cache hashes
   # matches the consumer. It is not part of the gate and never runs for merge
-  # groups, pull requests or tags.
+  # groups, pull requests or tags. Release's own dispatch must not run it: a
+  # warmer failure there would fail release validation.
   macos_plain_cache:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ github.workflow == 'CI' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: macos-15
     timeout-minutes: 60
     permissions:

@@ -85,6 +85,7 @@ class DeliveryTests(unittest.TestCase):
                      'cargo clippy --locked --workspace --all-targets --all-features',
                      'persist-credentials: false', 'ref: ${{ github.sha }}'):
             self.assertIn(text, warm)
+        self.assertIn("github.workflow == 'CI'", warm)
         for event in ('merge_group', 'pull_request', 'refs/tags'):
             self.assertNotIn(event, warm)
         for name in ('gate', 'macos_check', 'macos_retry_plan'):
