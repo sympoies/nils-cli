@@ -3,6 +3,7 @@ pub mod broker_proof;
 mod delete;
 pub(crate) mod dispatch;
 pub(crate) mod drafts;
+mod message_audit;
 mod message_send;
 pub(crate) mod operator_rules;
 pub(crate) mod permission;
@@ -11,6 +12,7 @@ pub(crate) mod send_key;
 mod service_mailbox;
 
 pub use delete::DeleteArgs;
+pub use message_audit::MessageAuditArgs;
 pub use message_send::MessageSendArgs;
 pub use service_mailbox::{
     MessageServiceAckArgs, MessageServiceInboxArgs, MessageServiceShowArgs,
@@ -966,24 +968,6 @@ pub struct MessageSendCompanionArgs {
     /// Mark the message urgent.
     #[arg(long)]
     pub urgent: bool,
-    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-    pub format: OutputFormat,
-}
-
-#[derive(Debug, Args)]
-pub struct MessageAuditArgs {
-    /// Unread or queued age threshold in seconds (strictly older).
-    #[arg(long, default_value_t = 300)]
-    pub older_than: u64,
-    /// Maximum metadata records per page (1..=100).
-    #[arg(long, default_value_t = 50)]
-    pub limit: usize,
-    /// Resume a page with the same filters.
-    #[arg(long)]
-    pub cursor: Option<String>,
-    /// Include healthy metadata for joining source and destination observations.
-    #[arg(long)]
-    pub include_healthy: bool,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
 }
