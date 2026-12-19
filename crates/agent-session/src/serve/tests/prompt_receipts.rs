@@ -775,6 +775,10 @@ async fn idle_claude_guard_cleans_stuck_prompt_and_returns_terminal_receipt() {
         result["error"]["details"]["receipt"]["composer_cleanup"],
         json!({"cleared":true,"remaining_input":"empty"})
     );
+    // Enter was pressed before cleanup emptied the composer, so the provider
+    // may still take the prompt: the receipt must not claim it was not sent.
+    assert!(tmp.path().join("enter-count").exists());
+    assert!(result["error"]["details"].get("not_sent").is_none());
     assert_eq!(fs::read_to_string(tmp.path().join("composer")).unwrap(), "");
     assert!(!tmp.path().join("submitted").exists());
     let (_, replay) = call(router(st), post_json(uri, Some(TOKEN), body)).await;

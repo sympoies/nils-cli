@@ -205,15 +205,21 @@ pub(crate) fn deliver_claude_structured_prompt_locked(
         before_paste,
         &pasting,
     )
-    .map_err(|mut error| {
-        // An error before the paste, or one that removed the paste while the
-        // composer still held it, proves the provider never took the prompt.
+    .map_err(|error| mark_not_sent_before_paste(error, pasting.get()))
+}
+
+/// Only an error raised before the paste proves the provider never took the
+/// prompt. After the paste, Enter may already have been pressed, so the
+/// outcome stays `unknown` and the original code rides in the receipt.
+fn mark_not_sent_before_paste(mut error: CliError, pasted: bool) -> CliError {
+    if !pasted {
         let details = error.0.details.get_or_insert_with(|| json!({}));
-        if !pasting.get() || (details["cleared"] == true && details["remaining_input"] == "empty") {
-            details["not_sent"] = json!(true);
+        if !details.is_object() {
+            *details = json!({});
         }
-        error
-    })
+        details["not_sent"] = json!(true);
+    }
+    error
 }
 
 fn deliver_claude_structured_prompt_inner(

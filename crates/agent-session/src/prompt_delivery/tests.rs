@@ -259,3 +259,22 @@ fn a_composer_wrapped_inside_a_label_is_read_as_one_logical_input() {
 mod paste_bytes;
 mod settled;
 mod startup;
+
+#[test]
+fn not_sent_is_marked_only_before_the_paste() {
+    let post_paste = CliError::runtime(
+        "send-submit-unconfirmed",
+        "unconfirmed",
+        Some(json!({"cleared": true, "remaining_input": "empty"})),
+    );
+    let kept = mark_not_sent_before_paste(post_paste, true);
+    assert_eq!(kept.details().unwrap().get("not_sent"), None);
+    let early =
+        mark_not_sent_before_paste(CliError::runtime("session-not-running", "x", None), false);
+    assert_eq!(early.details().unwrap()["not_sent"], true);
+    let scalar = CliError::runtime("x", "x", Some(json!("text")));
+    assert_eq!(
+        mark_not_sent_before_paste(scalar, false).details().unwrap()["not_sent"],
+        true
+    );
+}
