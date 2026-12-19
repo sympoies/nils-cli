@@ -2183,7 +2183,9 @@ fn safe_removal_large_omission_set_uses_bounded_git_arguments() {
             "--format",
             "json",
         ],
-        &fixture.options(fixture.repo.path()),
+        &fixture
+            .options(fixture.repo.path())
+            .with_envs(&[LARGE_INDEX_PROBE_BUDGET]),
     );
     assert_eq!(result.code, 0, "{}", result.stdout_text());
     let receipt = parse_json(&result);
@@ -2204,7 +2206,14 @@ fn safe_removal_large_omission_set_uses_bounded_git_arguments() {
     );
 
     let backup = receipt["data"]["backup_ref"].as_str().unwrap();
-    let restored = fixture.restore(backup, None);
+    let restore_options = fixture
+        .options(fixture.repo.path())
+        .with_envs(&[LARGE_INDEX_PROBE_BUDGET]);
+    let restored = run_with(
+        &fixture.harness.git_cli_bin(),
+        &["worktree", "restore", backup, "--format", "json"],
+        &restore_options,
+    );
     assert_eq!(restored.code, 0, "{}", restored.stdout_text());
     assert_eq!(
         paths
