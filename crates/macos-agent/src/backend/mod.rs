@@ -718,7 +718,7 @@ fn verify_unlocked(
         verify_receipt(paths, lock, &receipt, strict)?
     };
     if !stable_app_matches(paths, &receipt)? {
-        return Err(backend_error("the stable app identity has drifted"));
+        return Err(stable_app_drift_error(paths));
     }
     let (active_cli_asset, active_app_asset, minimum_macos) =
         release_contract_for_receipt(lock, &receipt)?;
@@ -1398,6 +1398,27 @@ fn refuse_unowned_app(paths: &BackendPaths) -> Result<(), CliError> {
 
 fn stable_app_matches(paths: &BackendPaths, receipt: &Receipt) -> Result<bool, CliError> {
     app_path_matches(&paths.stable_app, receipt)
+}
+
+/// Name the drift case and its repair. An app matching the previous receipt is
+/// an upgrade interrupted after its receipt committed, or a manual rollback;
+/// one matching no receipt was replaced outside the backend and must be moved
+/// aside before reinstall. An unreadable previous receipt cannot authorize a
+/// rollback, so it falls into the move-aside repair.
+fn stable_app_drift_error(paths: &BackendPaths) -> CliError {
+    let matches_previous = read_receipt(&paths.previous_receipt())
+        .ok()
+        .flatten()
+        .is_some_and(|previous| stable_app_matches(paths, &previous).unwrap_or(false));
+    if matches_previous {
+        backend_error(
+            "the stable app identity has drifted: it matches the previous backend receipt, so the current activation was interrupted after its receipt committed or the backend was rolled back by hand; repair by running macos-agent backend rollback, then macos-agent backend install",
+        )
+    } else {
+        backend_error(
+            "the stable app identity has drifted: it matches neither the current nor the previous backend receipt; move the stable app aside without deleting it, then run macos-agent backend install",
+        )
+    }
 }
 
 fn reconcile_apps(

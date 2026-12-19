@@ -12,6 +12,8 @@ use crate::common;
 
 #[path = "backend/rollback_marker.rs"]
 mod rollback_marker;
+#[path = "backend/stable_app_drift.rs"]
+mod stable_app_drift;
 
 #[test]
 fn review_repair_prune_refuses_inspection_stderr_and_preserves_all_state() {
