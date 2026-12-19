@@ -31,7 +31,7 @@ pub(super) fn verify<'a>(
     cwd: &'a Path,
     home: &Path,
 ) -> Result<&'a Path, CliError> {
-    let workspace = verify_workspace(context, cwd)?.ok_or_else(unverified)?;
+    let workspace = verify_workspace(context, cwd)?;
     if home.starts_with(workspace) {
         return Err(unverified());
     }
@@ -39,7 +39,7 @@ pub(super) fn verify<'a>(
     Ok(workspace)
 }
 
-fn verify_workspace<'a>(context: &CliContext, cwd: &'a Path) -> Result<Option<&'a Path>, CliError> {
+fn verify_workspace<'a>(context: &CliContext, cwd: &'a Path) -> Result<&'a Path, CliError> {
     if cwd.canonicalize().map_err(|_| unverified())? != cwd {
         return Err(unverified());
     }
@@ -59,11 +59,10 @@ fn verify_workspace<'a>(context: &CliContext, cwd: &'a Path) -> Result<Option<&'
                 return Err(unverified());
             }
             require_absent(&directory.join(".gemini/config.json"))?;
-            return Ok(Some(directory));
+            return Ok(directory);
         }
     }
-    require_absent(&cwd.join(".gemini/config.json"))?;
-    Ok(None)
+    Err(unverified())
 }
 
 /// Nesting and entry caps for the customization scan; a larger tree is not

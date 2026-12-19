@@ -10,6 +10,7 @@ use crate::CliError;
 pub(super) const LAUNCH_FLAG: &str = "--stdio";
 
 pub(super) const EXECUTABLE_UNAVAILABLE_CODE: &str = "agy-autonomous-executable-unavailable";
+pub(super) const EXECUTABLE_UNTRUSTED_CODE: &str = "agy-autonomous-executable-untrusted";
 pub(super) const VERSION_UNSUPPORTED_CODE: &str = "agy-autonomous-version-unsupported";
 pub(super) const FLAGS_UNVERIFIED_CODE: &str = "agy-autonomous-flags-unverified";
 
@@ -40,6 +41,17 @@ pub(super) fn verify_version(version: &str) -> Result<(), CliError> {
 /// A dispatcher can select an installed executable using its normal provider
 /// lookup. Verify the resolved file and its ancestry before executing probes.
 pub(super) fn verify_binary(path: &Path, workspace: &Path) -> Result<(), CliError> {
+    verify_binary_trust(path)?;
+    if path.starts_with(workspace) {
+        return Err(executable_untrusted());
+    }
+    Ok(())
+}
+
+/// The workspace-independent part of [`verify_binary`]: an absolute,
+/// owner-controlled file whose ancestry holds no Git checkout. The capability
+/// probe applies it too, so it advertises only what create admits.
+pub(super) fn verify_binary_trust(path: &Path) -> Result<(), CliError> {
     // SAFETY: geteuid has no preconditions.
     let user = unsafe { libc::geteuid() };
     let owner = |uid| uid == 0 || uid == user;
@@ -62,7 +74,7 @@ pub(super) fn verify_binary(path: &Path, workspace: &Path) -> Result<(), CliErro
                     || (metadata.uid() == 0 && metadata.mode() & 0o1000 != 0))
             })
     });
-    if path.is_absolute() && !path.starts_with(workspace) && file_ok && directories_ok {
+    if path.is_absolute() && file_ok && directories_ok {
         Ok(())
     } else {
         Err(executable_untrusted())
@@ -71,7 +83,7 @@ pub(super) fn verify_binary(path: &Path, workspace: &Path) -> Result<(), CliErro
 
 pub(super) fn executable_untrusted() -> CliError {
     CliError::data(
-        "agy-autonomous-executable-untrusted",
+        EXECUTABLE_UNTRUSTED_CODE,
         "agy autonomous launch requires an owner-controlled installation outside Git checkouts",
         None,
     )

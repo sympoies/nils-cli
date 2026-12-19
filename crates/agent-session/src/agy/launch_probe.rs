@@ -84,6 +84,12 @@ fn run_probe(agent_bin: &Path) -> Advertised {
     let Ok(path) = super::verified_binary_path(agent_bin) else {
         return refused(None);
     };
+    if launch::verify_binary_trust(&path).is_err() {
+        return Advertised {
+            version: None,
+            refusal: Some(launch::EXECUTABLE_UNTRUSTED_CODE),
+        };
+    }
     let Ok(version) = super::installed_version(&path, &home, &home) else {
         return refused(None);
     };
@@ -155,6 +161,12 @@ mod tests {
         assert_eq!(no_flag.refusal, Some(launch::FLAGS_UNVERIFIED_CODE));
         assert_eq!(no_flag.version.as_deref(), Some("1.5.32"));
         assert_eq!(run_probe(&failing).create(), false);
+        let shared = tmp.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let untrusted = run_probe(&fixture(&shared, "agy", GOOD_AGY));
+        assert_eq!(untrusted.refusal, Some(launch::EXECUTABLE_UNTRUSTED_CODE));
+        assert_eq!(untrusted.create(), false);
         assert_eq!(run_probe(&tmp.path().join("missing")).create(), false);
     }
 
