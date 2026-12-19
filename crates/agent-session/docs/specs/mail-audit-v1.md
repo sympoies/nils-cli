@@ -29,19 +29,21 @@ Resolve/transfer actions and aggregate collectors are outside this contract.
 ```sh
 agent-session message audit --older-than 300 --limit 50 --format json
 agent-session message audit --include-healthy --format json
+agent-session message audit --mailbox-state unread --include-healthy --format json
 ```
 
 | CLI flag / HTTP parameter | Default | Meaning |
 | --- | --- | --- |
 | `--older-than` / `older_than` | `300` | Integer seconds; age must be strictly greater. Zero is supported. |
 | `--limit` / `limit` | `50` | Records per page, `1..=100`. |
-| `--cursor` / `cursor` | absent | Resume with the same machine, threshold and healthy filter. |
+| `--cursor` / `cursor` | absent | Resume with the same machine, threshold, healthy and mailbox-state filters. |
 | `--include-healthy` / `include_healthy` | `false` | Include all retained metadata, including successful source delivery receipts and acknowledged/expired inbox rows, for joining observations. |
+| `--mailbox-state` / `mailbox_state` | absent | Restrict records to one projected `mailbox_state`: `unread`, `read`, `acknowledged`, or `expired`. The filter applies query-side before pagination, so a caller that needs only one state reads the matching records without paging the whole mailbox. Source-only records carry no mailbox state and are excluded while the filter is active; `--include-healthy` still decides whether matching healthy records appear. |
 
 CLI output has the normal `cli.agent-session.message-audit.v1` success/error
 envelope. The HTTP route uses the daemon's normal envelope. Both put the
-`agent-session.mail-audit.v1` projection under `data`. Parsed range errors and invalid cursors return
-`mail-audit-query-invalid` (CLI usage error / HTTP 400). CLI syntax/type errors
+`agent-session.mail-audit.v1` projection under `data`. Parsed range errors, invalid cursors and unsupported
+`mailbox_state` filters return `mail-audit-query-invalid` (CLI usage error / HTTP 400). CLI syntax/type errors
 retain the standard `parse-error` code; malformed HTTP query values use
 `mail-audit-query-invalid`. The
 HTTP route rejects unknown query fields. Operator auth failures follow the
@@ -301,7 +303,8 @@ The metadata fixture covers overdue unread, stopped/missing/old targets,
 source pending/rejected deliveries, historical unknown times, notification joins,
 healthy/acknowledged rows, pagination, and body/token/hash/path/reason canaries.
 Unit tests cover threshold boundaries, unknown/unsupported sources, notification
-uncertainty, cursor validation, and terminal timestamp compaction. CLI and daemon
+uncertainty, cursor validation, mailbox-state filtering and cursor binding, and
+terminal timestamp compaction. CLI and daemon
 tests compare private store bytes before/after queries and exercise operator
 access boundaries. The separate-root federation fixture exercises a submission
 to a stopped fixture broker and accepted-then-stopped inbox mail without

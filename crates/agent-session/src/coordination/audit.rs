@@ -18,6 +18,7 @@ pub(crate) struct Query {
     pub limit: usize,
     pub cursor: Option<String>,
     pub include_healthy: bool,
+    pub mailbox_state: Option<String>,
 }
 impl Default for Query {
     fn default() -> Self {
@@ -26,6 +27,7 @@ impl Default for Query {
             limit: 50,
             cursor: None,
             include_healthy: false,
+            mailbox_state: None,
         }
     }
 }
@@ -204,6 +206,18 @@ fn known<'a>(value: &str, allowed: &'a [&'static str]) -> &'a str {
         .find(|v| *v == value)
         .unwrap_or("unknown")
 }
+static MAILBOX_STATES: [&str; 4] = ["unread", "read", "acknowledged", "expired"];
+/// Projected mailbox state of one retained inbox message: expiry maps live
+/// unread/read mail to `expired` without altering the stored state. The audit
+/// filter and the record projection must agree on this value.
+fn projected_mailbox_state(message: &Inbox, now: i64) -> &'static str {
+    let state = known(&message.state, &MAILBOX_STATES);
+    if message.expires_at_epoch <= now && matches!(state, "unread" | "read") {
+        "expired"
+    } else {
+        state
+    }
+}
 fn reason(value: Option<&str>) -> Option<&'static str> {
     value.map(|v| {
         remote::relay_reason_code(v).unwrap_or_else(|| {
@@ -351,6 +365,13 @@ fn snapshot_at(
     if !(1..=100).contains(&query.limit) || query.older_than > i64::MAX as u64 {
         return Err(invalid_query());
     }
+    if query
+        .mailbox_state
+        .as_deref()
+        .is_some_and(|state| !MAILBOX_STATES.contains(&state))
+    {
+        return Err(invalid_query());
+    }
     let after = query
         .cursor
         .as_deref()
@@ -363,6 +384,7 @@ fn snapshot_at(
                 || c.machine != machine
                 || c.older_than != query.older_than
                 || c.include_healthy != query.include_healthy
+                || c.mailbox_state != query.mailbox_state
             {
                 return Err(invalid_query());
             }
@@ -454,6 +476,12 @@ fn snapshot_at(
                 )
             })
             .filter(|(key, _, _, _)| after.as_ref().is_none_or(|after| key > after))
+            .filter(|(_, m, _, _)| {
+                query
+                    .mailbox_state
+                    .as_deref()
+                    .is_none_or(|wants| wants == projected_mailbox_state(m, now))
+            })
             .collect();
         candidates.sort_by(|a, b| a.0.cmp(&b.0));
         for (_, m, from, to) in candidates {
@@ -477,7 +505,7 @@ fn snapshot_at(
                 "delay":(m.state == "unread" && !m.notification_suppressed && m.expires_at_epoch > now)
                     .then(|| super::notice_delay::project(n, &m.message_id, m.created_at_epoch, now)).flatten(),
             }));
-            let state = known(&m.state, &["unread", "read", "acknowledged", "expired"]);
+            let state = known(&m.state, &MAILBOX_STATES);
             let unread = state == "unread" && m.expires_at_epoch > now;
             let replied_at = m
                 .reply_sent_at_epoch
@@ -499,13 +527,7 @@ fn snapshot_at(
                 end_to_end_latency_seconds: m
                     .remote_created_at_epoch
                     .map(|sent| m.created_at_epoch.saturating_sub(sent)),
-                mailbox_state: Some(
-                    if m.expires_at_epoch <= now && matches!(state, "unread" | "read") {
-                        "expired"
-                    } else {
-                        state
-                    },
-                ),
+                mailbox_state: Some(projected_mailbox_state(m, now)),
                 mailbox_revision: Some(m.revision),
                 delivery_state: None,
                 attempts: None,
@@ -544,8 +566,11 @@ fn snapshot_at(
             }
         }
     }
+    // Source-only records carry no mailbox state, so a mailbox-state filter
+    // excludes them without projecting the journal.
     if let Ok(journal) = journal
         && rows.len() <= query.limit
+        && query.mailbox_state.is_none()
     {
         let pending = journal.remote_outbox.into_iter().map(|o| {
             let persisted = o.receipt.and_then(|r| r.persisted_at_epoch);
@@ -648,6 +673,7 @@ fn snapshot_at(
                 machine: machine.into(),
                 older_than: query.older_than,
                 include_healthy: query.include_healthy,
+                mailbox_state: query.mailbox_state.clone(),
                 after: metadata_key(r.source, &r.message_id, &r.sender, &r.recipient),
             })
             .expect("cursor")
@@ -666,6 +692,7 @@ struct Cursor {
     machine: String,
     older_than: u64,
     include_healthy: bool,
+    mailbox_state: Option<String>,
     after: String,
 }
 
@@ -682,6 +709,7 @@ pub(crate) fn cli(
             limit: args.limit,
             cursor: args.cursor,
             include_healthy: args.include_healthy,
+            mailbox_state: args.mailbox_state,
         },
     )
 }
@@ -926,6 +954,20 @@ mod tests {
         )
         .unwrap();
         let cursor = page["next_cursor"].as_str().unwrap().to_owned();
+        let filtered_cursor = snapshot_at(
+            &context,
+            "destination",
+            Query {
+                limit: 1,
+                mailbox_state: Some("unread".into()),
+                ..Query::default()
+            },
+            1000,
+        )
+        .unwrap()["next_cursor"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         for query in [
             Query {
                 limit: 0,
@@ -940,8 +982,21 @@ mod tests {
                 ..Query::default()
             },
             Query {
-                cursor: Some(cursor),
+                cursor: Some(cursor.clone()),
                 older_than: 301,
+                ..Query::default()
+            },
+            Query {
+                mailbox_state: Some("bogus".into()),
+                ..Query::default()
+            },
+            Query {
+                cursor: Some(cursor),
+                mailbox_state: Some("unread".into()),
+                ..Query::default()
+            },
+            Query {
+                cursor: Some(filtered_cursor),
                 ..Query::default()
             },
         ] {
@@ -952,6 +1007,53 @@ mod tests {
                 "mail-audit-query-invalid"
             );
         }
+    }
+
+    #[test]
+    fn mailbox_state_filter_pages_only_matching_records() {
+        let (_temp, context) = fixture();
+        let path = context.state_dir.join("coordination/registry.json");
+        let mut registry: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let template = registry["messages"][0].clone();
+        let messages = (0..120)
+            .map(|index| {
+                let mut m = template.clone();
+                m["message_id"] = json!(format!("read-{index:03}"));
+                m["state"] = json!("read");
+                m
+            })
+            .chain((0..120).map(|index| {
+                let mut m = template.clone();
+                m["message_id"] = json!(format!("unread-{index:03}"));
+                m
+            }))
+            .collect::<Vec<_>>();
+        registry["messages"] = json!(messages);
+        write_atomic(
+            &path,
+            &serde_json::to_vec(&registry).unwrap(),
+            SECRET_FILE_MODE,
+        )
+        .unwrap();
+        let query = Query {
+            limit: 100,
+            include_healthy: true,
+            mailbox_state: Some("unread".into()),
+            ..Query::default()
+        };
+        let page = snapshot_at(&context, "destination", query.clone(), 1000).unwrap();
+        let records = page["records"].as_array().unwrap();
+        assert_eq!(records.len(), 100);
+        assert!(records.iter().all(|r| r["mailbox_state"] == "unread"));
+        let query = Query {
+            cursor: page["next_cursor"].as_str().map(str::to_owned),
+            ..query
+        };
+        let page = snapshot_at(&context, "destination", query, 1000).unwrap();
+        let records = page["records"].as_array().unwrap();
+        assert_eq!(records.len(), 20);
+        assert!(page["next_cursor"].is_null());
+        assert!(records.iter().all(|r| r["mailbox_state"] == "unread"));
     }
 }
 

@@ -249,6 +249,7 @@ fn audit_cli_preserves_parse_errors_and_reports_semantic_query_errors() {
         (vec!["--older-than", "nope"], "parse-error"),
         (vec!["--limit", "0"], "mail-audit-query-invalid"),
         (vec!["--cursor", "invalid"], "mail-audit-query-invalid"),
+        (vec!["--mailbox-state", "bogus"], "mail-audit-query-invalid"),
     ] {
         let mut command = Command::new(nils_test_support::bin::resolve("agent-session"));
         nils_test_support::cmd::strip_ambient_managed_session_env(&mut command);
@@ -302,4 +303,104 @@ fn audit_advertises_each_notification_capability_once() {
         data["notification_capabilities"],
         json!(["routine-coalescing-v1", "notice-batch-v1"])
     );
+}
+
+#[test]
+fn audit_mailbox_state_filter_returns_only_unread_records_in_one_page() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/coordination/mail-audit-v1.json")).unwrap();
+    // A busy mailbox: 250 read messages, three unread, plus source deliveries
+    // that carry no mailbox state and must be excluded while filtering.
+    let mut messages = (0..250)
+        .map(|index| {
+            json!({
+                "message_id": format!("read-{index:03}"),
+                "sender_session_id": "sender",
+                "sender_incarnation": "sender-incarnation",
+                "recipient_session_id": "recipient",
+                "recipient_incarnation": "current-incarnation",
+                "state": "read",
+                "revision": 1,
+                "created_at_epoch": 200,
+                "expires_at_epoch": 2000000000,
+            })
+        })
+        .collect::<Vec<_>>();
+    messages.extend(
+        ["unread-a", "unread-b", "unread-c"]
+            .into_iter()
+            .map(|message_id| {
+                json!({
+                    "message_id": message_id,
+                    "sender_session_id": "sender",
+                    "sender_incarnation": "sender-incarnation",
+                    "recipient_session_id": "recipient",
+                    "recipient_incarnation": "current-incarnation",
+                    "state": "unread",
+                    "revision": 1,
+                    "created_at_epoch": 200,
+                    "expires_at_epoch": 2000000000,
+                })
+            }),
+    );
+    write_private(
+        &temp.path().join("coordination/registry.json"),
+        &json!({
+            "schema_version": "agent-session.coordination-registry.v1",
+            "messages": messages,
+        }),
+    );
+    write_private(
+        &temp.path().join("coordination/federation-journal.json"),
+        &fixture["journal"],
+    );
+    // Without the filter the 255 records span three pages at the limit cap.
+    let mut page = audit(temp.path(), &["--limit", "100"]);
+    let mut pages = 1;
+    while let Some(cursor) = page["next_cursor"].as_str().map(str::to_owned) {
+        page = audit(temp.path(), &["--limit", "100", "--cursor", &cursor]);
+        pages += 1;
+    }
+    assert_eq!(pages, 3);
+    // The server-side filter answers the unread question in one page.
+    let mut command = Command::new(nils_test_support::bin::resolve("agent-session"));
+    nils_test_support::cmd::strip_ambient_managed_session_env(&mut command);
+    let output = command
+        .args([
+            "--state-dir",
+            temp.path().to_str().unwrap(),
+            "message",
+            "audit",
+            "--format",
+            "json",
+            "--mailbox-state",
+            "unread",
+            "--include-healthy",
+        ])
+        .env("AGENT_SESSION_MACHINE", "destination")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "audit stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        envelope["schema_version"],
+        "cli.agent-session.message-audit.v1"
+    );
+    let page = envelope["data"].clone();
+    let records = page["records"].as_array().unwrap();
+    assert_eq!(
+        records.iter().map(|r| &r["message_id"]).collect::<Vec<_>>(),
+        vec![&json!("unread-a"), &json!("unread-b"), &json!("unread-c")]
+    );
+    for record in records {
+        assert_eq!(record["mailbox_state"], "unread");
+    }
+    assert!(page["next_cursor"].is_null());
 }

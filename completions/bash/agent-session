@@ -2548,7 +2548,7 @@ _agent__session() {
             return 0
             ;;
         agent__session__message__audit)
-            opts="-h --older-than --limit --cursor --include-healthy --format --state-dir --host --help"
+            opts="-h --older-than --limit --cursor --include-healthy --mailbox-state --format --state-dir --host --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2563,6 +2563,10 @@ _agent__session() {
                     return 0
                     ;;
                 --cursor)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --mailbox-state)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
