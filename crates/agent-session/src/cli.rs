@@ -214,6 +214,9 @@ pub use lineage_args::{LineageArgs, LineageCommand};
 
 #[derive(Debug, Args)]
 pub struct StartArgs {
+    /// Run agy under this saved nickname's access-only environment.
+    #[arg(long, value_name = "NICKNAME")]
+    pub agy_account: Option<String>,
     /// Resume this exact provider conversation in a new managed record.
     #[arg(long, value_name = "PROVIDER_SESSION_ID")]
     pub resume: Option<String>,

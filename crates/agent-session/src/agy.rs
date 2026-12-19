@@ -3,6 +3,8 @@
 //! managed resume of a stopped session's recorded conversation. Structured
 //! prompts, `start --resume`, restart and clear stay withheld.
 
+mod account;
+pub(crate) use account::bound;
 mod approval;
 #[cfg(test)]
 mod approval_tests;
@@ -207,6 +209,7 @@ pub(super) fn is_ours(record: &SessionRecord) -> bool {
 }
 
 pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
+    account::admit(args)?;
     if args.agent != AgentKind::Agy {
         return Ok(());
     }
@@ -243,14 +246,21 @@ pub(super) fn resolve_workspace(
     }
 }
 
-pub(super) fn configure(context: &CliContext, record: &mut SessionRecord) -> Result<(), CliError> {
+pub(super) fn configure(
+    context: &CliContext,
+    record: &mut SessionRecord,
+    nickname: Option<&str>,
+) -> Result<(), CliError> {
     if !is_ours(record) {
         return Ok(());
     }
     let cwd = Path::new(&record.cwd);
-    let home = provider_home()?
-        .canonicalize()
-        .map_err(|_| config::unverified())?;
+    let home = match nickname {
+        Some(nickname) => account::home_for(nickname)?,
+        None => provider_home()?,
+    }
+    .canonicalize()
+    .map_err(|_| config::unverified())?;
     let workspace = config::verify(context, cwd, &home)?;
     let agent_bin = record
         .agent_bin
@@ -284,6 +294,11 @@ pub(super) fn configure(context: &CliContext, record: &mut SessionRecord) -> Res
         .insert(CREDITS_KEY.into(), json!(CREDITS_DISABLED));
     runtime.extra.insert(BINARY_KEY.into(), binary);
     runtime.extra.insert(HOME_KEY.into(), json!(home));
+    if let Some(nickname) = nickname {
+        runtime
+            .extra
+            .insert(account::ACCOUNT_KEY.into(), json!(nickname));
+    }
     if let Some(model) = crate::non_empty_env("AGENT_SESSION_AGY_MODEL") {
         if model.len() > 128 || model.chars().any(char::is_control) {
             return Err(protocol::model_unverified());

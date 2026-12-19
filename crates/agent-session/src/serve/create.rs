@@ -328,6 +328,7 @@ pub(super) async fn create_handler_inner(
     let prompt = body.prompt;
     let deferred_prompt = selected_account.as_ref().and_then(|_| prompt.clone());
     let args = cli::StartArgs {
+        agy_account: None,
         resume: body.resume,
         move_id: None,
         check_resume: false,
