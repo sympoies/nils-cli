@@ -1003,7 +1003,10 @@ path and need no serve token.
   `<provider>-account-session-incarnation-conflict`,
   `<provider>-account-unknown`, `<provider>-account-unsupported`).
 
-`account show <id>` returns the current account and any queued `next` one. Both
+`account show <id>` returns the current account and any queued `next` one, plus
+`nickname` and `pending_nickname` (null when absent) for codex, claude and agy
+alike, so a live-session retirement check reads one shape. An agy session
+reports the nickname it was launched under and never a pending one. Both
 commands, and `resume`, use the provider's account broker variable from the
 caller's environment, or else the brokers serve recorded in the private state
 dir at startup; with neither, `show` reports the account as unsupported.

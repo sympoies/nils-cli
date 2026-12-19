@@ -90,6 +90,15 @@ record carries `agy_acp_credits: "disabled"`. Set
 listing to select it at launch.
 [Provider permission scopes](docs/specs/agy-provider-design.md#provider-permission-scopes).
 
+`--agy-account NICKNAME` on a direct local agy start runs that session under
+`$AGENT_SESSION_AGY_ACCOUNT_ROOT/NICKNAME`, the isolated home that
+`agy-cli auth remote pull --name NICKNAME --into ROOT` installs. The
+environment must hold an unexpired access-only login (no refresh token), owned
+by the caller with mode 0600, and may not be a symlink or the caller's own
+home. Only the exact nickname resolves; the launch refuses otherwise and never
+switches accounts. Other sessions and the caller's login are untouched, and
+credits stay disabled. A relaunch keeps the recorded nickname.
+
 Lineage and program/issue references are defined in
 [Session lineage and work v2](docs/specs/session-lineage-work-v2.md); the
 cross-host board is defined in [Session board v1](docs/specs/session-board-v1.md).

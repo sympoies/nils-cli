@@ -71,7 +71,8 @@ pub(crate) fn configure_runtime(
     record: &mut SessionRecord,
 ) -> Result<(), CliError> {
     let profile = LaunchProfile::from_record(record)?;
-    super::configure(context, record, Some(profile))
+    let launch = super::Launch::recorded(record, profile);
+    super::configure(context, record, launch)
 }
 
 /// Prove the prior launch's bridge and provider are gone and that no other

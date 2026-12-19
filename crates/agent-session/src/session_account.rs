@@ -18,6 +18,7 @@ use crate::{
 pub(crate) mod auth_recheck;
 pub(crate) mod claude_idle;
 mod claude_resume;
+mod nicknames;
 
 const SHOW_COMMAND: &str = "account-show";
 const SWITCH_COMMAND: &str = "account-switch";
@@ -34,6 +35,25 @@ pub(crate) struct SessionAccount {
     claude_account: Option<ClaudeAccountView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     auth_recheck: Option<auth_recheck::AuthRecheck>,
+    /// The exact bound and pending nickname, the same for every provider.
+    #[serde(flatten)]
+    nicknames: nicknames::Nicknames,
+}
+
+impl SessionAccount {
+    /// Refresh the nicknames from the provider views as they now stand.
+    fn read_nicknames(&mut self, record: &SessionRecord) {
+        let view = self
+            .codex_account
+            .as_ref()
+            .and_then(|view| serde_json::to_value(view).ok())
+            .or_else(|| {
+                self.claude_account
+                    .as_ref()
+                    .and_then(|view| serde_json::to_value(view).ok())
+            });
+        self.nicknames = nicknames::of(record, view);
+    }
 }
 
 /// A Claude switch result: the runtime it is fenced to, the account view and,
@@ -141,12 +161,14 @@ pub(crate) fn switch_unjournaled(
         let mut result = session_account(&record, switch.session_incarnation);
         result.claude_account = switch.view;
         result.auth_recheck = switch.auth_recheck;
+        result.read_nicknames(&record);
         return Ok(result);
     }
     let launch_id = codex_switch_precheck(&record, &expected, account)?;
     let view = codex_queue_switch(context, &record.id, &launch_id, account, true)?;
     let mut result = session_account(&record, Some(launch_id));
     result.codex_account = Some(view);
+    result.read_nicknames(&record);
     Ok(result)
 }
 
@@ -454,7 +476,7 @@ fn launch_id(record: &SessionRecord) -> Option<String> {
 }
 
 fn session_account(record: &SessionRecord, session_incarnation: Option<String>) -> SessionAccount {
-    SessionAccount {
+    let mut result = SessionAccount {
         id: record.id.clone(),
         agent: record.agent.clone(),
         session_incarnation,
@@ -462,7 +484,10 @@ fn session_account(record: &SessionRecord, session_incarnation: Option<String>) 
             .then(|| crate::codex_account::view_for_record(record)),
         claude_account: crate::claude_account::view_for_record(record),
         auth_recheck: None,
-    }
+        nicknames: Default::default(),
+    };
+    result.read_nicknames(record);
+    result
 }
 
 fn render_text(result: &SessionAccount) -> String {
