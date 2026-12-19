@@ -273,17 +273,16 @@ async fn other_provider_errors_stay_invalid_frames() {
 /// agy 1.6.0 acknowledges a set to the mode the session already reports and
 /// sends no `current_mode_update`, because nothing changed.
 #[tokio::test]
-async fn autonomous_noop_set_mode_is_confirmed_by_ack_and_initial_state() {
+async fn noop_set_mode_is_confirmed_by_ack_and_initial_state() {
     let session = json!({"modes": {
         "currentModeId": "default",
         "availableModes": [{"id": "default"}, {"id": "plan"}],
     }});
-    let mut policy = Policy::deny_all();
-    policy.profile = LaunchProfile::Autonomous;
+    let policy = Policy::deny_all();
 
     let ack = concat!(r#"{"jsonrpc":"2.0","id":5,"result":{}}"#, "\n");
     let mut output = BufReader::new(std::io::Cursor::new(ack.as_bytes()));
-    let applied = apply_profile(
+    let applied = apply_session_options(
         &mut Vec::new(),
         &mut output,
         &policy,
@@ -302,7 +301,7 @@ async fn autonomous_noop_set_mode_is_confirmed_by_ack_and_initial_state() {
         "\n",
     );
     let mut output = BufReader::new(std::io::Cursor::new(conflicting.as_bytes()));
-    let refused = apply_profile(
+    let refused = apply_session_options(
         &mut Vec::new(),
         &mut output,
         &policy,
