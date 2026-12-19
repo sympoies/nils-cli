@@ -12,7 +12,7 @@ an identical tree. Ordinary PR or scoped queue checks do not authorize a release
 | Lane | Work | Failure blocks |
 | --- | --- | --- |
 | Pull request | Linux affected-package Clippy, binary builds, tests and doctests; workspace audits; dependency policy and containment checks | Merge |
-| Merge queue | Linux validation on the combined candidate. Code and test inputs require both macOS partitions, including Clippy in partition 1. Full validation for release candidates. | Merge |
+| Merge queue | Linux validation on the combined candidate. Code and test inputs require both plain (uninstrumented) macOS partitions, including Clippy in partition 1. Full validation, including instrumented macOS and the coverage floor, for release candidates. | Merge |
 | Nightly / manual full CI | Full Linux tests and doctests, Linux containment, dependency policy, full instrumented macOS tests and workspace line coverage of at least 85% | Full CI; opens or updates the nightly tracker |
 | Release | Authorize the invocation, then the same full Linux/macOS/coverage workflow on the exact tag SHA (skipped only when complete merge-group evidence is verified for reuse), then build and package four platform targets, publish assets, and dispatch the tap update | Release builds, assets and tap update |
 | Push to `main` | Lightweight status only | No additional merge or release guarantee |
@@ -66,7 +66,7 @@ Scope and results are retained in
 through the partition verdict. PRs skip macOS Clippy.
 See the [scope consumption contract](../specs/affected-scope-ci-consumption-v1.md).
 
-For the instrumented gate, every code or test-input change selects both
+For the macOS gate, every code or test-input change selects both
 workspace partitions. The classifier reads the exact merge-group diff,
 including deletions and both sides of renames, with policy from the base
 commit. Its exemption covers regular Markdown in designated prose paths.
@@ -79,9 +79,14 @@ The affected-package planner is suitable for compile and lint scope. Cargo's
 dependency graph cannot track every file a test reads at runtime or every
 shared fixture embedded in source. The prose exemption keeps a low-cost path
 without relying on a package allowlist. For ordinary code groups the shared
-validation workflow runs both instrumented partitions and checks their
-combined result. Release candidates, nightly runs, and tag validation also run
-the full Linux jobs and enforce the macOS coverage floor.
+validation workflow runs both partitions with plain `cargo nextest` and checks
+their combined result. They enforce no coverage floor and restore the `nextest`
+rust-cache key, which the `macos_plain_cache` job saves from `main` on nightly and
+manual runs. Release candidates, nightly and manual runs, and tag validation
+run the instrumented partitions (`llvm-cov` cache key), the full Linux jobs, and
+enforce the 85% macOS coverage floor in `test_macos`. A release candidate below
+the floor fails full validation and blocks the release. A failed nightly or
+manual run opens or updates the nightly tracker issue.
 
 ## Merge queue build concurrency
 
@@ -193,7 +198,7 @@ After migration, both PRs and merge groups require these exact check names:
 The previous required names are `test`, `test_macos`, and `coverage`.
 `test_macos` and `coverage` run in the full validation profile. The required
 `test` job enforces the Clippy result through partition 1. Verify that
-code queue groups report successful macOS Clippy and both instrumented
+code queue groups report successful macOS Clippy and both macOS
 partitions. If either partition fails, the shared validation
 workflow fails and the required `test` job rejects the group. A cancelled,
 skipped, or missing required validation result also fails `test`. GitHub

@@ -12,7 +12,7 @@ After the maintainer's ruleset migration, required names are `test`,
 `test_containment`, and `cargo-deny (advisories + bans)`. Code and release
 merge groups run macOS Clippy for all targets and features in partition 1.
 The required Linux test job rejects failed change detection and requires both
-instrumented macOS partitions on code groups. The
+macOS partitions on code groups (plain nextest for ordinary groups). The
 [delivery flow](../runbooks/delivery-and-releases.md) describes the prose
 exemption and the full release profile.
 

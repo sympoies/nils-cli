@@ -76,6 +76,25 @@ class DeliveryTests(unittest.TestCase):
     def test_mailbox_uses_macos_15(self):
         self.assertIn('runs-on: macos-15\n', workflow('mailbox-macos.yml'))
 
+    def test_plain_cache_is_warmed_on_main_only(self):
+        full = workflow('full-validation.yml')
+        warm = job(full, 'macos_plain_cache')
+        for text in ('runs-on: macos-15', "github.ref == 'refs/heads/main'", "github.event_name == 'schedule'",
+                     "github.event_name == 'workflow_dispatch'", 'shared-key: macos-test', 'key: nextest',
+                     "runner.environment == 'github-hosted'", 'cargo nextest run --locked --profile ci --workspace --no-run',
+                     'cargo clippy --locked --workspace --all-targets --all-features',
+                     'persist-credentials: false', 'ref: ${{ github.sha }}'):
+            self.assertIn(text, warm)
+        for event in ('merge_group', 'pull_request', 'refs/tags'):
+            self.assertNotIn(event, warm)
+        for name in ('gate', 'macos_check', 'macos_retry_plan'):
+            self.assertNotIn('macos_plain_cache', job(full, name))
+
+    def test_nightly_failures_open_or_update_the_tracker_issue(self):
+        report = job(workflow('ci.yml'), 'nightly_report')
+        for text in ('if: always()', 'needs: full_validation', 'trackNightly', 'requireValidatedCommit'):
+            self.assertIn(text, report)
+
     def test_pr_and_queue_consume_affected_plan(self):
         fixture = fixtures.WorkflowDispatchTests()
         for event in ('pull_request', 'merge_group'):
@@ -181,8 +200,15 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn(partition_runner(True), partition)
         self.assertIn('partition: [1, 2]', partition)
         self.assertIn('NILS_CLI_NEXTEST_PARTITION: count:${{ matrix.partition }}/2', partition)
-        self.assertIn('NILS_CLI_TEST_RUNNER: llvm-cov', partition)
-        self.assertIn("NILS_CLI_SKIP_PARTITION_REPORT: ${{ inputs.macos_partitions_only && '1' || '0' }}", partition)
+        # Only ordinary merge groups run plain nextest; every other event stays
+        # instrumented, so the 85% floor in test_macos keeps its coverage data.
+        plain = "inputs.macos_partitions_only && 'nextest' || 'llvm-cov'"
+        self.assertIn('NILS_CLI_TEST_RUNNER: ${{ ' + plain + ' }}', partition)
+        self.assertNotIn('NILS_CLI_TEST_RUNNER: llvm-cov', partition)
+        self.assertNotIn('SKIP_PARTITION_REPORT', partition)
+        self.assertIn('key: ${{ ' + plain + ' }}', partition)
+        self.assertIn("name: Nextest partition (${{ inputs.macos_partitions_only && 'plain' || 'instrumented' }})", partition)
+        self.assertIn('Cleanup coverage outputs (avoid bloating cache)', partition)
         self.assertNotIn('fail-under', partition)
         merge = job(full, 'test_macos')
         self.assertIn('needs: macos_check', merge)

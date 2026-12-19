@@ -7,9 +7,9 @@ on:
   pull_request:
   # A required merge queue runs every required check on its temporary merge
   # branch before landing the pull request. Linux consumes the combined-tree
-  # affected plan. Code groups run both instrumented macOS partitions
-  # with Clippy in partition 1. Prose-only groups skip macOS. Release
-  # candidates additionally run the full Linux and coverage lanes.
+  # affected plan. Ordinary code groups run both plain (uninstrumented) macOS
+  # partitions with Clippy in partition 1. Prose-only groups skip macOS. Release
+  # candidates additionally run the full Linux and instrumented macOS coverage lanes.
   merge_group:
   schedule:
     - cron: "23 5 * * *"

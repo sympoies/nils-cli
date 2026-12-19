@@ -190,7 +190,7 @@ is already complete.
 
 Local development defaults to changed-scope validation. Normal PRs run
 affected-scope Linux checks, with a full fallback when the planner cannot
-narrow scope. Code merge groups require both instrumented macOS partitions.
+narrow scope. Code merge groups require both macOS partitions (plain nextest for ordinary groups, instrumented for release candidates).
 Nightly, manual and release full validation also enforce the coverage floor.
 Run full validation locally for CI parity, release preparation, coverage
 maintenance, or debugging.
@@ -602,10 +602,12 @@ Notes:
 - `NILS_CLI_SKIP_DOCTESTS=1` skips that doc run in both the `nextest` and
   `llvm-cov` runner modes. The scoped checks honor it; it does not
   affect the trailing doc run of `--with-coverage`.
-- `NILS_CLI_NEXTEST_PARTITION=count:M/N` (with `llvm-cov`) runs only that
-  instrumented nextest partition and writes its LCOV report; no audit, script
-  test, fmt, clippy, doc test or floor runs. CI sets it on `test_macos_partition`
-  and merges the reports with `scripts/ci/merge-lcov.py`.
+- `NILS_CLI_NEXTEST_PARTITION=count:M/N` runs only that nextest partition; no
+  audit, script test, fmt, clippy, doc test or floor runs. With `nextest` it is a
+  plain run that writes no coverage data. With `llvm-cov` it is instrumented and
+  writes its LCOV report. CI sets it on `test_macos_partition`: `nextest` for
+  ordinary merge groups, `llvm-cov` otherwise, with the reports merged by
+  `scripts/ci/merge-lcov.py`.
 
 ### 3.4 Full coverage flow (CI gate / explicit local parity)
 
@@ -651,8 +653,10 @@ empty selection. PRs and prose-only merge groups skip this step.
 The required contexts are `test`,
 `test_containment`, and `cargo-deny (advisories + bans)`. Required `test` waits
 for the shared validation gate to accept the exact merge-group commit. That
-gate requires both instrumented macOS partitions, including Clippy in
-partition 1, for every non-prose or release group.
+gate requires both macOS partitions, including Clippy in
+partition 1, for every non-prose or release group. Ordinary groups run them
+plain; only release candidates and scheduled, manual and tag runs are
+instrumented and enforce the coverage floor.
 The maintainer applies the ruleset migration
 in the [delivery flow](delivery-and-releases.md). Full macOS has 75 minutes.
 See [the CI consumption contract](../specs/affected-scope-ci-consumption-v1.md)
