@@ -806,3 +806,257 @@ fn post_launch_failpoint_is_scoped_to_its_state_dir() {
 
     assert_eq!(receipt.map(|receipt| receipt.outcome).ok(), Some("ready"));
 }
+
+/// The structured idle listing the restarted provider earns after its wake
+/// Stop, fenced to the new incarnation at the accepted revision, exactly as
+/// the native sampler stores it.
+fn observe_restarted_idle(context: &CliContext, launch: &str, generation: u64) {
+    let dir = crate::session_dir(context, ID);
+    let activity: Value =
+        serde_json::from_slice(&fs::read(dir.join("activity.json")).unwrap()).unwrap();
+    fs::write(
+        dir.join("activity.shadow.json"),
+        json!({
+            "schema_version": "agent-session.activity-shadow.v1",
+            "runtime_id": launch,
+            "runtime_generation": generation,
+            "activity_revision": activity["state"]["revision"],
+            "observation": {
+                "observer_version": "claude-agents.v1",
+                "rule_id": "claude_agents_idle",
+                "observed_at": Timestamp::now().to_string(),
+                "projection": "waiting",
+                "disagrees": true,
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// After an in-place restart, the turn-end evidence of the NEW incarnation
+/// settles the activity phase; the session must not stay working while its
+/// pane is idle (sympoies/nils-cli#4238).
+#[test]
+fn a_restart_wake_turn_settles_from_the_new_incarnations_turn_end() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let context = context(tmp.path());
+    seed_exited_session(&context, tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let old_launch = running_session(&context, &tmux);
+    session_ready(&context, &old_launch);
+
+    // The relaunched provider reports readiness through its own SessionStart,
+    // so the restart returns a ready receipt for the new generation.
+    let watcher = on_relaunched_prompt(&context, tmp.path(), &old_launch);
+    let _receipt = restart(&context, &restart_args(&tmux, false, 30)).expect("idle restart");
+    watcher.join().unwrap();
+
+    let record = load_session_record(&context, ID).unwrap();
+    let runtime = record.runtime.as_ref().unwrap();
+    let new_launch = runtime.launch_id.clone();
+    assert_ne!(new_launch, old_launch);
+    let generation = runtime.generation;
+
+    // The retired incarnation's events must not settle the new one.
+    let stale = crate::activity::ingest_provider_hook_input(
+        &context,
+        AgentKind::Claude,
+        None,
+        crate::activity::ProviderHookInput {
+            id: ID,
+            runtime_id: &old_launch,
+            payload: &serde_json::to_vec(
+                &json!({"hook_event_name": "Stop", "session_id": CONVERSATION,
+                        "prompt_id": "stale", "stop_hook_active": false,
+                        "background_tasks": []}),
+            )
+            .unwrap(),
+            attention_authority: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(stale.code(), "runtime-id-mismatch");
+    let state = crate::activity::state_for_view(&context, &record).unwrap();
+    assert_eq!(state.phase, crate::activity::TurnPhase::Waiting);
+
+    // One mailbox wake: a tool turn without UserPromptSubmit, then its Stop.
+    let mut pre = json!({"hook_event_name": "PreToolUse", "session_id": CONVERSATION,
+                         "prompt_id": "wake"});
+    pre.as_object_mut().unwrap().extend(
+        json!({
+            "tool_name": "Bash", "tool_use_id": "wake-call",
+            "tool_input": {"command": "agent-session message read"},
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    claude_hook(&context, &new_launch, pre.clone());
+    let mut post = pre;
+    post["hook_event_name"] = json!("PostToolUse");
+    post["tool_response"] = json!({"stdout": "", "stderr": "", "interrupted": false});
+    claude_hook(&context, &new_launch, post);
+    claude_hook(
+        &context,
+        &new_launch,
+        json!({
+            "hook_event_name": "Stop", "session_id": CONVERSATION, "prompt_id": "wake",
+            "stop_hook_active": false, "background_tasks": [],
+        }),
+    );
+
+    let state = crate::activity::state_for_view(&context, &record).unwrap();
+    assert_eq!(
+        state.phase,
+        crate::activity::TurnPhase::Working,
+        "the wake turn stays open until its idle evidence arrives"
+    );
+
+    // The pane is idle now: the native sampler's evidence for the new
+    // incarnation lands, and the phase must settle from it.
+    observe_restarted_idle(&context, &new_launch, generation);
+    let state = crate::activity::state_for_view(&context, &record).unwrap();
+    assert_eq!(
+        state.phase,
+        crate::activity::TurnPhase::Waiting,
+        "phase stayed {:?} after the restart and a processed wake",
+        state.phase
+    );
+}
+
+/// Pin the provider CLI the shadow sampler queries: a `claude` stub that still
+/// answers the restart's version probe and serves the agents listing with the
+/// fixture conversation idle, exactly as a finished turn is listed.
+fn pin_idle_provider_listing(root: &Path) {
+    let listing = root.join("claude-agents.json");
+    fs::write(
+        &listing,
+        json!([{"sessionId": CONVERSATION, "status": "idle"}]).to_string(),
+    )
+    .unwrap();
+    let agent_bin = root.join("claude");
+    let script = format!(
+        "#!/bin/sh\n[ -n \"$STUB_PROBE\" ] && exit 0\ncase \"$*\" in\n  \"--version\") printf '9.9.9 (Fixture)\\n' ;;\n  \"agents --json\") exec cat {} ;;\n  *) exit 42 ;;\nesac\n",
+        listing.display()
+    );
+    fs::write(&agent_bin, script).unwrap();
+    fs::set_permissions(&agent_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    // Same warm-up as the shadow sampler's own test stubs: a just-written
+    // script can refuse its first exec, and the sampler must not race that.
+    nils_test_support::cmd::retry_executable_file_busy(|| {
+        std::process::Command::new(&agent_bin)
+            .env("STUB_PROBE", "1")
+            .status()
+    })
+    .unwrap();
+    // SAFETY: nextest runs each test in its own process, and no thread reads
+    // the provider binary pin before the sampler this test schedules starts.
+    unsafe { std::env::set_var("AGENT_SESSION_CLAUDE_BIN", &agent_bin) };
+}
+
+/// The same restart, wake and completed turn, but the idle proof arrives
+/// through the real shadow-sampling path the serve daemon drives —
+/// `annotate_for_view` scheduling one bounded sample against the provider
+/// listing — instead of a hand-written evidence file.
+/// (sympoies/nils-cli#4238)
+#[test]
+fn a_restart_wake_turn_settles_from_sampled_provider_idle() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let context = context(tmp.path());
+    seed_exited_session(&context, tmp.path());
+    pin_idle_provider_listing(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let old_launch = running_session(&context, &tmux);
+    session_ready(&context, &old_launch);
+
+    // The relaunched provider reports readiness through its own SessionStart,
+    // so the restart returns a ready receipt for the new generation.
+    let watcher = on_relaunched_prompt(&context, tmp.path(), &old_launch);
+    let _receipt = restart(&context, &restart_args(&tmux, false, 30)).expect("idle restart");
+    watcher.join().unwrap();
+
+    let record = load_session_record(&context, ID).unwrap();
+    let new_launch = record.runtime.as_ref().unwrap().launch_id.clone();
+    assert_ne!(new_launch, old_launch);
+
+    // One mailbox wake on the new incarnation: a tool turn without
+    // UserPromptSubmit, completed by its Stop.
+    let mut pre = json!({"hook_event_name": "PreToolUse", "session_id": CONVERSATION,
+                         "prompt_id": "wake"});
+    pre.as_object_mut().unwrap().extend(
+        json!({
+            "tool_name": "Bash", "tool_use_id": "wake-call",
+            "tool_input": {"command": "agent-session message read"},
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    claude_hook(&context, &new_launch, pre.clone());
+    let mut post = pre;
+    post["hook_event_name"] = json!("PostToolUse");
+    post["tool_response"] = json!({"stdout": "", "stderr": "", "interrupted": false});
+    claude_hook(&context, &new_launch, post);
+    claude_hook(
+        &context,
+        &new_launch,
+        json!({
+            "hook_event_name": "Stop", "session_id": CONVERSATION, "prompt_id": "wake",
+            "stop_hook_active": false, "background_tasks": [],
+        }),
+    );
+
+    let record = load_session_record(&context, ID).unwrap();
+    let state = crate::activity::state_for_view(&context, &record).unwrap();
+    assert_eq!(
+        state.phase,
+        crate::activity::TurnPhase::Working,
+        "the wake turn stays open until its idle evidence arrives"
+    );
+
+    // The serve daemon's next view poll finds the stored sample older than one
+    // sampler interval and schedules a fresh one; drive exactly that poll.
+    let dir = crate::session_dir(&context, ID);
+    let shadow = dir.join("activity.shadow.json");
+    let _ = fs::remove_file(&shadow);
+    crate::activity::shadow::annotate_for_view(
+        &context, &record, "running", &tmux, state, true, None,
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !shadow.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the sampler never stored an idle sample"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    let shadow_raw =
+        fs::read_to_string(&shadow).unwrap_or_else(|error| format!("<unreadable: {error}>"));
+    let state = crate::activity::state_for_view(&context, &record).unwrap();
+    assert_eq!(
+        state.phase,
+        crate::activity::TurnPhase::Waiting,
+        "phase stayed {:?} after the restart, the wake and a sampled idle listing; \
+         stored shadow: {shadow_raw}",
+        state.phase
+    );
+
+    // The delete guard's gates all read the settled state now: the evidence
+    // gate, the conversation-bound projection and the live listing.
+    assert_eq!(
+        crate::activity::pending::claude_unsettled(&context, &record),
+        Some(None),
+        "the delete guard's evidence gate must see the wake turn settled"
+    );
+    let bound = crate::activity::state_view::bound_claude_state(&context, &record)
+        .expect("a provider-session bound read");
+    assert_eq!(bound.phase, crate::activity::TurnPhase::Waiting);
+    assert!(bound.current_turn.is_none());
+    assert_eq!(
+        crate::activity::shadow::claude_agents::fresh_state_for(&record, None),
+        Ok(crate::activity::shadow::claude_agents::AgentState::Idle),
+        "the live listing must still report the conversation idle"
+    );
+}
