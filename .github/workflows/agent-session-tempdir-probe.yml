@@ -145,4 +145,7 @@ jobs:
         run: |
           TMPDIR="$(realpath -- "$RUNNER_TEMP")"
           export TMPDIR
-          bash scripts/ci/tempdir-leak-probe.sh -- -p nils-agent-session --retries 0
+          # --profile ci applies the #4711 terminal_wrap isolation
+          # (threads-required = "num-cpus") to the probe run; --retries 0 keeps
+          # the probe retry-free (#4767).
+          bash scripts/ci/tempdir-leak-probe.sh -- -p nils-agent-session --profile ci --retries 0
