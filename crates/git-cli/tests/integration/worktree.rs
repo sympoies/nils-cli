@@ -1860,7 +1860,17 @@ fn safe_removal_ignored_listing_is_bounded_and_the_record_restores() {
         fs::write(target.join("build").join(&name), b"x").unwrap();
     }
 
-    let result = fixture.remove("safe");
+    // Deleting 40k entries with `git worktree remove --force` runs under the
+    // fixed probe budget, which a slow hosted macOS runner can exhaust
+    // (dirty-checkout-timeout). Removal and restore run under the injected
+    // budget so the outcome does not depend on runner speed.
+    let budget = [LARGE_INDEX_PROBE_BUDGET];
+    let options = fixture.options(fixture.repo.path()).with_envs(&budget);
+    let result = run_with(
+        &fixture.harness.git_cli_bin(),
+        &["worktree", "remove", "safe", "--safe", "--format", "json"],
+        &options,
+    );
     assert_eq!(result.code, 0, "{}", result.stdout_text());
 
     // The record must read back through the bounded probe: an unbounded
@@ -1870,7 +1880,12 @@ fn safe_removal_ignored_listing_is_bounded_and_the_record_restores() {
         .as_str()
         .unwrap()
         .to_owned();
-    let restored = fixture.restore(&backup, None);
+    let restore_options = fixture.options(fixture.repo.path()).with_envs(&budget);
+    let restored = run_with(
+        &fixture.harness.git_cli_bin(),
+        &["worktree", "restore", &backup, "--format", "json"],
+        &restore_options,
+    );
     assert_eq!(restored.code, 0, "{}", restored.stdout_text());
     assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
 
@@ -2014,7 +2029,8 @@ fn write_large_tracked_tree(target: &Path, count: usize) {
 }
 
 /// The fixed product probe budget can expire on a slow hosted runner while a
-/// legitimate 36k-entry workload is preserved or restored (#4780). The test
+/// legitimate 36k-entry workload is preserved, removed or restored (#4780,
+/// #4965). The test
 /// injects the maximum accepted budget so its outcome is independent of
 /// runner speed; the product default and the clamp stay unchanged.
 const LARGE_INDEX_PROBE_BUDGET: (&str, &str) =
@@ -2167,7 +2183,9 @@ fn safe_removal_large_omission_set_uses_bounded_git_arguments() {
             "--format",
             "json",
         ],
-        &fixture.options(fixture.repo.path()),
+        &fixture
+            .options(fixture.repo.path())
+            .with_envs(&[LARGE_INDEX_PROBE_BUDGET]),
     );
     assert_eq!(result.code, 0, "{}", result.stdout_text());
     let receipt = parse_json(&result);
@@ -2188,7 +2206,14 @@ fn safe_removal_large_omission_set_uses_bounded_git_arguments() {
     );
 
     let backup = receipt["data"]["backup_ref"].as_str().unwrap();
-    let restored = fixture.restore(backup, None);
+    let restore_options = fixture
+        .options(fixture.repo.path())
+        .with_envs(&[LARGE_INDEX_PROBE_BUDGET]);
+    let restored = run_with(
+        &fixture.harness.git_cli_bin(),
+        &["worktree", "restore", backup, "--format", "json"],
+        &restore_options,
+    );
     assert_eq!(restored.code, 0, "{}", restored.stdout_text());
     assert_eq!(
         paths
