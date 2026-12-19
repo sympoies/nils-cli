@@ -121,8 +121,11 @@ mod prompt_scan;
 #[path = "serve_session_previews.rs"]
 mod session_previews;
 pub(crate) use session_previews::run_previews;
+#[path = "serve/history_resume.rs"]
+mod history_resume;
 #[path = "serve_remote_outbox.rs"]
 mod remote_outbox;
+use history_resume::history_resume_identity;
 #[path = "serve/resume_start.rs"]
 mod resume_start;
 use create_body::{CreateBody, create_body_lineage, validate_create_accounts};
@@ -4994,7 +4997,7 @@ async fn history_resume_handler_inner(
                 None,
             ));
         }
-        let restored = history_resume_identity(&context, &history)?;
+        let restored = history_resume_identity(&context, &machine, &history)?;
         match history.provider.as_str() {
             "dsh" => Err(history_resume_not_supported(
                 "DSH history resume is no longer supported",
@@ -5044,7 +5047,7 @@ async fn history_resume_handler_inner(
                         codex_usage_account: profile
                             .and_then(|profile| profile.codex_usage_account.clone()),
                         agent_args: Vec::new(),
-                        initial_lineage: create_body_lineage(&machine, None, None, None)?,
+                        initial_lineage: restored.lineage,
                         format: nils_common::cli_contract::OutputFormat::Json,
                     },
                 )
@@ -5060,49 +5063,6 @@ async fn history_resume_handler_inner(
         Ok(Err(error)) => envelope_err(error),
         Err(_) => join_err(),
     }
-}
-
-/// Managed identity a history resume restores.
-struct RestoredHistoryIdentity {
-    title_mode: crate::display_metadata::TitleMode,
-    /// The archived session id, when the archive recorded one and it is free.
-    id: Option<String>,
-    title_state: Option<crate::SessionTitleState>,
-}
-
-/// Refuse a conversation a live managed session already owns, so resume never
-/// gives one conversation two session ids, and restore the archived session id
-/// so peers addressing it keep reaching the conversation.
-fn history_resume_identity(
-    context: &CliContext,
-    history: &provider_history::HistorySession,
-) -> Result<RestoredHistoryIdentity, CliError> {
-    if let Some(live_id) = live_managed_session_for_history(context, &history.id) {
-        return Err(CliError::data(
-            "history-session-live",
-            "a live session already owns this conversation",
-            Some(json!({ "id": live_id })),
-        ));
-    }
-    let id = history
-        .archived_session_id
-        .clone()
-        .filter(|id| crate::validate_id(id).is_ok() && !crate::session_dir(context, id).exists());
-    // A title edited after its structured state was captured no longer renders
-    // from that state; restore the title alone rather than fail the resume.
-    let title_state = history.archived_title_state.clone().filter(|state| {
-        crate::canonicalize_structured_title_pair(
-            history.title.clone(),
-            history.title.is_some(),
-            state.clone(),
-        )
-        .is_ok()
-    });
-    Ok(RestoredHistoryIdentity {
-        id,
-        title_state,
-        title_mode: history.archived_title_mode,
-    })
 }
 
 fn live_managed_session_for_history(context: &CliContext, history_id: &str) -> Option<String> {

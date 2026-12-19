@@ -159,30 +159,36 @@ impl<'a> Origin<'a> {
     }
 
     fn start_with_account(&self, operation: &str, account: &str) -> Value {
+        self.start_with(operation, account, &[])
+    }
+
+    fn start_with(&self, operation: &str, account: &str, extra: &[&str]) -> Value {
+        let mut args = vec![
+            "--state-dir",
+            self.state.to_str().unwrap(),
+            "start",
+            "--agent",
+            "claude",
+            "--via-console",
+            "--machine",
+            "destination",
+            "--resume",
+            &self.fixture.proof.binding.provider_session_id,
+            "--move-id",
+            self.fixture.move_id(),
+            "--account",
+            account,
+            "--cwd",
+            self.fixture.cwd.to_str().unwrap(),
+            "--operation-id",
+            operation,
+            "--format",
+            "json",
+        ];
+        args.extend_from_slice(extra);
         run_resolved(
             "agent-session",
-            &[
-                "--state-dir",
-                self.state.to_str().unwrap(),
-                "start",
-                "--agent",
-                "claude",
-                "--via-console",
-                "--machine",
-                "destination",
-                "--resume",
-                &self.fixture.proof.binding.provider_session_id,
-                "--move-id",
-                self.fixture.move_id(),
-                "--account",
-                account,
-                "--cwd",
-                self.fixture.cwd.to_str().unwrap(),
-                "--operation-id",
-                operation,
-                "--format",
-                "json",
-            ],
+            &args,
             &CmdOptions::new()
                 .with_env_remove_prefix("AGENT_SESSION_")
                 .with_env("HOME", self.root.to_str().unwrap())
@@ -611,6 +617,21 @@ fn console_origin_retargeting_a_move_conflicts_without_reforwarding() {
         );
         assert_eq!(relay.traffic.lock().unwrap().posts.len(), 1);
         assert_eq!(f.launch_count(), 1);
+    });
+}
+
+#[test]
+fn console_origin_start_refuses_a_parent_before_any_relay_traffic() {
+    with_console_fixture(|f| {
+        let target = f.daemon(true, Some(&f.signers.allowlist), false);
+        let relay = Relay::spawn(&f, &target, Reply::Forward);
+        let origin = Origin::new(&f);
+        let _daemon = origin.daemon(Some(&relay.url));
+        let result = origin.start_with(OPERATION, "fixture-account", &["--parent", "other"]);
+        assert_eq!(result["error"]["code"], "resume-unsupported");
+        let traffic = relay.traffic.lock().unwrap();
+        assert_eq!((traffic.handshakes, traffic.posts.len()), (0, 0));
+        assert_eq!(f.launch_count(), 0);
     });
 }
 

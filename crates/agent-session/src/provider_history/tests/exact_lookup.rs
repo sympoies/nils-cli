@@ -47,6 +47,7 @@ fn exact_claude_id_survives_catalog_limit() {
             created_at: "2026-09-30T00:00:00Z".to_string(),
             updated_at: "2026-09-30T00:00:00Z".to_string(),
             archived_at: "2026-09-30T00:00:01Z".to_string(),
+            hierarchy: Default::default(),
         },
     )
     .unwrap()

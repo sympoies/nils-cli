@@ -124,6 +124,24 @@ when the walk reaches it, so a remote session two or more hops up is a `peer`.
 A start whose parent's derived depth is already 64 fails with
 `lineage-depth-exceeded` before anything is created.
 
+### Naming a parent at start
+
+`start --parent <SESSION>` names the new session's parent instead of the
+calling session. A parent on another machine is named with `--parent-machine`
+and `--parent-created-at` together. `--parent` conflicts with `--no-parent`.
+
+- An operator (no `AGENT_SESSION_ID`) may name any parent. The new session has
+  that parent, `opener: null` and `starter {"kind": "operator", "via": "cli"}`;
+  it does not inherit the parent's work.
+- Inside a managed session a start may name only that session itself, which
+  is what its start records anyway. Naming any other session fails with
+  `lineage-set-parent-forbidden` before anything is created. The same rule
+  applies to `start --via-console --parent`.
+- `--role` is checked against the final parent: a coordinator still needs a
+  root (`role-requires-root`).
+- A service console start may name a parent too; see
+  [the service console start](session-coordination-v1.md).
+
 ### Serve create
 
 `POST /sessions` accepts an optional `lineage` object, the caller's statement of
@@ -142,7 +160,8 @@ stores it after validating its shape:
 - `schema_version` is optional; when present it must be
   `agent-session.session-lineage.v2`.
 - A `session` start names its `opener`, and `parent` equal to it. A `console`
-  or `operator` start names neither.
+  or `operator` start names no opener, and may name a `parent` that an operator
+  or service chose.
 - `machine` is 1 to 64 printable ASCII bytes, `session_id` a valid session id,
   `session_created_at` an RFC 3339 timestamp, and `session_incarnation` 1 to
   128 printable ASCII bytes.
@@ -151,8 +170,7 @@ stores it after validating its shape:
   `lineage-invalid` before anything is created. The sender enforces the depth
   limit, because the target daemon cannot walk a remote chain.
 - Without `lineage` the session is a root with
-  `starter {"kind": "operator", "via": "http"}`. A session restored from
-  provider history is created the same way.
+  `starter {"kind": "operator", "via": "http"}`.
 - The stored lineage starts with `parent_revision: 0`.
 
 The create response's `session` echoes the stored `lineage` and `work`. A
@@ -181,6 +199,18 @@ source_incarnation)` and forwards both members in the target daemon's
 `POST /sessions` body. An aggregator that predates this contract drops unknown
 `session` members, so the child is then created as an HTTP operator root and
 the aggregator's own dispatcher mark stays the only parent link.
+
+## Resume
+
+A session that resumes another keeps its parent, its opener and its role.
+
+- **History resume.** Archiving a session records its `opener`, `parent` and
+  `role` in the history archive (`lineage {opener, parent}` and `role`). A
+  history resume restores them on the new record, with
+  `starter {"kind": "operator", "via": "http"}`. The new record has a new
+  `created_at`, so it is a different session from the one archived: the
+  children of the archived session are not moved to it. A coordinator role
+  with a parent fails with `role-requires-root`.
 
 ## Changing the parent
 

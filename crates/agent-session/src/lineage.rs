@@ -17,9 +17,14 @@ use std::path::Path;
 
 use crate::{CliContext, CliError, SessionRecord};
 
+mod archived;
 mod migrate;
+mod named_parent;
 mod set_parent;
+pub(crate) use archived::ArchivedLineage;
 pub use migrate::MigrateArgs;
+pub use named_parent::ParentArgs;
+pub(crate) use named_parent::{require_depth_under, require_relay_own};
 pub use set_parent::SetParentArgs;
 
 pub(crate) const LINEAGE_SCHEMA: &str = "agent-session.session-lineage.v2";
@@ -49,6 +54,7 @@ const LINEAGE_REVISION_CONFLICT: &str = "lineage-revision-conflict";
 const WORK_SET_FORBIDDEN: &str = "work-set-forbidden";
 const WORK_REVISION_CONFLICT: &str = "work-revision-conflict";
 const SESSION_HAS_LIVE_CHILDREN: &str = "session-has-live-children";
+const LINEAGE_SET_PARENT_FORBIDDEN: &str = "lineage-set-parent-forbidden";
 pub(crate) const WORK_SET_COMMAND: &str = "work-set";
 
 /// One session, as `(machine, session_id, session_created_at)`. The
@@ -420,6 +426,34 @@ impl LineageSeed {
         }
     }
 
+    /// A start that an operator or a service places under `parent`; nothing
+    /// opened it.
+    pub(crate) fn under(machine: &str, parent: SessionRef, kind: &str, via: &str) -> Self {
+        Self {
+            parent: Some(parent),
+            ..Self::root(machine, kind, via)
+        }
+    }
+
+    /// A history resume over HTTP that keeps the opener and parent of the
+    /// archived session it restores.
+    pub(crate) fn restored(
+        machine: &str,
+        opener: Option<SessionRef>,
+        parent: Option<SessionRef>,
+    ) -> Self {
+        Self {
+            opener,
+            parent,
+            ..Self::root(machine, STARTER_OPERATOR, VIA_HTTP)
+        }
+    }
+
+    /// The parent the new session records.
+    pub(crate) fn parent(&self) -> Option<&SessionRef> {
+        self.parent.as_ref()
+    }
+
     /// Whether the new session has a parent.
     pub(crate) fn has_parent(&self) -> bool {
         self.parent.is_some()
@@ -573,9 +607,9 @@ impl LineageSeed {
         };
         let opener = input.opener.map(checked).transpose()?;
         let parent = input.parent.map(checked).transpose()?;
-        if opener.is_some() != parented || parent != opener {
+        if opener.is_some() != parented || (parented && parent != opener) {
             return Err(lineage_invalid(
-                "a session start names its opener as its parent; a console or operator start names neither",
+                "a session start names its opener as its parent; a console or operator start names no opener and at most a parent",
             ));
         }
         Ok(Self {
@@ -601,6 +635,37 @@ pub(crate) fn resolve_cli_start(
     role: Option<&str>,
     work: &WorkRequest,
 ) -> Result<(crate::InitialLineage, Option<String>), CliError> {
+    resolve_cli_start_named(context, no_parent, &ParentArgs::default(), role, work)
+}
+
+/// [`resolve_cli_start`] for a start that may name its parent (`--parent`).
+pub(crate) fn resolve_cli_start_named(
+    context: &CliContext,
+    no_parent: bool,
+    named_parent: &ParentArgs,
+    role: Option<&str>,
+    work: &WorkRequest,
+) -> Result<(crate::InitialLineage, Option<String>), CliError> {
+    if let Some(named) = named_parent.resolve(context)? {
+        // An operator places the session anywhere; a managed session only
+        // under itself, which is what its own start records.
+        if crate::non_empty_env("AGENT_SESSION_ID").is_some() {
+            let (initial, warning) = resolve_cli_start(context, false, role, work)?;
+            let resolved = initial.seed.parent().filter(|_| warning.is_none());
+            named_parent::require_own(&named, resolved)?;
+            return Ok((initial, None));
+        }
+        let machine = crate::board::machine_identity(None, context);
+        return Ok((
+            crate::InitialLineage {
+                seed: named_parent::operator_seed(context, &machine, named)?,
+                origin: crate::origin::cli(context),
+                work: work.resolve(None),
+                role: None,
+            },
+            None,
+        ));
+    }
     let machine = crate::board::machine_identity(None, context);
     let root = || crate::InitialLineage {
         seed: LineageSeed::root(&machine, STARTER_OPERATOR, VIA_CLI),
@@ -705,6 +770,60 @@ fn checked_ref(reference: SessionRef) -> Result<SessionRef, CliError> {
         return Err(lineage_invalid("a lineage session reference is invalid"));
     }
     Ok(reference)
+}
+
+/// `name` as a session reference: a local session resolves to its exact
+/// identity, its own `lineage.machine` label and its current incarnation; a
+/// session on another machine is named with both `machine` and `created_at`.
+fn named_ref(
+    context: &CliContext,
+    name: &str,
+    machine: Option<&str>,
+    created_at: Option<&str>,
+) -> Result<SessionRef, CliError> {
+    crate::validate_id(name)?;
+    if let (Some(machine), Some(created_at)) = (machine, created_at) {
+        return checked_ref(SessionRef {
+            machine: machine.to_string(),
+            session_id: name.to_string(),
+            session_created_at: created_at.to_string(),
+            session_incarnation: None,
+        });
+    }
+    let record = crate::load_session_record(context, name)?;
+    Ok(SessionRef::of(&own_machine(context, &record), &record))
+}
+
+/// A session reference a request names, such as a service start's `parent`:
+/// `{machine, session_id, session_created_at}` with an optional
+/// `session_incarnation`, and nothing else.
+pub(crate) fn parent_from_request(value: &Value) -> Result<SessionRef, CliError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        machine: String,
+        session_id: String,
+        session_created_at: String,
+        #[serde(default)]
+        session_incarnation: Option<String>,
+    }
+    let input: Input = serde_json::from_value(value.clone())
+        .map_err(|_| lineage_invalid("parent must be {machine, session_id, session_created_at}"))?;
+    checked_ref(SessionRef {
+        machine: input.machine,
+        session_id: input.session_id,
+        session_created_at: input.session_created_at,
+        session_incarnation: input.session_incarnation,
+    })
+}
+
+/// The derived depth of the session `reference` names, when this state
+/// directory holds it; a session that does not resolve here counts as a root.
+fn depth_of(context: &CliContext, reference: &SessionRef) -> u32 {
+    crate::load_session_record(context, &reference.session_id)
+        .ok()
+        .filter(|record| record.created_at == reference.session_created_at)
+        .map_or(0, |record| ancestors(context, &record).len() as u32)
 }
 
 fn launch_id(record: &SessionRecord) -> Option<&str> {
@@ -1255,6 +1374,13 @@ mod tests {
         assert_eq!(
             LineageSeed::from_create_json("host-b", &value).unwrap(),
             seed
+        );
+
+        // An operator or service start may name a parent that opened nothing.
+        let placed = LineageSeed::under("host-b", parent.clone(), STARTER_CONSOLE, VIA_CONSOLE);
+        assert_eq!(
+            LineageSeed::from_create_json("host-b", &placed.to_create_json()).unwrap(),
+            placed
         );
 
         let root = LineageSeed::root("host-b", STARTER_CONSOLE, VIA_CONSOLE);

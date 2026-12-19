@@ -391,6 +391,7 @@ pub(super) async fn create_handler_inner(
         },
         agent_profile: None,
         no_parent: false,
+        parent: Default::default(),
         forge_initiator: None,
         attest_role: false,
         role: None,
