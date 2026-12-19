@@ -301,9 +301,14 @@ pub(super) fn ensure<R: BackendRunner>(
     );
     let reproduction = format!("Test-only evidence reproduced: {digest}");
     let prefix = "Test changes confirmed: sha256:";
+    let marker = format!("Test changes confirmed: {digest}");
     let mut confirmed = false;
     let mut skew = None;
-    for line in report.lines() {
+    // First report line that carries the current confirmation inside other
+    // text; the strict line parse skips it, so the refusal can name the
+    // near miss instead of only printing the expected standalone line.
+    let mut near_miss = None;
+    for (index, line) in report.lines().enumerate() {
         let Some((line_digest, version)) = strip_list_marker(line.trim())
             .strip_prefix(prefix)
             .and_then(|line| line.split_once(" (forge-cli "))
@@ -315,6 +320,9 @@ pub(super) fn ensure<R: BackendRunner>(
                         .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
             })
         else {
+            if near_miss.is_none() && line.contains(&marker) {
+                near_miss = Some(index + 1);
+            }
             continue;
         };
         if detector_version::of_release(version) == Some(detector_version::CURRENT) {
@@ -353,11 +361,20 @@ pub(super) fn ensure<R: BackendRunner>(
         } else {
             String::new()
         };
+        let placement_hint = "\nThe confirmation must be on its own line: only a leading `- ` or `* ` is allowed, and nothing else may be on that line.";
+        let near_miss_hint = near_miss
+            .filter(|_| !confirmed)
+            .map(|line| {
+                format!(
+                    "\nFound the current digest inside other text on line {line}; publish the confirmation on its own line."
+                )
+            })
+            .unwrap_or_default();
         return Err(error(
             "test_changes_unconfirmed",
             "the designated independent reviewer must confirm the declared test changes in the published passing report",
             Some(format!(
-                "{confirmation}{evidence_hint}\nRead-only pre-review preview: `forge-cli pr review-handoff test-changes {number} --expected-head {head}`. Review every declared/allowlisted change and publish the required confirmation in the designated review report. Confirmation expires when the head, base, diff, declaration or evidence changes."
+                "{confirmation}{evidence_hint}{placement_hint}{near_miss_hint}\nRead-only pre-review preview: `forge-cli pr review-handoff test-changes {number} --expected-head {head}`. Review every declared/allowlisted change and publish the required confirmation in the designated review report. Confirmation expires when the head, base, diff, declaration or evidence changes."
             )),
         ));
     }

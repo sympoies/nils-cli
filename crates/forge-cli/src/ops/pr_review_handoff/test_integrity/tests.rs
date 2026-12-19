@@ -455,6 +455,38 @@ fn wrong_digest_and_detector_skew_inside_list_items_do_not_confirm() {
 }
 
 #[test]
+fn near_miss_confirmations_report_their_placement_and_line() {
+    let patch = assertion_patch();
+    let metadata = subject(HEAD, BASE, BODY);
+    let confirmed = confirmation(&patch, BASE, HEAD, BODY);
+    let (marker, version) = confirmed
+        .split_once(" (forge-cli ")
+        .map(|(marker, rest)| (marker.to_string(), format!(" (forge-cli {rest}")))
+        .expect("confirmation carries its version");
+    // The three observed near-miss shapes: the current digest is present but
+    // embedded in other text on the line, so the strict line parse skips it.
+    let shapes = [
+        format!("- Evidence reviewed: {marker} (three declared reasons checked; see rows)"),
+        format!("- Evidence reviewed: {marker}{version}; the three declared reasons are covered"),
+        format!("- Test changes: three rows reviewed; no assertion weakened. {marker}{version}"),
+    ];
+    for (index, shape) in shapes.iter().enumerate() {
+        let report = format!("# Review report\n\n- Lens verdict: pass\n{shape}\n");
+        let error = admit(metadata.clone(), metadata.clone(), &patch, &report).unwrap_err();
+        assert_eq!(error.kind(), "test_changes_unconfirmed");
+        let diagnostic = format!("{error:?}");
+        assert!(
+            diagnostic.contains("on its own line"),
+            "shape {index}: placement hint missing: {diagnostic}"
+        );
+        assert!(
+            diagnostic.contains("inside other text on line 4"),
+            "shape {index}: near-miss diagnostic missing: {diagnostic}"
+        );
+    }
+}
+
+#[test]
 fn single_list_marker_boundary_rejects_other_prefix_forms() {
     let patch = assertion_patch();
     let metadata = subject(HEAD, BASE, BODY);
