@@ -264,7 +264,7 @@ fn agy_acp_model_tracks_the_selected_id_and_refreshes_from_the_bound_transcript(
         serde_json::to_value(&views[0]).unwrap()["model"],
         "fixture-neon-high"
     );
-    let logs = h.root.join(
+    let logs = h.home().join(
         ".gemini/antigravity-cli/brain/f9bff36a-8b35-4a34-8be3-706623580c78/.system_generated/logs",
     );
     std::fs::create_dir_all(&logs).unwrap();

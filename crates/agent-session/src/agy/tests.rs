@@ -256,7 +256,7 @@ has_fields '"method":"initialize"' '"clientCapabilities":{}' || exit 12
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake-agy","version":"fixture-version"}}}'
 IFS= read -r line || exit 13
 has_fields '"method":"session/new"' '"mcpServers":[]' || exit 14
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"f9bff36a-8b35-4a34-8be3-706623580c78","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]},"configOptions":[{"id":"model","type":"select","currentValue":"fixture-default","options":[{"value":"fixture-configured"}]}]}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"f9bff36a-8b35-4a34-8be3-706623580c78","modes":{"currentModeId":"plan","availableModes":[{"id":"default"},{"id":"plan"}]},"configOptions":[{"id":"model","type":"select","currentValue":"fixture-default","options":[{"value":"fixture-configured"}]}]}}'
 IFS= read -r line || exit 17
 has_fields '"method":"session/set_config_option"' '"configId":"model"' '"value":"fixture-configured"' || exit 18
 printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"fixture-configured"}]}}'
