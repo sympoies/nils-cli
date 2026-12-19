@@ -621,14 +621,23 @@ fn console_origin_retargeting_a_move_conflicts_without_reforwarding() {
 }
 
 #[test]
-fn console_origin_start_refuses_a_parent_before_any_relay_traffic() {
+fn console_origin_start_refuses_every_lineage_flag_before_any_relay_traffic() {
     with_console_fixture(|f| {
         let target = f.daemon(true, Some(&f.signers.allowlist), false);
         let relay = Relay::spawn(&f, &target, Reply::Forward);
         let origin = Origin::new(&f);
         let _daemon = origin.daemon(Some(&relay.url));
-        let result = origin.start_with(OPERATION, "fixture-account", &["--parent", "other"]);
-        assert_eq!(result["error"]["code"], "resume-unsupported");
+        for extra in [
+            &["--parent", "other"][..],
+            &["--no-parent"],
+            &["--role", "steward"],
+        ] {
+            let result = origin.start_with(OPERATION, "fixture-account", extra);
+            assert_eq!(
+                result["error"]["code"], "resume-move-lineage-from-source",
+                "{extra:?}"
+            );
+        }
         let traffic = relay.traffic.lock().unwrap();
         assert_eq!((traffic.handshakes, traffic.posts.len()), (0, 0));
         assert_eq!(f.launch_count(), 0);

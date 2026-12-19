@@ -547,6 +547,25 @@ pub(crate) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
     Ok(view)
 }
 
+/// A moved session keeps the source's parent, opener and role, so a
+/// `--move-id` start refuses every flag that would set them, on the
+/// destination-local start and on the Console client alike.
+pub(crate) fn refuse_lineage_flags(args: &cli::StartArgs) -> Result<(), CliError> {
+    if args.no_parent
+        || args.parent.parent.is_some()
+        || args.role.is_some()
+        || args.forge_initiator.is_some()
+        || args.attest_role
+    {
+        return Err(CliError::usage(
+            "resume-move-lineage-from-source",
+            "a resume-move keeps the source session's parent, opener and role; --parent, --no-parent, --role, --forge-initiator and --attest-role do not apply",
+            None,
+        ));
+    }
+    Ok(())
+}
+
 fn admission_request<'a>(
     args: &'a cli::StartArgs,
     host: &'a str,
@@ -561,19 +580,7 @@ fn admission_request<'a>(
     if args.via_console || !args.agent_args.is_empty() {
         return Err(unsupported());
     }
-    // A moved session keeps the source's parent, opener and role.
-    if args.no_parent
-        || args.parent.parent.is_some()
-        || args.role.is_some()
-        || args.forge_initiator.is_some()
-        || args.attest_role
-    {
-        return Err(CliError::usage(
-            "resume-move-lineage-from-source",
-            "a resume-move keeps the source session's parent, opener and role; --parent, --no-parent, --role and --forge-initiator do not apply",
-            None,
-        ));
-    }
+    refuse_lineage_flags(args)?;
     if args
         .id
         .as_ref()
