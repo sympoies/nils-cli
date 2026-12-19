@@ -61,7 +61,7 @@ fn service_reads_federated_view_and_reports_unavailable_machine() {
     assert!(records.iter().any(|record| record["machine"] == MACHINE));
     assert!(records.iter().any(|record| record["machine"] == "host-b"));
     records[0]["lineage"] = child_lineage();
-    for field in ["parent", "opener"] {
+    for field in ["parent", "effective_parent", "root"] {
         records[0]["lineage"][field] = Value::Null;
     }
     let mut result = view();
@@ -84,7 +84,7 @@ fn service_reads_federated_view_and_reports_unavailable_machine() {
         body["data"]["board"]["machines"].as_array().unwrap().len(),
         2
     );
-    for field in ["parent", "opener"] {
+    for field in ["parent", "effective_parent", "root"] {
         assert!(body["data"]["board"]["records"][0]["lineage"][field].is_null());
     }
     result["machines"][1]["available"] = json!(false);

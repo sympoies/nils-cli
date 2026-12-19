@@ -86,7 +86,7 @@ The list/command session view exposes `origin: {"parent": null}` and
 lowercase ASCII letters/digits, single hyphen or dot separators, alphanumeric
 ends. Invalid values return `workspace-invalid` with a fix-it command. Resume
 and account handoff preserve both fields. See the
-[session record contract](../specs/session-lineage-work-v2.md#origin-and-workspace)
+[session record contract](../specs/session-lineage-work-v1.md#origin-and-workspace)
 for cross-host inheritance and nullable JSON details.
 
 ## Operator-attested launch role
@@ -114,7 +114,7 @@ is immutable. No attested-role field means no operator-attested authority.
 This uses the existing same-OS-user trusted-launcher boundary. It does not
 defend against a same-user process deliberately removing its managed environment,
 replacing the broker executable, or modifying the private registry. It provides
-no credential isolation. See the [launch-context contract](../specs/session-lineage-work-v2.md#forge-launch-context).
+no credential isolation. See the [launch-context contract](../specs/session-lineage-work-v1.md#forge-launch-context).
 
 ## New managed record from a provider conversation
 

@@ -396,8 +396,9 @@ fn attested_create_persists_broker_identity_and_fences_exact_retry() {
     assert_eq!(session["role"], "steward");
     assert_eq!(session["lineage"]["forge_context"], launch);
     assert_eq!(session["lineage"]["parent"], Value::Null);
-    assert_eq!(session["lineage"]["opener"], Value::Null);
-    assert_eq!(session["lineage"]["machine"], MACHINE);
+    assert_eq!(session["lineage"]["depth"], 0);
+    assert_eq!(session["lineage"]["root"]["machine"], MACHINE);
+    assert_eq!(session["lineage"]["root"]["session_id"], "fixture-steward");
     assert_eq!(
         session["lineage"]["starter"],
         json!({"kind": "console", "via": "console"})

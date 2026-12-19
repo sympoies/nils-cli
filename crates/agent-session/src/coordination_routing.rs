@@ -260,7 +260,6 @@ pub(crate) fn command_format(command: &Command) -> OutputFormat {
         },
         Command::Lineage(args) => match &args.command {
             cli::LineageCommand::Adopt(args) => args.format,
-            cli::LineageCommand::Migrate(args) => args.format,
         },
         Command::Work(args) => match &args.command {
             cli::WorkCommand::Set(args) => args.format,

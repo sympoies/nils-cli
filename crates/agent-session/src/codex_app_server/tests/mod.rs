@@ -315,6 +315,7 @@ pub(super) fn record_with_runtime(id: &str, socket: &Path) -> SessionRecord {
         extra: BTreeMap::new(),
         lineage: None,
         work: None,
+        lineage_adoption: None,
         role: None,
         resume_sidecar_extra: BTreeMap::new(),
     }
@@ -7733,6 +7734,7 @@ async fn exercise_unix_control_projects_live_failure_and_acknowledges_exact_turn
         extra: BTreeMap::new(),
         lineage: None,
         work: None,
+        lineage_adoption: None,
         role: None,
         resume_sidecar_extra: BTreeMap::new(),
     };

@@ -7684,6 +7684,11 @@ async fn create_stores_and_echoes_the_stated_lineage_and_work() {
         "session_created_at": "2026-10-01T00:00:00Z",
         "session_incarnation": "parent-launch"
     });
+    let root = json!({
+        "machine": "host-a",
+        "session_id": "root-session",
+        "session_created_at": "2026-09-30T00:00:00Z"
+    });
     let work = json!({
         "program": {"provider": "github", "repository": "example-org/program-tracker", "number": 44},
         "issues": [{"provider": "github", "repository": "Sympoies/nils-cli", "number": 2032}],
@@ -7696,9 +7701,10 @@ async fn create_stores_and_echoes_the_stated_lineage_and_work() {
             "lineage-child",
             json!({
                 "lineage": {
-                    "schema_version": "agent-session.session-lineage.v2",
-                    "opener": parent,
+                    "schema_version": "agent-session.session-lineage.v1",
                     "parent": parent,
+                    "root": root,
+                    "depth": 2,
                     "starter": {"kind": "session", "via": "console"}
                 },
                 "work": work,
@@ -7708,11 +7714,11 @@ async fn create_stores_and_echoes_the_stated_lineage_and_work() {
     .await;
     assert_eq!(status, StatusCode::OK, "body={body}");
     let expected_lineage = json!({
-        "schema_version": "agent-session.session-lineage.v2",
+        "schema_version": "agent-session.session-lineage.v1",
         "machine": MACHINE,
-        "opener": parent,
         "parent": parent,
-        "parent_revision": 0,
+        "root": root,
+        "depth": 2,
         "starter": {"kind": "session", "via": "console"},
         "budget": null
     });
@@ -7755,7 +7761,7 @@ async fn create_stores_and_echoes_the_stated_lineage_and_work() {
             "domain-parented",
             json!({
                 "role":"domain-coordinator", "lineage": {
-                    "opener":parent, "parent":parent,
+                    "parent":parent, "root":root, "depth":1,
                     "starter":{"kind":"session", "via":"console"}
                 }
             }),
@@ -7785,11 +7791,15 @@ async fn create_stores_and_echoes_the_stated_lineage_and_work() {
     assert_eq!(
         session["lineage"],
         json!({
-            "schema_version": "agent-session.session-lineage.v2",
+            "schema_version": "agent-session.session-lineage.v1",
             "machine": MACHINE,
-            "opener": null,
             "parent": null,
-            "parent_revision": 0,
+            "root": {
+                "machine": MACHINE,
+                "session_id": "lineage-root",
+                "session_created_at": session["created_at"]
+            },
+            "depth": 0,
             "starter": {"kind": "operator", "via": "http"},
             "budget": null
         })
@@ -7820,8 +7830,9 @@ async fn create_stores_and_echoes_the_stated_lineage_and_work() {
             json!({
                 "role": "coordinator",
                 "lineage": {
-                    "opener": parent,
                     "parent": parent,
+                    "root": root,
+                    "depth": 1,
                     "starter": {"kind": "session", "via": "console"}
                 }
             }),
@@ -7838,7 +7849,7 @@ async fn create_stores_and_echoes_the_stated_lineage_and_work() {
             "role-root-lineage",
             json!({
                 "role": "coordinator",
-                "lineage": {"starter": {"kind": "operator", "via": "console"}}
+                "lineage": {"depth": 0, "starter": {"kind": "operator", "via": "console"}}
             }),
         ),
     )
@@ -7851,7 +7862,7 @@ async fn create_stores_and_echoes_the_stated_lineage_and_work() {
         ("bad-role-type", json!({"role": 7}), "role-invalid"),
         (
             "bad-lineage",
-            json!({"lineage": {"opener": null, "parent": parent,
+            json!({"lineage": {"parent": parent, "root": null, "depth": 1,
                     "starter": {"kind": "session", "via": "console"}}}),
             "lineage-invalid",
         ),
@@ -7896,12 +7907,12 @@ async fn create_refuses_untrusted_forge_context_before_session_creation() {
     for (id, lineage) in [
         (
             "forged-root",
-            json!({"starter":{"kind":"operator","via":"http"},
+            json!({"depth":0,"starter":{"kind":"operator","via":"http"},
                 "forge_context":{"initiator":"operator","role":"reviewer","attested_role":"reviewer"}}),
         ),
         (
             "forged-child",
-            json!({"opener":reference,"parent":reference,
+            json!({"depth":1,"parent":reference,"root":reference,
                 "starter":{"kind":"session","via":"console"},
                 "forge_context":{"initiator":"operator","role":"reviewer","attested_role":"reviewer"}}),
         ),
@@ -12473,8 +12484,9 @@ async fn display_metadata_preserves_immutable_forge_role_binding() {
         original.role = role.map(str::to_string);
         original.lineage = Some(
             serde_json::from_value(json!({
-                "schema_version":"agent-session.session-lineage.v2", "machine":MACHINE,
-                "opener":null, "parent":null,
+                "schema_version":"agent-session.session-lineage.v1", "machine":MACHINE,
+                "parent":null, "root":{"machine":MACHINE,"session_id":original.id,
+                    "session_created_at":original.created_at}, "depth":0,
                 "starter":{"kind":"operator","via":"cli"},
                 "forge_context":{"initiator":"operator","role":role}
             }))
@@ -12510,15 +12522,8 @@ async fn display_metadata_preserves_immutable_forge_role_binding() {
             launch
         );
         assert!(
-            crate::lineage::LineageSeed::child_of(
-                &st.context,
-                MACHINE,
-                MACHINE,
-                &record,
-                "session",
-                "cli",
-            )
-            .is_ok()
+            crate::lineage::LineageSeed::child_of(MACHINE, MACHINE, &record, "session", "cli")
+                .is_ok()
         );
 
         // The same role and mode-only edits remain legal on bound sessions.
@@ -12552,15 +12557,8 @@ async fn display_metadata_preserves_immutable_forge_role_binding() {
             launch
         );
         assert!(
-            crate::lineage::LineageSeed::child_of(
-                &st.context,
-                MACHINE,
-                MACHINE,
-                &updated,
-                "session",
-                "cli",
-            )
-            .is_ok()
+            crate::lineage::LineageSeed::child_of(MACHINE, MACHINE, &updated, "session", "cli")
+                .is_ok()
         );
         request["expected_revision"] = json!(1);
         let before_noop = fs::read(&path).unwrap();
@@ -12590,8 +12588,8 @@ async fn display_metadata_domain_coordinator_requires_root_without_writing() {
             "session_created_at":"2000-01-01T00:00:00Z"});
     record.lineage = Some(
         serde_json::from_value(json!({
-            "schema_version":"agent-session.session-lineage.v2", "machine":MACHINE,
-            "opener":reference, "parent":reference,
+            "schema_version":"agent-session.session-lineage.v1", "machine":MACHINE,
+            "parent":reference, "root":reference, "depth":1,
             "starter":{"kind":"session","via":"cli"}
         }))
         .unwrap(),
@@ -16047,9 +16045,10 @@ async fn delete_and_archive_refuse_a_session_with_children_unless_orphaned() {
                 "session_created_at": created_at,
             });
             record["lineage"] = json!({
-                "schema_version": "agent-session.session-lineage.v2",
-                "opener": parent,
+                "schema_version": "agent-session.session-lineage.v1",
                 "parent": parent,
+                "root": parent,
+                "depth": 1,
                 "starter": {"kind": "session", "via": "cli"},
                 "budget": null,
             });
@@ -16140,9 +16139,10 @@ async fn delete_and_archive_refuse_a_session_with_children_unless_orphaned() {
         "session_created_at": "2000-01-01T00:00:00Z",
     });
     record["lineage"] = json!({
-        "schema_version": "agent-session.session-lineage.v2",
-        "opener": parent,
+        "schema_version": "agent-session.session-lineage.v1",
         "parent": parent,
+        "root": parent,
+        "depth": 1,
         "starter": {"kind": "session", "via": "cli"},
         "budget": null,
     });
@@ -21382,6 +21382,7 @@ fn test_record(id: &str, tmux_session: &str) -> crate::SessionRecord {
         extra: std::collections::BTreeMap::new(),
         lineage: None,
         work: None,
+        lineage_adoption: None,
         role: None,
         resume_sidecar_extra: std::collections::BTreeMap::new(),
     }

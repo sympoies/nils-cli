@@ -1,4 +1,4 @@
-//! Session lineage and work references (`docs/specs/session-lineage-work-v2.md`)
+//! Session lineage and work references (`docs/specs/session-lineage-work-v1.md`)
 //! through the CLI: a start inside a managed session records it as parent and
 //! inherits its program and issues.
 
@@ -149,11 +149,11 @@ fn start_records_the_calling_session_as_parent_and_inherits_its_work() {
     assert_eq!(
         root["lineage"],
         json!({
-            "schema_version": "agent-session.session-lineage.v2",
+            "schema_version": "agent-session.session-lineage.v1",
             "machine": MACHINE,
-            "opener": null,
             "parent": null,
-            "parent_revision": 0,
+            "root": session_ref(&root, false),
+            "depth": 0,
             "starter": {"kind": "operator", "via": "cli"},
             "budget": null,
         })
@@ -180,11 +180,11 @@ fn start_records_the_calling_session_as_parent_and_inherits_its_work() {
     assert_eq!(
         child["lineage"],
         json!({
-            "schema_version": "agent-session.session-lineage.v2",
+            "schema_version": "agent-session.session-lineage.v1",
             "machine": MACHINE,
-            "opener": session_ref(&root, true),
             "parent": session_ref(&root, true),
-            "parent_revision": 0,
+            "root": session_ref(&root, false),
+            "depth": 1,
             "starter": {"kind": "session", "via": "cli"},
             "budget": null,
         })
@@ -199,7 +199,7 @@ fn start_records_the_calling_session_as_parent_and_inherits_its_work() {
         })
     );
 
-    // A grandchild names its own opener and replaces only the dimension it names.
+    // A grandchild keeps the root and replaces only the dimension it names.
     let child_launch = child["runtime"]["launch_id"].as_str().unwrap().to_string();
     fixture.started(
         "lineage-grandchild",
@@ -208,7 +208,8 @@ fn start_records_the_calling_session_as_parent_and_inherits_its_work() {
     );
     let grandchild = fixture.record("lineage-grandchild");
     assert_eq!(grandchild["lineage"]["parent"], session_ref(&child, true));
-    assert_eq!(grandchild["lineage"]["opener"], session_ref(&child, true));
+    assert_eq!(grandchild["lineage"]["root"], session_ref(&root, false));
+    assert_eq!(grandchild["lineage"]["depth"], 2);
     assert_eq!(
         grandchild["work"],
         json!({
@@ -228,7 +229,7 @@ fn start_records_the_calling_session_as_parent_and_inherits_its_work() {
     );
     let new_root = fixture.record("lineage-new-root");
     assert_eq!(new_root["lineage"]["parent"], Value::Null);
-    assert_eq!(new_root["lineage"]["opener"], Value::Null);
+    assert_eq!(new_root["lineage"]["root"], session_ref(&new_root, false));
     assert_eq!(new_root["lineage"]["starter"]["kind"], "operator");
     assert!(new_root.get("work").is_none(), "{new_root}");
     fixture.started(
@@ -237,7 +238,7 @@ fn start_records_the_calling_session_as_parent_and_inherits_its_work() {
         Some(("lineage-child", child_launch.as_str())),
     );
     let no_work = fixture.record("lineage-no-work");
-    assert_eq!(no_work["lineage"]["parent"], session_ref(&child, true));
+    assert_eq!(no_work["lineage"]["depth"], 2);
     assert!(no_work.get("work").is_none(), "{no_work}");
 }
 
@@ -256,7 +257,8 @@ fn run_records_the_calling_session_as_parent_like_start() {
     assert_eq!(output.code, 0, "stderr={}", output.stderr_text());
     let child = fixture.record("run-child");
     assert_eq!(child["lineage"]["parent"], session_ref(&parent, true));
-    assert_eq!(child["lineage"]["opener"], session_ref(&parent, true));
+    assert_eq!(child["lineage"]["root"], session_ref(&parent, false));
+    assert_eq!(child["lineage"]["depth"], 1);
     assert_eq!(
         child["lineage"]["starter"],
         json!({"kind": "session", "via": "cli"})
@@ -281,13 +283,14 @@ fn a_child_reuses_the_machine_label_its_parent_was_created_under() {
     let path = Path::new(&fixture.state).join("sessions/label-parent/session.json");
     let mut parent = fixture.record("label-parent");
     parent["lineage"]["machine"] = json!("daemon-label");
+    parent["lineage"]["root"]["machine"] = json!("daemon-label");
     fs::write(&path, serde_json::to_vec(&parent).expect("record")).expect("write record");
     let launch = parent["runtime"]["launch_id"].as_str().unwrap().to_string();
     fixture.started("label-child", &[], Some(("label-parent", launch.as_str())));
     let child = fixture.record("label-child");
     assert_eq!(child["lineage"]["machine"], "daemon-label");
     assert_eq!(child["lineage"]["parent"]["machine"], "daemon-label");
-    assert_eq!(child["lineage"]["opener"]["machine"], "daemon-label");
+    assert_eq!(child["lineage"]["root"]["machine"], "daemon-label");
 }
 
 #[test]
@@ -309,7 +312,7 @@ fn start_never_guesses_a_parent_that_does_not_resolve() {
         );
         let record = fixture.record(id);
         assert_eq!(record["lineage"]["parent"], Value::Null, "{id}");
-        assert_eq!(record["lineage"]["opener"], Value::Null, "{id}");
+        assert_eq!(record["lineage"]["depth"], 0, "{id}");
         assert_eq!(
             record["lineage"]["starter"],
             json!({"kind": "operator", "via": "cli"})
@@ -363,7 +366,7 @@ fn error_code(output: &CmdOutput) -> Value {
 }
 
 #[test]
-fn lineage_adopt_changes_the_parent_and_keeps_the_opener() {
+fn lineage_adopt_records_a_steward_and_keeps_the_original_parent() {
     let fixture = Fixture::new();
     fixture.started("adopt-parent", &[], None);
     let parent = fixture.record("adopt-parent");
@@ -371,21 +374,21 @@ fn lineage_adopt_changes_the_parent_and_keeps_the_opener() {
     fixture.started("adopt-child", &[], Some(("adopt-parent", launch.as_str())));
     fixture.started("adopt-steward", &[], None);
     let steward = fixture.record("adopt-steward");
-    let opener = fixture.record("adopt-child")["lineage"]["opener"].clone();
+    let lineage_before = fixture.record("adopt-child")["lineage"].clone();
 
     let output = fixture.operator(&["lineage", "adopt", "adopt-child", "--by", "adopt-steward"]);
     assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
     let body = output.stdout_json();
     assert_eq!(body["schema_version"], "cli.agent-session.lineage-adopt.v1");
     let mut steward_ref = session_ref(&steward, true);
-    assert_eq!(body["data"]["lineage"]["parent"], steward_ref);
-    assert_eq!(body["data"]["lineage"]["parent_revision"], 1);
+    assert_eq!(body["data"]["lineage_adoption"]["adopted_by"], steward_ref);
+    assert_eq!(body["data"]["lineage_adoption"]["revision"], 1);
+    assert_eq!(body["data"]["effective_parent"], steward_ref);
     let child = fixture.record("adopt-child");
-    assert_eq!(child["lineage"]["parent"], steward_ref);
-    assert_eq!(child["lineage"]["opener"], opener);
-    assert_eq!(opener, session_ref(&parent, true));
+    assert_eq!(child["lineage"], lineage_before);
+    assert_eq!(child["lineage_adoption"]["adopted_by"], steward_ref);
 
-    // The parent revision fences concurrent changes.
+    // The adoption revision fences concurrent stewards.
     let output = fixture.operator(&[
         "lineage",
         "adopt",
@@ -402,7 +405,7 @@ fn lineage_adopt_changes_the_parent_and_keeps_the_opener() {
         1
     );
 
-    // The list view carries the changed parent.
+    // The list view carries the adoption; a never-adopted session has none.
     let output = fixture.operator(&["list"]);
     let list = output.stdout_json();
     let sessions = list["data"].as_array().expect("sessions");
@@ -413,7 +416,11 @@ fn lineage_adopt_changes_the_parent_and_keeps_the_opener() {
             .unwrap_or_else(|| panic!("{id} listed"))
             .clone()
     };
-    assert_eq!(view("adopt-child")["lineage"], child["lineage"]);
+    assert_eq!(
+        view("adopt-child")["lineage_adoption"],
+        child["lineage_adoption"]
+    );
+    assert!(view("adopt-steward").get("lineage_adoption").is_none());
 
     // A steward on another machine is named by its full identity: machine and
     // creation time together.
@@ -460,16 +467,17 @@ fn lineage_adopt_changes_the_parent_and_keeps_the_opener() {
         "session_created_at": "2026-10-01T00:00:00Z",
     });
     assert_eq!(
-        output.stdout_json()["data"]["lineage"]["parent"],
+        output.stdout_json()["data"]["lineage_adoption"]["adopted_by"],
         steward_ref
     );
 
-    // The original parent can be named again.
-    let output = fixture.operator(&["lineage", "adopt", "adopt-child", "--by", "adopt-parent"]);
+    // Clearing the steward makes the original parent effective again.
+    let output = fixture.operator(&["lineage", "adopt", "adopt-child", "--clear"]);
     assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
     let data = &output.stdout_json()["data"];
-    assert_eq!(data["lineage"]["parent"], session_ref(&parent, true));
-    assert_eq!(data["lineage"]["parent_revision"], 3);
+    assert_eq!(data["lineage_adoption"]["adopted_by"], Value::Null);
+    assert_eq!(data["lineage_adoption"]["revision"], 3);
+    assert_eq!(data["effective_parent"], session_ref(&parent, true));
 
     let output = fixture.operator(&["lineage", "adopt", "adopt-child", "--by", "adopt-child"]);
     assert_eq!(output.code, 64, "stdout={}", output.stdout_text());
@@ -486,14 +494,6 @@ fn lineage_adopt_changes_the_parent_and_keeps_the_opener() {
     assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
     let output = fixture.operator(&["lineage", "adopt", "adopt-steward", "--by", "adopt-child"]);
     assert_eq!(error_code(&output), "lineage-invalid");
-
-    // Clearing the parent makes the session a root; its opener stays.
-    let output = fixture.operator(&["lineage", "adopt", "adopt-child", "--clear"]);
-    assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
-    let data = &output.stdout_json()["data"];
-    assert_eq!(data["lineage"]["parent"], Value::Null);
-    assert_eq!(data["lineage"]["parent_revision"], 5);
-    assert_eq!(data["lineage"]["opener"], opener);
 }
 
 #[test]
@@ -620,7 +620,7 @@ fn work_set_replaces_named_dimensions_under_a_revision_fence() {
 }
 
 #[test]
-fn delete_refuses_a_session_whose_children_remain() {
+fn delete_refuses_a_session_whose_effective_children_remain() {
     let fixture = Fixture::new();
     fixture.started("guard-parent", &[], None);
     let parent = fixture.record("guard-parent");
@@ -715,7 +715,7 @@ fn delete_refuses_a_session_whose_children_remain() {
             .exists()
     );
 
-    // After the child gets a new parent, the new parent is the one guarded.
+    // After a steward adopts the child, the steward is the one guarded.
     let output = fixture.operator(&["lineage", "adopt", "guard-child", "--by", "guard-steward"]);
     assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
     let output = delete("guard-steward", &[]);
@@ -756,7 +756,7 @@ fn start_role_marks_a_coordinator_and_is_never_inherited() {
     );
     let child = fixture.record("role-child");
     assert!(child.get("role").is_none(), "{child}");
-    assert_eq!(child["lineage"]["parent"]["session_id"], "role-coordinator");
+    assert_eq!(child["lineage"]["depth"], 1);
 
     // A coordinator may also be started with a parent: succession starts one
     // with --no-parent --role coordinator.
@@ -902,7 +902,9 @@ fn session_started_root_keeps_the_launch_initiator_only_with_a_role() {
     let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     record["role"] = json!("steward");
     record["lineage"] = json!({
-        "schema_version":"agent-session.session-lineage.v2", "machine":"launch-source", "opener":null, "parent":null, "starter":{"kind":"operator", "via":"cli"},
+        "schema_version":"agent-session.session-lineage.v1", "parent":null,
+        "root":{"machine":"launch-source", "session_id":"alpha", "session_created_at":record["created_at"]},
+        "depth":0, "starter":{"kind":"operator", "via":"cli"},
         "forge_context":{"initiator":"operator", "role":"steward", "attested_role":"steward"}
     });
     write_private_json(&path, &record);
@@ -966,9 +968,6 @@ fn session_started_root_keeps_the_launch_initiator_only_with_a_role() {
         json!({"initiator":"operator","role":"coordinator"})
     );
 }
-
-#[path = "lineage/migrate.rs"]
-mod migrate;
 
 #[path = "lineage/operator_rules.rs"]
 mod operator_rules;

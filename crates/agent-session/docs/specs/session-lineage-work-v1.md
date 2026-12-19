@@ -1,66 +1,62 @@
-# Session Lineage And Work V2
+# Session Lineage And Work V1
 
 ## Status and ownership
 
 - Status: implementation contract for `agent-session` session lineage and
   work references.
-- Schema: `agent-session.session-lineage.v2` for the `lineage` object; `work`
+- Schema: `agent-session.session-lineage.v1` for the `lineage` object; `work`
   is an unversioned member of `agent-session.session.v1`.
 - Owner: `nils-agent-session`.
-- Compatibility: a record whose `lineage` is not v2 does not load. The one-time
-  [`lineage migrate`](#migration) converts v1 records; see its
-  [rollout order](#rollout-order). A record created before lineage
-  existed has no `lineage` and still loads.
-- Design: sympoies/nils-cli#2032, sections 1 and 2, and its role amendment;
-  the single mutable parent of sympoies/nils-cli#4836.
+- Compatibility: additive to `agent-session.session.v1`. Both members are
+  optional typed fields of `sessions/<id>/session.json`, so older readers keep
+  them through the record's unknown-key passthrough, and a record created
+  before this contract has neither.
+- Design: sympoies/nils-cli#2032, sections 1 and 2, and its role amendment.
 
-Every managed session records **which session is responsible for it now**
-(`lineage.parent`), **which session started it** (`lineage.opener`), and
-**which program and issues it works on** (`work`). Readers such as
-`agent-session list`, the serve session view, the session board, and
-dispatchers read them from the shared record instead of keeping their own
-registries.
+Every managed session records **who started it** (`lineage`) and **which
+program and issues it works on** (`work`). Readers such as `agent-session
+list`, the serve session view, the session board, and dispatchers read them
+from the shared record instead of keeping their own registries.
 
 Lineage describes session relationships and grants no general session access.
 The authenticated [title-writer rule](session-display-metadata-v1.md#managed-cli-title-writers)
-uses the parent and the derived root for title updates only.
+uses existing launch parent/root and adoption references for title updates only.
 Knowing a selector or relationship does not authenticate the writer.
 
 ## Session references
 
-A reference to a session carries `(machine, session_id, session_created_at)`:
+A session is identified across machines by
+`(machine, session_id, session_created_at)`:
 
 ```json
 {"machine": "host-a", "session_id": "85a7…", "session_created_at": "2026-10-01T05:25:45.981481421Z"}
 ```
 
-- **Identity is `(session_id, session_created_at)`.** Two references name the
-  same session only when both match. A session that comes back under an old id
-  with a new creation time, as a history resume does, is a different session:
-  it is not the parent, root or owner its id used to name.
-- `machine` is a location hint, never part of a match. It is the label of the
-  machine the session runs on, resolved the same way the board and `list`
-  resolve it: `serve --machine`, then `AGENT_SESSION_MACHINE`, then `--host` /
-  `AGENT_SESSION_HOST`, then the short hostname. On a console start it is the
-  caller daemon's federation machine.
+- `machine` is the label of the machine the session runs on, resolved the same
+  way the board and `list` resolve it: `serve --machine`, then
+  `AGENT_SESSION_MACHINE`, then `--host` / `AGENT_SESSION_HOST`, then the short
+  hostname. On a console start it is the caller daemon's federation machine.
 - A start inside a managed session labels the parent reference and the child
   with the parent's own `lineage.machine`, the label the parent's creator used,
   even when `serve --machine` differs from the hostname. Only a parent without
   lineage falls back to the starting process's label.
-- A `parent` or `opener` reference may also carry `session_incarnation`, the
-  runtime's `launch_id` when it was recorded. It is kept for audit only and
-  never takes part in a match, so a parent that restarts or switches accounts
-  (same id, new `launch_id`) keeps its children.
+- A `parent` reference may also carry `session_incarnation`, the parent
+  runtime's `launch_id` when the child was started. It is kept for audit only
+  and never takes part in a match, so a parent that restarts or switches
+  accounts (same id, new `launch_id`) keeps its children.
+- A `root` reference never carries an incarnation.
 
 ## `lineage`
 
+Written once when the record is created; it does not change afterwards.
+
 ```json
 "lineage": {
-  "schema_version": "agent-session.session-lineage.v2",
+  "schema_version": "agent-session.session-lineage.v1",
   "machine": "host-b",
-  "opener": {"machine": "host-a", "session_id": "85a7…", "session_created_at": "…", "session_incarnation": "…"},
-  "parent": {"machine": "host-a", "session_id": "9c2e…", "session_created_at": "…", "session_incarnation": "…"},
-  "parent_revision": 1,
+  "parent": {"machine": "host-a", "session_id": "85a7…", "session_created_at": "…", "session_incarnation": "…"},
+  "root":   {"machine": "host-a", "session_id": "3f1c…", "session_created_at": "…"},
+  "depth": 2,
   "starter": {"kind": "session", "via": "console"},
   "budget": null
 }
@@ -69,40 +65,20 @@ A reference to a session carries `(machine, session_id, session_created_at)`:
 | Field | Meaning |
 | --- | --- |
 | `machine` | The label of the machine this session runs on, as its creator resolved it. |
-| `opener` | The managed session that ran the start, or `null` for a console, operator or HTTP start. Written once; nothing changes it. |
-| `parent` | The session responsible for this one now, or `null` for a root. A start sets it to the opener; only a [parent change](#changing-the-parent) moves it. |
-| `parent_revision` | `0` when created; incremented by every parent change. The compare-and-set fence of a parent change. |
+| `parent` | The session that started this one, or `null` for a root. |
+| `root` | The topmost ancestor. A root names itself. |
+| `depth` | `0` for a root, otherwise the parent's depth plus one; at most 64. |
 | `starter.kind` | `session` (started from inside a managed session), `console` (a browser create in Agent Console), or `operator` (a shell or HTTP caller with no managed parent, and every intentional new root). |
 | `starter.via` | `cli`, `console` (relayed through Agent Console), or `http` (a direct `POST /sessions`). |
-| `budget` | Reserved for the subtree budget of the admission contract; always `null`. |
+| `budget` | Reserved for the subtree budget of the admission contract; always `null` in v1. |
 
-A session with `starter.kind` `session` always has an opener; a `console` or
-`operator` session never does.
+`root` and `depth` are stored, not derived. Ancestors can be deleted, leave the
+closed-session ledger, or run on an unreachable host, so walking the chain at
+read time is unreliable. Readers derive the tree from `parent` edges and group
+by `root`.
 
-### Derived root and depth
-
-Root and depth are not stored. A reader walks parents: from a session, follow
-`parent` to the local record with the same `(session_id, session_created_at)`,
-and repeat. The walk ends at a `null` parent, at a reference that does not
-resolve on this machine (a session on another machine, or one that is gone or
-was replaced under its id), or after 64 steps, so a cycle on disk cannot hang
-a reader.
-
-- **Depth** is the number of references walked; `0` for a root.
-- **Root** is the last reference walked, or the session itself when it has no
-  parent. When an ancestor's record is gone, the root is the topmost ancestor
-  this machine can still reach.
-
-The 64-deep limit is checked on the machine that starts or moves a session,
-over the chain that machine can walk. A chain that crosses machines is not
-bounded as a whole: each machine counts only its own part, so a chain that
-alternates between machines can grow past 64. Readers stay safe because every
-walk stops after 64 steps. Checking a chain across machines belongs to the
-aggregator that sees every machine (the federated board) before it changes a
-parent.
-
-Mailbox sender relations follow the same walk: a sender is an `ancestor` only
-when the walk reaches it, so a remote session two or more hops up is a `peer`.
+A session with `starter.kind` `session` always has a parent; a
+`console` or `operator` session never does.
 
 ### Plain CLI start and run
 
@@ -113,16 +89,18 @@ when the walk reaches it, so a remote session two or more hops up is a `peer`.
    `starter {"kind": "operator", "via": "cli"}`.
 2. Inside a managed session, the command resolves `AGENT_SESSION_ID` in its
    own state directory and requires `AGENT_SESSION_RUNTIME_ID` to equal that
-   session's current `launch_id`. On success the caller is both the opener and
-   the parent, and `starter {"kind": "session", "via": "cli"}`.
+   session's current `launch_id`. On success the caller is the parent: `root`
+   is the parent's `root` (or the parent itself when the parent has no
+   lineage), `depth` is the parent's plus one, and
+   `starter {"kind": "session", "via": "cli"}`.
 3. When the id does not resolve (for example after `ssh` to another host, or
    with a foreign state directory) or the runtime id does not match, the
    command never guesses. It records an operator root and prints one line to
    stderr: `warning: AGENT_SESSION_ID <id> … starting a new root session
    without a parent`. The JSON on stdout is unchanged.
 
-A start whose parent's derived depth is already 64 fails with
-`lineage-depth-exceeded` before anything is created.
+A start whose parent is already 64 deep fails with `lineage-depth-exceeded`
+before anything is created.
 
 ### Serve create
 
@@ -132,28 +110,28 @@ stores it after validating its shape:
 
 ```json
 {
-  "schema_version": "agent-session.session-lineage.v2",
-  "opener": {"machine": "…", "session_id": "…", "session_created_at": "…", "session_incarnation": "…"},
+  "schema_version": "agent-session.session-lineage.v1",
   "parent": {"machine": "…", "session_id": "…", "session_created_at": "…", "session_incarnation": "…"},
+  "root": {"machine": "…", "session_id": "…", "session_created_at": "…"},
+  "depth": 2,
   "starter": {"kind": "session", "via": "console"}
 }
 ```
 
 - `schema_version` is optional; when present it must be
-  `agent-session.session-lineage.v2`.
-- A `session` start names its `opener`, and `parent` equal to it. A `console`
-  or `operator` start names neither.
+  `agent-session.session-lineage.v1`.
+- A `session` start names `parent` and `root` with `depth`
+  1 to 64. A `console` or `operator` start names neither, with `depth` 0; the
+  daemon then makes the session its own root.
 - `machine` is 1 to 64 printable ASCII bytes, `session_id` a valid session id,
   `session_created_at` an RFC 3339 timestamp, and `session_incarnation` 1 to
-  128 printable ASCII bytes.
-- Unknown keys (including the v1 `root` and `depth`), an unknown
-  `starter.kind` or `starter.via`, or an inconsistent shape fail with HTTP 400
-  `lineage-invalid` before anything is created. The sender enforces the depth
-  limit, because the target daemon cannot walk a remote chain.
+  128 printable ASCII bytes. An incarnation on `root` is dropped.
+- Unknown keys, an unknown `starter.kind` or `starter.via`, or an inconsistent
+  shape fail with HTTP 400 `lineage-invalid` (a `depth` over 64:
+  `lineage-depth-exceeded`) before anything is created.
 - Without `lineage` the session is a root with
   `starter {"kind": "operator", "via": "http"}`. A session restored from
   provider history is created the same way.
-- The stored lineage starts with `parent_revision: 0`.
 
 The create response's `session` echoes the stored `lineage` and `work`. A
 caller that sent `lineage` and gets no `session.lineage` back is talking to a
@@ -166,12 +144,14 @@ daemon older than this contract.
 The daemon route has already authenticated the caller's exact incarnation, so
 it computes the child's lineage from the caller's own record:
 
-- By default the caller is the opener and the parent:
-  `(federation machine, caller id, caller created_at, caller launch_id)`, the
-  depth limit as for a CLI start, and
+- By default the caller is the parent:
+  `parent = (federation machine, caller id, caller created_at, caller
+  launch_id)`, `root` and `depth` as for a CLI start, and
   `starter {"kind": "session", "via": "console"}`.
 - With `--no-parent` the child is a new root:
-  `opener: null, parent: null, starter {"kind": "operator", "via": "console"}`.
+  `parent: null, root: null, depth: 0,
+  starter {"kind": "operator", "via": "console"}`. The target daemon names the
+  child as its own root.
 
 The daemon puts the result in the relayed `session` object as `lineage`, in the
 create-body shape above, together with the resolved `work`. A `lineage` or
@@ -182,11 +162,21 @@ source_incarnation)` and forwards both members in the target daemon's
 `session` members, so the child is then created as an HTTP operator root and
 the aggregator's own dispatcher mark stays the only parent link.
 
-## Changing the parent
+## Adoption
 
-`parent` is the only lineage fact that changes. A later steward, for example a
-successor dispatcher that takes over its predecessor's open children, becomes
-the parent; `opener` keeps who started the session.
+`lineage` stays the historical fact. A later steward, for example a successor
+dispatcher that takes over its predecessor's open children, is recorded
+separately in `lineage_adoption`:
+
+```json
+"lineage_adoption": {
+  "adopted_by": {"machine": "host-a", "session_id": "9c2e…", "session_created_at": "…", "session_incarnation": "…"},
+  "revision": 1,
+  "updated_at": "…"
+}
+```
+
+Readers use `effective_parent = lineage_adoption.adopted_by ?? lineage.parent`.
 
 ```bash
 agent-session lineage adopt <CHILD> --by <SESSION> [--if-revision N]
@@ -194,95 +184,28 @@ agent-session lineage adopt <CHILD> --by <SESSION> --by-machine <MACHINE> --by-c
 agent-session lineage adopt <CHILD> --clear [--if-revision N]
 ```
 
-- The command runs on the child's machine and changes only the child's record,
-  under its record lock. A child without lineage fails with `lineage-invalid`.
+- The command runs on the child's machine and changes only the child's record.
 - `--by` names a session in this state directory, recorded with its exact
   identity, its own `lineage.machine` label, and its current incarnation. A
-  parent on another machine is named with `--by-machine` and
+  steward on another machine is named with `--by-machine` and
   `--by-created-at` together; either one alone is a usage error, because a
   remote creation time cannot be looked up locally.
-- `--clear` sets the parent to `null`: the child becomes a root.
-- Each change increments `parent_revision`. With `--if-revision N`, a revision
-  other than `N` fails with `lineage-revision-conflict` and
-  `details.current_revision`.
-- A change cannot create a loop: when the new parent is local, the command
-  follows parents up from it through this state directory (at most 64 hops)
-  and fails with `lineage-invalid` if it reaches the child, including the
-  child itself. A remote parent ends the walk.
+- `--clear` removes the steward, so the original parent is effective again.
+- Each change increments `revision`. With `--if-revision N`, a revision other
+  than `N` (0 when the child was never adopted) fails with
+  `lineage-revision-conflict` and `details.current_revision`.
+- Adoption cannot create a loop: when the steward is local, the command
+  follows effective parents up from the steward through this state directory
+  (at most 64 hops) and fails with `lineage-invalid` if it reaches the child,
+  including the child itself. A remote steward ends the walk.
 - **Authorization.** Inside a managed session (`AGENT_SESSION_ID` set) the
   caller authenticates with its capability (`coordination-unauthorized`
-  otherwise) and may only name itself, through its local record, as the new
-  parent; naming another session, any remote session, or clearing the parent
-  fails with `lineage-adopt-forbidden`. A caller outside any managed session is
-  an operator and may do either.
-- The result (`cli.agent-session.lineage-adopt.v1`) carries `session_id` and
-  the new `lineage`.
-
-## Migration
-
-```bash
-agent-session lineage migrate --dry-run [--format json]
-agent-session lineage migrate [--format json]
-```
-
-`--dry-run` reports how every record in this state directory converts from v1
-to v2, and writes nothing. The command reads raw session JSON, because a v1
-record no longer loads, and is the only reader of the v1 shape. Each v1 record
-converts as:
-
-- `parent := lineage_adoption.adopted_by ?? lineage.parent`;
-- `opener := lineage.parent`;
-- `parent_revision := lineage_adoption.revision`, or `0` without an adoption;
-- `root`, `depth` and `lineage_adoption` are removed, and `schema_version`
-  becomes `agent-session.session-lineage.v2`.
-
-The result (`cli.agent-session.lineage-migrate.v1`) carries:
-
-| Field | Meaning |
-| --- | --- |
-| `dry_run` | Whether nothing was written. |
-| `backup_dir` | Where the original files were copied, or `null` when nothing was written. |
-| `migrated` | `{session_id, parent, opener, parent_revision}` per converted record, by session id. |
-| `unchanged` | Session ids already v2, or without lineage. |
-| `skipped` | `{session_id, reason}` per record that cannot convert: `unreadable`, `unknown-lineage-schema`, `adoption-without-lineage` (an adoption on a record created before lineage existed), or `invalid-record`. A skipped record is left as it is. |
-| `violations` | `{session_id, rule}` per rule the converted state breaks: `role-requires-root` (a coordinator or domain coordinator with a parent) and `parent-cycle` (a local parent chain that returns to the session). Violations are reported, never repaired. |
-| `closed_ledger_migrated` | How many retained records of the [closed-session ledger](session-board-v1.md) carry the v1 board lineage projection. Each converts as `parent := effective_parent ?? parent`, `opener := parent`, `parent_revision := 0` (the adoption revision was never projected), with `effective_parent`, `root` and `depth` removed. |
-
-Without `--dry-run` the command converts the records:
-
-1. It first copies every record it will change, byte for byte, to
-   `<state>/lineage-migrate-backup/<UTC time>/sessions/<id>/session.json`
-   (directories `0700`, files `0600`). If any copy fails, it stops with
-   `lineage-migrate-backup-failed` before writing anything. Backups are never
-   removed automatically.
-2. It then rewrites each record under its record lock. A record whose bytes
-   changed after it was backed up is left as it is and reported in `skipped`
-   as `changed-during-migration`.
-3. It copies the closed-session ledger to `<backup>/board/closed-ledger.json`
-   and converts its retained records, both under the ledger lock.
-
-The command exits with `lineage-migrate-incomplete` (data class, exit 65), with
-the full result in `details`, when any record is skipped as
-`unknown-lineage-schema`, `invalid-record` or `changed-during-migration`:
-those records still do not load. `unreadable` and `adoption-without-lineage`
-records are reported but do not fail the run, because neither blocks loading
-the records it converted.
-
-A second run finds every record already v2 and changes nothing: `migrated` is
-empty, `closed_ledger_migrated` is `0`, and `backup_dir` is `null`. An interrupted run is finished by running it
-again.
-
-### Rollout order
-
-A daemon of the previous version cannot load a converted record, and keeps
-writing v1 records that this version refuses. Convert a machine with no
-daemon running:
-
-1. Stop the agent-session daemons on the machine.
-2. Install this version.
-3. Run `agent-session lineage migrate --dry-run --format json`, review it, then
-   run `agent-session lineage migrate --format json` until it exits 0.
-4. Start the daemons.
+  otherwise) and may only name itself, through its local record, as the
+  steward; naming another steward, any remote steward, or clearing one fails
+  with `lineage-adopt-forbidden`. A caller outside any
+  managed session is an operator and may do either.
+- The result (`cli.agent-session.lineage-adopt.v1`) carries `session_id`, the
+  unchanged `lineage`, the new `lineage_adoption`, and `effective_parent`.
 
 ## Closing a parent
 
@@ -292,7 +215,7 @@ enforce it:
 - `agent-session delete <ID>`, `DELETE /sessions/{id}`, and
   `POST /sessions/{id}/archive` fail with `session-has-live-children` (data exit
   class; HTTP 409) while any session in this state directory, live or stopped,
-  has the closing session as its parent. `details.children` lists
+  has the closing session as its effective parent. `details.children` lists
   them as `{machine, session_id, session_created_at}` and `details.scope` is
   `local`. Nothing is closed.
 - `delete --orphan-children`, `?orphan_children=true`, or the archive body's
@@ -300,8 +223,9 @@ enforce it:
   `children` member, `{"scope": "local", "orphaned": [...]}`, records the
   children the caller acknowledged orphaning; it is present, with an empty
   `orphaned`, on every guarded delete or archive.
-- A child matches on `(session_id, session_created_at)` of its parent. The
-  machine label is not compared.
+- A child matches on `(session_id, session_created_at)` of its effective
+  parent. The machine label is not compared, because local children name their
+  parent with the label of whichever process started them.
 - The check is `local`: children on other machines (started with
   `start --via-console --machine`) are not seen. A global check through the
   board relay follows when board records carry lineage.
@@ -366,7 +290,7 @@ object as `work` and stores it with `revision: 1`; unknown keys fail with
 
 ### Updating work
 
-Work moves under its own revision, independently of the parent.
+Work moves; lineage does not.
 
 ```bash
 agent-session work set <ID> [--program R | --clear-program] [--issue R]... [--clear-issues] --if-revision N
@@ -434,8 +358,8 @@ null. A `--no-parent` start or console root from a managed session preserves
 the authenticated initiator only when the new root carries a role; a role-less
 root started by a managed session has no launch binding. A bound root without a
 role therefore always comes from a non-session launcher, which consumers may
-treat as the human-launch shape. Parent changes and resume do not replace this
-launch context.
+treat as the human-launch shape. Adoption and resume do not replace this launch
+context.
 
 A trusted non-session operator launcher may additionally pass `--attest-role`
 with both `--forge-initiator ID` and `--role ROLE`. This records `attested_role`
@@ -445,7 +369,7 @@ on existing bindings and on ordinary launches. Direct local attestation
 from a managed caller returns `role-attestation-forbidden`, including with
 `--no-parent`. Console can sponsor an independently authorized
 [attested root](console-attested-create-v1.md). Resume cannot request new
-attestation. Parent changes, display metadata and resume preserve the original
+attestation. Adoption, display metadata and resume preserve the original
 provenance.
 
 Every ordinary managed launch clears `attested_role`, including local and
@@ -490,7 +414,7 @@ forge binding.
 metadata-only authenticated projection, with envelope
 `cli.agent-session.broker-identity.v1` and data schema
 `agent-session.forge-binding.v1`. It returns exact current session/incarnation,
-creation time, the derived root and current parent references, initiator, role, and optional
+creation time, original root/parent references, initiator, role, and optional
 `attested_role`. Consumers requiring a privileged role must check `attested_role`,
 not the ordinary role, board labels, titles, or environment assertions. Capability,
 registry readiness and heartbeat are required. A managed caller's session and
@@ -501,9 +425,9 @@ launcher under the same operating-system user, rather than credential isolation.
 ## Read surfaces
 
 The session view (`agent-session list --format json`, `GET /sessions`, and the
-start and create results) carries the stored `lineage`, `work`, and `role`
-unchanged. Each is absent on records that have none; readers treat an absent
-`role` as null.
+start and create results) carries the stored `lineage`, `work`,
+`lineage_adoption`, and `role` unchanged. Each is absent on records that have
+none; readers treat an absent `role` as null.
 
 ## Failure codes
 
@@ -515,12 +439,12 @@ unchanged. Each is absent on records that have none; readers treat an absent
 | `role-invalid` | usage / 400 | A malformed role identifier or non-string role. |
 | `role-requires-root` | usage / 400 | A `role` on a start that has a parent, or an attested Console create that supplies caller lineage or lacks explicit root intent. |
 | `lineage-parent-mismatch` | usage / 400 | The console edge found `lineage.parent` differing from the relaying session. `console_start` forwards it, with `role-invalid`, `lineage-invalid` and `work-ref-invalid`, as a usage error. |
-| `lineage-depth-exceeded` | usage | A start whose parent's derived depth is already 64. |
+| `lineage-depth-exceeded` | usage / 400 | A start deeper than 64. |
 | `lineage-revision-conflict` | data | `lineage adopt --if-revision` does not match. |
-| `lineage-adopt-forbidden` | data | A managed session names a parent other than itself, or clears one. |
+| `lineage-adopt-forbidden` | data | A managed session names a steward other than itself, or clears one. |
 | `work-revision-conflict` | data | `work set --if-revision` does not match. |
 | `work-set-forbidden` | data | A managed session sets another session's work. |
-| `session-has-live-children` | data / 409 | A delete or archive of a session that local sessions name as their parent, without `--orphan-children`. |
+| `session-has-live-children` | data / 409 | A delete or archive of a session that local sessions name as their effective parent, without `--orphan-children`. |
 
 ## Origin and workspace
 

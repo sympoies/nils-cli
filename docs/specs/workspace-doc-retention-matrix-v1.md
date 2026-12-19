@@ -131,7 +131,7 @@ because BSD-style `-path` lets `*` cross slash boundaries.
 - `crates/agent-session/docs/specs/session-context-usage-v1.md`
 - `crates/agent-session/docs/specs/session-metrics-v1.md`
 - `crates/agent-session/docs/specs/session-coordination-v1.md`
-- `crates/agent-session/docs/specs/session-lineage-work-v2.md`
+- `crates/agent-session/docs/specs/session-lineage-work-v1.md`
 - `crates/agent-session/docs/specs/session-maintenance-v1.md`
 - `crates/agent-session/docs/specs/session-maintenance-v2.md`
 - `crates/agent-session/docs/specs/session-notices-v1.md`

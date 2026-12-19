@@ -46,7 +46,9 @@ fn fixture(root: &Path) -> std::path::PathBuf {
     let session = state.join("sessions/recipient/session.json");
     let mut record: Value = serde_json::from_slice(&fs::read(&session).unwrap()).unwrap();
     record["lineage"] = json!({
-        "schema_version":"agent-session.session-lineage.v2", "machine":"fixture", "opener":null, "parent":null, "starter":{"kind":"operator", "via":"cli"},
+        "schema_version":"agent-session.session-lineage.v1", "parent":null,
+        "root":{"machine":"fixture", "session_id":"recipient", "session_created_at":record["created_at"]},
+        "depth":0, "starter":{"kind":"operator", "via":"cli"},
         "forge_context":{"initiator":"operator", "role":null}
     });
     write_private_json(&session, &record);

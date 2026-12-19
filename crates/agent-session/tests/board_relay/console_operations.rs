@@ -99,7 +99,7 @@ fn console_start_cli_replays_a_supplied_uuidv7_without_a_second_create() {
     let session = &seen[0].body.as_ref().unwrap()["session"];
     assert_eq!(session["title"], "Fixture title");
     assert_eq!(session["lineage"]["parent"], Value::Null);
-    assert_eq!(session["lineage"]["opener"], Value::Null);
+    assert_eq!(session["lineage"]["depth"], 0);
     assert_eq!(
         session["origin"]["parent"],
         json!({"machine":MACHINE,"session_id":SESSION})

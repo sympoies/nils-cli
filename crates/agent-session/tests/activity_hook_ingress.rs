@@ -89,7 +89,7 @@ fn auth_loss_real_hook_notifies_owner_once_and_reports_recovery() {
             .join("session.json");
         let mut record: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
         let parent = json!({"machine":MACHINE, "session_id":BETA, "session_created_at":"2030-01-01T00:00:00Z"});
-        record["lineage"] = json!({"schema_version":"agent-session.session-lineage.v2", "machine":MACHINE, "opener":parent, "parent":parent, "starter":{"kind":"session", "via":"cli"}, "budget":null});
+        record["lineage"] = json!({"schema_version":"agent-session.session-lineage.v1", "machine":MACHINE, "parent":parent, "root":parent, "depth":1, "starter":{"kind":"session", "via":"cli"}, "budget":null});
         write_private(&record_path, &serde_json::to_vec(&record).unwrap());
         let server = ServeProcess::spawn(&fixture);
         let payload = json!({"hook_event_name":"StopFailure", "session_id":"provider-session-0001", "error":"authentication_failed", "error_details":PROMPT_CANARY}).to_string();

@@ -84,7 +84,7 @@ pub(crate) fn projection(
         session_id: record.id.clone(),
         session_incarnation: incarnation,
         session_created_at: record.created_at.clone(),
-        root: reference(&crate::lineage::root_of(context, &lineage.machine, &record)),
+        root: reference(&lineage.root),
         parent: lineage.parent.as_ref().map(reference),
         initiator: launch.initiator,
         role: launch.role,
