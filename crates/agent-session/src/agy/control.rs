@@ -14,9 +14,7 @@ use crate::{CliContext, CliError, SessionRecord, SessionTerminationFailure, Tmux
 
 use super::send::{Confirmation, SendRefusal};
 use super::turn::{Command, Outcome, Refusal, SharedView, View};
-use super::{
-    CONTROL_TIMEOUT, INTERRUPT_TIMEOUT, LaunchProfile, PROCESS_KEY, protocol, runtime_socket,
-};
+use super::{CONTROL_TIMEOUT, INTERRUPT_TIMEOUT, PROCESS_KEY, protocol, runtime_socket};
 
 pub(super) const CONTROL_LIMIT: u64 = 64 * 1024;
 /// The longest a send may wait for provider evidence.
@@ -30,7 +28,6 @@ pub(super) struct Binding {
     pub(super) launch_id: String,
     pub(super) generation: u64,
     pub(super) cwd: String,
-    pub(super) profile: LaunchProfile,
 }
 
 impl Binding {
@@ -47,7 +44,6 @@ impl Binding {
             launch_id: runtime.launch_id.clone(),
             generation: runtime.generation,
             cwd: record.cwd.clone(),
-            profile: LaunchProfile::from_record(record)?,
         })
     }
 }
@@ -644,9 +640,6 @@ async fn send_prompt(control: &Control, text: String, wait_ms: u64) -> Response 
 
 /// Ask the bridge to cancel the active turn of the bound conversation.
 pub(super) fn interrupt(context: &CliContext, record: &SessionRecord) -> Result<Outcome, Refusal> {
-    if LaunchProfile::from_record(record).is_err() {
-        return Err(Refusal::Unsupported);
-    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

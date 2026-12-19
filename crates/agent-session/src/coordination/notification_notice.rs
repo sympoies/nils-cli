@@ -98,12 +98,6 @@ fn read_command(executable: &std::path::Path, session: &str) -> Option<String> {
     ))
 }
 
-/// The exact recipient-scoped inbox read a wake asks for, by the trusted
-/// helper. Nothing else is the wake's read.
-pub(crate) fn mailbox_read_command(session: &str) -> Option<String> {
-    read_command(&trusted_executable()?, session)
-}
-
 fn text_wake_line(executable: Option<&std::path::Path>, session: &str) -> Option<String> {
     Some(format!(
         "Unread mailbox messages; run {}",

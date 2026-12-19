@@ -104,7 +104,7 @@ impl Scenario {
     fn assert_config_admitted(&self, cwd: &Path) {
         assert_eq!(
             error_code(&self.start(cwd)),
-            "agy-restricted-flags-unverified"
+            "agy-autonomous-version-unsupported"
         );
         assert!(
             self.version_marker().is_file(),
@@ -120,7 +120,7 @@ impl Scenario {
         let output = self.start(cwd);
         assert_eq!(
             error_code(&output),
-            "agy-restricted-config-unverified",
+            "agy-autonomous-config-unverified",
             "{case}"
         );
         assert!(!self.version_marker().exists(), "{case}: version probe ran");
@@ -175,9 +175,10 @@ fn error_code(output: &Output) -> Value {
 }
 
 #[test]
-fn missing_policy_refuses_before_invoking_the_provider() {
+fn admitted_configuration_reaches_the_version_check_without_running_the_provider() {
     let f = Scenario::new();
-    f.assert_config_admitted(f.fixture.temp_dir());
+    let (repo, _) = git_checkout(&f);
+    f.assert_config_admitted(&repo);
     assert!(!f.fixture.temp_dir().join("home/provider-ran").exists());
 }
 
@@ -221,11 +222,16 @@ fn delete_cannot_abandon_an_unproved_agy_runtime() {
     assert!(record.is_file());
 }
 
+/// `home/` paths are in the provider home; other paths are in the checkout.
 fn assert_inherited_config_refused(path: &str, contents: &str) {
     let f = Scenario::new();
-    let root = f.fixture.temp_dir();
-    let config = root.join(path);
-    f.assert_config_gate(root, path, || write_private_file(&config, contents));
+    let (repo, _) = git_checkout(&f);
+    let config = if path.starts_with("home/") {
+        f.fixture.temp_dir().join(path)
+    } else {
+        repo.join(path)
+    };
+    f.assert_config_gate(&repo, path, || write_private_file(&config, contents));
 }
 
 fn write_private_file(path: &Path, contents: &str) {
@@ -235,7 +241,7 @@ fn write_private_file(path: &Path, contents: &str) {
 }
 
 #[test]
-fn restricted_launch_refuses_workspace_and_home_extensions() {
+fn launch_refuses_workspace_and_home_extensions() {
     for path in [
         ".agents/hooks.json",
         "_agent/hooks.json",
@@ -250,16 +256,17 @@ fn restricted_launch_refuses_workspace_and_home_extensions() {
 }
 
 #[test]
-fn restricted_launch_admits_the_empty_default_mcp_config() {
+fn launch_admits_the_empty_default_mcp_config() {
     let f = Scenario::new();
     let root = f.fixture.temp_dir();
+    let (repo, _) = git_checkout(&f);
     // agy 1.5.30 writes this empty default on every run (#4756): it admits.
     write_private_file(&root.join("home/.gemini/config/mcp_config.json"), "");
-    f.assert_config_admitted(root);
+    f.assert_config_admitted(&repo);
 }
 
 #[test]
-fn restricted_launch_refuses_mcp_config_with_declared_content() {
+fn launch_refuses_mcp_config_with_declared_content() {
     assert_inherited_config_refused(
         "home/.gemini/config/mcp_config.json",
         r#"{"mcpServers":{"example":{"command":"false"}}}"#,
@@ -273,7 +280,7 @@ fn restricted_launch_refuses_mcp_config_with_declared_content() {
 // a chown and stays untested; see the PR body.
 
 #[test]
-fn restricted_launch_refuses_mcp_config_group_or_other_writable_modes() {
+fn launch_refuses_mcp_config_group_or_other_writable_modes() {
     // The empty default is admitted only when nobody outside the owner can
     // write it; a group- or other-writable file is refused.
     for mode in [0o660, 0o666] {
@@ -281,21 +288,25 @@ fn restricted_launch_refuses_mcp_config_group_or_other_writable_modes() {
         let root = f.fixture.temp_dir();
         let mcp = root.join("home/.gemini/config/mcp_config.json");
         write_private_file(&mcp, "");
-        f.assert_config_gate(root, &format!("mcp_config mode {mode:o}"), || {
-            fs::set_permissions(&mcp, fs::Permissions::from_mode(mode)).unwrap();
-        });
+        f.assert_config_gate(
+            &git_checkout(&f).0,
+            &format!("mcp_config mode {mode:o}"),
+            || {
+                fs::set_permissions(&mcp, fs::Permissions::from_mode(mode)).unwrap();
+            },
+        );
     }
 }
 
 #[test]
-fn restricted_launch_refuses_symlinked_mcp_config() {
+fn launch_refuses_symlinked_mcp_config() {
     // The admission inspects the path itself: a symlink to the empty
     // default is refused even though the target qualifies.
     let f = Scenario::new();
     let root = f.fixture.temp_dir();
     let mcp = root.join("home/.gemini/config/mcp_config.json");
     write_private_file(&mcp, "");
-    f.assert_config_gate(root, "symlinked mcp_config", || {
+    f.assert_config_gate(&git_checkout(&f).0, "symlinked mcp_config", || {
         let target = mcp.with_file_name("private-mcp.json");
         fs::rename(&mcp, &target).unwrap();
         std::os::unix::fs::symlink(target, &mcp).unwrap();
@@ -303,7 +314,7 @@ fn restricted_launch_refuses_symlinked_mcp_config() {
 }
 
 #[test]
-fn restricted_launch_refuses_nonregular_mcp_config() {
+fn launch_refuses_nonregular_mcp_config() {
     // The admission requires a regular file. A FIFO — 0 bytes, owned,
     // private — is refused (the red anchor for the regular-file condition);
     // a directory is refused the same way.
@@ -311,7 +322,7 @@ fn restricted_launch_refuses_nonregular_mcp_config() {
     let root = f.fixture.temp_dir();
     let mcp = root.join("home/.gemini/config/mcp_config.json");
     write_private_file(&mcp, "");
-    f.assert_config_gate(root, "fifo mcp_config", || {
+    f.assert_config_gate(&git_checkout(&f).0, "fifo mcp_config", || {
         fs::remove_file(&mcp).unwrap();
         // SAFETY: mkfifo creates a FIFO at the removed path with mode 0600.
         let c_path = std::ffi::CString::new(mcp.to_str().unwrap()).unwrap();
@@ -321,14 +332,14 @@ fn restricted_launch_refuses_nonregular_mcp_config() {
     let root2 = f2.fixture.temp_dir();
     let mcp2 = root2.join("home/.gemini/config/mcp_config.json");
     write_private_file(&mcp2, "");
-    f2.assert_config_gate(root2, "directory mcp_config", || {
+    f2.assert_config_gate(&git_checkout(&f2).0, "directory mcp_config", || {
         fs::remove_file(&mcp2).unwrap();
         fs::create_dir(&mcp2).unwrap();
     });
 }
 
 #[test]
-fn restricted_launch_refuses_a_model_not_listed_by_agy_models() {
+fn launch_refuses_a_model_not_listed_by_agy_models() {
     let f = Scenario::new();
     let root = f.fixture.temp_dir();
     // A verified 1.5.30 whose host listing carries a family id but not the
@@ -336,8 +347,8 @@ fn restricted_launch_refuses_a_model_not_listed_by_agy_models() {
     executable(
         &f.agent,
         r#"#!/bin/sh
-if [ "$1" = --version ]; then echo 'agy 1.5.30'; exit 0; fi
-if [ "$*" = "acp --help" ]; then echo '  --sandbox  Run in a sandbox'; exit 0; fi
+if [ "$1" = --version ]; then echo 'agy 1.5.32'; exit 0; fi
+if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
 if [ "$1" = models ]; then
   printf probed > "$HOME/provider-models-probed"
   printf 'gemini-4-carbon\tGemini 4 Carbon\n'
@@ -347,7 +358,8 @@ printf ran > "$HOME/provider-ran"
 exit 98
 "#,
     );
-    let output = f.start_with_model(root, "gemini-4-neon-medium");
+    let (repo, _) = git_checkout(&f);
+    let output = f.start_with_model(&repo, "gemini-4-neon-medium");
     assert_eq!(error_code(&output), "agy-model-unverified");
     assert!(
         root.join("home/provider-models-probed").is_file(),
@@ -360,7 +372,7 @@ exit 98
 }
 
 #[test]
-fn restricted_launch_refuses_each_workspace_customization_dir() {
+fn launch_refuses_each_workspace_customization_dir() {
     for path in [
         ".agent/mcp_config.json",
         "_agents/plugins.json",
@@ -369,15 +381,15 @@ fn restricted_launch_refuses_each_workspace_customization_dir() {
         assert_inherited_config_refused(path, "{}");
     }
     let f = Scenario::new();
-    let root = f.fixture.temp_dir();
-    f.assert_config_gate(root, ".agents hooks", || {
-        fs::create_dir(root.join(".agents")).unwrap();
-        fs::write(root.join(".agents/hooks.json"), "{}").unwrap();
+    let (repo, _) = git_checkout(&f);
+    f.assert_config_gate(&repo, ".agents hooks", || {
+        fs::create_dir(repo.join(".agents")).unwrap();
+        fs::write(repo.join(".agents/hooks.json"), "{}").unwrap();
     });
 }
 
 #[test]
-fn restricted_launch_refuses_home_agents_registry_and_dir() {
+fn launch_refuses_home_agents_registry_and_dir() {
     for path in [
         "home/.gemini/config/agents.json",
         "home/.gemini/config/agents/a.json",
@@ -387,7 +399,7 @@ fn restricted_launch_refuses_home_agents_registry_and_dir() {
 }
 
 #[test]
-fn restricted_launch_refuses_group_writable_provider_dirs() {
+fn launch_refuses_group_writable_provider_dirs() {
     for path in [
         "home/.gemini",
         "home/.gemini/config",
@@ -398,7 +410,7 @@ fn restricted_launch_refuses_group_writable_provider_dirs() {
         let dir = root.join(path);
         fs::create_dir_all(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        f.assert_config_gate(root, path, || {
+        f.assert_config_gate(&git_checkout(&f).0, path, || {
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
         });
     }
@@ -411,11 +423,11 @@ fn assert_settings_file_refused(case: &str, change_file: impl FnOnce(&Path)) {
     let root = f.fixture.temp_dir();
     let settings = root.join(SETTINGS_PATH);
     write_private_file(&settings, "{}");
-    f.assert_config_gate(root, case, || change_file(&settings));
+    f.assert_config_gate(&git_checkout(&f).0, case, || change_file(&settings));
 }
 
 #[test]
-fn restricted_launch_refuses_nonprivate_settings_modes() {
+fn launch_refuses_nonprivate_settings_modes() {
     for mode in [0o644, 0o640] {
         assert_settings_file_refused(&format!("settings mode {mode:o}"), |path| {
             fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
@@ -424,7 +436,7 @@ fn restricted_launch_refuses_nonprivate_settings_modes() {
 }
 
 #[test]
-fn restricted_launch_refuses_symlinked_settings() {
+fn launch_refuses_symlinked_settings() {
     assert_settings_file_refused("symlinked settings", |path| {
         let target = path.with_file_name("private-settings.json");
         fs::rename(path, &target).unwrap();
@@ -433,14 +445,14 @@ fn restricted_launch_refuses_symlinked_settings() {
 }
 
 #[test]
-fn restricted_launch_refuses_hard_linked_settings() {
+fn launch_refuses_hard_linked_settings() {
     assert_settings_file_refused("hard-linked settings", |path| {
         fs::hard_link(path, path.with_file_name("private-settings.json")).unwrap();
     });
 }
 
 #[test]
-fn restricted_launch_refuses_unreadable_settings() {
+fn launch_refuses_unreadable_settings() {
     // SAFETY: geteuid has no preconditions. Root can open a mode-000 file.
     if unsafe { libc::geteuid() } == 0 {
         return;
@@ -475,7 +487,7 @@ fn git_checkout(f: &Scenario) -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn restricted_launch_refuses_repository_root_agents_hooks() {
+fn launch_refuses_repository_root_agents_hooks() {
     let f = Scenario::new();
     let (repo, nested) = git_checkout(&f);
     f.assert_config_gate(&nested, "repository root .agents hooks", || {
@@ -485,7 +497,7 @@ fn restricted_launch_refuses_repository_root_agents_hooks() {
 }
 
 #[test]
-fn restricted_launch_refuses_repository_root_gemini_redirect() {
+fn launch_refuses_repository_root_gemini_redirect() {
     let f = Scenario::new();
     let (repo, nested) = git_checkout(&f);
     f.assert_config_gate(&nested, "repository root .gemini/config.json", || {
@@ -494,14 +506,14 @@ fn restricted_launch_refuses_repository_root_gemini_redirect() {
 }
 
 #[test]
-fn restricted_launch_admits_clean_checkout() {
+fn launch_admits_clean_checkout() {
     let f = Scenario::new();
     let (_, nested) = git_checkout(&f);
     f.assert_config_admitted(&nested);
 }
 
 #[test]
-fn restricted_launch_ignores_customizations_above_repository_root() {
+fn launch_ignores_customizations_above_repository_root() {
     let f = Scenario::new();
     let (_, nested) = git_checkout(&f);
     fs::create_dir(f.fixture.temp_dir().join(".agents")).unwrap();
@@ -509,10 +521,9 @@ fn restricted_launch_ignores_customizations_above_repository_root() {
 }
 
 #[test]
-fn restricted_launch_refuses_preapprovals_and_unverified_settings() {
+fn launch_refuses_preapprovals_and_unverified_settings() {
     for settings in [
         r#"{"permissions":{"allow":["write_file(synthetic-config-canary)"]}}"#,
-        r#"{"toolPermission":"always-proceed"}"#,
         r#"{"toolPermission":"proceed-in-sandbox"}"#,
         r#"{"agentMode":"accept-edits"}"#,
         r#"{"agentMode":"auto"}"#,
@@ -533,7 +544,7 @@ fn restricted_launch_refuses_preapprovals_and_unverified_settings() {
 const DEFAULT_SETTINGS: &str = r#"{"colorScheme":"tokyo night","model":"Example Model (Medium)","statusLine":{"type":"","command":"","enabled":true},"trustedWorkspaces":["/example/workspace"]}"#;
 
 #[test]
-fn restricted_launch_admits_default_agy_settings_and_each_presentation_key() {
+fn launch_admits_default_agy_settings_and_each_presentation_key() {
     for settings in [
         DEFAULT_SETTINGS,
         r#"{"colorScheme":"dark"}"#,
@@ -541,16 +552,18 @@ fn restricted_launch_admits_default_agy_settings_and_each_presentation_key() {
         r#"{"statusLine":{"type":"","command":"","enabled":false}}"#,
         r#"{"trustedWorkspaces":[]}"#,
         r#"{"useG1Credits":false}"#,
+        r#"{"toolPermission":"always-proceed"}"#,
     ] {
         let f = Scenario::new();
         let root = f.fixture.temp_dir();
+        let (repo, _) = git_checkout(&f);
         write_private_file(&root.join(SETTINGS_PATH), settings);
-        f.assert_config_admitted(root);
+        f.assert_config_admitted(&repo);
     }
 }
 
 #[test]
-fn restricted_launch_refuses_enabled_credits_and_capability_keys_beside_defaults() {
+fn launch_refuses_enabled_credits_and_capability_keys_beside_defaults() {
     for settings in [
         r#"{"useG1Credits":true}"#,
         r#"{"useG1Credits":"false"}"#,
@@ -567,7 +580,7 @@ fn restricted_launch_refuses_enabled_credits_and_capability_keys_beside_defaults
 }
 
 #[test]
-fn restricted_launch_withholds_resume_and_provider_overrides() {
+fn launch_withholds_resume_and_provider_overrides() {
     let f = Scenario::new();
     for (extra, code) in [
         (["--resume", RESUME_ID], "agy-resume-unsupported"),
@@ -592,7 +605,7 @@ fn restricted_launch_withholds_resume_and_provider_overrides() {
 }
 
 #[test]
-fn restricted_launch_refuses_check_resume() {
+fn launch_refuses_check_resume() {
     let f = Scenario::new();
     let output = f.command(&[
         "start",
@@ -609,7 +622,7 @@ fn restricted_launch_refuses_check_resume() {
 }
 
 #[test]
-fn restricted_resume_refuses_agy_record_without_recorded_conversation() {
+fn resume_refuses_agy_record_without_recorded_conversation() {
     let f = Scenario::new();
     let record = f.record(None);
     let output = f.command(&["resume", "fixture", "--format", "json"]);
@@ -618,25 +631,11 @@ fn restricted_resume_refuses_agy_record_without_recorded_conversation() {
     assert!(!f.version_marker().exists());
 }
 
-#[test]
-fn restricted_launch_refuses_nonrepository_ancestor_configuration() {
-    let f = Scenario::new();
-    let root = f.fixture.temp_dir();
-    let nested = root.join("nested");
-    fs::create_dir(&nested).unwrap();
-    f.assert_config_gate(&nested, "nonrepository ancestor .agents hooks", || {
-        fs::create_dir(root.join(".agents")).unwrap();
-        fs::write(root.join(".agents/hooks.json"), "{}").unwrap();
-    });
-}
-
-fn autonomous_start(f: &Scenario, cwd: &Path) -> Output {
+fn start_in(f: &Scenario, cwd: &Path) -> Output {
     f.command(&[
         "start",
         "--agent",
         "agy",
-        "--agy-profile",
-        "autonomous",
         "--agent-bin",
         f.agent.to_str().unwrap(),
         "--cwd",
@@ -646,7 +645,7 @@ fn autonomous_start(f: &Scenario, cwd: &Path) -> Output {
     ])
 }
 
-fn assert_autonomous_refusal(output: &Output, code: &str) {
+fn assert_refusal(output: &Output, code: &str) {
     let actual = serde_json::from_slice::<Value>(&output.stdout)
         .ok()
         .and_then(|value| value["error"]["code"].as_str().map(str::to_owned));
@@ -658,7 +657,7 @@ fn assert_autonomous_refusal(output: &Output, code: &str) {
 }
 
 #[test]
-fn autonomous_launch_refuses_customization_and_credential_settings() {
+fn launch_refuses_customization_and_credential_settings() {
     for (path, content) in [
         (".agents/hooks.json", "{}"),
         ("home/.gemini/config/plugins/example/plugin.json", "{}"),
@@ -683,10 +682,7 @@ fn autonomous_launch_refuses_customization_and_credential_settings() {
             &cwd
         };
         write_private_file(&root.join(path), content);
-        assert_autonomous_refusal(
-            &autonomous_start(&f, &cwd),
-            "agy-autonomous-config-unverified",
-        );
+        assert_refusal(&start_in(&f, &cwd), "agy-autonomous-config-unverified");
         assert!(!f.version_marker().exists(), "{path}");
         assert!(
             !f.fixture.temp_dir().join("home/provider-ran").exists(),
@@ -696,7 +692,7 @@ fn autonomous_launch_refuses_customization_and_credential_settings() {
 }
 
 #[test]
-fn autonomous_launch_fails_before_acp_on_unverified_executable() {
+fn launch_fails_before_acp_on_unverified_executable() {
     for (version, code) in [
         (None, "agy-autonomous-executable-unavailable"),
         (Some("1.5.31"), "agy-autonomous-version-unsupported"),
@@ -719,7 +715,7 @@ fn autonomous_launch_fails_before_acp_on_unverified_executable() {
         } else {
             fs::remove_file(&f.agent).unwrap();
         }
-        assert_autonomous_refusal(&autonomous_start(&f, &cwd), code);
+        assert_refusal(&start_in(&f, &cwd), code);
         assert!(!fixture.join("home/provider-ran").exists());
         assert!(
             !fixture.join("state/sessions").is_dir()
@@ -732,50 +728,47 @@ fn autonomous_launch_fails_before_acp_on_unverified_executable() {
 }
 
 #[test]
-fn autonomous_profile_is_bound_to_direct_agy_start() {
+fn agy_profile_is_an_unknown_start_argument() {
     let f = Scenario::new();
-    for args in [
-        [
-            "start",
-            "--agent",
-            "codex",
-            "--agy-profile",
-            "autonomous",
-            "--format",
-            "json",
-        ]
-        .as_slice(),
-        [
-            "start",
-            "--agent",
-            "agy",
-            "--agy-profile",
-            "autonomous",
-            "--via-console",
-            "--format",
-            "json",
-        ]
-        .as_slice(),
-    ] {
-        assert_autonomous_refusal(&f.command(args), "agy-profile-unsupported");
-    }
     let output = f.command(&[
         "start",
         "--agent",
         "agy",
         "--agy-profile",
         "autonomous",
+        "--format",
+        "json",
+    ]);
+    assert!(!output.status.success());
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["error"]["code"], "parse-error");
+    assert!(
+        envelope["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unexpected argument '--agy-profile'")
+    );
+    assert!(!f.version_marker().exists());
+}
+
+#[test]
+fn agy_start_refuses_a_credential_launch_env() {
+    let f = Scenario::new();
+    let output = f.command(&[
+        "start",
+        "--agent",
+        "agy",
         "--env",
         "GEMINI_API_KEY=synthetic-config-canary",
         "--format",
         "json",
     ]);
-    assert_autonomous_refusal(&output, "launch-env-key-refused");
+    assert_refusal(&output, "launch-env-key-refused");
     assert!(!f.version_marker().exists());
 }
 
 #[test]
-fn autonomous_repair_refuses_workspace_executables_before_probes() {
+fn launch_refuses_workspace_executables_before_probes() {
     for selector in ["AGENT_SESSION_AGY_BIN", "PATH"] {
         let f = Scenario::new();
         let (workspace, _) = git_checkout(&f);
@@ -791,8 +784,6 @@ fn autonomous_repair_refuses_workspace_executables_before_probes() {
                 "start",
                 "--agent",
                 "agy",
-                "--agy-profile",
-                "autonomous",
                 "--cwd",
                 workspace.to_str().unwrap(),
                 "--format",
@@ -801,16 +792,16 @@ fn autonomous_repair_refuses_workspace_executables_before_probes() {
             .env(selector, value)
             .output()
             .unwrap();
-        assert_autonomous_refusal(&output, "agy-autonomous-executable-untrusted");
+        assert_refusal(&output, "agy-autonomous-executable-untrusted");
         assert!(!f.version_marker().exists(), "{selector}");
     }
 }
 
 #[test]
-fn autonomous_repair_refuses_home_and_a_checkout_containing_home() {
+fn launch_refuses_home_and_a_checkout_containing_home() {
     let f = Scenario::new();
-    assert_autonomous_refusal(
-        &autonomous_start(&f, &f.fixture.temp_dir().join("home")),
+    assert_refusal(
+        &start_in(&f, &f.fixture.temp_dir().join("home")),
         "agy-autonomous-config-unverified",
     );
     assert!(!f.version_marker().exists());
@@ -825,9 +816,6 @@ fn autonomous_repair_refuses_home_and_a_checkout_containing_home() {
         .status()
         .unwrap();
     assert!(status.success());
-    assert_autonomous_refusal(
-        &autonomous_start(&f, cwd),
-        "agy-autonomous-config-unverified",
-    );
+    assert_refusal(&start_in(&f, cwd), "agy-autonomous-config-unverified");
     assert!(!f.version_marker().exists());
 }

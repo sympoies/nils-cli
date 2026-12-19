@@ -17,17 +17,17 @@ use crate::{CliContext, CliError, cli};
 /// `open-tool` leaves a tool call without a terminal status, `late-update`
 /// emits a tool call after the response.
 pub(super) const PROVIDER: &str = r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
-if [ "$*" = "acp --help" ]; then echo '  --sandbox  Run in a sandbox'; exit 0; fi
-[ "$*" = "acp --sandbox" ] || exit 10
+if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
+if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
+[ "$*" = "acp --stdio" ] || exit 10
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 IFS= read -r line || exit 11
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
 IFS= read -r line || exit 12
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"'$SID'","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}}}'
 IFS= read -r line || exit 13
-printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'
-printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}'
 waiter=
 while IFS= read -r line; do
   case "$line" in
@@ -182,13 +182,23 @@ pub(crate) fn harness_with(provider: &str) -> Harness {
         state_dir: root.join("state"),
         host: None,
     };
+    let workspace = root.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let git = nils_test_support::fixture::Fixture::new();
+    let status = git
+        .command("git")
+        .current_dir(&workspace)
+        .args(["init", "--quiet"])
+        .status()
+        .unwrap();
+    assert!(status.success());
     Harness {
         tmux,
         sessions: Mutex::new(Vec::new()),
         lock,
         _env: env,
         _dir: dir,
-        root,
+        root: workspace,
         provider: provider_path,
         context,
     }
@@ -205,6 +215,12 @@ impl Harness {
     }
 
     /// A session with no initial prompt starts idle.
+    /// The provider home: HOME, agy settings and AGENT_HOME live here,
+    /// outside the workspace.
+    pub(crate) fn home(&self) -> &std::path::Path {
+        self.provider.parent().unwrap()
+    }
+
     pub(crate) fn start_idle(&self, id: &str) -> Value {
         self.launch(id, &[], false)
     }
@@ -231,21 +247,6 @@ impl Harness {
             self.touch(switch);
         }
         self.launch_with(id, &[], initial_prompt)
-    }
-
-    /// An autonomous fixture has a real checkout separate from HOME and agy.
-    pub(super) fn use_worktree(&mut self) {
-        let workspace = self.root.join("workspace");
-        fs::create_dir(&workspace).unwrap();
-        let git = nils_test_support::fixture::Fixture::new();
-        let status = git
-            .command("git")
-            .current_dir(&workspace)
-            .args(["init", "--quiet"])
-            .status()
-            .unwrap();
-        assert!(status.success());
-        self.root = workspace;
     }
 
     /// Start with extra `start` arguments; a refusal is returned, not asserted.
@@ -464,30 +465,14 @@ fn set_record(h: &Harness, change: impl FnOnce(&mut crate::SessionRecord)) {
 }
 
 #[test]
-fn unsupported_and_target_changed_refusals_are_typed() {
+fn target_changed_refusal_is_typed() {
     let h = harness();
     let view = h.start("agy-turn");
     let incarnation = view["session_incarnation"].clone();
     h.wait_file("prompt-seen");
     h.wait_phase("agy-turn", "working");
-    let (_daemon, url) = launch_serve(&h.context, &h.tmux, &h.root);
+    let (_daemon, url) = launch_serve(&h.context, &h.tmux, h.home());
 
-    let original = crate::load_session_record(&h.context, "agy-turn").unwrap();
-    set_record(&h, |record| {
-        record
-            .runtime
-            .as_mut()
-            .unwrap()
-            .extra
-            .insert("agy_acp_profile".into(), json!("not-a-verified-profile"));
-    });
-    let (status, body) = interrupt_via(&url, &incarnation);
-    assert_eq!(
-        (status, body["error"]["code"].clone()),
-        (409, json!("agy-interrupt-unsupported"))
-    );
-
-    set_record(&h, |record| *record = original.clone());
     set_record(&h, |record| {
         record.runtime.as_mut().unwrap().generation += 1
     });
@@ -506,7 +491,7 @@ fn concurrent_interrupt_is_busy_and_an_ignored_cancel_is_outcome_unknown() {
     let incarnation = view["session_incarnation"].clone();
     h.wait_file("prompt-seen");
     h.wait_phase("agy-turn", "working");
-    let (_daemon, url) = launch_serve(&h.context, &h.tmux, &h.root);
+    let (_daemon, url) = launch_serve(&h.context, &h.tmux, h.home());
 
     let first = {
         let (url, incarnation) = (url.clone(), incarnation.clone());
@@ -537,9 +522,9 @@ fn concurrent_interrupt_is_busy_and_an_ignored_cancel_is_outcome_unknown() {
 #[test]
 fn a_live_provider_writer_is_stopped_before_the_scoped_tempdir_is_removed() {
     let provider = r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
-if [ "$*" = "acp --help" ]; then echo '  --sandbox  Run in a sandbox'; exit 0; fi
-[ "$*" = "acp --sandbox" ] || exit 10
+if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
+if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
+[ "$*" = "acp --stdio" ] || exit 10
 # Create files in bursts with a short pause between bursts: this pace still
 # wins the remove_dir_all race, but the creation rate stays low enough not to
 # starve tests running in parallel on the host. If the platform's sleep
@@ -552,8 +537,8 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
 IFS= read -r line || exit 12
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"'$SID'","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}}}'
 IFS= read -r line || exit 13
-printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'
-printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}'
 while IFS= read -r line; do :; done
 "#;
     let h = harness_with(provider);
@@ -573,17 +558,13 @@ while IFS= read -r line; do :; done
 }
 
 #[test]
-fn autonomous_launch_runs_an_unattended_command_and_worktree_write() {
+fn launch_runs_an_unattended_command_and_worktree_write() {
     use super::wake_tests::{PROVIDER as WAKE_PROVIDER, permission_request, queue_wake, wake};
 
     const COMMAND: &str = "git rev-parse --is-inside-work-tree > command-output && \
         semantic-commit commit --type test --subject smoke && git-cli push --format json && \
         forge-cli pr create --kind feature --base main --title smoke --body-file pr.md";
     let provider = WAKE_PROVIDER
-        .replace("--sandbox", "--stdio")
-        .replace("1.5.30", "1.5.32")
-        .replace(r#""id":4"#, r#""id":5"#)
-        .replace(r#""currentModeId":"plan""#, r#""currentModeId":"default""#)
         .replace(
             r#"printf '%s\n' "$reply" >> replies"#,
             &format!(
@@ -604,8 +585,7 @@ fn autonomous_launch_runs_an_unattended_command_and_worktree_write() {
             "[ -z \"${GEMINI_API_KEY+x}\" ] || exit 39\nSID=f9bff36a",
             1,
         );
-    let mut h = harness_with(&provider);
-    h.use_worktree();
+    let h = harness_with(&provider);
     let settings = h
         .provider
         .parent()
@@ -626,14 +606,10 @@ fn autonomous_launch_runs_an_unattended_command_and_worktree_write() {
     )
     .unwrap();
 
-    const ID: &str = "agy-autonomous";
-    let started = h.launch_with(ID, &["--agy-profile", "autonomous"], false);
+    const ID: &str = "agy-unattended";
+    let started = h.launch_with(ID, &[], false);
     assert_eq!(started.as_ref().err().map(CliError::code), None);
     let record = crate::load_session_record(&h.context, ID).unwrap();
-    assert_eq!(
-        crate::runtime_extra_string(&record, "agy_acp_profile"),
-        Some("agy-autonomous")
-    );
 
     let execute: Value = serde_json::from_str(&permission_request(COMMAND)).unwrap();
     fs::write(h.root.join("permission-request"), execute.to_string()).unwrap();

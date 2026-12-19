@@ -21,10 +21,10 @@ const CANARY: &str = "resume-replay-canary";
 /// replays another conversation, `new-other` starts another conversation.
 /// A loaded conversation offers one model option to select.
 const PROVIDER: &str = r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 'agy 1.5.30'; exit 0; fi
-if [ "$*" = "acp --help" ]; then echo '  --sandbox  Run in a sandbox'; exit 0; fi
+if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
+if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
 if [ "$*" = "models" ]; then printf 'fixture-configured\tFixture Configured\n'; exit 0; fi
-[ "$*" = "acp --sandbox" ] || exit 10
+[ "$*" = "acp --stdio" ] || exit 10
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 OTHER=0b6e3c39-5d0e-4c1e-9d0e-6a3c1a2b7f41
 MODES='"modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}'
@@ -159,7 +159,7 @@ fn resume_loads_the_recorded_conversation_once_without_a_turn() {
         ]
     );
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !pane(&h, &record).contains("agy ACP ready (read-only), mode plan") {
+    while !pane(&h, &record).contains("agy ACP ready (read-only), mode default") {
         assert!(
             Instant::now() < deadline,
             "the resumed bridge never reported ready"
@@ -378,44 +378,35 @@ fn restart_of_an_agy_session_stays_withheld() {
     assert_eq!(methods(&h), Vec::<String>::new());
 }
 
+/// Records written before the single launch mode carry the former profile
+/// value in runtime extras. Both values load and resume into the one mode.
 #[test]
-fn autonomous_resume_preserves_the_profile_and_rebinds_the_conversation() {
-    let provider = PROVIDER
-        .replace("--sandbox", "--stdio")
-        .replace("1.5.30", "1.5.32");
-    let mut h = harness_with(&provider);
-    h.use_worktree();
-    h.launch_with(ID, &["--agy-profile", "autonomous"], false)
-        .unwrap();
-    let before = crate::load_session_record(&h.context, ID).unwrap();
-    stop(&h, ID);
-    fs::write(h.root.join("methods.log"), b"").unwrap();
-    resume(&h, ID).unwrap();
-
-    let after = crate::load_session_record(&h.context, ID).unwrap();
-    assert_ne!(launch_id(&before), launch_id(&after));
-    let status = control::inspect(&h.context, &after).unwrap();
-    assert_eq!(status.conversation_id, SID);
-    assert_eq!(status.binding.profile, super::LaunchProfile::Autonomous);
-    assert_eq!(
-        methods(&h),
-        ["initialize", "session/load", "session/set_mode"]
-    );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !pane(&h, &after).contains("agy ACP ready (read-only), mode default") {
-        assert!(
-            Instant::now() < deadline,
-            "default mode did not reach readiness"
+fn a_record_with_a_former_profile_value_loads_and_resumes() {
+    let h = harness_with(PROVIDER);
+    h.start_idle(ID);
+    for former in ["agy-restricted", "agy-autonomous"] {
+        stop(&h, ID);
+        let mut record = crate::load_session_record(&h.context, ID).unwrap();
+        record
+            .runtime
+            .as_mut()
+            .unwrap()
+            .extra
+            .insert("agy_acp_profile".into(), json!(former));
+        crate::write_session_record(&h.context, &record).unwrap();
+        fs::write(h.root.join("methods.log"), b"").unwrap();
+        assert_eq!(
+            resume(&h, ID).err().map(|error| error.code().to_string()),
+            None,
+            "{former}"
         );
-        std::thread::sleep(Duration::from_millis(25));
+        let after = crate::load_session_record(&h.context, ID).unwrap();
+        assert_ne!(launch_id(&record), launch_id(&after));
+        let status = control::inspect(&h.context, &after).unwrap();
+        assert_eq!(status.conversation_id, SID);
+        assert_eq!(
+            methods(&h),
+            ["initialize", "session/load", "session/set_mode"]
+        );
     }
-
-    let mut altered = after;
-    altered
-        .runtime
-        .as_mut()
-        .unwrap()
-        .extra
-        .insert("agy_acp_profile".into(), json!("agy-restricted"));
-    assert!(control::inspect(&h.context, &altered).is_err());
 }

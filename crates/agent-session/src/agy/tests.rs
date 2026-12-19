@@ -209,6 +209,18 @@ fn managed_launch_reconnects_to_one_bridge_and_fences_oversized_provider_frames(
         host: None,
     };
     let provider = root.join("fake-agy");
+    // The launch works in a repository root that is separate from HOME.
+    let workspace = root.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let git = nils_test_support::fixture::Fixture::new();
+    assert!(
+        git.command("git")
+            .current_dir(&workspace)
+            .args(["init", "--quiet"])
+            .status()
+            .unwrap()
+            .success()
+    );
     let tmux_bin = nils_common::process::find_in_path("tmux").unwrap();
     let tmux = Tmux(root.join("tmux"));
     executable(
@@ -216,7 +228,7 @@ fn managed_launch_reconnects_to_one_bridge_and_fences_oversized_provider_frames(
         &format!(
             "#!/bin/sh\nif [ \"$1\" = new-session ]; then\n  if [ -f {inject} ]; then mkdir -p {config}; : > {config}/hooks.json; fi\n  if [ -f {replace} ]; then printf '\n# fixture binary changed\n' >> {provider}; fi\nfi\nexec {tmux} -S {socket} -f /dev/null \"$@\"\n",
             inject = shell_words::quote(root.join("inject-config").to_str().unwrap()),
-            config = shell_words::quote(root.join(".agents").to_str().unwrap()),
+            config = shell_words::quote(workspace.join(".agents").to_str().unwrap()),
             replace = shell_words::quote(root.join("replace-provider").to_str().unwrap()),
             provider = shell_words::quote(provider.to_str().unwrap()),
             tmux = shell_words::quote(tmux_bin.to_str().unwrap()),
@@ -226,10 +238,10 @@ fn managed_launch_reconnects_to_one_bridge_and_fences_oversized_provider_frames(
     executable(
         &provider,
         r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 'agy 1.5.31'; exit 0; fi
-if [ "$*" = "acp --help" ]; then echo '  --sandbox  Run in a sandbox'; exit 0; fi
+if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
+if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
 if [ "$*" = "models" ]; then printf 'fixture-configured\tFixture Configured\n'; exit 0; fi
-[ "$*" = "acp --sandbox" ] || exit 10
+[ "$*" = "acp --stdio" ] || exit 10
 [ -z "${AGY_APP_DATA_DIR:-}${GEMINI_DIR:-}${GEMINI_API_KEY:-}" ] || exit 23
 printf '%s\n' "$@" > provider-argv
 printf '%s\n' "$$" >> provider-pids
@@ -244,15 +256,15 @@ has_fields '"method":"initialize"' '"clientCapabilities":{}' || exit 12
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake-agy","version":"fixture-version"}}}'
 IFS= read -r line || exit 13
 has_fields '"method":"session/new"' '"mcpServers":[]' || exit 14
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"f9bff36a-8b35-4a34-8be3-706623580c78","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]},"configOptions":[{"id":"model","type":"select","currentValue":"fixture-default","options":[{"value":"fixture-configured"}]}]}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"f9bff36a-8b35-4a34-8be3-706623580c78","modes":{"currentModeId":"plan","availableModes":[{"id":"default"},{"id":"plan"}]},"configOptions":[{"id":"model","type":"select","currentValue":"fixture-default","options":[{"value":"fixture-configured"}]}]}}'
 IFS= read -r line || exit 17
 has_fields '"method":"session/set_config_option"' '"configId":"model"' '"value":"fixture-configured"' || exit 18
 printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"fixture-configured"}]}}'
 IFS= read -r line || exit 19
-has_fields '"method":"session/set_mode"' '"modeId":"plan"' || exit 20
-printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'
+has_fields '"method":"session/set_mode"' '"modeId":"default"' || exit 20
+printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}'
 if [ -f missing-mode ]; then exec cat; fi
-printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"f9bff36a-8b35-4a34-8be3-706623580c78","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"f9bff36a-8b35-4a34-8be3-706623580c78","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}'
 for request in 21 22 23; do
     printf '%s\n' '{"jsonrpc":"2.0","method":"session/request_permission","id":'"$request"',"params":{"private":"private-acp-marker","options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"reject"}]}}'
     IFS= read -r line || exit 15
@@ -290,7 +302,7 @@ exec cat
     fs::set_permissions(&default_settings, fs::Permissions::from_mode(0o600)).unwrap();
 
     let caller_workspace = root.join("caller-workspace");
-    std::os::unix::fs::symlink(&root, &caller_workspace).unwrap();
+    std::os::unix::fs::symlink(&workspace, &caller_workspace).unwrap();
     let start = |id| {
         let cli = cli::Cli::try_parse_from([
             "agent-session",
@@ -319,7 +331,7 @@ exec cat
         "the caller's symlinked cwd must resolve to the managed workspace"
     );
     let view = serde_json::to_value(started.unwrap().result).unwrap();
-    assert_eq!(view["cwd"], root.to_str().unwrap());
+    assert_eq!(view["cwd"], workspace.to_str().unwrap());
     assert_eq!(view["startup"]["state"], "ready");
     assert_eq!(view["terminal"], "attachable");
     assert_eq!(view["terminal_input"], "read_only");
@@ -336,8 +348,8 @@ exec cat
     let record = crate::load_session_record(&context, "agy-fixture").unwrap();
     let extra = &record.runtime.as_ref().unwrap().extra;
     assert_eq!(extra["agy_acp_credits"], "disabled");
-    assert_eq!(extra["agy_acp_profile"], "agy-restricted");
-    assert_eq!(extra["agy_acp_version"], "1.5.31");
+    assert_eq!(extra.get("agy_acp_profile"), None);
+    assert_eq!(extra["agy_acp_version"], "1.5.32");
     let socket = runtime_socket(&record).unwrap();
     let first = control::inspect(&context, &record).unwrap();
     let pid = first.processes.child.pid.to_string();
@@ -346,15 +358,15 @@ exec cat
         "process-still-running",
     );
     assert_eq!(
-        fs::read_to_string(root.join("provider-pids"))
+        fs::read_to_string(workspace.join("provider-pids"))
             .unwrap()
             .trim(),
         pid
     );
     assert_ne!(first.processes.bridge.pid, first.processes.child.pid);
     assert_eq!(
-        fs::read_to_string(root.join("provider-argv")).unwrap(),
-        "acp\n--sandbox\n"
+        fs::read_to_string(workspace.join("provider-argv")).unwrap(),
+        "acp\n--stdio\n"
     );
 
     for _ in 0..2 {
@@ -381,13 +393,13 @@ exec cat
         &crate::managed_tmux_pane_target(&record.tmux_session),
     )
     .unwrap();
-    assert!(capture.contains("agy ACP ready (read-only), mode plan"));
+    assert!(capture.contains("agy ACP ready (read-only), mode default"));
     assert!(!capture.contains("private-stderr-marker"));
     assert!(!capture.contains("private-acp-marker"));
     assert!(!capture.contains("private-attach-input"));
-    assert!(root.join("permission-refused").is_file());
+    assert!(workspace.join("permission-refused").is_file());
 
-    fs::write(root.join("overflow"), b"").unwrap();
+    fs::write(workspace.join("overflow"), b"").unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while socket.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(25));
@@ -421,25 +433,25 @@ exec cat
     .unwrap();
     fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
 
-    fs::write(root.join("missing-mode"), b"").unwrap();
+    fs::write(workspace.join("missing-mode"), b"").unwrap();
     let error = match start("agy-no-mode") {
         Ok(_) => panic!("an ACK without mode readback must refuse readiness"),
         Err(error) => error,
     };
-    assert_eq!(error.code(), "agy-restricted-mode-unverified");
+    assert_eq!(error.code(), "agy-autonomous-mode-unverified");
     let failed = crate::load_session_record(&context, "agy-no-mode").unwrap();
     assert!(failed.provider_resume.is_none());
 
-    fs::remove_file(root.join("missing-mode")).unwrap();
-    let launches = fs::read_to_string(root.join("provider-pids")).unwrap();
+    fs::remove_file(workspace.join("missing-mode")).unwrap();
+    let launches = fs::read_to_string(workspace.join("provider-pids")).unwrap();
     fs::write(root.join("replace-provider"), b"").unwrap();
     let error = match start("agy-replaced-provider") {
         Ok(_) => panic!("a changed executable must be refused before ACP spawn"),
         Err(error) => error,
     };
-    assert_eq!(error.code(), "agy-restricted-policy-unverified");
+    assert_eq!(error.code(), "agy-autonomous-executable-unavailable");
     assert_eq!(
-        fs::read_to_string(root.join("provider-pids")).unwrap(),
+        fs::read_to_string(workspace.join("provider-pids")).unwrap(),
         launches
     );
     fs::remove_file(root.join("replace-provider")).unwrap();
@@ -449,9 +461,9 @@ exec cat
         Ok(_) => panic!("configuration introduced during the held launch must be refused"),
         Err(error) => error,
     };
-    assert_eq!(error.code(), "agy-restricted-config-unverified");
+    assert_eq!(error.code(), "agy-autonomous-config-unverified");
     assert_eq!(
-        fs::read_to_string(root.join("provider-pids")).unwrap(),
+        fs::read_to_string(workspace.join("provider-pids")).unwrap(),
         launches
     );
 }
