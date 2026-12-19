@@ -50,6 +50,7 @@ pub(crate) fn run_start(context: &CliContext, args: &StartArgs) -> Result<Value,
         || args.title.is_some()
         || args.title_mode != "auto"
         || args.no_parent
+        || args.parent.parent.is_some()
         || args.role.is_some()
         || args.program.is_some()
         || !args.issues.is_empty()
