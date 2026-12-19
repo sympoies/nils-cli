@@ -301,16 +301,24 @@ Session inbox rows and body-returning show/wait results expose `sender_relation`
 It labels the immediate sender, not a forwarded original sender. Services,
 unknown senders and missing or unreadable lineage yield `peer`.
 
-Derivation uses the recipient's recorded `lineage.parent`, `lineage.root` and
-`depth`, with at most 64 parent steps. Local records must match the complete
-machine/session/creation-time reference, root and decreasing depth; session ID
-prefixes never match. Federation uses the full machine/session address carried
-by the ingress envelope, so an identical ID on another machine is a different
-sender. The shared ingress credential authenticates ingress admission; the
+Derivation walks the recipient's parent chain (`lineage::ancestors`), nearest
+first, with at most 64 parent steps. A step follows a local record only when its
+creation time matches the recorded reference, and the walk ends after the first
+reference that does not resolve in this state directory. The sender is the
+`parent` when it is the first entry, an `ancestor` when it is any later entry,
+and a `peer` otherwise. A local sender matches by complete session ID on a local
+entry; session ID prefixes never match.
+
+Federation uses the full
+machine/session address carried by the ingress envelope, so an identical ID on
+another machine is a different sender. The shared ingress credential authenticates ingress admission; the
 machine name is the sender's claim. A remote-encoded sender claiming the
 recipient's own machine yields `peer`; actual local senders are not remote-encoded.
-At a remote boundary only the recorded parent and root are known; undiscovered
-intermediate remote ancestors yield `peer`. No remote lookup is made.
+
+A remote sender matches only a chain entry that is not local, by machine and
+session ID. At a remote boundary only the recorded reference is known and its own
+parent is not read, so a remote session two or more hops up is a `peer`. No
+remote lookup is made.
 
 The inbox header carries the [verification guidance](coordination-mailbox-v1.md#recipient-guidance)
 once; row `guidance` contains only the dispatcher sentence for parent/ancestor,

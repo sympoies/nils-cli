@@ -841,8 +841,8 @@ exact generation, and permitted source machines to the relay bearer.
 Machines configured inactive are omitted from both `machines` and `records`;
 a view alone cannot distinguish them from machines outside the grant. Granted
 active machines that are unreachable or stale remain in `machines` with
-`available: false`. Lineage references outside the grant, including
-`lineage.root`, are null. The client accepts those redacted records. A grant
+`available: false`. An out-of-grant `lineage.parent` or `lineage.opener` is
+null. The client accepts those redacted records. A grant
 mismatch returns `board-service-denied` (HTTP 403). The existing Console
 start reconciliation query has different, narrower semantics.
 
