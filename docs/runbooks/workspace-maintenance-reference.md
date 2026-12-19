@@ -423,13 +423,18 @@ the counter alone is not a stall signal.
 The wrapper stops the workload's process group and exits `124` only when the
 counter keeps rising across consecutive samples for
 `NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS` seconds and the full memory stall
-fraction over that window is at least 20% (`PSI_STALL_FRACTION`); the message
-names the cap, the measured stall fraction, and the override variables. A
-build progressing over the cap keeps its own exit status, and a build under
-the cap is unaffected. An unreadable `memory.pressure` file leaves the counter
-streak in charge, which preserves the over-high protection on kernels without
-PSI; missing or unreadable `memory.events` files leave the monitor passive,
-and macOS keeps its documented no-op.
+fraction over the trailing window of that length is at least 20%
+(`PSI_STALL_FRACTION`); measuring the trailing window keeps a long
+progressing streak from diluting a sudden thrash. The message names the cap,
+the measured stall fraction, and the override variables.
+
+A build progressing over the cap keeps its own exit status, and a build under
+the cap is unaffected. When `memory.pressure` is unreadable the monitor stays
+passive instead of trusting the counter alone, because the counter cannot
+separate a progressing cache-bound build from thrashing; missing or
+unreadable `memory.events` files also leave the monitor passive, and macOS
+keeps its documented no-op. A dead gate supervisor stops the workload group
+and exits `125` rather than leaving it holding the gate slot.
 
 Before starting the workload, the inner gate worker writes a JSON resource
 receipt to a unique `gate-<id>.json` in `NILS_CLI_RESOURCE_STATE_DIR` and prints

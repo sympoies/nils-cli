@@ -31,6 +31,13 @@
   naming the stall fraction. Any abnormal worker exit stops the workload
   group, a dead supervisor stops it with exit 125, and
   NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS is validated before queueing.
+- Review round 2: the stall fraction now measures the trailing throttle
+  window instead of the whole streak, so a late thrash is not diluted by a
+  long progressing phase; an unreadable memory.pressure file leaves the
+  monitor passive rather than trusting the counter alone; the monitor's poll
+  sleep is a replaceable seam so the interrupt test no longer patches the
+  time module that subprocess wait polling shares; the runbook documents
+  exit 125.
 
 ### Links
 
