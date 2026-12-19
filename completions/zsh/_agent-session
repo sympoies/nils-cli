@@ -90,6 +90,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 _arguments "${_arguments_options[@]}" : \
 '--agy-profile=[Local agy permission profile. Defaults to restricted]:AGY_PROFILE:((restricted\:"Run with the reviewed command and file approval policy"
 autonomous\:"Run worktree commands and edits unattended"))' \
+'--agy-account=[Run agy under this saved nickname'\''s access-only environment (see AGENT_SESSION_AGY_ACCOUNT_ROOT). Never switches accounts]:NICKNAME:_default' \
 '--resume=[Resume this exact provider conversation in a new managed record]:PROVIDER_SESSION_ID:_default' \
 '--move-id=[Exact cross-host move ID for a verified provider resume]:UUID:_default' \
 '--workspace=[Public workspace slug; inherits the managed parent workspace when omitted]:SLUG:_default' \

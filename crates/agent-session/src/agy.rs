@@ -3,6 +3,7 @@
 //! managed resume of a stopped session's recorded conversation. Structured
 //! prompts, `start --resume`, restart and clear stay withheld.
 
+mod account;
 mod approval;
 #[cfg(test)]
 mod approval_tests;
@@ -15,6 +16,7 @@ mod launch_probe;
 #[cfg(test)]
 mod model_tests;
 mod permission;
+pub(crate) use account::{Launch, bound};
 mod profile;
 pub use profile::LaunchProfile;
 mod protocol;
@@ -242,7 +244,7 @@ pub(super) fn is_ours(record: &SessionRecord) -> bool {
 }
 
 pub(super) fn admit_profile(args: &cli::StartArgs) -> Result<(), CliError> {
-    if args.agy_profile.is_some()
+    if args.agy.agy_profile.is_some()
         && (args.agent != AgentKind::Agy
             || args.via_console
             || args.console_operation.reconcile
@@ -259,6 +261,7 @@ pub(super) fn admit_profile(args: &cli::StartArgs) -> Result<(), CliError> {
 
 pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
     admit_profile(args)?;
+    account::admit(args)?;
     if args.agent != AgentKind::Agy {
         return Ok(());
     }
@@ -266,7 +269,7 @@ pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
         return Err(resume_unsupported());
     }
     if !args.agent_args.is_empty() {
-        let message = match args.agy_profile.unwrap_or_default() {
+        let message = match args.agy.agy_profile.unwrap_or_default() {
             LaunchProfile::Restricted => "agy launch uses the verified restricted provider profile",
             LaunchProfile::Autonomous => {
                 "agy autonomous launch does not accept extra provider arguments"
@@ -304,20 +307,23 @@ pub(super) fn resolve_workspace(
 pub(super) fn configure(
     context: &CliContext,
     record: &mut SessionRecord,
-    requested: Option<LaunchProfile>,
+    launch: Launch,
 ) -> Result<(), CliError> {
     if !is_ours(record) {
         return Ok(());
     }
-    let profile = requested.unwrap_or_default();
+    let profile = launch.profile.unwrap_or_default();
     let unavailable = match profile {
         LaunchProfile::Restricted => policy_unverified,
         LaunchProfile::Autonomous => profile::executable_unavailable,
     };
     let cwd = Path::new(&record.cwd);
-    let home = provider_home()?
-        .canonicalize()
-        .map_err(|_| config::profile_unverified(profile))?;
+    let home = match launch.account.as_deref() {
+        Some(nickname) => account::home_for(nickname)?,
+        None => provider_home()?,
+    }
+    .canonicalize()
+    .map_err(|_| config::profile_unverified(profile))?;
     let workspace = config::verify(context, cwd, &home, profile)?;
     let agent_bin = record
         .agent_bin
@@ -356,6 +362,11 @@ pub(super) fn configure(
         .insert(CREDITS_KEY.into(), json!(CREDITS_DISABLED));
     runtime.extra.insert(BINARY_KEY.into(), binary);
     runtime.extra.insert(HOME_KEY.into(), json!(home));
+    if let Some(nickname) = launch.account {
+        runtime
+            .extra
+            .insert(account::ACCOUNT_KEY.into(), json!(nickname));
+    }
     if let Some(model) = crate::non_empty_env("AGENT_SESSION_AGY_MODEL") {
         if model.len() > 128 || model.chars().any(char::is_control) {
             return Err(protocol::model_unverified());

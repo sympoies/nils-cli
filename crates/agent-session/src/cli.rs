@@ -207,16 +207,15 @@ pub struct AutoResumeArgs {
     pub format: OutputFormat,
 }
 
-mod provider_runtime;
+pub(crate) mod provider_runtime;
 pub use provider_runtime::{AgyLaunchProfile, CodexAppServerProxyArgs, ReadinessArgs};
 mod lineage_args;
 pub use lineage_args::{LineageAdoptArgs, LineageArgs, LineageCommand};
 
 #[derive(Debug, Args)]
 pub struct StartArgs {
-    /// Local agy permission profile. Defaults to restricted.
-    #[arg(long, value_enum)]
-    pub agy_profile: Option<AgyLaunchProfile>,
+    #[command(flatten)]
+    pub agy: provider_runtime::AgyLaunchArgs,
     /// Resume this exact provider conversation in a new managed record.
     #[arg(long, value_name = "PROVIDER_SESSION_ID")]
     pub resume: Option<String>,
