@@ -93,6 +93,7 @@ impl Fixture {
             issued_at: NOW - 5,
             expires_at: NOW + 60,
             history,
+            lineage: Default::default(),
         };
         Some(Self {
             directory,
