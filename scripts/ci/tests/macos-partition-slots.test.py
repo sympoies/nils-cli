@@ -11,7 +11,7 @@ SELECT = "${{ runner.environment == 'self-hosted' && env.NILS_MACOS_SELF_HOSTED_
 
 def partition_step():
     body = WORKFLOW.split('\n  test_macos_partition:\n', 1)[1].split('\n  macos_retry_plan:\n', 1)[0]
-    return body.split('      - name: Nextest partition (instrumented)\n', 1)[1].split('        run:', 1)[0]
+    return body.split('      - name: Nextest partition (', 1)[1].split('        run:', 1)[0]
 
 
 class MacosPartitionSlots(unittest.TestCase):

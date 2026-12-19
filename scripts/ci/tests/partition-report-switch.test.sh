@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Self-test for NILS_CLI_SKIP_PARTITION_REPORT in nils-cli-verification.sh.
+# Self-test for NILS_CLI_NEXTEST_PARTITION in nils-cli-verification.sh.
 #
 # The script runs in a throwaway git repo with stub cargo and cargo-nextest
-# binaries that record their invocations. Locks: switch on -> the partition
-# runs but neither the profraw prune nor `cargo llvm-cov report` does; switch
-# absent -> both run.
+# binaries that record their invocations. Locks: the llvm-cov runner prunes
+# profraw and writes the LCOV report; the nextest runner runs a plain partition
+# with no coverage steps.
 
 repo_root="$(git rev-parse --show-toplevel)"
 work="$(mktemp -d)"
@@ -38,18 +38,20 @@ run_partition() {
   ) || { cat "$calls.out" >&2; fail "partition run failed"; }
 }
 
-# Case 1: switch on -> partition runs, no prune, no report.
-calls="$work/on.calls"
-run_partition "$calls" NILS_CLI_SKIP_PARTITION_REPORT=1
-grep -q 'llvm-cov nextest' "$calls" || fail "switch on: partition did not run"
-! grep -q '^prune' "$calls" || fail "switch on: prune ran"
-! grep -q 'llvm-cov report' "$calls" || fail "switch on: report ran"
-
-# Case 2: switch absent -> prune and report both run.
+# Case 1: instrumented runner -> prune and report both run.
 calls="$work/off.calls"
 run_partition "$calls"
-grep -q 'llvm-cov nextest' "$calls" || fail "switch absent: partition did not run"
-grep -q '^prune' "$calls" || fail "switch absent: prune did not run"
-grep -q 'llvm-cov report --lcov' "$calls" || fail "switch absent: report did not run"
+grep -q 'llvm-cov nextest' "$calls" || fail "instrumented: partition did not run"
+grep -q '^prune' "$calls" || fail "instrumented: prune did not run"
+grep -q 'llvm-cov report --lcov' "$calls" || fail "instrumented: report did not run"
+
+# Case 2: plain nextest runner -> uninstrumented partition, no coverage steps.
+calls="$work/plain.calls"
+run_partition "$calls" NILS_CLI_TEST_RUNNER=nextest
+grep -q 'cargo nextest run --profile ci --workspace --no-fail-fast --partition count:1/2' "$calls" \
+  || fail "plain: partition did not run"
+! grep -q 'llvm-cov' "$calls" || fail "plain: llvm-cov ran"
+! grep -q '^prune' "$calls" || fail "plain: prune ran"
+grep -q 'ok: nextest partition count:1/2 passed' "$calls.out" || fail "plain: missing success line"
 
 echo "ok: partition report switch tests passed"

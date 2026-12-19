@@ -90,15 +90,12 @@ Environment:
     With the nextest or llvm-cov runner, skip `cargo test --workspace --doc`.
     For a CI lane whose sibling lane already runs the doc tests.
   NILS_CLI_NEXTEST_PARTITION=count:M/N
-    With NILS_CLI_TEST_RUNNER=llvm-cov, run only partition M of N of the
-    instrumented nextest run and write its LCOV report to
-    target/coverage/lcov.info. No audit, script test, fmt, clippy, doc test or
+    With NILS_CLI_TEST_RUNNER=nextest, run only partition M of N of the plain
+    nextest run; no coverage data is produced. With NILS_CLI_TEST_RUNNER=llvm-cov,
+    run only partition M of N of the instrumented nextest run and write its
+    LCOV report to target/coverage/lcov.info. No audit, script test, fmt, clippy, doc test or
     coverage floor runs: the caller runs those elsewhere and merges the
     partitions' reports with scripts/ci/merge-lcov.py, which enforces the floor.
-  NILS_CLI_SKIP_PARTITION_REPORT=1
-    With NILS_CLI_NEXTEST_PARTITION, skip the profraw prune and the LCOV
-    report, for a caller that never consumes the partition's LCOV. No
-    target/coverage/lcov.info is written. Default: 0 (report runs).
 
 Exit codes:
   0  all checks passed
@@ -198,23 +195,27 @@ run_doc_tests() {
 }
 
 if [[ -n "${NILS_CLI_NEXTEST_PARTITION:-}" ]]; then
-  if [[ "$test_runner" != "llvm-cov" ]]; then
-    echo "error: NILS_CLI_NEXTEST_PARTITION requires NILS_CLI_TEST_RUNNER=llvm-cov" >&2
-    exit 2
-  fi
-  run rm -rf target/coverage
-  run mkdir -p target/coverage
-  # Run and report separately so one unreadable .profraw is dropped (and named)
-  # instead of failing the lane after every test passed.
-  run_test cargo llvm-cov nextest --profile ci --workspace --no-fail-fast \
-    --partition "$NILS_CLI_NEXTEST_PARTITION" --no-report
-  if [[ "${NILS_CLI_SKIP_PARTITION_REPORT:-0}" == "1" ]]; then
-    echo "skip: prune and cargo llvm-cov report (NILS_CLI_SKIP_PARTITION_REPORT=1)"
-  else
-    run bash scripts/ci/prune-corrupt-profraw.sh \
-      "${CARGO_LLVM_COV_TARGET_DIR:-${CARGO_TARGET_DIR:-target}/llvm-cov-target}"
-    run cargo llvm-cov report --lcov --output-path target/coverage/lcov.info
-  fi
+  case "$test_runner" in
+    nextest)
+      run_test cargo nextest run --profile ci --workspace --no-fail-fast \
+        --partition "$NILS_CLI_NEXTEST_PARTITION"
+      ;;
+    llvm-cov)
+      run rm -rf target/coverage
+      run mkdir -p target/coverage
+      # Run and report separately so one unreadable .profraw is dropped (and named)
+      # instead of failing the lane after every test passed.
+      run_test cargo llvm-cov nextest --profile ci --workspace --no-fail-fast \
+        --partition "$NILS_CLI_NEXTEST_PARTITION" --no-report
+      run bash scripts/ci/prune-corrupt-profraw.sh \
+        "${CARGO_LLVM_COV_TARGET_DIR:-${CARGO_TARGET_DIR:-target}/llvm-cov-target}"
+      run cargo llvm-cov report --lcov --output-path target/coverage/lcov.info
+      ;;
+    *)
+      echo "error: NILS_CLI_NEXTEST_PARTITION requires NILS_CLI_TEST_RUNNER=nextest or llvm-cov" >&2
+      exit 2
+      ;;
+  esac
   echo "ok: nextest partition $NILS_CLI_NEXTEST_PARTITION passed"
   exit 0
 fi

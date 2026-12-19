@@ -11,11 +11,11 @@ on:
         required: true
         type: string
       macos_partitions_only:
-        description: Run instrumented macOS tests for an ordinary merge group
+        description: Run plain (uninstrumented) macOS tests for an ordinary merge group
         default: false
         type: boolean
       queue_docs_only:
-        description: Skip instrumented partitions for an exact-base prose-only merge group
+        description: Skip macOS partitions for an exact-base prose-only merge group
         default: false
         type: boolean
       isolation_guard:
@@ -352,6 +352,50 @@ jobs:
       - name: Test isolation guard
         run: bash scripts/ci/test-env-isolation-guard.sh
 
+  # Saves the `nextest` cache that ordinary merge groups restore. The instrumented
+  # runs on main save only the `llvm-cov` key, and merge groups never save, so
+  # without this job every ordinary group would build its dependencies cold. It
+  # lives in this workflow so the workflow-level env that rust-cache hashes
+  # matches the consumer. It is not part of the gate and never runs for merge
+  # groups, pull requests or tags. Release's own dispatch must not run it: a
+  # warmer failure there would fail release validation.
+  macos_plain_cache:
+    if: ${{ github.workflow == 'CI' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.0
+          components: llvm-tools-preview, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-test
+          key: nextest
+          save-if: ${{ github.ref == 'refs/heads/main' && runner.environment == 'github-hosted' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
+      - name: Build plain test binaries
+        run: cargo nextest run --locked --profile ci --workspace --no-run
+
+      - name: Build lint metadata
+        run: cargo clippy --locked --workspace --all-targets --all-features
+
   # macOS work uses both pools. Wave 0 puts test partition 2 on the runner the
   # repository variable NILS_MACOS_RUNNER selects (a JSON `runs-on` value, the
   # self-hosted macOS seat) and everything else on hosted `macos-15`. Each retry
@@ -396,9 +440,11 @@ jobs:
           # rust-cache never overwrites an existing key, and the key cut before
           # this job ran instrumented tests holds no llvm-cov-target
           # dependencies, so every run rebuilt ~400 crates (~6 min). A distinct
-          # key lets main save a cache that includes them.
+          # key lets main save a cache that includes them. Ordinary merge groups
+          # run plain nextest and restore the `nextest` key that
+          # `macos_plain_cache` saves from main; they hold no llvm-cov-target.
           shared-key: macos-test
-          key: llvm-cov
+          key: ${{ inputs.macos_partitions_only && 'nextest' || 'llvm-cov' }}
           # Only main saves. rust-cache stores dependencies, not workspace
           # crates, so a PR copy (~1 GB) adds nothing over main's and just
           # evicts the main caches every run restores. A self-hosted host never
@@ -451,16 +497,16 @@ jobs:
             cargo-llvm-cov
             cargo-nextest
 
-      - name: Nextest partition (instrumented)
+      - name: Nextest partition (${{ inputs.macos_partitions_only && 'plain' || 'instrumented' }})
         id: validation
         env:
           NILS_CLI_RUNNER_MAX: ${{ runner.environment == 'self-hosted' && env.NILS_MACOS_SELF_HOSTED_SLOTS || '2' }}
           CARGO_BUILD_JOBS: ${{ runner.environment == 'self-hosted' && env.NILS_MACOS_SELF_HOSTED_SLOTS || '2' }}
-          NILS_CLI_TEST_RUNNER: llvm-cov
+          # Ordinary merge groups enforce no coverage floor, so they skip the
+          # instrumented build. Release candidates, nightly, manual and tag runs
+          # stay instrumented; `test_macos` enforces the floor on their data.
+          NILS_CLI_TEST_RUNNER: ${{ inputs.macos_partitions_only && 'nextest' || 'llvm-cov' }}
           NILS_CLI_NEXTEST_PARTITION: count:${{ matrix.partition }}/2
-          # The partition LCOV is neither uploaded nor merged for an ordinary
-          # merge group, so skip the report that produces it.
-          NILS_CLI_SKIP_PARTITION_REPORT: ${{ inputs.macos_partitions_only && '1' || '0' }}
           # A skip here would mean a lane that builds every binary lost coverage
           # silently; make it fatal instead. See `bin::sibling_or_skip`.
           NILS_TEST_REQUIRE_SIBLING_BINS: "1"
