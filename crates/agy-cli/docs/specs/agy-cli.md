@@ -121,6 +121,30 @@ Environment: `AGY_PROMPT_SEGMENT_ENABLED`, `_TTL`, `_STALE_SUFFIX`,
 window of 10080 minutes (or labelled weekly); another window is shown as the
 short window.
 
+## Named profiles
+
+Use the exact saved nickname without the file suffix. Email and partial matches
+are unavailable. None of these commands switch the active account.
+
+- `auth remote export --name NAME --access-only --margin SECONDS` emits the
+  access-only payload described below with a top-level `name`. Only pipe this
+  output into a trusted transport. When renewal is due, the authority runs
+  usage in a private temporary HOME while holding the same profile directory
+  lock as save, use and remove. It replaces the profile only after successful
+  renewal with matching identity and sufficient validity.
+- `auth remote pull --ssh HOST --name NAME --access-only --into DIR --format json`
+  checks the returned nickname and expiry, filters the payload and installs
+  the login in an isolated HOME at `DIR/NAME`. Use a private directory.
+  The `agy-cli.auth.v1` result adds `name` to the live pull fields below.
+  `has_refresh_token` describes the installed file. Named pulls exclude
+  `--write-active`.
+- `diag rate-limits --name NAME --format json` runs usage on an access-only
+  temporary copy without renewing. The `agy-cli.diag.named-rate-limits.v1`
+  envelope reports `result.name` and `result.exhausted`. Any recognized window
+  at zero remaining percent means exhausted. Missing, expired or incomplete
+  data fails the check. Dispatch only on success with the requested name and
+  an explicit false result.
+
 ## Remote login
 
 One host is the refresh authority; replicas hold an access-only copy.

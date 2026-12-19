@@ -16,6 +16,11 @@ selects the executable; it defaults to `agy` on `PATH`.
   replica never holds a refresh token and cannot refresh on its own. Export
   first refreshes an expiring token by running agy on the authority, and
   refuses to hand out a stale one; pull again before the hour-long token expires.
+- `agy-cli auth remote pull --ssh HOST --name NAME --access-only --into DIR --format json`
+  installs an isolated login under `DIR/NAME`. The authority exports the exact
+  saved nickname. Both live logins remain unchanged.
+- `agy-cli diag rate-limits --name NAME --format json` checks exhaustion using
+  an access-only copy of a saved profile. Refuse dispatch if the check fails.
 - `agy-cli prompt-segment [status|check]` prints one cached prompt line for
   the active account; see `AGY_PROMPT_SEGMENT_*` in the specification.
 - `agy-cli models [--format text|json]` lists parsed model IDs and display names, retaining unparsed lines.

@@ -144,6 +144,25 @@ pub fn save(target: &str, yes: bool, output_json: bool) -> Result<i32> {
             }
         }
     }
+    // Lock only after the prompt so a waiting prompt never blocks renewal.
+    if let Err(error) = store::create_secret_dir(&dir) {
+        return store_fail(&out, error);
+    }
+    let _writer = match store::writer_lock(&dir) {
+        Ok(lock) => lock,
+        Err(error) => return store_fail(&out, error),
+    };
+    if !overwritten && target_file.exists() {
+        return out.fail(
+            "profile-changed",
+            format!(
+                "agy-cli: {} appeared during save; retry",
+                target_file.display()
+            ),
+            None,
+            1,
+        );
+    }
     let profile = Profile {
         email: login_email(),
         login: live,
@@ -190,8 +209,12 @@ pub fn use_profile(target: &str, output_json: bool) -> Result<i32> {
     if let Some(result) = invalid_name(&out, target, true) {
         return result;
     }
-    let Some(dir) = store::secret_dir() else {
+    let Some(dir) = store::secret_dir().filter(|dir| dir.is_dir()) else {
         return secret_not_found(&out, target);
+    };
+    let _writer = match store::writer_lock(&dir) {
+        Ok(lock) => lock,
+        Err(error) => return store_fail(&out, error),
     };
     let file = match accounts::resolve_account(&ProfileStore(&dir), target) {
         AccountResolution::Exact(file) => file,
@@ -297,6 +320,18 @@ pub fn remove(target: &str, yes: bool, output_json: bool) -> Result<i32> {
             eprintln!("agy-cli: removal declined for {}", target_file.display());
             return Ok(action.declined_exit_code());
         }
+    }
+    let _writer = match store::writer_lock(&dir) {
+        Ok(lock) => lock,
+        Err(error) => return store_fail(&out, error),
+    };
+    if !target_file.is_file() {
+        return out.fail(
+            "secret-file-not-found",
+            format!("agy-cli: profile not found: {}", target_file.display()),
+            Some(json!({ "target_file": target_file.display().to_string() })),
+            1,
+        );
     }
     if std::fs::remove_file(&target_file).is_err() {
         return out.fail(

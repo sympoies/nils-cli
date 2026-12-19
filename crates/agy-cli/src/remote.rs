@@ -6,7 +6,9 @@
 //! as the local live login. A replica therefore never holds a refresh token.
 //! Token values are never written to diagnostics.
 
+mod named;
 use anyhow::Result;
+pub use named::probe;
 use nils_common::diag_output;
 use nils_common::provider_runtime::accounts::{self, AccountOutput};
 use nils_common::provider_runtime::remote::{self, AccessOnlyAdapter, RemoteSelector};
@@ -34,10 +36,24 @@ impl AccessOnlyAdapter for AgyRemote {
         "agy-remote-pull"
     }
 
-    fn export_command(&self, _selector: &RemoteSelector, _refresh: bool) -> Vec<String> {
-        ["agy-cli", "auth", "remote", "export", "--access-only"]
+    fn export_command(&self, selector: &RemoteSelector, _refresh: bool) -> Vec<String> {
+        let mut args = ["agy-cli", "auth", "remote", "export", "--access-only"]
             .map(str::to_string)
-            .to_vec()
+            .to_vec();
+        if let RemoteSelector::Name(name) = selector {
+            args.extend(["--name".into(), name.clone()]);
+        }
+        args
+    }
+
+    fn validate_metadata(&self, value: &Value, selector: &RemoteSelector) -> bool {
+        match selector {
+            RemoteSelector::Name(name) => {
+                value["name"] == *name && remaining_seconds(value).is_some_and(|s| s > 0)
+            }
+            RemoteSelector::Current => true,
+            RemoteSelector::All => false,
+        }
     }
 
     fn sanitize_access_only(&self, value: Value) -> Value {
@@ -123,7 +139,7 @@ fn read_live_access() -> Result<Value, &'static str> {
 /// agy refreshes the live login only when it runs, so an idle authority holds
 /// an expired access token. Export therefore runs one agy command to refresh
 /// a token expiring within `margin` seconds, and refuses one that stays so.
-pub fn export(access_only: bool, margin: i64) -> i32 {
+pub fn export(access_only: bool, margin: i64, name: Option<&str>) -> i32 {
     let fail = |message: &str| {
         eprintln!("agy-remote-export: {message}");
         1
@@ -131,6 +147,15 @@ pub fn export(access_only: bool, margin: i64) -> i32 {
     if !access_only {
         eprintln!("agy-remote-export: --access-only is required");
         return accounts::EXIT_USAGE;
+    }
+    if let Some(name) = name {
+        return match named::export(name, margin) {
+            Ok(value) => {
+                println!("{value}");
+                0
+            }
+            Err(message) => fail(message),
+        };
     }
     let expiring = |value: &Value| remaining_seconds(value).is_some_and(|left| left < margin);
     let mut access = match read_live_access() {
@@ -162,7 +187,13 @@ struct PullResult {
 }
 
 /// Pull an access-only login from the authority and make it the live login.
-pub fn pull(ssh: &str, access_only: bool, write_active: bool, output_json: bool) -> Result<i32> {
+pub fn pull(
+    ssh: &str,
+    access_only: bool,
+    write_active: bool,
+    output_json: bool,
+    named: Option<(&str, &std::path::Path)>,
+) -> Result<i32> {
     let command = "auth remote pull";
     let out = AccountOutput {
         schema_version: AUTH_SCHEMA_VERSION,
@@ -182,6 +213,9 @@ pub fn pull(ssh: &str, access_only: bool, write_active: bool, output_json: bool)
     }
     if !access_only {
         return usage("access-only-required", "--access-only is required");
+    }
+    if let Some((name, dir)) = named {
+        return named::pull(&out, ssh, name, dir);
     }
     if !write_active {
         return usage("write-active-required", "--write-active is required");
