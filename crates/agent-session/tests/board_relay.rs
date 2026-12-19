@@ -1358,7 +1358,7 @@ fn console_start_sends_the_child_lineage_and_resolved_work() {
 }
 
 #[test]
-fn a_managed_session_sets_only_its_own_work_and_adopts_only_for_itself() {
+fn a_managed_session_sets_only_its_own_work_and_moves_only_its_own_children() {
     let fixture = Fixture::new();
     let session_dir = fixture.state_dir.join("sessions");
     let mut child: Value = serde_json::from_slice(
@@ -1369,13 +1369,19 @@ fn a_managed_session_sets_only_its_own_work_and_adopts_only_for_itself() {
     child["tmux_session"] = json!("agent-child");
     child["runtime"]["tmux_session"] = json!("agent-child");
     child["runtime"]["launch_id"] = json!("child-incarnation");
+    let parent = json!({
+        "machine": MACHINE,
+        "session_id": SESSION,
+        "session_created_at": "2030-01-01T00:00:00Z",
+        "session_incarnation": INCARNATION,
+    });
     child["lineage"] = json!({
         "schema_version": "agent-session.session-lineage.v2",
         "machine": MACHINE,
-        "opener": null,
-        "parent": null,
+        "opener": parent,
+        "parent": parent,
         "parent_revision": 0,
-        "starter": {"kind": "operator", "via": "cli"},
+        "starter": {"kind": "session", "via": "cli"},
     });
     private_dir(&session_dir.join("20300101-000000-child"));
     private_file(
@@ -1417,61 +1423,48 @@ fn a_managed_session_sets_only_its_own_work_and_adopts_only_for_itself() {
     assert_eq!(output.code, 65, "stdout={}", output.stdout_text());
     assert_eq!(code(&output), "work-set-forbidden");
 
+    // The fixture session may move only a child whose current parent it is.
     let output = fixture.run(
         "lineage",
         &[
-            "adopt",
-            "20300101-000000-child",
-            "--by",
+            "set-parent",
             SESSION,
+            "--parent",
+            "20300101-000000-child",
+            "--if-revision",
+            "0",
             "--format",
             "json",
         ],
         true,
     );
+    assert_eq!(output.code, 65, "stdout={}", output.stdout_text());
+    assert_eq!(code(&output), "lineage-set-parent-forbidden");
+    let clear = |revision: &str| {
+        fixture.run(
+            "lineage",
+            &[
+                "set-parent",
+                "20300101-000000-child",
+                "--clear",
+                "--if-revision",
+                revision,
+                "--format",
+                "json",
+            ],
+            true,
+        )
+    };
+    let output = clear("0");
     assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
     assert_eq!(
         output.stdout_json()["data"]["lineage"]["parent"],
-        json!({
-            "machine": MACHINE,
-            "session_id": SESSION,
-            "session_created_at": "2030-01-01T00:00:00Z",
-            "session_incarnation": INCARNATION,
-        })
+        Value::Null
     );
-    for args in [
-        vec![
-            "adopt",
-            SESSION,
-            "--by",
-            "20300101-000000-child",
-            "--format",
-            "json",
-        ],
-        vec![
-            "adopt",
-            "20300101-000000-child",
-            "--clear",
-            "--format",
-            "json",
-        ],
-        vec![
-            "adopt",
-            "20300101-000000-child",
-            "--by",
-            SESSION,
-            "--by-machine",
-            "other-host",
-            "--by-created-at",
-            "2030-01-01T00:00:00Z",
-            "--format",
-            "json",
-        ],
-    ] {
-        let output = fixture.run("lineage", &args, true);
-        assert_eq!(output.code, 65, "{args:?}: stdout={}", output.stdout_text());
-        assert_eq!(code(&output), "lineage-adopt-forbidden", "{args:?}");
-    }
+    // Once it is no longer the parent, it may not change the child again.
+    let output = clear("1");
+    assert_eq!(output.code, 65, "stdout={}", output.stdout_text());
+    assert_eq!(code(&output), "lineage-set-parent-forbidden");
 
     // Without its capability a managed session is refused, not an operator.
     fs::remove_file(&fixture.capability_file).expect("remove capability");

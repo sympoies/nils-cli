@@ -18,7 +18,9 @@ use std::path::Path;
 use crate::{CliContext, CliError, SessionRecord};
 
 mod migrate;
+mod set_parent;
 pub use migrate::MigrateArgs;
+pub use set_parent::SetParentArgs;
 
 pub(crate) const LINEAGE_SCHEMA: &str = "agent-session.session-lineage.v2";
 /// The longest parent chain. A deeper start fails, and every parent walk
@@ -43,12 +45,10 @@ const ROLE_REQUIRES_ROOT: &str = "role-requires-root";
 const LINEAGE_INVALID: &str = "lineage-invalid";
 const LINEAGE_DEPTH_EXCEEDED: &str = "lineage-depth-exceeded";
 const WORK_REF_INVALID: &str = "work-ref-invalid";
-const LINEAGE_ADOPT_FORBIDDEN: &str = "lineage-adopt-forbidden";
 const LINEAGE_REVISION_CONFLICT: &str = "lineage-revision-conflict";
 const WORK_SET_FORBIDDEN: &str = "work-set-forbidden";
 const WORK_REVISION_CONFLICT: &str = "work-revision-conflict";
 const SESSION_HAS_LIVE_CHILDREN: &str = "session-has-live-children";
-pub(crate) const LINEAGE_ADOPT_COMMAND: &str = "lineage-adopt";
 pub(crate) const WORK_SET_COMMAND: &str = "work-set";
 
 /// One session, as `(machine, session_id, session_created_at)`. The
@@ -861,18 +861,7 @@ fn revision_conflict(code: &str, current: u64, expected: u64) -> CliError {
 pub(crate) fn run_lineage(context: &CliContext, args: crate::cli::LineageArgs) -> i32 {
     match args.command {
         crate::cli::LineageCommand::Migrate(args) => migrate::run(context, args),
-        crate::cli::LineageCommand::Adopt(args) => {
-            let format = args.format;
-            match adopt(context, args) {
-                Ok(result) => crate::render_single_success(
-                    LINEAGE_ADOPT_COMMAND,
-                    format,
-                    &result,
-                    render_adopt_text,
-                ),
-                Err(error) => crate::render_error(LINEAGE_ADOPT_COMMAND, format, error),
-            }
-        }
+        crate::cli::LineageCommand::SetParent(args) => set_parent::run(context, args),
     }
 }
 
@@ -891,63 +880,6 @@ pub(crate) fn run_work(context: &CliContext, args: crate::cli::WorkArgs) -> i32 
             }
         }
     }
-}
-
-fn adopt(context: &CliContext, args: crate::cli::LineageAdoptArgs) -> Result<Value, CliError> {
-    crate::validate_id(&args.child)?;
-    let caller = caller(context, args.capability_file.as_deref())?;
-    let steward = match &args.by {
-        None => None,
-        Some(by) => Some(steward_ref(context, by, &args)?),
-    };
-    if let Caller::Session { id, created_at } = &caller {
-        // A remote steward cannot be the caller: a managed session names
-        // itself only through its own local record.
-        let own = args.by_machine.is_none()
-            && steward.as_ref().is_some_and(|steward| {
-                steward.session_id == *id && steward.session_created_at == *created_at
-            });
-        if !own {
-            return Err(forbidden(
-                LINEAGE_ADOPT_FORBIDDEN,
-                "a managed session may only adopt children for itself; run as an operator to name another steward or clear one",
-            ));
-        }
-    }
-    crate::mutate_session_record(context, &args.child, |record| {
-        if steward
-            .as_ref()
-            .is_some_and(|steward| reaches(context, steward, &record.id, &record.created_at))
-        {
-            return Err(CliError::usage(
-                LINEAGE_INVALID,
-                "a session cannot adopt itself or one of its own stewards or ancestors",
-                None,
-            ));
-        }
-        let Some(lineage) = record.lineage.as_mut() else {
-            return Err(lineage_invalid(
-                "the session has no lineage; it was started before lineage existed",
-            ));
-        };
-        let current = lineage.parent_revision;
-        if let Some(expected) = args.if_revision
-            && expected != current
-        {
-            return Err(revision_conflict(
-                LINEAGE_REVISION_CONFLICT,
-                current,
-                expected,
-            ));
-        }
-        lineage.parent = steward.clone();
-        lineage.parent_revision = current + 1;
-        record.updated_at = jiff::Timestamp::now().to_string();
-        Ok(json!({
-            "session_id": record.id,
-            "lineage": record.lineage,
-        }))
-    })
 }
 
 /// Whether following parents up from `start` through this state directory
@@ -971,27 +903,6 @@ fn reaches(context: &CliContext, start: &SessionRef, id: &str, created_at: &str)
         current = parent_of(&record).cloned();
     }
     false
-}
-
-/// `--by` as a session reference: a local session resolves to its exact
-/// identity and current incarnation; a steward on another machine is named
-/// with both `--by-machine` and `--by-created-at` (clap requires the pair).
-fn steward_ref(
-    context: &CliContext,
-    by: &str,
-    args: &crate::cli::LineageAdoptArgs,
-) -> Result<SessionRef, CliError> {
-    crate::validate_id(by)?;
-    if let (Some(by_machine), Some(created_at)) = (&args.by_machine, &args.by_created_at) {
-        return checked_ref(SessionRef {
-            machine: by_machine.clone(),
-            session_id: by.to_string(),
-            session_created_at: created_at.clone(),
-            session_incarnation: None,
-        });
-    }
-    let record = crate::load_session_record(context, by)?;
-    Ok(SessionRef::of(&own_machine(context, &record), &record))
 }
 
 fn set_work(context: &CliContext, args: crate::cli::WorkSetArgs) -> Result<Value, CliError> {
@@ -1056,14 +967,6 @@ fn set_work(context: &CliContext, args: crate::cli::WorkSetArgs) -> Result<Value
         record.updated_at = jiff::Timestamp::now().to_string();
         Ok(json!({ "session_id": record.id, "work": record.work }))
     })
-}
-
-fn render_adopt_text(result: &Value) -> String {
-    let id = result["session_id"].as_str().unwrap_or_default();
-    match result["lineage"]["parent"]["session_id"].as_str() {
-        Some(parent) => format!("{id} now has parent {parent}\n"),
-        None => format!("{id} now has no parent\n"),
-    }
 }
 
 fn render_work_text(result: &Value) -> String {
