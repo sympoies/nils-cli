@@ -9,6 +9,7 @@
 //! between the two, and `data.mode` reports the choice.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use nils_common::cli_contract::OutputFormat;
 use serde_json::{Value, json};
@@ -252,16 +253,25 @@ fn local_view(context: &CliContext, query: &Query, authenticated: bool) -> Resul
         .map(|entry| entry["record"].clone());
 
     let mut every_record: Vec<Value> = open_records.into_iter().chain(closed_records).collect();
-    annotate_lineage(&mut every_record, &machine);
-    let roots: Vec<Value> = query.root.as_deref().map_or_else(Vec::new, |root| {
+    let chains = board_ancestors(&every_record);
+    annotate_lineage(&mut every_record, &chains, &machine);
+    let root_on_board = query.root.as_deref().is_some_and(|root| {
         every_record
             .iter()
-            .filter(|record| record["session_id"].as_str() == Some(root))
-            .cloned()
-            .collect()
+            .any(|record| record["session_id"].as_str() == Some(root))
     });
+    let in_tree: Vec<bool> = (0..every_record.len())
+        .map(|index| {
+            query
+                .root
+                .as_deref()
+                .is_none_or(|root| in_tree_of(&every_record, &chains, index, root, root_on_board))
+        })
+        .collect();
     let mut records: Vec<Value> = every_record
         .into_iter()
+        .zip(in_tree)
+        .filter_map(|(record, member)| member.then_some(record))
         .filter(|record| {
             query
                 .state
@@ -283,12 +293,6 @@ fn local_view(context: &CliContext, query: &Query, authenticated: bool) -> Resul
                 .machine
                 .as_deref()
                 .is_none_or(|name| record["machine"].as_str() == Some(name))
-        })
-        .filter(|record| {
-            query
-                .root
-                .as_deref()
-                .is_none_or(|root| in_tree_of(record, &roots, root))
         })
         .collect();
     records.sort_by(compare_records);
@@ -329,21 +333,72 @@ fn local_view(context: &CliContext, query: &Query, authenticated: bool) -> Resul
     Ok(view)
 }
 
-/// Whether `record` belongs to the session tree of `root`. `roots` are the
-/// board records that carry that id: the record is one of them, or its
-/// lineage names one of them as its root by `(session_id,
-/// session_created_at)`, so a session that reuses an id with a new creation
-/// time is a different root. When no board record carries the id (the root
-/// runs on another machine or left the closed ledger), its creation time is
-/// unknown here, so the lineage root is matched by id.
-fn in_tree_of(record: &Value, roots: &[Value], root: &str) -> bool {
-    if roots.is_empty() {
-        return record["lineage"]["root"]["session_id"].as_str() == Some(root);
+/// For each board record, the indexes of its board ancestors, nearest first.
+/// Each step follows `lineage.parent` to the record with the same
+/// `(session_id, created_at)`, so a session that reuses an id with a new
+/// creation time is never an ancestor. A parent that is not on the board, a
+/// cycle, or [`MAX_DEPTH`](crate::lineage::MAX_DEPTH) steps end the chain.
+fn board_ancestors(records: &[Value]) -> Vec<Vec<usize>> {
+    let by_identity: HashMap<(&str, &str), usize> = records
+        .iter()
+        .enumerate()
+        .filter_map(|(index, record)| {
+            Some((
+                (
+                    record["session_id"].as_str()?,
+                    record["created_at"].as_str()?,
+                ),
+                index,
+            ))
+        })
+        .collect();
+    let parent = |index: usize| {
+        let parent = &records[index]["lineage"]["parent"];
+        by_identity
+            .get(&(
+                parent["session_id"].as_str()?,
+                parent["session_created_at"].as_str()?,
+            ))
+            .copied()
+    };
+    (0..records.len())
+        .map(|index| {
+            let mut chain = Vec::new();
+            let mut next = parent(index);
+            while let Some(ancestor) = next {
+                if ancestor == index
+                    || chain.contains(&ancestor)
+                    || chain.len() >= crate::lineage::MAX_DEPTH as usize
+                {
+                    break;
+                }
+                chain.push(ancestor);
+                next = parent(ancestor);
+            }
+            chain
+        })
+        .collect()
+}
+
+/// Whether record `index` belongs to the session tree of the root id `root`:
+/// it carries that id, or one of its board ancestors does. When no board
+/// record carries the id (the root runs on another machine or left the closed
+/// ledger), its creation time is unknown here, so the parent reference that
+/// ends the record's chain is matched by id.
+fn in_tree_of(
+    records: &[Value],
+    chains: &[Vec<usize>],
+    index: usize,
+    root: &str,
+    root_on_board: bool,
+) -> bool {
+    if !root_on_board {
+        let top = chains[index].last().copied().unwrap_or(index);
+        return records[top]["lineage"]["parent"]["session_id"].as_str() == Some(root);
     }
-    roots.iter().any(|candidate| {
-        record["session_id"] == candidate["session_id"]
-            || same_session(&record["lineage"]["root"], candidate)
-    })
+    std::iter::once(index)
+        .chain(chains[index].iter().copied())
+        .any(|member| records[member]["session_id"].as_str() == Some(root))
 }
 
 fn same_session(reference: &Value, record: &Value) -> bool {
@@ -353,18 +408,19 @@ fn same_session(reference: &Value, record: &Value) -> bool {
 
 /// Aggregator annotations for one machine's records
 /// (`session-board-v1`, "Aggregator annotations"): `orphaned` on every record,
-/// true for a non-closed record whose effective parent is closed or no longer
-/// on this machine, and `subtree {live, stopped}` on a root record, counting
-/// the other non-closed records of its tree. A parent on another machine can
-/// not be judged from one machine, so it never makes a record orphaned.
-fn annotate_lineage(records: &mut [Value], machine: &str) {
+/// true for a non-closed record whose parent is closed or no longer on this
+/// machine, and `subtree {live, stopped}` on a root record, counting the other
+/// non-closed records whose board ancestors include it. A parent on another
+/// machine can not be judged from one machine, so it never makes a record
+/// orphaned.
+fn annotate_lineage(records: &mut [Value], chains: &[Vec<usize>], machine: &str) {
     let orphaned: Vec<bool> = records
         .iter()
         .map(|record| {
             if record["state"] == "closed" {
                 return false;
             }
-            let parent = &record["lineage"]["effective_parent"];
+            let parent = &record["lineage"]["parent"];
             if !parent.is_object() {
                 return false;
             }
@@ -380,28 +436,21 @@ fn annotate_lineage(records: &mut [Value], machine: &str) {
             }
         })
         .collect();
-    let subtrees: Vec<Option<Value>> = records
-        .iter()
-        .map(|record| {
-            let id = record["session_id"].as_str()?;
-            // A member names this record as its root by identity, so a record
-            // that reuses an id with a new creation time has no members.
-            let member = |other: &Value| {
-                other["session_id"].as_str() != Some(id)
-                    && same_session(&other["lineage"]["root"], record)
-            };
-            // A session started before lineage existed is the root of the
-            // children that name it, so it counts as a root when any do.
-            let is_root = if record["lineage"]["root"].is_object() {
-                same_session(&record["lineage"]["root"], record)
-            } else {
-                records.iter().any(member)
+    let members =
+        |root: usize| (0..records.len()).filter(move |&index| chains[index].contains(&root));
+    let subtrees: Vec<Option<Value>> = (0..records.len())
+        .map(|index| {
+            // A root has a null parent. A session started before lineage
+            // existed is the root of the children that name it, so it counts
+            // as a root when any do.
+            let is_root = match records[index]["lineage"].as_object() {
+                Some(lineage) => lineage.get("parent").is_none_or(Value::is_null),
+                None => members(index).next().is_some(),
             };
             is_root.then(|| {
                 let count = |state: &str| {
-                    records
-                        .iter()
-                        .filter(|other| other["state"] == state && member(other))
+                    members(index)
+                        .filter(|&member| records[member]["state"] == state)
                         .count()
                 };
                 json!({"live": count("live"), "stopped": count("stopped")})
@@ -629,13 +678,7 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
-    fn tree_record(
-        id: &str,
-        state: &str,
-        parent: Option<&str>,
-        root: &str,
-        machine: &str,
-    ) -> Value {
+    fn tree_record(id: &str, state: &str, parent: Option<&str>, machine: &str) -> Value {
         let reference = |id: &str| json!({"machine": machine, "session_id": id, "session_created_at": "2030-01-01T00:00:00Z"});
         json!({
             "machine": machine,
@@ -644,9 +687,8 @@ mod tests {
             "state": state,
             "lineage": {
                 "parent": parent.map(reference),
-                "effective_parent": parent.map(reference),
-                "root": reference(root),
-                "depth": u32::from(parent.is_some()),
+                "opener": parent.map(reference),
+                "parent_revision": 0,
                 "starter": {"kind": "operator", "via": "cli"},
                 "budget": null,
             },
@@ -655,62 +697,62 @@ mod tests {
 
     #[test]
     fn a_tree_view_selects_the_root_and_its_descendants() {
-        let records = [
-            tree_record("root", "live", None, "root", "m"),
-            tree_record("child", "stopped", Some("root"), "root", "m"),
-            tree_record("grandchild", "closed", Some("child"), "root", "m"),
-            tree_record("other", "live", None, "other", "m"),
+        let records = vec![
+            tree_record("root", "live", None, "m"),
+            tree_record("child", "stopped", Some("root"), "m"),
+            tree_record("grandchild", "closed", Some("child"), "m"),
+            tree_record("other", "live", None, "m"),
+            // A session without lineage is its own tree only.
+            json!({"session_id": "preexisting", "created_at": "2030-01-01T00:00:00Z", "lineage": null}),
         ];
-        let tree: Vec<&str> = records
-            .iter()
-            .filter(|record| in_tree_of(record, &records[..1], "root"))
-            .map(|record| record["session_id"].as_str().unwrap())
-            .collect();
-        assert_eq!(tree, vec!["root", "child", "grandchild"]);
-        // A session without lineage is its own tree only.
-        let preexisting = json!({"session_id": "preexisting", "created_at": "2030-01-01T00:00:00Z", "lineage": null});
-        assert!(in_tree_of(
-            &preexisting,
-            std::slice::from_ref(&preexisting),
-            "preexisting"
-        ));
-        assert!(!in_tree_of(&preexisting, &records[..1], "root"));
+        let chains = board_ancestors(&records);
+        let tree = |root: &str| -> Vec<&str> {
+            (0..records.len())
+                .filter(|&index| in_tree_of(&records, &chains, index, root, true))
+                .map(|index| records[index]["session_id"].as_str().unwrap())
+                .collect()
+        };
+        assert_eq!(tree("root"), vec!["root", "child", "grandchild"]);
+        assert_eq!(tree("child"), vec!["child", "grandchild"]);
+        assert_eq!(tree("preexisting"), vec!["preexisting"]);
+    }
+
+    #[test]
+    fn a_parent_cycle_on_the_board_ends_the_walk() {
+        let mut records = vec![
+            tree_record("a", "live", Some("b"), "m"),
+            tree_record("b", "live", Some("a"), "m"),
+        ];
+        let chains = board_ancestors(&records);
+        assert_eq!(chains, vec![vec![1], vec![0]]);
+        annotate_lineage(&mut records, &chains, "m");
+        assert!(records.iter().all(|record| record.get("subtree").is_none()));
     }
 
     #[test]
     fn orphans_and_subtrees_are_annotated_for_one_machine() {
         let mut records = vec![
-            tree_record("root", "live", None, "root", "m"),
-            tree_record("kept", "live", Some("root"), "root", "m"),
-            tree_record("stopped-child", "stopped", Some("root"), "root", "m"),
-            // Its parent closed, so it is orphaned but keeps its root.
-            tree_record("closed-parent", "closed", Some("root"), "root", "m"),
-            tree_record("orphan", "live", Some("closed-parent"), "root", "m"),
-            // Its parent is gone from this machine's records altogether.
-            tree_record("lost", "live", Some("gone"), "root", "m"),
+            tree_record("root", "live", None, "m"),
+            tree_record("kept", "live", Some("root"), "m"),
+            tree_record("stopped-child", "stopped", Some("root"), "m"),
+            // Its parent closed, so it is orphaned and still under the root.
+            tree_record("closed-parent", "closed", Some("root"), "m"),
+            tree_record("orphan", "live", Some("closed-parent"), "m"),
+            // Its parent is gone from this machine's records altogether, so
+            // no board record is its ancestor.
+            tree_record("lost", "live", Some("gone"), "m"),
             // A parent on another machine cannot be judged from here.
-            tree_record(
-                "remote-child",
-                "live",
-                Some("elsewhere"),
-                "elsewhere-root",
-                "n",
-            ),
+            tree_record("remote-child", "live", Some("elsewhere"), "n"),
             // A record that never had a parent is not orphaned.
-            tree_record("fresh-root", "live", None, "fresh-root", "m"),
-            // A session from before lineage existed that children name as root.
+            tree_record("fresh-root", "live", None, "m"),
+            // A session from before lineage existed that children name as parent.
             json!({"machine": "m", "session_id": "preexisting", "created_at": "2030-01-01T00:00:00Z", "state": "live", "lineage": null}),
-            tree_record(
-                "preexisting-child",
-                "live",
-                Some("preexisting"),
-                "preexisting",
-                "m",
-            ),
+            tree_record("preexisting-child", "live", Some("preexisting"), "m"),
         ];
         // "remote-child" names a parent on machine n; this view is machine m.
         records[6]["machine"] = json!("m");
-        annotate_lineage(&mut records, "m");
+        let chains = board_ancestors(&records);
+        annotate_lineage(&mut records, &chains, "m");
         let orphaned: Vec<(&str, bool)> = records
             .iter()
             .map(|record| {
@@ -737,12 +779,11 @@ mod tests {
                 ("preexisting-child", false),
             ]
         );
-        // Only a record that is its own root carries a subtree, counting the
-        // other non-closed members of its tree.
-        assert_eq!(records[0]["subtree"], json!({"live": 3, "stopped": 1}));
+        // Only a record with a null parent carries a subtree, counting the
+        // other non-closed records whose board ancestors include it.
+        assert_eq!(records[0]["subtree"], json!({"live": 2, "stopped": 1}));
         assert_eq!(records[7]["subtree"], json!({"live": 0, "stopped": 0}));
         assert_eq!(records[8]["subtree"], json!({"live": 1, "stopped": 0}));
-        assert_eq!(records[8]["orphaned"], false);
         for index in [1, 2, 3, 4, 5, 6, 9] {
             assert!(records[index].get("subtree").is_none(), "{index}");
         }

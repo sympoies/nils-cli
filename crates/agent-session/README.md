@@ -91,7 +91,7 @@ listing to select it at launch.
 [Provider permission scopes](docs/specs/agy-provider-design.md#provider-permission-scopes).
 
 Lineage and program/issue references are defined in
-[Session lineage and work v1](docs/specs/session-lineage-work-v1.md); the
+[Session lineage and work v2](docs/specs/session-lineage-work-v2.md); the
 cross-host board is defined in [Session board v1](docs/specs/session-board-v1.md).
 
 ### Drive a live session
@@ -147,7 +147,9 @@ for policy requirements, supported runtimes, and retry backoff.
 
 ```bash
 agent-session work set <id> --issue sympoies/nils-cli#2040 --if-revision 1
-agent-session lineage adopt <child> --by <steward>   # successor takes over a child
+agent-session lineage adopt <child> --by <steward>   # successor becomes a child's parent
+agent-session lineage migrate --dry-run --format json # report the v1 -> v2 lineage conversion
+agent-session lineage migrate --format json           # back up, then convert v1 lineage records
 agent-session work-context status --format json
 agent-session work-context set --tier issue --issue 123 --summary "Implement the tracked fix"
 agent-session work-context advise --format json

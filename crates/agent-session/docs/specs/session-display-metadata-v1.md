@@ -2,7 +2,7 @@
 
 Display metadata is stored in the canonical session document. It describes a
 session and never grants permissions, changes a forge principal, or rewrites
-lineage, adoption, runtime identity or work references.
+lineage, runtime identity or work references.
 
 The existing `--role ROLE` launch identifier remains explicit, bounded and
 non-inherited. Display consumers recognize `coordinator`, `domain-coordinator`,
@@ -78,11 +78,11 @@ an environment session selector alone is insufficient. Scoped worker credentials
 do not grant title access. The target ID is exact, and `--if-revision` is required
 and compares the target's `title_revision` under its lifecycle record lock.
 
-The permitted writers are the target itself, its recorded launch parent or root
-coordinator, and its currently recorded `lineage_adoption.adopted_by` steward.
-A supervising lead that is not the launch parent uses that existing adoption
-record. References match the writer's machine, exact ID and session creation
-identity; a replaced session does not inherit title access. Role labels,
+The permitted writers are the target itself, its current `lineage.parent`, and
+the root its parent chain leads to ([derived root](session-lineage-work-v2.md#derived-root-and-depth)).
+A supervising lead becomes a writer by becoming the parent. References match the
+writer's exact ID and session creation time; the machine label is only a
+location hint, and a replaced session does not inherit title access. Role labels,
 workspace membership and shared work references grant no access. This rule is
 specific to title updates and adds no grant mechanism or broader lineage power.
 Every other session receives `title-forbidden` (data/65) without a write.

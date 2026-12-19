@@ -232,6 +232,9 @@ _agent__session() {
             agent__session__lineage,adopt)
                 cmd="agent__session__lineage__adopt"
                 ;;
+            agent__session__lineage,migrate)
+                cmd="agent__session__lineage__migrate"
+                ;;
             agent__session__message,ack)
                 cmd="agent__session__message__ack"
                 ;;
@@ -2301,7 +2304,7 @@ _agent__session() {
             return 0
             ;;
         agent__session__lineage)
-            opts="-h --state-dir --host --help adopt"
+            opts="-h --state-dir --host --help adopt migrate"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2363,6 +2366,35 @@ _agent__session() {
                     fi
                     return 0
                     ;;
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --state-dir)
+                    COMPREPLY=()
+                    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+                        compopt -o plusdirs
+                    fi
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agent__session__lineage__migrate)
+            opts="-h --dry-run --format --state-dir --host --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
                 --format)
                     COMPREPLY=($(compgen -W "text json" -- "${cur}"))
                     return 0

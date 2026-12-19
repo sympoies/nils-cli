@@ -513,7 +513,7 @@ target daemon owns the launch.
 
 `--no-parent`, `--program`, `--issue`, and `--no-inherit-work` reach the daemon as `no_parent` (boolean)
 and `work` (`{"program", "issues", "inherit"}`, references as JSON objects); see [Session lineage and
-work v1](session-lineage-work-v1.md#console-starts).
+work v1](session-lineage-work-v2.md#console-starts).
 `--no-parent` makes a new lineage root; `origin.parent` still records the authenticated caller
 as launch provenance. It does not imply an authenticated lineage parent.
 
@@ -548,7 +548,7 @@ The daemon route accepts `operation_id` (a canonical UUIDv7, optional),
 anything else fails with `console-start-invalid` (HTTP 400) before any network
 call. The daemon computes the child's `lineage` and resolved `work` from the
 caller's record and sets them in `session`, replacing any the caller supplied
-([Session lineage and work v1](session-lineage-work-v1.md#console-starts)). Neither the route nor the aggregator request has a
+([Session lineage and work v1](session-lineage-work-v2.md#console-starts)). Neither the route nor the aggregator request has a
 field that names an owner: the aggregator takes the owner from the caller's
 exact Console grant. With federation unconfigured the route fails with
 `console-start-disabled` (HTTP 409).

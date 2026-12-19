@@ -671,7 +671,7 @@ fn send(
             None,
         )
     };
-    let owner = crate::lineage::effective_parent(record).ok_or_else(unavailable)?;
+    let owner = crate::lineage::parent_of(record).ok_or_else(unavailable)?;
     // A local session that reuses the owner's id with a new creation time is
     // a different session, so it is never sent the owner's notification.
     if owner.machine == local_machine

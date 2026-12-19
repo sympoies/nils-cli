@@ -43,7 +43,7 @@ impl Fixture {
         let this = Self { _tmp: tmp, state };
         for id in ["worker", "parent", "coordinator", "lead", "unrelated"] {
             let mut record = this.record(id);
-            record["lineage"] = json!({"schema_version":"agent-session.session-lineage.v1", "machine":"fixture", "parent":null, "root":this.reference(id), "depth":0, "starter":{"kind":"operator", "via":"cli"}});
+            record["lineage"] = json!({"schema_version":"agent-session.session-lineage.v2", "machine":"fixture", "opener":null, "parent":null, "starter":{"kind":"operator", "via":"cli"}});
             write_private_json(&this.path(id), &record);
         }
         this.parent("worker", "parent");
@@ -61,7 +61,7 @@ impl Fixture {
     }
     fn parent(&self, child: &str, parent: &str) {
         let mut record = self.record(child);
-        record["lineage"] = json!({"schema_version":"agent-session.session-lineage.v1", "machine":"fixture", "parent":self.reference(parent), "root":self.reference("coordinator"), "depth":1, "starter":{"kind":"session", "via":"cli"}});
+        record["lineage"] = json!({"schema_version":"agent-session.session-lineage.v2", "machine":"fixture", "opener":self.reference(parent), "parent":self.reference(parent), "starter":{"kind":"session", "via":"cli"}});
         write_private_json(&self.path(child), &record);
     }
     fn run(&self, caller: Option<&str>, args: &[&str]) -> CmdOutput {
@@ -149,13 +149,16 @@ fn title_parent_and_coordinator_can_set_a_descendant_title() {
     }
 }
 #[test]
-fn title_adopted_lead_can_set_without_being_launch_parent() {
+fn title_a_new_parent_can_set_and_the_previous_parent_cannot() {
     let f = Fixture::new();
     let mut worker = f.record("worker");
-    worker["lineage_adoption"] = json!({"adopted_by":f.reference("lead"), "revision":1, "updated_at":"2030-01-01T00:00:00Z"});
+    worker["lineage"]["parent"] = f.reference("lead");
+    worker["lineage"]["parent_revision"] = json!(1);
     write_private_json(&f.path("worker"), &worker);
     success(f.set("lead", "0"));
-    success(f.set("parent", "1"));
+    // The opener and its root no longer supervise the worker.
+    refusal(f.set("parent", "1"), "title-forbidden", 65);
+    refusal(f.set("coordinator", "1"), "title-forbidden", 65);
 }
 #[test]
 fn title_unrecorded_lead_and_unauthenticated_shell_cannot_write() {
@@ -225,14 +228,19 @@ fn title_validation_bounds_and_single_line_refusals_preserve_the_record() {
 }
 
 #[test]
-fn title_supervisor_identity_requires_matching_creation_and_machine() {
-    for field in ["session_created_at", "machine"] {
-        let f = Fixture::new();
-        let mut record = f.record("worker");
-        record["lineage"]["parent"][field] = json!("different-identity");
-        write_private_json(&f.path("worker"), &record);
-        refusal(f.set("parent", "0"), "title-forbidden", 65);
-    }
+fn title_supervisor_identity_is_id_and_creation_time_not_machine() {
+    let f = Fixture::new();
+    let mut record = f.record("worker");
+    record["lineage"]["parent"]["session_created_at"] = json!("2031-01-01T00:00:00Z");
+    write_private_json(&f.path("worker"), &record);
+    refusal(f.set("parent", "0"), "title-forbidden", 65);
+
+    // The machine label only says where a session runs.
+    let f = Fixture::new();
+    let mut record = f.record("worker");
+    record["lineage"]["parent"]["machine"] = json!("another-label");
+    write_private_json(&f.path("worker"), &record);
+    success(f.set("parent", "0"));
 }
 
 #[test]

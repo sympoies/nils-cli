@@ -63,20 +63,18 @@ fn private_dir(path: &Path) {
 }
 
 /// The `lineage` the daemon adds for a child of the fixture session
-/// (`docs/specs/session-lineage-work-v1.md`, "Console starts").
+/// (`docs/specs/session-lineage-work-v2.md`, "Console starts").
 fn child_lineage() -> Value {
-    let caller = json!({
+    let parent = json!({
         "machine": MACHINE,
         "session_id": SESSION,
         "session_created_at": "2030-01-01T00:00:00Z",
+        "session_incarnation": INCARNATION,
     });
-    let mut parent = caller.clone();
-    parent["session_incarnation"] = json!(INCARNATION);
     json!({
-        "schema_version": "agent-session.session-lineage.v1",
+        "schema_version": "agent-session.session-lineage.v2",
+        "opener": parent,
         "parent": parent,
-        "root": caller,
-        "depth": 1,
         "starter": {"kind": "session", "via": "console"},
     })
 }
@@ -1230,10 +1228,9 @@ fn console_start_sends_the_child_lineage_and_resolved_work() {
         "session_created_at": "2029-12-31T00:00:00Z",
     });
     record["lineage"] = json!({
-        "schema_version": "agent-session.session-lineage.v1",
+        "schema_version": "agent-session.session-lineage.v2",
+        "opener": root,
         "parent": root,
-        "root": root,
-        "depth": 1,
         "starter": {"kind": "session", "via": "console"},
         "budget": null,
     });
@@ -1259,7 +1256,7 @@ fn console_start_sends_the_child_lineage_and_resolved_work() {
             .clone()
     };
 
-    // The child keeps the caller's root one level deeper and inherits work.
+    // The caller opens the child and is its parent; the child inherits work.
     aggregator.reply_json(201, &created);
     let output = fixture.start_via_console(&["--agent", "claude", "--cwd", "/w"], true);
     assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
@@ -1267,10 +1264,9 @@ fn console_start_sends_the_child_lineage_and_resolved_work() {
     assert_eq!(
         session["lineage"],
         json!({
-            "schema_version": "agent-session.session-lineage.v1",
+            "schema_version": "agent-session.session-lineage.v2",
+            "opener": parent,
             "parent": parent,
-            "root": root,
-            "depth": 2,
             "starter": {"kind": "session", "via": "console"},
         })
     );
@@ -1312,10 +1308,9 @@ fn console_start_sends_the_child_lineage_and_resolved_work() {
     assert_eq!(
         session["lineage"],
         json!({
-            "schema_version": "agent-session.session-lineage.v1",
+            "schema_version": "agent-session.session-lineage.v2",
+            "opener": null,
             "parent": null,
-            "root": null,
-            "depth": 0,
             "starter": {"kind": "operator", "via": "console"},
         })
     );
@@ -1374,6 +1369,14 @@ fn a_managed_session_sets_only_its_own_work_and_adopts_only_for_itself() {
     child["tmux_session"] = json!("agent-child");
     child["runtime"]["tmux_session"] = json!("agent-child");
     child["runtime"]["launch_id"] = json!("child-incarnation");
+    child["lineage"] = json!({
+        "schema_version": "agent-session.session-lineage.v2",
+        "machine": MACHINE,
+        "opener": null,
+        "parent": null,
+        "parent_revision": 0,
+        "starter": {"kind": "operator", "via": "cli"},
+    });
     private_dir(&session_dir.join("20300101-000000-child"));
     private_file(
         &session_dir.join("20300101-000000-child/session.json"),
@@ -1428,7 +1431,7 @@ fn a_managed_session_sets_only_its_own_work_and_adopts_only_for_itself() {
     );
     assert_eq!(output.code, 0, "stdout={}", output.stdout_text());
     assert_eq!(
-        output.stdout_json()["data"]["lineage_adoption"]["adopted_by"],
+        output.stdout_json()["data"]["lineage"]["parent"],
         json!({
             "machine": MACHINE,
             "session_id": SESSION,
