@@ -1940,6 +1940,72 @@ fn surrendered_assignment_accepts_current_base_and_inspected_tip() {
     );
 }
 
+/// Regression for sympoies/nils-cli#4872: a surrendered handoff is released,
+/// so `inspect` must keep reporting the released status when the provider base
+/// has drifted, in both event orders: the base moves after the surrender is
+/// durable, and the base has already moved when the reviewer surrenders.
+#[test]
+fn surrendered_inspect_keeps_released_status_across_base_drift() {
+    for drifted_first in [false, true] {
+        let seeded = records(handoff(None), None);
+        let tip = seeded.last().unwrap().record_digest.clone();
+        let stub = writable_ledger(fixture(HEAD, &seeded, vec![]), &seeded)
+            .env("AGENT_SESSION_ID", "reviewer-session");
+        let stub = if drifted_first {
+            stub.env("PROVIDER_BASE", HEAD)
+        } else {
+            stub
+        };
+        let surrendered = run_forge_cli(
+            &stub,
+            &[
+                "--provider",
+                "github",
+                "--repo",
+                "acme/widgets",
+                "--format",
+                "json",
+                "pr",
+                "review-handoff",
+                "surrender",
+                "7",
+                "--expected-head",
+                HEAD,
+                "--expected-state",
+                &tip,
+            ],
+        );
+        assert_eq!(
+            surrendered.code, 0,
+            "drifted_first={drifted_first}: {} {}",
+            surrendered.stdout, surrendered.stderr
+        );
+        assert_eq!(
+            parse_envelope(&surrendered.stdout)["data"]["status"],
+            "surrendered"
+        );
+
+        let stub = if drifted_first {
+            stub
+        } else {
+            stub.env("PROVIDER_BASE", HEAD)
+        };
+        let inspected = inspect_handoff(&stub);
+        assert_eq!(
+            inspected.code, 0,
+            "drifted_first={drifted_first}: {} {}",
+            inspected.stdout, inspected.stderr
+        );
+        let data = &parse_envelope(&inspected.stdout)["data"];
+        assert_eq!(data["status"], "surrendered");
+        assert_eq!(data["handoff"]["surrendered"], true);
+        // The drift stays visible: the current provider base beside the
+        // unchanged surrendered handoff scope.
+        assert_eq!(data["base_sha"], HEAD);
+        assert_eq!(data["handoff"]["base_sha"], OLD);
+    }
+}
+
 #[test]
 fn scope_refresh_requires_publication_after_the_new_handoff() {
     let mut h = handoff(None);

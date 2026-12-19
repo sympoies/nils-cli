@@ -218,8 +218,8 @@ GitHub's trusted provider ledger; other providers fail closed when assigned.
   Base drift returns success with `status: review-scope-changed`, the current
   provider `base_sha`, and the unchanged persisted `handoff`, `handoff_digest`,
   and exact durable `state_tip_digest`. This exposes coordinator/generation
-  details for recovery without admitting stale review evidence. Explicit head,
-  reviewer, and author mismatches still fail closed.
+  details for recovery without admitting stale review evidence. A surrendered handoff keeps
+  `status: surrendered` even when the base has drifted. Explicit head, reviewer, and author mismatches still fail closed.
   An unassigned result is bootstrap discovery, not admission; append and verify
   the assignment before sending private evidence.
   `check <id> --expected-head <sha>` requires a reviewer-owned closed observation

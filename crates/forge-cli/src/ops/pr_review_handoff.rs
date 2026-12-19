@@ -1352,12 +1352,15 @@ fn execute(
                         "configured reviewer or author differs from the persisted handoff",
                     ));
                 }
-                status = if h.base_sha != base {
+                // A surrendered assignment is released even when the provider
+                // base drifted; the drift stays visible through the payload's
+                // base_sha instead of the status (sympoies/nils-cli#4872).
+                status = if h.surrendered {
+                    "surrendered"
+                } else if h.base_sha != base {
                     "review-scope-changed"
                 } else if h.returned_reason.is_some() {
                     "returned-to-coordinator"
-                } else if h.surrendered {
-                    "surrendered"
                 } else {
                     "awaiting-designated-review"
                 };
