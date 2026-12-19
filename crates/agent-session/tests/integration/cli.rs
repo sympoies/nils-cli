@@ -821,7 +821,7 @@ fn endpoint_port(state_dir: &Path, expected: u16) -> Option<u16> {
 
 #[test]
 fn serve_rejects_a_second_daemon_on_the_same_state_root() {
-    let tmp = serve_command::ServeFixtureTempDir::new();
+    let tmp = nils_test_support::tempdir::ScopedTempDir::new();
     let state_dir = tmp.path().join("state");
     let serve = |name: &str, state_dir: &Path| {
         let root = tmp.path().join(name);
