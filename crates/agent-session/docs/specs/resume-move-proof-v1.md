@@ -21,7 +21,7 @@ duplicate fields, extra fields, and invalid field types refuse.
 | Schema and namespace | Signer | Payload fields in addition to `schema_version` and `binding` |
 | --- | --- | --- |
 | `agent-session.resume-move-ticket.v1` | Host B | `issued_at`, `expires_at` |
-| `agent-session.resume-move-stop-proof.v1` | Host A | `ticket_sha256`, `source_generation`, `account_binding_revision`, `source_checkout_sha256`, `stopped`, `issued_at`, `expires_at`, `history`, `lineage {opener, parent, role}`. `lineage` is always present (all `null` for a root without a role); a proof without it is refused |
+| `agent-session.resume-move-stop-proof.v1` | Host A | `ticket_sha256`, `source_generation`, `account_binding_revision`, `source_checkout_sha256`, `stopped`, `issued_at`, `expires_at`, `history`, `lineage {opener, parent, role}`. `lineage` is always present (all `null` for a root without an opener or role); a proof without it is refused |
 | `agent-session.resume-move-no-writer.v1` | Host B | `stop_proof_sha256`, `verdict` with the value `aborted_no_writer` |
 
 Every binding carries the following fields.

@@ -217,14 +217,15 @@ A session that resumes another keeps its parent, its opener and its role.
   - `resume-move export` reads the stopped source session's
     `lineage {opener, parent, role}` under the source locks and signs it into
     the stop proof. Every proof carries the member, all `null` for a root
-    without a role.
+    without an opener or role.
   - The destination reads it only from the verified proof. It validates the
     references and the role and applies the coordinator rule before the writer
     is admitted, so an unusable lineage refuses the start and the move stays
     abortable.
   - A start with `--move-id` may not pass `--parent`, `--no-parent`, `--role`,
-    `--forge-initiator` or `--attest-role` (`resume-move-lineage-from-source`);
-    its work flags and launch origin still apply.
+    `--forge-initiator` or `--attest-role` (`resume-move-lineage-from-source`), on the
+    destination-local start and on `--via-console` alike; its work flags and
+    launch origin still apply.
   - Both hosts must run a version with the member: a new destination refuses a
     proof without it, and an older destination refuses a proof with it.
 

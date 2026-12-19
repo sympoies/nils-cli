@@ -7,7 +7,7 @@
   parent, role} into the stop proof. The destination validates it before
   admitting the writer and creates the moved session with it, on the CLI start
   and on a Console-relayed move.
-- start --move-id refuses --parent, --no-parent, --role and --forge-initiator.
+- start --move-id refuses --parent, --no-parent, --role, --forge-initiator and --attest-role, on the local and the Console start.
 
 ### Why / context
 
