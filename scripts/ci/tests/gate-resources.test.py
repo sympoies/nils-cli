@@ -347,6 +347,16 @@ class GateUnits(unittest.TestCase):
                     resources.run_gate(['true'], False)
                 semaphore.assert_not_called()
 
+    def test_invalid_throttle_seconds_is_rejected_before_queueing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {'XDG_STATE_HOME': directory,
+                                         'NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS': '0'}, clear=True), \
+                 patch.object(resources, 'GateSemaphore') as semaphore, \
+                 patch.object(resources.subprocess, 'Popen'):
+                with self.assertRaisesRegex(ValueError, 'NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS'):
+                    resources.run_gate(['true'], False)
+                semaphore.assert_not_called()
+
     def test_impossible_memory_floor_fails_before_queueing(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch.dict(os.environ, {'XDG_STATE_HOME': directory}, clear=True), \

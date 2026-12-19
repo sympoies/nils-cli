@@ -20,6 +20,21 @@ SYSTEMD_RUN = '/usr/bin/systemd-run'
 SYSTEMCTL = '/usr/bin/systemctl'
 SELF_CGROUP = Path('/proc/self/cgroup')
 CGROUP_ROOT = Path('/sys/fs/cgroup')
+# The kernel throttles a cgroup over memory.high instead of failing it; a build
+# that cannot fit can then hold its gate slot for hours. Sustained over-high
+# throttling with a high full-stall fraction ends with this exit code and a
+# message naming the cap.
+THROTTLE_STOP_EXIT = 124
+# The worker watches its supervisor so a dead supervisor cannot leave the
+# workload holding the gate slot; the stopped workload exits with this code.
+SUPERVISOR_LOST_EXIT = 125
+THROTTLE_POLL_SECONDS = 2
+# The high counter alone is not a stall signal: memory.high charges page
+# cache, so a progressing cache-bound build raises it too. A sustained
+# over-high streak stops the workload only when its full memory stall
+# fraction reaches this threshold; on real cgroups a progressing pass
+# measured at most ~5% while a thrashing reference measured ~50% or more.
+PSI_STALL_FRACTION = 0.2
 
 
 def unavailable(reason):
@@ -439,12 +454,174 @@ def stop_process_group(worker):
         worker.wait()
 
 
+def memory_high_events(directory):
+    """Count of over-high throttle events for one gate cgroup; None when unobservable."""
+    try:
+        lines = (directory / 'memory.events').read_text().splitlines()
+    except (OSError, UnicodeError):
+        return None
+    for line in lines:
+        fields = line.split()
+        if fields[:1] == ['high']:
+            try:
+                return int(fields[1])
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+def psi_full_total(directory):
+    """Total microseconds of full memory stall for one cgroup; None when unobservable."""
+    try:
+        lines = (directory / 'memory.pressure').read_text().splitlines()
+    except (OSError, UnicodeError):
+        return None
+    for line in lines:
+        fields = line.split()
+        if fields[:1] == ['full']:
+            for token in fields[1:]:
+                if token.startswith('total='):
+                    try:
+                        return int(token[6:])
+                    except ValueError:
+                        return None
+    return None
+
+
+def throttle_watch_directories():
+    """The executing cgroup and its parent slice; both carry the gate's MemoryHigh cap."""
+    try:
+        entries = SELF_CGROUP.read_text().splitlines()
+    except OSError:
+        return []
+    unified = [line[3:] for line in entries if line.startswith('0::')]
+    if not unified:
+        return []
+    relative = unified[0]
+    if not relative.startswith('/') or '..' in relative.split('/'):
+        return []
+    directory = CGROUP_ROOT / relative.lstrip('/')
+    parent = directory.parent
+    if parent == directory or parent == CGROUP_ROOT:
+        return [directory]
+    return [directory, parent]
+
+
+def memory_stall(samples, throttle_seconds, now):
+    """Whether the trailing over-high window shows no progress, and its fraction.
+
+    `samples` are (timestamp, stalls-by-directory) pairs for the current
+    streak, oldest first. The measured window is the trailing
+    `throttle_seconds` of the streak, clamped to its start, so a long
+    progressing streak cannot dilute a sudden thrash. Returns
+    (stalled, fraction): the largest full-stall share of wall time across
+    directories with an observable pressure file. When no pressure file is
+    observable the monitor stays passive: the counter alone cannot separate
+    a progressing cache-bound build from thrashing, so kernels without PSI
+    keep the previous run-to-completion behaviour instead of a false stop.
+    """
+    if not samples:
+        return False, None
+    window_start = max(samples[0][0], now - throttle_seconds)
+    window = [sample for sample in samples if sample[0] >= window_start]
+    fractions = []
+    if len(window) >= 2:
+        baseline = window[0][1]
+        current = window[-1][1]
+        duration_seconds = window[-1][0] - window[0][0]
+        for path, base in baseline.items():
+            value = current.get(path)
+            if base is None or value is None:
+                continue
+            fractions.append(max(0, value - base) / duration_seconds / 1e6)
+    if not fractions:
+        return False, None
+    fraction = max(fractions)
+    return fraction >= PSI_STALL_FRACTION, fraction
+
+
+def poll_pause(seconds):
+    """Sleep between throttle samples.
+
+    A seam the test suite replaces to interrupt the monitor loop: keeping
+    the shared time module out of the patch path leaves the sleep that
+    subprocess wait polling uses untouched on every Python version.
+    """
+    time.sleep(seconds)
+
+
+def run_workload(command, directories, throttle_seconds, high_gib, poll_seconds=None):
+    """Run the workload in its own process group and stop it on sustained throttling.
+
+    Sampling the high event counters turns over-high throttling that persists
+    for throttle_seconds into a fast named failure instead of an indefinite
+    stall. The counter alone is not a stall signal - page-cache charging
+    raises it for a progressing cache-bound build too - so a sustained streak
+    only stops the workload when the full memory stall fraction over the
+    trailing throttle_seconds window reaches PSI_STALL_FRACTION, which keeps
+    a long progressing streak from diluting a sudden thrash. A quiet window
+    resets the streak; unobservable counters or an unobservable pressure file
+    stay passive. Any exit from this function stops a still-running workload:
+    an orphaned workload keeps its gate slice busy after the slot is released.
+    """
+    poll_seconds = THROTTLE_POLL_SECONDS if poll_seconds is None else poll_seconds
+    supervisor = int(os.environ['NILS_CLI_GATE_SUPERVISOR_PID'])
+    worker = subprocess.Popen(command, start_new_session=True)
+    try:
+        counts = {path: memory_high_events(path) for path in directories}
+        throttled_since = None
+        stall_samples = []
+        while worker.poll() is None:
+            try:
+                os.kill(supervisor, 0)
+            except ProcessLookupError:
+                stop_process_group(worker)
+                print(f'error: gate stopped: the gate supervisor died while the workload was '
+                      f'running; the workload process group was stopped to release the gate; '
+                      f'exit code {SUPERVISOR_LOST_EXIT}', file=sys.stderr, flush=True)
+                return SUPERVISOR_LOST_EXIT
+            poll_pause(poll_seconds)
+            current = {path: memory_high_events(path) for path in directories}
+            current_stalls = {path: psi_full_total(path) for path in directories}
+            timestamp = time.monotonic()
+            if any(previous is not None and value is not None and value > previous
+                   for previous, value in zip(counts.values(), current.values())):
+                if throttled_since is None:
+                    throttled_since = timestamp
+                    stall_samples = []
+                stall_samples.append((timestamp, current_stalls))
+                sustained = timestamp - throttled_since >= throttle_seconds
+            else:
+                throttled_since = None
+                stall_samples = []
+                sustained = False
+            counts = current
+            if sustained and worker.poll() is None:
+                stalled, fraction = memory_stall(stall_samples, throttle_seconds,
+                                                 timestamp)
+                if stalled:
+                    stop_process_group(worker)
+                    note = f' with a {fraction:.0%} memory stall fraction'
+                    print(f'error: gate stopped: workload throttled over memory.high={high_gib}GiB'
+                          f'{note} for at least {throttle_seconds}s; exit code {THROTTLE_STOP_EXIT};'
+                          f' raise NILS_CLI_GATE_MEMORY_HIGH_GIB to fit the build, or raise '
+                          f'NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS to tolerate longer throttling',
+                          file=sys.stderr, flush=True)
+                    return THROTTLE_STOP_EXIT
+        return worker.wait()
+    finally:
+        if worker.poll() is None:
+            stop_process_group(worker)
+
+
 def run_gate(command, linux):
     maximum = positive('NILS_CLI_GATE_MEMORY_MAX_GIB', 16, 1048576)
     high = positive('NILS_CLI_GATE_MEMORY_HIGH_GIB', max(1, maximum * 3 // 4), maximum)
     minimum = positive('NILS_CLI_GATE_MIN_AVAILABLE_GIB', 20, 1048576)
     timeout = positive('NILS_CLI_GATE_TIMEOUT_SECONDS', 3600)
     slots = positive('NILS_CLI_GATE_SLOTS', 1, 64)
+    # The inner worker re-reads this after admission; reject bad values before queueing.
+    positive('NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS', 300)
     priority = os.environ.get('NILS_CLI_GATE_PRIORITY', 'normal')
     if priority not in ('normal', 'urgent'):
         raise ValueError('NILS_CLI_GATE_PRIORITY must be normal or urgent')
@@ -505,14 +682,19 @@ def main(arguments):
     if inside:
         # A late scope launch after supervisor death must not start a workload.
         os.kill(int(os.environ['NILS_CLI_GATE_SUPERVISOR_PID']), 0)
+        high = None
+        throttle = None
         try:
             if sys.platform == 'linux':
                 maximum = positive('NILS_CLI_GATE_MEMORY_MAX_GIB', 16, 1048576)
                 high = positive('NILS_CLI_GATE_MEMORY_HIGH_GIB', max(1, maximum * 3 // 4), maximum)
+                throttle = positive('NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS', 300)
                 subprocess.run(slice_command(os.environ['NILS_CLI_GATE_SLICE'], high, maximum),
                                check=True, timeout=10)
         finally:
             write_resource_receipt(sys.platform == 'linux')
+        if sys.platform == 'linux':
+            return run_workload(command, throttle_watch_directories(), throttle, high)
         return subprocess.call(command)
     linux = sys.platform == 'linux'
     if linux:

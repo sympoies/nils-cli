@@ -369,6 +369,7 @@ Help, plan-only inspection, and the explicit docs-only lane do not take a slot.
 | `CARGO_BUILD_JOBS` | `1` | Cargo compilation concurrency, including coverage compilation; clamped to the runner maximum. |
 | `NILS_CLI_GATE_MEMORY_MAX_GIB` | `16` | Linux aggregate hard memory cap per gate. |
 | `NILS_CLI_GATE_MEMORY_HIGH_GIB` | `75%` of the hard cap, rounded down, minimum `1` | Linux memory throttle threshold (`12` GiB with defaults). |
+| `NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS` | `300` | Linux sustained over-throttle budget; a workload throttled in every sample and stalling on memory for this long is stopped with exit `124` instead of holding the gate. |
 | `NILS_CLI_GATE_MIN_AVAILABLE_GIB` | `20` | Linux admission requires at least this much `MemAvailable`; keeps its ticket while waiting. A floor above `MemTotal` fails immediately. |
 
 These defaults intentionally serialize ordinary `agent-hook` finish-line
@@ -410,6 +411,30 @@ gate exits, including after a memory failure. On macOS the memory scope and
 limits still apply. Interrupting the macOS supervisor terminates its workload
 process group before releasing admission. This fallback does not change
 `agent-hook`'s Linux-only contained-execution support.
+
+The kernel throttles a cgroup over its `memory.high` instead of failing it, so
+a build that cannot fit can run for hours while holding its gate. While a
+Linux gate workload runs, the wrapper samples the `high` counter of the
+workload's `memory.events` and of its slice's `memory.events`, and the full
+memory stall total of `memory.pressure`. The `high` counter counts throttle
+events, page cache included, so a progressing cache-bound build raises it too;
+the counter alone is not a stall signal.
+
+The wrapper stops the workload's process group and exits `124` only when the
+counter keeps rising across consecutive samples for
+`NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS` seconds and the full memory stall
+fraction over the trailing window of that length is at least 20%
+(`PSI_STALL_FRACTION`); measuring the trailing window keeps a long
+progressing streak from diluting a sudden thrash. The message names the cap,
+the measured stall fraction, and the override variables.
+
+A build progressing over the cap keeps its own exit status, and a build under
+the cap is unaffected. When `memory.pressure` is unreadable the monitor stays
+passive instead of trusting the counter alone, because the counter cannot
+separate a progressing cache-bound build from thrashing; missing or
+unreadable `memory.events` files also leave the monitor passive, and macOS
+keeps its documented no-op. A dead gate supervisor stops the workload group
+and exits `125` rather than leaving it holding the gate slot.
 
 Before starting the workload, the inner gate worker writes a JSON resource
 receipt to a unique `gate-<id>.json` in `NILS_CLI_RESOURCE_STATE_DIR` and prints
