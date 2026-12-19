@@ -369,7 +369,7 @@ Help, plan-only inspection, and the explicit docs-only lane do not take a slot.
 | `CARGO_BUILD_JOBS` | `1` | Cargo compilation concurrency, including coverage compilation; clamped to the runner maximum. |
 | `NILS_CLI_GATE_MEMORY_MAX_GIB` | `16` | Linux aggregate hard memory cap per gate. |
 | `NILS_CLI_GATE_MEMORY_HIGH_GIB` | `75%` of the hard cap, rounded down, minimum `1` | Linux memory throttle threshold (`12` GiB with defaults). |
-| `NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS` | `300` | Linux sustained over-throttle budget; a workload throttled in every sample for this long is stopped with exit `124` instead of holding the gate. |
+| `NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS` | `300` | Linux sustained over-throttle budget; a workload throttled in every sample and stalling on memory for this long is stopped with exit `124` instead of holding the gate. |
 | `NILS_CLI_GATE_MIN_AVAILABLE_GIB` | `20` | Linux admission requires at least this much `MemAvailable`; keeps its ticket while waiting. A floor above `MemTotal` fails immediately. |
 
 These defaults intentionally serialize ordinary `agent-hook` finish-line
@@ -415,13 +415,19 @@ process group before releasing admission. This fallback does not change
 The kernel throttles a cgroup over its `memory.high` instead of failing it, so
 a build that cannot fit can run for hours while holding its gate. While a Linux
 gate workload runs, the wrapper samples the `high` counter of the workload's
-`memory.events` and of its slice's `memory.events`. When the counter keeps
-rising across consecutive samples for `NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS`
-seconds, the wrapper stops the workload's process group and exits `124` with a
-message naming the cap and its override variable. A build under the cap
-completes normally and keeps its own exit status. Missing or unreadable
-`memory.events` files leave the monitor passive, and macOS keeps its documented
-no-op.
+`memory.events` and of its slice's `memory.events`, and the full memory stall
+total of `memory.pressure`. The `high` counter counts throttle events, page
+cache included, so a progressing cache-bound build raises it too; the counter
+alone is not a stall signal. The wrapper stops the workload's process group and
+exits `124` only when the counter keeps rising across consecutive samples for
+`NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS` seconds and the full memory stall
+fraction over that window is at least 20% (`PSI_STALL_FRACTION`); the message
+names the cap, the measured stall fraction, and the override variables. A build
+progressing over the cap keeps its own exit status, and a build under the cap is
+unaffected. An unreadable `memory.pressure` file leaves the counter streak in
+charge, which preserves the over-high protection on kernels without PSI;
+missing or unreadable `memory.events` files leave the monitor passive, and macOS
+keeps its documented no-op.
 
 Before starting the workload, the inner gate worker writes a JSON resource
 receipt to a unique `gate-<id>.json` in `NILS_CLI_RESOURCE_STATE_DIR` and prints

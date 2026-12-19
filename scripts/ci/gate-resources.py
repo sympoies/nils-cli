@@ -22,9 +22,19 @@ SELF_CGROUP = Path('/proc/self/cgroup')
 CGROUP_ROOT = Path('/sys/fs/cgroup')
 # The kernel throttles a cgroup over memory.high instead of failing it; a build
 # that cannot fit can then hold its gate slot for hours. Sustained over-high
-# throttling ends with this exit code and a message naming the cap.
+# throttling with a high full-stall fraction ends with this exit code and a
+# message naming the cap.
 THROTTLE_STOP_EXIT = 124
+# The worker watches its supervisor so a dead supervisor cannot leave the
+# workload holding the gate slot; the stopped workload exits with this code.
+SUPERVISOR_LOST_EXIT = 125
 THROTTLE_POLL_SECONDS = 2
+# The high counter alone is not a stall signal: memory.high charges page
+# cache, so a progressing cache-bound build raises it too. A sustained
+# over-high streak stops the workload only when its full memory stall
+# fraction reaches this threshold; on real cgroups a progressing pass
+# measured at most ~5% while a thrashing reference measured ~50% or more.
+PSI_STALL_FRACTION = 0.2
 
 
 def unavailable(reason):
@@ -460,6 +470,24 @@ def memory_high_events(directory):
     return None
 
 
+def psi_full_total(directory):
+    """Total microseconds of full memory stall for one cgroup; None when unobservable."""
+    try:
+        lines = (directory / 'memory.pressure').read_text().splitlines()
+    except (OSError, UnicodeError):
+        return None
+    for line in lines:
+        fields = line.split()
+        if fields[:1] == ['full']:
+            for token in fields[1:]:
+                if token.startswith('total='):
+                    try:
+                        return int(token[6:])
+                    except ValueError:
+                        return None
+    return None
+
+
 def throttle_watch_directories():
     """The executing cgroup and its parent slice; both carry the gate's MemoryHigh cap."""
     try:
@@ -479,38 +507,88 @@ def throttle_watch_directories():
     return [directory, parent]
 
 
+def memory_stall(baseline, current, duration_seconds):
+    """Whether an over-high streak shows no progress, and its stall fraction.
+
+    Returns (stalled, fraction): the largest full-stall share of wall time
+    across directories with an observable pressure file. When no pressure
+    file is observable the counter streak alone decides, so the gate keeps
+    its over-high protection on kernels without PSI.
+    """
+    fractions = []
+    for base, now in zip(baseline.values(), current.values()):
+        if base is None or now is None:
+            continue
+        fractions.append(max(0, now - base) / duration_seconds / 1e6)
+    if not fractions:
+        return True, None
+    fraction = max(fractions)
+    return fraction >= PSI_STALL_FRACTION, fraction
+
+
 def run_workload(command, directories, throttle_seconds, high_gib, poll_seconds=None):
     """Run the workload in its own process group and stop it on sustained throttling.
 
     Sampling the high event counters turns over-high throttling that persists
     for throttle_seconds into a fast named failure instead of an indefinite
-    stall. A quiet window resets the streak; unobservable counters stay passive.
+    stall. The counter alone is not a stall signal - page-cache charging
+    raises it for a progressing cache-bound build too - so a sustained streak
+    only stops the workload when its full memory stall fraction over the same
+    streak reaches PSI_STALL_FRACTION. A quiet window resets the streak;
+    unobservable counters stay passive. Any exit from this function stops a
+    still-running workload: an orphaned workload keeps its gate slice busy
+    after the slot is released.
     """
     poll_seconds = THROTTLE_POLL_SECONDS if poll_seconds is None else poll_seconds
+    supervisor = int(os.environ['NILS_CLI_GATE_SUPERVISOR_PID'])
     worker = subprocess.Popen(command, start_new_session=True)
-    counts = {path: memory_high_events(path) for path in directories}
-    throttled_since = None
-    while worker.poll() is None:
-        time.sleep(poll_seconds)
-        current = {path: memory_high_events(path) for path in directories}
-        timestamp = time.monotonic()
-        if any(previous is not None and value is not None and value > previous
-               for previous, value in zip(counts.values(), current.values())):
-            throttled_since = timestamp if throttled_since is None else throttled_since
-            sustained = timestamp - throttled_since >= throttle_seconds
-        else:
-            throttled_since = None
-            sustained = False
-        counts = current
-        if sustained and worker.poll() is None:
+    try:
+        counts = {path: memory_high_events(path) for path in directories}
+        stalls = {path: psi_full_total(path) for path in directories}
+        throttled_since = None
+        streak_stalls = None
+        while worker.poll() is None:
+            try:
+                os.kill(supervisor, 0)
+            except ProcessLookupError:
+                stop_process_group(worker)
+                print(f'error: gate stopped: the gate supervisor died while the workload was '
+                      f'running; the workload process group was stopped to release the gate; '
+                      f'exit code {SUPERVISOR_LOST_EXIT}', file=sys.stderr, flush=True)
+                return SUPERVISOR_LOST_EXIT
+            time.sleep(poll_seconds)
+            current = {path: memory_high_events(path) for path in directories}
+            current_stalls = {path: psi_full_total(path) for path in directories}
+            timestamp = time.monotonic()
+            if any(previous is not None and value is not None and value > previous
+                   for previous, value in zip(counts.values(), current.values())):
+                if throttled_since is None:
+                    throttled_since = timestamp
+                    streak_stalls = dict(current_stalls)
+                sustained = timestamp - throttled_since >= throttle_seconds
+            else:
+                throttled_since = None
+                streak_stalls = None
+                sustained = False
+            counts = current
+            stalls = current_stalls
+            if sustained and worker.poll() is None:
+                stalled, fraction = memory_stall(streak_stalls, current_stalls,
+                                                 timestamp - throttled_since)
+                if stalled:
+                    stop_process_group(worker)
+                    note = (f' with a {fraction:.0%} memory stall fraction'
+                            if fraction is not None else '')
+                    print(f'error: gate stopped: workload throttled over memory.high={high_gib}GiB'
+                          f'{note} for at least {throttle_seconds}s; exit code {THROTTLE_STOP_EXIT};'
+                          f' raise NILS_CLI_GATE_MEMORY_HIGH_GIB to fit the build, or raise '
+                          f'NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS to tolerate longer throttling',
+                          file=sys.stderr, flush=True)
+                    return THROTTLE_STOP_EXIT
+        return worker.wait()
+    finally:
+        if worker.poll() is None:
             stop_process_group(worker)
-            print(f'error: gate stopped: workload throttled over memory.high={high_gib}GiB '
-                  f'for at least {throttle_seconds}s; exit code {THROTTLE_STOP_EXIT}; raise '
-                  f'NILS_CLI_GATE_MEMORY_HIGH_GIB to fit the build, or raise '
-                  f'NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS to tolerate longer throttling',
-                  file=sys.stderr, flush=True)
-            return THROTTLE_STOP_EXIT
-    return worker.wait()
 
 
 def run_gate(command, linux):
@@ -519,6 +597,8 @@ def run_gate(command, linux):
     minimum = positive('NILS_CLI_GATE_MIN_AVAILABLE_GIB', 20, 1048576)
     timeout = positive('NILS_CLI_GATE_TIMEOUT_SECONDS', 3600)
     slots = positive('NILS_CLI_GATE_SLOTS', 1, 64)
+    # The inner worker re-reads this after admission; reject bad values before queueing.
+    positive('NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS', 300)
     priority = os.environ.get('NILS_CLI_GATE_PRIORITY', 'normal')
     if priority not in ('normal', 'urgent'):
         raise ValueError('NILS_CLI_GATE_PRIORITY must be normal or urgent')
