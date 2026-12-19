@@ -1,4 +1,4 @@
-//! A session with no parent still gets an independent, deduplicated
+//! A session with no effective parent still gets an independent, deduplicated
 //! alert through the daemon-independent observation spool.
 
 use super::*;
@@ -17,11 +17,10 @@ fn record() -> SessionRecord {
 }
 
 fn with_owner(mut record: SessionRecord) -> SessionRecord {
-    record.lineage = Some(
+    record.lineage_adoption = Some(
         serde_json::from_value(json!({
-            "schema_version": crate::lineage::LINEAGE_SCHEMA, "machine": "fixture", "opener": null,
-            "parent": {"machine":"fixture","session_id":"owner-fixture","session_created_at":"2030-01-01T00:00:00Z"},
-            "parent_revision": 1, "starter": {"kind":"operator","via":"cli"}, "budget": null
+            "adopted_by":{"machine":"fixture","session_id":"owner-fixture","session_created_at":"2030-01-01T00:00:00Z"},
+            "revision":1, "updated_at":"2030-01-01T00:00:00Z"
         }))
         .unwrap(),
     );

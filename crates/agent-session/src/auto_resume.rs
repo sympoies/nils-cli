@@ -1908,6 +1908,7 @@ mod tests {
             extra: BTreeMap::new(),
             lineage: None,
             work: None,
+            lineage_adoption: None,
             role: None,
             resume_sidecar_extra: BTreeMap::new(),
         };

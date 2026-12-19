@@ -1,6 +1,6 @@
 //! Independent alert for an incident whose owner route is missing.
 //!
-//! A session with no parent cannot receive its own incident through
+//! A session with no effective parent cannot receive its own incident through
 //! the mailbox. The alert goes to the daemon-independent observation spool
 //! (`control-plane-observation-v1`) instead, so a consumer needs neither the
 //! affected runtime nor the serve daemon. Recording it is not delivery: the

@@ -1262,12 +1262,14 @@ pub struct SessionView {
     coordination: coordination::CoordinationSummary,
     #[serde(flatten)]
     origin: origin::Fields,
-    /// Additive `session-lineage-work-v2` projections; absent on records
+    /// Additive `session-lineage-work-v1` projections; absent on records
     /// created before lineage existed.
     #[serde(skip_serializing_if = "Option::is_none")]
     lineage: Option<lineage::SessionLineage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     work: Option<lineage::SessionWork>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lineage_adoption: Option<lineage::LineageAdoption>,
     /// `coordinator`, or absent (null) for any other session.
     #[serde(skip_serializing_if = "Option::is_none")]
     role: Option<String>,
@@ -2493,7 +2495,7 @@ fn create_record(request: RecordRequest<'_>) -> Result<CreatedRecord, CliError> 
 }
 
 /// The lineage and work a new record is created with
-/// (`session-lineage-work-v2`).
+/// (`session-lineage-work-v1`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct InitialLineage {
     pub seed: lineage::LineageSeed,
@@ -5953,6 +5955,7 @@ fn session_view_from_parts(
         coordination: coordination_summary,
         lineage: record.lineage.clone(),
         work: record.work.clone(),
+        lineage_adoption: record.lineage_adoption.clone(),
         role: record.role.clone(),
     }
 }

@@ -26,7 +26,9 @@ fn authenticated_forge_identity_projection_is_read_only_and_refuses_cross_sessio
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     record["role"] = json!("reviewer");
     record["lineage"] = json!({
-        "schema_version":"agent-session.session-lineage.v2", "machine":"launch-source", "opener":null, "parent":null, "starter":{"kind":"operator", "via":"cli"},
+        "schema_version":"agent-session.session-lineage.v1", "parent":null,
+        "root":{"machine":"launch-source", "session_id":"alpha", "session_created_at":record["created_at"]},
+        "depth":0,"starter":{"kind":"operator", "via":"cli"},
         "forge_context":{"initiator":"operator", "role":"reviewer", "attested_role":"reviewer"}
     });
     write_private_json(&path, &record);

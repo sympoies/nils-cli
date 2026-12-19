@@ -1,28 +1,23 @@
-//! Session lineage and work references (`session-lineage-work-v2`).
+//! Session lineage and work references (`session-lineage-work-v1`).
 //!
-//! `lineage` stores one mutable fact, the session's `parent`, with a revision
-//! fence, plus the immutable `opener` that ran the start. Root and depth are
-//! derived by walking parents (`ancestors`). Its relationships are descriptive
-//! except for authenticated title-writer checks defined in
-//! session-display-metadata-v1. `work` names the program and issues a session
-//! works on; a child inherits its parent's by default.
+//! `lineage` records which session started this one, written once at creation.
+//! Its relationships are descriptive except for authenticated title-writer
+//! checks defined in session-display-metadata-v1. `work` names the program and
+//! issues a session works on; a child inherits its parent's by default.
 
 use std::collections::BTreeMap;
 
 use nils_common::forge_identity::session::{CONTEXT_KEY, LaunchContext};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use std::path::Path;
 
 use crate::{CliContext, CliError, SessionRecord};
 
-mod migrate;
-pub use migrate::MigrateArgs;
-
-pub(crate) const LINEAGE_SCHEMA: &str = "agent-session.session-lineage.v2";
-/// The longest parent chain. A deeper start fails, and every parent walk
-/// stops after this many steps, so a cycle on disk cannot hang a reader.
+pub(crate) const LINEAGE_SCHEMA: &str = "agent-session.session-lineage.v1";
+/// The deepest chain a record may claim. A deeper start fails instead of
+/// storing a depth readers cannot trust.
 pub(crate) const MAX_DEPTH: u32 = 64;
 pub(crate) const MAX_ISSUES: usize = 4;
 const MAX_MACHINE_BYTES: usize = 64;
@@ -90,38 +85,20 @@ pub struct Starter {
 /// The stored `lineage` object of `agent-session.session.v1`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct SessionLineage {
-    /// Always [`LINEAGE_SCHEMA`]; an older record must be converted with
-    /// `lineage migrate` before it loads.
-    #[serde(deserialize_with = "current_schema")]
     pub schema_version: String,
     /// The label of the machine this session runs on, as the process that
     /// created it resolved it. A child started inside this session reuses it.
     #[serde(default)]
     pub machine: String,
-    /// The managed session that ran the start, or `null` for an operator,
-    /// console or service start. Written once and never changed.
-    pub opener: Option<SessionRef>,
-    /// The session responsible for this one now, or `null` for a root.
     pub parent: Option<SessionRef>,
-    /// Counts parent changes; the compare-and-set fence of a parent change.
-    #[serde(default)]
-    pub parent_revision: u64,
+    pub root: SessionRef,
+    pub depth: u32,
     pub starter: Starter,
     /// Reserved for the subtree budget of `session-admission-v1`.
     #[serde(default)]
     pub budget: Option<Value>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
-}
-
-fn current_schema<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    let version = String::deserialize(deserializer)?;
-    if version != LINEAGE_SCHEMA {
-        return Err(serde::de::Error::custom(format!(
-            "lineage schema {version} is not {LINEAGE_SCHEMA}; run `lineage migrate`"
-        )));
-    }
-    Ok(version)
 }
 
 /// One public provider reference: `[provider:]owner/repo#N`.
@@ -399,10 +376,16 @@ pub(crate) fn work_from_create_body(value: &Value) -> Result<Option<SessionWork>
 pub struct LineageSeed {
     /// The label of the machine the new session runs on.
     machine: String,
-    opener: Option<SessionRef>,
-    parent: Option<SessionRef>,
+    parent: Option<ParentLink>,
     starter: Starter,
     forge_context: Option<LaunchContext>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ParentLink {
+    parent: SessionRef,
+    root: SessionRef,
+    depth: u32,
 }
 
 impl LineageSeed {
@@ -410,7 +393,6 @@ impl LineageSeed {
     pub(crate) fn root(machine: &str, kind: &str, via: &str) -> Self {
         Self {
             machine: machine.to_string(),
-            opener: None,
             parent: None,
             forge_context: None,
             starter: Starter {
@@ -425,10 +407,8 @@ impl LineageSeed {
         self.parent.is_some()
     }
 
-    /// A child of `parent`, which runs on `parent_machine` and opened it. The
-    /// child's depth is the parent's derived depth plus one.
+    /// A child of `parent`, which runs on `parent_machine`.
     pub(crate) fn child_of(
-        context: &CliContext,
         machine: &str,
         parent_machine: &str,
         parent: &SessionRecord,
@@ -436,7 +416,10 @@ impl LineageSeed {
         via: &str,
     ) -> Result<Self, CliError> {
         let parent_ref = SessionRef::of(parent_machine, parent);
-        let depth = ancestors(context, parent).len() as u32 + 1;
+        let (root, depth) = match &parent.lineage {
+            Some(lineage) => (lineage.root.without_incarnation(), lineage.depth + 1),
+            None => (parent_ref.without_incarnation(), 1),
+        };
         if depth > MAX_DEPTH {
             return Err(CliError::usage(
                 LINEAGE_DEPTH_EXCEEDED,
@@ -453,8 +436,11 @@ impl LineageSeed {
                     ..context
                 }
             }),
-            opener: Some(parent_ref.clone()),
-            parent: Some(parent_ref),
+            parent: Some(ParentLink {
+                parent: parent_ref,
+                root,
+                depth,
+            }),
             starter: Starter {
                 kind: kind.to_string(),
                 via: via.to_string(),
@@ -462,14 +448,27 @@ impl LineageSeed {
         })
     }
 
-    /// The stored lineage of a new record.
-    pub(crate) fn finalize(&self) -> SessionLineage {
+    /// The stored lineage of the new record `id` created at `created_at`.
+    pub(crate) fn finalize(&self, id: &str, created_at: &str) -> SessionLineage {
+        let (parent, root, depth) = match &self.parent {
+            Some(link) => (Some(link.parent.clone()), link.root.clone(), link.depth),
+            None => (
+                None,
+                SessionRef {
+                    machine: self.machine.clone(),
+                    session_id: id.to_string(),
+                    session_created_at: created_at.to_string(),
+                    session_incarnation: None,
+                },
+                0,
+            ),
+        };
         SessionLineage {
             schema_version: LINEAGE_SCHEMA.to_string(),
             machine: self.machine.clone(),
-            opener: self.opener.clone(),
-            parent: self.parent.clone(),
-            parent_revision: 0,
+            parent,
+            root,
+            depth,
             starter: self.starter.clone(),
             budget: None,
             extra: self
@@ -490,12 +489,18 @@ impl LineageSeed {
         }
     }
 
-    /// The `lineage` a console start sends to the target daemon.
+    /// The `lineage` a console start sends to the target daemon. A root has
+    /// no `root` yet: the target daemon names the session itself.
     pub(crate) fn to_create_json(&self) -> Value {
+        let (parent, root, depth) = match &self.parent {
+            Some(link) => (json!(link.parent), json!(link.root), link.depth),
+            None => (Value::Null, Value::Null, 0),
+        };
         let mut value = json!({
             "schema_version": LINEAGE_SCHEMA,
-            "opener": self.opener,
-            "parent": self.parent,
+            "parent": parent,
+            "root": root,
+            "depth": depth,
             "starter": self.starter,
         });
         if let Some(context) = &self.forge_context {
@@ -534,21 +539,22 @@ impl LineageSeed {
             #[serde(default)]
             schema_version: Option<String>,
             #[serde(default)]
-            opener: Option<RefInput>,
-            #[serde(default)]
             parent: Option<RefInput>,
+            #[serde(default)]
+            root: Option<RefInput>,
+            depth: u32,
             starter: StarterInput,
         }
-        fn checked(input: RefInput) -> Result<SessionRef, CliError> {
+        fn checked(input: RefInput, keep_incarnation: bool) -> Result<SessionRef, CliError> {
             checked_ref(SessionRef {
                 machine: input.machine,
                 session_id: input.session_id,
                 session_created_at: input.session_created_at,
-                session_incarnation: input.session_incarnation,
+                session_incarnation: input.session_incarnation.filter(|_| keep_incarnation),
             })
         }
         let input: Input = serde_json::from_value(value.clone()).map_err(|_| {
-            lineage_invalid("lineage must be {schema_version, opener, parent, starter}")
+            lineage_invalid("lineage must be {schema_version, parent, root, depth, starter}")
         })?;
         if input
             .schema_version
@@ -571,16 +577,30 @@ impl LineageSeed {
             kind: input.starter.kind,
             via: input.starter.via,
         };
-        let opener = input.opener.map(checked).transpose()?;
-        let parent = input.parent.map(checked).transpose()?;
-        if opener.is_some() != parented || parent != opener {
-            return Err(lineage_invalid(
-                "a session start names its opener as its parent; a console or operator start names neither",
-            ));
-        }
+        let parent = match (input.parent, input.root) {
+            (None, None) if input.depth == 0 && !parented => None,
+            (Some(parent), Some(root)) if input.depth >= 1 && parented => {
+                if input.depth > MAX_DEPTH {
+                    return Err(CliError::usage(
+                        LINEAGE_DEPTH_EXCEEDED,
+                        format!("a session lineage is at most {MAX_DEPTH} deep"),
+                        Some(json!({ "depth": input.depth })),
+                    ));
+                }
+                Some(ParentLink {
+                    parent: checked(parent, true)?,
+                    root: checked(root, false)?,
+                    depth: input.depth,
+                })
+            }
+            _ => {
+                return Err(lineage_invalid(
+                    "a session start names its parent and root with depth 1 or more; a console or operator start names neither, with depth 0",
+                ));
+            }
+        };
         Ok(Self {
             machine: machine.to_string(),
-            opener,
             parent,
             starter,
             forge_context: None,
@@ -646,14 +666,7 @@ pub(crate) fn resolve_cli_start(
         return unresolved("does not match AGENT_SESSION_RUNTIME_ID");
     }
     let machine = own_machine(context, &parent);
-    let seed = LineageSeed::child_of(
-        context,
-        &machine,
-        &machine,
-        &parent,
-        STARTER_SESSION,
-        VIA_CLI,
-    )?;
+    let seed = LineageSeed::child_of(&machine, &machine, &parent, STARTER_SESSION, VIA_CLI)?;
     let work = work.resolve(parent.work.as_ref());
     Ok((
         crate::InitialLineage {
@@ -715,55 +728,27 @@ fn launch_id(record: &SessionRecord) -> Option<&str> {
         .filter(|launch_id| !launch_id.is_empty())
 }
 
-/// The session's parent, or `None` for a root or a session without lineage.
-pub(crate) fn parent_of(record: &SessionRecord) -> Option<&SessionRef> {
-    record
-        .lineage
-        .as_ref()
-        .and_then(|lineage| lineage.parent.as_ref())
+/// A later steward of a session (`lineage adopt`). `lineage` stays the
+/// historical fact; readers use `adopted_by` when it is set.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct LineageAdoption {
+    pub adopted_by: Option<SessionRef>,
+    pub revision: u64,
+    pub updated_at: String,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
-/// One step of a parent walk. `local` is true when this state directory holds
-/// the referenced session with the same creation time.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Ancestor {
-    pub(crate) reference: SessionRef,
-    pub(crate) local: bool,
-}
-
-/// The parent chain of `record`, nearest first. The walk follows local
-/// records whose creation time matches the reference, and ends after the
-/// first reference that does not resolve here (a session on another machine,
-/// or one that is gone or was replaced under its id) or after [`MAX_DEPTH`]
-/// steps. The derived depth is the chain's length; the derived root is its
-/// last entry, or the record itself when the chain is empty.
-pub(crate) fn ancestors(context: &CliContext, record: &SessionRecord) -> Vec<Ancestor> {
-    let mut chain = Vec::new();
-    let mut next = parent_of(record).cloned();
-    while let Some(reference) = next.take() {
-        if chain.len() >= MAX_DEPTH as usize {
-            break;
-        }
-        let resolved = crate::load_session_record(context, &reference.session_id)
-            .ok()
-            .filter(|found| found.created_at == reference.session_created_at);
-        next = resolved
+/// The session's effective parent: its steward when adopted, otherwise the
+/// parent it was started by.
+pub(crate) fn effective_parent(record: &SessionRecord) -> Option<&SessionRef> {
+    match &record.lineage_adoption {
+        Some(adoption) if adoption.adopted_by.is_some() => adoption.adopted_by.as_ref(),
+        _ => record
+            .lineage
             .as_ref()
-            .and_then(|found| parent_of(found).cloned());
-        chain.push(Ancestor {
-            reference,
-            local: resolved.is_some(),
-        });
+            .and_then(|lineage| lineage.parent.as_ref()),
     }
-    chain
-}
-
-/// The derived root of `record`, named from `machine` when it is its own root.
-pub(crate) fn root_of(context: &CliContext, machine: &str, record: &SessionRecord) -> SessionRef {
-    ancestors(context, record)
-        .pop()
-        .map(|ancestor| ancestor.reference.without_incarnation())
-        .unwrap_or_else(|| SessionRef::of(machine, record).without_incarnation())
 }
 
 /// The children check of a delete or archive: which scope was searched and
@@ -774,7 +759,7 @@ pub struct ChildrenCheck {
     pub orphaned: Vec<SessionRef>,
 }
 
-/// Records in this state directory whose parent is `record`. A
+/// Records in this state directory whose effective parent is `record`. A
 /// record that cannot be read is skipped. Machine labels are not compared: a
 /// child names its parent with the label of whichever process started it, and
 /// `(session_id, session_created_at)` already identifies the parent.
@@ -792,7 +777,7 @@ pub(crate) fn local_children(
         .filter(|id| *id != record.id)
         .filter_map(|id| crate::load_session_record(context, &id).ok())
         .filter(|child| {
-            parent_of(child).is_some_and(|parent| {
+            effective_parent(child).is_some_and(|parent| {
                 parent.session_id == record.id && parent.session_created_at == record.created_at
             })
         })
@@ -803,7 +788,7 @@ pub(crate) fn local_children(
 }
 
 /// Refuse to close `id` while sessions on this machine name it as their
-/// parent, unless the caller acknowledged orphaning them. Child
+/// effective parent, unless the caller acknowledged orphaning them. Child
 /// references name this machine as `machine`.
 pub(crate) fn guard_children(
     context: &CliContext,
@@ -860,7 +845,6 @@ fn revision_conflict(code: &str, current: u64, expected: u64) -> CliError {
 
 pub(crate) fn run_lineage(context: &CliContext, args: crate::cli::LineageArgs) -> i32 {
     match args.command {
-        crate::cli::LineageCommand::Migrate(args) => migrate::run(context, args),
         crate::cli::LineageCommand::Adopt(args) => {
             let format = args.format;
             match adopt(context, args) {
@@ -925,12 +909,10 @@ fn adopt(context: &CliContext, args: crate::cli::LineageAdoptArgs) -> Result<Val
                 None,
             ));
         }
-        let Some(lineage) = record.lineage.as_mut() else {
-            return Err(lineage_invalid(
-                "the session has no lineage; it was started before lineage existed",
-            ));
-        };
-        let current = lineage.parent_revision;
+        let current = record
+            .lineage_adoption
+            .as_ref()
+            .map_or(0, |adoption| adoption.revision);
         if let Some(expected) = args.if_revision
             && expected != current
         {
@@ -940,19 +922,26 @@ fn adopt(context: &CliContext, args: crate::cli::LineageAdoptArgs) -> Result<Val
                 expected,
             ));
         }
-        lineage.parent = steward.clone();
-        lineage.parent_revision = current + 1;
-        record.updated_at = jiff::Timestamp::now().to_string();
+        let now = jiff::Timestamp::now().to_string();
+        record.lineage_adoption = Some(LineageAdoption {
+            adopted_by: steward.clone(),
+            revision: current + 1,
+            updated_at: now.clone(),
+            extra: BTreeMap::new(),
+        });
+        record.updated_at = now;
         Ok(json!({
             "session_id": record.id,
             "lineage": record.lineage,
+            "lineage_adoption": record.lineage_adoption,
+            "effective_parent": effective_parent(record),
         }))
     })
 }
 
-/// Whether following parents up from `start` through this state directory
-/// reaches the session `(id, created_at)`, which would make a parent loop. A
-/// reference that is not local ends the walk.
+/// Whether following effective parents up from `start` through this state
+/// directory reaches the session `(id, created_at)`, which would make an
+/// adoption loop. A reference that is not local ends the walk.
 fn reaches(context: &CliContext, start: &SessionRef, id: &str, created_at: &str) -> bool {
     let mut current = Some(start.clone());
     for _ in 0..=MAX_DEPTH {
@@ -968,7 +957,7 @@ fn reaches(context: &CliContext, start: &SessionRef, id: &str, created_at: &str)
         if record.created_at != reference.session_created_at {
             return false;
         }
-        current = parent_of(&record).cloned();
+        current = effective_parent(&record).cloned();
     }
     false
 }
@@ -1060,9 +1049,9 @@ fn set_work(context: &CliContext, args: crate::cli::WorkSetArgs) -> Result<Value
 
 fn render_adopt_text(result: &Value) -> String {
     let id = result["session_id"].as_str().unwrap_or_default();
-    match result["lineage"]["parent"]["session_id"].as_str() {
-        Some(parent) => format!("{id} now has parent {parent}\n"),
-        None => format!("{id} now has no parent\n"),
+    match result["lineage_adoption"]["adopted_by"]["session_id"].as_str() {
+        Some(steward) => format!("{id} is now adopted by {steward}\n"),
+        None => format!("{id} has no steward; its parent is its effective parent\n"),
     }
 }
 
@@ -1241,93 +1230,44 @@ mod tests {
         }
     }
 
-    fn chain_record(id: &str, parent: Option<&str>) -> SessionRecord {
-        let reference = |id: &str| json!({"machine": "h", "session_id": id, "session_created_at": "2026-10-01T00:00:00Z"});
-        serde_json::from_value(json!({
+    #[test]
+    fn a_child_may_be_64_deep_but_not_deeper() {
+        let mut parent: SessionRecord = serde_json::from_value(json!({
             "schema_version": "agent-session.session.v1",
-            "id": id,
+            "id": "deep-parent",
             "agent": "codex",
             "mode": "interactive",
             "title": null,
             "cwd": "/w",
-            "tmux_session": format!("hs-codex-{id}"),
+            "tmux_session": "hs-codex-deep-parent",
             "prompt_file": null,
             "log_file": null,
             "created_at": "2026-10-01T00:00:00Z",
-            "updated_at": "2026-10-01T00:00:00Z",
-            "lineage": {
-                "schema_version": LINEAGE_SCHEMA,
-                "machine": "h",
-                "opener": parent.map(reference),
-                "parent": parent.map(reference),
-                "starter": {"kind": "operator", "via": "cli"},
-            },
+            "updated_at": "2026-10-01T00:00:00Z"
         }))
-        .unwrap()
-    }
-
-    #[test]
-    fn a_child_may_be_64_deep_but_not_deeper() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let context = CliContext {
-            state_dir: tmp.path().join("state"),
-            host: None,
+        .unwrap();
+        let root = SessionRef {
+            machine: "h".to_string(),
+            session_id: "root".to_string(),
+            session_created_at: "2026-10-01T00:00:00Z".to_string(),
+            session_incarnation: None,
         };
-        // d0 is a root and each d{n} is the parent of d{n+1}, so d{n} is n deep.
-        for depth in 0..=MAX_DEPTH {
-            let id = format!("d{depth}");
-            let parent = depth.checked_sub(1).map(|parent| format!("d{parent}"));
-            std::fs::create_dir_all(crate::session_dir(&context, &id)).unwrap();
-            crate::write_session_record(&context, &chain_record(&id, parent.as_deref())).unwrap();
-        }
-        let at = |depth: u32| crate::load_session_record(&context, &format!("d{depth}")).unwrap();
-        assert_eq!(ancestors(&context, &at(MAX_DEPTH - 1)).len(), 63);
-        assert!(
-            LineageSeed::child_of(
-                &context,
-                "h",
-                "h",
-                &at(MAX_DEPTH - 1),
-                STARTER_SESSION,
-                VIA_CLI
-            )
-            .is_ok()
+        let mut lineage = LineageSeed::root("h", STARTER_OPERATOR, VIA_CLI)
+            .finalize("deep-parent", "2026-10-01T00:00:00Z");
+        lineage.root = root;
+        lineage.depth = MAX_DEPTH - 1;
+        parent.lineage = Some(lineage.clone());
+        let seed = LineageSeed::child_of("h", "h", &parent, STARTER_SESSION, VIA_CLI).unwrap();
+        assert_eq!(
+            seed.finalize("child", "2026-10-01T01:00:00Z").depth,
+            MAX_DEPTH
         );
-        let error =
-            LineageSeed::child_of(&context, "h", "h", &at(MAX_DEPTH), STARTER_SESSION, VIA_CLI)
-                .unwrap_err()
-                .into_inner();
+        lineage.depth = MAX_DEPTH;
+        parent.lineage = Some(lineage);
+        let error = LineageSeed::child_of("h", "h", &parent, STARTER_SESSION, VIA_CLI)
+            .unwrap_err()
+            .into_inner();
         assert_eq!(error.code, LINEAGE_DEPTH_EXCEEDED);
-    }
-
-    #[test]
-    fn the_parent_walk_stops_at_a_replaced_session_and_on_a_cycle() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let context = CliContext {
-            state_dir: tmp.path().join("state"),
-            host: None,
-        };
-        let write = |record: &SessionRecord| {
-            std::fs::create_dir_all(crate::session_dir(&context, &record.id)).unwrap();
-            crate::write_session_record(&context, record).unwrap();
-        };
-        // `reused` came back under its id with a new creation time, so it is
-        // not the parent `child` names; the walk names it and stops.
-        let mut reused = chain_record("reused", None);
-        reused.created_at = "2026-11-01T00:00:00Z".into();
-        write(&reused);
-        let child = chain_record("child", Some("reused"));
-        write(&child);
-        let chain = ancestors(&context, &child);
-        assert_eq!(chain.len(), 1);
-        assert_eq!(chain[0].reference.session_id, "reused");
-        assert!(!chain[0].local);
-        assert_eq!(root_of(&context, "h", &child).session_id, "reused");
-
-        let a = chain_record("a", Some("b"));
-        write(&a);
-        write(&chain_record("b", Some("a")));
-        assert_eq!(ancestors(&context, &a).len(), MAX_DEPTH as usize);
     }
 
     #[test]
@@ -1341,8 +1281,11 @@ mod tests {
         let seed = LineageSeed {
             forge_context: None,
             machine: "host-b".to_string(),
-            opener: Some(parent.clone()),
-            parent: Some(parent.clone()),
+            parent: Some(ParentLink {
+                parent: parent.clone(),
+                root: parent.without_incarnation(),
+                depth: 1,
+            }),
             starter: Starter {
                 kind: STARTER_SESSION.to_string(),
                 via: VIA_CONSOLE.to_string(),
@@ -1357,27 +1300,27 @@ mod tests {
         let root = LineageSeed::root("host-b", STARTER_CONSOLE, VIA_CONSOLE);
         let lineage = LineageSeed::from_create_json("host-b", &root.to_create_json())
             .unwrap()
-            .finalize();
+            .finalize("child", "2026-10-01T01:00:00Z");
         assert_eq!(
             json!(lineage),
             json!({
                 "schema_version": LINEAGE_SCHEMA,
                 "machine": "host-b",
-                "opener": null,
                 "parent": null,
-                "parent_revision": 0,
+                "root": {"machine": "host-b", "session_id": "child", "session_created_at": "2026-10-01T01:00:00Z"},
+                "depth": 0,
                 "starter": {"kind": "console", "via": "console"},
                 "budget": null,
             })
         );
 
         let mut cases = Vec::new();
-        let mut no_opener = value.clone();
-        no_opener["opener"] = Value::Null;
-        cases.push(no_opener);
-        let mut other_parent = value.clone();
-        other_parent["parent"]["session_id"] = json!("other-session");
-        cases.push(other_parent);
+        let mut no_root = value.clone();
+        no_root["root"] = Value::Null;
+        cases.push(no_root);
+        let mut depth_zero = value.clone();
+        depth_zero["depth"] = json!(0);
+        cases.push(depth_zero);
         let mut operator_with_parent = value.clone();
         operator_with_parent["starter"]["kind"] = json!("operator");
         cases.push(operator_with_parent);
@@ -1386,21 +1329,16 @@ mod tests {
         cases.push(unknown_kind);
         let mut bad_id = value.clone();
         bad_id["parent"]["session_id"] = json!("../escape");
-        bad_id["opener"]["session_id"] = json!("../escape");
         cases.push(bad_id);
         let mut bad_time = value.clone();
         bad_time["parent"]["session_created_at"] = json!("yesterday");
-        bad_time["opener"]["session_created_at"] = json!("yesterday");
         cases.push(bad_time);
         let mut extra = value.clone();
         extra["owner"] = json!("someone");
         cases.push(extra);
-        let mut v1 = value.clone();
-        v1["schema_version"] = json!("agent-session.session-lineage.v1");
-        cases.push(v1);
-        let mut stored_root = value.clone();
-        stored_root["root"] = value["parent"].clone();
-        cases.push(stored_root);
+        let mut schema = value.clone();
+        schema["schema_version"] = json!("agent-session.session-lineage.v2");
+        cases.push(schema);
         let mut session_root = root.to_create_json();
         session_root["starter"]["kind"] = json!("session");
         cases.push(session_root);
@@ -1410,5 +1348,11 @@ mod tests {
                 .into_inner();
             assert_eq!(error.code, LINEAGE_INVALID, "{case}");
         }
+        let mut deep = value.clone();
+        deep["depth"] = json!(MAX_DEPTH + 1);
+        let error = LineageSeed::from_create_json("host-b", &deep)
+            .unwrap_err()
+            .into_inner();
+        assert_eq!(error.code, LINEAGE_DEPTH_EXCEEDED);
     }
 }

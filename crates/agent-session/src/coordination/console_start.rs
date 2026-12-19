@@ -260,7 +260,6 @@ fn checked_request(body: &Value) -> Option<(Option<&str>, ChildLineage, &Map<Str
 /// `relay_machine`. The aggregator checks the parent against the caller's
 /// identity and forwards both to the target daemon.
 fn child_session(
-    context: &CliContext,
     relay_machine: &str,
     caller: &crate::SessionRecord,
     request: &ChildLineage,
@@ -291,7 +290,6 @@ fn child_session(
         (seed, request.work.resolve(None))
     } else {
         let seed = LineageSeed::child_of(
-            context,
             relay_machine,
             relay_machine,
             caller,
@@ -408,7 +406,7 @@ fn relay_operation(
         }
     })?;
     lineage::require_root_for_role(lineage.role.as_deref(), !lineage.no_parent)?;
-    let mut child = child_session(context, &config.machine, &caller, &lineage, child)?;
+    let mut child = child_session(&config.machine, &caller, &lineage, child)?;
     let mut origin =
         operation::Origin::session(session, &incarnation, &caller.created_at, lineage.no_parent);
     let destination = machine.unwrap_or(&config.machine);
@@ -942,14 +940,6 @@ mod tests {
         }
     }
 
-    /// A state directory with no records: the caller's parent walk ends at once.
-    fn fixture_context() -> CliContext {
-        CliContext {
-            state_dir: std::path::PathBuf::from("/nonexistent/agent-session-fixture"),
-            host: None,
-        }
-    }
-
     #[test]
     fn origin_console_start_transports_parent_and_workspace_across_hosts() {
         let parent: crate::SessionRecord = serde_json::from_value(json!({
@@ -963,7 +953,6 @@ mod tests {
                 session["workspace"] = json!(workspace);
             }
             let child = child_session(
-                &fixture_context(),
                 "parent-host",
                 &parent,
                 &ChildLineage::default(),
@@ -989,8 +978,9 @@ mod tests {
             "cwd":".", "tmux_session":"fixture", "prompt_file":null, "log_file":null, "role":"steward",
             "created_at":"2030-01-01T00:00:00Z", "updated_at":"2030-01-01T00:00:00Z",
             "lineage": {
-                "schema_version":crate::lineage::LINEAGE_SCHEMA, "machine":"caller-host", "opener":null,
-                "parent":null, "starter":{"kind":"operator", "via":"cli"},
+                "schema_version":"agent-session.session-lineage.v1", "machine":"caller-host", "parent":null,
+                "root":{"machine":"caller-host", "session_id":"caller", "session_created_at":"2030-01-01T00:00:00Z"},
+                "depth":0, "starter":{"kind":"operator", "via":"cli"},
                 "forge_context":{"initiator":"operator", "role":"steward", "attested_role":"steward"}
             }
         }))
@@ -1003,7 +993,6 @@ mod tests {
                 work: WorkRequest::default(),
             };
             child_session(
-                &fixture_context(),
                 "caller-host",
                 &caller,
                 &request,

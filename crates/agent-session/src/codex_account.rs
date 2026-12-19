@@ -490,6 +490,7 @@ pub(crate) fn record_with_binding_value(value: Value) -> SessionRecord {
         extra: std::collections::BTreeMap::from([(BINDING_KEY.to_string(), value)]),
         lineage: None,
         work: None,
+        lineage_adoption: None,
         role: None,
         resume_sidecar_extra: std::collections::BTreeMap::new(),
     }

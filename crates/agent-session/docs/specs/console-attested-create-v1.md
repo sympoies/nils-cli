@@ -189,7 +189,7 @@ and reconcile the existing receipt. An unconfirmed reply claims no
 ownership and permits neither another launch nor a fallback.
 
 The existing
-[broker identity projection](session-lineage-work-v2.md#forge-launch-context)
+[broker identity projection](session-lineage-work-v1.md#forge-launch-context)
 returns `attested_role` for the authenticated current session and runtime
 incarnation. `forge-cli` verifies that the binding matches the acting
 session. The review-handoff selector `role:steward` matches the attested

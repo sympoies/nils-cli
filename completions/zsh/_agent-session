@@ -1723,27 +1723,16 @@ _arguments "${_arguments_options[@]}" : \
 '--by=[The steward session. Inside a managed session it must be that session]:SESSION:_default' \
 '--by-machine=[The steward'\''s machine, for a steward on another machine. Requires --by-created-at]:MACHINE:_default' \
 '--by-created-at=[The steward'\''s creation time, for a steward on another machine. Requires --by-machine]:TIMESTAMP:_default' \
-'--if-revision=[Expected current parent revision (0 when the parent never changed)]:IF_REVISION:_default' \
+'--if-revision=[Expected current adoption revision (0 when never adopted)]:IF_REVISION:_default' \
 '--capability-file=[Private capability file; defaults to AGENT_SESSION_CAPABILITY_FILE]:PATH:_files' \
 '--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
 '--host=[Hostname used in generated ssh attach commands]:HOST:_default' \
-'(--by)--clear[Remove the parent; the session becomes a root]' \
+'(--by)--clear[Remove the steward; the original parent is effective again]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':child -- Session to adopt:_default' \
-&& ret=0
-;;
-(migrate)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
-'--host=[Hostname used in generated ssh attach commands]:HOST:_default' \
-'--dry-run[Report the conversion without writing anything]' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
         esac
@@ -1934,8 +1923,8 @@ _agent-session_commands() {
 'message:Exchange bounded private coordination mailbox messages' \
 'metadata:Attach and inspect bounded public metadata for one managed session' \
 'workspace:Assign a public workspace to a session' \
-'lineage:Change a session'\''s parent or migrate lineage records (session lineage v2)' \
-'work:Change a session'\''s program and issue references (session lineage v2)' \
+'lineage:Name a later steward for a session (session lineage v1)' \
+'work:Change a session'\''s program and issue references (session lineage v1)' \
 'serve:Serve the control plane (HTTP) and PTY attach (WebSocket) over loopback' \
 'codex-app-server-proxy:Internal metadata-only bridge for a managed Codex remote TUI' \
 'agy-acp-bridge:Internal ACP bridge bound to a managed agy launch' \
@@ -2201,8 +2190,7 @@ _agent-session__subcmd__input__subcmd__classify_commands() {
 (( $+functions[_agent-session__subcmd__lineage_commands] )) ||
 _agent-session__subcmd__lineage_commands() {
     local commands; commands=(
-'adopt:Change a session'\''s parent; the session that opened it is kept' \
-'migrate:Convert v1 lineage records in this state directory to v2' \
+'adopt:Record a later steward for a session; its original parent is kept' \
     )
     _describe -t commands 'agent-session lineage commands' commands "$@"
 }
@@ -2210,11 +2198,6 @@ _agent-session__subcmd__lineage_commands() {
 _agent-session__subcmd__lineage__subcmd__adopt_commands() {
     local commands; commands=()
     _describe -t commands 'agent-session lineage adopt commands' commands "$@"
-}
-(( $+functions[_agent-session__subcmd__lineage__subcmd__migrate_commands] )) ||
-_agent-session__subcmd__lineage__subcmd__migrate_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-session lineage migrate commands' commands "$@"
 }
 (( $+functions[_agent-session__subcmd__list_commands] )) ||
 _agent-session__subcmd__list_commands() {

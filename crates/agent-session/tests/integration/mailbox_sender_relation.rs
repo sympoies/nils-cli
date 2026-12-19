@@ -57,15 +57,15 @@ fn fixture() -> tempfile::TempDir {
         ],
     );
     let reference = |id: &str| json!({"machine":"machine-a", "session_id":id, "session_created_at":"2025-01-01T00:00:00Z"});
-    for (id, parent) in [
-        ("root", None),
-        ("grandparent", Some("root")),
-        ("parent", Some("grandparent")),
-        ("recipient", Some("parent")),
+    for (id, parent, depth) in [
+        ("root", None, 0),
+        ("grandparent", Some("root"), 1),
+        ("parent", Some("grandparent"), 2),
+        ("recipient", Some("parent"), 3),
     ] {
         edit_record(&state, id, |r| {
             r["created_at"] = json!("2025-01-01T00:00:00Z");
-            r["lineage"] = json!({"schema_version":"agent-session.session-lineage.v2", "machine":"machine-a", "opener":parent.map(reference), "parent":parent.map(reference), "starter":{"kind":"session", "via":"cli"}});
+            r["lineage"] = json!({"schema_version":"agent-session.session-lineage.v1", "machine":"machine-a", "parent":parent.map(reference), "root":reference("root"), "depth":depth, "starter":{"kind":"session", "via":"cli"}});
             if id == "recipient" {
                 r["prompt_file"] = json!(PROMPT);
             }
@@ -250,13 +250,10 @@ fn mailbox_sender_relation_notice_wake_contains_metadata_and_guidance() {
 }
 
 #[test]
-fn mailbox_sender_relation_a_parent_not_resolved_here_is_matched_by_its_machine() {
+fn mailbox_sender_relation_remote_parent_requires_the_exact_machine() {
     let tmp = fixture();
-    // The parent runs on machine-b; the local "parent" is a different session
-    // because its creation time differs.
     edit_record(&tmp.path().join("state"), "recipient", |r| {
         r["lineage"]["parent"]["machine"] = json!("machine-b");
-        r["lineage"]["parent"]["session_created_at"] = json!("2026-01-01T00:00:00Z");
     });
     let local = run(tmp.path(), &["show", "--message", "mail-parent"]);
     assert_eq!(local["sender_relation"], "peer");

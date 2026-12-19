@@ -134,7 +134,7 @@ pub(crate) fn update(
         })?,
     )?;
     let record = &mut authority.record;
-    if !may_write(context, &current_caller, record) {
+    if !may_write(&current_caller, record) {
         return Err(failure(
             "title-forbidden",
             "only the session or its recorded supervisors may change its title",
@@ -191,20 +191,32 @@ pub(crate) fn update(
     )
 }
 
-/// The session itself, its parent, or the root its parents lead to may write
-/// its title. Each is matched by `(session_id, session_created_at)`; the
-/// machine label is only a location hint.
-fn may_write(context: &CliContext, caller: &SessionRecord, target: &SessionRecord) -> bool {
-    let matches = |reference: &crate::lineage::SessionRef| {
-        reference.session_id == caller.id && reference.session_created_at == caller.created_at
-    };
+fn may_write(caller: &SessionRecord, target: &SessionRecord) -> bool {
     if caller.id == target.id && caller.created_at == target.created_at {
         return true;
     }
-    crate::lineage::parent_of(target).is_some_and(matches)
-        || crate::lineage::ancestors(context, target)
-            .last()
-            .is_some_and(|root| matches(&root.reference))
+    let Some(machine) = caller
+        .lineage
+        .as_ref()
+        .map(|l| l.machine.as_str())
+        .filter(|m| !m.is_empty())
+    else {
+        return false;
+    };
+    let matches = |reference: &crate::lineage::SessionRef| {
+        reference.session_id == caller.id
+            && reference.session_created_at == caller.created_at
+            && reference.machine == machine
+    };
+    target
+        .lineage
+        .as_ref()
+        .is_some_and(|l| l.parent.as_ref().is_some_and(matches) || matches(&l.root))
+        || target
+            .lineage_adoption
+            .as_ref()
+            .and_then(|a| a.adopted_by.as_ref())
+            .is_some_and(matches)
 }
 
 fn invalid_title() -> CliError {

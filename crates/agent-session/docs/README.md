@@ -114,8 +114,8 @@ or integrating a specific subsystem.
   contract, and the `agent-session board` CLI.
 - [Session public metadata v1](specs/session-public-metadata-v1.md): bounded
   revision-fenced attachment requests, replay receipts, and read-back privacy.
-- [Session lineage and work v2](specs/session-lineage-work-v2.md): the
-  `lineage` (opener, parent, starter) and `work` (program and issue
+- [Session lineage and work v1](specs/session-lineage-work-v1.md): the
+  `lineage` (parent, root, depth, starter) and `work` (program and issue
   references) members of every session record, how each start path fills
   them, and the additive `origin` (launch parent) and `workspace` (grouping
   label) members.

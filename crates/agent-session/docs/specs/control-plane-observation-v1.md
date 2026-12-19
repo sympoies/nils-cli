@@ -113,7 +113,7 @@ stage is `warn` or worse, because those are the states an operator must act on.
 | `dispatch` | a decision was produced (`code = dispatch-completed`) |
 
 `agent-session` records stage `auth-incident` when a provider authentication
-incident or its final result has no recorded parent to notify. The event is
+incident or its final result has no effective parent to notify. The event is
 deduplicated by `correlation` (`sha256:` plus the incident identity), carries
 no session identity, and is described in the
 [turn-state contract](../turn-state-contract.md#provider-authentication-incidents).

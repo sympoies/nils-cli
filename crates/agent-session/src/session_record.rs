@@ -35,12 +35,15 @@ pub struct SessionRecord {
     pub agent_args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_bin: Option<String>,
-    /// Opener and parent (`session-lineage-work-v2`).
+    /// Who started this session (`session-lineage-work-v1`); written once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<lineage::SessionLineage>,
-    /// Program and issue references (`session-lineage-work-v2`).
+    /// Program and issue references (`session-lineage-work-v1`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<lineage::SessionWork>,
+    /// A later steward (`lineage adopt`); `lineage` itself never changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineage_adoption: Option<lineage::LineageAdoption>,
     /// `coordinator` when the session was started as one; written once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
