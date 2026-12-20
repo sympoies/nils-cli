@@ -33,14 +33,115 @@ pub(crate) struct Job {
     /// The original argument vector, with payload file arguments pointing at the copy
     /// inside the job.
     pub argv: Vec<String>,
-    pub payload_files: usize,
+    /// The files copied into the job, in the order of their copies `payloads/<id>/<n>`.
+    pub payloads: Vec<PayloadRef>,
     /// Unix seconds; the job is not sent before this.
     pub not_before: i64,
     pub created_at: i64,
     pub attempts: u32,
 }
 
+/// One payload file argument: where it sits in `argv`, the text kept in front of the
+/// path, and the SHA-256 of the bytes that were copied.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PayloadRef {
+    pub index: usize,
+    pub prefix: String,
+    pub digest: String,
+}
+
+/// The id of a job: a digest of its content, with payload paths replaced by their
+/// digests so that the id does not depend on where the files were.
+fn job_id(principal: &str, host: &str, repo: &str, canonical_argv: &[String]) -> String {
+    let content = serde_json::json!({
+        "schema": SCHEMA,
+        "principal": principal,
+        "host": host,
+        "repo": repo,
+        "program": "gh",
+        "argv": canonical_argv,
+    });
+    hex(&Sha256::digest(content.to_string().as_bytes()))[..32].to_string()
+}
+
+/// The terminal record of a job that was sent or given up on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Done {
+    pub job: Job,
+    /// `succeeded` or `failed`.
+    pub outcome: String,
+    pub error_kind: Option<String>,
+    pub finished_at: i64,
+}
+
+/// Whether `id` has the shape of a job id (so it names no path).
+pub(crate) fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+thread_local! { static REPLAYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// Whether this thread is replaying a queued job, whose own rate limit must not queue it
+/// a second time.
+pub(crate) fn replaying() -> bool {
+    REPLAYING.with(std::cell::Cell::get)
+}
+
+pub(crate) struct Replaying(bool);
+
+pub(crate) fn enter_replay() -> Replaying {
+    Replaying(REPLAYING.with(|r| r.replace(true)))
+}
+
+impl Drop for Replaying {
+    fn drop(&mut self) {
+        REPLAYING.with(|r| r.set(self.0));
+    }
+}
+
 impl Job {
+    /// The identity target the job was queued for.
+    pub(crate) fn target(
+        &self,
+    ) -> nils_common::forge_identity::Result<nils_common::forge_identity::Target> {
+        use nils_common::forge_identity::Target;
+        if self.repo.is_empty() {
+            Target::cross_repository(&self.host)
+        } else if let Some(org) = self.repo.strip_suffix('/') {
+            Target::organization(&self.host, org)
+        } else {
+            Target::new(&self.host, &self.repo)
+        }
+    }
+
+    /// Check that the job and its payload copies are what was queued: the id must be the
+    /// digest of the content, every payload argument must name this job's own copy, and
+    /// every copy must hold the bytes that were snapshotted. Anything else is refused,
+    /// so an altered or half-written job is never sent.
+    pub(crate) fn verify(&self, store: &store::Store) -> Result<(), &'static str> {
+        const INVALID: &str = "write_queue_job_invalid";
+        if self.schema_version != SCHEMA || !valid_id(&self.id) {
+            return Err(INVALID);
+        }
+        let mut canonical = self.argv.clone();
+        for (n, payload) in self.payloads.iter().enumerate() {
+            let copy = store.payload_dir(&self.id).join(n.to_string());
+            let slot = canonical.get_mut(payload.index).ok_or(INVALID)?;
+            if *slot != format!("{}{}", payload.prefix, copy.display()) {
+                return Err(INVALID);
+            }
+            *slot = format!("{}@payload:{}", payload.prefix, payload.digest);
+            let bytes = store::read_private(&copy, MAX_PAYLOAD_BYTES).map_err(|_| INVALID)?;
+            if hex(&Sha256::digest(&bytes)) != payload.digest {
+                return Err(INVALID);
+            }
+        }
+        if job_id(&self.principal, &self.host, &self.repo, &canonical) != self.id {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture(id: &str) -> Self {
         Self {
@@ -54,7 +155,7 @@ impl Job {
             caller_site: None,
             program: "gh".to_string(),
             argv: vec!["api".to_string()],
-            payload_files: 0,
+            payloads: Vec::new(),
             not_before: 10,
             created_at: 1,
             attempts: 0,
@@ -207,6 +308,7 @@ pub(crate) fn enqueue(
     let host = call.resolved_host().unwrap_or("github.com").to_string();
     let args = payload_args(&argv)?;
     let mut payloads = Vec::new();
+    let mut refs = Vec::new();
     let mut canonical = argv.clone();
     let mut total = 0;
     for arg in &args {
@@ -217,22 +319,16 @@ pub(crate) fn enqueue(
             return Err(Refusal::Unsupported);
         }
         let bytes = fs::read(path).map_err(|_| Refusal::Unsupported)?;
-        canonical[arg.index] = format!("{}@payload:{}", arg.prefix, hex(&Sha256::digest(&bytes)));
+        let digest = hex(&Sha256::digest(&bytes));
+        canonical[arg.index] = format!("{}@payload:{digest}", arg.prefix);
+        refs.push(PayloadRef {
+            index: arg.index,
+            prefix: arg.prefix.clone(),
+            digest,
+        });
         payloads.push(bytes);
     }
-    let id = {
-        let mut digest = Sha256::new();
-        let content = serde_json::json!({
-            "schema": SCHEMA,
-            "principal": actor.principal,
-            "host": host,
-            "repo": actor.target.repo,
-            "program": "gh",
-            "argv": canonical,
-        });
-        digest.update(content.to_string().as_bytes());
-        hex(&digest.finalize())[..32].to_string()
-    };
+    let id = job_id(actor.principal, &host, &actor.target.repo, &canonical);
     let store = store::Store::open().map_err(|_| Refusal::Unavailable)?;
     let mut stored_argv = argv;
     for (n, arg) in args.iter().enumerate() {
@@ -250,7 +346,7 @@ pub(crate) fn enqueue(
         caller_site: nils_common::forge_identity::caller_site::current(),
         program: "gh".to_string(),
         argv: stored_argv,
-        payload_files: payloads.len(),
+        payloads: refs,
         not_before,
         created_at: jiff::Timestamp::now().as_second(),
         attempts: 0,
@@ -375,7 +471,8 @@ mod tests {
         assert_eq!(fs::read_to_string(copy.join("1")).unwrap(), "note");
         assert_eq!(job.argv[3], copy.join("0").display().to_string());
         assert_eq!(job.argv[5], format!("note=@{}", copy.join("1").display()));
-        assert_eq!(job.payload_files, 2);
+        assert_eq!(job.payloads.len(), 2);
+        assert!(job.verify(&store::Store::open().unwrap()).is_ok());
         // The same content at another path is the same job.
         let again = work.path().join("again.json");
         fs::write(&again, r#"{"body":"queued"}"#).unwrap();
@@ -421,5 +518,51 @@ mod tests {
         ] {
             assert!(!mutates(&argv(read)), "{read:?}");
         }
+    }
+
+    #[test]
+    fn a_job_is_verified_against_its_id_and_its_payload_copies() {
+        let lock = nils_test_support::GlobalStateLock::new();
+        let state = tempfile::tempdir().unwrap();
+        let _env = nils_test_support::EnvGuard::set(
+            &lock,
+            "XDG_STATE_HOME",
+            state.path().to_str().unwrap(),
+        );
+        let work = tempfile::tempdir().unwrap();
+        let input = work.path().join("payload.json");
+        fs::write(&input, "original").unwrap();
+        let target =
+            nils_common::forge_identity::Target::new("github.com", "sandbox/widget").unwrap();
+        let actor = Actor {
+            principal: "worker",
+            target: &target,
+        };
+        let call = BackendCall::new(
+            BackendProgram::Gh,
+            [
+                "api".to_string(),
+                "repos/sandbox/widget/issues/1/comments".to_string(),
+                "--input".to_string(),
+                input.display().to_string(),
+            ],
+        );
+        let job = enqueue(&call, &actor, 5, |_| true).unwrap();
+        let store = store::Store::open().unwrap();
+        assert_eq!(job.verify(&store), Ok(()));
+        // An altered argument no longer matches the id.
+        let mut changed = job.clone();
+        changed.argv[1] = "repos/sandbox/other/issues/1/comments".to_string();
+        assert!(changed.verify(&store).is_err());
+        // A payload argument that points anywhere but this job's own copy is refused.
+        let mut redirected = job.clone();
+        redirected.argv[3] = "/etc/hosts".to_string();
+        assert!(redirected.verify(&store).is_err());
+        // A copy whose bytes changed, or that is gone, is refused.
+        let copy = store.payload_dir(&job.id).join("0");
+        fs::write(&copy, "altered").unwrap();
+        assert!(job.verify(&store).is_err());
+        fs::remove_file(&copy).unwrap();
+        assert!(job.verify(&store).is_err());
     }
 }

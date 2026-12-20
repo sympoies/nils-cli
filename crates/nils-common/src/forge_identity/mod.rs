@@ -1,5 +1,6 @@
 //! Optional, metadata-only forge identity policy shared by managed API and Git runners.
 //! Configured sessions resolve the principal from authenticated immutable launch context.
+mod asserted;
 mod audit_log;
 pub mod caller_site;
 mod disk_cache;
@@ -18,6 +19,7 @@ pub mod session;
 mod unasserted;
 pub mod usage;
 mod verified_cache;
+pub use asserted::with_principal;
 pub use git::{
     authoring_remote, prepare_git, prepare_git_with_deadline, target_for_remote, verify_key,
 };
@@ -122,7 +124,7 @@ fn read_policy() -> Result<Option<LoadedPolicy>> {
 fn passes_through(policy: &Policy) -> bool {
     !policy.require_session_binding
         && policy.activation == policy::Activation::AssertedOnly
-        && std::env::var_os(PRINCIPAL_ENV).is_none()
+        && asserted::current().is_none()
 }
 /// Load the policy for a protected operation. An `asserted-only` policy with no asserted
 /// principal passes through, subject to the `unasserted_noninteractive` gate.
@@ -151,7 +153,10 @@ pub fn review_handoff_publishers(target: &Target) -> Result<Option<ReviewHandoff
 }
 
 pub fn principal() -> Result<String> {
-    let p = std::env::var(PRINCIPAL_ENV).map_err(|_| Error::new("identity_principal_missing"))?;
+    let p = asserted::current()
+        .ok_or(Error::new("identity_principal_missing"))?
+        .into_string()
+        .map_err(|_| Error::new("identity_principal_missing"))?;
     if !policy::identifier(&p) {
         return Err(Error::new("identity_principal_unknown"));
     }
@@ -164,7 +169,7 @@ impl LoadedPolicy {
         }
         probe::with_deadline(None, || {
             let (principal, decision) = self.policy.session_decision(session::current()?)?;
-            if let Some(asserted) = std::env::var_os(PRINCIPAL_ENV)
+            if let Some(asserted) = asserted::current()
                 && asserted != std::ffi::OsStr::new(&principal)
             {
                 return Err(Error::new("identity_session_principal_mismatch"));

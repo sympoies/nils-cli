@@ -7,12 +7,12 @@ use nils_common::execution_effect::{
 
 use crate::cli::{
     ActivityArgs, AuthArgs, AuthCommand, Cli, Command, CommentCommand, IdentityArgs,
-    IdentityCommand, InboxArgs, InboxCommand, IssueArgs, IssueCommand, IssueTrackerCommand,
-    LabelArgs, LabelCommand, OrgArgs, OrgCommand, OrgHookCommand, PrArgs, PrCommand,
-    PrPendingReviewCommand, PrReviewCommand, PrReviewHandoffCommand, PrReviewLoopCommand,
-    ReleaseCommand, RepoArgs, RepoCommand, RepoHookCommand, RepoSettingsArgs, RepoSettingsCommand,
-    ReviewThreadsCommand, SearchArgs, SecurityAlertsCommand, SecurityArgs, SecurityCommand,
-    WorkflowCommand,
+    IdentityCommand, IdentityQueueArgs, IdentityQueueCommand, InboxArgs, InboxCommand, IssueArgs,
+    IssueCommand, IssueTrackerCommand, LabelArgs, LabelCommand, OrgArgs, OrgCommand,
+    OrgHookCommand, PrArgs, PrCommand, PrPendingReviewCommand, PrReviewCommand,
+    PrReviewHandoffCommand, PrReviewLoopCommand, ReleaseCommand, RepoArgs, RepoCommand,
+    RepoHookCommand, RepoSettingsArgs, RepoSettingsCommand, ReviewThreadsCommand, SearchArgs,
+    SecurityAlertsCommand, SecurityArgs, SecurityCommand, WorkflowCommand,
 };
 
 pub fn run(argv: Vec<OsString>, format: OutputFormat) -> i32 {
@@ -399,6 +399,30 @@ pub(crate) fn classify(cli: &Cli) -> (&'static str, Effect, ProviderEffect, Vec<
                 "signing_key",
                 "identity_audit",
             ],
+        ),
+        Some(Command::Identity(IdentityArgs {
+            command:
+                IdentityCommand::Queue(IdentityQueueArgs {
+                    command: IdentityQueueCommand::Run { .. },
+                }),
+        })) => (
+            "identity.queue.run",
+            mutation,
+            ProviderEffect::NetworkWrite,
+            vec![
+                "identity_policy",
+                "write_queue",
+                "provider_write",
+                "identity_audit",
+            ],
+        ),
+        Some(Command::Identity(IdentityArgs {
+            command: IdentityCommand::Queue(_),
+        })) => (
+            "identity.queue.read",
+            read,
+            ProviderEffect::None,
+            vec!["write_queue"],
         ),
         Some(Command::Identity(_)) => (
             "identity.explain",

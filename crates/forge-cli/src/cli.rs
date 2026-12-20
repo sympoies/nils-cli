@@ -24,7 +24,7 @@ mod hook;
 pub use hook::*;
 
 mod identity;
-pub use identity::{IdentityArgs, IdentityCommand, IdentityOperation, IdentityUsageArgs};
+pub use identity::*;
 
 mod repo;
 pub use repo::*;

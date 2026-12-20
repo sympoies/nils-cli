@@ -1740,6 +1740,35 @@ Two mechanisms harden this:
   made inside a write command, such as an existence guard, keeps its error. Without an enforced policy a write is not
   classified and keeps its existing behaviour. This replaces the in-place retry
   that `pr merge` and `pr ready` had under a policy.
+- `forge-cli identity queue list|show <id>|run [--id <id>]` (envelope
+  `cli.forge-cli.identity.queue.v1`; `list` and `show` are local reads, `run` is a
+  provider mutation). `run` sends each pending job whose `not_before` has passed, once.
+
+  A job is claimed by linking it from `pending/` into `running/`, which only one
+  process can do, so concurrent runs send it at most once; the others report
+  `claimed_elsewhere`. A job left in `running/` by a crash is reported as `unknown`
+  and is never sent again automatically. For a finished job, `run --id` reports
+  the recorded `succeeded` or `failed` outcome and any error kind without sending
+  again. Only an unknown ID returns `write_queue_job_unknown`.
+
+  Replay first checks that the job id is the digest of its content and that every
+  payload copy holds the bytes that were snapshotted; a job that fails is `failed` with
+  `write_queue_job_invalid` and is not sent. It then re-authorizes from scratch as the
+  stored principal for `api_write`, with fresh actor verification; the replaying
+  process's own asserted principal does not apply. A refusal before any request is made
+  that clears by itself (a session bound to another principal, a missing credential or
+  session binding, or an unavailable actor probe or audit stream) leaves the job
+  pending as `skipped`. Other refusals fail the job. Both `backend_missing` and
+  `backend_unauthenticated` can occur after a write starts, so neither permits a retry.
+
+  Outcomes are `succeeded`, `failed` (with the error kind) and `rate_limited_again`. A
+  job that is limited again returns to `pending` with a new `not_before` and `attempts`
+  increased, because it was not executed; on the third such attempt it is `failed`. A
+  replay is never queued a second time. Terminal jobs move to `done/` and their payload
+  copies are removed. Replays are audited as `write_replayed` (a `sending` record before
+  the request, then the outcome) and `write_replay_skipped`, with the job id, principal and
+  reason; a replay whose `sending` record cannot be written is skipped, and `identity usage`
+  ignores these records.
 
 ## Editing timeline comments
 
