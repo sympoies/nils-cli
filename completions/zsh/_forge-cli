@@ -686,6 +686,7 @@ _arguments "${_arguments_options[@]}" : \
 '--expected-commit=[Commit to which the pending review must still be bound]:SHA:_default' \
 '(--expected-body-file)--expected-body=[Exact pending-review body expected before deletion]:EXPECTED_BODY:_default' \
 '(--expected-body)--expected-body-file=[Read the exact expected pending-review body from a file. Use \`-\` for stdin]:PATH:_default' \
+'--expected-inline-comments=[Exact inline draft-comment count the pending review must still have]:COUNT:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -695,6 +696,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '--store-root=[Root directory of the file-backed store used by \`--provider local\`. Overrides the \`FORGE_CLI_LOCAL_STORE\` env var]:path:_files' \
 '--caller-site=[Caller label recorded in identity audit records (\`\[a-z0-9._\:-\]\`, at most 64 bytes). Overrides \`FORGE_CALLER_SITE\`]:LABEL:_default' \
 '--confirm-abandoned[Confirm that the exact guarded pending review is an abandoned draft]' \
+'--confirm-inline-content-loss[Also delete the draft'\''s inline comments; needs \`--expected-inline-comments\`. Use it when \`inspect\` cannot build a complete snapshot]' \
 '--dry-run[Validate and describe the planned operation without applying its mutation. Read-only preflight calls may still run]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \

@@ -44,4 +44,20 @@ pub struct PrPendingReviewDeleteArgs {
     /// Confirm that the exact guarded pending review is an abandoned draft.
     #[arg(long = "confirm-abandoned", action = ArgAction::SetTrue, required = true)]
     pub confirm_abandoned: bool,
+    /// Also delete the draft's inline comments; needs `--expected-inline-comments`.
+    /// Use it when `inspect` cannot build a complete snapshot.
+    #[arg(
+        long = "confirm-inline-content-loss",
+        action = ArgAction::SetTrue,
+        requires = "expected_inline_comments"
+    )]
+    pub confirm_inline_content_loss: bool,
+    /// Exact inline draft-comment count the pending review must still have.
+    #[arg(
+        long = "expected-inline-comments",
+        value_name = "COUNT",
+        requires = "confirm_inline_content_loss",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    pub expected_inline_comments: Option<u64>,
 }

@@ -457,3 +457,261 @@ fn inspect_pending(stub: &StubEnv) -> super::support::CmdOutput {
         ],
     )
 }
+
+/// A file-level draft whose review thread reports a different anchor, beside a
+/// line draft whose side needs the thread read. Inspect therefore fails with
+/// `review_snapshot_incomplete`, while delete never reads anchors.
+fn anchor_mismatch_script(capture: &str, viewer_owned: bool) -> String {
+    let review = serde_json::json!({
+        "id": "PRR_pending",
+        "url": "https://github.com/acme/widgets/pull/42#pullrequestreview-102",
+        "author": {"login": "review-bot"},
+        "state": "PENDING",
+        "commit": {"oid": "head-new"},
+        "body": "Pending review summary",
+        "viewerDidAuthor": viewer_owned,
+        "viewerCanDelete": viewer_owned,
+    });
+    let pr = serde_json::json!({
+        "number": 42,
+        "url": "https://github.com/acme/widgets/pull/42",
+        "headRefOid": "head-new"
+    });
+    let comment = |id: &str, body: &str| {
+        serde_json::json!({
+            "id": id,
+            "url": format!("https://github.com/acme/widgets/pull/42#discussion_{id}"),
+            "author": {"login": "review-bot"},
+            "body": body,
+            "createdAt": "2026-07-20T12:00:00Z"
+        })
+    };
+    let mut line_comment = comment("PRRC_line", "line finding");
+    line_comment["path"] = "src/lib.rs".into();
+    line_comment["diffHunk"] = "@@ -970,1 +970,1 @@\n-old context\n+new context".into();
+    line_comment["line"] = 982.into();
+    line_comment["originalLine"] = 982.into();
+    line_comment["subjectType"] = "LINE".into();
+    let mut file_comment = comment("PRRC_file", "file finding outside the diff");
+    file_comment["path"] = "src/other.rs".into();
+    file_comment["diffHunk"] = "@@ -1,1 +1,1 @@\n-a\n+b".into();
+    file_comment["line"] = serde_json::Value::Null;
+    file_comment["originalLine"] = 120.into();
+    file_comment["subjectType"] = "FILE".into();
+    let mut snapshot = review.clone();
+    snapshot["comments"] = serde_json::json!({
+        "totalCount": 2,
+        "nodes": [line_comment, file_comment],
+        "pageInfo": {"hasNextPage": false, "endCursor": null}
+    });
+    snapshot["pullRequest"] = pr.clone();
+    let mut target = review.clone();
+    target["comments"] = serde_json::json!({"totalCount": 2});
+    target["pullRequest"] = pr.clone();
+    let mut thread_review = review.clone();
+    thread_review["pullRequest"] = pr;
+    let thread = |id: &str, path: &str, line: Option<u32>, subject: &str, body: &str| {
+        serde_json::json!({
+            "path": path,
+            "diffSide": line.map(|_| "RIGHT"),
+            "line": line,
+            "originalLine": line,
+            "originalStartLine": null,
+            "startDiffSide": null,
+            "startLine": null,
+            "subjectType": subject,
+            "comments": {"nodes": [comment(id, body)]}
+        })
+    };
+    let threads = serde_json::json!({"data": {
+        "review": thread_review,
+        "repository": {"pullRequest": {"headRefOid": "head-new", "reviewThreads": {
+            "nodes": [
+                thread("PRRC_line", "src/lib.rs", Some(982), "LINE", "line finding"),
+                // The provider thread drops the original line the draft reports.
+                thread("PRRC_file", "src/other.rs", None, "FILE", "file finding outside the diff")
+            ],
+            "pageInfo": {"hasNextPage": false, "endCursor": null}
+        }}}
+    }});
+    let pending_list = serde_json::json!({"data": {"repository": {"pullRequest": {
+        "headRefOid": "head-new",
+        "reviews": {"nodes": [review], "pageInfo": {"hasNextPage": false, "endCursor": null}}
+    }}}});
+    let deleted_flag = format!("{capture}.deleted");
+    r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "@CAPTURE@"
+case "$1 $2" in
+  "pr view")
+    printf '%s\n' '{"number":42,"url":"https://github.com/acme/widgets/pull/42","state":"OPEN","isDraft":false,"baseRefName":"main","headRefName":"fix/reviews","headRefOid":"head-new","title":"fix: reviews","body":""}'
+    ;;
+  "api graphql")
+    case "$*" in
+      *"submitPullRequestReview(input:"*)
+        echo "recovery must never publish the draft" >&2
+        exit 99
+        ;;
+      *"deletePullRequestReview(input:"*)
+        : > "@DELETED_FLAG@"
+        printf '%s\n' '{"data":{"deletePullRequestReview":{"pullRequestReview":{"id":"PRR_pending","url":"https://github.com/acme/widgets/pull/42#pullrequestreview-102"}}}}'
+        ;;
+      *"reviewThreads(first: 100"*)
+        printf '%s\n' '@THREADS@'
+        ;;
+      *"comments(first: 100"*)
+        printf '%s\n' '@SNAPSHOT@'
+        ;;
+      *"comments(first: 1)"*)
+        if [ -e "@DELETED_FLAG@" ]; then
+          printf '%s\n' '{"data":{"node":null}}'
+        else
+          printf '%s\n' '@TARGET@'
+        fi
+        ;;
+      *"states: [PENDING]"*)
+        printf '%s\n' '@PENDING_LIST@'
+        ;;
+      *)
+        echo "unexpected graphql args: $*" >&2
+        exit 99
+        ;;
+    esac
+    ;;
+  *)
+    echo "unexpected gh args: $*" >&2
+    exit 99
+    ;;
+esac
+"#
+    .replace("@CAPTURE@", capture)
+    .replace("@DELETED_FLAG@", &deleted_flag)
+    .replace("@THREADS@", &threads.to_string())
+    .replace(
+        "@SNAPSHOT@",
+        &serde_json::json!({"data": {"node": snapshot}}).to_string(),
+    )
+    .replace(
+        "@TARGET@",
+        &serde_json::json!({"data": {"node": target}}).to_string(),
+    )
+    .replace("@PENDING_LIST@", &pending_list.to_string())
+}
+
+fn delete_pending(stub: &StubEnv, extra: &[&str]) -> super::support::CmdOutput {
+    let mut args = vec![
+        "--provider",
+        "github",
+        "--repo",
+        "acme/widgets",
+        "--format",
+        "json",
+        "pr",
+        "pending-review",
+        "delete",
+        "42",
+        "--review",
+        "PRR_pending",
+        "--expected-head",
+        "head-new",
+        "--expected-commit",
+        "head-new",
+        "--expected-body",
+        "Pending review summary",
+        "--confirm-abandoned",
+    ];
+    args.extend_from_slice(extra);
+    run_forge_cli(stub, &args)
+}
+
+#[test]
+fn delete_recovers_an_own_review_whose_file_thread_anchor_differs() {
+    let stub = StubEnv::new();
+    let capture = stub.tempdir.path().join("calls.log");
+    let stub = stub.gh_stub(&anchor_mismatch_script(&capture.to_string_lossy(), true));
+
+    let inspect = inspect_pending(&stub);
+    assert_eq!(inspect.code, 65, "{}", inspect.stdout);
+    assert_eq!(
+        parse_envelope(&inspect.stdout)["error"]["code"],
+        "review_snapshot_incomplete"
+    );
+    assert!(
+        inspect
+            .stdout
+            .contains("anchor differs from its review thread"),
+        "{}",
+        inspect.stdout
+    );
+
+    let unconfirmed = delete_pending(&stub, &[]);
+    assert_eq!(unconfirmed.code, 65, "{}", unconfirmed.stdout);
+    let refusal = parse_envelope(&unconfirmed.stdout);
+    assert_eq!(
+        refusal["error"]["code"],
+        "pending_review_inline_comments_present"
+    );
+    let refusal_detail = refusal["error"]["details"]["detail"].as_str().unwrap();
+    assert!(
+        refusal_detail.contains("inline_comment_count=2"),
+        "{refusal_detail}"
+    );
+
+    let stale_count = delete_pending(
+        &stub,
+        &[
+            "--confirm-inline-content-loss",
+            "--expected-inline-comments",
+            "1",
+        ],
+    );
+    assert_eq!(stale_count.code, 65, "{}", stale_count.stdout);
+    assert_eq!(
+        parse_envelope(&stale_count.stdout)["error"]["code"],
+        "pending_review_inline_comments_present"
+    );
+    let calls = fs::read_to_string(&capture).unwrap();
+    assert!(!calls.contains("deletePullRequestReview(input:"), "{calls}");
+
+    let deleted = delete_pending(
+        &stub,
+        &[
+            "--confirm-inline-content-loss",
+            "--expected-inline-comments",
+            "2",
+        ],
+    );
+    assert_eq!(deleted.code, 0, "{}\n{}", deleted.stdout, deleted.stderr);
+    let receipt = parse_envelope(&deleted.stdout);
+    assert_eq!(receipt["data"]["review_id"], "PRR_pending");
+    assert_eq!(receipt["data"]["head_sha"], "head-new");
+    assert_eq!(receipt["data"]["deleted"], true);
+    let calls = fs::read_to_string(&capture).unwrap();
+    assert!(calls.contains("reviewId=PRR_pending"), "{calls}");
+    assert!(!calls.contains("submitPullRequestReview(input:"), "{calls}");
+}
+
+#[test]
+fn inline_content_delete_refuses_another_actors_review() {
+    let stub = StubEnv::new();
+    let capture = stub.tempdir.path().join("calls.log");
+    let stub = stub.gh_stub(&anchor_mismatch_script(&capture.to_string_lossy(), false));
+
+    let out = delete_pending(
+        &stub,
+        &[
+            "--confirm-inline-content-loss",
+            "--expected-inline-comments",
+            "2",
+        ],
+    );
+
+    assert_eq!(out.code, 65, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        "pending_review_author_mismatch"
+    );
+    let calls = fs::read_to_string(&capture).unwrap();
+    assert!(!calls.contains("deletePullRequestReview(input:"), "{calls}");
+    assert!(!calls.contains("submitPullRequestReview(input:"), "{calls}");
+}

@@ -1085,7 +1085,8 @@ unverifiable retained record.
 
 - `pr pending-review delete <id> --review <PRR_...> --expected-head <sha>
   --expected-commit <sha> (--expected-body <text> | --expected-body-file <path>)
-  --confirm-abandoned` emits
+  --confirm-abandoned [--confirm-inline-content-loss --expected-inline-comments
+  <count>]` emits
   `cli.forge-cli.pr.pending-review.delete.v1` and is a GitHub-only recovery
   primitive. GitLab and local return `provider_unsupported` (`USAGE 64`).
 - Before mutation it fetches the named PR, reads a complete paginated
@@ -1103,9 +1104,20 @@ unverifiable retained record.
   viewer/repository/PR lease and reads the exact review node again immediately
   before deletion. It revalidates PR membership, head, commit,
   body, ownership, and delete capability. `pending_review_pr_mismatch` rejects
-  a moved or inconsistent target. Reviews with inline draft comments return
-  `pending_review_inline_comments_present` and require manual provider recovery;
-  this primitive deletes only confirmed abandoned body-only drafts.
+  a moved or inconsistent target. The target's inline draft-comment
+  `totalCount` must equal the confirmed count: zero by default, or the
+  `--expected-inline-comments` value. Any other count returns
+  `pending_review_inline_comments_present` with the provider count and no
+  mutation. The two inline flags require each other, and the count must be at
+  least one.
+- The inline confirmation is the typed recovery route when `inspect` returns
+  `review_snapshot_incomplete`, for example because a file-level draft thread
+  outside the diff reports an anchor that differs from its review thread. Then
+  `discard` has no snapshot digest to bind. This route reads no comment
+  anchors. It stays bound to the review node, PR head, review commit, exact
+  body, the author's own identity (`viewerDidAuthor` and `viewerCanDelete`),
+  and the inline comment count. Like every delete, it never submits the
+  review. `pr review --recover-pending` still deletes only body-only drafts.
 - Only the revalidated node id is passed to `deletePullRequestReview`, the
   returned id must match, and an exact-node read must reconcile provider absence
   before success. The success payload is
@@ -1113,7 +1125,7 @@ unverifiable retained record.
   author, deleted }`. GitHub does not expose content compare-and-swap on this
   deletion mutation. The lease excludes cooperating forge-cli processes, while
   explicit abandonment confirmation, immutable content guards, reconciliation,
-  and the inline-comment refusal bound the irreducible same-identity
+  and the confirmed inline-comment count bound the irreducible same-identity
   non-cooperating-client window between the exact final read and delete.
 - `--dry-run` is offline. It validates a named `--expected-body-file`, renders
   the PR guard, complete snapshot, exact-target read, and delete plans, and
