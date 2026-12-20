@@ -278,7 +278,13 @@ fn runtime_failure(
     } else {
         message.to_owned()
     };
-    let error = failure(code, message, receipt, outcome, Some(&cause.code), recovery);
+    let mut error = failure(code, message, receipt, outcome, Some(&cause.code), recovery);
+    if termination
+        && let Some(cause_details) = cause.details
+        && let Some(details) = error.details_mut()
+    {
+        details["termination"] = cause_details;
+    }
     if termination && let Some(hint) = cause.hint {
         return error.with_hint(hint);
     }
@@ -988,3 +994,66 @@ mod tests;
 
 #[cfg(test)]
 mod codex_account_tests;
+
+#[cfg(test)]
+#[test]
+fn restart_preserves_structured_termination_details() {
+    use pretty_assertions::assert_eq;
+
+    for (code, outcome, reason, action) in [
+        (
+            "restart-stop-failed",
+            "stop-failed",
+            "process-still-running",
+            "retry-stop",
+        ),
+        (
+            "restart-relaunch-failed",
+            "relaunch-failed",
+            "verification-failed",
+            "retry-resume",
+        ),
+    ] {
+        let receipt = Receipt {
+            schema_version: SCHEMA_VERSION,
+            id: "restart-fixture".into(),
+            agent: "codex".into(),
+            tmux_session: "as-restart-fixture".into(),
+            provider_session_id: None,
+            outcome: "ready",
+            stop_method: None,
+            old: Incarnation::default(),
+            new: Incarnation::default(),
+            native_notice: None,
+            started_at: now(),
+            stopped_at: None,
+            relaunched_at: None,
+            ready_at: None,
+            finished_at: String::new(),
+        };
+        let termination = json!({
+            "reason": reason,
+            "action": action,
+            "retryable": true,
+        });
+        let recovery = "agent-session resume restart-fixture";
+        let error = runtime_failure(
+            code,
+            "restart fixture failure",
+            receipt,
+            outcome,
+            CliError::runtime(
+                "session-termination-failed",
+                "probe refused",
+                Some(termination.clone()),
+            ),
+            recovery.into(),
+        );
+        let details = error.details().unwrap();
+        assert_eq!(error.code(), code);
+        assert_eq!(details["cause"], "session-termination-failed");
+        assert_eq!(details["receipt"]["outcome"], outcome);
+        assert_eq!(details["recovery"], recovery);
+        assert_eq!(details["termination"], termination);
+    }
+}

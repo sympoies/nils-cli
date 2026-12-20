@@ -2,20 +2,25 @@
 use super::*;
 use delete_recovery::command_name;
 
-pub(super) fn describe(snapshot: Snapshot, record: &SessionRecord) -> String {
+pub(super) fn describe(observation: Observation, record: &SessionRecord, root: &Path) -> String {
+    let snapshot = observation.primary;
     #[cfg(target_os = "linux")]
     {
-        if snapshot.kind == kind_code("cgroup") {
-            return describe_cgroups(record, Path::new("/sys/fs/cgroup"));
+        let mut description = String::new();
+        if snapshot.flags & 2 != 0
+            && let Some(process) = linux_process(snapshot.pid, snapshot.start_time)
+        {
+            description.push_str(&format!("; {process}"));
         }
-        if snapshot.flags & 2 != 0 {
-            return linux_process(snapshot.pid, snapshot.start_time)
-                .map(|process| format!("; {process}"))
-                .unwrap_or_default();
+        if observation.cgroup.is_some() || snapshot.kind == kind_code("cgroup") {
+            description.push_str(&describe_cgroups(record, root, observation.cgroup));
+        }
+        if snapshot.kind != kind_code("process group") {
+            return description;
         }
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = record;
+    let _ = (record, root);
     if snapshot.kind == kind_code("process group") {
         return describe_process_group(snapshot.pid);
     }
@@ -23,7 +28,7 @@ pub(super) fn describe(snapshot: Snapshot, record: &SessionRecord) -> String {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn describe_cgroups(record: &SessionRecord, root: &Path) -> String {
+fn describe_cgroups(record: &SessionRecord, root: &Path, scope: Option<(u64, u64)>) -> String {
     let current = persisted_tmux_runtime_identity(record).ok().flatten();
     let prior = persisted_prior_tmux_runtime_identities(record).unwrap_or_default();
     let mut seen = std::collections::HashSet::new();
@@ -31,6 +36,7 @@ pub(super) fn describe_cgroups(record: &SessionRecord, root: &Path) -> String {
         .iter()
         .chain(&prior)
         .filter_map(|identity| identity.control_group.as_ref())
+        .filter(|group| scope.is_none_or(|scope| scope == (group.device, group.inode)))
         .filter(|group| seen.insert((group.device, group.inode)))
         .map(|group| {
             let members = cgroup_members(group, root).unwrap_or_default();
@@ -115,7 +121,7 @@ fn linux_process(pid: libc::pid_t, start_time: u64) -> Option<String> {
 
 fn describe_process_group(group: libc::pid_t) -> String {
     let mut command = ProcessCommand::new("/bin/ps");
-    command.args(["-axo", "pid=,pgid=,stat=,comm="]);
+    command.args(["-axo", "pid=,pgid=,stat="]);
     let mut found = String::new();
     if let Ok(output) =
         run_output_with_timeout_and_strict_cap(command, Duration::from_secs(1), 1024 * 1024)
@@ -135,16 +141,46 @@ fn describe_process_group(group: libc::pid_t) -> String {
             if pgid.parse() != Ok(group) || status.starts_with('Z') {
                 continue;
             }
-            let path = fields.collect::<Vec<_>>().join(" ");
-            let command = command_name(&path);
-            let keg = keg_suffix(Path::new(&path)).unwrap_or_default();
-            found.push_str(&format!("; pid {pid}, command {command}{keg}"));
+            if let Some(process) = describe_group_member(pid, group) {
+                found.push_str(&format!("; {process}"));
+            }
         }
     }
     if found.is_empty() {
         found.push_str("; no live member could be identified");
     }
     found
+}
+
+#[cfg(target_os = "linux")]
+fn describe_group_member(pid: libc::pid_t, group: libc::pid_t) -> Option<String> {
+    let process = read_linux_process_identity(pid).ok()??;
+    if process.process_group_id != group {
+        return None;
+    }
+    linux_process(pid, process.start_time)
+}
+
+#[cfg(target_os = "macos")]
+fn describe_group_member(pid: libc::pid_t, group: libc::pid_t) -> Option<String> {
+    use delete_recovery::{macos_codex_daemons::executable_path, macos_orphans::process_info};
+
+    let identity = || {
+        let info = process_info(pid).ok()??;
+        (info.pbi_pid == pid as u32 && info.pbi_pgid == group as u32)
+            .then_some((info.pbi_start_tvsec, info.pbi_start_tvusec))
+    };
+    let before = identity()?;
+    let executable = executable_path(pid);
+    if identity()? != before {
+        return None;
+    }
+    let Some(executable) = executable else {
+        return Some(format!("pid {pid}, unknown command"));
+    };
+    let command = command_name(&executable.to_string_lossy());
+    let keg = keg_suffix(&executable).unwrap_or_default();
+    Some(format!("pid {pid}, command {command}{keg}"))
 }
 
 fn keg_suffix(path: &Path) -> Option<String> {
@@ -154,4 +190,37 @@ fn keg_suffix(path: &Path) -> Option<String> {
     let version = command_name(parts.next()?.to_str()?);
     parts.next()?;
     Some(format!(", keg {formula}/{version}"))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn macos_survivor_uses_the_executable_and_ignores_launch_text() {
+    use std::os::unix::process::CommandExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let bin = tmp.path().join("Cellar/scope-helper/1.2.3/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let executable = bin.join("helper");
+    fs::copy("/bin/sleep", &executable).unwrap();
+    let mut child = ProcessCommand::new(&executable)
+        .arg0("private-launch-label")
+        .arg("10")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id() as libc::pid_t;
+    let description = describe_process_group(pid);
+    let _ = child.kill();
+    child.wait().unwrap();
+
+    assert!(
+        !description.contains("private-launch-label"),
+        "{description}"
+    );
+    assert!(
+        description.contains(&format!(
+            "pid {pid}, command helper, keg scope-helper/1.2.3"
+        )),
+        "{description}"
+    );
 }

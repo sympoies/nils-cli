@@ -5,7 +5,7 @@ pub(crate) mod codex_daemons;
 pub(crate) mod idle;
 pub(crate) use idle::require_claude_native_idle;
 #[cfg(target_os = "macos")]
-mod macos_codex_daemons;
+pub(super) mod macos_codex_daemons;
 #[cfg(target_os = "macos")]
 pub(super) mod macos_orphans;
 mod shared_daemons;

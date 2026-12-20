@@ -595,7 +595,9 @@ agent-session restart <id> --force --stop-timeout 30 --ready-timeout 60
   (`restart-relaunch-failed`, `restart-prior-incarnation-live`, or a
   relaunched provider that exited).
 - A `restart-stop-failed` with a `session-termination-failed` cause includes the
-  stop probe's survivor diagnostics. For a stopped tmux session, follow the
+  stop probe's survivor diagnostics. The JSON error includes the underlying
+  reason, retryability, and action in `error.details.termination`.
+  For a stopped tmux session, follow the
   [populated cgroup recovery](#recover-a-stopped-runtime-with-a-populated-cgroup)
   and retry with `resume`. For an unverified tmux state, a record-lock
   failure, `restart-exit-timeout`, `restart-exit-dialog-unresolved`,

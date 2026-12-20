@@ -86,6 +86,8 @@ impl Snapshot {
 pub(super) struct Observation {
     primary: Snapshot,
     boundary_id: Option<libc::pid_t>,
+    #[cfg(target_os = "linux")]
+    cgroup: Option<(u64, u64)>,
     later: [Option<Snapshot>; 2],
 }
 
@@ -109,10 +111,16 @@ impl Observation {
                 flags: u8::from(pid.is_some()) | (u8::from(start_time.is_some()) << 1),
             },
             boundary_id: None,
+            #[cfg(target_os = "linux")]
+            cgroup: None,
             later: [None; 2],
         }
     }
     pub(super) fn describe(self, record: &SessionRecord) -> String {
+        self.describe_at_root(record, Path::new("/sys/fs/cgroup"))
+    }
+
+    fn describe_at_root(self, record: &SessionRecord, root: &Path) -> String {
         let boundary = self
             .boundary_id
             .map(|id| format!(", session {id}"))
@@ -124,7 +132,7 @@ impl Observation {
             self.primary.observed_at
         );
         if self.primary.state == state_code("present") {
-            text.push_str(&survivors::describe(self.primary, record));
+            text.push_str(&survivors::describe(self, record, root));
         }
         for later in self.later.into_iter().flatten() {
             text.push_str(&format!(
@@ -140,6 +148,12 @@ impl Observation {
         self.boundary_id = Some(id);
         self
     }
+    #[cfg(target_os = "linux")]
+    fn in_cgroup(mut self, group: &TmuxControlGroupIdentity) -> Self {
+        self.cgroup = Some((group.device, group.inode));
+        self
+    }
+
     pub(super) fn followed_by(mut self, later: Observation) -> Self {
         if let Some(slot) = self.later.iter_mut().find(|slot| slot.is_none()) {
             *slot = Some(later.primary);
@@ -277,12 +291,17 @@ pub(super) fn cgroup(
                 ) {
                     continue;
                 }
-                return result(
+                return (
                     ProcessGroupStatus::Running,
-                    "identity",
-                    "present",
-                    Some(captured.pid),
-                    Some(captured.start_time),
+                    Some(
+                        Observation::new(
+                            "identity",
+                            "present",
+                            Some(captured.pid),
+                            Some(captured.start_time),
+                        )
+                        .in_cgroup(group),
+                    ),
                 );
             }
             Ok(_) => {}
@@ -327,7 +346,10 @@ pub(super) fn cgroup(
         Some("1") if delete_recovery::codex_daemons::provider_only_scope(&path) => {
             result(ProcessGroupStatus::Stopped, "cgroup", "stopped", None, None)
         }
-        Some("1") => result(ProcessGroupStatus::Running, "cgroup", "present", None, None),
+        Some("1") => (
+            ProcessGroupStatus::Running,
+            Some(Observation::new("cgroup", "present", None, None).in_cgroup(group)),
+        ),
         _ => unknown("events invalid"),
     }
 }
@@ -356,7 +378,7 @@ mod tests {
             boot_id: None,
         };
         let mut record = crate::codex_account::record_with_binding_value(json!(null));
-        let identity: TmuxRuntimeIdentity = serde_json::from_value(json!({
+        let mut identity: TmuxRuntimeIdentity = serde_json::from_value(json!({
             "launch_id": record.runtime.as_ref().unwrap().launch_id,
             "session_id": "$91", "pane_id": "%91", "pane_pid": 2000000000,
             "control_group": group,
@@ -373,20 +395,63 @@ mod tests {
                 .describe()
                 .contains("cgroup: present")
         );
-        let report = survivors::describe_cgroups(&record, tmp.path());
+        let report = evidence.unwrap().describe_at_root(&record, tmp.path());
         let executable = fs::read_link("/proc/self/exe").unwrap();
         let command = executable.file_name().unwrap().to_string_lossy();
         assert!(report.contains(&format!("pid {pid},")), "{report}");
         assert!(report.contains(&format!("command {command}")), "{report}");
         assert!(report.contains(scope), "{report}");
 
+        let mut captured = ProcessCommand::new("/bin/sleep").arg("10").spawn().unwrap();
+        let captured_pid = captured.id() as libc::pid_t;
+        let start_time = read_linux_process_identity(captured_pid)
+            .unwrap()
+            .unwrap()
+            .start_time;
+        identity.control_group_members.push(TmuxProcessIdentity {
+            pid: captured_pid,
+            start_time,
+        });
+        fs::write(group_dir.join("cgroup.procs"), format!("{captured_pid}\n")).unwrap();
+        let other_scope = "/tmux-spawn-00000000-0000-4000-8000-000000000002.scope";
+        let other_dir = tmp.path().join(other_scope.trim_start_matches('/'));
+        fs::create_dir(&other_dir).unwrap();
+        fs::write(other_dir.join("cgroup.procs"), "").unwrap();
+        let other_metadata = fs::metadata(&other_dir).unwrap();
+        let mut other_identity = identity.clone();
+        other_identity.process_group_id = Some(2000000000);
+        other_identity.control_group = Some(TmuxControlGroupIdentity {
+            path: other_scope.into(),
+            device: other_metadata.dev(),
+            inode: other_metadata.ino(),
+            boot_id: None,
+        });
+        persist_tmux_runtime_identities(&mut record, &identity, &[other_identity]).unwrap();
+
+        let (status, evidence) = cgroup(&identity, &group, tmp.path());
+        let report = evidence.unwrap().describe_at_root(&record, tmp.path());
+        let _ = captured.kill();
+        captured.wait().unwrap();
+        assert_eq!(status, ProcessGroupStatus::Running);
+        assert!(report.contains("identity: present"), "{report}");
+        assert!(report.contains(&format!("pid {captured_pid},")), "{report}");
+        assert!(report.contains(&format!("pid {pid},")), "{report}");
+        assert!(report.contains(scope), "{report}");
+        assert!(!report.contains(other_scope), "{report}");
+
+        fs::write(group_dir.join("cgroup.procs"), "").unwrap();
         fs::write(subgroup.join("cgroup.procs"), "").unwrap();
         // Empty visible membership alone cannot clear a populated scope.
         assert_eq!(
             cgroup(&identity, &group, tmp.path()).0,
             ProcessGroupStatus::Running
         );
-        assert!(survivors::describe_cgroups(&record, tmp.path()).contains("no live member"));
+        let refusal = cgroup(&identity, &group, tmp.path()).1.unwrap();
+        assert!(
+            refusal
+                .describe_at_root(&record, tmp.path())
+                .contains("no live member")
+        );
 
         fs::write(group_dir.join("cgroup.events"), "populated 0\n").unwrap();
         assert_eq!(

@@ -78,7 +78,7 @@ fn read_pid_record(path: &Path) -> Option<Value> {
         .flatten()
 }
 
-fn executable_path(pid: libc::pid_t) -> Option<PathBuf> {
+pub(crate) fn executable_path(pid: libc::pid_t) -> Option<PathBuf> {
     let mut buffer = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let read = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
     if read <= 0 {
