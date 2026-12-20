@@ -4,12 +4,13 @@
 ### Result
 
 - A cross-host send that meets a replaced recipient incarnation no longer drops
-  the message: a first-attempt session-incarnation-conflict on a non-reply session send
+  the message: a first-attempt session-incarnation-conflict on an ordinary session send
   now re-resolves the recipient through discovery, persists the fresher
   incarnation on the queued envelope, and retries the relay once under the same
   message id and idempotency key. Session-id fencing stays strict: the retry
-  keeps the exact session id, replies and service sends are never retargeted, and a conflict
-  after any prior unconfirmed attempt keeps its conservative classification.
+  keeps the exact session id, and replies, forwards and service sends keep their
+  original destinations. Conflicts after a prior unconfirmed attempt keep
+  their conservative classification.
 
 ### Why / context
 
@@ -24,8 +25,9 @@
   failed on unfixed code expecting delivered, observing rejected). After the
   fix the two-root HTTP federation acceptance fixture passed unchanged.
 - The pinned service regression initially observed two relay posts. With the
-  session-only guard, all 13 delivery-failure tests passed, including the
-  single-post refusal and the bounded session retry.
+  session-only guard, the service send was rejected after one post.
+- A forwarded send also retried before the forwarding guard. All 14 delivery
+  failure tests now pass, including rejection with the original hop intact.
 
 ### Links
 

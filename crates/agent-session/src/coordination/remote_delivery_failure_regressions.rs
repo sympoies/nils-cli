@@ -653,3 +653,61 @@ fn incarnation_conflict_rejects_pinned_service_send_without_retry() {
     );
     assert_eq!(entry.envelope.to.session_incarnation, TARGET_INCARNATION);
 }
+
+#[test]
+fn incarnation_conflict_rejects_forward_without_retargeting() {
+    let (_temp, context, _capability, token) = sender_fixture();
+    let relay = ScriptedRelay::new(
+        vec![
+            peer_snapshot(true, None),
+            peer_snapshot_with_incarnation(REPLACED_INCARNATION, true, None),
+        ],
+        vec![RelayReply::IncarnationConflict, RelayReply::Delivered],
+    );
+    let mut source = super::tests::envelope();
+    source.to.machine = relay.config.machine.clone();
+    let message = source.message_id.clone();
+    receive(&context, &relay.config.machine, source).unwrap();
+    let queued = submit(
+        &context,
+        &relay.config,
+        SENDER,
+        &token,
+        Submit {
+            to_machine: "destination-machine".into(),
+            to_session: TARGET.into(),
+            body: String::new(),
+            idempotency_key: "forward-conflict".into(),
+            reply_to: None,
+            reply_by: None,
+            expires_in: None,
+            reply_revision: None,
+            expected_recipient_incarnation: None,
+            category: None,
+            forward: Some(super::super::forwarding::Request {
+                message,
+                if_revision: 1,
+                categories: vec![],
+            }),
+            expect_label: None,
+        },
+    )
+    .unwrap();
+
+    drain(&context, &relay.config).unwrap();
+    relay.assert_no_protocol_error();
+    let posts = relay.posted_envelopes();
+    assert_eq!(posts.len(), 1, "a forward must not retry");
+    assert_eq!(
+        posts[0]["forwarding"]["hops"][0]["recipient"],
+        posts[0]["to"]
+    );
+    let id = queued["message_id"].as_str().unwrap();
+    let rejected = delivery(&context, SENDER, &token, id).unwrap();
+    assert_eq!(rejected["state"], "rejected");
+    assert_eq!(rejected["reason"], "session-incarnation-conflict");
+    assert_eq!(
+        rejected["recipient"]["session_incarnation"],
+        TARGET_INCARNATION
+    );
+}

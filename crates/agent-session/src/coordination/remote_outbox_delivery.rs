@@ -20,9 +20,9 @@ pub(super) fn relay_post(config: &Config, envelope: &Envelope<Origin>) -> Result
         .and_then(|response| response_json(response, Responder::Relay))
 }
 
-/// Repair a first-attempt incarnation conflict on a non-reply session send.
-/// Service sends keep their queued recipient incarnation. The
-/// conflict is a sender-side resolution gap, not a dead recipient: the
+/// Repair a first-attempt incarnation conflict on an ordinary session send.
+/// Service sends and forwards keep their queued recipient incarnation.
+/// For ordinary sends the conflict indicates a resolution gap. The
 /// destination fences before persisting, so the refused envelope was never
 /// admitted. Re-resolve through federation and retry once under the same
 /// message id and idempotency key. Returns `None` when no repair applies,
@@ -44,6 +44,7 @@ pub(super) fn repair_first_conflict(
         || entry.attempts != 0
         || !matches!(entry.envelope.from, Origin::Session(_))
         || entry.envelope.reply_to.is_some()
+        || entry.envelope.forwarding.is_some()
         || !matches!(
             result,
             Err(error) if error.code() == "session-incarnation-conflict"
