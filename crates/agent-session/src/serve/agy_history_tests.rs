@@ -237,6 +237,13 @@ async fn agy_transcript_refuses_unsafe_path() {
     use std::os::unix::fs::symlink;
     let fixture = Fixture::new();
     let file = fixture.write(ID, &format!("{}\n", user("outside-canary")));
+    let list_uri = "/history/sessions?provider=agy";
+    let (status, list) = fixture.request(list_uri, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        list["data"]["sessions"][0]["last_user_prompt_preview"],
+        "outside-canary"
+    );
     let outside = fixture.temp.path().join("outside.jsonl");
     fs::rename(&file, &outside).unwrap();
     symlink(&outside, &file).unwrap();
@@ -249,6 +256,9 @@ async fn agy_transcript_refuses_unsafe_path() {
     let (status, response) = fixture.messages(ID, "").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!response.to_string().contains("outside-canary"));
+    let (status, list) = fixture.request(list_uri, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!list.to_string().contains("outside-canary"));
     fs::remove_file(&file).unwrap();
 
     let parent = file.parent().unwrap();

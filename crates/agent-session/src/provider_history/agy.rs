@@ -133,14 +133,30 @@ pub(crate) fn latest_model(record: &crate::SessionRecord) -> Option<String> {
     })
 }
 
+pub(super) fn open_preview_transcript(session: &HistorySession) -> Option<fs::File> {
+    let relative = transcript_path(&session.provider_session_id);
+    let path = &session.transcript_path;
+    if !path.ends_with(&relative) {
+        return None;
+    }
+    let home = path.ancestors().nth(relative.components().count())?;
+    open_transcript(home, &relative).ok().map(|(file, _)| file)
+}
+
 /// The launch/list preview of the bound conversation: the latest projected
 /// user request, read from the same transcript rows the messages route
 /// projects. Only newline-terminated rows project, so an incomplete trailing
 /// row never becomes the preview.
-pub(super) fn latest_user_preview(session: &HistorySession, budget: usize) -> Option<String> {
-    let (buffer, start) =
-        crate::provider_prompt::read_tail_window_with_start(&session.transcript_path, budget)
-            .ok()?;
+pub(super) fn latest_user_preview(
+    session: &HistorySession,
+    mut file: fs::File,
+    len: u64,
+    budget: usize,
+) -> Option<String> {
+    let start = len.saturating_sub(budget as u64);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buffer = Vec::new();
+    file.take(len - start).read_to_end(&mut buffer).ok()?;
     let mut preview = None;
     let mut offset = start;
     for raw in buffer.split_inclusive(|byte| *byte == b'\n') {

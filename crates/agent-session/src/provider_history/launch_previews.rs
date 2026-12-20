@@ -187,7 +187,20 @@ pub(in crate::provider_history) fn enrich_latest_prompt_previews_with<F>(
         return;
     }
     for session in sessions.iter_mut() {
-        let Ok(metadata) = fs::metadata(&session.transcript_path) else {
+        // A hard link can invalidate admission without changing the cache key.
+        let agy_file = if session.agy_session_id.is_some() {
+            let Some(file) = agy::open_preview_transcript(session) else {
+                continue;
+            };
+            Some(file)
+        } else {
+            None
+        };
+        let metadata = match &agy_file {
+            Some(file) => file.metadata(),
+            None => fs::metadata(&session.transcript_path),
+        };
+        let Ok(metadata) = metadata else {
             continue;
         };
         let len = metadata.len();
@@ -201,8 +214,8 @@ pub(in crate::provider_history) fn enrich_latest_prompt_previews_with<F>(
             session.last_user_prompt_preview = entry.preview.clone();
             continue;
         }
-        let preview = if session.agy_session_id.is_some() {
-            agy::latest_user_preview(session, budget)
+        let preview = if let Some(file) = agy_file {
+            agy::latest_user_preview(session, file, len, budget)
         } else {
             ProviderPromptSource::for_history(
                 &session.provider,
