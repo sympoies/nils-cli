@@ -223,19 +223,25 @@ fn replay_one(store: &Store, id: &str, explicit: bool) -> Result<Replay, ForgeEr
         error_kind,
     };
     let unavailable = |e: std::io::Error| invalid("write_queue_unavailable", e.to_string());
-    let Ok(pending) = store.read_pending::<Job>(id) else {
-        // A batch already saw this id in pending, so another runner won the race.
-        if explicit && store.read_running(id).is_err() {
-            return Err(invalid("write_queue_job_unknown", "no such queued job"));
+    let unclaimed = || {
+        if explicit {
+            // The winning runner may already have finished. Use the same lookup as show.
+            let job = find(store, id)?;
+            if matches!(job.state, "succeeded" | "failed") {
+                return Ok(item(job.state, job.error_kind));
+            }
         }
-        return Ok(item("claimed_elsewhere", None));
+        Ok(item("claimed_elsewhere", None))
+    };
+    let Ok(pending) = store.read_pending::<Job>(id) else {
+        return unclaimed();
     };
     if now() < pending.not_before {
         return Ok(item("not_due", None));
     }
     let claimed = store.claim(id).map_err(unavailable)?;
     let Some(mut job) = claimed else {
-        return Ok(item("claimed_elsewhere", None));
+        return unclaimed();
     };
     // The claimed copy is the one that counts: it may have changed since the snapshot.
     if now() < job.not_before {

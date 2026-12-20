@@ -1747,8 +1747,9 @@ Two mechanisms harden this:
   A job is claimed by linking it from `pending/` into `running/`, which only one
   process can do, so concurrent runs send it at most once; the others report
   `claimed_elsewhere`. A job left in `running/` by a crash is reported as `unknown`
-  and is never sent again automatically. For an absent or finished job, `run --id`
-  returns `write_queue_job_unknown`.
+  and is never sent again automatically. For a finished job, `run --id` reports
+  the recorded `succeeded` or `failed` outcome and any error kind without sending
+  again. Only an unknown ID returns `write_queue_job_unknown`.
 
   Replay first checks that the job id is the digest of its content and that every
   payload copy holds the bytes that were snapshotted; a job that fails is `failed` with

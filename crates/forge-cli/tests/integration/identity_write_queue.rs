@@ -201,6 +201,12 @@ fn a_permanent_refusal_fails_the_job_instead_of_leaving_it_pending() {
         shown["data"]["jobs"][0]["error_kind"],
         "identity_operation_denied"
     );
+    let again = f.run("", &["identity", "queue", "run", "--id", &id], &[]);
+    assert!(again.status.success(), "failed job should be known");
+    let result = &error_json(&again)["data"]["results"][0];
+    assert_eq!(result["result"], "failed");
+    assert_eq!(result["error_kind"], "identity_operation_denied");
+    assert_eq!(f.calls(), ["primary"]);
     assert!(queue_files(&f, "pending").is_empty());
 }
 
@@ -405,15 +411,16 @@ fn a_session_bound_to_another_principal_skips_the_job() {
 }
 
 #[test]
-fn replay_rejects_unknown_and_completed_ids() {
+fn explicit_replay_reports_completed_jobs_and_rejects_unknown_ids() {
     let f = Fixture::new(false, "widget");
     let id = queue(&f, None);
     let run = |id: &str| f.run("", &["identity", "queue", "run", "--id", id], &[]);
     assert_eq!(results(&run(&id)), ["succeeded"]);
-    for invalid in [&id, &"0".repeat(32)] {
-        let out = run(invalid);
-        assert_eq!(error_json(&out)["error"]["code"], "write_queue_job_unknown");
-        assert!(!out.status.success());
-    }
+    let again = run(&id);
+    assert!(again.status.success(), "finished job should be known");
+    assert_eq!(results(&again), ["succeeded"]);
+    let out = run(&"0".repeat(32));
+    assert_eq!(error_json(&out)["error"]["code"], "write_queue_job_unknown");
+    assert!(!out.status.success());
     assert_eq!(f.calls(), ["primary", "primary"]);
 }
