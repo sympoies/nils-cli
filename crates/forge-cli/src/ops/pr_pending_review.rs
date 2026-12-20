@@ -394,7 +394,7 @@ pub fn run_delete_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
 
     let view_output = runner.run(&pr_view::build_view_call(&ctx, &args.id.to_string()))?;
     let view = pr_view::parse_view_output(&ctx, &view_output)?;
-    let payload = delete_guarded_pending_review(
+    let payload = delete_guarded_pending_review_with_inline(
         runner,
         &ctx,
         &view,
@@ -404,6 +404,7 @@ pub fn run_delete_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             expected_commit: &args.expected_commit,
             expected_body: &expected_body,
         },
+        args.expected_inline_comments.unwrap_or(0),
     )?;
     Ok(emit_success(schema_ok(), payload, format, render_text))
 }
@@ -424,6 +425,23 @@ pub(crate) fn delete_guarded_pending_review<R: BackendRunner>(
     view: &pr_view::PrViewPayload,
     guard: &GuardedPendingReview<'_>,
 ) -> Result<PrPendingReviewDeletePayload, ForgeError> {
+    delete_guarded_pending_review_with_inline(runner, ctx, view, guard, 0)
+}
+
+/// The guarded delete with an explicit inline draft-comment count.
+///
+/// Only `pr pending-review delete --confirm-inline-content-loss` passes a
+/// non-zero count. That route exists for a draft whose complete snapshot
+/// cannot be built (for example a file-level thread whose anchor differs from
+/// its review thread), so it binds the provider `totalCount` instead of a
+/// snapshot digest and keeps every other guard.
+fn delete_guarded_pending_review_with_inline<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    view: &pr_view::PrViewPayload,
+    guard: &GuardedPendingReview<'_>,
+    expected_inline_comments: u64,
+) -> Result<PrPendingReviewDeletePayload, ForgeError> {
     let snapshot = pr_reviews::compute_pending_guard_for_pr(
         runner,
         ctx,
@@ -440,10 +458,10 @@ pub(crate) fn delete_guarded_pending_review<R: BackendRunner>(
 
     validate_pending_guard(pending, &snapshot.head_sha, guard, guard.expected_body)?;
 
-    let target = resolve_guarded_target(runner, ctx, view, guard)?;
+    let target = resolve_guarded_target(runner, ctx, view, guard, expected_inline_comments)?;
 
     let _lease = acquire_pending_review_lease(ctx, view, &target.review.author)?;
-    let target = resolve_guarded_target(runner, ctx, view, guard)?;
+    let target = resolve_guarded_target(runner, ctx, view, guard, expected_inline_comments)?;
 
     let pending = &target.review;
     let mutation = runner.run(&pr_review::build_github_delete_pending_review_call(
@@ -478,6 +496,7 @@ fn resolve_guarded_target<R: BackendRunner>(
     ctx: &ProviderContext,
     view: &pr_view::PrViewPayload,
     guard: &GuardedPendingReview<'_>,
+    expected_inline_comments: u64,
 ) -> Result<pr_reviews::PendingReviewTarget, ForgeError> {
     let target = pr_reviews::compute_pending_target(runner, ctx, guard.review_id)?
         .ok_or_else(|| pending_not_found(view.number, guard.review_id))?;
@@ -496,13 +515,13 @@ fn resolve_guarded_target<R: BackendRunner>(
         ));
     }
     validate_pending_guard(&target.review, &target.head_sha, guard, guard.expected_body)?;
-    if target.inline_comment_count != 0 {
+    if target.inline_comment_count != expected_inline_comments {
         return Err(ForgeError::validation(
             schema_err(),
             "pending_review_inline_comments_present",
-            "pending reviews with inline draft comments require manual recovery",
+            "the pending review's inline draft comments differ from the confirmed count; deleting them requires pr pending-review delete --confirm-inline-content-loss --expected-inline-comments <count>",
             Some(format!(
-                "review_id={}; inline_comment_count={}",
+                "review_id={}; inline_comment_count={}; expected_inline_comment_count={expected_inline_comments}",
                 target.review.id, target.inline_comment_count
             )),
         ));
@@ -1389,7 +1408,7 @@ fn emit_dry_run<F: Fn(&str) -> Option<String>>(
         review_id: args.review.clone(),
         expected_head: args.expected_head.clone(),
         expected_commit: args.expected_commit.clone(),
-        expected_inline_comment_count: 0,
+        expected_inline_comment_count: args.expected_inline_comments.unwrap_or(0),
         confirmed_abandoned: args.confirm_abandoned,
         guard_plan: guard.plan_argv(),
         snapshot_plan: snapshot.plan_argv(),

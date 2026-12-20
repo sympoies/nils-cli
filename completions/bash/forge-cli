@@ -8388,7 +8388,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__pending__review__delete)
-            opts="-h --review --expected-head --expected-commit --expected-body --expected-body-file --confirm-abandoned --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            opts="-h --review --expected-head --expected-commit --expected-body --expected-body-file --confirm-abandoned --confirm-inline-content-loss --expected-inline-comments --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8411,6 +8411,10 @@ _forge__cli() {
                     return 0
                     ;;
                 --expected-body-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --expected-inline-comments)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
