@@ -468,13 +468,20 @@ fn launch_refuses_unreadable_settings() {
 
 fn git_checkout(f: &Scenario) -> (PathBuf, PathBuf) {
     let repo = f.fixture.temp_dir().join("repo");
+    git_checkout_at(f, &repo)
+}
+
+/// Initialize a git checkout at `repo` and return it with a nested
+/// subdirectory. The checkout's `.git` is the boundary `verify_workspace`
+/// stops at, so workspace customizations above it are never scanned.
+fn git_checkout_at(f: &Scenario, repo: &Path) -> (PathBuf, PathBuf) {
     let status = f
         .fixture
         .command("/usr/bin/git")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["init", "-q"])
-        .arg(&repo)
+        .arg(repo)
         .status()
         .unwrap();
     assert!(
@@ -483,7 +490,7 @@ fn git_checkout(f: &Scenario) -> (PathBuf, PathBuf) {
     );
     let nested = repo.join("sub");
     fs::create_dir(&nested).unwrap();
-    (repo, nested)
+    (repo.to_path_buf(), nested)
 }
 
 #[test]
@@ -518,6 +525,23 @@ fn launch_ignores_customizations_above_repository_root() {
     let (_, nested) = git_checkout(&f);
     fs::create_dir(f.fixture.temp_dir().join(".agents")).unwrap();
     f.assert_config_admitted(&nested);
+}
+
+/// #4956: a host whose temp root resolves under a home carrying a populated
+/// `.agents` must not break the launch fixture. The sibling test above uses an
+/// empty directory, which is admitted even if it were scanned; this one holds
+/// executable content that `verify_workspace` refuses at or below the checkout
+/// boundary. The workspace is a git checkout under that home, so the ancestor
+/// walk stops at the checkout's `.git` and never reaches the home's `.agents`.
+/// The launch is therefore admitted independently of the caller's `TMPDIR`.
+#[test]
+fn launch_admits_a_checkout_under_a_home_carrying_agents() {
+    let f = Scenario::new();
+    let host_home = f.fixture.temp_dir().join("host-home");
+    fs::create_dir_all(host_home.join("tmp")).unwrap();
+    write_private_file(&host_home.join(".agents/hooks.json"), "{}");
+    let (repo, _) = git_checkout_at(&f, &host_home.join("tmp").join("repo"));
+    f.assert_config_admitted(&repo);
 }
 
 #[test]
