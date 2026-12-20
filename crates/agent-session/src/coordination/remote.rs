@@ -22,6 +22,8 @@ pub(crate) use send_label::Expectation;
 mod relay;
 use relay::relay_error;
 pub(super) use relay::relay_reason_code;
+#[path = "remote_outbox_delivery.rs"]
+mod outbox_delivery;
 
 const JOURNAL_VERSION: &str = "agent-session.federation-journal.v2";
 const EXTENDED_JOURNAL_VERSION: &str = "agent-session.federation-journal.v3";
@@ -1304,24 +1306,33 @@ pub(crate) fn drain_with_notice_state(
             .cloned()
             .collect::<Vec<_>>()
     };
-    for item in items {
+    for mut item in items {
         let now = now_epoch();
         let relay_attempted = item.envelope.expires_at_epoch > now;
-        let result = if !relay_attempted {
+        let mut result = if !relay_attempted {
             Err(CliError::data(
                 "delivery-unknown",
                 "remote delivery expired without a confirmed receipt",
                 None,
             ))
         } else {
-            client()?
-                .post(format!("{}/api/coordination/relay/v1", config.url))
-                .bearer_auth(&config.token)
-                .json(&item.envelope)
-                .send()
-                .map_err(|_| unavailable())
-                .and_then(|response| response_json(response, Responder::Relay))
+            outbox_delivery::relay_post(config, &item.envelope)
         };
+        // A first-attempt incarnation conflict is a sender-side resolution
+        // gap, not a dead recipient: the destination fences before persisting,
+        // so the refused envelope was never admitted. The outbox-delivery
+        // module re-resolves the recipient and retries once under the same
+        // message id and idempotency key, or declines and the conservative
+        // terminal classification stands.
+        if let Some(retried) = outbox_delivery::repair_first_conflict(
+            config,
+            context,
+            &mut item,
+            relay_attempted,
+            &result,
+        )? {
+            result = retried;
+        }
         let mut locked = reply_obligation::lock_recovered(context)?;
         let Some(current) = locked
             .registry
