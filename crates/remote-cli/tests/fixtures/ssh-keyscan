@@ -1,0 +1,13 @@
+#!/bin/sh
+# Fake ssh-keyscan: records its argv, then replays $FAKE_KEYSCAN_OUTPUT.
+set -eu
+printf '%s\0' "$@" > "$FAKE_KEYSCAN_CAPTURE"
+env | grep '^REMOTE_CLI_CREW_' > "$FAKE_KEYSCAN_CAPTURE.env" || true
+case "${FAKE_KEYSCAN_MODE:-}" in
+  hang) exec /bin/sleep 30 ;;
+  fail) exit 1 ;;
+esac
+cat "$FAKE_KEYSCAN_OUTPUT"
+# Real ssh-keyscan exits non-zero when any scanned key type fails, even when
+# another type printed a key.
+exit "${FAKE_KEYSCAN_EXIT:-0}"

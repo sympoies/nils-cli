@@ -11,6 +11,7 @@ name = "remote-cli"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.23"
 clap = { workspace = true }
 clap_complete = { workspace = true }
 getrandom = { workspace = true }
@@ -21,6 +22,7 @@ nils-common = { version = "1.47.11", path = "../nils-common" }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 tempfile = "3"
 
 [dev-dependencies]

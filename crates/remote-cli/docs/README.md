@@ -5,6 +5,7 @@ remote-cli exec server --cwd '~/project' -- git status --short
 remote-cli exec user@server --sudo --sudo-user operator -- id -u
 remote-cli exec server -- printf '%s\n' 'a b' '$HOME' ''
 remote-cli shell server --script-file ./check.sh
+remote-cli exec server --via crew -- uname -s
 ```
 
 ## Command arguments
@@ -26,7 +27,8 @@ Both commands accept the options below.
 | `--cwd DIR` | Start in the remote home by default. A leading `~/` or `$HOME/` resolves against the SSH user's remote home. The remainder is literal. Relative paths resolve from the login environment's working directory. |
 | `--shell SHELL` | Select a remote shell executable for login startup and script interpretation. Defaults to the SSH user's login shell. The shell needs to support POSIX quoting, `-lc`, and `-s`. |
 | `--sudo` | Run from the selected directory using `sudo -n --`. Existing sudo policy controls whether elevation succeeds. |
-| `--connect-timeout S` | OpenSSH connect timeout in seconds, default `6`. Set `0` for the OpenSSH system default. |
+| `--via crew` | Resolve the host through the crew ssh service and run OpenSSH with its verified config. See [Crew execution](#crew-execution---via-crew). Off by default; without it the OpenSSH arguments are unchanged. |
+| `--connect-timeout S` | OpenSSH connect timeout in seconds, default `6`. Set `0` for the OpenSSH system default. Not accepted with `--via crew`, where the crew config sets it. |
 | `--timeout S` | Local wall-clock deadline in seconds, default `40`. Set `0` to disable it. A deadline stops local OpenSSH and its process group. The remote command may continue. |
 | `--format text\|json` | Output format, default `text`. |
 
@@ -56,6 +58,7 @@ the exit status. `data` carries the fields below.
 | `interrupted_by_signal` | Signal received by remote-cli when it stops local OpenSSH. Omitted outside interruptions. |
 | `stdout`, `stderr` | Captured output, including partial output after failures. Non-UTF-8 bytes are replaced in JSON. |
 | `remote_outcome` | `succeeded`, `failed`, or `unknown`. A connection failure, disconnect, or local deadline can leave the outcome unknown. |
+| `route_alias`, `crew_from`, `inventory_pin`, `config_revision` | Route provenance, present only with `--via crew`. |
 
 The JSON result contains the supplied argv and command output. Keep
 credentials out of arguments and avoid writing secrets to the captured streams.
@@ -104,11 +107,25 @@ refuse. It then fetches `GET /v1/ssh/config?from=<selector>` and requires:
 - one non-empty `inventory_pin` in the host list. When the config response also
   carries `X-Crew-Ssh-Inventory-Pin`, the two values must be equal;
 - a `host_key` of the form `SHA256:<unpadded base64>`. The wrapper verifies the
-  fingerprint itself in a later step; this command only checks its form;
+  fingerprint itself when running with `--via crew`; `resolve` only checks its
+  form;
 - config that uses only allowlisted directives, never sets
-  `UserKnownHostsFile` or `GlobalKnownHostsFile` (the wrapper owns them), never
-  runs a local command or includes other files, keeps `StrictHostKeyChecking`
-  at `yes`, and sets a `HostKeyAlias` for the alias.
+  `UserKnownHostsFile` or `GlobalKnownHostsFile` (the wrapper owns them), and
+  never runs a local command or includes other files;
+- an effective config for the alias, taking the first value in file order as
+  OpenSSH does, with `BatchMode yes`, `StrictHostKeyChecking yes`,
+  `UpdateHostKeys no`, a positive `ConnectTimeout` and a `HostKeyAlias`. The
+  wrapper cannot override crew's values, so it refuses a config that does not
+  already set them. `HostName` (default: the alias), `HostKeyAlias` and
+  `Port` (default `22`) must be plain names and numbers: no `%` tokens, quotes,
+  commas, wildcards or whitespace. A `HostKeyAlias` set in a `Host *` block is
+  not necessarily per host; the effective value is what is pinned;
+- no value containing `$`, because ssh expands the environment in some of
+  them, no whitespace other than space and tab (ssh would read it as part of
+  a word), and no `@` in `Host` patterns. A route alias must be a plain host
+  label (no `user@` part, no leading `-`), since ssh splits `user@` off the
+  destination before it matches `Host` blocks; such an alias is
+  `crew-invalid`.
 
 Requests do not follow redirects and time out after 5 seconds to connect and 10
 seconds in total. There is no fallback to `~/.ssh/config`, raw `ssh`, or a
@@ -130,3 +147,51 @@ Text mode prints the same values, one `name: value` per line.
 | `65` | `crew-inventory-mismatch` | The two responses name different inventory pins. |
 | `65` | `crew-config-rejected` | The config failed validation above. |
 | `65` | `crew-host-key-unsupported` | `host_key` is not a `SHA256:` fingerprint. |
+
+## Crew execution (`--via crew`)
+
+```sh
+remote-cli exec server --via crew -- uname -s
+remote-cli shell server --via crew --script-file ./check.sh
+```
+
+With `--via crew`, `exec` and `shell` resolve the host exactly as
+`crew resolve` does, using the same `REMOTE_CLI_CREW_*` variables, and `host`
+has to be a crew alias. Before OpenSSH starts, every step below must succeed;
+any failure ends the run with a fixed error, never starts `ssh`, and never
+falls back to `~/.ssh/config`, plain `ssh` or a cached config.
+
+1. Resolve and validate the route and config (see above).
+2. Scan the effective `HostName` and `Port` with `ssh-keyscan`, hash each
+   scanned public key and keep only the key whose `SHA256:` fingerprint equals
+   crew's. The scanner's exit status is not trusted: ssh-keyscan can exit
+   non-zero while still printing a valid key. No key at all is
+   `crew-host-key-scan-failed`; keys that all differ are
+   `crew-host-key-mismatch`. The scan is bounded by the config's
+   `ConnectTimeout`.
+3. Write a private directory (mode `0700`, files `0600`) with the crew config
+   verbatim, followed by one `Host *` block that adds only `UserKnownHostsFile`
+   (a file holding the single verified key under the effective `HostKeyAlias`)
+   and `GlobalKnownHostsFile /dev/null`. OpenSSH keeps the first value it
+   finds, so crew's directives stay in force.
+4. Run `ssh -F <file> -T [-n] -- <alias> <command>`. No `-o` option is used,
+   OpenSSH ignores the user and system `ssh_config`, and the destination
+   follows `--`. The directory is removed on success, failure, the local
+   deadline and handled interruptions.
+
+Every `REMOTE_CLI_CREW_*` variable is removed from the environment of
+`ssh-keyscan` and `ssh`, so no diagnostic can echo them.
+
+The JSON result keeps the `exec` and `shell` schemas and adds the provenance
+fields listed above. `connect_timeout_ms` is the crew config's value. Output
+never contains the config text, the private path (it appears as
+`<crew-config>` in captured ssh stderr), the service URL or the token. The
+private directory is not cleaned up if remote-cli is killed with SIGKILL.
+
+Additional exit codes on this path, besides those of `crew resolve`:
+
+| Exit status | JSON error code | Meaning |
+| --- | --- | --- |
+| `65` | `crew-host-key-mismatch` | Every scanned key has a fingerprint other than crew's. |
+| `69` | `crew-host-key-scan-failed` | `ssh-keyscan` could not run, timed out, or printed no usable key. |
+| `1` | `local-io` | The private directory or its files could not be created. |
