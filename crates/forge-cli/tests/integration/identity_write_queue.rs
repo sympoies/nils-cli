@@ -403,3 +403,17 @@ fn a_session_bound_to_another_principal_skips_the_job() {
         fs::read_to_string(home.path().join("state/forge-cli/identity-audit.jsonl")).unwrap();
     assert!(audit.contains("write_replay_skipped"), "{audit}");
 }
+
+#[test]
+fn replay_rejects_unknown_and_completed_ids() {
+    let f = Fixture::new(false, "widget");
+    let id = queue(&f, None);
+    let run = |id: &str| f.run("", &["identity", "queue", "run", "--id", id], &[]);
+    assert_eq!(results(&run(&id)), ["succeeded"]);
+    for invalid in [&id, &"0".repeat(32)] {
+        let out = run(invalid);
+        assert_eq!(error_json(&out)["error"]["code"], "write_queue_job_unknown");
+        assert!(!out.status.success());
+    }
+    assert_eq!(f.calls(), ["primary", "primary"]);
+}

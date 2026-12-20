@@ -145,6 +145,7 @@ pub(super) fn run(args: IdentityQueueArgs, format: OutputFormat) -> Result<i32, 
             ))
         }
         IdentityQueueCommand::Run { id } => {
+            let explicit = id.is_some();
             let ids = match id {
                 Some(id) if write_queue::valid_id(&id) => vec![id],
                 Some(_) => return Err(invalid("write_queue_job_unknown", "not a queued job id")),
@@ -152,7 +153,7 @@ pub(super) fn run(args: IdentityQueueArgs, format: OutputFormat) -> Result<i32, 
             };
             let results = ids
                 .iter()
-                .map(|id| replay_one(&store, id))
+                .map(|id| replay_one(&store, id, explicit))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(emit_success(schema(), Ran { results }, format, |r| {
                 for item in &r.results {
@@ -176,7 +177,7 @@ enum Outcome {
 /// be tried again, so it is skipped. Everything else is final, in particular a refusal
 /// raised after the request ran, such as `identity_audit_failed_after_execution`, and
 /// permanent policy refusals; those fail the job so it is never sent twice or kept
-/// pending forever.
+/// pending forever. Backend I/O and authentication errors can follow a started write.
 fn not_sent(kind: &str) -> bool {
     matches!(
         kind,
@@ -192,8 +193,6 @@ fn not_sent(kind: &str) -> bool {
             | "identity_audit_lock_timeout"
             | "identity_config_unavailable"
             | "github_rate_limited"
-            | "backend_missing"
-            | "backend_unauthenticated"
     )
 }
 
@@ -217,7 +216,7 @@ fn send(job: &Job) -> (Outcome, Option<i64>) {
     }
 }
 
-fn replay_one(store: &Store, id: &str) -> Result<Replay, ForgeError> {
+fn replay_one(store: &Store, id: &str, explicit: bool) -> Result<Replay, ForgeError> {
     let item = |result: &'static str, error_kind: Option<String>| Replay {
         id: id.to_string(),
         result,
@@ -225,6 +224,10 @@ fn replay_one(store: &Store, id: &str) -> Result<Replay, ForgeError> {
     };
     let unavailable = |e: std::io::Error| invalid("write_queue_unavailable", e.to_string());
     let Ok(pending) = store.read_pending::<Job>(id) else {
+        // A batch already saw this id in pending, so another runner won the race.
+        if explicit && store.read_running(id).is_err() {
+            return Err(invalid("write_queue_job_unknown", "no such queued job"));
+        }
         return Ok(item("claimed_elsewhere", None));
     };
     if now() < pending.not_before {
@@ -313,5 +316,15 @@ fn replay_one(store: &Store, id: &str) -> Result<Replay, ForgeError> {
             Ok(item("rate_limited_again", None))
         }
         Outcome::Skipped(reason) => skip(&job, &reason),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn replay_rejects_ambiguous_backend_errors_as_proof_of_non_execution() {
+        for kind in ["backend_missing", "backend_unauthenticated"] {
+            assert!(!super::not_sent(kind), "{kind} can follow a started write");
+        }
     }
 }

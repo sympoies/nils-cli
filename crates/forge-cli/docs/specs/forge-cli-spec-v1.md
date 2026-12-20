@@ -1747,7 +1747,8 @@ Two mechanisms harden this:
   A job is claimed by linking it from `pending/` into `running/`, which only one
   process can do, so concurrent runs send it at most once; the others report
   `claimed_elsewhere`. A job left in `running/` by a crash is reported as `unknown`
-  and is never sent again automatically.
+  and is never sent again automatically. For an absent or finished job, `run --id`
+  returns `write_queue_job_unknown`.
 
   Replay first checks that the job id is the digest of its content and that every
   payload copy holds the bytes that were snapshotted; a job that fails is `failed` with
@@ -1755,9 +1756,9 @@ Two mechanisms harden this:
   stored principal for `api_write`, with fresh actor verification; the replaying
   process's own asserted principal does not apply. A refusal before any request is made
   that clears by itself (a session bound to another principal, a missing credential or
-  session binding, an unavailable actor probe or audit stream, a missing backend) is
-  `skipped`: the job stays pending. Any other refusal, including one raised after the
-  request ran and a permanent policy denial, fails the job so it is never sent twice.
+  session binding, or an unavailable actor probe or audit stream) leaves the job
+  pending as `skipped`. Other refusals fail the job. Both `backend_missing` and
+  `backend_unauthenticated` can occur after a write starts, so neither permits a retry.
 
   Outcomes are `succeeded`, `failed` (with the error kind) and `rate_limited_again`. A
   job that is limited again returns to `pending` with a new `not_before` and `attempts`
