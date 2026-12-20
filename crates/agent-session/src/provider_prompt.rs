@@ -1277,10 +1277,7 @@ fn extract_preview(
 }
 
 /// Read up to `max_bytes` from the tail of a regular transcript file.
-pub(crate) fn read_tail_window_with_start(
-    path: &Path,
-    max_bytes: usize,
-) -> io::Result<(Vec<u8>, u64)> {
+fn read_tail_window_with_start(path: &Path, max_bytes: usize) -> io::Result<(Vec<u8>, u64)> {
     let (mut file, metadata) = open_regular_file(path)?;
     let start = metadata.len().saturating_sub(max_bytes as u64);
     file.seek(SeekFrom::Start(start))?;
