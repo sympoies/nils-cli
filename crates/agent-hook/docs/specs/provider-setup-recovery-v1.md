@@ -44,12 +44,12 @@ capability-group fixture and reported per rule by `inventory` as `tier` and
 - `reminder` (Tier C: `agent-activity`, `block-direct-python`,
   `forge-label-reminder`, `memory-write-principle-reminder`,
   `session-start-healthcheck`, `skill-usage-reminder`,
-  `stop-pre-pr-reminder`, `user-prompt-agent-memory`) yields context only,
+  `stop-pre-pr-reminder`, `mailbox-reminder`) yields context only,
   must be `locked` (`tier-c-rule-not-locked`), and its group evaluator never
   returns a block (asserted in debug builds; the identity-incomplete activity
   failure in the dispatcher is not a group outcome). `block-direct-python` is
   therefore advisory: under a uv or venv project it names the manager and the
-  expected interpreter instead of denying. `user-prompt-agent-memory` also
+  expected interpreter instead of denying. `mailbox-reminder`
   carries the coordination mailbox reminder on every DSH model step.
 
   For an

@@ -119,7 +119,7 @@ for row in "${matrix_rows[@]}"; do
   # Split on tabs WITHOUT collapsing empties: `read` merges consecutive IFS
   # delimiters, which drops an empty `alias_prefix` and shifts `engine` off the
   # end — silently disabling the dynamic-engine assertion for dynamic CLIs that
-  # have no alias family (e.g. agent-memory, secrets). `(@ps:\t:)` preserves the
+  # have no alias family (e.g. secrets). `(@ps:\t:)` preserves the
   # empty field so every column lands in its intended slot.
   local -a _row_fields=("${(@ps:\t:)row}")
   binary="${_row_fields[1]-}"
