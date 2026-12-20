@@ -803,7 +803,7 @@ fn termination_error_with_scan(
         | SessionTerminationFailure::ObservedTmuxRunning(observation)
         | SessionTerminationFailure::ObservedProcessUnavailable(observation)
         | SessionTerminationFailure::ObservedProcessStatusUnavailable(observation) => {
-            format!("; {}", observation.describe())
+            format!("; {}", observation.describe(record))
         }
         _ => String::new(),
     };
@@ -825,6 +825,15 @@ fn termination_error_with_scan(
     } else {
         ""
     };
+    if matches!(
+        operation,
+        SessionTerminationOperation::Resume | SessionTerminationOperation::RuntimeStop
+    ) && matches!(reason, SessionTerminationFailure::ObservedProcessRunning(_))
+    {
+        return error.with_hint(
+            "Have the runtime owner verify and resolve the survivors in the original process namespace. Once tmux is stopped and the recorded boundary is clear, retry resume. For a populated cgroup with no visible members, see the session lifecycle runbook.",
+        );
+    }
     if operation != SessionTerminationOperation::Delete {
         return if recovery_hint.is_empty() {
             error
@@ -905,7 +914,7 @@ fn matches_runtime(bytes: &[u8], id: &str, runtime: &str) -> bool {
             .any(|entry| entry == runtime.as_bytes())
 }
 
-fn command_name(command: &str) -> String {
+pub(super) fn command_name(command: &str) -> String {
     Path::new(command.trim())
         .file_name()
         .unwrap_or_default()

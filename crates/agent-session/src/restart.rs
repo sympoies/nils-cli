@@ -240,7 +240,7 @@ fn refusal(code: &'static str, message: &'static str, record: &SessionRecord) ->
 /// restart got and the printed command recovers or inspects the session.
 fn failure(
     code: &'static str,
-    message: &'static str,
+    message: impl Into<String>,
     mut receipt: Receipt,
     outcome: &'static str,
     cause: Option<&str>,
@@ -260,6 +260,29 @@ fn failure(
         })),
     )
     .with_hint(hint)
+}
+
+/// Preserve termination diagnostics at both the stop and relaunch boundaries.
+fn runtime_failure(
+    code: &'static str,
+    message: &'static str,
+    receipt: Receipt,
+    outcome: &'static str,
+    cause: CliError,
+    recovery: String,
+) -> CliError {
+    let cause = cause.into_inner();
+    let termination = cause.code == "session-termination-failed";
+    let message = if termination {
+        format!("{message}; {}", cause.message)
+    } else {
+        message.to_owned()
+    };
+    let error = failure(code, message, receipt, outcome, Some(&cause.code), recovery);
+    if termination && let Some(hint) = cause.hint {
+        return error.with_hint(hint);
+    }
+    error
 }
 
 fn fence_path(state_dir: &Path, session_id: &str) -> PathBuf {
@@ -543,13 +566,13 @@ fn restart_expecting(
         crate::auto_resume::cancel_for_manual_input_locked(context, &record.id, &now())
             .and_then(|()| crate::stop_session_runtime_locked(context, &mut record, &tmux))
     {
-        return Err(failure(
+        return Err(runtime_failure(
             "restart-stop-failed",
             "the session runtime could not be verified stopped",
             receipt,
             "stop-failed",
-            Some(cause.code()),
-            glance,
+            cause,
+            if exited { recovery } else { glance },
         ));
     }
     receipt.stop_method = Some(if exit_requested && exited {
@@ -579,12 +602,12 @@ fn restart_expecting(
     ) {
         Ok(resumed) => resumed,
         Err(cause) => {
-            return Err(failure(
+            return Err(runtime_failure(
                 "restart-relaunch-failed",
                 "the session stopped but its provider could not be relaunched",
                 receipt,
                 "relaunch-failed",
-                Some(cause.code()),
+                cause,
                 recovery,
             ));
         }

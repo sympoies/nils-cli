@@ -1,5 +1,7 @@
 use super::*;
 
+mod survivors;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Snapshot {
     kind: u8,
@@ -110,7 +112,7 @@ impl Observation {
             later: [None; 2],
         }
     }
-    pub(super) fn describe(self) -> String {
+    pub(super) fn describe(self, record: &SessionRecord) -> String {
         let boundary = self
             .boundary_id
             .map(|id| format!(", session {id}"))
@@ -121,8 +123,8 @@ impl Observation {
             boundary,
             self.primary.observed_at
         );
-        if self.primary.state == state_code("present") && matches!(self.primary.kind, 2 | 4) {
-            text.push_str("; individual survivor identity was not determined");
+        if self.primary.state == state_code("present") {
+            text.push_str(&survivors::describe(self.primary, record));
         }
         for later in self.later.into_iter().flatten() {
             text.push_str(&format!(
@@ -335,24 +337,83 @@ mod tests {
     use super::*;
 
     #[test]
-    fn populated_cgroup_observation_reports_its_boundary() {
+    fn stopped_runtime_cgroup_names_an_unattributed_survivor() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let group_dir = tmp.path().join("fixture");
-        fs::create_dir(&group_dir).unwrap();
+        let scope = "tmux-spawn-00000000-0000-4000-8000-000000000001.scope";
+        let group_dir = tmp.path().join(scope);
+        let subgroup = group_dir.join("helpers");
+        fs::create_dir_all(&subgroup).unwrap();
         fs::write(group_dir.join("cgroup.events"), "populated 1\n").unwrap();
+        fs::write(group_dir.join("cgroup.procs"), "").unwrap();
+        // A member in a descendant cgroup has no captured session identity.
+        let pid = std::process::id();
+        fs::write(subgroup.join("cgroup.procs"), format!("{pid}\n")).unwrap();
         let metadata = fs::metadata(&group_dir).unwrap();
         let group = TmuxControlGroupIdentity {
-            path: "/fixture".to_owned(),
+            path: format!("/{scope}"),
             device: metadata.dev(),
             inode: metadata.ino(),
             boot_id: None,
         };
+        let mut record = crate::codex_account::record_with_binding_value(json!(null));
         let identity: TmuxRuntimeIdentity = serde_json::from_value(json!({
-            "session_id": "$91", "pane_id": "%91", "pane_pid": 2000000000
+            "launch_id": record.runtime.as_ref().unwrap().launch_id,
+            "session_id": "$91", "pane_id": "%91", "pane_pid": 2000000000,
+            "control_group": group,
         }))
         .unwrap();
+        persist_tmux_runtime_identity(&mut record, &identity).unwrap();
+
         let (status, evidence) = cgroup(&identity, &group, tmp.path());
         assert_eq!(status, ProcessGroupStatus::Running);
-        assert!(evidence.unwrap().describe().contains("cgroup: present"));
+        assert!(
+            evidence
+                .unwrap()
+                .primary
+                .describe()
+                .contains("cgroup: present")
+        );
+        let report = survivors::describe_cgroups(&record, tmp.path());
+        let executable = fs::read_link("/proc/self/exe").unwrap();
+        let command = executable.file_name().unwrap().to_string_lossy();
+        assert!(report.contains(&format!("pid {pid},")), "{report}");
+        assert!(report.contains(&format!("command {command}")), "{report}");
+        assert!(report.contains(scope), "{report}");
+
+        fs::write(subgroup.join("cgroup.procs"), "").unwrap();
+        // Empty visible membership alone cannot clear a populated scope.
+        assert_eq!(
+            cgroup(&identity, &group, tmp.path()).0,
+            ProcessGroupStatus::Running
+        );
+        assert!(survivors::describe_cgroups(&record, tmp.path()).contains("no live member"));
+
+        fs::write(group_dir.join("cgroup.events"), "populated 0\n").unwrap();
+        assert_eq!(
+            cgroup(&identity, &group, tmp.path()).0,
+            ProcessGroupStatus::Stopped
+        );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn resume_refusal_for_a_populated_boundary_explains_guarded_recovery() {
+    let record = crate::codex_account::record_with_binding_value(json!(null));
+    let observation = Observation::new("cgroup", "present", None, None);
+    let error = session_termination_error(
+        &record,
+        SessionTerminationFailure::ObservedProcessRunning(observation),
+        SessionTerminationOperation::Resume,
+    )
+    .into_inner();
+
+    assert_eq!(error.code, "session-termination-failed");
+    assert!(
+        error
+            .hint
+            .as_deref()
+            .is_some_and(|hint| { hint.contains("owner") && hint.contains("resume") }),
+        "expected owner-verified recovery before retrying resume, got {error:?}"
+    );
 }
