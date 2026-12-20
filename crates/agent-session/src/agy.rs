@@ -53,6 +53,7 @@ use crate::{AgentKind, CliContext, CliError, ProviderResume, SessionRecord, Spec
 
 const SOCKET_KEY: &str = "agy_acp_socket";
 const MODEL_KEY: &str = "agy_acp_model";
+pub(crate) const MODEL_ENV: &str = "AGENT_SESSION_AGY_MODEL";
 const HOME_KEY: &str = "agy_acp_home";
 const BINARY_KEY: &str = "agy_acp_binary";
 const VERSION_KEY: &str = "agy_acp_version";
@@ -289,6 +290,9 @@ pub(super) fn configure(
     if path.as_os_str().len() > crate::codex_app_server::UNIX_SOCKET_PATH_BUDGET {
         return Err(control::unavailable());
     }
+    let model = crate::launch_env::from_record(record)?
+        .remove(MODEL_ENV)
+        .or_else(|| crate::non_empty_env(MODEL_ENV));
     let runtime = record
         .runtime
         .as_mut()
@@ -305,8 +309,8 @@ pub(super) fn configure(
             .extra
             .insert(account::ACCOUNT_KEY.into(), json!(nickname));
     }
-    if let Some(model) = crate::non_empty_env("AGENT_SESSION_AGY_MODEL") {
-        if model.len() > 128 || model.chars().any(char::is_control) {
+    if let Some(model) = model {
+        if model.is_empty() || model.len() > 128 || model.chars().any(char::is_control) {
             return Err(protocol::model_unverified());
         }
         verify_model_listed(&agent_bin, cwd, &home, &model)?;
@@ -419,10 +423,20 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         return Err(launch::executable_unavailable());
     }
     let mut provider = child_command(path, cwd, home);
-    // The record's launch env passed the shared non-secret allowlist at start
-    // and is checked again here; nothing else is added to the child.
-    let launch_env = crate::launch_env::from_record(&record)?;
-    provider.envs(&launch_env);
+    let mut launch_env = crate::launch_env::from_record(&record)?;
+    launch_env.remove(MODEL_ENV);
+    // The bridge verified this exact managed runtime. Give the child the
+    // same mailbox identity as the pane without inheriting daemon credentials.
+    provider
+        .envs(&launch_env)
+        .env("AGENT_SESSION_ID", &record.id)
+        .env("AGENT_SESSION_RUNTIME_ID", &binding.launch_id)
+        .env("AGENT_SESSION_STATE_DIR", &context.state_dir)
+        .env("AGENT_SESSION_BIN", crate::current_runtime_helper()?)
+        .env(
+            crate::coordination::CAPABILITY_ENV,
+            crate::coordination::capability_path(context, &record.id, &binding.launch_id),
+        );
     provider.args(["acp", launch::LAUNCH_FLAG]);
     let mut child = tokio::process::Command::from(provider)
         .current_dir(&record.cwd)

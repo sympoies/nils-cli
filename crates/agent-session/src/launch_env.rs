@@ -14,9 +14,9 @@ const DEFAULT_KEYS: &[&str] = &[
     crate::runtime_environment::session_tmp::OPT_OUT_KEY,
     "AGENT_RUNTIME_TEST_FIRST_EVIDENCE_DIR",
     IDENTITY_KEY,
+    crate::agy::MODEL_ENV,
 ];
-/// The one non-`AGENT_RUNTIME_` name the channel carries: the forge identity
-/// a dispatched session resolves.
+/// The forge identity a dispatched session resolves.
 const IDENTITY_KEY: &str = "FORGE_IDENTITY_PRINCIPAL";
 const MAX_KEYS: usize = 16;
 const MAX_VALUE_BYTES: usize = 1024;
@@ -25,6 +25,7 @@ pub(crate) type LaunchEnv = BTreeMap<String, String>;
 fn safe_key(key: &str) -> bool {
     key.len() <= 128
         && (key == IDENTITY_KEY
+            || key == crate::agy::MODEL_ENV
             || (key.starts_with("AGENT_RUNTIME_") && key.len() > "AGENT_RUNTIME_".len()))
         && key
             .bytes()
@@ -59,7 +60,7 @@ fn allowlist() -> Result<BTreeSet<String>, CliError> {
 fn invalid_config() -> CliError {
     CliError::usage(
         "launch-env-allowlist-invalid",
-        "launch env allowlist must be a JSON array of at most 16 non-secret AGENT_RUNTIME_ switch names or FORGE_IDENTITY_PRINCIPAL",
+        "launch env allowlist must be a JSON array of at most 16 safe names (AGENT_RUNTIME_ switches, FORGE_IDENTITY_PRINCIPAL, or AGENT_SESSION_AGY_MODEL)",
         None,
     )
 }

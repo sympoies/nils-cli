@@ -66,7 +66,15 @@ fn build_args(
         crate::origin::validate_workspace(workspace)?;
         session["workspace"] = json!(workspace);
     }
-    let launch_env = crate::launch_env::from_flags(&args.launch_env)?;
+    let mut launch_env = crate::launch_env::from_flags(&args.launch_env)?;
+    if args.agent == cli::AgentKind::Agy
+        && let Some(model) = crate::non_empty_env(crate::agy::MODEL_ENV)
+    {
+        launch_env
+            .entry(crate::agy::MODEL_ENV.into())
+            .or_insert(model);
+        crate::launch_env::validate(&launch_env)?;
+    }
     if !launch_env.is_empty() {
         session["launch_env"] = json!(launch_env);
     }
