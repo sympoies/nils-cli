@@ -831,7 +831,7 @@ fn install_account_home(f: &Scenario, name: &str) -> PathBuf {
     home
 }
 
-fn start_named(f: &Scenario, nickname: &str) -> Output {
+fn start_named(f: &Scenario, cwd: &Path, nickname: &str) -> Output {
     let mut command = f.process(&[
         "start",
         "--agent",
@@ -841,7 +841,7 @@ fn start_named(f: &Scenario, nickname: &str) -> Output {
         "--agy-account",
         nickname,
         "--cwd",
-        f.fixture.temp_dir().to_str().unwrap(),
+        cwd.to_str().unwrap(),
         "--format",
         "json",
     ]);
@@ -872,14 +872,43 @@ fn state_paths(f: &Scenario) -> std::collections::BTreeSet<PathBuf> {
 }
 
 #[test]
+fn named_account_requires_a_direct_agy_start() {
+    let f = Scenario::new();
+    for (agent, extra) in [
+        ("agy", ["--via-console"].as_slice()),
+        ("agy", ["--check-resume", "--resume", RESUME_ID].as_slice()),
+        ("codex", [].as_slice()),
+    ] {
+        let mut args = vec![
+            "start",
+            "--agent",
+            agent,
+            "--agy-account",
+            "bound",
+            "--format",
+            "json",
+        ];
+        args.extend_from_slice(extra);
+        let before = state_paths(&f);
+        assert_eq!(
+            error_code(&f.command(&args)),
+            "agy-account-unsupported",
+            "{args:?}"
+        );
+        assert_eq!(state_paths(&f), before, "{args:?} left state behind");
+        assert!(!f.version_marker().exists());
+    }
+}
+
+#[test]
 fn named_launch_runs_under_the_isolated_home_and_a_refused_one_creates_nothing() {
     let f = Scenario::new();
+    let (cwd, _) = git_checkout(&f);
     let bound = install_account_home(&f, "bound");
 
-    // The fixture agy lacks the launch flag, so a bound start stops after the
-    // provider probes. They ran under the isolated home, not the caller's.
-    let output = start_named(&f, "bound");
-    assert_eq!(error_code(&output), "agy-restricted-flags-unverified");
+    // The fixture version stops the launch after its probe under the isolated home.
+    let output = start_named(&f, &cwd, "bound");
+    assert_eq!(error_code(&output), "agy-autonomous-version-unsupported");
     assert!(bound.join("provider-version-probed").is_file());
     assert!(!f.version_marker().exists());
 
@@ -889,7 +918,7 @@ fn named_launch_runs_under_the_isolated_home_and_a_refused_one_creates_nothing()
         ("missing", "agy-account-unavailable"),
         ("../bound", "agy-account-invalid"),
     ] {
-        let output = start_named(&f, nickname);
+        let output = start_named(&f, &cwd, nickname);
         assert_eq!(error_code(&output), code, "{nickname}");
         assert_eq!(state_paths(&f), before, "{nickname} left state behind");
     }

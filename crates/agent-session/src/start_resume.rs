@@ -14,13 +14,16 @@ pub struct StartView {
 
 pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
     let format = args.format;
+    let start_command = if args.check_resume {
+        CHECK_COMMAND
+    } else {
+        START_COMMAND
+    };
+    if let Err(error) = agy::admit_account(&args) {
+        return render_error(start_command, format, error);
+    }
     if args.agent == AgentKind::Agy && args.resume.is_some() {
-        let command = if args.check_resume {
-            CHECK_COMMAND
-        } else {
-            START_COMMAND
-        };
-        return render_error(command, format, agy::resume_unsupported());
+        return render_error(start_command, format, agy::resume_unsupported());
     }
     if args.move_id.is_some() && args.via_console {
         if args.check_resume {

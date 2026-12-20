@@ -79,8 +79,8 @@ checkouts, `acp --stdio` support, and a verified Git worktree. The detected
 version is recorded as `agy_acp_version` and reported by `GET /sessions` as
 `capabilities.agy_version`; `capabilities.agy_create_refusal.code` gives the
 refusal reason when creation is unavailable. The reviewed agy settings admit
-`"toolPermission": "always-proceed"`. The launch uses agy's default home
-authentication and checks that `useG1Credits` is false or absent before
+`"toolPermission": "always-proceed"`. By default the launch uses the caller's
+agy home. The session checks that `useG1Credits` is false or absent before
 launch and each prompt.
 
 The session record carries `agy_acp_credits: "disabled"`. Set
@@ -88,14 +88,13 @@ The session record carries `agy_acp_credits: "disabled"`. Set
 listing to select it at launch.
 [Provider permission scopes](docs/specs/agy-provider-design.md#provider-permission-scopes).
 
-`--agy-account NICKNAME` on a direct local agy start runs that session under
-`$AGENT_SESSION_AGY_ACCOUNT_ROOT/NICKNAME`, the isolated home that
-`agy-cli auth remote pull --name NICKNAME --into ROOT` installs. The
-environment must hold an unexpired access-only login (no refresh token), owned
-by the caller with mode 0600, and may not be a symlink or the caller's own
-home. Only the exact nickname resolves; the launch refuses otherwise and never
-switches accounts. Other sessions and the caller's login are untouched, and
-credits stay disabled. A relaunch keeps the recorded nickname.
+A direct local agy start with `--agy-account NICKNAME` uses the isolated home
+at `$AGENT_SESSION_AGY_ACCOUNT_ROOT/NICKNAME`. Install that home with
+`agy-cli auth remote pull --ssh HOST --name NICKNAME --access-only --into ROOT`.
+The nickname must match exactly. The home must be distinct from the caller's
+home and hold an unexpired access-only login in an owner-private regular file.
+The session keeps the nickname on relaunch and refuses to start if the binding
+is unusable. Other sessions keep their accounts, and credits stay disabled.
 
 Lineage and program/issue references are defined in
 [Session lineage and work v2](docs/specs/session-lineage-work-v2.md); the

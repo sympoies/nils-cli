@@ -1,6 +1,6 @@
 //! Bind a local agy launch to a saved nickname's access-only environment.
 //!
-//! `agy-cli auth remote pull --name NAME --into ROOT` installs an isolated
+//! `agy-cli auth remote pull --name NAME --access-only --into ROOT` installs an isolated
 //! HOME at `ROOT/NAME` holding an access-only login. A launch bound to NAME
 //! runs with that HOME, so it never touches the caller's own login and never
 //! switches accounts. Only exact nicknames resolve; the check never prints
@@ -26,9 +26,10 @@ pub(crate) fn bound(record: &SessionRecord) -> Option<&str> {
 }
 
 /// `--agy-account` belongs to a direct local agy start.
-pub(super) fn admit(args: &crate::cli::StartArgs) -> Result<(), CliError> {
+pub(crate) fn admit(args: &crate::cli::StartArgs) -> Result<(), CliError> {
     if args.agy_account.is_some()
         && (args.agent != crate::AgentKind::Agy
+            || args.resume.is_some()
             || args.via_console
             || args.console_operation.reconcile
             || args.agent_profile.is_some())
@@ -254,33 +255,5 @@ mod tests {
         let lock = nils_test_support::GlobalStateLock::new();
         let _unset = nils_test_support::EnvGuard::remove(&lock, ROOT_ENV);
         assert_eq!(code(home_for("first")), "agy-account-root-unset");
-    }
-
-    fn start(extra: &[&str]) -> crate::cli::StartArgs {
-        use clap::Parser;
-        let mut argv = vec!["agent-session", "start"];
-        argv.extend_from_slice(extra);
-        let crate::cli::Command::Start(args) =
-            crate::cli::Cli::try_parse_from(argv).unwrap().command
-        else {
-            panic!("expected start command");
-        };
-        *args
-    }
-
-    #[test]
-    fn the_flag_belongs_to_a_direct_local_agy_start() {
-        assert!(admit(&start(&["--agent", "agy", "--agy-account", "first"])).is_ok());
-        assert!(admit(&start(&["--agent", "agy"])).is_ok());
-        for argv in [
-            vec!["--agent", "codex", "--agy-account", "first"],
-            vec!["--agent", "agy", "--agy-account", "first", "--via-console"],
-        ] {
-            assert_eq!(
-                admit(&start(&argv)).unwrap_err().code(),
-                "agy-account-unsupported",
-                "{argv:?}"
-            );
-        }
     }
 }

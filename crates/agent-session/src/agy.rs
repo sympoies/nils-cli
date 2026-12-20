@@ -4,6 +4,7 @@
 //! prompts, `start --resume`, restart and clear stay withheld.
 
 mod account;
+pub(super) use account::admit as admit_account;
 pub(crate) use account::bound;
 mod approval;
 #[cfg(test)]
@@ -209,7 +210,7 @@ pub(super) fn is_ours(record: &SessionRecord) -> bool {
 }
 
 pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
-    account::admit(args)?;
+    admit_account(args)?;
     if args.agent != AgentKind::Agy {
         return Ok(());
     }
@@ -225,7 +226,7 @@ pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
     }
     // Refuse an unusable nickname before any record, grant or journal entry
     // exists. `configure` resolves it again for the recorded home.
-    if let Some(nickname) = args.agy.agy_account.as_deref() {
+    if let Some(nickname) = args.agy_account.as_deref() {
         account::home_for(nickname)?;
     }
     Ok(())
