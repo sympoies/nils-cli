@@ -133,6 +133,44 @@ pub(crate) fn latest_model(record: &crate::SessionRecord) -> Option<String> {
     })
 }
 
+pub(super) fn open_preview_transcript(session: &HistorySession) -> Option<fs::File> {
+    let relative = transcript_path(&session.provider_session_id);
+    let path = &session.transcript_path;
+    if !path.ends_with(&relative) {
+        return None;
+    }
+    let home = path.ancestors().nth(relative.components().count())?;
+    open_transcript(home, &relative).ok().map(|(file, _)| file)
+}
+
+/// The launch/list preview of the bound conversation: the latest projected
+/// user request, read from the same transcript rows the messages route
+/// projects. Only newline-terminated rows project, so an incomplete trailing
+/// row never becomes the preview.
+pub(super) fn latest_user_preview(
+    session: &HistorySession,
+    mut file: fs::File,
+    len: u64,
+    budget: usize,
+) -> Option<String> {
+    let start = len.saturating_sub(budget as u64);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buffer = Vec::new();
+    file.take(len - start).read_to_end(&mut buffer).ok()?;
+    let mut preview = None;
+    let mut offset = start;
+    for raw in buffer.split_inclusive(|byte| *byte == b'\n') {
+        if raw.last() == Some(&b'\n')
+            && let Some(message) = project(session, raw, offset, false)
+            && message.human_prompt
+        {
+            preview = Some(message.text);
+        }
+        offset += raw.len() as u64;
+    }
+    preview.map(|text| truncate_chars(&text, MAX_PREVIEW_CHARS))
+}
+
 fn open_transcript(root: &Path, relative: &Path) -> Result<(fs::File, u64), HistoryError> {
     let file = open_beneath_root(root, relative).map_err(|error| match error {
         ImageReadError::Deleted => HistoryError::NotFound,

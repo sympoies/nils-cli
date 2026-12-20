@@ -237,6 +237,13 @@ async fn agy_transcript_refuses_unsafe_path() {
     use std::os::unix::fs::symlink;
     let fixture = Fixture::new();
     let file = fixture.write(ID, &format!("{}\n", user("outside-canary")));
+    let list_uri = "/history/sessions?provider=agy";
+    let (status, list) = fixture.request(list_uri, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        list["data"]["sessions"][0]["last_user_prompt_preview"],
+        "outside-canary"
+    );
     let outside = fixture.temp.path().join("outside.jsonl");
     fs::rename(&file, &outside).unwrap();
     symlink(&outside, &file).unwrap();
@@ -249,6 +256,9 @@ async fn agy_transcript_refuses_unsafe_path() {
     let (status, response) = fixture.messages(ID, "").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!response.to_string().contains("outside-canary"));
+    let (status, list) = fixture.request(list_uri, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!list.to_string().contains("outside-canary"));
     fs::remove_file(&file).unwrap();
 
     let parent = file.parent().unwrap();
@@ -372,8 +382,11 @@ async fn agy_transcript_privacy_canaries_stay_outside_the_projection() {
         .request("/history/sessions?provider=agy", true)
         .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(list["data"]["sessions"].as_array().unwrap().len(), 1);
-    assert!(!list.to_string().contains("visible prompt"));
+    let sessions = list["data"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    // The list preview is the latest projected user request. The wake
+    // envelope, assistant replies and every private row stay out of it.
+    assert_eq!(sessions[0]["last_user_prompt_preview"], "visible prompt");
     assert!(!list.to_string().contains("visible answer"));
     assert!(!list.to_string().contains("private-"));
 
@@ -589,4 +602,32 @@ fn agy_acp_preview_pages_keep_tool_calls_and_the_final_answer() {
             assert!(!json!(rows).to_string().contains("private-"));
         }
     }
+}
+
+#[tokio::test]
+async fn agy_launch_preview_projects_the_latest_user_request() {
+    // The list preview is the latest projected user request: not an
+    // assistant reply, not the first request, and never the incomplete
+    // trailing row agy may leave mid-write.
+    let fixture = Fixture::new();
+    let partial = user("partial question").to_string();
+    fixture.write(
+        ID,
+        &format!(
+            "{}\n{}\n{}\n{}\n{partial}",
+            user("first question"),
+            assistant("first answer"),
+            user("second question"),
+            assistant("second answer"),
+        ),
+    );
+    let (status, list) = fixture
+        .request("/history/sessions?provider=agy", true)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let sessions = list["data"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["last_user_prompt_preview"], "second question");
+    assert!(!list.to_string().contains("second answer"));
+    assert!(!list.to_string().contains("partial question"));
 }

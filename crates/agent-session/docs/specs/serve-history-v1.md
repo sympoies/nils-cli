@@ -149,7 +149,10 @@ Reverse reads retain the
 provider JSONL records.
 
 For agy 1.6.0, history reads `transcript_full.jsonl` for the bound managed
-conversation. The list omits agy prompt previews. The messages route shows
+conversation. The list shows the latest user request as the agy session's
+prompt preview, projected from the same rows as the messages route; assistant
+replies and every other row class stay out of the preview, and an incomplete
+trailing row never becomes it. The messages route shows
 user requests, assistant replies and tool names. Typed parts omit tool
 arguments and results. The final completed planner reply represents the end
 of the turn. Every page excludes incomplete lines. File offsets distinguish rows with repeated step indices.
