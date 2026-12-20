@@ -87,8 +87,29 @@ pub(crate) struct ListRecord<'a> {
     #[serde(flatten)]
     view: &'a SessionView,
     machine: String,
+    #[serde(flatten)]
+    agy_activity: Option<AgyListActivity<'a>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     unsubmitted_attempt: bool,
+}
+
+#[derive(Serialize)]
+struct AgyListActivity<'a> {
+    state: &'a crate::activity::TurnPhase,
+    activity: Option<&'a str>,
+    last_activity_at: &'a str,
+}
+
+impl<'a> AgyListActivity<'a> {
+    fn from_view(view: &'a SessionView) -> Option<Self> {
+        let turn = view.turn_state.as_ref().filter(|_| view.agent == "agy")?;
+        let event = turn.semantic_event.as_ref();
+        Some(Self {
+            state: &turn.phase,
+            activity: event.map(|event| event.kind.as_str()),
+            last_activity_at: event.map_or(&turn.phase_changed_at, |event| &event.observed_at),
+        })
+    }
 }
 
 pub(crate) fn list_records<'a>(
@@ -110,6 +131,7 @@ pub(crate) fn list_records_with_tmux<'a>(
         .map(|view| ListRecord {
             view,
             machine: machine.clone(),
+            agy_activity: AgyListActivity::from_view(view),
             unsubmitted_attempt: view.status == "running"
                 && crate::send::attempt::unsubmitted_attempt(context, &view.id, tmux),
         })

@@ -23,7 +23,7 @@ fn probing_provider() -> String {
 }
 
 #[test]
-fn the_allowlisted_env_reaches_the_provider_and_nothing_else_does() {
+fn only_allowlisted_and_managed_mailbox_environment_reaches_the_provider() {
     let h = harness_with(&probing_provider());
     h.launch_with(
         "agy-env",
@@ -39,9 +39,18 @@ fn the_allowlisted_env_reaches_the_provider_and_nothing_else_does() {
         PRINCIPAL
     );
     let names = fs::read_to_string(h.root.join("env-names")).unwrap();
-    assert!(
-        !names.lines().any(|name| name.starts_with("AGENT_SESSION")),
-        "{names}"
+    assert_eq!(
+        names
+            .lines()
+            .filter(|name| name.starts_with("AGENT_SESSION"))
+            .collect::<Vec<_>>(),
+        [
+            "AGENT_SESSION_BIN",
+            "AGENT_SESSION_CAPABILITY_FILE",
+            "AGENT_SESSION_ID",
+            "AGENT_SESSION_RUNTIME_ID",
+            "AGENT_SESSION_STATE_DIR",
+        ]
     );
 }
 

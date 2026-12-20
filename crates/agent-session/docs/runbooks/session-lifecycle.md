@@ -1070,10 +1070,13 @@ Never pass credentials or private values.
 The default allowlist contains `AGENT_RUNTIME_PROJECT_CONTEXT_FILE`,
 `AGENT_RUNTIME_PROJECT_READBACK_PATHS`, `AGENT_RUNTIME_SUPPRESS_MEMORY`,
 `AGENT_RUNTIME_SUPPRESS_HEALTH`, `AGENT_RUNTIME_SUPPRESS_PREFLIGHT`,
-`AGENT_RUNTIME_SUPPRESS_FINISH_GATE`, and `AGENT_RUNTIME_SESSION_TMPDIR`. Configure
+`AGENT_RUNTIME_SUPPRESS_FINISH_GATE`, `AGENT_RUNTIME_SESSION_TMPDIR`,
+`AGENT_RUNTIME_TEST_FIRST_EVIDENCE_DIR`, `FORGE_IDENTITY_PRINCIPAL`, and
+`AGENT_SESSION_AGY_MODEL`. Configure
 `AGENT_SESSION_LAUNCH_ENV_ALLOWLIST` as a JSON array to replace that list;
 `[]` disables overrides. Configured keys must be uppercase `AGENT_RUNTIME_`
-switch names without credential words. At most 16 unique assignments are
+switch names without credential words or one of the two named exceptions above.
+At most 16 unique assignments are
 accepted, with values bounded to 1024 bytes and no control characters.
 Values are literal; empty values and `=` within values are preserved.
 
@@ -1084,6 +1087,10 @@ same allowlist on the caller and target daemon for custom switches. Resume,
 account switching, clear/rebind, and runtime recreation retain the saved map;
 a recreated provider receives the same overrides. Recreation revalidates the
 current allowlist and refuses a saved key that is no longer approved.
+
+An agy Console start carries `AGENT_SESSION_AGY_MODEL` from the caller unless
+an explicit `--env AGENT_SESSION_AGY_MODEL=MODEL` selects it. The destination
+checks the model against its local agy installation and applies it through ACP.
 
 The daemon pins `PATH`, `CODEX_AUTH_PROFILE_NAMES`, `AGENT_SESSION_BIN`, and
 `AGENT_RUNTIME_TRUSTED_CLI_ROOT` into each new or resumed pane so a long-lived

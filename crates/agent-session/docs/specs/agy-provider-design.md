@@ -146,9 +146,12 @@ reports the first refusal as `agy_create_refusal`.
 The launch uses fixed `acp --stdio` arguments in the canonical caller cwd and
 the provider's default home directories. The launcher's `HOME` selects the
 provider home. The launcher canonicalizes and verifies that directory and pins
-it for the bridge and its child. The launcher admits a models-listed
-`AGENT_SESSION_AGY_MODEL`; the bridge selects the model, requiring a
-confirmed family echo, and selects and verifies `default` mode. The pane
+it for the bridge and its child.
+
+The launcher checks `AGENT_SESSION_AGY_MODEL` against the installed models.
+An explicit launch switch with that name takes precedence over the launcher
+environment. The bridge requires a confirmed family echo for the selected
+model and verifies `default` mode. The pane
 reports the verified mode. A mode change in either ACP update shape fences
 bridge control. The bridge selects the provider's reject option on every
 permission request it does not approve and supplies no client filesystem,
@@ -256,18 +259,35 @@ recipient reads its inbox with a command the
 [approval policy](#approval-policy) approves during the wake's turn.
 [Mailbox notification contract](coordination-mailbox-v1.md#notification-ownership).
 
+For cross-machine dispatch, start agy from the dispatcher's authenticated
+session with `agent-session start --via-console --machine MACHINE --agent agy
+--cwd CHECKOUT`. Console registers the child's ownership for the exact
+incarnation. A direct launch registers the local broker. The relay requires
+both a Console ownership grant and a ready broker. Console start forwards the
+caller's optional `AGENT_SESSION_AGY_MODEL` through the public launch switches,
+and model admission runs on the destination.
+
+In `agent-session list --format json`, agy rows with a journal projection
+include `state` (turn phase), `activity` (latest semantic event kind, when
+available), and `last_activity_at` (event time or the phase-change time when
+there is no semantic event). They come from the same projection as `turn_state`.
+
 ## Approval policy
 
 ### Environment channel
 
 `agent-session start --agent agy` admits `--env KEY=VALUE` through the shared
-launch-env allowlist (`launch_env.rs`); `--agent-arg` stays refused. The
-allowlist is non-secret by construction: names are upper-case, at most 128
+launch-env allowlist (`launch_env.rs`). The allowlist accepts non-secret
+names that are upper-case, at most 128
 bytes, matched against the secret-word deny list, and limited to the
-`AGENT_RUNTIME_` switches plus exactly `FORGE_IDENTITY_PRINCIPAL`. A secret-like
+`AGENT_RUNTIME_` switches, `FORGE_IDENTITY_PRINCIPAL`, and
+`AGENT_SESSION_AGY_MODEL`. A secret-like
 or unlisted name is refused at start and again when the bridge reloads the
-record. The bridge's `env_clear` child receives the record's validated values
-on top of `HOME` and `PATH`. Nothing else is inherited.
+record. The bridge consumes the model switch during launch. The child receives
+the other validated switches, `HOME`, `PATH`, and its own managed mailbox
+context. The context identifies the session, runtime, state directory, pinned
+helper and private capability-file path. Daemon and relay credentials stay
+outside the child environment.
 
 ### Command approval
 
