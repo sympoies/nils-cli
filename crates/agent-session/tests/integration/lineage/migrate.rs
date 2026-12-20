@@ -243,3 +243,43 @@ fn lineage_migrate_fails_while_a_record_still_does_not_load() {
         "agent-session.session-lineage.v2"
     );
 }
+
+#[test]
+fn lineage_migrate_refuses_live_conversions_before_any_writes() {
+    let fixture = Fixture::new();
+    migrate_state(&fixture);
+    for id in ["mig-root", "mig-child", "mig-current"] {
+        let dir = Path::new(&fixture.state).join("sessions").join(id);
+        let mut record = fixture.record(id);
+        record["runtime"] = json!({
+            "kind": "tmux", "tmux_session": format!("agent-{id}"), "generation": 1,
+            "started_at": "2030-01-01T00:00:00Z", "launch_id": format!("launch-{id}")
+        });
+        fs::write(dir.join("session.json"), record.to_string()).expect("record");
+        fs::create_dir(dir.join("coordination")).expect("coordination");
+        let beat = dir.join("coordination/heartbeat");
+        fs::write(
+            &beat,
+            format!("launch-{id}:{}", jiff::Timestamp::now().as_second()),
+        )
+        .expect("heartbeat");
+        fs::set_permissions(beat, fs::Permissions::from_mode(0o600)).expect("private beat");
+    }
+    let before = state_files(&fixture);
+    for args in [
+        &["lineage", "migrate"][..],
+        &["lineage", "migrate", "--dry-run"],
+    ] {
+        let output = fixture.operator(args);
+        assert_ne!(output.code, 0, "live sessions must block migration");
+        assert_eq!(error_code(&output), "lineage-migrate-live-sessions");
+        let result = output.stdout_json();
+        assert_eq!(
+            result["error"]["details"]["live_sessions"],
+            json!(["mig-child", "mig-root"])
+        );
+        let message = result["error"]["message"].as_str().expect("error message");
+        assert!(message.contains("mig-child, mig-root"), "{message}");
+        assert_eq!(state_files(&fixture), before);
+    }
+}

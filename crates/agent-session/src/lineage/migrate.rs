@@ -8,6 +8,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use nils_common::cli_contract::OutputFormat;
+use nils_common::coordination_projection::heartbeat_fresh_with_clock;
 use serde_json::{Value, json};
 
 use super::{LINEAGE_SCHEMA, MAX_DEPTH};
@@ -112,6 +113,7 @@ fn migrate(context: &CliContext, dry_run: bool) -> Result<Value, CliError> {
     let mut entries = Vec::new();
     let mut unchanged = Vec::new();
     let mut skipped = Vec::new();
+    let mut live_sessions = Vec::new();
     for id in ids {
         let bytes = std::fs::read(sessions.join(&id).join("session.json")).unwrap_or_default();
         let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
@@ -128,9 +130,16 @@ fn migrate(context: &CliContext, dry_run: bool) -> Result<Value, CliError> {
                     converted: None,
                 });
             }
-            Ok(Some(converted))
-                if serde_json::from_value::<SessionRecord>(converted.clone()).is_ok() =>
-            {
+            Ok(Some(converted)) => {
+                let Ok(converted_record) =
+                    serde_json::from_value::<SessionRecord>(converted.clone())
+                else {
+                    skipped.push(json!({"session_id": id, "reason": STILL_UNLOADABLE_INVALID}));
+                    continue;
+                };
+                if conversion_is_live(context, &id, &converted_record) {
+                    live_sessions.push(id.clone());
+                }
                 entries.push(Entry {
                     id,
                     bytes,
@@ -138,11 +147,18 @@ fn migrate(context: &CliContext, dry_run: bool) -> Result<Value, CliError> {
                     converted: Some(converted),
                 });
             }
-            Ok(Some(_)) => {
-                skipped.push(json!({"session_id": id, "reason": STILL_UNLOADABLE_INVALID}))
-            }
             Err(reason) => skipped.push(json!({"session_id": id, "reason": reason})),
         }
+    }
+    if !live_sessions.is_empty() {
+        return Err(CliError::data(
+            "lineage-migrate-live-sessions",
+            format!(
+                "lineage migration is blocked by live sessions {}. Stop these sessions and wait for their heartbeat sidecars to exit before retrying",
+                live_sessions.join(", ")
+            ),
+            Some(json!({"live_sessions": live_sessions})),
+        ));
     }
     let violations = violations(&entries);
     let mut closed_ledger = crate::board::migrate_closed_lineage(context, None)?;
@@ -203,6 +219,18 @@ fn migrate(context: &CliContext, dry_run: bool) -> Result<Value, CliError> {
         ));
     }
     Ok(result)
+}
+
+fn conversion_is_live(context: &CliContext, id: &str, record: &SessionRecord) -> bool {
+    crate::coordination::incarnation(record).is_ok_and(|incarnation| {
+        heartbeat_fresh_with_clock(
+            &context.state_dir,
+            id,
+            &incarnation,
+            crate::coordination::now_epoch,
+        )
+    }) || crate::coordination_runtime_evidence(context, record)
+        .is_ok_and(|runtime| runtime.status == crate::CoordinationRuntimeStatus::Running)
 }
 
 fn failure(code: &str, message: &str) -> CliError {
