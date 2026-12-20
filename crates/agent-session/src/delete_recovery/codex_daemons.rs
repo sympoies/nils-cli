@@ -149,7 +149,7 @@ fn command_kind(arguments: &[&str]) -> Option<(&'static str, bool)> {
     (listen && managed).then_some(("codex-app-server", false))
 }
 
-fn scope_pids(path: &Path) -> Result<Vec<libc::pid_t>, SessionTerminationFailure> {
+pub(crate) fn scope_pids(path: &Path) -> Result<Vec<libc::pid_t>, SessionTerminationFailure> {
     let deadline = Instant::now() + Duration::from_secs(1);
     let mut directories = vec![path.to_path_buf()];
     let mut pids = Vec::new();

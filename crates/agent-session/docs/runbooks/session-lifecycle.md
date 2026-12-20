@@ -499,6 +499,32 @@ implicitly.
   heartbeat evidence; repeated resume does not bypass them. Prefer `restart`
   below when applying launcher changes to a live session.
 
+### Recover a stopped runtime with a populated cgroup
+
+On Linux, `session-termination-failed` with reason `process-still-running`
+means resume kept the session metadata and refused to launch over its old
+process boundary. The error includes the recorded cgroup and the PID, command
+name, and keg when available for visible survivors. A process can occupy this
+boundary without carrying the session ID in its command or environment.
+
+1. Confirm tmux is stopped with `agent-session glance <id>`. Have the runtime
+   owner inspect the reported cgroup from the original host and process
+   namespace. Read `cgroup.events` and `cgroup.procs` for the reported scope,
+   including `cgroup.procs` in its child cgroups. If the scope is populated
+   with no visible members, have the owner inspect it from the namespace
+   that manages the scope.
+2. Verify each survivor's current PID, start time, command, and membership
+   against the error. Use the owning service's normal shutdown to stop a
+   session-owned leftover. The owner of an unrelated occupant can move it to
+   its own scope. Leave unidentified processes alone. Keep the session
+   record and its boundary metadata for the retry.
+3. Once the scope reports `populated 0` or its trusted removal can be
+   verified, run `agent-session resume <id> --format json`. Resume checks
+   exact tmux absence and every recorded boundary again, including any
+   captured process that moved out of the scope. If the owner cannot resolve
+   a populated scope, keep the session stopped until the owning service or
+   host has a scheduled shutdown and retry after it returns.
+
 ## Restart onto the installed provider
 
 `restart` relaunches a running session in place, for example after the
@@ -567,10 +593,16 @@ agent-session restart <id> --force --stop-timeout 30 --ready-timeout 60
   need recovery include a command in the error details. Use
   `agent-session resume <id>` when the session is stopped
   (`restart-relaunch-failed`, `restart-prior-incarnation-live`, or a
-  relaunched provider that exited). For `restart-exit-timeout`,
-  `restart-exit-dialog-unresolved`, `restart-superseded`, `restart-stop-failed`,
-  `restart-post-launch-failed`, and `restart-not-ready`, use
-  `agent-session glance <id>`.
+  relaunched provider that exited).
+- A `restart-stop-failed` with a `session-termination-failed` cause includes the
+  stop probe's survivor diagnostics. The JSON error includes the underlying
+  reason, retryability, and action in `error.details.termination`.
+  For a stopped tmux session, follow the
+  [populated cgroup recovery](#recover-a-stopped-runtime-with-a-populated-cgroup)
+  and retry with `resume`. For an unverified tmux state, a record-lock
+  failure, `restart-exit-timeout`, `restart-exit-dialog-unresolved`,
+  `restart-superseded`, `restart-post-launch-failed`, or `restart-not-ready`,
+  use `agent-session glance <id>`.
 - A session cannot restart itself: the stop would end the command.
 
 For queued Codex account repair, native idle admission also supports a session
