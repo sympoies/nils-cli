@@ -191,4 +191,8 @@ bullet — is refused by `devlog check` before it can merge or fold.
 
 <!-- devlog-pending-index -->
 
-- [2026-12-19-agy-not-logged-in](pending/2026-12-19-agy-not-logged-in.md)
+- [2026-12-20-4819-stable-app-drift-repair-naming](pending/2026-12-20-4819-stable-app-drift-repair-naming.md)
+- [2026-12-20-forge-surrendered-inspect-status](pending/2026-12-20-forge-surrendered-inspect-status.md)
+- [2026-12-20-issue-4767-tempdir-probe-ci-profile](pending/2026-12-20-issue-4767-tempdir-probe-ci-profile.md)
+- [2026-12-20-issue-4927-agy-launch-previews](pending/2026-12-20-issue-4927-agy-launch-previews.md)
+- [2026-12-20-pending-review-inline-delete-recovery](pending/2026-12-20-pending-review-inline-delete-recovery.md)
