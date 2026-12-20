@@ -333,15 +333,21 @@ again.
 
 ### Rollout order
 
-A daemon of the previous version cannot load a converted record, and keeps
-writing v1 records that this version refuses. Convert a machine with no
-daemon running:
+A daemon of the previous version cannot load converted records and can still
+write v1 records. Each managed session also has a `broker heartbeat` sidecar
+running the version that started the session. An older sidecar exits when
+it reloads a converted record, cutting off the session's broker coordination.
 
-1. Stop the agent-session daemons on the machine.
+1. Stop the agent-session daemons and running managed sessions on the machine.
+   Wait for the per-session heartbeat sidecars to exit.
 2. Install this version.
-3. Run `agent-session lineage migrate --dry-run --format json`, review it, then
-   run `agent-session lineage migrate --format json` until it exits 0.
-4. Start the daemons.
+3. Run `agent-session lineage migrate --dry-run --format json` and review the
+   result. Both modes exit 65 with `lineage-migrate-live-sessions` and list the
+   affected IDs in `error.details.live_sessions` if any record to be converted
+   has a fresh heartbeat for its current launch or a verified running runtime.
+   Stop any listed sessions and let their last heartbeats expire before retrying.
+   Then run `agent-session lineage migrate --format json` until it exits 0.
+4. Start the daemons and restart the managed sessions with the new version.
 
 ## Closing a parent
 
