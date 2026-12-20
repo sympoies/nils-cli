@@ -1625,9 +1625,9 @@ fn start_session_inner_unjournaled(
         return Err(err);
     }
 
-    if let Err(error) = agy::configure(context, &mut created.record) {
+    if let Err(err) = agy::configure(context, &mut created.record, args.agy_account.as_deref()) {
         cleanup_created_record(context, &created);
-        return Err(error);
+        return Err(err);
     }
 
     let create_bootstrap = match codex_app_server::begin_create_bootstrap(&created.record) {

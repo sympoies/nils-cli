@@ -819,3 +819,150 @@ fn launch_refuses_home_and_a_checkout_containing_home() {
     assert_refusal(&start_in(&f, cwd), "agy-autonomous-config-unverified");
     assert!(!f.version_marker().exists());
 }
+
+fn install_account_home(f: &Scenario, name: &str) -> PathBuf {
+    let home = f.fixture.temp_dir().join("accounts").join(name);
+    let token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
+    fs::create_dir_all(token.parent().unwrap()).unwrap();
+    write_private_file(
+        &token,
+        r#"{"token":{"access_token":"fixture-access","expiry":"2099-01-01T00:00:00Z"}}"#,
+    );
+    home
+}
+
+fn start_named(f: &Scenario, cwd: &Path, nickname: &str) -> Output {
+    let mut command = f.process(&[
+        "start",
+        "--agent",
+        "agy",
+        "--agent-bin",
+        f.agent.to_str().unwrap(),
+        "--agy-account",
+        nickname,
+        "--cwd",
+        cwd.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    command
+        .env(
+            "AGENT_SESSION_AGY_ACCOUNT_ROOT",
+            f.fixture.temp_dir().join("accounts"),
+        )
+        .output()
+        .unwrap()
+}
+
+/// Every path under the state directory, so a refused start proves it left no
+/// record, grant, journal entry or lock behind.
+fn state_paths(f: &Scenario) -> std::collections::BTreeSet<PathBuf> {
+    fn walk(dir: &Path, out: &mut std::collections::BTreeSet<PathBuf>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            out.insert(path.clone());
+            if path.is_dir() {
+                walk(&path, out);
+            }
+        }
+    }
+    let mut paths = std::collections::BTreeSet::new();
+    walk(&f.fixture.temp_dir().join("state"), &mut paths);
+    paths
+}
+
+#[test]
+fn named_account_requires_a_direct_agy_start() {
+    let f = Scenario::new();
+    for (agent, extra) in [
+        ("agy", ["--via-console"].as_slice()),
+        ("agy", ["--check-resume", "--resume", RESUME_ID].as_slice()),
+        ("codex", [].as_slice()),
+    ] {
+        let mut args = vec![
+            "start",
+            "--agent",
+            agent,
+            "--agy-account",
+            "bound",
+            "--format",
+            "json",
+        ];
+        args.extend_from_slice(extra);
+        let before = state_paths(&f);
+        assert_eq!(
+            error_code(&f.command(&args)),
+            "agy-account-unsupported",
+            "{args:?}"
+        );
+        assert_eq!(state_paths(&f), before, "{args:?} left state behind");
+        assert!(!f.version_marker().exists());
+    }
+}
+
+#[test]
+fn named_launch_runs_under_the_isolated_home_and_a_refused_one_creates_nothing() {
+    let f = Scenario::new();
+    let (cwd, _) = git_checkout(&f);
+    let bound = install_account_home(&f, "bound");
+
+    // The fixture version stops the launch after its probe under the isolated home.
+    let output = start_named(&f, &cwd, "bound");
+    assert_eq!(error_code(&output), "agy-autonomous-version-unsupported");
+    assert!(bound.join("provider-version-probed").is_file());
+    assert!(!f.version_marker().exists());
+
+    // An unusable nickname is refused before any probe or session record.
+    let before = state_paths(&f);
+    for (nickname, code) in [
+        ("missing", "agy-account-unavailable"),
+        ("../bound", "agy-account-invalid"),
+    ] {
+        let output = start_named(&f, &cwd, nickname);
+        assert_eq!(error_code(&output), code, "{nickname}");
+        assert_eq!(state_paths(&f), before, "{nickname} left state behind");
+    }
+    assert!(!f.version_marker().exists());
+    assert!(!f.fixture.temp_dir().join("accounts/missing").exists());
+}
+
+fn account_show(f: &Scenario) -> Value {
+    let output = f.command(&["account", "show", "fixture", "--format", "json"]);
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{value}");
+    assert!(!value["data"].is_null(), "{value}");
+    value["data"].clone()
+}
+
+#[test]
+fn account_show_reports_the_exact_and_pending_nickname_for_every_provider() {
+    let f = Scenario::new();
+    let record = f.record(None);
+    let shown = account_show(&f);
+    assert_eq!(shown["nickname"], Value::Null);
+    assert_eq!(shown["pending_nickname"], Value::Null);
+
+    let mut value: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    value["runtime"]["agy_account"] = json!("bound");
+    fs::write(&record, serde_json::to_vec(&value).unwrap()).unwrap();
+    let shown = account_show(&f);
+    assert_eq!(shown["agent"], "agy");
+    assert_eq!(shown["nickname"], "bound");
+    assert_eq!(shown["pending_nickname"], Value::Null);
+
+    for agent in ["codex", "claude"] {
+        value["agent"] = json!(agent);
+        value["runtime"]
+            .as_object_mut()
+            .unwrap()
+            .remove("agy_account");
+        fs::write(&record, serde_json::to_vec(&value).unwrap()).unwrap();
+        let shown = account_show(&f);
+        assert_eq!(shown["agent"], agent);
+        assert!(shown.get("nickname").is_some_and(Value::is_null), "{agent}");
+        assert!(
+            shown.get("pending_nickname").is_some_and(Value::is_null),
+            "{agent}"
+        );
+    }
+}

@@ -124,6 +124,62 @@ fn refusal(result: Result<(), CliError>) -> (String, Value) {
 }
 
 #[test]
+fn named_resume_keeps_the_isolated_account_and_refuses_an_unusable_binding() {
+    let provider = PROVIDER.replace(
+        "[ \"$*\" = \"acp --stdio\" ] || exit 10",
+        "[ \"$*\" = \"acp --stdio\" ] || exit 10\nprintf launched > \"$HOME/provider-home\"",
+    );
+    let h = harness_with(&provider);
+    let account_root = h.home().join("accounts");
+    let home = account_root.join("bound");
+    let token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
+    let marker = home.join("provider-home");
+    let default_marker = h.home().join("provider-home");
+    fs::create_dir_all(token.parent().unwrap()).unwrap();
+    crate::write_private_file(
+        &token,
+        br#"{"token":{"access_token":"fixture-access","expiry":"2099-01-01T00:00:00Z"}}"#,
+    )
+    .unwrap();
+    let _accounts = EnvGuard::set(
+        &h.lock,
+        "AGENT_SESSION_AGY_ACCOUNT_ROOT",
+        account_root.to_str().unwrap(),
+    );
+    h.launch_with(ID, &["--agy-account", "bound"], false)
+        .unwrap();
+    let record = crate::load_session_record(&h.context, ID).unwrap();
+    assert_eq!(super::bound(&record), Some("bound"));
+    assert_eq!(
+        crate::runtime_extra_string(&record, super::CREDITS_KEY),
+        Some("disabled")
+    );
+    assert!(marker.is_file());
+    assert!(!default_marker.exists());
+
+    stop(&h, ID);
+    fs::remove_file(&marker).unwrap();
+    resume(&h, ID).unwrap();
+    let record = crate::load_session_record(&h.context, ID).unwrap();
+    assert_eq!(super::bound(&record), Some("bound"));
+    assert_eq!(
+        crate::runtime_extra_string(&record, super::HOME_KEY),
+        home.to_str()
+    );
+    assert!(marker.is_file());
+    assert!(!default_marker.exists());
+
+    stop(&h, ID);
+    let before = crate::load_session_record(&h.context, ID).unwrap();
+    fs::remove_file(&marker).unwrap();
+    fs::write(&token, b"{}").unwrap();
+    assert_eq!(refusal(resume(&h, ID)).0, "agy-account-unavailable");
+    assert_rolled_back(&h, &before);
+    assert!(!marker.exists());
+    assert!(!default_marker.exists());
+}
+
+#[test]
 fn resume_loads_the_recorded_conversation_once_without_a_turn() {
     let h = harness_with(PROVIDER);
     let before = stopped(&h, ID);
