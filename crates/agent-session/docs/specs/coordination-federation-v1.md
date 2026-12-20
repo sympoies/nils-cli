@@ -237,12 +237,13 @@ classified as coordination unavailable) also defers every other already-attempte
 same destination address (machine, session and incarnation) to the same retry deadline.
 
 A `session-incarnation-conflict` refusal during outbox delivery on the first attempt of a non-reply
-send repairs the sender-side resolution gap instead of dropping the message: the destination fences
+session send triggers a single repair attempt. The destination checks the incarnation
 before persisting, so the refused envelope was never admitted. The sender re-resolves the recipient
 through discovery and, when the same session id now answers with a different incarnation, persists
 that incarnation on the queued envelope and retries the relay once under the same message id and
 idempotency key. The retry keeps the exact session id, so destination fencing by session id is
-unchanged. A reply keeps the historical origin address recorded on its parent message and is never
+unchanged. Service sends retain their queued recipient incarnation and reject the conflict without
+retrying. A reply keeps the historical origin address recorded on its parent message and is never
 retargeted, and a conflict after any prior unconfirmed attempt keeps the conservative classification
 below.
 

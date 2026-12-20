@@ -607,3 +607,49 @@ fn incarnation_conflict_without_a_fresher_incarnation_is_not_retried() {
     );
     relay.assert_no_protocol_error();
 }
+
+#[test]
+fn incarnation_conflict_rejects_pinned_service_send_without_retry() {
+    use super::super::service;
+
+    let (_temp, context) = super::tests::fixture();
+    let relay = ScriptedRelay::new(
+        vec![
+            peer_snapshot(true, None),
+            peer_snapshot_with_incarnation(REPLACED_INCARNATION, true, None),
+        ],
+        vec![RelayReply::IncarnationConflict, RelayReply::Delivered],
+    );
+    service::submit(
+        &context,
+        &relay.config.machine,
+        Some(&relay.config),
+        service::Submit {
+            service_id: "reporter".into(),
+            service_generation: "generation-1".into(),
+            to_machine: Some("destination-machine".into()),
+            to_session: TARGET.into(),
+            body: ORIGINAL_BODY.into(),
+            idempotency_key: "pinned-service-send".into(),
+            expires_in: None,
+            expected_recipient_incarnation: Some(TARGET_INCARNATION.into()),
+            category: None,
+        },
+        || Ok(()),
+    )
+    .unwrap();
+
+    drain(&context, &relay.config).unwrap();
+    relay.assert_no_protocol_error();
+    let posts = relay.posted_envelopes();
+    assert_eq!(posts.len(), 1, "a pinned service send must not retry");
+    assert_eq!(posts[0]["to"]["session_incarnation"], TARGET_INCARNATION);
+    let locked = lock_journal(&context).unwrap();
+    let entry = &locked.registry.remote_outbox[0];
+    assert_eq!(entry.state, "rejected");
+    assert_eq!(
+        entry.reason.as_deref(),
+        Some("session-incarnation-conflict")
+    );
+    assert_eq!(entry.envelope.to.session_incarnation, TARGET_INCARNATION);
+}

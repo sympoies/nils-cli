@@ -20,7 +20,8 @@ pub(super) fn relay_post(config: &Config, envelope: &Envelope<Origin>) -> Result
         .and_then(|response| response_json(response, Responder::Relay))
 }
 
-/// Repair a first-attempt incarnation conflict on a non-reply send. The
+/// Repair a first-attempt incarnation conflict on a non-reply session send.
+/// Service sends keep their queued recipient incarnation. The
 /// conflict is a sender-side resolution gap, not a dead recipient: the
 /// destination fences before persisting, so the refused envelope was never
 /// admitted. Re-resolve through federation and retry once under the same
@@ -41,6 +42,7 @@ pub(super) fn repair_first_conflict(
 ) -> Result<Option<Result<Value, CliError>>, CliError> {
     if !relay_attempted
         || entry.attempts != 0
+        || !matches!(entry.envelope.from, Origin::Session(_))
         || entry.envelope.reply_to.is_some()
         || !matches!(
             result,
