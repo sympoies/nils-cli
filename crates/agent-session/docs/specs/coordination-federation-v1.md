@@ -236,12 +236,24 @@ repeatedly timed-out entry cannot starve later messages. A retryable transport f
 classified as coordination unavailable) also defers every other already-attempted queued envelope for the
 same destination address (machine, session and incarnation) to the same retry deadline.
 
+A `session-incarnation-conflict` refusal during outbox delivery on the first attempt of an ordinary
+session send triggers a single repair attempt. The destination checks the incarnation
+before persisting, so the refused envelope was never admitted. The sender re-resolves the recipient
+through discovery and, when the same session id now answers with a different incarnation, persists
+that incarnation on the queued envelope and retries the relay once under the same message id and
+idempotency key. The retry keeps the exact session id, so destination fencing by session id is
+unchanged. Service sends and forwards reject the conflict without retrying. A forward keeps the
+recipient incarnation recorded in its last hop. A reply keeps the historical origin address recorded
+on its parent message. A conflict after any prior unconfirmed attempt keeps the conservative
+classification below.
+
 An unavailable session or offline machine then costs one probe per destination session per retry interval
 and cannot delay due envelopes for other destinations. A fresh envelope still gets its own first attempt.
 The worker wakes on enqueue or the next pending deadline and sleeps indefinitely when no queued envelopes
 or pending failure notices require work. No registry, journal or session lock spans network I/O. A source
-restart preserves the original envelope and recipient incarnation. Retries with the same idempotency key
-and content return the original identity without rediscovery; changed content is rejected.
+restart preserves the journal's envelope and recipient incarnation, including an incarnation persisted
+by the conflict repair. Retries with the same idempotency key and content return the original identity
+without rediscovery; changed content is rejected.
 
 Only queued (undelivered) envelopes carry bodies and count against the pending caps: 512 per destination
 machine and 2048 in total. Once an entry is terminal (`delivered`, `rejected` or `delivery-unknown`)

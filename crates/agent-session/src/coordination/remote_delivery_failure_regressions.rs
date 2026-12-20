@@ -1,5 +1,5 @@
 use super::*;
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -18,11 +18,13 @@ const SENDER: &str = "recipient";
 const SENDER_INCARNATION: &str = "recipient-incarnation";
 const TARGET: &str = "remote-recipient";
 const TARGET_INCARNATION: &str = "remote-recipient-incarnation";
+const REPLACED_INCARNATION: &str = "remote-recipient-replacement-incarnation";
 const ORIGINAL_BODY: &str = "original-fixture-body-canary";
 
 enum RelayReply {
     Delivered,
     Unsupported { transient: bool },
+    IncarnationConflict,
 }
 
 /// Future repair-only requests need not occur before an intended RED assertion.
@@ -211,6 +213,10 @@ fn serve_request(
                         }
                     }}),
                 ),
+                RelayReply::IncarnationConflict => (
+                    409,
+                    json!({"error":{"code":"session-incarnation-conflict"}}),
+                ),
             }
         }
         _ => return Err("unexpected fixture endpoint".into()),
@@ -226,11 +232,19 @@ fn serve_request(
 }
 
 fn peer_snapshot(supported: bool, reason: Option<&str>) -> Value {
+    peer_snapshot_with_incarnation(TARGET_INCARNATION, supported, reason)
+}
+
+fn peer_snapshot_with_incarnation(
+    incarnation: &str,
+    supported: bool,
+    reason: Option<&str>,
+) -> Value {
     json!({
         "schema_version":"agent-session.remote-peers.v1",
         "peers":[{
             "machine":"destination-machine", "session_id":TARGET,
-            "session_incarnation":TARGET_INCARNATION,
+            "session_incarnation":incarnation,
             "messaging_supported":supported, "messaging_unavailable_reason":reason
         }]
     })
@@ -486,4 +500,214 @@ fn definitively_unsupported_peer_is_refused_before_enqueue() {
             .is_empty()
     );
     relay.assert_no_protocol_error();
+}
+
+#[test]
+fn incarnation_conflict_re_resolves_and_retries_once_under_the_same_key() {
+    let (_temp, context, _capability, token) = sender_fixture();
+    let relay = ScriptedRelay::new(
+        vec![
+            peer_snapshot(true, None),
+            peer_snapshot_with_incarnation(REPLACED_INCARNATION, true, None),
+        ],
+        vec![RelayReply::IncarnationConflict, RelayReply::Delivered],
+    );
+    let queued =
+        submit_fixture(&context, &relay, &token).expect("stale-resolution send must be accepted");
+    let id = queued["message_id"].as_str().unwrap();
+    assert_eq!(
+        queued["recipient"]["session_incarnation"], TARGET_INCARNATION,
+        "the recipient was replaced between resolution and delivery"
+    );
+    drain(&context, &relay.config).unwrap();
+    let delivered = delivery(&context, SENDER, &token, id).unwrap();
+    assert_eq!(
+        delivered["state"], "delivered",
+        "a stale incarnation must be re-resolved and retried, not dropped"
+    );
+    assert_eq!(
+        delivered["recipient"]["session_incarnation"],
+        REPLACED_INCARNATION
+    );
+    let posts = relay.posted_envelopes();
+    assert_eq!(posts.len(), 2, "exactly one re-resolved retry");
+    assert_eq!(
+        posts[0]["message_id"], posts[1]["message_id"],
+        "the retry must keep the same message id"
+    );
+    assert_eq!(
+        posts[0]["to"]["session_id"], posts[1]["to"]["session_id"],
+        "the retry must keep the same session id"
+    );
+    assert_eq!(posts[0]["to"]["session_incarnation"], TARGET_INCARNATION);
+    assert_eq!(posts[1]["to"]["session_incarnation"], REPLACED_INCARNATION);
+    assert_eq!(posts[0]["body"], posts[1]["body"]);
+    let journal = lock_journal(&context).unwrap();
+    let retained = journal
+        .registry
+        .find_key(SENDER, SENDER_INCARNATION, "remote-failure-fixture-key")
+        .expect("sent identity retained under its original key");
+    assert_eq!(retained.idempotency_key, "remote-failure-fixture-key");
+    assert_eq!(
+        retained.recipient.session_incarnation, REPLACED_INCARNATION,
+        "the accepted destination identity is retained"
+    );
+    relay.assert_no_protocol_error();
+}
+
+#[test]
+fn incarnation_conflict_retries_at_most_once_per_conflict() {
+    let (_temp, context, _capability, token) = sender_fixture();
+    let relay = ScriptedRelay::new(
+        vec![
+            peer_snapshot(true, None),
+            peer_snapshot_with_incarnation(REPLACED_INCARNATION, true, None),
+        ],
+        vec![
+            RelayReply::IncarnationConflict,
+            RelayReply::IncarnationConflict,
+        ],
+    );
+    let queued = submit_fixture(&context, &relay, &token).unwrap();
+    let id = queued["message_id"].as_str().unwrap();
+    drain(&context, &relay.config).unwrap();
+    let terminal = delivery(&context, SENDER, &token, id).unwrap();
+    assert_ne!(
+        terminal["state"], "queued",
+        "a second conflict must not stay retryable"
+    );
+    assert_eq!(terminal["state"], "rejected");
+    assert_eq!(terminal["reason"], "session-incarnation-conflict");
+    let posts = relay.posted_envelopes();
+    assert_eq!(
+        posts.len(),
+        2,
+        "one conflict may earn exactly one re-resolved retry"
+    );
+    relay.assert_no_protocol_error();
+}
+
+#[test]
+fn incarnation_conflict_without_a_fresher_incarnation_is_not_retried() {
+    let (_temp, context, _capability, token) = sender_fixture();
+    let relay = ScriptedRelay::new(
+        vec![peer_snapshot(true, None)],
+        vec![RelayReply::IncarnationConflict],
+    );
+    let queued = submit_fixture(&context, &relay, &token).unwrap();
+    let id = queued["message_id"].as_str().unwrap();
+    drain(&context, &relay.config).unwrap();
+    let rejected = delivery(&context, SENDER, &token, id).unwrap();
+    assert_eq!(rejected["state"], "rejected");
+    assert_eq!(rejected["reason"], "session-incarnation-conflict");
+    assert_eq!(
+        relay.posted_envelopes().len(),
+        1,
+        "an unchanged incarnation must not earn a retry"
+    );
+    relay.assert_no_protocol_error();
+}
+
+#[test]
+fn incarnation_conflict_rejects_pinned_service_send_without_retry() {
+    use super::super::service;
+
+    let (_temp, context) = super::tests::fixture();
+    let relay = ScriptedRelay::new(
+        vec![
+            peer_snapshot(true, None),
+            peer_snapshot_with_incarnation(REPLACED_INCARNATION, true, None),
+        ],
+        vec![RelayReply::IncarnationConflict, RelayReply::Delivered],
+    );
+    service::submit(
+        &context,
+        &relay.config.machine,
+        Some(&relay.config),
+        service::Submit {
+            service_id: "reporter".into(),
+            service_generation: "generation-1".into(),
+            to_machine: Some("destination-machine".into()),
+            to_session: TARGET.into(),
+            body: ORIGINAL_BODY.into(),
+            idempotency_key: "pinned-service-send".into(),
+            expires_in: None,
+            expected_recipient_incarnation: Some(TARGET_INCARNATION.into()),
+            category: None,
+        },
+        || Ok(()),
+    )
+    .unwrap();
+
+    drain(&context, &relay.config).unwrap();
+    relay.assert_no_protocol_error();
+    let posts = relay.posted_envelopes();
+    assert_eq!(posts.len(), 1, "a pinned service send must not retry");
+    assert_eq!(posts[0]["to"]["session_incarnation"], TARGET_INCARNATION);
+    let locked = lock_journal(&context).unwrap();
+    let entry = &locked.registry.remote_outbox[0];
+    assert_eq!(entry.state, "rejected");
+    assert_eq!(
+        entry.reason.as_deref(),
+        Some("session-incarnation-conflict")
+    );
+    assert_eq!(entry.envelope.to.session_incarnation, TARGET_INCARNATION);
+}
+
+#[test]
+fn incarnation_conflict_rejects_forward_without_retargeting() {
+    let (_temp, context, _capability, token) = sender_fixture();
+    let relay = ScriptedRelay::new(
+        vec![
+            peer_snapshot(true, None),
+            peer_snapshot_with_incarnation(REPLACED_INCARNATION, true, None),
+        ],
+        vec![RelayReply::IncarnationConflict, RelayReply::Delivered],
+    );
+    let mut source = super::tests::envelope();
+    source.to.machine = relay.config.machine.clone();
+    let message = source.message_id.clone();
+    receive(&context, &relay.config.machine, source).unwrap();
+    let queued = submit(
+        &context,
+        &relay.config,
+        SENDER,
+        &token,
+        Submit {
+            to_machine: "destination-machine".into(),
+            to_session: TARGET.into(),
+            body: String::new(),
+            idempotency_key: "forward-conflict".into(),
+            reply_to: None,
+            reply_by: None,
+            expires_in: None,
+            reply_revision: None,
+            expected_recipient_incarnation: None,
+            category: None,
+            forward: Some(super::super::forwarding::Request {
+                message,
+                if_revision: 1,
+                categories: vec![],
+            }),
+            expect_label: None,
+        },
+    )
+    .unwrap();
+
+    drain(&context, &relay.config).unwrap();
+    relay.assert_no_protocol_error();
+    let posts = relay.posted_envelopes();
+    assert_eq!(posts.len(), 1, "a forward must not retry");
+    assert_eq!(
+        posts[0]["forwarding"]["hops"][0]["recipient"],
+        posts[0]["to"]
+    );
+    let id = queued["message_id"].as_str().unwrap();
+    let rejected = delivery(&context, SENDER, &token, id).unwrap();
+    assert_eq!(rejected["state"], "rejected");
+    assert_eq!(rejected["reason"], "session-incarnation-conflict");
+    assert_eq!(
+        rejected["recipient"]["session_incarnation"],
+        TARGET_INCARNATION
+    );
 }
