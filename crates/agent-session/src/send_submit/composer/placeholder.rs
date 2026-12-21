@@ -34,7 +34,7 @@ pub(crate) fn claude_receipt_composer(pane: &str) -> Option<String> {
         _ => {}
     }
     let input = joined_rows(pane, false)?;
-    (!has_paste_marker(&input)).then_some(input)
+    (!has_claude_paste_placeholder(pane)).then_some(input)
 }
 
 fn joined_rows(pane: &str, allow_dim: bool) -> Option<String> {
