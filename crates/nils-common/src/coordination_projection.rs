@@ -311,11 +311,14 @@ fn read_private(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)?;
     let metadata = file.metadata()?;
+    // Writers publish by atomic rename. One that lands after the open leaves
+    // this inode with no link; it is still the input the path named at open.
+    // Only an extra hard link makes the input untrusted.
     if !metadata.is_file()
         || metadata.len() > max_bytes
         || metadata.permissions().mode() & 0o077 != 0
         || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.nlink() != 1
+        || metadata.nlink() > 1
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -578,5 +581,56 @@ mod tests {
             "worker-inc",
             || panic!("untrusted heartbeat must precede clock")
         ));
+        fs::set_permissions(&heartbeat, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::hard_link(&heartbeat, temporary.path().join("linked-heartbeat")).unwrap();
+        assert!(!heartbeat_fresh_with_clock(
+            temporary.path(),
+            "worker",
+            "worker-inc",
+            || panic!("hard-linked heartbeat must precede clock")
+        ));
+    }
+
+    #[test]
+    fn heartbeat_stays_fresh_while_its_writer_republishes_by_atomic_rename() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let temporary = tempfile::TempDir::new().expect("temporary state");
+        let heartbeat = heartbeat_path(temporary.path(), "worker");
+        fs::create_dir_all(heartbeat.parent().expect("heartbeat parent"))
+            .expect("create heartbeat directory");
+        let publish = |path: &Path| {
+            let staged = path.with_file_name(".heartbeat.tmp");
+            fs::write(&staged, b"worker-inc:100\n").expect("stage heartbeat");
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o600))
+                .expect("secure heartbeat");
+            fs::rename(&staged, path).expect("publish heartbeat");
+        };
+        publish(&heartbeat);
+
+        // A sidecar replaces the heartbeat by rename while brokers read it. The
+        // reader's opened inode can lose its only link before it is inspected.
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let stop = Arc::clone(&stop);
+            let heartbeat = heartbeat.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    publish(&heartbeat);
+                }
+            })
+        };
+        let stale = (0..20_000)
+            .filter(|_| {
+                !heartbeat_fresh_with_clock(temporary.path(), "worker", "worker-inc", || 100)
+            })
+            .count();
+        stop.store(true, Ordering::Relaxed);
+        writer.join().expect("heartbeat writer");
+        assert_eq!(
+            stale, 0,
+            "a continuously republished heartbeat was reported stale"
+        );
     }
 }
