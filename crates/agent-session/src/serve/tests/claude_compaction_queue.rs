@@ -367,6 +367,7 @@ fn the_before_paste_hook_runs_before_input_and_a_failure_blocks_the_paste() {
                 None,
             ))
         },
+        None,
     );
     assert_eq!(
         refused.err().map(|error| error.code().to_string()),
@@ -384,6 +385,7 @@ fn the_before_paste_hook_runs_before_input_and_a_failure_blocks_the_paste() {
             assert!(!input.exists(), "the hook runs before any input");
             Ok(())
         },
+        None,
     );
     assert!(delivered.is_ok());
     assert!(input.exists());

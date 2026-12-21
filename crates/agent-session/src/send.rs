@@ -819,6 +819,22 @@ fn guarded(
                         input_origin::Kind::Send
                     },
                 )?;
+                if args.guards.claude_structured_prompt
+                    && let (Some(key), Some(claimed_text), Some(stranded)) = (
+                        &args.guards.receipt_request_id,
+                        args.text.as_deref(),
+                        &stranded,
+                    )
+                {
+                    crate::serve::prompt_receipts::evidence::capture_claude(
+                        context,
+                        &record,
+                        key,
+                        claimed_text,
+                        true,
+                        stranded,
+                    )?;
+                }
                 delivery.composer(send_guard::key::Composer::Unknown);
                 Ok(permission)
             },

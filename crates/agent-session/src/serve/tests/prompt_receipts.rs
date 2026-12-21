@@ -17,6 +17,8 @@ mod native_busy_reply;
 
 #[path = "prompt_receipts/rebind_history.rs"]
 mod rebind_history;
+#[path = "prompt_receipts/transcript.rs"]
+mod transcript;
 
 #[path = "agy_receipts.rs"]
 mod agy_receipts;

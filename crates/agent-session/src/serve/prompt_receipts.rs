@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 mod client_message;
+pub(crate) mod evidence;
 pub(in crate::serve) mod idle_boundary;
 #[cfg(test)]
 mod idle_failure_tests;
@@ -344,7 +345,7 @@ pub(super) async fn submit(
         let result = waiting::saturated(receipt);
         let persisted = result.clone();
         return match tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await {
-            Ok(Ok(())) => result.response(&state.machine),
+            Ok(Ok(published)) => published.response(&state.machine),
             // Never acknowledge a terminal result that lookup cannot recover.
             _ => ResultRecord::unknown(result.receipt).response(&state.machine),
         };
@@ -394,12 +395,12 @@ async fn run_claimed(
     let persisted = result.clone();
     let published = tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await;
     match published {
-        Ok(Ok(())) => {
+        Ok(Ok(published)) => {
             attempt.published();
-            if result.history_turn_id.is_some() {
+            if published.history_turn_id.is_some() {
                 state.history_catalog.invalidate();
             }
-            result.response(&state.machine)
+            published.response(&state.machine)
         }
         // The claim stays consumed even when publishing a result fails. Never
         // acknowledge a terminal result that lookup cannot durably recover.
@@ -577,6 +578,7 @@ async fn dispatch_observing(
         .and_then(|request_id| {
             reconcile::identity(&record).map(|identity| client_message::id(&identity, request_id))
         });
+    let receipt_key = proof.as_ref().and(body.request_id.as_deref());
     let mut args = crate::send::unguarded_args(
         record.id.clone(),
         Some(body.text),
@@ -595,6 +597,7 @@ async fn dispatch_observing(
         require_idle: true,
         require_empty_composer: true,
         claude_structured_prompt: record.agent == "claude" && owner_command.is_none(),
+        receipt_request_id: receipt_key.map(str::to_owned),
         client_message_id,
         expected_idle_ready_boundary,
         ..Default::default()
@@ -633,6 +636,7 @@ async fn dispatch_observing(
                     .expect("Claude acknowledgement baseline"),
                 CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
                 StatusCode::CONFLICT,
+                receipt_key,
             )
             .await
         }

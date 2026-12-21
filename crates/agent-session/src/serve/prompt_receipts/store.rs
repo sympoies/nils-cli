@@ -138,7 +138,14 @@ pub(super) fn history_bindings(
             {
                 continue;
             }
-            let ambiguity_key = (provider_session_id.clone(), turn_id.clone());
+            let provider =
+                if record.receipt.delivery_proof == Some(super::DeliveryProof::TranscriptMatch) {
+                    "claude"
+                } else {
+                    "codex"
+                };
+            let conversation = format!("{provider}:{provider_session_id}");
+            let ambiguity_key = (conversation.clone(), turn_id.clone());
             if ambiguous.contains(&ambiguity_key) {
                 continue;
             }
@@ -147,7 +154,7 @@ pub(super) fn history_bindings(
                 session_id: record.receipt.session_id,
                 session_incarnation: record.receipt.session_incarnation,
             };
-            let session_bindings = bindings.entry(provider_session_id.clone()).or_default();
+            let session_bindings = bindings.entry(conversation).or_default();
             if session_bindings.insert(turn_id.clone(), binding).is_some() {
                 session_bindings.remove(&turn_id);
                 ambiguous.insert(ambiguity_key);
@@ -203,6 +210,14 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub(super) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&read(path).ok()?).ok()
+}
+
+pub(super) fn evidence_error() -> CliError {
+    persist_error("invalid dispatch evidence")
+}
+
 fn persist_error(_: impl std::fmt::Display) -> CliError {
     CliError::runtime(
         "prompt-receipt-storage-unavailable",
@@ -244,19 +259,26 @@ pub(super) fn claim(
         payload: payload.clone(),
         receipt: receipt.clone(),
     };
-    let bytes = serde_json::to_vec(&record).map_err(persist_error)?;
-    let mut staged = tempfile::NamedTempFile::new_in(path.parent().expect("session directory"))
+    if persist_once(&path, &record)? {
+        Ok(ClaimResult::New(Claim { receipt, path }))
+    } else {
+        existing()
+    }
+}
+
+pub(super) fn persist_once(path: &Path, record: &impl Serialize) -> Result<bool, CliError> {
+    let bytes = serde_json::to_vec(record).map_err(persist_error)?;
+    let mut staged = tempfile::NamedTempFile::new_in(path.parent().expect("private directory"))
         .map_err(persist_error)?;
     staged
         .write_all(&bytes)
         .and_then(|()| staged.as_file().sync_all())
         .map_err(persist_error)?;
-    match staged.persist_noclobber(&path) {
-        Ok(_) => sync_parent(&path).map_err(persist_error)?,
-        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => return existing(),
-        Err(error) => return Err(persist_error(error)),
+    match staged.persist_noclobber(path) {
+        Ok(_) => sync_parent(path).map(|()| true).map_err(persist_error),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(persist_error(error)),
     }
-    Ok(ClaimResult::New(Claim { receipt, path }))
 }
 
 pub(super) fn lookup(
@@ -283,14 +305,15 @@ pub(super) fn lookup(
 
 /// The published terminal result for this receipt, if any.
 pub(super) fn lookup_finished(context: &CliContext, receipt: &Receipt) -> Option<ResultRecord> {
-    read(&path(context, receipt).with_extension("result"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<ResultRecord>(&bytes).ok())
-        .filter(|result| {
-            result.receipt.request_id == receipt.request_id
-                && result.receipt.session_id == receipt.session_id
-                && result.receipt.session_incarnation == receipt.session_incarnation
-        })
+    read_result(&path(context, receipt).with_extension("result"), receipt)
+}
+
+fn read_result(path: &Path, receipt: &Receipt) -> Option<ResultRecord> {
+    read_json::<ResultRecord>(path).filter(|result| {
+        result.receipt.request_id == receipt.request_id
+            && result.receipt.session_id == receipt.session_id
+            && result.receipt.session_incarnation == receipt.session_incarnation
+    })
 }
 
 /// The receipt recorded by a durable claim file.
@@ -301,12 +324,32 @@ pub(super) fn claimed_receipt(claim_path: &Path) -> Option<Receipt> {
         .map(|claim| claim.receipt)
 }
 
-pub(super) fn finish(claim: Claim, result: &ResultRecord) -> Result<(), CliError> {
+pub(super) fn finish(claim: Claim, result: &ResultRecord) -> Result<ResultRecord, CliError> {
     finish_at(&claim.path, result)
 }
 
-pub(super) fn finish_at(claim_path: &Path, result: &ResultRecord) -> Result<(), CliError> {
+pub(super) fn finish_at(
+    claim_path: &Path,
+    result: &ResultRecord,
+) -> Result<ResultRecord, CliError> {
     let destination = claim_path.with_extension("result");
+    let writer = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(claim_path.with_extension("result-lock"))
+        .map_err(persist_error)?;
+    writer.lock().map_err(persist_error)?;
+    if let Some(current) = read_result(&destination, &result.receipt)
+        && matches!(
+            current.receipt.outcome,
+            super::Outcome::Submitted | super::Outcome::CommandDispatched | super::Outcome::Refused
+        )
+    {
+        return Ok(current);
+    }
     let temporary = claim_path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let write = || -> io::Result<()> {
         let mut file = OpenOptions::new()
@@ -320,9 +363,9 @@ pub(super) fn finish_at(claim_path: &Path, result: &ResultRecord) -> Result<(), 
         fs::rename(&temporary, &destination)?;
         sync_parent(&destination)
     };
-    let result = write().map_err(persist_error);
+    let published = write().map_err(persist_error);
     let _ = fs::remove_file(&temporary);
-    result
+    published.map(|()| result.clone())
 }
 
 pub(super) fn confirmation_is_current(context: &CliContext, result: &ResultRecord) -> bool {
@@ -418,7 +461,7 @@ pub(super) fn publish_confirmed_by_client_id(
     .map(Some)
 }
 
-fn publish(
+pub(super) fn publish(
     context: &CliContext,
     result: &ResultRecord,
     history_turn_id: Option<String>,
@@ -433,8 +476,11 @@ fn publish(
     confirmed.receipt.delivery_kind =
         claim_payload(context, &result.receipt).and_then(|claim| claim.delivery_kind());
     confirmed.receipt.confirmation_diagnostic = None;
+    confirmed.receipt.composer_cleanup = None;
+    confirmed.receipt.observation = None;
+    confirmed.receipt.native_idle_reason = None;
     confirmed.status = 200;
-    confirmed.queued = false;
+    confirmed.queued = proof == super::DeliveryProof::QueueSighting;
     confirmed.history_turn_id = history_turn_id;
     confirmed.history_session_id = history_session_id;
     confirmed.native_confirmation = None;
@@ -444,8 +490,7 @@ fn publish(
             path: path(context, &confirmed.receipt),
         },
         &confirmed,
-    )?;
-    Ok(confirmed)
+    )
 }
 
 #[cfg(test)]

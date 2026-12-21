@@ -259,6 +259,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
         let text = text.to_string();
         let tmux_bin = state.tmux_bin.clone();
         let paste_marker = marker.clone();
+        let request_id = keyed.map(|(_, key)| key.to_owned());
         let cache = state.tmux_cache.clone();
         let record = record.clone();
         match tokio::task::spawn_blocking(move || {
@@ -281,6 +282,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
                         })
                     })
                 },
+                request_id.as_deref(),
             )
         })
         .await
@@ -308,6 +310,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
         delivery,
         acknowledgement_wait,
         StatusCode::INTERNAL_SERVER_ERROR,
+        keyed.map(|(_, key)| key),
     )
     .await
 }
@@ -318,6 +321,7 @@ pub(super) async fn finish_claude_ack(
     delivery: crate::prompt_delivery::ClaudePromptDelivery,
     acknowledgement_wait: Duration,
     unknown_status: StatusCode,
+    request_id: Option<&str>,
 ) -> Response {
     match claude_prompt_ack::await_claude_prompt_ack(
         state,
@@ -342,6 +346,16 @@ pub(super) async fn finish_claude_ack(
         // A prompt sent mid-turn starts no turn until the running one ends, but
         // Claude Code shows it queued; that is a delivery, not an unknown outcome.
         Ok(claude_prompt_ack::ClaudePromptAck::Queued) => {
+            if let Some(key) = request_id {
+                let context = state.context.clone();
+                let key = key.to_owned();
+                let session_id = record.id.clone();
+                let launch = delivery.session_incarnation.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    prompt_receipts::evidence::remember_queue(&context, session_id, launch, key)
+                })
+                .await;
+            }
             confirm_claude_stranded(state, record, delivery.stranded_evidence).await;
             return envelope_ok(json!({
                 "machine": state.machine,

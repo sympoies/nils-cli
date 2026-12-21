@@ -51,6 +51,9 @@ pub struct GuardArgs {
     /// Structured Claude prompt with an empty composer admitted before paste.
     #[arg(skip)]
     pub(crate) claude_structured_prompt: bool,
+    /// Structured prompt claim whose dispatch evidence is captured before paste.
+    #[arg(skip)]
+    pub(crate) receipt_request_id: Option<String>,
     /// Internal admission for a replacement's one-line mailbox wake.
     #[arg(skip)]
     pub(crate) claude_mailbox_native_idle: bool,

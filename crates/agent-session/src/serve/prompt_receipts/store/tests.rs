@@ -78,7 +78,7 @@ fn results_are_private_durable_scoped_and_contain_no_prompt_text() {
     );
     assert_eq!(
         history_bindings(context.state_dir.as_path())
-            .get("binding-thread")
+            .get("codex:binding-thread")
             .and_then(|turns| turns.get("native-turn-one")),
         Some(&crate::provider_history::PromptRequestBinding {
             request_id: "attempt-one".into(),
@@ -113,7 +113,7 @@ fn results_are_private_durable_scoped_and_contain_no_prompt_text() {
     .unwrap();
     assert_eq!(
         history_bindings(context.state_dir.as_path())
-            .get("binding-thread")
+            .get("codex:binding-thread")
             .and_then(|turns| turns.get("native-turn-two"))
             .map(|binding| binding.session_incarnation.as_str()),
         Some("launch-two")
