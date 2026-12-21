@@ -19,8 +19,24 @@ struct Server(Child);
 
 impl Drop for Server {
     fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(None)) {
+            return;
+        }
+        // SAFETY: this positive PID belongs to our unreaped fixture child.
+        // SIGINT lets serve drain its handlers and finish their tmux probes.
+        let signaled = unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGINT) } == 0;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while signaled && Instant::now() < deadline {
+            if self.0.try_wait().is_ok_and(|status| status.is_some()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
+        if !std::thread::panicking() {
+            panic!("serve fixture did not drain before teardown");
+        }
     }
 }
 
@@ -82,6 +98,7 @@ fn submit(fixture: &Fixture, require_idle: bool, hook: bool) -> (u16, Value) {
                 "--machine",
                 "fixture",
             ])
+            .env("PYTHONDONTWRITEBYTECODE", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null());
         })
