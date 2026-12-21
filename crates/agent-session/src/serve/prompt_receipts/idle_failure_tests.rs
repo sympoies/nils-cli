@@ -568,26 +568,28 @@ async fn settle_agy_unknown_reconciles_without_dispatching_again() {
     const TOKEN: &str = "fake-settlement-bearer";
     const TEXT: &str = "synthetic agy settlement";
 
-    let root = tempfile::TempDir::new().unwrap();
-    crate::serve::tests::seed_session_with_runtime(root.path(), ID, "agy", "fake-agy");
-    let tmux = root.path().join("tmux");
-    let tmux_calls = root.path().join("tmux-calls");
+    let fixture = nils_test_support::fixture::Fixture::new();
+    let root = fixture.temp_dir();
+    crate::serve::tests::seed_session_with_runtime(root, ID, "agy", "fake-agy");
+    let tmux = root.join("tmux");
+    let tmux_calls = root.join("tmux-calls");
     fs::write(
         &tmux,
         "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"${0%/*}/tmux-calls\"\nexit 1\n",
     )
     .unwrap();
     fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
-    let state = crate::serve::tests::state(root.path(), Some(TOKEN), tmux);
+    let state = crate::serve::tests::state(root, Some(TOKEN), tmux);
     let mut record = load_session_record(&state.context, ID).unwrap();
-    let (socket_root, _) = nils_test_support::short_socket_path("unused.sock");
-    let runtime_dir = socket_root.path().join("agent-session");
+    let runtime_dir = fixture.runtime_dir().join("agent-session");
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&runtime_dir)
         .unwrap();
     let namespace = codex_app_server::runtime_namespace(&state.context, &record).unwrap();
-    let socket = runtime_dir.join(format!("ag-{namespace}.sock"));
+    let socket = fixture
+        .runtime_dir()
+        .join(format!("agent-session/ag-{namespace}.sock"));
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
     let sends = Arc::new(AtomicUsize::new(0));
@@ -622,9 +624,7 @@ async fn settle_agy_unknown_reconciles_without_dispatching_again() {
         .unwrap(),
     );
     let runtime = record.runtime.as_mut().unwrap();
-    runtime
-        .extra
-        .insert("agy_acp_home".into(), json!(root.path()));
+    runtime.extra.insert("agy_acp_home".into(), json!(root));
     runtime.extra.insert("agy_acp_socket".into(), json!(socket));
     crate::write_session_record(&state.context, &record).unwrap();
     let receipt = Receipt::unknown(ID.into(), LAUNCH.into(), "attempt-one".into());
