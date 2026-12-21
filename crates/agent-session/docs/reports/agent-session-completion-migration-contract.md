@@ -31,6 +31,7 @@ commands below.
 | `agent-session start` | `crates/agent-session/src/cli.rs` | agent, agy profile, coordination and format enums, path hints, prompt and runtime flags | interactive Codex, Claude or agy handoff |
 | `agent-session run` | `crates/agent-session/src/cli.rs` | agent/coordination/format enums, path hints, prompt and runtime flags | one-shot Codex or Claude task |
 | `agent-session list` | `crates/agent-session/src/cli.rs` | format enum | service-readable inventory |
+| `agent-session lifecycle-decide` | `crates/agent-session/src/cli/lifecycle_decide.rs` | `--batch-stdin`, `--format json` | read-only previews |
 | `agent-session command` | `crates/agent-session/src/cli.rs` | session id + format enum | prints attach commands |
 | `agent-session attach` | `crates/agent-session/src/cli.rs` | session id + tmux binary path hint | local tmux attach |
 | `agent-session logs` | `crates/agent-session/src/cli.rs` | session id, tail count, tmux path, format enum | tmux capture, run log, or startup diagnostic |

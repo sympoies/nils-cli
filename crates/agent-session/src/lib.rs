@@ -292,8 +292,8 @@ where
                 ErrorKind::InvalidSubcommand => "unknown-subcommand",
                 _ => "parse-error",
             };
-            let message = render_clap_message(&err);
-            if let Some(command) = coordination_routing::leaf_from_raw_args(&raw_args) {
+            let (leaf, message) = coordination_routing::parse_error(&raw_args, &err);
+            if let Some(command) = leaf {
                 return render_error(command, format, CliError::usage(code, message, None));
             }
             return emit_parse_error(SCHEMA, format, code, &message);

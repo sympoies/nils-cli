@@ -3,12 +3,13 @@
 //! Adapters authenticate actors, select authoritative facts and policy for the
 //! target, and enforce conditional writes. A candidate digest grants no rights.
 //! Times are Unix seconds. Strings are opaque identifiers or codes only.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 mod evaluate;
 pub use evaluate::decide;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Identity {
     pub machine: String,
     pub session_id: String,
@@ -16,17 +17,18 @@ pub struct Identity {
     pub incarnation: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Revision(pub u64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Mode {
     Manual,
     Automatic,
     Forced,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Intent {
     pub request_id: String,
     pub action: Action,
@@ -35,7 +37,8 @@ pub struct Intent {
     pub reason_code: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub enum Action {
     Start {
         work_id: String,
@@ -94,7 +97,7 @@ pub enum Step {
     Notify,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub enum Obligation {
     Child,
     Work,
@@ -104,7 +107,7 @@ pub enum Obligation {
     Ownership,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub enum Field {
     Unread,
     LastProgress,
@@ -129,7 +132,7 @@ pub enum Field {
     MessagePersisted,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Unit {
     Messages,
     UnixSeconds,
@@ -167,7 +170,7 @@ impl Field {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Missing {
     Absent,
     Offline,

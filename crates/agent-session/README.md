@@ -227,6 +227,11 @@ and expose an authenticated edge rather than the raw port. See
 
 ## Output contract
 
+Use `agent-session lifecycle-decide --batch-stdin --format json` to preview
+one or more operations without touching session state. The
+[v1 contract](docs/specs/lifecycle-decisions-v1.md) includes a replayable
+request and response. Writers must independently verify every operation.
+
 Human-readable text is the default. JSON is opt-in with `--format json` on
 command subcommands. JSON output uses the workspace envelope:
 `schema_version`, `ok`, `data`, optional `warnings`, and `error` on failure.

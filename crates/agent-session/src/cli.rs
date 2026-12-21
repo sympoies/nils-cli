@@ -3,6 +3,7 @@ pub mod broker_proof;
 mod delete;
 pub(crate) mod dispatch;
 pub(crate) mod drafts;
+pub(crate) mod lifecycle_decide;
 mod message_audit;
 mod message_send;
 pub(crate) mod operator_rules;
@@ -88,6 +89,8 @@ pub enum Command {
     AuthAlert(auth_alert::Args),
     /// Show or validate the shared operator rules file.
     Rules(operator_rules::RulesArgs),
+    /// Preview lifecycle decisions from a read-only JSON batch. No decision grants write authority.
+    LifecycleDecide(lifecycle_decide::Args),
     /// Start an interactive tmux-backed agent session.
     Start(Box<StartArgs>),
     /// Run a one-shot agent task in a tmux session and write output to a log file.

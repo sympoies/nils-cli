@@ -1,0 +1,157 @@
+{
+  "schema_version": "agent-session.lifecycle-decide.v1",
+  "items": [
+    {
+      "correlation_id": "local",
+      "input": {
+        "as_of": 100,
+        "actor": {
+          "machine": "node",
+          "session_id": "caller",
+          "created_at": 10,
+          "incarnation": "run"
+        },
+        "intent": {
+          "request_id": "send-1",
+          "action": {
+            "Send": {
+              "message_id": "notice-1"
+            }
+          },
+          "mode": "Manual",
+          "target": {
+            "machine": "node",
+            "session_id": "local",
+            "created_at": 10,
+            "incarnation": "run"
+          },
+          "reason_code": "notify"
+        },
+        "policy": {
+          "revision": 1,
+          "max_age_seconds": 20
+        },
+        "facts": {
+          "action": {
+            "Send": {
+              "message_id": "notice-1"
+            }
+          },
+          "target": {
+            "machine": "node",
+            "session_id": "local",
+            "created_at": 10,
+            "incarnation": "run"
+          },
+          "samples": [
+            {
+              "identity": {
+                "machine": "node",
+                "session_id": "local",
+                "created_at": 10,
+                "incarnation": "run"
+              },
+              "field": "RouteRevision",
+              "unit": "Revision",
+              "value": 4,
+              "observed_at": 95,
+              "source": "router",
+              "revision": 4
+            },
+            {
+              "identity": {
+                "machine": "node",
+                "session_id": "local",
+                "created_at": 10,
+                "incarnation": "run"
+              },
+              "field": "MessagePersisted",
+              "unit": "Flag",
+              "value": 0,
+              "missing": null,
+              "observed_at": 96,
+              "source": "mailbox",
+              "revision": 7
+            }
+          ]
+        }
+      }
+    },
+    {
+      "correlation_id": "remote",
+      "input": {
+        "as_of": 100,
+        "actor": {
+          "machine": "node",
+          "session_id": "caller",
+          "created_at": 10,
+          "incarnation": "run"
+        },
+        "intent": {
+          "request_id": "send-1",
+          "action": {
+            "Send": {
+              "message_id": "notice-1"
+            }
+          },
+          "mode": "Manual",
+          "target": {
+            "machine": "node",
+            "session_id": "remote",
+            "created_at": 10,
+            "incarnation": "run"
+          },
+          "reason_code": "notify"
+        },
+        "policy": {
+          "revision": 1,
+          "max_age_seconds": 20
+        },
+        "facts": {
+          "action": {
+            "Send": {
+              "message_id": "notice-1"
+            }
+          },
+          "target": {
+            "machine": "node",
+            "session_id": "remote",
+            "created_at": 10,
+            "incarnation": "run"
+          },
+          "samples": [
+            {
+              "identity": {
+                "machine": "node",
+                "session_id": "remote",
+                "created_at": 10,
+                "incarnation": "run"
+              },
+              "field": "RouteRevision",
+              "unit": "Revision",
+              "value": 4,
+              "observed_at": 95,
+              "source": "router",
+              "revision": 4
+            },
+            {
+              "identity": {
+                "machine": "node",
+                "session_id": "remote",
+                "created_at": 10,
+                "incarnation": "run"
+              },
+              "field": "MessagePersisted",
+              "unit": "Flag",
+              "value": null,
+              "missing": "Offline",
+              "observed_at": 96,
+              "source": "mailbox",
+              "revision": 7
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
