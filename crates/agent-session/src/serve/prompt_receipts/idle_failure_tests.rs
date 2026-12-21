@@ -554,3 +554,123 @@ async fn post_paste_refusal_requires_a_proven_empty_baseline_in_the_receipt_stor
         }
     }
 }
+
+#[tokio::test]
+async fn settle_agy_unknown_reconciles_without_dispatching_again() {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tower::ServiceExt as _;
+
+    const ID: &str = "agy-settlement-fixture";
+    const LAUNCH: &str = "launch-agy-settlement-fixture";
+    const CONVERSATION: &str = "00000000-0000-4000-8000-000000000042";
+    const TOKEN: &str = "fake-settlement-bearer";
+    const TEXT: &str = "synthetic agy settlement";
+
+    let root = tempfile::TempDir::new().unwrap();
+    crate::serve::tests::seed_session_with_runtime(root.path(), ID, "agy", "fake-agy");
+    let tmux = root.path().join("tmux");
+    let tmux_calls = root.path().join("tmux-calls");
+    fs::write(
+        &tmux,
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"${0%/*}/tmux-calls\"\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+    let state = crate::serve::tests::state(root.path(), Some(TOKEN), tmux);
+    let mut record = load_session_record(&state.context, ID).unwrap();
+    let (socket_root, _) = nils_test_support::short_socket_path("unused.sock");
+    let runtime_dir = socket_root.path().join("agent-session");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&runtime_dir)
+        .unwrap();
+    let namespace = codex_app_server::runtime_namespace(&state.context, &record).unwrap();
+    let socket = runtime_dir.join(format!("ag-{namespace}.sock"));
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let sends = Arc::new(AtomicUsize::new(0));
+    let server = tokio::spawn({
+        let sends = sends.clone();
+        async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let response = match request["operation"].as_str() {
+                    Some("readiness") => json!({"outcome":"readiness","view":"idle"}),
+                    Some("send") => {
+                        sends.fetch_add(1, Ordering::SeqCst);
+                        json!({"outcome":"sent","confirmation":"provider_work"})
+                    }
+                    _ => panic!("unexpected fake agy request"),
+                };
+                stream
+                    .write_all(format!("{response}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    record.provider_resume = Some(
+        serde_json::from_value(json!({
+            "provider":"agy", "session_id":CONVERSATION, "capture_method":"agy-acp-session-new",
+            "captured_at":"2000-01-01T00:00:00Z", "resume_args":[]
+        }))
+        .unwrap(),
+    );
+    let runtime = record.runtime.as_mut().unwrap();
+    runtime
+        .extra
+        .insert("agy_acp_home".into(), json!(root.path()));
+    runtime.extra.insert("agy_acp_socket".into(), json!(socket));
+    crate::write_session_record(&state.context, &record).unwrap();
+    let receipt = Receipt::unknown(ID.into(), LAUNCH.into(), "attempt-one".into());
+    let store::ClaimResult::New(claim) = store::claim(
+        &state.context,
+        receipt.clone(),
+        &store::fingerprint(TEXT, true),
+    )
+    .unwrap() else {
+        panic!("new claim");
+    };
+    let mut result = ResultRecord::unknown(receipt.clone());
+    result.agy_baseline = reconcile::AgyBaseline::capture(&state.context, &receipt);
+    assert!(result.agy_baseline.is_some());
+    store::finish(claim, &result).unwrap();
+    let transcript = root
+        .path()
+        .join(".gemini/antigravity-cli/brain")
+        .join(CONVERSATION)
+        .join(".system_generated/logs/transcript_full.jsonl");
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let row = json!({"status":"DONE","step_index":0,"type":"USER_INPUT",
+        "source":"USER_EXPLICIT","created_at":"2000-01-01T00:00:00Z",
+        "content":format!("<USER_REQUEST>\n{TEXT}\n</USER_REQUEST>")});
+    fs::write(transcript, format!("{row}\n")).unwrap();
+    let response = crate::serve::router(state)
+        .oneshot(
+            axum::http::Request::post(format!(
+                "/sessions/{ID}/prompt/v2/attempt-one/settle?expected_session_incarnation={LAUNCH}"
+            ))
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    server.abort();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        response["data"]["receipt"]["delivery_proof"],
+        "transcript_match"
+    );
+    assert_eq!(sends.load(Ordering::SeqCst), 0);
+    assert!(!tmux_calls.exists());
+}

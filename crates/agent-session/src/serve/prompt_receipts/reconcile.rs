@@ -107,7 +107,12 @@ pub(super) async fn attempt(context: &CliContext, result: ResultRecord) -> Resul
         } else if result.native_confirmation.is_some() {
             confirm(&context, result)
         } else {
-            confirm_by_client_id(&context, result)
+            let reconciled = confirm_by_transcript(&context, result);
+            if reconciled.receipt.outcome == Outcome::Unknown {
+                confirm_by_client_id(&context, reconciled)
+            } else {
+                reconciled
+            }
         }
     })
     .await
@@ -247,6 +252,45 @@ fn confirm(context: &CliContext, original: ResultRecord) -> ResultRecord {
         }
         // Account gate and final identity lock cover durable publication as well.
         store::publish_confirmed(context, &original).ok().flatten()
+    };
+    confirmed().unwrap_or(original)
+}
+
+fn confirm_by_transcript(context: &CliContext, original: ResultRecord) -> ResultRecord {
+    let confirmed = || -> Option<ResultRecord> {
+        let receipt = &original.receipt;
+        let claimed = store::claim_payload(context, receipt)?;
+        let _lock = crate::acquire_session_record_lock_timed(
+            context,
+            &receipt.session_id,
+            crate::send_submit::HOLD_BUDGET,
+        )
+        .ok()?;
+        let record = load_session_record(context, &receipt.session_id).ok()?;
+        let evidence = evidence::claude(context, receipt, &record)?;
+        if store::read_evidence::<bool>(context, receipt, "queue-sighting") == Some(true) {
+            return store::publish(context, &original, None, None, DeliveryProof::QueueSighting)
+                .ok();
+        }
+        let observation = evidence.transcript?.observe(&record, |text| {
+            claimed.matches(text, false) || claimed.matches(text, true)
+        })?;
+        let turn_id = observation.match_id?;
+        let bindings = store::history_bindings(&context.state_dir);
+        if bindings
+            .get(&observation.conversation)
+            .is_some_and(|rows| rows.contains_key(&turn_id))
+        {
+            return store::lookup_finished(context, receipt);
+        }
+        store::publish(
+            context,
+            &original,
+            Some(turn_id),
+            Some(observation.conversation),
+            DeliveryProof::TranscriptMatch,
+        )
+        .ok()
     };
     confirmed().unwrap_or(original)
 }

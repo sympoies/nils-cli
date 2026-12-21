@@ -1018,3 +1018,6 @@ async fn keyed_claude_prompt_refused_before_paste_is_not_unknown() {
 
 #[path = "prompt_receipts/composer_guard.rs"]
 mod composer_guard;
+
+#[path = "prompt_receipts/settle.rs"]
+mod settle;

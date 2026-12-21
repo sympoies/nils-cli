@@ -111,3 +111,23 @@ pub(super) fn attach_input<'a>(context: &'a CliContext, tmux: &'a Path) -> Attac
         cache: Arc::default(),
     }
 }
+
+pub(in crate::serve) fn seed_session_with_runtime(
+    state_dir: &Path,
+    id: &str,
+    agent: &str,
+    tmux_session: &str,
+) {
+    super::seed_session(state_dir, id, agent, tmux_session);
+    let record_path = state_dir.join("sessions").join(id).join("session.json");
+    let mut record: Value =
+        serde_json::from_str(&std::fs::read_to_string(&record_path).unwrap()).unwrap();
+    record["runtime"] = json!({
+        "kind": "tmux",
+        "tmux_session": tmux_session,
+        "generation": 1,
+        "started_at": "2000-01-01T00:00:00Z",
+        "launch_id": format!("launch-{id}")
+    });
+    std::fs::write(record_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+}

@@ -22,9 +22,30 @@ pub(crate) fn claude_paste_placeholder(pane: &str) -> Option<String> {
 /// blank continuation row preserves its newline. A dialog footer makes the
 /// region unreadable.
 pub(crate) fn claude_joined_input(pane: &str) -> Option<String> {
-    let (plain, _) = styled_text(pane)?;
+    joined_rows(pane, true).map(|input| input.trim_end_matches(' ').to_owned())
+}
+
+/// Settlement requires the complete observed text, including trailing cells.
+/// A hint, an opaque marker or a footer dialog cannot establish ownership.
+pub(crate) fn claude_receipt_composer(pane: &str) -> Option<String> {
+    match super::exact_composer_observation("claude", pane) {
+        Ok(input) if input.is_empty() => return Some(input),
+        Err(super::Unobserved::QueuedHintNotAdmitted) => return None,
+        _ => {}
+    }
+    let input = joined_rows(pane, false)?;
+    (!has_paste_marker(&input)).then_some(input)
+}
+
+fn joined_rows(pane: &str, allow_dim: bool) -> Option<String> {
+    let (plain, dim) = styled_text(pane)?;
     let lines: Vec<_> = plain.lines().collect();
     let (region, footer) = claude_composer(&lines)?;
+    let offset = region[0].as_ptr() as usize - plain.as_ptr() as usize;
+    let length: usize = region.iter().map(|row| row.len() + 1).sum::<usize>() - 1;
+    if !allow_dim && dim.get(offset..offset + length)?.iter().any(|value| *value) {
+        return None;
+    }
     if footer.iter().any(|line| {
         let lower = line.to_lowercase();
         DIALOG_HINTS.iter().any(|hint| lower.contains(hint))
@@ -52,7 +73,7 @@ pub(crate) fn claude_joined_input(pane: &str) -> Option<String> {
     // and `composer_holds` applies to the paste side - the joined read drops
     // them. Spaces before an internal row break are the input's own and are
     // never trimmed, so a paste that drops one is refused.
-    Some(input.trim_end_matches(' ').to_owned())
+    Some(input)
 }
 
 fn claude_single_row_input(pane: &str) -> Option<String> {

@@ -703,3 +703,27 @@ async fn lost_native_acknowledgement_is_confirmed_only_by_its_own_client_id() {
         assert_eq!(provider.mutations.load(Ordering::SeqCst), 1, "kind {kind}");
     }
 }
+
+#[tokio::test]
+async fn settle_codex_unknown_reconciles_without_dispatching_again() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (st, launch, _lease, provider) = native_fixture(tmp.path());
+    provider.busy.store(false, Ordering::SeqCst);
+    provider.acknowledge.store(false, Ordering::SeqCst);
+    let mut body = keyed_body(&launch);
+    body["require_idle"] = json!(true);
+    let uri = "/sessions/native-receipt/prompt/v2";
+    let (_, response) = call(router(st.clone()), post_json(uri, Some(TOKEN), body)).await;
+    assert_eq!(
+        response["error"]["details"]["receipt"]["outcome"], "unknown",
+        "{response}"
+    );
+    assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+    provider.history_kind.store(5, Ordering::SeqCst);
+    provider.visible.store(true, Ordering::SeqCst);
+    let settle = format!("{uri}/attempt-1/settle?expected_session_incarnation={launch}");
+    let (status, response) = call(router(st), post_json(&settle, Some(TOKEN), json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(response["data"]["receipt"]["delivery_proof"], "native_ack");
+    assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+}

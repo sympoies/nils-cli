@@ -569,7 +569,14 @@ pub(super) fn push_reverse_message(
 }
 
 fn projected_history_turn_id(provider: &str, value: &Value, role: &str) -> Option<String> {
-    if provider != "codex" || role != "user" {
+    if role != "user" {
+        return None;
+    }
+    if provider == "claude" {
+        crate::provider_prompt::claude_user_message_text(value)?;
+        return crate::provider_prompt::receipt_transcript::user_turn_id(value).map(str::to_owned);
+    }
+    if provider != "codex" {
         return None;
     }
     let kinds = value

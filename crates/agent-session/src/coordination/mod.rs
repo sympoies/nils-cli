@@ -48,11 +48,13 @@ mod test_clock;
 pub(crate) mod unread;
 
 pub(crate) use broker::run_broker;
-pub(crate) use notification::NotificationCandidate;
 pub(crate) use notification::expire_attempt as expire_notification_attempt;
 pub(crate) use notification::is_mailbox_reminder_prompt;
 pub(crate) use notification::reconcile_submitted as reconcile_notification_submitted;
 pub(crate) use notification::unresolved_attempts as unresolved_notification_attempts;
+pub(crate) use notification::{
+    NotificationCandidate, mark_recovered_text_wake, previous_text_wake,
+};
 pub(crate) use notification::{NotificationOutcome, notification_outcome};
 
 use std::collections::BTreeMap;

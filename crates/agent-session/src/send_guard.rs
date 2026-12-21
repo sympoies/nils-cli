@@ -61,6 +61,9 @@ pub struct GuardArgs {
     /// accepted input be found again by id without the acknowledged turn id.
     #[arg(skip)]
     pub client_message_id: Option<String>,
+    /// Internal key for the durable structured Claude claim.
+    #[arg(skip)]
+    pub(crate) receipt_request_id: Option<String>,
     /// Internal token for one queued idle prompt.
     #[arg(skip)]
     pub expected_idle_ready_boundary: Option<String>,

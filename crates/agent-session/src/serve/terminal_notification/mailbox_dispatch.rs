@@ -65,6 +65,17 @@ pub(in crate::serve) async fn dispatch_coordination_notification(
         .await;
         return;
     }
+    if record.agent == "claude"
+        && let Ok(Some(previous)) =
+            crate::coordination::previous_text_wake(&state.context, &candidate)
+        && prompt_receipts::settle::mailbox(&state, &candidate, previous.generation).await
+    {
+        let context = state.context.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::coordination::mark_recovered_text_wake(&context, &previous)
+        })
+        .await;
+    }
     let native_idle =
         crate::send_guard::claude_mailbox::missing_startup_evidence(&state.context, &record);
     if native_idle

@@ -32,7 +32,7 @@ fn paste_prompt_file_observing(
     prompt_file: &Path,
     pane_ready_deadline: Duration,
     before_enter: Option<&mut ComposerRendering<'_>>,
-    response_context: Option<(&CliContext, &str)>,
+    response_context: Option<(&CliContext, &str, Option<&str>)>,
     evidence_out: Option<&mut Option<send::stranded::Record>>,
 ) -> Result<PromptDeliveryObservation, CliError> {
     let buffer_name = format!("{}-prompt", record.id);
@@ -54,7 +54,7 @@ fn paste_prompt_file_observing(
     // leaving the text in the composer. The fence is retained only when the
     // admission is for a Claude pane; provider events resume when it drops.
     let _ingress_hold = response_context
-        .map(|(context, text)| {
+        .map(|(context, text, _)| {
             let fence =
                 cli::permission::input_admission(context, record, tmux_bin, Some(text), &[])?;
             Ok::<_, CliError>(
@@ -65,13 +65,18 @@ fn paste_prompt_file_observing(
         .flatten();
     let mut evidence = response_context
         .filter(|_| record.agent == "claude")
-        .map(|(context, text)| send::stranded::begin(context, record, text))
+        .map(|(context, text, _)| send::stranded::begin(context, record, text))
         .transpose()?;
-    if let Some((context, text)) = response_context {
+    if let Some((context, text, request_id)) = response_context {
+        if let (Some(request_id), Some(stranded)) = (request_id, &evidence) {
+            crate::serve::prompt_receipts::evidence::capture_claude(
+                context, record, request_id, stranded,
+            )?;
+        }
         send::input_origin::record(context, record, text, send::input_origin::Kind::Send)?;
     }
     paste::load_and_paste_buffer(tmux_bin, &buffer_name, &target, prompt_file, record)?;
-    if let (Some(evidence), Some((context, _))) = (evidence.as_mut(), response_context)
+    if let (Some(evidence), Some((context, _, _))) = (evidence.as_mut(), response_context)
         && let Err(mut error) = evidence.pasted(context, record)
     {
         *error.details_mut() = Some(serde_json::json!({
@@ -97,7 +102,7 @@ fn paste_prompt_file_observing(
         proof: "tmux-pane-digest-before-submit",
     };
     let submitted = (|| {
-        let mut represented_text = response_context.map(|(_, text)| text.to_owned());
+        let mut represented_text = response_context.map(|(_, text, _)| text.to_owned());
         if let Some(observe) = before_enter
             && let Some(rendered) = settle::settled_rendering(
                 || capture_visible_pane(tmux_bin, &target),
@@ -108,7 +113,7 @@ fn paste_prompt_file_observing(
         {
             represented_text = Some(rendered);
         }
-        if let Some((context, text)) = response_context
+        if let Some((context, text, _)) = response_context
             && record.agent == "claude"
         {
             let report = send_guard::placeholder::submit_after_empty(
@@ -159,7 +164,7 @@ fn paste_prompt_file_observing(
         }
         let mut enter = ProcessCommand::new(tmux_bin);
         enter.arg("send-keys").arg("-t").arg(&target).arg("Enter");
-        if let Some((context, _)) = response_context {
+        if let Some((context, _, _)) = response_context {
             send_guard::response::watch(
                 context,
                 record,
@@ -171,7 +176,7 @@ fn paste_prompt_file_observing(
             run_status(enter, "tmux send-keys")
         }
     })();
-    if let (Err(error), Some((context, _))) = (&submitted, response_context) {
+    if let (Err(error), Some((context, _, _))) = (&submitted, response_context) {
         post_paste::record_failure(context, record, error);
     }
     submitted?;
@@ -197,6 +202,7 @@ pub(crate) fn deliver_claude_structured_prompt_locked(
     text: &str,
     tmux_bin: &Path,
     before_paste: &dyn Fn() -> Result<(), CliError>,
+    request_id: Option<&str>,
 ) -> Result<ClaudePromptDelivery, CliError> {
     let pasting = std::cell::Cell::new(false);
     deliver_claude_structured_prompt_inner(
@@ -205,8 +211,8 @@ pub(crate) fn deliver_claude_structured_prompt_locked(
         expected_launch_id,
         text,
         tmux_bin,
-        before_paste,
-        &pasting,
+        (before_paste, &pasting),
+        request_id,
     )
     .map_err(|error| mark_not_sent_before_paste(error, pasting.get()))
 }
@@ -231,8 +237,8 @@ fn deliver_claude_structured_prompt_inner(
     expected_launch_id: &str,
     text: &str,
     tmux_bin: &Path,
-    before_paste: &dyn Fn() -> Result<(), CliError>,
-    pasting: &std::cell::Cell<bool>,
+    (before_paste, pasting): (&dyn Fn() -> Result<(), CliError>, &std::cell::Cell<bool>),
+    request_id: Option<&str>,
 ) -> Result<ClaudePromptDelivery, CliError> {
     let _record_lock = acquire_session_record_lock(context, id)?;
     let mut record = load_session_record(context, id)?;
@@ -310,7 +316,7 @@ fn deliver_claude_structured_prompt_inner(
         image_prompt
             .is_some()
             .then_some(&mut observe as &mut ComposerRendering<'_>),
-        Some((context, text)),
+        Some((context, text, request_id)),
         Some(&mut stranded_evidence),
     );
     let _ = fs::remove_file(&staged);

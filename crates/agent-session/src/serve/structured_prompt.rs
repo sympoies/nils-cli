@@ -8,6 +8,15 @@ mod interrupt;
 pub(super) fn routes() -> Router<Arc<ServeState>> {
     Router::new()
         .route("/sessions/{id}/prompt", post(structured_prompt_handler))
+        .route("/sessions/{id}/prompt/v2", post(prompt_receipts::submit))
+        .route(
+            "/sessions/{id}/prompt/v2/receipts/{request_id}",
+            get(prompt_receipts::lookup).post(prompt_receipts::settle::receipt_named_receipts),
+        )
+        .route(
+            "/sessions/{id}/prompt/v2/{request_id}/settle",
+            post(prompt_receipts::settle::handler),
+        )
         .route("/sessions/{id}/interrupt", post(interrupt::handler))
 }
 
@@ -259,6 +268,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
         let text = text.to_string();
         let tmux_bin = state.tmux_bin.clone();
         let paste_marker = marker.clone();
+        let request_id = keyed.map(|(_, request_id)| request_id.to_owned());
         let cache = state.tmux_cache.clone();
         let record = record.clone();
         match tokio::task::spawn_blocking(move || {
@@ -281,6 +291,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
                         })
                     })
                 },
+                request_id.as_deref(),
             )
         })
         .await
@@ -302,7 +313,14 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
         }
     };
 
-    finish_claude_ack(state, record, delivery, acknowledgement_wait).await
+    finish_claude_ack(
+        state,
+        record,
+        delivery,
+        acknowledgement_wait,
+        keyed.map(|(_, key)| key),
+    )
+    .await
 }
 
 pub(super) async fn finish_claude_ack(
@@ -310,6 +328,7 @@ pub(super) async fn finish_claude_ack(
     record: &SessionRecord,
     delivery: crate::prompt_delivery::ClaudePromptDelivery,
     acknowledgement_wait: Duration,
+    receipt_request_id: Option<&str>,
 ) -> Response {
     match claude_prompt_ack::await_claude_prompt_ack(
         state,
@@ -334,6 +353,12 @@ pub(super) async fn finish_claude_ack(
         // A prompt sent mid-turn starts no turn until the running one ends, but
         // Claude Code shows it queued; that is a delivery, not an unknown outcome.
         Ok(claude_prompt_ack::ClaudePromptAck::Queued) => {
+            if let Some(key) = receipt_request_id
+                && let Err(error) =
+                    prompt_receipts::evidence::remember_queue(&state.context, record, key)
+            {
+                return envelope_err(error);
+            }
             confirm_claude_stranded(state, record, delivery.stranded_evidence).await;
             return envelope_ok(json!({
                 "machine": state.machine,

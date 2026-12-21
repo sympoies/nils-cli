@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -301,12 +302,37 @@ pub(super) fn claimed_receipt(claim_path: &Path) -> Option<Receipt> {
         .map(|claim| claim.receipt)
 }
 
-pub(super) fn finish(claim: Claim, result: &ResultRecord) -> Result<(), CliError> {
+pub(super) fn finish(claim: Claim, result: &ResultRecord) -> Result<ResultRecord, CliError> {
     finish_at(&claim.path, result)
 }
 
-pub(super) fn finish_at(claim_path: &Path, result: &ResultRecord) -> Result<(), CliError> {
+pub(super) fn finish_at(
+    claim_path: &Path,
+    result: &ResultRecord,
+) -> Result<ResultRecord, CliError> {
     let destination = claim_path.with_extension("result");
+    let writer = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(claim_path.with_extension("result-lock"))
+        .map_err(persist_error)?;
+    // SAFETY: writer owns a valid descriptor until the result is durable.
+    if unsafe { libc::flock(writer.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(persist_error(io::Error::last_os_error()));
+    }
+    if let Some(current) = read(&destination)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<ResultRecord>(&bytes).ok())
+        && matches!(
+            current.receipt.outcome,
+            super::Outcome::Submitted | super::Outcome::CommandDispatched | super::Outcome::Refused
+        )
+    {
+        return Ok(current);
+    }
     let temporary = claim_path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let write = || -> io::Result<()> {
         let mut file = OpenOptions::new()
@@ -320,9 +346,9 @@ pub(super) fn finish_at(claim_path: &Path, result: &ResultRecord) -> Result<(), 
         fs::rename(&temporary, &destination)?;
         sync_parent(&destination)
     };
-    let result = write().map_err(persist_error);
+    let published = write().map_err(persist_error);
     let _ = fs::remove_file(&temporary);
-    result
+    published.map(|()| result.clone())
 }
 
 pub(super) fn confirmation_is_current(context: &CliContext, result: &ResultRecord) -> bool {
@@ -418,7 +444,7 @@ pub(super) fn publish_confirmed_by_client_id(
     .map(Some)
 }
 
-fn publish(
+pub(super) fn publish(
     context: &CliContext,
     result: &ResultRecord,
     history_turn_id: Option<String>,
@@ -434,7 +460,7 @@ fn publish(
         claim_payload(context, &result.receipt).and_then(|claim| claim.delivery_kind());
     confirmed.receipt.confirmation_diagnostic = None;
     confirmed.status = 200;
-    confirmed.queued = false;
+    confirmed.queued = matches!(proof, super::DeliveryProof::QueueSighting);
     confirmed.history_turn_id = history_turn_id;
     confirmed.history_session_id = history_session_id;
     confirmed.native_confirmation = None;
@@ -444,8 +470,75 @@ fn publish(
             path: path(context, &confirmed.receipt),
         },
         &confirmed,
-    )?;
-    Ok(confirmed)
+    )
+}
+
+/// Fence the original attempt and settlement across processes. The immutable
+/// claim is never replaced, so the kernel lock also releases on a crash.
+pub(super) fn lease(context: &CliContext, receipt: &Receipt) -> Result<Option<File>, CliError> {
+    let claim = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path(context, receipt))
+        .map_err(persist_error)?;
+    // SAFETY: claim owns the descriptor returned by open.
+    if unsafe { libc::flock(claim.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(claim));
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::WouldBlock {
+        Ok(None)
+    } else {
+        Err(persist_error(error))
+    }
+}
+
+pub(super) fn evidence_error() -> CliError {
+    persist_error("invalid claim evidence")
+}
+
+pub(super) fn read_evidence<T: serde::de::DeserializeOwned>(
+    context: &CliContext,
+    receipt: &Receipt,
+    extension: &str,
+) -> Option<T> {
+    claim_payload(context, receipt)?;
+    serde_json::from_slice(&read(&path(context, receipt).with_extension(extension)).ok()?).ok()
+}
+
+pub(super) fn write_evidence(
+    context: &CliContext,
+    receipt: &Receipt,
+    extension: &str,
+    evidence: &impl Serialize,
+) -> Result<(), CliError> {
+    claim_payload(context, receipt).ok_or_else(evidence_error)?;
+    let path = path(context, receipt).with_extension(extension);
+    let mut staged = tempfile::NamedTempFile::new_in(path.parent().expect("session directory"))
+        .map_err(persist_error)?;
+    staged
+        .write_all(&serde_json::to_vec(evidence).map_err(persist_error)?)
+        .and_then(|()| staged.as_file().sync_all())
+        .map_err(persist_error)?;
+    staged.persist_noclobber(&path).map_err(persist_error)?;
+    sync_parent(&path).map_err(persist_error)
+}
+
+pub(super) fn attempt_age(context: &CliContext, receipt: &Receipt) -> Option<std::time::Duration> {
+    let metadata = fs::symlink_metadata(path(context, receipt)).ok()?;
+    metadata.is_file().then_some(())?;
+    metadata.modified().ok()?.elapsed().ok()
+}
+
+pub(super) fn recovery_consumed(context: &CliContext, receipt: &Receipt) -> bool {
+    path(context, receipt)
+        .with_extension("recovery-enter")
+        .exists()
+}
+
+pub(super) fn consume_recovery(context: &CliContext, receipt: &Receipt) -> Result<(), CliError> {
+    write_evidence(context, receipt, "recovery-enter", &true)
 }
 
 #[cfg(test)]

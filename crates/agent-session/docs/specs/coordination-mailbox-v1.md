@@ -571,6 +571,11 @@ recipient incarnation, including remote deliveries and carried guidance.
 Migrated timestamps are recovered from those records; existing upper bounds and original attempted
 timestamps are retained.
 
+Before a newer Claude text wake, the daemon can settle the preceding unknown
+wake if the composer still holds that generation's exact claimed text. The
+daemon can issue one recovery Enter on the original runtime and retains the
+generation fence across restart. A foreign draft continues to defer the wake.
+
 Claude native mailbox wakes stay queued while awaiting authenticated receiver
 authorization. The generation is claimed under the session lock after authorization
 and before notice text is released; an authorization timeout leaves it queued for

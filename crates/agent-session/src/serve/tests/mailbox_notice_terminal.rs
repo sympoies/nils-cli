@@ -543,3 +543,34 @@ async fn mailbox_notice_unbound_terminal_codex_draft_refusal_keeps_retrying() {
     assert_eq!(receipt["last_reason"], "provider-not-ready", "{receipt}");
     fixture.assert_no_input("operator partial draft");
 }
+
+#[tokio::test]
+async fn settle_mailbox_owned_wake_before_pasting_the_next_generation() {
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
+    let fixture = WakeFixture::new(AgentKind::Claude).await;
+    let root = fixture.temp.path();
+    configuration_fallback::bind_idle(&fixture);
+    fs::remove_file(root.join("emit-transcript-after-enter")).unwrap();
+    for marker in ["swallow-every-enter", "ignore-clear"] {
+        fs::write(root.join(marker), "").unwrap();
+    }
+    drain_coordination_notifications(fixture.state.clone()).await;
+    let first = notification_fixture(root);
+    assert_eq!(first["state"], "attempt_unknown", "{first}");
+    assert!(!fs::read_to_string(root.join("composer")).unwrap().is_empty());
+
+    for marker in ["swallow-every-enter", "ignore-clear"] {
+        fs::remove_file(root.join(marker)).unwrap();
+    }
+    fs::write(root.join("emit-transcript-after-enter"), "").unwrap();
+    let alpha = load_session_record(&fixture.state.context, "alpha").unwrap();
+    let capability = provision_ready_coordination_fixture(&fixture.state.context, &alpha);
+    send_notification_fixture(&fixture.state, &capability, "settle-next-generation").await;
+    drain_coordination_notifications(fixture.state.clone()).await;
+    let second = notification_fixture(root);
+    assert_eq!(second["attempted_generation"], 2, "{second}");
+    assert_eq!(second["state"], "prompt_submitted", "{second}");
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    assert_eq!(calls.lines().filter(|line| line.contains("paste-buffer")).count(), 2);
+}

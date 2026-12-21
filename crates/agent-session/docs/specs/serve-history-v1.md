@@ -119,17 +119,16 @@ the item's own text and `created_at` timestamp.
 Mailbox reads and acknowledgements add a second, display-only kind of `role: "notice"`
 message to the same pages; see [Mailbox read events v1](mailbox-read-events-v1.md).
 
-These messages are not human input: consumers exclude them from outbox
-acknowledgment, last-user previews, stuck/pending reconciliation, unread/attention
-signals and automatic title input. This does not establish a human
-`prompt_request` association for Claude or change ordinary last-prompt,
-compaction, sidechain or incremental semantic-memory selection.
+Consumers treat mailbox notices as display-only and exclude them from outbox
+acknowledgment, last-user previews, stuck or pending reconciliation, unread
+signals, and automatic title input. Compaction and sidechain selection keep
+their existing row classifications.
 
-Codex user messages may include an optional `prompt_request` object with `request_id`, `session_id`, and
-`session_incarnation` when the daemon can join the provider's accepted turn identifier to a keyed
-receipt. These values match the receipt API; the provider identifier itself is not exposed. Claude
-messages omit this object until a provider-native association is established. Clients must treat absence
-as unbound and must not infer a match from adjacent or identical text.
+Codex user messages and Claude user turns confirmed by transcript can include
+`prompt_request` with `request_id`, `session_id`, and `session_incarnation`.
+These fields match the keyed receipt. Clients use the projected association
+to bind a message to an attempt. The provider turn identifier stays private.
+An absent association leaves the message unbound.
 
 A busy-session shell-escape command is first recorded as a queue enqueue, which is not a row. The
 `<bash-input>` row it later produces is a `shell_command` row; the enqueue stays a known gap of the

@@ -4,12 +4,14 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 mod client_message;
+pub(crate) mod evidence;
 pub(in crate::serve) mod idle_boundary;
 #[cfg(test)]
 mod idle_failure_tests;
 pub(crate) mod owner_commands;
 mod reconcile;
 pub(crate) mod reply_delivery;
+pub(super) mod settle;
 mod store;
 mod terminal;
 pub(in crate::serve) mod waiting;
@@ -344,7 +346,7 @@ pub(super) async fn submit(
         let result = waiting::saturated(receipt);
         let persisted = result.clone();
         return match tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await {
-            Ok(Ok(())) => result.response(&state.machine),
+            Ok(Ok(published)) => published.response(&state.machine),
             // Never acknowledge a terminal result that lookup cannot recover.
             _ => ResultRecord::unknown(result.receipt).response(&state.machine),
         };
@@ -363,6 +365,10 @@ async fn run_claimed(
     _slot: waiting::Slot,
 ) -> Response {
     let receipt = claim.receipt.clone();
+    let _lease = match store::lease(&state.context, &receipt) {
+        Ok(Some(lease)) => lease,
+        _ => return ResultRecord::unknown(receipt).response(&state.machine),
+    };
     let mut attempt = waiting::AttemptGuard::new(&state.context, receipt.clone());
     let proof = Arc::new(Mutex::new(None));
     let agy_baseline = {
@@ -394,12 +400,12 @@ async fn run_claimed(
     let persisted = result.clone();
     let published = tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await;
     match published {
-        Ok(Ok(())) => {
+        Ok(Ok(published)) => {
             attempt.published();
-            if result.history_turn_id.is_some() {
+            if published.history_turn_id.is_some() {
                 state.history_catalog.invalidate();
             }
-            result.response(&state.machine)
+            published.response(&state.machine)
         }
         // The claim stays consumed even when publishing a result fails. Never
         // acknowledge a terminal result that lookup cannot durably recover.
@@ -597,12 +603,16 @@ async fn dispatch_observing(
         claude_structured_prompt: record.agent == "claude" && owner_command.is_none(),
         client_message_id,
         expected_idle_ready_boundary,
+        receipt_request_id: body
+            .request_id
+            .filter(|_| proof.is_some() && record.agent == "claude" && owner_command.is_none()),
         ..Default::default()
     };
     let context = state.context.clone();
     let observed_proof = proof.clone();
     let cache = state.tmux_cache.clone();
     let tmux = state.tmux_bin.clone();
+    let receipt_request_id = args.guards.receipt_request_id.clone();
     let dispatch_record = record.clone();
     match tokio::task::spawn_blocking(move || {
         tmux_cache::admit(&tmux, &dispatch_record)?;
@@ -632,6 +642,7 @@ async fn dispatch_observing(
                     .take()
                     .expect("Claude acknowledgement baseline"),
                 CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
+                receipt_request_id.as_deref(),
             )
             .await
         }

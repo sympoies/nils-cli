@@ -99,6 +99,7 @@ fn deliver(
         text,
         tmux,
         &|| Ok(()),
+        None,
     );
     (state.context.clone(), delivered)
 }

@@ -1406,11 +1406,6 @@ fn router(state: Arc<ServeState>) -> Router {
         .route("/sessions/{id}/buffer", get(buffer_handler))
         .route("/sessions/{id}/send", post(tmux_cache::send_handler))
         .merge(structured_prompt::routes())
-        .route("/sessions/{id}/prompt/v2", post(prompt_receipts::submit))
-        .route(
-            "/sessions/{id}/prompt/v2/receipts/{request_id}",
-            get(prompt_receipts::lookup),
-        )
         .route("/sessions/{id}/resume", post(resume_handler))
         .route("/sessions/{id}/archive", post(archive_handler))
         .route("/sessions/{id}/maintenance", get(maintenance_handler))

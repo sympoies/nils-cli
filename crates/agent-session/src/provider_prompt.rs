@@ -21,6 +21,7 @@ pub(crate) use query_sources::QuerySources;
 mod notice_observation;
 pub(crate) use notice_observation::notice_observed_after;
 mod preview;
+pub(crate) mod receipt_transcript;
 pub(crate) mod row_classes;
 use preview::PreviewMessages;
 pub(crate) use preview::{LastMessage, SessionPreviews, claude_assistant_text};

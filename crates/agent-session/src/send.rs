@@ -805,6 +805,17 @@ fn guarded(
                         stranded_evidence: None,
                     });
                 }
+                if let Some(stranded) = &stranded {
+                    if let Some(key) = &args.guards.receipt_request_id {
+                        crate::serve::prompt_receipts::evidence::capture_claude(
+                            context, &record, key, stranded,
+                        )?;
+                    } else if let Some(candidate) = text_wake {
+                        crate::serve::prompt_receipts::evidence::capture_mailbox(
+                            context, &record, candidate, stranded, text,
+                        )?;
+                    }
+                }
                 input_origin::record(
                     context,
                     &record,
@@ -1001,6 +1012,11 @@ fn guarded(
     record.updated_at = ZonedDateTime::now().timestamp().to_string();
     write_session_record(context, &record)?;
     delivery.record_updated_at(&record);
+    if let Some(key) = &args.guards.receipt_request_id
+        && submission.is_some_and(|report| report.outcome == send_submit::SubmitOutcome::Queued)
+    {
+        crate::serve::prompt_receipts::evidence::remember_queue(context, &record, key)?;
+    }
     if let Some(report) = submission
         && !command_ui.get()
         && ((report.outcome == send_submit::SubmitOutcome::Stuck && !unobserved_enter.get())

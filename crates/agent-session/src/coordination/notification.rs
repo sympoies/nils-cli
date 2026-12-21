@@ -1247,6 +1247,55 @@ fn hex_bytes(bytes: &[u8]) -> String {
     value
 }
 
+/// A newer generation can be queued while the last Claude text wake remains
+/// unresolved. Its generation and attempted bytes still belong to the old
+/// claim until the newer candidate completes its own admission.
+pub(crate) fn previous_text_wake(
+    context: &CliContext,
+    next: &NotificationCandidate,
+) -> Result<Option<NotificationCandidate>, CliError> {
+    let locked = super::lock_registry(context)?;
+    Ok(locked
+        .registry
+        .notifications
+        .get(&receipt_key(
+            &next.target_session_id,
+            &next.target_incarnation,
+        ))
+        .filter(|receipt| {
+            receipt.state == "queued"
+                && receipt.generation == next.generation
+                && receipt.attempted_generation < next.generation
+                && receipt.attempted_generation > receipt.notified_generation
+                && receipt.attempted_prompt_format.as_deref() == Some("mailbox-text-wake.v1")
+        })
+        .map(attempted_candidate))
+}
+
+pub(crate) fn mark_recovered_text_wake(
+    context: &CliContext,
+    previous: &NotificationCandidate,
+) -> Result<bool, CliError> {
+    update_attempt(context, |registry, now| {
+        let Some(receipt) = registry.notifications.get_mut(&receipt_key(
+            &previous.target_session_id,
+            &previous.target_incarnation,
+        )) else {
+            return false;
+        };
+        if receipt.state != "queued"
+            || !matches_observed_attempt(receipt, previous)
+            || receipt.attempted_generation <= receipt.notified_generation
+        {
+            return false;
+        }
+        receipt.notified_generation = previous.generation;
+        receipt.notified_message_ids = receipt.attempted_message_ids.clone();
+        receipt.record_attempt(previous.generation, "prompt-accepted", now);
+        true
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;

@@ -472,6 +472,27 @@ the contract below describes implemented behavior.
   terminal send through this route because transport and busy failures can leave provider-delivery
   outcome unknown. Incarnation conflict and outcome-unknown handling retain the rules above.
 
+## Settle a prompt receipt
+
+Send `POST /sessions/{id}/prompt/v2/{request_id}/settle?expected_session_incarnation=launch-id`
+with the prompt route's bearer credential. Use the original key and current
+incarnation. A stale incarnation returns HTTP 409 `session-incarnation-conflict`.
+Receipt lookup remains available for historical incarnations.
+
+Settlement reconciles the durable claim first and returns any completed result.
+Claude transcript confirmation requires a whole user turn after the pre-paste
+baseline and reports `delivery_proof: transcript_match`. For Claude, if the
+composer holds the exact claimed payload and the original turn baseline still
+holds, settle can press Enter once and await acknowledgement. The recovery key
+is consumed durably before Enter. A foreign draft returns `unknown` with
+`composer-not-empty` and stays in the composer.
+
+After at least 30 seconds of verified idle, an empty input channel with no
+delivery evidence or queue sighting can settle as `refused` with
+`prompt-not-delivered`. Codex and agy use reconciliation and the idle
+non-delivery check. Settlement uses the original claim throughout and
+never pastes or sends a new provider request.
+
 ## Idle-ready boundary
 
 A queue client uses the session list's `idle_ready_boundary.token` and exact
