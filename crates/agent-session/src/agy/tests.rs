@@ -200,6 +200,12 @@ fn serve_refuses_agy_import_by_provider_resume_id() {
 }
 
 #[test]
+fn ready_line_reports_the_session_mode() {
+    assert_eq!(ready_line("plan"), "agy ACP ready (read-only), mode plan");
+    assert_eq!(ready_line("default"), "agy ACP ready, mode default");
+}
+
+#[test]
 fn managed_launch_reconnects_to_one_bridge_and_fences_oversized_provider_frames() {
     let lock = GlobalStateLock::new();
     let (dir, tmux_socket) = nils_test_support::short_socket_path("tmux.sock");
@@ -393,7 +399,7 @@ exec cat
         &crate::managed_tmux_pane_target(&record.tmux_session),
     )
     .unwrap();
-    assert!(capture.contains("agy ACP ready (read-only), mode default"));
+    assert!(capture.contains("agy ACP ready, mode default"));
     assert!(!capture.contains("private-stderr-marker"));
     assert!(!capture.contains("private-acp-marker"));
     assert!(!capture.contains("private-attach-input"));
