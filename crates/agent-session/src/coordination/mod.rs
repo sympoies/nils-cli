@@ -745,9 +745,10 @@ pub(crate) fn mark_notification_known_failure(
     context: &CliContext,
     candidate: &NotificationCandidate,
     reason: &str,
+    detail: Option<&str>,
     retry_after_seconds: i64,
 ) -> Result<bool, CliError> {
-    notification::mark_known_failure(context, candidate, reason, retry_after_seconds)
+    notification::mark_known_failure(context, candidate, reason, detail, retry_after_seconds)
 }
 
 pub(crate) fn mark_notification_unknown(

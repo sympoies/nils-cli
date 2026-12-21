@@ -238,9 +238,14 @@ and structured prompts. The bridge loop is the only writer of the child. It
 opens a turn only while idle, so a concurrent second sender is refused as busy
 before any write, because the provider does not refuse two writers
 (capability inventory row 9). The send is confirmed by the
-first provider work of its turn within the send budget. A refusal before the
-write leaves the claim reusable. A write without that evidence keeps the
-consumed claim and reports `send-native-unconfirmed`.
+first provider work of its turn within the send budget.
+
+A pre-write refusal leaves the claim reusable. A write without evidence keeps the
+consumed claim and reports `send-native-unconfirmed` on timeout or lost
+confirmation. When a correlated terminal response arrives without provider
+work the result is `agy-no-provider-work`. An echo of the user's text, an
+empty text chunk and a stop reason alone cannot confirm submission. The
+activity journal can still show a completed turn with zero denials.
 
 Route wakes from [mailbox dispatch](../../src/serve/terminal_notification/mailbox_dispatch.rs)
 through the same guarded ACP send. Reuse recipient-incarnation checks,
@@ -249,14 +254,22 @@ coalescing, generation and receipt policies, and the
 Defer while the recipient is busy, needs input or has uncertain readiness.
 Resolve ambiguous dispatches through the claimed generation's receipt.
 
-The wake is the existing one-line text wake, the only wake form agy accepts,
-and it rides the guarded send above: the bridge loop stays the only writer,
-and the idempotency key `mailbox-<incarnation>-<generation>` makes a
-generation wake at most once. A refusal before the write releases the claim
-and defers the generation. A write without provider evidence keeps the
-consumed claim, marks the attempt unknown and is never replayed. The
-recipient reads its inbox with a command the
-[approval policy](#approval-policy) approves during the wake's turn.
+For a dispatched author, the launch prompt starts one turn. After
+`end_turn`, an eligible mailbox generation starts a new `session/prompt`
+with a fresh request ID on the same conversation. The bridge remains the
+only writer. The idempotency key `mailbox-<incarnation>-<generation>`
+allows at most one submission per generation. A proven pre-write refusal
+releases the claim for retry. A write without evidence of work keeps the
+claim as `attempt_unknown` and is never replayed.
+
+The ACP wake names the trusted executable and recipient in both the
+`message inbox` and `message show` commands. Use the inbox IDs to read
+unread bodies, verify sender and scope, continue the authorized assignment
+and reply with the revision from `show`. The [approval policy](#approval-policy)
+applies to every command. Prompt submission, a read revision and a delivery
+handoff are separate observations. The dispatcher should check the receipt
+and outstanding work before requesting another turn. There is no automatic
+loop after a terminal response.
 [Mailbox notification contract](coordination-mailbox-v1.md#notification-ownership).
 
 For cross-machine dispatch, start agy from the dispatcher's authenticated

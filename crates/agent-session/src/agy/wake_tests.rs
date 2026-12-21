@@ -37,12 +37,17 @@ while IFS= read -r line; do
       id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
       printf '%s\n' "$line" >> prompts
       [ -f silent ] && continue
+      if [ -f no-work ]; then
+        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"echo"}}}}'
+        printf '%s\n' '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"end_turn"}}'
+        continue
+      fi
       if [ -f permission-request ]; then
         printf '%s\n' "$(cat permission-request)"
         IFS= read -r reply || exit 32
         printf '%s\n' "$reply" >> replies
       fi
-      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk"}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}}}'
       owner=$$
       (
         while [ ! -f finish ]; do kill -0 $owner 2>/dev/null || exit; sleep 0.05; done
@@ -145,7 +150,7 @@ fn an_eligible_generation_wakes_the_idle_recipient_once_without_the_body() {
     assert_eq!(receipt(&h)["state"], "prompt_submitted");
     let sent = prompts(&h);
     assert_eq!(sent.len(), 1);
-    let expected = candidate.text_wake_prompt().expect("trusted helper");
+    let expected = candidate.agy_wake_prompt().expect("trusted helper");
     assert!(sent[0].contains(&serde_json::to_string(&expected).unwrap()));
     assert!(!sent[0].contains(BODY));
     h.wait_phase("agy-wake", "working");
@@ -154,6 +159,110 @@ fn an_eligible_generation_wakes_the_idle_recipient_once_without_the_body() {
     h.wait_phase("agy-wake", "waiting");
     assert_eq!(wake(&h, "agy-wake", &candidate), Outcome::Deferred);
     assert_eq!(prompts(&h).len(), 1);
+}
+
+#[test]
+fn an_empty_end_turn_after_launch_is_not_a_successful_mail_wake() {
+    let h = harness();
+    let id = "agy-wake";
+    h.start_with(id, &["finish"]);
+    h.wait_file("prompts");
+    h.wait_phase(id, "waiting");
+    h.touch("no-work");
+    let candidate = queue_wake(&h, id);
+    let outcome = wake(&h, id, &candidate);
+    let frames: Vec<Value> = prompts(&h)
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 2);
+    assert_ne!(frames[0]["id"], frames[1]["id"]);
+    assert_eq!(
+        frames[0]["params"]["sessionId"],
+        frames[1]["params"]["sessionId"]
+    );
+    let text = frames[1]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(text.contains(" message inbox --session agy-wake "));
+    assert!(!text.contains(BODY));
+    assert_eq!(outcome, Outcome::Retained);
+    assert_eq!(receipt(&h)["state"], "attempt_unknown");
+    assert_eq!(receipt(&h)["last_reason"], "agy-no-provider-work");
+    assert!(
+        crate::coordination::pending_notifications(&h.context)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(prompts(&h).len(), 2);
+}
+
+#[test]
+fn a_post_claim_bridge_refusal_keeps_the_reason_and_releases_the_generation() {
+    let h = harness();
+    h.start_with("agy-wake", &["finish"]);
+    h.wait_file("prompts");
+    h.wait_phase("agy-wake", "waiting");
+    let candidate = queue_wake(&h, "agy-wake");
+    let path = h.home().join(".gemini/antigravity-cli/settings.json");
+    fs::write(path, br#"{"useG1Credits":true}"#).unwrap();
+    assert_eq!(wake(&h, "agy-wake", &candidate), Outcome::Deferred);
+    assert_eq!(prompts(&h).len(), 1);
+    let status = receipt(&h);
+    assert_eq!(status["state"], "queued");
+    assert_eq!(status["attempted_generation"], 1);
+    assert_eq!(status["last_reason_detail"], "agy-bridge-unavailable");
+    assert_eq!(
+        status["attempt_history"][0]["reason_detail"],
+        "agy-bridge-unavailable"
+    );
+}
+
+#[test]
+fn an_active_operation_defers_before_claim_with_the_blocking_condition() {
+    let h = harness();
+    h.start_idle("agy-wake");
+    let candidate = queue_wake(&h, "agy-wake");
+    let path = registry_path(&h);
+    let mut registry: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    registry["operations"] = json!([{
+        "schema_version":"agent-session.operation-lease.v1", "lease_id":"fixture",
+        "session_id":"agy-wake", "session_incarnation":candidate.target_incarnation,
+        "claim_id":"claim", "claim_revision":1, "operation":"edit", "targets":[],
+        "state":"active", "revision":1, "started_at":"2030-01-01T00:00:00Z",
+        "expires_at":"2100-01-01T00:00:00Z", "expires_at_epoch":4102444800_i64,
+        "execution_token_digest":"synthetic"
+    }]);
+    fs::write(path, serde_json::to_vec(&registry).unwrap()).unwrap();
+    assert_eq!(wake(&h, "agy-wake", &candidate), Outcome::Deferred);
+    assert!(prompts(&h).is_empty());
+    let status = receipt(&h);
+    assert_eq!(status["attempted_generation"], 0);
+    assert_eq!(
+        status["last_reason"],
+        "recipient-coordination-not-quiescent"
+    );
+    assert_eq!(status["last_reason_detail"], "active-operation");
+}
+
+#[test]
+fn provider_mismatch_precedes_unavailable_generation_evidence() {
+    let h = harness();
+    let id = "agy-wake";
+    h.start_idle(id);
+    let mut record = crate::load_session_record(&h.context, id).unwrap();
+    let candidate = queue_wake(&h, id);
+    record.provider_resume.as_mut().unwrap().session_id =
+        "00000000-0000-4000-8000-000000000000".into();
+    let path = registry_path(&h);
+    let mut registry: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    registry["brokers"][id]["state"] = json!("stopped");
+    fs::write(path, serde_json::to_vec(&registry).unwrap()).unwrap();
+    assert_eq!(
+        attempt(&h.context, &h.tmux.0, &record, &candidate, 1),
+        Outcome::Deferred
+    );
+    assert_eq!(receipt(&h)["last_reason_detail"], "send-identity-mismatch");
+    assert_eq!(receipt(&h)["attempted_generation"], 0);
+    assert!(prompts(&h).is_empty());
 }
 
 #[test]

@@ -182,6 +182,7 @@ async fn idle_permission_queue_is_refused_queue_before_a_prompt() {
                 .try_send(crate::agy::turn::Command::Send {
                     text: "fixture".into(),
                     reply,
+                    finished: oneshot::channel().1,
                 })
                 .unwrap();
         }
