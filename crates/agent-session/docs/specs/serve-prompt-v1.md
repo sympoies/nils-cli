@@ -137,16 +137,18 @@ the contract below describes implemented behavior.
 
   After empty admission and a completed Claude text paste, both prompt routes
   inspect the physical and joined composer before Enter. Visible conflicting
-  input, a confirmation control or an opaque paste marker blocks Enter. When
-  the composer cannot be read, the first Enter may proceed once. A retry
-  requires the exact paste. Guarded delivery rechecks identity and idle state
-  before each Enter. A change in identity blocks the key even when the
+  input or a confirmation control blocks Enter. A lone paste marker must match
+  the joined read and pass the [ownership proof](send-v1.md#claude-submitted-paste-ownership)
+  before each Enter. Mixed, changed or unproven markers block the key. When
+  the composer cannot be read and no marker was observed, the first Enter may
+  proceed once. A retry requires the exact paste or the same proven marker.
+  Guarded delivery rechecks identity and idle state before each Enter.
+  A change in identity blocks the key even when the
   composer is unreadable.
 
   A Claude text prompt requires a new provider turn or matching queue evidence
   for a submitted receipt. A cleared pane or a stopped runtime alone leaves
-  delivery unknown. The direct route can clear a lone opaque marker only after
-  the [ownership proof](send-v1.md#claude-submitted-paste-ownership).
+  delivery unknown. Cleanup repeats the ownership proof before removing a marker.
   Image labels and initial creation prompts keep their separate handling.
 
   The direct Claude route sends prompt text in a bracketed paste. An existing
@@ -216,9 +218,9 @@ the contract below describes implemented behavior.
 
   A Claude prompt that failed before it was pasted is `refused` with the
   original error code, never `unknown`. It was not sent and may be retried. A
-  direct text paste that collapses into an owned marker can also be `refused`
-  if Enter was withheld and cleanup verified the empty composer. Once Enter
-  could have reached Claude, cleanup alone leaves delivery `unknown`. The daemon logs one
+  text paste on either route can also be `refused` if Enter was withheld and
+  cleanup verified the empty composer. Once Enter could have reached Claude,
+  cleanup alone leaves delivery `unknown`. The daemon logs one
   line per non-success keyed attempt with request id, status and error code
   (no prompt text).
 
@@ -386,8 +388,8 @@ the contract below describes implemented behavior.
   Keyed receipts retain optional `composer_cleanup` with `cleared`
   (boolean) and `remaining_input` (`empty`, `pasted_text`, `different_text`, or
   `unobservable`). This reports residue without exposing composer contents;
-  failed cleanup must not be treated as an empty composer. Cleanup does not
-  prove non-dispatch: the receipt remains `unknown`, the key stays consumed,
+  failed cleanup must not be treated as an empty composer. After any Enter
+  attempt the receipt remains `unknown` without delivery proof, the key stays consumed,
   and clients reconcile that key instead of blindly resending. All guarded
   pre-delivery observation refusals return HTTP 409: positive busy observations
   use `busy`; identity, unsupported-observation, timeout and unobservable
@@ -396,7 +398,7 @@ the contract below describes implemented behavior.
   completes without a confirmed submission; these outcomes do not prove
   non-delivery and are never safe refusals.
 
-  A `refused` receipt proves no provider dispatch/paste. Refusals, including
+  A `refused` receipt proves no provider dispatch. Refusals, including
   `busy`, are terminal for that key. After a definite refusal and refreshed
   session state, a client may mint a new attempt ID for the same outbox item.
   Unknown attempts retain their original key and use lookup; clients MUST NOT

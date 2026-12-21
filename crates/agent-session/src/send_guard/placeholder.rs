@@ -166,6 +166,8 @@ pub(crate) fn submit_after_empty(
                     physical.borrow().as_deref(),
                     text,
                     !attempted,
+                    &mut known.borrow_mut(),
+                    |label| !changed.get() && navigation.prove(label),
                 )?;
                 unobserved_enter.set(!verified);
                 attempted = true;
@@ -277,13 +279,8 @@ pub(crate) fn submit_after_empty(
         known.or_else(|| observe(record, tmux, Instant::now() + Duration::from_millis(2500)));
     if let Some(label) = known {
         let mut error = report_failure(context, record, tmux, text, failure, Some(&label));
-        if structured_text
-            && !attempted
-            && let Some(details) = error.details_mut()
-            && details["cleared"] == true
-            && details["remaining_input"] == "empty"
-        {
-            details["not_sent"] = json!(true);
+        if structured_text && !attempted {
+            mark_cleared_before_enter(&mut error);
         }
         return Err(error);
     }
@@ -293,6 +290,15 @@ pub(crate) fn submit_after_empty(
     details["cleared"] = json!(false);
     details["remaining_input"] = json!("unobservable");
     Err(error)
+}
+
+pub(crate) fn mark_cleared_before_enter(error: &mut CliError) {
+    if let Some(details) = error.details_mut()
+        && details["cleared"] == true
+        && details["remaining_input"] == "empty"
+    {
+        details["not_sent"] = json!(true);
+    }
 }
 
 struct Navigation<'a> {

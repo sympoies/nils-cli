@@ -33,9 +33,8 @@ pub(super) fn nothing_sent(details: &Value) -> bool {
 
 pub(super) fn failure(error: CliError) -> Response {
     let details = error.details().cloned().unwrap_or(Value::Null);
-    let before_delivery = nothing_sent(&details);
-    // Cleanup proves what remains in the composer, not that a provider did
-    // nothing. Post-paste attempts remain unknown and keep their original key.
+    // Only the send path knows whether cleanup preceded every Enter attempt.
+    let before_delivery = nothing_sent(&details) || details["not_sent"] == true;
     let code = if before_delivery {
         error.code()
     } else {

@@ -850,6 +850,7 @@ fn guarded(
     // Mixed-prefix recovery needs an exact-paste observation before a conflict.
     let mut observed_paste = false;
     let mut owned_placeholder = None;
+    let mut first_enter = true;
     let command_ui = Cell::new(false);
     let unobserved_enter = Cell::new(false);
     // From here the pasted text sits in the input: a refusal must report it.
@@ -867,7 +868,6 @@ fn guarded(
             } else {
                 send_submit::probe(text)
             };
-            let mut first_enter = true;
             let physical_before_enter = RefCell::new(None::<String>);
             let mut press_enter = || {
                 manual_input.arm(context, &record)?;
@@ -876,6 +876,7 @@ fn guarded(
                         text,
                         physical_before_enter.borrow().as_deref(),
                         first_enter,
+                        &mut owned_placeholder,
                     )?;
                     unobserved_enter.set(!verified);
                     verified
@@ -958,12 +959,19 @@ fn guarded(
     let submission = match (after_paste(), literal) {
         (Ok(submission), _) => submission,
         (Err(error), Some(text)) => {
-            return Err(admission.report_owned_input(
+            let mut error = admission.report_owned_input(
                 error,
                 text,
                 observed_paste,
                 owned_placeholder.as_deref(),
-            ));
+            );
+            if args.guards.claude_structured_prompt
+                && first_enter
+                && args.keys == [SpecialKey::Enter]
+            {
+                send_guard::placeholder::mark_cleared_before_enter(&mut error);
+            }
+            return Err(error);
         }
         (Err(error), None) => return Err(error),
     };

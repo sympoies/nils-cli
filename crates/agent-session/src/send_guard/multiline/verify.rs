@@ -23,8 +23,13 @@ pub(crate) fn verify_claude_before_enter(
     physical: Option<&str>,
     pasted: &str,
     first_enter: bool,
+    known: &mut Option<String>,
+    prove_placeholder: impl FnOnce(&str) -> bool,
 ) -> Result<bool, CliError> {
-    use send_submit::{claude_composer_has_dialog, composer_holds, has_claude_paste_placeholder};
+    use send_submit::{
+        claude_composer_has_dialog, claude_paste_placeholder, composer_holds,
+        has_claude_paste_placeholder,
+    };
 
     let mismatch = || {
         CliError::runtime(
@@ -33,12 +38,25 @@ pub(crate) fn verify_claude_before_enter(
             None,
         )
     };
-    if physical
-        .into_iter()
-        .chain(joined)
-        .any(|pane| claude_composer_has_dialog(pane) || has_claude_paste_placeholder(pane))
-    {
+    let panes = physical.into_iter().chain(joined);
+    if panes.clone().any(claude_composer_has_dialog) {
         return Err(mismatch());
+    }
+    if known.is_some() || panes.clone().any(has_claude_paste_placeholder) {
+        // A marker is never an unreadable paste. Bind its label across reads
+        // and retries, then prove the complete atomic input before each Enter.
+        let label = joined
+            .and_then(claude_paste_placeholder)
+            .ok_or_else(mismatch)?;
+        if known.as_ref().is_some_and(|before| before != &label)
+            || physical.is_some_and(|pane| claude_paste_placeholder(pane).as_ref() != Some(&label))
+        {
+            return Err(mismatch());
+        }
+        *known = Some(label.clone());
+        return prove_placeholder(&label)
+            .then_some(true)
+            .ok_or_else(mismatch);
     }
     let conflicts = |input: &str, multiple_rows| {
         !input.is_empty()
@@ -104,6 +122,7 @@ impl crate::send_guard::Admission<'_> {
         pasted: &str,
         physical: Option<&str>,
         first_enter: bool,
+        known: &mut Option<String>,
     ) -> Result<bool, CliError> {
         let stage = "submit";
         let boundary = if self.args.expected_idle_ready_boundary.is_some() {
@@ -126,8 +145,15 @@ impl crate::send_guard::Admission<'_> {
             &format!("{}:0.0", self.record.tmux_session),
             self.timeout(stage)?,
         );
-        let verified = verify_claude_before_enter(joined.as_deref(), physical, pasted, first_enter)
-            .map_err(|error| self.refusal(error.code(), error.message(), "composer", stage))?;
+        let verified = verify_claude_before_enter(
+            joined.as_deref(),
+            physical,
+            pasted,
+            first_enter,
+            known,
+            |label| self.prove_placeholder(label),
+        )
+        .map_err(|error| self.refusal(error.code(), error.message(), "composer", stage))?;
         if verified && let Some(error) = boundary {
             return Err(error);
         }

@@ -84,6 +84,10 @@ fn event(root: &std::path::Path, event_id: &str, kind: &str, turn: &str) {
 }
 
 fn submit(fixture: &Fixture, require_idle: bool, hook: bool) -> (u16, Value) {
+    submit_text(fixture, require_idle, hook, TEXT)
+}
+
+fn submit_text(fixture: &Fixture, require_idle: bool, hook: bool, text: &str) -> (u16, Value) {
     let root = fixture.root();
     let state = root.join("state");
     let endpoint = state.join("coordination/daemon-endpoint.json");
@@ -134,7 +138,7 @@ fn submit(fixture: &Fixture, require_idle: bool, hook: bool) -> (u16, Value) {
             .post(format!("{url}{PROMPT}"))
             .bearer_auth(TOKEN)
             .json(&json!({
-                "text": TEXT,
+                "text": text,
                 "expected_session_incarnation": "runtime-one",
                 "request_id": "composer-attempt",
                 "require_idle": require_idle,
@@ -212,6 +216,43 @@ fn wrapped_owner_edit_with_failed_join_withholds_enter() {
             format!("{TEXT} user addition")
         );
         assert!(status >= 400, "{response}");
+    }
+}
+
+#[test]
+fn owned_marker_submits_long_prompt_once_with_hook() {
+    let mut outcomes = Vec::new();
+    for require_idle in [false, true] {
+        let fixture = fixture(&["collapse-paste"], None);
+        let (status, response) = submit_text(&fixture, require_idle, true, &"x".repeat(801));
+        let receipt = &response["data"]["receipt"];
+        outcomes.push((
+            status,
+            enter_count(&fixture),
+            receipt["outcome"].clone(),
+            receipt["delivery_proof"].clone(),
+        ));
+    }
+    assert_eq!(
+        outcomes,
+        vec![(200, 1, json!("submitted"), json!("hook_turn")); 2]
+    );
+}
+
+#[test]
+fn owned_marker_without_joined_confirmation_is_refused_after_cleanup() {
+    for require_idle in [false, true] {
+        let fixture = fixture(&["collapse-paste", "fail-joined-after-paste"], None);
+        let (status, response) = submit_text(&fixture, require_idle, false, &"x".repeat(801));
+        assert_eq!(enter_count(&fixture), 0, "{response}");
+        assert_eq!(status, if require_idle { 409 } else { 500 }, "{response}");
+        let receipt = &response["error"]["details"]["receipt"];
+        assert_eq!(
+            receipt["composer_cleanup"],
+            json!({"cleared":true,"remaining_input":"empty"}),
+            "{response}"
+        );
+        assert_eq!(receipt["outcome"], "refused", "{response}");
     }
 }
 

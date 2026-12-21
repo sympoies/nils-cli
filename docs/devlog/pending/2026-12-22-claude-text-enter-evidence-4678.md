@@ -7,6 +7,8 @@
   single Enter. A turn or matching queue observation confirms submission.
   Unknown delivery returns HTTP 409 on the guarded route and 500 on the direct
   route.
+- Both routes prove ownership of a lone collapsed paste before each Enter.
+  Verified cleanup before any Enter yields a refusal.
 
 ### Why / context
 
@@ -15,8 +17,8 @@
 
 ### Evidence
 
-- All 269 synthetic guarded_send tests passed, including a runtime change after
-  paste and both acknowledgement routes.
+- The synthetic guarded_send cases cover a runtime change after paste, both
+  acknowledgement routes and an 801-character prompt collapsed to one marker.
 
 ### Links
 
