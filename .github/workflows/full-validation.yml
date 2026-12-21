@@ -436,6 +436,7 @@ jobs:
           components: llvm-tools-preview, clippy
 
       - name: Cache cargo
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@v2
         with:
           # rust-cache never overwrites an existing key, and the namespace cut
@@ -453,6 +454,16 @@ jobs:
           # evicts the main caches every run restores. A self-hosted host never
           # saves: hosted runners must not restore files from it.
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.partition == 1 && runner.environment == 'github-hosted' }}
+
+      - name: Set up Python for schema fixtures
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Prepare seat build cache
+        id: seat_cache
+        if: runner.environment == 'self-hosted'
+        run: python3 scripts/ci/macos-seat-cache.py prepare
 
       - name: Compile and lint affected packages including integration tests
         if: github.event_name == 'merge_group' && matrix.partition == 1
@@ -472,11 +483,6 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "20"
-
-      - name: Set up Python for schema fixtures
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
 
       - name: Install schema fixture dependency
         run: python3 -m pip install 'jsonschema==4.26.0'
@@ -556,6 +562,11 @@ jobs:
         with:
           name: junit-nextest-macos-${{ matrix.partition }}
           path: ${{ env.NILS_CLI_REPORT_DIR }}/nextest/ci/junit.xml
+
+      - name: Trim seat build cache
+        if: always() && steps.seat_cache.outcome == 'success'
+        run: python3 scripts/ci/macos-seat-cache.py trim
+
 
   macos_retry_plan:
     needs: [test_macos_partition, test, test_containment, cargo_deny, isolation_guard]
