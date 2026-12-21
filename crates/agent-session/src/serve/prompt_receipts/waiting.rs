@@ -198,7 +198,7 @@ impl Drop for AttemptGuard {
     }
 }
 
-fn refusal(receipt: Receipt, code: &str, status: u16) -> ResultRecord {
+pub(super) fn refusal(receipt: Receipt, code: &str, status: u16) -> ResultRecord {
     ResultRecord {
         receipt: Receipt {
             outcome: Outcome::Refused,

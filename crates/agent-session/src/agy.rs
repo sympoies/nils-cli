@@ -31,6 +31,7 @@ mod send;
 #[cfg(test)]
 pub(crate) mod send_tests;
 mod settings;
+pub(crate) mod shell;
 #[cfg(test)]
 mod tests;
 mod turn;

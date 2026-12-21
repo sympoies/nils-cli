@@ -389,6 +389,17 @@ not re-scan per prompt. Names are compared exactly, so a case variant on a
 case-insensitive filesystem is not recognised, and the temporary-directory
 root is lexical and trusts the session's private `TMPDIR`.
 
+## Owner shell execution
+
+A running managed session advertises `agy_shell_v1` in its session capabilities.
+[The dedicated shell route](serve-prompt-v1.md#managed-agy-shell-execution)
+requires an explicit keyed owner request. The daemon runs the command locally.
+The bridge verifies the launch, conversation, processes and workspace identity,
+then reserves its idle state on a private control connection. The same mutex
+admits a prompt or wake. Dropping the connection releases the reservation.
+A closed bridge stays closed. ACP processing continues during execution.
+No shell input enters ACP, the pane, model accounting or provider approvals.
+
 ## Activity, completion and interrupt
 
 Project bridge observations into the existing [turn-state contract](../turn-state-contract.md)
