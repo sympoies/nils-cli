@@ -119,6 +119,39 @@ pub(super) fn home_in(
     Ok(home)
 }
 
+/// Probe the installed access-only login, never the authority's saved profile.
+pub(super) fn verify_usage(binary: &Path, cwd: &Path, home: &Path) -> Result<(), CliError> {
+    let unverified = || {
+        refuse(
+            "agy-account-usage-unverified",
+            "agy account usage could not be verified",
+        )
+    };
+    let mut command = super::child_command(binary, cwd, home);
+    command.args(["usage", "--json"]);
+    let output = crate::run_output_with_timeout_and_strict_cap(
+        command,
+        std::time::Duration::from_secs(3),
+        256 * 1024,
+    )
+    .map_err(|_| unverified())?;
+    if !output.status.success() {
+        return Err(unverified());
+    }
+    let raw: Value = serde_json::from_slice(&output.stdout).map_err(|_| unverified())?;
+    let (windows, unknown) = nils_common::rate_limits::agy::windows(&raw);
+    if !raw["error"].is_null() || windows.is_empty() || unknown != 0 {
+        return Err(unverified());
+    }
+    if windows.iter().any(|window| window.remaining_percent == 0) {
+        return Err(refuse(
+            "agy-account-exhausted",
+            "an agy account usage window is exhausted",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

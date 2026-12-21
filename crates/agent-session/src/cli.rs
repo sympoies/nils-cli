@@ -357,7 +357,7 @@ pub struct StartArgs {
     #[arg(long, value_name = "MACHINE", requires = "via_console")]
     pub machine: Option<String>,
 
-    /// Broker account for --via-console or direct --resume. Resume defaults
+    /// Account for a fresh agy start, --via-console or --resume. Resume defaults
     /// to the unique original account and cannot switch accounts.
     #[arg(long, value_name = "NAME")]
     pub account: Option<String>,

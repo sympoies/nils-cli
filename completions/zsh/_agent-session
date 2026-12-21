@@ -126,7 +126,7 @@ off\:"Disable agent-session collision warnings and admission"))' \
 '--owner=[Console owner the service acts for]:OWNER:_default' \
 '(--reconcile)--expires-at=[RFC 3339 time after which a new start with this operation is refused]:TIMESTAMP:_default' \
 '--machine=[Target machine for --via-console, as Agent Console names it. Defaults to this daemon'\''s machine]:MACHINE:_default' \
-'--account=[Broker account for --via-console or direct --resume. Resume defaults to the unique original account and cannot switch accounts]:NAME:_default' \
+'--account=[Account for a fresh agy start, --via-console or --resume. Resume defaults to the unique original account and cannot switch accounts]:NAME:_default' \
 '--agent-profile=[Launch profile for --via-console, as the target daemon advertises it. A profile owns its launch command, so Agent Console ignores --agent-arg with it]:ID:_default' \
 '(--no-parent)--parent=[Start under this parent\: any session for an operator; inside a managed session only that session itself]:SESSION:_default' \
 '--parent-machine=[The parent'\''s machine, for a parent on another machine. Requires --parent-created-at]:MACHINE:_default' \

@@ -13,7 +13,7 @@ use nils_common::bounded_process::{ProcessOutputError, output_with_limits};
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use nils_common::cli_contract::{Envelope, EnvelopeError, OutputFormat, emit_parse_error};
-use nils_common::rate_limits::schema::{RateLimitResult, RateLimitWindow, TargetIdentity};
+use nils_common::rate_limits::schema::{RateLimitResult, TargetIdentity};
 use serde_json::{Value, json};
 
 #[derive(Parser)]
@@ -534,53 +534,7 @@ pub(crate) fn usage() -> ResultValue {
 /// Reads usage for the login under `home`, or the caller's HOME when `None`.
 pub(crate) fn usage_with(home: Option<&std::path::Path>) -> ResultValue {
     let mut raw = parse_usage(&checked(&["usage", "--json"], home)?)?;
-    let mut windows = Vec::new();
-    let mut unknown = 0_u64;
-    // The agy 1.5.22 fixtures supply both percentages in structured windows.
-    if let Some(items) = raw
-        .get("windows")
-        .and_then(Value::as_array)
-        .filter(|items| !items.is_empty())
-    {
-        for item in items {
-            let (Some(label), Some(used), Some(remaining)) = (
-                item.get("label").and_then(Value::as_str),
-                item.get("used_percent")
-                    .and_then(Value::as_f64)
-                    .filter(|x| (0.0..=100.0).contains(x)),
-                item.get("remaining_percent")
-                    .and_then(Value::as_f64)
-                    .filter(|x| (0.0..=100.0).contains(x)),
-            ) else {
-                unknown += 1;
-                continue;
-            };
-            let reset = item
-                .get("reset_at")
-                .and_then(Value::as_str)
-                .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-                .map(|t| t.as_second())
-                .or_else(|| item.get("reset_at_epoch").and_then(Value::as_i64));
-            windows.push(RateLimitWindow {
-                label: label.into(),
-                window_minutes: item.get("window_minutes").and_then(Value::as_i64),
-                used_percent: nils_common::rate_limits::schema::percent_i64(used),
-                remaining_percent: nils_common::rate_limits::schema::percent_i64(remaining),
-                reset_at_epoch: reset,
-                kind: None,
-                model: None,
-                allowance_percent_of_weekly: None,
-            });
-        }
-    } else if let Some(response) = raw["response"].as_str() {
-        for line in response.lines().filter(|line| !line.trim().is_empty()) {
-            if let Some(window) = usage::response_window(line) {
-                windows.push(window);
-            } else {
-                unknown += 1;
-            }
-        }
-    }
+    let (windows, unknown) = nils_common::rate_limits::agy::windows(&raw);
     let summary = usage::summary(&windows).ok_or((
         "invalid-output",
         "agy returned no recognizable usage windows",

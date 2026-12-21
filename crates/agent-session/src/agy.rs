@@ -261,6 +261,15 @@ pub(super) fn configure(
     record: &mut SessionRecord,
     nickname: Option<&str>,
 ) -> Result<(), CliError> {
+    configure_runtime(context, record, nickname, true)
+}
+
+fn configure_runtime(
+    context: &CliContext,
+    record: &mut SessionRecord,
+    nickname: Option<&str>,
+    fresh: bool,
+) -> Result<(), CliError> {
     if !is_ours(record) {
         return Ok(());
     }
@@ -283,6 +292,9 @@ pub(super) fn configure(
     let version = installed_version(&agent_bin, cwd, &home)?;
     launch::verify_version(&version)?;
     check_launch_flag(&agent_bin, cwd, &home)?;
+    if fresh && nickname.is_some() {
+        account::verify_usage(&agent_bin, cwd, &home)?;
+    }
     if binary_identity(&agent_bin)? != binary {
         return Err(launch::executable_unavailable());
     }

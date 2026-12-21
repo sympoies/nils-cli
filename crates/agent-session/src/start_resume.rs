@@ -19,6 +19,22 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
     } else {
         START_COMMAND
     };
+    if args.agent == AgentKind::Agy && args.account.is_some() && args.resume.is_none() {
+        if args.agy_account.is_some() || args.console_operation.reconcile {
+            return render_error(
+                start_command,
+                format,
+                CliError::usage(
+                    "invalid-account",
+                    "select one account for a fresh agy start",
+                    None,
+                ),
+            );
+        }
+        if !args.via_console {
+            args.agy_account = args.account.take();
+        }
+    }
     if let Err(error) = agy::admit_account(&args) {
         return render_error(start_command, format, error);
     }
@@ -48,7 +64,7 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
             format,
             CliError::usage(
                 "start-account-unsupported",
-                "--account is only supported with --via-console or --resume",
+                "--account requires agy, --via-console or --resume",
                 Some(json!({"session_created":false,"safe_to_retry":false})),
             ),
         );

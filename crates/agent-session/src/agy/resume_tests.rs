@@ -23,6 +23,7 @@ const CANARY: &str = "resume-replay-canary";
 const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
 if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
+if [ "$*" = "usage --json" ]; then printf '%s\n' '{"response":"fixture\tWeekly Limit Remaining\t50%\t"}'; exit 0; fi
 if [ "$*" = "models" ]; then printf 'fixture-configured\tFixture Configured\n'; exit 0; fi
 [ "$*" = "acp --stdio" ] || exit 10
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
