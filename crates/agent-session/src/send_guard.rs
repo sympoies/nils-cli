@@ -36,7 +36,7 @@ pub(crate) use composer::require_empty_composer;
 pub(crate) use composer::require_empty_composer_within;
 pub(crate) mod key;
 mod multiline;
-pub(crate) use multiline::{capture_joined, verify_claude_before_enter};
+pub(crate) use multiline::{UnobservedSubmit, capture_joined, verify_claude_before_enter};
 mod observation;
 mod ownership;
 mod pasted;

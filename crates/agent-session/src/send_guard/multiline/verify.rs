@@ -16,13 +16,20 @@ pub(crate) fn capture_joined(tmux: &Path, target: &str, timeout: Duration) -> Op
     String::from_utf8(output.stdout).ok()
 }
 
-/// Either pane read can veto Enter. Only a caller that proved an empty
-/// composer before this paste can permit an unobserved first submission.
+#[derive(Clone, Copy)]
+pub(crate) enum UnobservedSubmit {
+    Refuse,
+    VerifiedByAdmission,
+    AllowFirstStructured,
+}
+
+/// Either pane read can veto Enter. Ordinary guarded sends can carry
+/// exact input proof from their admission, including a wrapped cursor proof.
 pub(crate) fn verify_claude_before_enter(
     joined: Option<&str>,
     physical: Option<&str>,
     pasted: &str,
-    allow_unobserved: bool,
+    unobserved: UnobservedSubmit,
     prove_marker: impl FnOnce(&str) -> bool,
 ) -> Result<bool, CliError> {
     use send_submit::{
@@ -85,14 +92,17 @@ pub(crate) fn verify_claude_before_enter(
         if !input.is_empty() && composer_holds("claude", &input, pasted) {
             return Ok(true);
         }
+        if input.is_empty() && matches!(unobserved, UnobservedSubmit::VerifiedByAdmission) {
+            return Err(mismatch());
+        }
         if conflicts(&input, multiple_rows) {
             return Err(mismatch());
         }
     }
-    if allow_unobserved {
-        Ok(false)
-    } else {
-        Err(unavailable())
+    match unobserved {
+        UnobservedSubmit::Refuse => Err(unavailable()),
+        UnobservedSubmit::VerifiedByAdmission => Ok(true),
+        UnobservedSubmit::AllowFirstStructured => Ok(false),
     }
 }
 
@@ -126,10 +136,12 @@ impl crate::send_guard::Admission<'_> {
         pasted: &str,
         physical: Option<&str>,
         proven_marker: Option<&str>,
-        allow_unobserved: bool,
+        unobserved: UnobservedSubmit,
         stage: &str,
     ) -> Result<bool, CliError> {
-        self.identity(stage)?;
+        // Keep the shared check within the existing wrapped proof budget.
+        let batched = matches!(unobserved, UnobservedSubmit::VerifiedByAdmission);
+        self.identity_with(stage, batched)?;
         self.idle(stage)?;
         let joined = capture_joined(
             self.tmux_bin,
@@ -140,12 +152,12 @@ impl crate::send_guard::Admission<'_> {
             joined.as_deref(),
             physical,
             pasted,
-            allow_unobserved,
+            unobserved,
             |label| proven_marker == Some(label),
         )
         .map_err(|error| self.refusal(error.code(), error.message(), "composer", stage))?;
         self.idle(stage)?;
-        self.identity(stage)?;
+        self.identity_with(stage, batched)?;
         Ok(verified)
     }
 }

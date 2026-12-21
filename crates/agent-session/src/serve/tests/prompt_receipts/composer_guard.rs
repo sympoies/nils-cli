@@ -24,11 +24,11 @@ fn composer_fixture(root: &Path, rendering: Option<&str>, fail_read: bool) -> Pa
         print((root / 'rendered-paste').read_text(), end='')
         sys.exit(0)
     if not text and not (root / 'buffer').exists():
-        (root / 'empty-at').write_text(str(time.monotonic_ns()))
+        (root / 'empty-at').write_text(str(time.clock_gettime_ns(time.CLOCK_MONOTONIC)))
     print('────────────────────────────\n❯ '"#,
     ).replace(
         "    count_file = root / 'enter-count'",
-        "    if args[-1] != 'Enter': sys.exit(0)\n    (root / 'enter-at').write_text(str(time.monotonic_ns()))\n    count_file = root / 'enter-count'",
+        "    if args[-1] != 'Enter': sys.exit(0)\n    (root / 'enter-at').write_text(str(time.clock_gettime_ns(time.CLOCK_MONOTONIC)))\n    count_file = root / 'enter-count'",
     );
     fs::write(&tmux, fixture).unwrap();
     tmux
@@ -141,7 +141,10 @@ async fn readable_claude_paste_records_hook_proof_and_admission_window() {
             .parse::<u64>()
             .unwrap()
     };
-    let admission_to_enter = Duration::from_nanos(timestamp("enter-at") - timestamp("empty-at"));
+    let elapsed = timestamp("enter-at")
+        .checked_sub(timestamp("empty-at"))
+        .expect("fixture monotonic clock went backwards");
+    let admission_to_enter = Duration::from_nanos(elapsed);
     eprintln!("fake tmux admission-to-Enter window: {admission_to_enter:?}");
     assert!(admission_to_enter < Duration::from_secs(5));
 }

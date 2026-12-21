@@ -900,11 +900,18 @@ fn guarded(
                     let marker = (!args.guards.claude_structured_prompt)
                         .then_some(owned_placeholder.as_deref())
                         .flatten();
+                    let unobserved = if !args.guards.claude_structured_prompt && marker.is_none() {
+                        send_guard::UnobservedSubmit::VerifiedByAdmission
+                    } else if allow_unobserved {
+                        send_guard::UnobservedSubmit::AllowFirstStructured
+                    } else {
+                        send_guard::UnobservedSubmit::Refuse
+                    };
                     verified = admission.verify_claude_submit(
                         text,
                         physical_before_enter.borrow().as_deref(),
                         marker,
-                        allow_unobserved,
+                        unobserved,
                         "submit",
                     )?;
                     if verified && let Some(error) = boundary_unobserved {

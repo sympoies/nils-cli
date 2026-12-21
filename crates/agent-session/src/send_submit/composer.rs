@@ -475,7 +475,8 @@ fn styled_text(pane: &str) -> Option<(String, Vec<bool>)> {
                 }
                 return None;
             }
-            if ch.is_control() && ch != '\n' {
+            // Preserve literal tabs for exact comparison with the pasted text.
+            if ch.is_control() && !matches!(ch, '\n' | '\t') {
                 return None;
             }
             plain.push(ch);

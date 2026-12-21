@@ -1,6 +1,6 @@
 //! Ownership is local to one paste after an observed empty admission.
 use super::{Admission, GuardArgs, capture_styled, observation};
-use super::{capture_joined, verify_claude_before_enter};
+use super::{UnobservedSubmit, capture_joined, verify_claude_before_enter};
 use crate::{CliContext, CliError, SessionRecord, send_submit};
 use serde_json::json;
 use std::{
@@ -143,11 +143,16 @@ pub(crate) fn submit_after_empty(
                 ));
             }
             let joined = capture_joined(tmux, &target, navigation.remaining());
+            let unobserved = if structured && !attempted.get() {
+                UnobservedSubmit::AllowFirstStructured
+            } else {
+                UnobservedSubmit::Refuse
+            };
             let verified = verify_claude_before_enter(
                 joined.as_deref(),
                 physical.borrow().as_deref(),
                 text,
-                structured && !attempted.get(),
+                unobserved,
                 |label| {
                     if structured
                         || known
