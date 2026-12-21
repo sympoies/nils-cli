@@ -42,6 +42,13 @@ impl HistoryCatalog {
                 requested,
             ),
         };
+        // Several agy shell pages can start at byte zero. Only the page
+        // reaching the beginning of the conversation owns anchor zero.
+        let at_start = match direction {
+            HistoryMessageDirection::Forward => cursor,
+            _ => page.older_cursor.as_deref(),
+        }
+        .is_none_or(|cursor| agy::cursor_offset(cursor) != Some(0));
         let mut messages = page
             .messages
             .iter()
@@ -53,7 +60,8 @@ impl HistoryCatalog {
             let mut pending = events
                 .iter()
                 .filter(|event| {
-                    (lo == 0 || event.anchor > lo) && hi.is_none_or(|hi| event.anchor <= hi)
+                    ((lo == 0 && at_start) || event.anchor > lo)
+                        && hi.is_none_or(|hi| event.anchor <= hi)
                 })
                 .filter_map(|event| {
                     Some((

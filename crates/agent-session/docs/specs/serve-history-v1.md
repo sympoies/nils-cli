@@ -158,6 +158,14 @@ arguments and results. The final completed planner reply represents the end
 of the turn. Every page excludes incomplete lines. File offsets distinguish rows with repeated step indices.
 A replaced or truncated transcript invalidates its old cursors.
 
+Managed agy history also includes [shell command rows](history-row-classes-v1.md#managed-agy-shell-escape-rows)
+even before the first transcript exists. The private session ledger is bounded
+to 32 MiB per conversation. The command and output each count toward the page
+limit. They follow the last complete transcript line at recording time and
+precede the next provider row. Equal offsets retain ledger order. Forward and
+older cursors track both the transcript boundary and the shell position.
+Discard previously cached agy cursors on upgrade and reload the first page.
+
 Both history reads require the server bearer because conversation content is more sensitive than the live
 list projection.
 

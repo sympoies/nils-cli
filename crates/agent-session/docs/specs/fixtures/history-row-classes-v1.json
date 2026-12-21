@@ -2195,6 +2195,18 @@
     },
     "trim": false
   },
+  "agy_shell_events": [
+    {
+      "phase": "input",
+      "command": "echo hello"
+    },
+    {
+      "phase": "output",
+      "stdout": "hello\n",
+      "stderr": "",
+      "truncated": false
+    }
+  ],
   "shell_command_bound": {
     "unit": "Unicode scalar values",
     "limit": 65536,

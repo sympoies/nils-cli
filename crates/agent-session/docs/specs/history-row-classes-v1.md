@@ -20,7 +20,7 @@ these values:
 | `row_class` | Meaning |
 | --- | --- |
 | `runtime_command` | A complete recognized provider runtime command, whoever submitted it. |
-| `shell_command` | One recognized Claude or Codex shell-escape (`!cmd`) row: the command or its output. |
+| `shell_command` | One recognized Claude, Codex or managed agy shell-escape (`!cmd`) row: the command or its output. |
 | `compaction` | One provider-recorded context replacement, with its summary in `text`. |
 | `notice` | A marked notice, an existing daemon notice event, or a precisely recognized machine text form. |
 
@@ -181,6 +181,15 @@ A start event, a model execution or an absent source adds no shell rows.
 Both rows share the event timestamp and physical offset. Append `.0` and `.1`
 to the event id in input and output order. Forward and reverse pages keep
 the pair together, so a page can exceed its requested limit by one row.
+
+## Managed agy shell-escape rows
+
+Only the managed session's private shell events produce these rows. A command
+appears at admission, including while queued. Its output appears separately
+after execution. The two rows can fall on different pages. Each id identifies
+the conversation, launch, request, phase and transcript boundary. Neither
+row supplies a human prompt, title, preview or prompt delivery proof. Text
+in the agy transcript cannot create a shell event.
 
 ## Shell command fields
 

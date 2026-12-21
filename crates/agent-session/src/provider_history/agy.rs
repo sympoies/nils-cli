@@ -1,5 +1,7 @@
 //! The agy 1.6.0 JSONL history surface. Only managed conversation bindings
 //! select a file. File offsets distinguish rows even when step indices repeat.
+mod shell;
+
 use super::*;
 use history_images::{ImageReadError, open_beneath_root};
 
@@ -34,15 +36,19 @@ fn transcript_path(id: &str) -> PathBuf {
         .join(TRANSCRIPT)
 }
 
-pub(super) fn catalog_session(record: &crate::SessionRecord) -> Option<HistorySession> {
+pub(super) fn catalog_session(
+    record: &crate::SessionRecord,
+    directory: Option<&Path>,
+) -> Option<HistorySession> {
     let (id, home) = binding(record)?;
     let relative = transcript_path(id);
     // Include a bound but inaccessible transcript so a direct read reports
-    // the usual bounded history error. A missing transcript is not history yet.
+    // the usual bounded history error. Shell events may precede the first transcript.
     if matches!(
         open_transcript(home, &relative),
         Err(HistoryError::NotFound)
-    ) {
+    ) && directory.is_none_or(|dir| !shell::path(dir, id).exists())
+    {
         return None;
     }
     let profile = crate::session_agent_profile(record);
@@ -84,7 +90,7 @@ pub(crate) fn matching_user_turns(
 ) -> Option<(String, usize)> {
     use std::io::BufRead;
     let (id, home) = binding(record)?;
-    let Some(session) = catalog_session(record) else {
+    let Some(session) = catalog_session(record, None) else {
         return Some((id.to_owned(), 0));
     };
     let (file, len) = open_transcript(home, &transcript_path(id)).ok()?;
@@ -216,55 +222,77 @@ impl HistoryCatalog {
         let record = bound_record()?;
         let (_, home) = binding(&record).ok_or(HistoryError::NotFound)?;
         let deadline = Instant::now() + MESSAGE_SCAN_MAX_DURATION;
-        let (mut file, len) = open_transcript(home, &relative).map_err(|error| {
-            if cursor.is_some() && matches!(error, HistoryError::NotFound) {
-                HistoryError::InvalidCursor
-            } else {
-                error
+        let ledger = shell::Ledger::load(&dir, &session.provider_session_id)?;
+        let mut opened = match open_transcript(home, &relative) {
+            Ok(file) => Some(file),
+            Err(HistoryError::NotFound) if !ledger.is_empty() => None,
+            Err(HistoryError::NotFound) if cursor.is_some() => {
+                return Err(HistoryError::InvalidCursor);
             }
-        })?;
-        let generation = incremental_file_generation(&file, len)?;
-        let tail = incremental_continuity_hash(&mut file, len)?;
-        let mut snapshot = TranscriptSnapshot {
-            file: &mut file,
-            generation,
-            history_id: &session.id,
-            tail,
+            Err(error) => return Err(error),
         };
-        let offset = cursor.map(|cursor| snapshot.resume(cursor)).transpose()?;
-        let mut page = match direction {
-            HistoryMessageDirection::Forward => read_forward(
+        let mut snapshot = match opened.as_mut() {
+            Some((file, len)) => Some(TranscriptSnapshot {
+                generation: incremental_file_generation(file, *len)?,
+                history_id: &session.id,
+                tail: incremental_continuity_hash(file, *len)?,
+                file,
+            }),
+            None => None,
+        };
+        let position = cursor
+            .map(|value| ledger.resume(&session.id, value, snapshot.as_mut()))
+            .transpose()?;
+        let offset = position.map(|p| p.0);
+        if (direction == HistoryMessageDirection::Latest && offset.is_some())
+            || (direction == HistoryMessageDirection::Older && offset.is_none())
+        {
+            return Err(HistoryError::InvalidCursor);
+        }
+        let forward = direction == HistoryMessageDirection::Forward;
+        let mut page = match snapshot.as_mut() {
+            None => HistoryMessagesPage {
+                messages: Vec::new(),
+                next_cursor: None,
+                older_cursor: None,
+            },
+            Some(s) if forward => read_forward(
                 session,
-                snapshot.file,
-                len,
+                s.file,
+                s.generation.len,
                 offset.unwrap_or(0),
                 limit,
                 include_parts,
                 deadline,
-            ),
-            HistoryMessageDirection::Latest if offset.is_some() => Err(HistoryError::InvalidCursor),
-            HistoryMessageDirection::Latest | HistoryMessageDirection::Older => {
-                if direction == HistoryMessageDirection::Older && offset.is_none() {
-                    return Err(HistoryError::InvalidCursor);
-                }
-                history_images::read_messages_reverse_from_reader(
-                    session,
-                    snapshot.file,
-                    len,
-                    offset,
-                    limit,
-                    deadline,
-                    include_parts,
-                    &history_images::native_notices::Bindings::default(),
-                )
-            }
-        }?;
+            )?,
+            Some(s) => history_images::read_messages_reverse_from_reader(
+                session,
+                s.file,
+                s.generation.len,
+                offset,
+                limit,
+                deadline,
+                include_parts,
+                &history_images::native_notices::Bindings::default(),
+            )?,
+        };
+        let count = ledger.merge(
+            &mut page,
+            &session.id,
+            position,
+            forward,
+            limit,
+            include_parts,
+        )?;
         for value in [&mut page.next_cursor, &mut page.older_cursor]
             .into_iter()
             .flatten()
         {
-            let offset = value.parse().map_err(|_| HistoryError::Io)?;
-            *value = snapshot.cursor(offset)?;
+            let raw = match snapshot.as_mut() {
+                Some(s) => s.cursor(value.parse().map_err(|_| HistoryError::Io)?)?,
+                None => shell::EMPTY.to_string(),
+            };
+            *value = ledger.cursor(&session.id, count, &raw);
         }
         #[cfg(test)]
         AFTER_READ.with(|slot| {
@@ -272,14 +300,22 @@ impl HistoryCatalog {
                 replace();
             }
         });
-        let (mut current, current_len) =
-            open_transcript(home, &relative).map_err(|_| HistoryError::Io)?;
-        let current_generation = incremental_file_generation(&current, current_len)?;
-        if current_generation.file_identity != snapshot.generation.file_identity
-            || current_len < len
-            || (current_len == len && current_generation.digest != snapshot.generation.digest)
-            || incremental_continuity_hash(&mut current, len)? != snapshot.tail
-        {
+        if let Some(snapshot) = snapshot {
+            let len = snapshot.generation.len;
+            let (mut current, current_len) =
+                open_transcript(home, &relative).map_err(|_| HistoryError::Io)?;
+            let current_generation = incremental_file_generation(&current, current_len)?;
+            if current_generation.file_identity != snapshot.generation.file_identity
+                || current_len < len
+                || (current_len == len && current_generation.digest != snapshot.generation.digest)
+                || incremental_continuity_hash(&mut current, len)? != snapshot.tail
+            {
+                return Err(HistoryError::Io);
+            }
+        } else if !matches!(
+            open_transcript(home, &relative),
+            Err(HistoryError::NotFound)
+        ) {
             return Err(HistoryError::Io);
         }
         let current_record = bound_record()?;
@@ -348,7 +384,7 @@ impl TranscriptSnapshot<'_> {
 
 // Mailbox event ordering uses the physical byte boundary within each page.
 pub(super) fn cursor_offset(cursor: &str) -> Option<u64> {
-    parse_cursor(cursor).map(|(offset, _, _, _)| offset)
+    shell::offset(cursor)
 }
 
 fn parse_cursor(cursor: &str) -> Option<(u64, u64, &str, &str)> {
