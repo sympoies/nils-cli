@@ -80,7 +80,6 @@ fn image_labels_may_be_followed_only_by_the_prompts_remaining_text() {
     let pane = |input: &str| format!("────────────────────\n❯ {input}\n────────────────────\n");
     for (shown, count) in [
         ("[Image #2] explain it", 1),
-        ("[Image #2]explain  it", 1),
         ("[Image #2][Image #3] explain it", 2),
         ("[Image #4] [Image #5]explain it", 2),
     ] {
@@ -92,6 +91,7 @@ fn image_labels_may_be_followed_only_by_the_prompts_remaining_text() {
     }
     for (shown, count) in [
         ("[Image #2] explain", 1),
+        ("[Image #2]explain  it", 1),
         ("[Image #2]", 1),
         ("[Image #2] explain it [Image #3]", 1),
         ("[Image #2][Image #3] explain it", 1),
@@ -109,21 +109,21 @@ fn image_labels_may_be_followed_only_by_the_prompts_remaining_text() {
 }
 
 #[test]
-fn image_labels_may_be_followed_by_the_placeholder_of_a_collapsed_rest() {
+fn image_labels_do_not_prove_the_placeholder_of_a_collapsed_rest() {
     let pane = |input: &str| format!("────────────────────\n❯ {input}\n────────────────────\n");
     let rest = "first\nsecond\nthird\nfourth";
     for (shown, count) in [
         ("[Image #1][Image #2] [Pasted text #3 +3 lines]", 2),
         ("[Image #1] [Image #2][Pasted text #3 +3 lines]", 2),
         ("[Image #4] [Pasted text #5 +3 lines]", 1),
-        // Claude may count fewer extra lines than the remainder has line
-        // breaks, so any count from one up to that number is its placeholder.
+        // Claude can report the full line count or a shorter one. The marker
+        // cannot establish the bytes in the collapsed text.
         ("[Image #1][Image #2] [Pasted text #3 +2 lines]", 2),
         ("[Image #1][Image #2] [Pasted text #3 +1 lines]", 2),
     ] {
         assert_eq!(
             composer_image_label(&pane(shown), count, rest),
-            Some(shown.into()),
+            None,
             "{shown}"
         );
     }
@@ -144,7 +144,7 @@ fn image_labels_may_be_followed_by_the_placeholder_of_a_collapsed_rest() {
         ("[Image #1] [Pasted text #3 +3 lines]", 2, rest),
         ("[Image #1][Image #3] [Pasted text #4 +3 lines]", 2, rest),
         ("[Image #2][Image #1] [Pasted text #3 +3 lines]", 2, rest),
-        // Anything besides the one placeholder fails closed.
+        // Adjacent text, images, or markers also fail closed.
         (
             "[Image #1][Image #2] [Pasted text #3 +3 lines] more",
             2,
@@ -177,14 +177,11 @@ fn image_labels_may_be_followed_by_the_placeholder_of_a_collapsed_rest() {
 }
 
 #[test]
-fn three_images_accept_a_placeholder_that_counts_fewer_lines_than_the_rest_breaks() {
+fn three_images_do_not_prove_a_placeholder_that_counts_fewer_lines() {
     let pane = |input: &str| format!("────────────────────\n❯ {input}\n────────────────────\n");
     let rest = "one\n\ntwo\n\nthree";
     let stuck = "[Image #1] [Image #2] [Image #3][Pasted text #4 +2 lines]";
-    assert_eq!(
-        composer_image_label(&pane(stuck), 3, rest),
-        Some(stuck.into())
-    );
+    assert_eq!(composer_image_label(&pane(stuck), 3, rest), None);
     for shown in [
         "[Image #1] [Image #2] [Image #3][Pasted text #4 +5 lines]",
         "[Image #1] [Image #2] [Image #3][Pasted text #4 +0 lines]",
@@ -194,14 +191,13 @@ fn three_images_accept_a_placeholder_that_counts_fewer_lines_than_the_rest_break
 }
 
 #[test]
-fn a_composer_wrapped_inside_a_label_is_read_as_one_logical_input() {
+fn wrapped_image_labels_do_not_prove_an_opaque_placeholder() {
     // A 45-column pane breaks the row at the space inside the third label, so
     // the continuation row is indented and the label is split across rows.
     let wrapped = |first: &str, second: &str| {
         format!("────────────────────\n❯\u{a0}{first}\n  {second}\n────────────────────\n")
     };
     let rest = "one\n\ntwo\n\nthree";
-    let joined = "[Image #13] [Image #14] [Image #15][Pasted text #16 +2 lines]";
     assert_eq!(
         composer_image_label(
             &wrapped(
@@ -211,7 +207,7 @@ fn a_composer_wrapped_inside_a_label_is_read_as_one_logical_input() {
             3,
             rest
         ),
-        Some(joined.into())
+        None
     );
     // The break may also fall inside the placeholder itself.
     assert_eq!(
@@ -223,7 +219,7 @@ fn a_composer_wrapped_inside_a_label_is_read_as_one_logical_input() {
             3,
             rest
         ),
-        Some(joined.into())
+        None
     );
     for (first, second) in [
         // Text beyond the one placeholder, or a count the rest cannot have.
