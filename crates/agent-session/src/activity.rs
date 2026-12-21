@@ -1822,7 +1822,7 @@ pub(crate) fn refuse_if_blocked(
 /// Acknowledging that prompt means seeing a turn this snapshot did not already
 /// contain, so progress on a turn that was already running can never be
 /// mistaken for the provider accepting new input.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct PromptTurnBaseline {
     revision: u64,
     turn_ids: BTreeSet<String>,

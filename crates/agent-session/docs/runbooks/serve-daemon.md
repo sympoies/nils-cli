@@ -369,6 +369,10 @@ Successful POSTs include `data.receipt`; errors include
 `error.details.receipt` when a claim was created. Lookup returns
 `data.receipt` for submitted, refused and unknown outcomes. Verify the session,
 incarnation and request ID against the persisted attempt.
+For Claude, lookup can upgrade an unknown receipt to `transcript_match` when
+the original conversation contains a complete matching turn after the durable
+dispatch baseline. The history row then includes the receipt's `prompt_request`
+association.
 
 A stored `busy` refusal proves no delivery and stays refused under that key.
 After refreshing state, use a new attempt ID for the same outbox item. An

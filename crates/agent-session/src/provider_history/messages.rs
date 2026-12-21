@@ -130,7 +130,8 @@ impl HistoryCatalog {
         history_images::notice_batch::expand_rows(&mut page.messages);
         self.project_upload_references(session, &mut page.messages, include_parts);
         if self.session_state_dir.is_some() {
-            let bindings = self.prompt_request_bindings(&session.provider_session_id);
+            let conversation = format!("{}:{}", session.provider, session.provider_session_id);
+            let bindings = self.prompt_request_bindings(&conversation);
             apply_prompt_request_bindings(&mut page.messages, &bindings);
         }
         Ok(page)

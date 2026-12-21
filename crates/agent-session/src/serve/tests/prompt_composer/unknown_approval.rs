@@ -99,6 +99,7 @@ fn pane_prompt_refuses_pending_approval_with_unknown_idle_view() {
         "please continue",
         &tmux,
         &|| Ok(()),
+        None,
     )
     .expect_err("pending approval must refuse pane delivery");
 

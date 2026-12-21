@@ -258,6 +258,16 @@ the contract below describes implemented behavior.
   match changes the receipt to `submitted` without another dispatch. A missing
   row proves nothing and the receipt stays unknown.
 
+  A keyed Claude text attempt captures its provider transcript position under
+  the same session lock that fences the paste. After an unknown outcome, lookup
+  or a matching repeated POST can confirm one complete user turn appended
+  after that position in the same runtime and provider conversation. The
+  composed whole turn must match the claimed text exactly. Incomplete,
+  ambiguous, or discontinuous transcript evidence leaves the receipt unknown.
+  A confirmed turn produces `delivery_proof: "transcript_match"` and binds its
+  history message to the request. The baseline survives daemon restart even
+  if the original result was never published. Lookup and replay send no input.
+
   Unknown receipts can include a value-free `confirmation_diagnostic`:
   `native_input_unconfirmed` means a native turn acknowledgment was retained but
   exact input confirmation remains unavailable; `acceptance_unobservable` means

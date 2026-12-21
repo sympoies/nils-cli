@@ -17,6 +17,7 @@ use crate::{
 
 mod claude_source;
 mod query_sources;
+pub(crate) mod receipt_transcript;
 pub(crate) use query_sources::QuerySources;
 mod notice_observation;
 pub(crate) use notice_observation::notice_observed_after;

@@ -188,6 +188,7 @@ shift 2
         prompt,
         &tmux,
         &|| Ok(()),
+        None,
     );
     for verb in ["paste-buffer", "send-keys"] {
         assert!(
