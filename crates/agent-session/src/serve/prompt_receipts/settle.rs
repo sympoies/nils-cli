@@ -287,6 +287,7 @@ fn decide(state: &ServeState, checked: ResultRecord) -> Result<Decision, CliErro
                     joined.as_deref(),
                     physical.as_deref(),
                     &text,
+                    false,
                     |_| false,
                 )
                 .is_err()
