@@ -58,7 +58,14 @@ pub(super) fn model_claude_paste(tmux: PathBuf) -> PathBuf {
     let script = fs::read_to_string(&tmux).unwrap().replacen(
         "#!/usr/bin/env sh\n",
         r#"#!/usr/bin/env sh
+unset TMUX TMUX_TMPDIR
 root=${0%/*}
+socket="$root/fixture.sock"
+if [ "$1" != -S ]; then
+  exec "$0" -S "$socket" "$@"
+fi
+[ "$2" = "$socket" ] || exit 64
+shift 2
 case "$1" in
   load-buffer)
     for file do :; done

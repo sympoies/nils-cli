@@ -26,8 +26,8 @@ pub(crate) fn verify_claude_before_enter(
     prove_marker: impl FnOnce(&str) -> bool,
 ) -> Result<bool, CliError> {
     use send_submit::{
-        Unobserved, claude_composer_has_dialog, claude_paste_placeholder, composer_holds,
-        direct_composer_observation, has_claude_paste_placeholder,
+        claude_composer_has_dialog, claude_paste_placeholder, composer_holds,
+        has_claude_paste_placeholder,
     };
 
     let mismatch = || {
@@ -66,38 +66,43 @@ pub(crate) fn verify_claude_before_enter(
         }
         return Ok(true);
     }
-    let single_row_conflict = |input: &str| {
-        !input.is_empty() && !composer_holds("claude", input, pasted.trim_end_matches(['\r', '\n']))
+    let conflicts = |input: &str, multiple_rows| {
+        !input.is_empty()
+            && !composer_holds("claude", input, pasted)
+            && if multiple_rows {
+                !could_be_drawn_wrap(input, pasted)
+            } else {
+                !composer_holds("claude", input, pasted.trim_end_matches(['\r', '\n']))
+            }
     };
     if physical
-        .and_then(|pane| direct_composer_observation("claude", pane).ok())
-        .is_some_and(|input| single_row_conflict(&input))
+        .and_then(composer_input)
+        .is_some_and(|(input, multiple_rows)| conflicts(&input, multiple_rows))
     {
         return Err(mismatch());
     }
-    if let Some(joined) = joined {
-        match direct_composer_observation("claude", joined) {
-            Ok(input) if !input.is_empty() && composer_holds("claude", &input, pasted) => {
-                return Ok(true);
-            }
-            Ok(input) if single_row_conflict(&input) => return Err(mismatch()),
-            Err(Unobserved::RegionNotSingleRow) => {
-                if let Some(input) = send_submit::claude_joined_input(joined) {
-                    if composer_holds("claude", &input, pasted) {
-                        return Ok(true);
-                    }
-                    if !could_be_drawn_wrap(&input, pasted) {
-                        return Err(mismatch());
-                    }
-                }
-            }
-            _ => {}
+    if let Some((input, multiple_rows)) = joined.and_then(composer_input) {
+        if !input.is_empty() && composer_holds("claude", &input, pasted) {
+            return Ok(true);
+        }
+        if conflicts(&input, multiple_rows) {
+            return Err(mismatch());
         }
     }
     if allow_unobserved {
         Ok(false)
     } else {
         Err(unavailable())
+    }
+}
+
+fn composer_input(pane: &str) -> Option<(String, bool)> {
+    match send_submit::direct_composer_observation("claude", pane) {
+        Ok(input) => Some((input, false)),
+        Err(send_submit::Unobserved::RegionNotSingleRow) => {
+            send_submit::claude_joined_input(pane).map(|input| (input, true))
+        }
+        Err(_) => None,
     }
 }
 

@@ -181,6 +181,24 @@ fn direct_failed_joined_capture_preserves_a_visible_owner_edit() {
 }
 
 #[test]
+fn wrapped_owner_edit_with_failed_join_withholds_enter() {
+    let rendered = format!("{BOX}\n❯ inspect the\n  fixture user addition\n{BOX}\n");
+    for require_idle in [false, true] {
+        let fixture = fixture(
+            &["fail-joined-after-paste", "inject-draft"],
+            Some(&rendered),
+        );
+        let (status, response) = submit(&fixture, require_idle, false);
+        assert_eq!(enter_count(&fixture), 0, "{response}");
+        assert_eq!(
+            fs::read_to_string(fixture.root().join("composer")).unwrap(),
+            format!("{TEXT} user addition")
+        );
+        assert!(status >= 400, "{response}");
+    }
+}
+
+#[test]
 fn visible_conflicting_composer_holds_enter() {
     let mut violations = Vec::new();
     for rendering in [
@@ -225,6 +243,7 @@ fn unreadable_composer_after_empty_admission_submits_once_with_hook() {
         (&["fail-joined-after-paste"][..], None),
         (&[][..], Some("unknown composer\n")),
         (&[][..], Some(drawn_wrap.as_str())),
+        (&["fail-joined-after-paste"][..], Some(drawn_wrap.as_str())),
     ] {
         for require_idle in [false, true] {
             let fixture = fixture(flags, rendering);
@@ -302,9 +321,11 @@ fn exact_joined_single_row_with_hook_records_provider_proof() {
                 .parse::<u64>()
                 .unwrap()
         };
+        let elapsed = timestamp("enter-ns")
+            .checked_sub(timestamp("admission-ns"))
+            .expect("fixture monotonic clock went backwards");
         eprintln!(
-            "Structured Claude admission-to-Enter (require_idle={require_idle}): {} ns",
-            timestamp("enter-ns") - timestamp("admission-ns")
+            "Structured Claude admission-to-Enter (require_idle={require_idle}): {elapsed} ns"
         );
     }
 }

@@ -50,10 +50,13 @@ args = sys.argv[1:]
 with (root / 'calls').open('a') as out: out.write(json.dumps(args) + '\n')
 command = args[0]
 if (root / 'measure-structured-admission').exists():
+    # Capture and Enter run in separate Python processes. Read the OS clock
+    # directly because Python through 3.9 can use per-process origins on macOS.
+    now = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
     if command == 'capture-pane' and not (root / 'paste-completed').exists():
-        (root / 'admission-ns').write_text(str(time.monotonic_ns()))
+        (root / 'admission-ns').write_text(str(now))
     if command == 'send-keys' and args[-1] == 'Enter':
-        (root / 'enter-ns').write_text(str(time.monotonic_ns()))
+        (root / 'enter-ns').write_text(str(now))
 if (root / 'tmux-latency-ms').exists(): time.sleep(int((root / 'tmux-latency-ms').read_text()) / 1000)
 if (root / 'tmux-latency-after-paste-ms').exists() and (root / 'paste-completed').exists(): time.sleep(int((root / 'tmux-latency-after-paste-ms').read_text()) / 1000)
 provider = (root / 'provider').read_text()
