@@ -139,7 +139,8 @@ the contract below describes implemented behavior.
   terminal's joined logical rows against the submitted text. A positively
   observed mismatch stops Enter. When the rendered text is unobservable, the
   route proceeds to Enter under the runtime and input guards and waits for
-  a provider hook or queue sighting. A lone opaque paste marker uses the same
+  a provider hook or queue sighting. The explicit idle-ready boundary continues
+  to require its logical cursor proof. A lone opaque paste marker uses the same
   send-local logical-end proof and verified cleanup as
   [Send v1](send-v1.md#claude-submitted-paste-ownership). Unconfirmed owned markers
   are cleared only after that proof; mixed owner input remains untouched. Normal
