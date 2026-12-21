@@ -25,8 +25,8 @@ historical snapshot.
 | --- | --- | --- |
 | `used_tokens` | unsigned integer or null | Latest provider context usage, after any compaction. |
 | `window_tokens` | positive unsigned integer or null | Capacity supported by provider facts or an unambiguous known model. |
-| `source` | string or null | `claude-transcript` or `codex-rollout`. |
-| `observed_at` | RFC3339 string or null | Provider event time; never replaced with the time of a poll. |
+| `source` | string or null | `claude-transcript`, `codex-rollout` or `agy-usage-update`. |
+| `observed_at` | RFC3339 string or null | Provider event time, or for `agy-usage-update` the bridge frame receipt time; never replaced with the time of a poll. |
 | `model` | string or null | Model reported by the matching provider observation. |
 
 Claude usage sums the latest matching non-sidechain assistant message's
@@ -35,6 +35,21 @@ Output tokens are excluded. Codex uses `last_token_usage.total_tokens`, includin
 that turn's input (cached input included) and output, rather than the cumulative
 `total_token_usage`. Its capacity comes from `model_context_window`; its model
 comes from the preceding `turn_context` in the same bounded read.
+
+agy has no provider transcript for a live conversation. Its bridge captures the
+`usage_update` session updates the ACP provider pushes around `session/new` (and
+any later update for the same conversation) and persists the latest bounded
+`used`/`size` facts as a private per-session snapshot bound to the conversation
+id. `used_tokens` and `window_tokens` are exactly those frame facts;
+`observed_at` is the bridge frame receipt time because the frames carry no
+provider timestamp; `model` is null because the frame reports none.
+
+The snapshot is written only by the bridge on provider frames, never by a usage
+read; re-projection re-binds it to the session's provider resume identity, and
+a later frame (including one after a compaction) replaces it. A missing,
+corrupt, foreign-bound or unbounded snapshot projects nothing and the object
+stays absent. The snapshot is a small private file read directly per
+projection; no discovery or transcript cache is involved.
 
 Claude capacity first uses a valid `CLAUDE_CODE_MAX_CONTEXT_TOKENS` from the
 launch environment or inline `--settings` JSON `env` object (the latter wins).
