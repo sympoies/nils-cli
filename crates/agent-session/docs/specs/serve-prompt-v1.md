@@ -487,8 +487,8 @@ Changing the text or switching between shell and prompt with this key returns
 HTTP 409 `request-id-conflict`. Authentication, malformed JSON, extra fields
 and invalid or missing keys fail before a claim. Never retry as a prompt.
 
-The daemon fingerprints the original text, strips one literal `! ` prefix
-and requires a nonblank script. Text is limited to 16 KiB and its JSON string
+The daemon fingerprints the original text and removes the leading `!` and
+one ASCII space. The remaining script must be nonblank. Text is limited to 16 KiB and its JSON string
 to 32 KiB. The server rejects DEL and C0 controls except LF. The fixed shell is
 `/bin/sh -c` with closed input, a cleared environment and `PATH=/usr/bin:/bin`.
 The working directory is the verified session workspace. Commands have the
