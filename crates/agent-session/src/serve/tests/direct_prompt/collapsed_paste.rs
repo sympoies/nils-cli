@@ -1,5 +1,4 @@
-//! Console delivery can clear a proven owned marker, while Enter needs
-//! observable input or the structured unreadable-input admission.
+//! Console delivery proves a lone marker before Enter, retry and cleanup.
 use super::*;
 use pretty_assertions::{assert_eq, assert_ne};
 
@@ -90,6 +89,15 @@ fn paste_count(fixture: &DirectFixture) -> usize {
 async fn console_visible_multiline_composer_recovers_swallowed_enter_without_replaying_text() {
     let fixture = DirectFixture::new("claude");
     isolate_fixture_socket(&fixture.state.tmux_bin);
+    assert_swallowed_enter_recovers(fixture).await;
+}
+
+#[tokio::test]
+async fn console_collapsed_placeholder_recovers_swallowed_enter_without_replaying_text() {
+    assert_swallowed_enter_recovers(collapsed_fixture(false)).await;
+}
+
+async fn assert_swallowed_enter_recovers(fixture: DirectFixture) {
     fs::write(fixture.tmp.path().join("swallow-first"), "").unwrap();
     let mut body = fixture.body("prompt/v2");
     body["text"] = json!("first line\nsecond line\nthird line\nlast line");
@@ -109,14 +117,15 @@ async fn console_visible_multiline_composer_recovers_swallowed_enter_without_rep
 }
 
 #[tokio::test]
-async fn console_owned_placeholder_is_cleared_without_enter() {
+async fn console_collapsed_placeholder_is_cleared_when_all_enters_are_swallowed() {
     let fixture = collapsed_fixture(false);
+    fs::write(fixture.tmp.path().join("stuck"), "").unwrap();
     let mut body = fixture.body("prompt/v2");
     body["text"] = json!("first line\nsecond line\nthird line\nlast line");
     let (status, result) = fixture.submit("prompt/v2", body).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{result}");
     let receipt = &result["error"]["details"]["receipt"];
-    assert_eq!(receipt["outcome"], "refused");
+    assert_eq!(receipt["outcome"], "unknown");
     assert_eq!(
         receipt["composer_cleanup"],
         json!({"cleared":true,"remaining_input":"empty"})
@@ -126,7 +135,10 @@ async fn console_owned_placeholder_is_cleared_without_enter() {
         ""
     );
     assert!(!fixture.tmp.path().join("submitted").exists());
-    assert!(!fixture.tmp.path().join("enter-count").exists());
+    assert_eq!(
+        fs::read_to_string(fixture.tmp.path().join("enter-count")).unwrap(),
+        "2"
+    );
     assert_eq!(paste_count(&fixture), 1);
 }
 
@@ -148,6 +160,7 @@ async fn console_mixed_placeholder_preserves_owner_suffix_without_enter() {
 #[tokio::test]
 async fn console_placeholder_is_cleared_after_transient_first_observation() {
     let fixture = collapsed_fixture(false);
+    fs::write(fixture.tmp.path().join("stuck"), "").unwrap();
     fs::write(fixture.tmp.path().join("fail-first-post-paste"), "").unwrap();
     let mut body = fixture.body("prompt/v2");
     body["text"] = json!("first line\nsecond line\nthird line\nlast line");
@@ -168,6 +181,7 @@ async fn console_owned_placeholder_cleanup_tolerates_transport_latency() {
         // Each response is well within the single-command timeout. The whole
         // ownership proof must also allow for these real subprocess round trips.
         fs::write(fixture.tmp.path().join("transport-delay-ms"), "80").unwrap();
+        fs::write(fixture.tmp.path().join("stuck"), "").unwrap();
         let mut body = fixture.body("prompt/v2");
         body["text"] = json!("first line\nsecond line\nthird line\nlast line");
         let (status, result) = fixture.submit("prompt/v2", body).await;
@@ -182,6 +196,8 @@ async fn console_owned_placeholder_cleanup_tolerates_transport_latency() {
             "{result}"
         );
         assert!(!fixture.tmp.path().join("submitted").exists());
-        assert!(!fixture.tmp.path().join("enter-count").exists());
+        if owner_suffix {
+            assert!(!fixture.tmp.path().join("enter-count").exists());
+        }
     }
 }
