@@ -4,7 +4,7 @@ use super::*;
 const IDLE_WAIT: Duration = Duration::from_secs(30);
 
 enum Decision {
-    Return(ResultRecord),
+    Return(Box<ResultRecord>),
     Enter(Box<Recovery>),
 }
 
@@ -114,7 +114,7 @@ async fn attempt(
             if result.history_turn_id.is_some() {
                 state.history_catalog.invalidate();
             }
-            return Ok(Some(result));
+            return Ok(Some(*result));
         }
     };
 
@@ -192,7 +192,7 @@ fn decide(state: &ServeState, checked: ResultRecord) -> Result<Decision, CliErro
     let receipt = &checked.receipt;
     let _lock = crate::acquire_session_record_lock(context, &receipt.session_id)?;
     let record = current_runtime(context, &receipt.session_id, &receipt.session_incarnation)?;
-    let original = store::lookup(context, receipt)?.unwrap_or(checked);
+    let original = Box::new(store::lookup(context, receipt)?.unwrap_or(checked));
     let receipt = &original.receipt;
     if receipt.outcome != Outcome::Unknown {
         return Ok(Decision::Return(original));
@@ -287,7 +287,7 @@ fn decide(state: &ServeState, checked: ResultRecord) -> Result<Decision, CliErro
                 return Ok(Decision::Return(original));
             }
             return Ok(Decision::Enter(Box::new(Recovery {
-                original,
+                original: *original,
                 record,
                 evidence,
                 text,
@@ -319,7 +319,9 @@ fn decide(state: &ServeState, checked: ResultRecord) -> Result<Decision, CliErro
     refused.agy_baseline = None;
     refused.native_confirmation = None;
     let path = store::path(context, &refused.receipt);
-    store::finish_at(&path, &refused).map(Decision::Return)
+    store::finish_at(&path, &refused)
+        .map(Box::new)
+        .map(Decision::Return)
 }
 
 fn native_idle(state: &ServeState, record: &SessionRecord) -> bool {
