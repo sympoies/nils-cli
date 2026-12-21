@@ -21,6 +21,13 @@ on:
 permissions:
   contents: read
 
+env:
+  # rust-cache folds CARGO-prefixed variables into its restore key, so this has
+  # to equal the workflow-level value in full-validation.yml. Without it this
+  # job hashes a different environment and never restores what the nightly
+  # warmer saves.
+  CARGO_BUILD_JOBS: "4"
+
 jobs:
   mailbox_any_unread:
     runs-on: macos-15
