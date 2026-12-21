@@ -10,6 +10,7 @@ use crate::CliError;
 use super::CONTROL_TIMEOUT;
 use super::approval::Policy;
 use super::turn::Turns;
+use super::usage::Capture;
 
 const ACP_VERSION: u64 = 1;
 const FRAME_LIMIT: u64 = 64 * 1024;
@@ -112,11 +113,13 @@ async fn initialize(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
     policy: &Policy,
+    capture: &Capture,
 ) -> Result<Value, CliError> {
     let initialize = request(
         input,
         output,
         policy,
+        capture,
         1,
         "initialize",
         json!({ "protocolVersion": ACP_VERSION, "clientCapabilities": {} }),
@@ -134,12 +137,14 @@ pub(super) async fn handshake(
     policy: &Policy,
     cwd: &str,
     model: Option<&str>,
+    capture: &Capture,
 ) -> Result<Session, CliError> {
-    initialize(input, output, policy).await?;
+    initialize(input, output, policy, capture).await?;
     let session = request(
         input,
         output,
         policy,
+        capture,
         2,
         "session/new",
         json!({"cwd": cwd, "mcpServers": []}),
@@ -149,7 +154,19 @@ pub(super) async fn handshake(
         .as_str()
         .filter(|id| valid_conversation_id(id))
         .ok_or_else(invalid_frame)?;
-    apply_session_options(input, output, policy, &session, conversation, model).await
+    // The provider pushes its first `usage_update` around this response, so
+    // capture is bound before any option or mode frame is read (#4928).
+    capture.arm(conversation);
+    apply_session_options(
+        input,
+        output,
+        policy,
+        &session,
+        conversation,
+        model,
+        capture,
+    )
+    .await
 }
 
 /// Load the recorded conversation exactly once. Its replay is history: the
@@ -161,8 +178,12 @@ pub(super) async fn resume(
     cwd: &str,
     conversation: &str,
     model: Option<&str>,
+    capture: &Capture,
 ) -> Result<Session, CliError> {
-    let initialize = initialize(input, output, policy).await?;
+    // The recorded conversation is known before the replay starts: a replayed
+    // or freshly pushed `usage_update` refreshes the session snapshot (#4928).
+    capture.arm(conversation);
+    let initialize = initialize(input, output, policy, capture).await?;
     if initialize["agentCapabilities"]["loadSession"] != true {
         return Err(super::resume_unsupported());
     }
@@ -184,7 +205,7 @@ pub(super) async fn resume(
             if other(&message["params"]) {
                 return Err(super::resume::conversation_mismatch());
             }
-            handle_provider_message(input, &message, Some(policy)).await?;
+            handle_provider_message(input, &message, Some(policy), capture).await?;
         } else if message["id"].as_u64() == Some(2) {
             if message.get("error").is_some() {
                 return Err(super::resume::conversation_mismatch());
@@ -201,7 +222,7 @@ pub(super) async fn resume(
     if other(&loaded) {
         return Err(super::resume::conversation_mismatch());
     }
-    apply_session_options(input, output, policy, &loaded, conversation, model).await
+    apply_session_options(input, output, policy, &loaded, conversation, model, capture).await
 }
 
 /// Apply the configured model and the `default` mode to a new or loaded
@@ -213,11 +234,13 @@ async fn apply_session_options(
     session: &Value,
     conversation: &str,
     model: Option<&str>,
+    capture: &Capture,
 ) -> Result<Session, CliError> {
     if let Some(model) = model {
         let initial = select_option(session, "model").ok_or_else(model_unverified)?;
         if initial["currentValue"].as_str() != Some(model) {
-            let applied = set_model_option(input, output, policy, conversation, model).await?;
+            let applied =
+                set_model_option(input, output, policy, conversation, model, capture).await?;
             if !echo_confirms_family(&applied, initial, model) {
                 return Err(model_unverified());
             }
@@ -228,7 +251,7 @@ async fn apply_session_options(
         .ok_or_else(mode_unverified)?;
     let initial = session["modes"]["currentModeId"].as_str();
     if !modes.iter().any(|mode| mode["id"] == MODE)
-        || !select_mode(input, output, policy, conversation, MODE, initial).await?
+        || !select_mode(input, output, policy, conversation, MODE, initial, capture).await?
     {
         return Err(mode_unverified());
     }
@@ -296,6 +319,7 @@ async fn select_mode(
     conversation: &str,
     mode: &str,
     initial: Option<&str>,
+    capture: &Capture,
 ) -> Result<bool, CliError> {
     let id = 5;
     write_request(
@@ -321,7 +345,7 @@ async fn select_mode(
                 if let Some(current) = current {
                     confirmed = current == mode;
                 }
-                handle_provider_message(input, &message, Some(policy)).await?;
+                handle_provider_message(input, &message, Some(policy), capture).await?;
             } else if message["id"].as_u64() == Some(id) {
                 if message["error"].is_object() {
                     return Ok(false);
@@ -388,6 +412,7 @@ async fn request(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
     policy: &Policy,
+    capture: &Capture,
     id: u64,
     method: &str,
     params: Value,
@@ -396,7 +421,7 @@ async fn request(
     loop {
         let mut message = provider_frame(output).await?;
         if message.get("method").is_some() {
-            handle_provider_message(input, &message, Some(policy)).await?;
+            handle_provider_message(input, &message, Some(policy), capture).await?;
         } else if message["id"].as_u64() == Some(id) && message.get("error").is_none() {
             return message
                 .as_object_mut()
@@ -428,6 +453,7 @@ async fn set_model_option(
     policy: &Policy,
     conversation: &str,
     model: &str,
+    capture: &Capture,
 ) -> Result<Value, CliError> {
     write_request(
         input,
@@ -443,7 +469,7 @@ async fn set_model_option(
     loop {
         let mut message = provider_frame(output).await?;
         if message.get("method").is_some() {
-            handle_provider_message(input, &message, Some(policy)).await?;
+            handle_provider_message(input, &message, Some(policy), capture).await?;
         } else if message["id"].as_u64() == Some(3) {
             if message.get("error").is_some() {
                 return Err(model_unverified());
@@ -541,6 +567,7 @@ pub(super) async fn write_cancel(
     .map_err(|_| provider_unavailable())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn drain(
     input: &mut (impl AsyncWrite + Unpin),
     frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
@@ -549,6 +576,7 @@ pub(super) async fn drain(
     turns: &mut Turns<'_>,
     mut initial_prompt: Option<&str>,
     policy: &Policy,
+    capture: &Capture,
 ) -> Result<(), CliError> {
     loop {
         let turn = turns.approval_turn();
@@ -582,7 +610,7 @@ pub(super) async fn drain(
                 if permission_request && (frame.turn.is_none() || frame.turn != turn) {
                     policy.reject_outside_turn(&message);
                     turns.close();
-                    handle_provider_message(input, &message, None).await?;
+                    handle_provider_message(input, &message, None, capture).await?;
                 } else if let Some(option) = permission_request
                     .then(|| policy.decide(&message, conversation))
                     .flatten()
@@ -594,7 +622,7 @@ pub(super) async fn drain(
                         turns.denied();
                     }
                     if method.is_some() {
-                        handle_provider_message(input, &message, None).await?;
+                        handle_provider_message(input, &message, None, capture).await?;
                     }
                 }
                 turns.observe(&message);
@@ -641,11 +669,14 @@ async fn handle_provider_message(
     input: &mut (impl AsyncWrite + Unpin),
     message: &Value,
     setup: Option<&Policy>,
+    capture: &Capture,
 ) -> Result<(), CliError> {
     let method = message["method"].as_str().ok_or_else(invalid_frame)?;
     let Some(id) = message.get("id") else {
         // Notifications are optional display data in this slice. Drain them
-        // without retaining payloads or putting them on the terminal.
+        // without retaining payloads or putting them on the terminal; the one
+        // bounded exception is the bridge-captured usage fact (#4928).
+        capture.observe(message);
         return Ok(());
     };
     if !(id.is_i64() || id.is_u64() || id.is_string()) {

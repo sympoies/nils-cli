@@ -5,6 +5,12 @@ use tokio::sync::{mpsc, oneshot};
 
 #[tokio::test]
 async fn permission_without_a_reject_option_is_cancelled_and_fences_control() {
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = crate::CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let capture = Capture::new(&context, "fixture");
     for options in [
         json!([{"kind":"allow_once","optionId":"allow"}]),
         json!([{"kind":"reject_once","optionId":""}]),
@@ -23,6 +29,7 @@ async fn permission_without_a_reject_option_is_cancelled_and_fences_control() {
                 "params": {"options": options},
             }),
             None,
+            &capture,
         )
         .await
         .unwrap_err();
@@ -36,11 +43,18 @@ async fn permission_without_a_reject_option_is_cancelled_and_fences_control() {
 
 #[tokio::test]
 async fn provider_cannot_use_client_terminal_capabilities() {
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = crate::CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let capture = Capture::new(&context, "fixture");
     let mut provider_input = Vec::new();
     handle_provider_message(
         &mut provider_input,
         &json!({"jsonrpc":"2.0","id":22,"method":"terminal/create"}),
         None,
+        &capture,
     )
     .await
     .unwrap();
@@ -52,6 +66,12 @@ async fn provider_cannot_use_client_terminal_capabilities() {
 
 #[tokio::test]
 async fn either_provider_mode_update_can_fence_a_ready_bridge() {
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = crate::CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let capture = Capture::new(&context, "fixture");
     for update in [
         json!({"sessionUpdate":"current_mode_update","currentModeId":"auto"}),
         json!({"sessionUpdate":"config_option_update","configOptions":[
@@ -83,6 +103,7 @@ async fn either_provider_mode_update_can_fence_a_ready_bridge() {
             &mut turns,
             None,
             &policy,
+            &capture,
         )
         .await
         .unwrap_err();
@@ -102,6 +123,7 @@ async fn permission_outside_a_turn_is_rejected_and_audited() {
     let frame: Value = serde_json::from_str(&text).unwrap();
     let conversation = frame["params"]["sessionId"].as_str().unwrap();
     let policy = Policy::load(&context, "fixture", directory.path()).unwrap();
+    let capture = Capture::new(&context, "fixture");
     let mut frames = FrameReader::new(BufReader::new(std::io::Cursor::new(
         format!("{text}\n").into_bytes(),
     )));
@@ -118,7 +140,8 @@ async fn permission_outside_a_turn_is_rejected_and_audited() {
             "default",
             &mut turns,
             None,
-            &policy
+            &policy,
+            &capture
         )
         .await
         .is_err()
@@ -141,6 +164,7 @@ async fn idle_permission_queue_is_refused_queue_before_a_prompt() {
             host: None,
         };
         let policy = Policy::load(&context, "fixture", root.path()).unwrap();
+        let capture = Capture::new(&context, "fixture");
         let frame: Value =
             serde_json::from_str(&crate::agy::wake_tests::permission_request("pwd")).unwrap();
         let conversation = frame["params"]["sessionId"].as_str().unwrap();
@@ -169,6 +193,7 @@ async fn idle_permission_queue_is_refused_queue_before_a_prompt() {
             &mut turns,
             initial.then_some("fixture"),
             &policy,
+            &capture,
         )
         .await;
         let response = input
@@ -192,6 +217,12 @@ async fn conflicting_mode_is_refused_before_setup_ack() {
     );
     let mut output = BufReader::new(std::io::Cursor::new(payload.as_bytes()));
     let policy = Policy::deny_all();
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = crate::CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let capture = Capture::new(&context, "fixture");
     let result = select_mode(
         &mut Vec::new(),
         &mut output,
@@ -199,6 +230,7 @@ async fn conflicting_mode_is_refused_before_setup_ack() {
         "fixture",
         "default",
         None,
+        &capture,
     )
     .await;
     assert_eq!(
@@ -233,12 +265,19 @@ async fn unauthenticated_session_new_is_a_not_logged_in_refusal() {
         "\n",
     );
     let mut provider_input = Vec::new();
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = crate::CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let capture = Capture::new(&context, "fixture");
     let error = handshake(
         &mut provider_input,
         &mut BufReader::new(frames.as_bytes()),
         &Policy::deny_all(),
         "/example/workspace",
         None,
+        &capture,
     )
     .await
     .err()
@@ -248,6 +287,12 @@ async fn unauthenticated_session_new_is_a_not_logged_in_refusal() {
 
 #[tokio::test]
 async fn other_provider_errors_stay_invalid_frames() {
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = crate::CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let capture = Capture::new(&context, "fixture");
     for error in [
         r#"{"code":-32000,"message":"Something else"}"#,
         r#"{"code":-32603,"message":"Authentication required"}"#,
@@ -262,6 +307,7 @@ async fn other_provider_errors_stay_invalid_frames() {
             &Policy::deny_all(),
             "/example/workspace",
             None,
+            &capture,
         )
         .await
         .err()
@@ -279,6 +325,12 @@ async fn noop_set_mode_is_confirmed_by_ack_and_initial_state() {
         "availableModes": [{"id": "default"}, {"id": "plan"}],
     }});
     let policy = Policy::deny_all();
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = crate::CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let capture = Capture::new(&context, "fixture");
 
     let ack = concat!(r#"{"jsonrpc":"2.0","id":5,"result":{}}"#, "\n");
     let mut output = BufReader::new(std::io::Cursor::new(ack.as_bytes()));
@@ -289,6 +341,7 @@ async fn noop_set_mode_is_confirmed_by_ack_and_initial_state() {
         &session,
         "fixture",
         None,
+        &capture,
     )
     .await;
     assert_eq!(applied.as_ref().err().map(CliError::code), None);
@@ -308,6 +361,7 @@ async fn noop_set_mode_is_confirmed_by_ack_and_initial_state() {
         &session,
         "fixture",
         None,
+        &capture,
     )
     .await;
     assert_eq!(

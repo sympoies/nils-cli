@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{CliContext, SessionRecord, provider_prompt::ProviderPromptSource};
+use crate::{CliContext, ProviderResume, SessionRecord, provider_prompt::ProviderPromptSource};
 
 const MAX_TAIL_BYTES: u64 = 256 * 1024;
 const MAX_CACHE_ENTRIES: usize = 256;
@@ -31,7 +31,7 @@ impl ContextUsage {
         let mut usage: Self = serde_json::from_value(value).ok()?;
         if !matches!(
             usage.source.as_deref(),
-            None | Some("claude-transcript" | "codex-rollout")
+            None | Some("claude-transcript" | "codex-rollout" | "agy-usage-update")
         ) {
             return None;
         }
@@ -53,7 +53,13 @@ struct Cache {
 
 pub(crate) fn projection(context: &CliContext, record: &SessionRecord) -> Option<ContextUsage> {
     let resume = record.provider_resume.as_ref()?;
-    if !matches!(record.agent.as_str(), "claude" | "codex") || resume.provider != record.agent {
+    if resume.provider != record.agent {
+        return None;
+    }
+    if record.agent == "agy" {
+        return agy_usage(context, record, resume);
+    }
+    if !matches!(record.agent.as_str(), "claude" | "codex") {
         return None;
     }
     // Include configured roots and runtime binding: a resume/profile change
@@ -90,6 +96,25 @@ pub(crate) fn projection(context: &CliContext, record: &SessionRecord) -> Option
     }
     let source = cache.sources.get(&key)?.1.as_ref()?.clone();
     read_usage(&mut cache.reader, &source, record)
+}
+
+/// agy has no fresh-session transcript: the bridge captures the provider's
+/// `usage_update` frames into a private per-session snapshot, re-bound here
+/// to the record's provider-resume conversation (#4928). A missing, foreign
+/// or unbounded snapshot leaves the object absent: the explicit unknown.
+fn agy_usage(
+    context: &CliContext,
+    record: &SessionRecord,
+    resume: &ProviderResume,
+) -> Option<ContextUsage> {
+    let snapshot = crate::agy::usage::read_snapshot(context, &record.id)?;
+    (snapshot.conversation == resume.session_id).then_some(ContextUsage {
+        used_tokens: Some(snapshot.used),
+        window_tokens: Some(snapshot.size),
+        source: Some("agy-usage-update".into()),
+        observed_at: timestamp(&snapshot.observed_at),
+        model: None,
+    })
 }
 
 /// A cold CLI list owns its discovery and reader for exactly one request.

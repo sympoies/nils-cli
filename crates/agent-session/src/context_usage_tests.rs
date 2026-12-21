@@ -467,3 +467,137 @@ fn managed_binding_applicability_survives_current_broker_unavailability() {
         assert_eq!(view["selected_account"], "fixture-account");
     }
 }
+
+/// The fixture agy conversation UUID shared with the ACP bridge fixtures.
+const AGY_CONVERSATION: &str = "f9bff36a-8b35-4a34-8be3-706623580c78";
+
+/// The private per-session snapshot the agy bridge persists from the latest
+/// captured `usage_update` frame (#4928): provider-native `used`/`size`
+/// facts bound to one conversation, stamped at bridge receipt time.
+const AGY_SNAPSHOT: &str = concat!(
+    r#"{"conversation":"f9bff36a-8b35-4a34-8be3-706623580c78","used":130,"size":1048576,"#,
+    r#""observed_at":"2026-01-01T00:00:00Z"}"#,
+);
+
+fn agy_record(id: &str, conversation: Option<&str>) -> crate::SessionRecord {
+    let mut record: crate::SessionRecord = serde_json::from_value(serde_json::json!({
+        "schema_version":"agent-session.session.v1", "id":id, "agent":"agy", "mode":"interactive",
+        "title":null, "cwd":"/workspace/project", "tmux_session":id, "prompt_file":null, "log_file":null,
+        "created_at":"2026-01-01T00:00:00Z", "updated_at":"2026-01-01T00:00:00Z"
+    }))
+    .unwrap();
+    record.provider_resume = conversation.map(|conversation| {
+        serde_json::from_value(serde_json::json!({
+            "provider":"agy", "session_id":conversation, "captured_at":"2026-01-01T00:00:00Z",
+            "capture_method":"agy-acp-session-new", "resume_args":[]
+        }))
+        .unwrap()
+    });
+    record
+}
+
+fn write_agy_snapshot(context: &crate::CliContext, id: &str, body: &str) {
+    let dir = crate::session_dir(context, id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("agy-usage.json"), body).unwrap();
+}
+
+#[test]
+fn agy_usage_update_facts_cross_the_boundary_allowlist() {
+    let usage = ContextUsage::from_value(serde_json::json!({
+        "used_tokens":130, "window_tokens":1048576, "source":"agy-usage-update",
+        "observed_at":"2026-01-01T00:00:00Z", "model":null
+    }));
+    assert_eq!(
+        usage
+            .as_ref()
+            .map(|usage| (usage.source.as_deref(), usage.window_tokens)),
+        Some((Some("agy-usage-update"), Some(1048576))),
+        "the boundary allowlist must admit the captured agy usage_update facts"
+    );
+    // An unlisted source still never crosses the boundary.
+    assert_eq!(
+        ContextUsage::from_value(serde_json::json!({
+            "used_tokens":1, "window_tokens":2, "source":"agy-transcript",
+            "observed_at":"2026-01-01T00:00:00Z", "model":null
+        })),
+        None
+    );
+}
+
+#[test]
+fn agy_snapshot_reaches_public_usage_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let context = crate::CliContext {
+        state_dir: tmp.path().join("state"),
+        host: None,
+    };
+    let record = agy_record("agy-session", Some(AGY_CONVERSATION));
+    write_agy_snapshot(&context, &record.id, AGY_SNAPSHOT);
+    let usage = projection(&context, &record);
+    assert_eq!(
+        usage.as_ref().map(|usage| (
+            usage.used_tokens,
+            usage.window_tokens,
+            usage.source.as_deref(),
+            usage.observed_at.as_deref(),
+        )),
+        Some((
+            Some(130),
+            Some(1048576),
+            Some("agy-usage-update"),
+            Some("2026-01-01T00:00:00Z"),
+        )),
+        "the bridge-captured snapshot must reach the projection with its bounded facts"
+    );
+    let view = serde_json::to_value(crate::session_view(
+        &context,
+        &record,
+        Some("stopped".into()),
+        None,
+    ))
+    .unwrap();
+    assert!(view["context_usage"].is_object(), "context usage missing");
+    assert_eq!(view["context_usage"]["used_tokens"], 130);
+    assert_eq!(view["context_usage"]["window_tokens"], 1048576);
+    assert_eq!(view["context_usage"]["source"], "agy-usage-update");
+    let board = crate::board::project_record(&view, "machine", None, false).unwrap();
+    assert_eq!(board["context_usage"], view["context_usage"]);
+}
+
+#[test]
+fn agy_usage_without_a_bound_snapshot_stays_absent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let context = crate::CliContext {
+        state_dir: tmp.path().join("state"),
+        host: None,
+    };
+    // No snapshot at all: the row keeps the explicit unknown, never a sentinel.
+    let record = agy_record("agy-missing", Some(AGY_CONVERSATION));
+    assert_eq!(projection(&context, &record), None);
+    // A snapshot bound to another conversation is not this row's usage.
+    let record = agy_record("agy-foreign", Some("11111111-2222-3333-4444-555555555555"));
+    write_agy_snapshot(&context, &record.id, AGY_SNAPSHOT);
+    assert_eq!(projection(&context, &record), None);
+    // Without a provider-resume binding there is nothing to re-bind to.
+    let record = agy_record("agy-unbound", None);
+    write_agy_snapshot(&context, &record.id, AGY_SNAPSHOT);
+    assert_eq!(projection(&context, &record), None);
+    // Invalid provider facts stay unknown: a non-positive window, an
+    // over-safe-integer fact, and a corrupt document each project nothing.
+    for (name, body) in [
+        (
+            "zero-window",
+            r#"{"conversation":"f9bff36a-8b35-4a34-8be3-706623580c78","used":0,"size":0,"observed_at":"2026-01-01T00:00:00Z"}"#,
+        ),
+        (
+            "overflow-used",
+            r#"{"conversation":"f9bff36a-8b35-4a34-8be3-706623580c78","used":18446744073709551615,"size":1048576,"observed_at":"2026-01-01T00:00:00Z"}"#,
+        ),
+        ("corrupt", "{\"conversation\":"),
+    ] {
+        let record = agy_record(name, Some(AGY_CONVERSATION));
+        write_agy_snapshot(&context, &record.id, body);
+        assert_eq!(projection(&context, &record), None, "{name}");
+    }
+}

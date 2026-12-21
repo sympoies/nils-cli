@@ -36,6 +36,9 @@ mod tests;
 mod turn;
 #[cfg(test)]
 pub(crate) mod turn_tests;
+pub(crate) mod usage;
+#[cfg(test)]
+mod usage_tests;
 pub(crate) mod wake;
 #[cfg(test)]
 mod wake_tests;
@@ -446,6 +449,9 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| protocol::provider_unavailable())?;
+    // The usage capture outlives the handshake: the protocol binds it to the
+    // conversation and persists bounded `usage_update` facts (#4928).
+    let capture = usage::Capture::new(context, &record.id);
     let result = async {
         let child_pid = child.id().ok_or_else(protocol::provider_unavailable)? as libc::pid_t;
         let child_identity = control::capture_process(&record, child_pid)?;
@@ -466,11 +472,27 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         let session = tokio::time::timeout(START_TIMEOUT / 2, async {
             match resumed {
                 Some(id) => {
-                    protocol::resume(&mut input, &mut output, &policy, &binding.cwd, id, model)
-                        .await
+                    protocol::resume(
+                        &mut input,
+                        &mut output,
+                        &policy,
+                        &binding.cwd,
+                        id,
+                        model,
+                        &capture,
+                    )
+                    .await
                 }
                 None => {
-                    protocol::handshake(&mut input, &mut output, &policy, &binding.cwd, model).await
+                    protocol::handshake(
+                        &mut input,
+                        &mut output,
+                        &policy,
+                        &binding.cwd,
+                        model,
+                        &capture,
+                    )
+                    .await
                 }
             }
         })
@@ -526,7 +548,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
             biased;
             result = protocol::drain(
                 &mut input, &mut frames, &status.conversation_id, session.mode,
-                &mut turns, prompt.as_deref(), &policy,
+                &mut turns, prompt.as_deref(), &policy, &capture,
             ) => result,
             _ = child.wait() => Err(protocol::provider_unavailable()),
             result = listener.serve(context, &record.id, &status, &control) => result,
