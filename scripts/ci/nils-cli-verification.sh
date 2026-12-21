@@ -277,6 +277,7 @@ run node_scoped node scripts/ci/tests/nightly-tracker.test.cjs
 run python3 scripts/ci/tests/delivery-workflow.test.py
 run python3 scripts/ci/tests/macos-clippy.test.py
 run python3 scripts/ci/tests/macos-partition-slots.test.py
+run python3 scripts/ci/tests/macos-seat-cache.test.py
 run node_scoped node scripts/ci/tests/peekaboo-release-check.test.cjs
 run bash scripts/ci/tests/dependabot-third-party-workflow-contract.test.sh
 run bash scripts/ci/tests/release-workflow-contract.test.sh

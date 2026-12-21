@@ -156,7 +156,40 @@ This repository is public, so apply every rule before registering a runner.
 - A self-hosted job never saves the dependency cache, so a hosted job never
   restores files it wrote. It cannot restore what hosted runs save either:
   rust-cache stores absolute paths, and the seat's differ from the hosted
-  image's. A seat-local cache is an open host decision; see #4860.
+  image's. Only hosted partitions run the hosted cache action.
+
+### Seat-local build cache (opt-in)
+
+The runner reset rule permits one build-cache directory
+([#4860](https://github.com/sympoies/nils-cli/issues/4860)). A self-hosted
+macOS partition can use it in a merge group or a full validation on `main`.
+Ordinary main pushes run the lightweight status job. Pull request, tag and
+non-main manual runs have no seat cache.
+
+Provision a dedicated, absolute directory outside the per-job home, Cargo
+home, checkout and runner temp. Give the runner user ownership and mode
+`0700`, and set `NILS_MACOS_BUILD_CACHE_ROOT` in the runner service environment
+to that directory. Keep it outside the host reset's deletion roots and allow
+only one active runner job to use it. The workflow stores
+`entries/<toolchain-hash>-<lockfile-hash>/{registry,git,target}` there. The key
+uses `rustc -vV` and `Cargo.lock`. Only the Cargo registry and Git dependency
+caches and build outputs survive. The checkout, tool installs, credentials
+and Cargo configuration stay in the disposable job directories.
+
+The workflow checks the whole cache before and after eligible jobs. Usage
+over 30 GiB of allocated disk space wipes all keys. Usage can exceed the cap
+during a build. Ops schedules a weekly wipe through host provisioning. Drain
+the seat and wait for its job and child processes to finish, then invoke
+`python3 scripts/ci/macos-seat-cache.py wipe` from a reviewed checkout with
+the same `NILS_MACOS_BUILD_CACHE_ROOT`. Use the same process immediately
+if cache poisoning is suspected. The wipe removes only the `entries`
+subdirectory. To disable the cache, remove the environment variable from the
+runner service and restart it between jobs.
+
+Enabled jobs log `Seat build cache: cold key <key>` when they create a key
+or `Seat build cache: reusing key <key>` when they find one. A warm key confirms
+that the workflow found a previous entry. Compare compile times across two
+equivalent seat jobs to measure the actual reuse.
 
 ### Host prerequisites
 
