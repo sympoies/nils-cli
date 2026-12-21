@@ -275,14 +275,14 @@ fn unreadable_composer_after_empty_admission_submits_once_with_hook() {
 
 #[test]
 fn unreadable_composer_after_empty_admission_stays_unknown_without_hook() {
-    for require_idle in [false, true] {
+    for (require_idle, expected_status) in [(false, 500), (true, 409)] {
         let fixture = fixture(
             &["fail-joined-after-paste", "fail-physical-after-paste"],
             None,
         );
         let (status, response) = submit(&fixture, require_idle, false);
         assert_eq!(enter_count(&fixture), 1, "{response}");
-        assert_eq!(status, 500, "{response}");
+        assert_eq!(status, expected_status, "{response}");
         let receipt = &response["error"]["details"]["receipt"];
         assert_eq!(receipt["outcome"], "unknown");
         assert_eq!(receipt["composer_cleanup"]["remaining_input"], "empty");
@@ -291,11 +291,11 @@ fn unreadable_composer_after_empty_admission_stays_unknown_without_hook() {
 
 #[test]
 fn a_claude_runtime_exit_does_not_acknowledge_a_structured_prompt() {
-    for require_idle in [false, true] {
+    for (require_idle, expected_status) in [(false, 500), (true, 409)] {
         let fixture = fixture(&["exit-after-enter"], None);
         let (status, response) = submit(&fixture, require_idle, false);
         assert_eq!(enter_count(&fixture), 1, "{response}");
-        assert_eq!(status, 500, "{response}");
+        assert_eq!(status, expected_status, "{response}");
         let receipt = &response["error"]["details"]["receipt"];
         assert_eq!(receipt["outcome"], "unknown");
         assert_eq!(
@@ -307,7 +307,7 @@ fn a_claude_runtime_exit_does_not_acknowledge_a_structured_prompt() {
 
 #[test]
 fn exact_joined_single_row_pane_clear_needs_provider_proof() {
-    for require_idle in [true, false] {
+    for (require_idle, expected_status) in [(true, 409), (false, 500)] {
         let fixture = fixture(&[], None);
         let (status, response) = submit(&fixture, require_idle, false);
         assert_eq!(enter_count(&fixture), 1, "{response}");
@@ -315,7 +315,10 @@ fn exact_joined_single_row_pane_clear_needs_provider_proof() {
             fs::read_to_string(fixture.root().join("composer")).unwrap(),
             ""
         );
-        assert_eq!(status, 500, "require_idle={require_idle}: {response}");
+        assert_eq!(
+            status, expected_status,
+            "require_idle={require_idle}: {response}"
+        );
         assert_eq!(
             response["error"]["details"]["receipt"]["outcome"],
             "unknown"

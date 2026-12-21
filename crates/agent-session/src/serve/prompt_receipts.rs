@@ -632,6 +632,7 @@ async fn dispatch_observing(
                     .take()
                     .expect("Claude acknowledgement baseline"),
                 CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
+                StatusCode::CONFLICT,
             )
             .await
         }

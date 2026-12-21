@@ -302,7 +302,14 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
         }
     };
 
-    finish_claude_ack(state, record, delivery, acknowledgement_wait).await
+    finish_claude_ack(
+        state,
+        record,
+        delivery,
+        acknowledgement_wait,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+    .await
 }
 
 pub(super) async fn finish_claude_ack(
@@ -310,6 +317,7 @@ pub(super) async fn finish_claude_ack(
     record: &SessionRecord,
     delivery: crate::prompt_delivery::ClaudePromptDelivery,
     acknowledgement_wait: Duration,
+    unknown_status: StatusCode,
 ) -> Response {
     match claude_prompt_ack::await_claude_prompt_ack(
         state,
@@ -358,7 +366,7 @@ pub(super) async fn finish_claude_ack(
     .await
     .unwrap_or("unobservable");
     (
-        StatusCode::INTERNAL_SERVER_ERROR,
+        unknown_status,
         envelope_err(CliError::runtime(
             "structured-prompt-outcome-unknown",
             "structured prompt submission outcome is unknown",
