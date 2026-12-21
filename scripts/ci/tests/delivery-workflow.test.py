@@ -34,6 +34,40 @@ def job(text, name):
     return re.split(r'\n  [a-z_]+:\n', text.split(f'\n  {name}:\n', 1)[1], maxsplit=1)[0]
 
 
+def cache_step(section):
+    return next(step for step in section.split('      - name: ') if 'Swatinem/rust-cache' in step)
+
+
+# rust-cache hashes every environment variable whose name starts with one of
+# these prefixes into its restore key.
+CACHE_ENV_PREFIXES = ('CARGO', 'CC', 'CFLAGS', 'CXX', 'CMAKE', 'RUST')
+
+
+def rust_cache_blocks(text):
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if 'Swatinem/rust-cache' not in line:
+            continue
+        block = []
+        for follow in lines[index + 1:]:
+            stripped = follow.strip()
+            if stripped.startswith('- ') or (stripped and not follow.startswith(' ')):
+                break
+            block.append(follow)
+        yield '\n'.join(block)
+
+
+def workflow_cache_env(text):
+    # The workflow-level `env:` block, limited to the variables rust-cache hashes.
+    block = re.search(r'(?m)^env:\n((?:^  \S.*\n)*)', text)
+    values = {}
+    for line in (block.group(1).splitlines() if block else []):
+        name, _, value = line.strip().partition(':')
+        if name.startswith(CACHE_ENV_PREFIXES):
+            values[name] = value.strip().strip('"\'')
+    return values
+
+
 class DeliveryTests(unittest.TestCase):
     def test_release_queue_runs_shared_full_validation_beside_the_required_linux_check(self):
         ci = workflow('ci.yml')
@@ -80,7 +114,7 @@ class DeliveryTests(unittest.TestCase):
         full = workflow('full-validation.yml')
         warm = job(full, 'macos_plain_cache')
         for text in ('runs-on: macos-15', "github.ref == 'refs/heads/main'", "github.event_name == 'schedule'",
-                     "github.event_name == 'workflow_dispatch'", 'shared-key: macos-test', 'key: nextest',
+                     "github.event_name == 'workflow_dispatch'", 'shared-key: macos-test-nextest',
                      "runner.environment == 'github-hosted'", 'cargo nextest run --locked --profile ci --workspace --no-run',
                      'cargo clippy --locked --workspace --all-targets --all-features',
                      'persist-credentials: false', 'ref: ${{ github.sha }}'):
@@ -90,6 +124,54 @@ class DeliveryTests(unittest.TestCase):
             self.assertNotIn(event, warm)
         for name in ('gate', 'macos_check', 'macos_retry_plan'):
             self.assertNotIn('macos_plain_cache', job(full, name))
+
+    def test_macos_cache_variants_use_distinct_shared_keys(self):
+        # rust-cache reads its `key` input only when `shared-key` is unset. A `key`
+        # set beside a `shared-key` never reaches the key, so both macOS variants
+        # would collapse into one namespace and the plain and instrumented runs
+        # would overwrite each other's cache.
+        full = workflow('full-validation.yml')
+        steps = {name: cache_step(job(full, name)) for name in ('macos_plain_cache', 'test_macos_partition')}
+        for name, step in steps.items():
+            self.assertNotRegex(step, r'(?m)^ {8}key: ', f'{name} sets an inert key input')
+        self.assertIn('shared-key: macos-test-nextest', steps['macos_plain_cache'])
+        # Assert the whole expression: checking the two namespaces separately
+        # would still pass with the branches reversed, which silently points an
+        # ordinary merge group at the instrumented cache.
+        self.assertIn("shared-key: ${{ inputs.macos_partitions_only && 'macos-test-nextest'"
+                      " || 'macos-test-llvm-cov' }}", steps['test_macos_partition'])
+
+    def test_no_rust_cache_step_pairs_a_key_input_with_a_shared_key(self):
+        # An inert `key` beside a `shared-key` fails silently, so no rust-cache
+        # step may set both, and the retired bare `macos-test` namespace is gone.
+        for path in sorted((ROOT / '.github/workflows').glob('*.yml')):
+            text = path.read_text()
+            for block in rust_cache_blocks(text):
+                if 'shared-key:' in block:
+                    self.assertNotRegex(block, r'(?m)^ *key: ',
+                                        f'{path.name} pairs an inert key input with shared-key')
+            self.assertNotIn('shared-key: macos-test\n', text,
+                             f'{path.name} uses the retired macos-test namespace')
+
+    def test_macos_namespace_consumers_hash_the_same_environment(self):
+        # rust-cache folds every CARGO/CC/CFLAGS/CXX/CMAKE/RUST variable into its
+        # restore key. A workflow restoring a namespace another workflow saves has
+        # to hash the same environment, or its restore key never matches.
+        full = workflow_cache_env(workflow('full-validation.yml'))
+        self.assertIn('CARGO_BUILD_JOBS', full, 'the warmer no longer sets a hashed variable')
+        consumers = 0
+        for path in sorted((ROOT / '.github/workflows').glob('*.yml')):
+            text = path.read_text()
+            if any('shared-key: macos-test' in block for block in rust_cache_blocks(text)):
+                consumers += 1
+                self.assertEqual(full, workflow_cache_env(text),
+                                 f'{path.name} hashes a different macOS cache environment')
+        self.assertGreaterEqual(consumers, 2, 'no consumer of the macos-test namespace')
+
+    def test_mailbox_macos_cache_restores_the_plain_namespace(self):
+        step = cache_step(job(workflow('mailbox-macos.yml'), 'mailbox_any_unread'))
+        self.assertIn('shared-key: macos-test-nextest', step)
+        self.assertIn('save-if: false', step)
 
     def test_nightly_failures_open_or_update_the_tracker_issue(self):
         report = job(workflow('ci.yml'), 'nightly_report')
@@ -207,7 +289,8 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn('NILS_CLI_TEST_RUNNER: ${{ ' + plain + ' }}', partition)
         self.assertNotIn('NILS_CLI_TEST_RUNNER: llvm-cov', partition)
         self.assertNotIn('SKIP_PARTITION_REPORT', partition)
-        self.assertIn('key: ${{ ' + plain + ' }}', partition)
+        # The cache namespace this step selects is asserted by
+        # test_macos_cache_variants_use_distinct_shared_keys.
         self.assertIn("name: Nextest partition (${{ inputs.macos_partitions_only && 'plain' || 'instrumented' }})", partition)
         self.assertIn('Cleanup coverage outputs (avoid bloating cache)', partition)
         self.assertNotIn('fail-under', partition)

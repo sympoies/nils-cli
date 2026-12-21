@@ -21,6 +21,13 @@ on:
 permissions:
   contents: read
 
+env:
+  # rust-cache folds CARGO-prefixed variables into its restore key, so this has
+  # to equal the workflow-level value in full-validation.yml. Without it this
+  # job hashes a different environment and never restores what the nightly
+  # warmer saves.
+  CARGO_BUILD_JOBS: "4"
+
 jobs:
   mailbox_any_unread:
     runs-on: macos-15
@@ -36,8 +43,11 @@ jobs:
           node-version: "20"
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: macos-test
-          key: llvm-cov
+          # Plain nextest runs, so this restores the namespace
+          # `macos_plain_cache` saves from main. rust-cache reads `key` only
+          # when `shared-key` is unset, so the namespace goes through
+          # `shared-key` alone.
+          shared-key: macos-test-nextest
           save-if: false
       - uses: taiki-e/install-action@v2
         with:

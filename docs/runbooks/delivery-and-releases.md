@@ -80,13 +80,13 @@ dependency graph cannot track every file a test reads at runtime or every
 shared fixture embedded in source. The prose exemption keeps a low-cost path
 without relying on a package allowlist. For ordinary code groups the shared
 validation workflow runs both partitions with plain `cargo nextest` and checks
-their combined result. They enforce no coverage floor and restore the `nextest`
-rust-cache key, which the `macos_plain_cache` job saves from `main` on nightly and
-manual runs. Release candidates, nightly and manual runs, and tag validation
-run the instrumented partitions (`llvm-cov` cache key), the full Linux jobs, and
-enforce the 85% macOS coverage floor in `test_macos`. A release candidate below
-the floor fails full validation and blocks the release. A failed nightly or
-manual run opens or updates the nightly tracker issue.
+their combined result. They enforce no coverage floor and restore the
+`macos-test-nextest` cache that `macos_plain_cache` saves from `main` on
+nightly and manual runs. Release candidates, nightly and manual runs, and tag
+validation run the instrumented partitions (`macos-test-llvm-cov`), the full
+Linux jobs, and enforce the 85% macOS coverage floor in `test_macos`. A release
+candidate below the floor fails full validation and blocks the release. A failed
+nightly or manual run opens or updates the nightly tracker issue.
 
 ## Merge queue build concurrency
 
@@ -153,8 +153,10 @@ This repository is public, so apply every rule before registering a runner.
   signing or personal credentials. Reset the user's files between jobs: an
   ephemeral registration alone does not clean the host.
 - Never store registration tokens in the repository or in workflow files.
-- A self-hosted job restores the dependency cache saved by hosted runs on `main`
-  and never saves one.
+- A self-hosted job never saves the dependency cache, so a hosted job never
+  restores files it wrote. It cannot restore what hosted runs save either:
+  rust-cache stores absolute paths, and the seat's differ from the hosted
+  image's. A seat-local cache is an open host decision; see #4860.
 
 ### Host prerequisites
 
