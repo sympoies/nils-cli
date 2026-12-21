@@ -258,20 +258,16 @@ fn placeholder_collapsing_after_exact_paste_is_cleared_on_refusal() {
 }
 
 #[test]
-fn whitespace_only_plain_send_preserves_the_unverified_receipt() {
+fn whitespace_only_plain_send_withholds_enter_when_the_row_is_blank() {
     let fixture = Fixture::new("claude");
     let output = fixture.send_text(Some(" "), &[]);
-    assert_eq!(output.code, 0, "{}", output.stdout_text());
-    assert_eq!(
-        output.stdout_json()["data"]["submission"]["outcome"],
-        "unverified"
-    );
-    assert_eq!(
+    let result = fixture.refused(&output, "send-composer-unobservable");
+    assert_eq!(result["error"]["details"]["not_sent"], true);
+    assert!(!fixture.root().join("submissions").exists());
+    assert!(
         fixture
             .calls()
             .iter()
-            .filter(|call| call.last().is_some_and(|key| key == "Enter"))
-            .count(),
-        1
+            .all(|call| call.last().is_none_or(|key| key != "Enter"))
     );
 }

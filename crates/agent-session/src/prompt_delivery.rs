@@ -117,6 +117,7 @@ fn paste_prompt_file_observing(
                 represented_text.as_deref().unwrap_or(text),
                 tmux_bin,
                 Instant::now() + send::guarded_hold_budget(record, false),
+                true,
                 || {
                     send_guard::response::watch(
                         context,
@@ -393,21 +394,11 @@ fn image_prompt(text: &str, cwd: &str) -> Option<(usize, String)> {
     (count > 0).then(|| (count, rest.trim().to_owned()))
 }
 
-/// The observed composer, when it is exactly `count` consecutive image labels
-/// followed by the prompt's remaining text, or by the one placeholder Claude
-/// collapses a multi-line remainder into. Whitespace between them is the
-/// renderer's choice.
+/// Match the rendered image labels and the remaining visible prompt text.
 fn composer_image_label(pane: &str, count: usize, rest: &str) -> Option<String> {
-    if let Some(input) = send_submit::exact_composer_input("claude", pane) {
-        let shown = image_composer::after_image_labels(&input, count)?;
-        return shown
-            .split_whitespace()
-            .eq(rest.split_whitespace())
-            .then_some(input);
-    }
-    let input = send_submit::claude_marked_composer(pane)?;
+    let input = send_submit::exact_composer_input("claude", pane)?;
     let shown = image_composer::after_image_labels(&input, count)?;
-    image_composer::is_collapsed_rest(shown, rest).then_some(input)
+    (shown.trim_start() == rest).then_some(input)
 }
 
 pub(crate) mod compaction;

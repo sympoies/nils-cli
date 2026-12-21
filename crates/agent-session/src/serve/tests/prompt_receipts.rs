@@ -623,6 +623,26 @@ fn make_idle(context: &CliContext, id: &str, launch: &str) {
     }
 }
 
+fn acknowledge_guarded_claude(
+    state: &ServeState,
+    dir: &Path,
+    id: &str,
+    launch: &str,
+) -> tokio::task::JoinHandle<()> {
+    let submitted = dir.join("submitted");
+    let context = state.context.clone();
+    let id = id.to_owned();
+    let event = claude_turn_started_event(launch, "fixture-prompt", "fixture-turn");
+    tokio::spawn(async move {
+        wait_for_file(&submitted).await;
+        tokio::task::spawn_blocking(move || {
+            activity::ingest_event(&context, &id, event).unwrap();
+        })
+        .await
+        .unwrap();
+    })
+}
+
 #[tokio::test]
 async fn idle_guard_preserves_draft_and_can_submit_with_a_fresh_attempt() {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -657,8 +677,10 @@ async fn idle_guard_preserves_draft_and_can_submit_with_a_fresh_attempt() {
     .await;
     assert_eq!(still_refused, refusal);
     body["request_id"] = json!("attempt-2");
+    let hook = acknowledge_guarded_claude(&st, tmp.path(), "idle-keyed", &launch);
     let (status, submitted) = call(router(st), post_json(uri, Some(TOKEN), body)).await;
     assert_eq!(status, StatusCode::OK, "{submitted}");
+    hook.await.unwrap();
     assert_eq!(submitted["data"]["receipt"]["outcome"], "submitted");
     assert_eq!(
         fs::read_to_string(tmp.path().join("submitted")).unwrap(),
@@ -730,12 +752,14 @@ async fn idle_claude_guard_retries_swallowed_enter_without_residue() {
     let mut body = keyed_body(&launch);
     body["require_idle"] = json!(true);
     let uri = "/sessions/swallowed/prompt/v2";
+    let hook = acknowledge_guarded_claude(&st, tmp.path(), "swallowed", &launch);
     let (status, result) = call(
         router(st.clone()),
         post_json(uri, Some(TOKEN), body.clone()),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{result}");
+    hook.await.unwrap();
     assert_eq!(result["data"]["receipt"]["outcome"], "submitted");
     assert_eq!(
         fs::read_to_string(tmp.path().join("submitted")).unwrap(),

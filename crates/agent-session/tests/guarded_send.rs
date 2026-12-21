@@ -23,6 +23,8 @@ mod permission;
 mod placeholder;
 #[path = "guarded_send/repair.rs"]
 mod repair;
+#[path = "guarded_send/structured_composer.rs"]
+mod structured_composer;
 #[path = "guarded_send/terminal_wrap.rs"]
 mod terminal_wrap;
 use nils_test_support::cmd::{CmdOptions, run_resolved};
@@ -35,7 +37,9 @@ fn run_fixture(root: &Path, args: &[&str]) -> CmdOutput {
         args,
         &CmdOptions::new()
             .with_cwd(root)
-            .with_env_remove_prefix("AGENT_SESSION_"),
+            .with_env_remove_prefix("AGENT_SESSION_")
+            .with_env_remove("TMUX")
+            .with_env_remove("TMUX_TMPDIR"),
     )
 }
 

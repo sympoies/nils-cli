@@ -594,9 +594,7 @@ async fn dispatch_observing(
         }),
         require_idle: true,
         require_empty_composer: true,
-        claude_structured_prompt: record.agent == "claude"
-            && owner_command.is_none()
-            && expected_idle_ready_boundary.is_none(),
+        claude_structured_prompt: record.agent == "claude" && owner_command.is_none(),
         client_message_id,
         expected_idle_ready_boundary,
         ..Default::default()

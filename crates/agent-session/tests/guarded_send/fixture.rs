@@ -6,6 +6,11 @@ use std::path::Path;
 use nils_test_support::cmd::CmdOutput;
 use serde_json::{Value, json};
 
+const TMUX_FIXTURE_CLIENT: &str = r#"#!/bin/sh
+unset TMUX TMUX_TMPDIR
+root=${0%/*}
+exec "$root/tmux-socket-client" -S "$root/fixture.sock" "$@"
+"#;
 const TMUX_FAST_PATH: &str = include_str!("tmux-fast-path.sh");
 
 struct Fixture {
@@ -114,6 +119,9 @@ def append_draft_after_capture():
         with (root / 'composer').open('a') as out: out.write((root / 'draft-text').read_text() if (root / 'draft-text').exists() else ' user addition')
         (root / 'draft-injected').touch()
 if command == 'capture-pane': atexit.register(append_draft_after_capture)
+if command == 'list-panes':
+    print('modeled-guarded|1|99|$42|100|%42|42|0|0')
+    sys.exit(0)
 if command == 'has-session':
     if (root / 'entered').exists() and (root / 'exit-after-enter').exists():
         if (root / 'exit-pending-pane').exists() and not (root / 'exit-pending-captured').exists(): sys.exit(0)
@@ -182,7 +190,10 @@ elif command == 'paste-buffer':
         d = json.loads(p.read_text()); d['state']['phase'] = 'working'; d['state']['revision'] += 1
         p.write_text(json.dumps(d))
 elif command == 'display-message':
-    if '#{session_last_attached}' in args[-1]:
+    if args[-1] == '#{pid}|#{session_id}|#{session_created}|#{pane_id}|#{pane_pid}':
+        print('99|$42|100|%42|42')
+    elif '#{session_last_attached}' in args[-1]:
+        if (root / 'delay-runtime-fence').exists(): time.sleep(1.3)
         print('0|0|$42|%42|42|0|0')
     elif args[-1] == '#{pane_width}' and (root / 'pane-width').exists():
         print((root / 'pane-width').read_text())
@@ -310,6 +321,11 @@ elif command == 'capture-pane':
         sys.exit(0)
     if (root / 'draft-fourth-capture').exists() and count >= 4: (root / 'composer').write_text('user addition')
     text = (root / 'composer').read_text()
+    if text and '-J' in args and (root / 'fail-joined-after-paste').exists(): sys.exit(1)
+    if text and '-J' not in args and (root / 'fail-physical-after-paste').exists(): sys.exit(1)
+    if text and (root / 'render-after-paste').exists():
+        print((root / 'render-after-paste').read_text(), end='')
+        sys.exit(0)
     if (root / 'captured-layout').exists():
         snapshot = json.loads((root / 'captured-layout').read_text())
         if text == snapshot['input']:
@@ -405,7 +421,11 @@ elif command == 'capture-pane':
 "#;
         // The model is a Python process per call; its shell fast path answers
         // the repeated default-state identity probes without starting Python.
-        for (name, body) in [("tmux-model", script), ("tmux", TMUX_FAST_PATH)] {
+        for (name, body) in [
+            ("tmux-model", script),
+            ("tmux-socket-client", TMUX_FAST_PATH),
+            ("tmux", TMUX_FIXTURE_CLIENT),
+        ] {
             let path = temp.path().join(name);
             fs::write(&path, body).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();

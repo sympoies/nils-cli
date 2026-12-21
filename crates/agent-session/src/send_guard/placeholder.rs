@@ -1,6 +1,6 @@
 //! Ownership is local to one paste after an observed empty admission.
-use super::multiline::{BeforeEnter, capture_joined, verify_before_enter};
 use super::{Admission, GuardArgs, capture_styled, observation};
+use super::{capture_joined, verify_claude_before_enter};
 use crate::{CliContext, CliError, SessionRecord, send_submit};
 use serde_json::json;
 use std::{
@@ -96,15 +96,14 @@ impl Admission<'_> {
     }
 }
 
-/// Observe throughout one empty-admitted send; normal Console delivery still
-/// receives its authoritative provider acknowledgement after the lock releases.
-fn submit(
+/// Guard every Enter against the current Claude composer.
+pub(crate) fn submit_after_empty(
     context: &CliContext,
     record: &SessionRecord,
-    tmux: &Path,
-    label: Option<&str>,
     text: &str,
+    tmux: &Path,
     deadline: Instant,
+    structured: bool,
     mut enter: impl FnMut() -> Result<(), CliError>,
 ) -> Result<send_submit::SubmitReport, CliError> {
     let navigation = Navigation {
@@ -114,150 +113,67 @@ fn submit(
         deadline,
     };
     let target = format!("{}:0.0", record.tmux_session);
-    let represented = label.unwrap_or(text);
-    // Whitespace has no text probe. Only an actual opaque marker can establish
-    // pending input; ordinary whitespace keeps its single-Enter receipt.
-    let probe_text = if represented.chars().all(char::is_whitespace) {
-        "[Pasted text #1]"
-    } else {
-        represented
-    };
-    let probe = send_submit::probe(probe_text).expect("nonempty text or paste marker probe");
-    let known = RefCell::new(label.map(str::to_owned));
-    let changed = Cell::new(false);
-    let unsafe_composer = Cell::new(false);
-    let unchanged_image_input = |pane: &str| {
-        crate::prompt_delivery::image_composer::is_images_then_placeholder(text)
-            && send_submit::claude_marked_composer(pane).as_deref() == Some(text)
-    };
+    let probe = send_submit::probe(text)
+        .unwrap_or_else(|| send_submit::probe("[Pasted text #1]").expect("marker probe"));
+    let physical = RefCell::new(None::<String>);
+    let attempted = Cell::new(false);
+    let known = RefCell::new(None::<String>);
     let result = send_submit::submit_and_confirm(
         "claude",
         &probe,
         deadline,
         |timeout| {
             let pane = crate::capture_visible_pane_with_timeout(tmux, &target, timeout);
-            if pane.as_deref().is_some_and(|pane| {
-                send_submit::claude_composer_has_dialog(pane)
-                    || (send_submit::has_claude_paste_placeholder(pane)
-                        && send_submit::claude_paste_placeholder(pane).is_none()
-                        && !unchanged_image_input(pane))
-            }) {
-                unsafe_composer.set(true);
-            }
-            if let Some(current) = pane
-                .as_deref()
-                .and_then(send_submit::claude_paste_placeholder)
-            {
-                if known
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|label| label != &current)
-                {
-                    changed.set(true);
-                } else {
-                    *known.borrow_mut() = Some(current);
-                }
-            }
+            *physical.borrow_mut() = pane.clone();
             pane
         },
         |timeout| crate::send::recorded_tmux_runtime_stopped(tmux, record, timeout),
         || {
-            !unsafe_composer.get()
-                && !changed.get()
-                && crate::activity::controller_state_for_record(context, record)
-                    .is_none_or(|turn| turn.phase != crate::activity::TurnPhase::NeedsInput)
+            crate::activity::controller_state_for_record(context, record)
+                .is_none_or(|turn| turn.phase != crate::activity::TurnPhase::NeedsInput)
         },
         || {
-            if unsafe_composer.get() {
+            if !structured && !navigation.identity() {
                 return Err(CliError::runtime(
-                    "send-composer-mismatch",
-                    "composer contains a confirmation dialog or mixed paste placeholder",
+                    "send-identity-mismatch",
+                    "paste runtime identity changed",
                     None,
                 ));
             }
-            let Some(pane) = capture_joined(tmux, &target, navigation.remaining()) else {
-                if !navigation.identity() {
-                    return Err(CliError::runtime(
-                        "send-identity-mismatch",
-                        "paste runtime identity changed",
-                        None,
-                    ));
-                }
-                if let Some(label) = known.borrow().as_deref()
-                    && (changed.get() || !navigation.prove(label))
-                {
-                    return Err(CliError::runtime(
-                        "send-composer-mismatch",
-                        "paste placeholder is not the complete logical input",
-                        None,
-                    ));
-                }
-                return enter().map(|()| false);
-            };
-            if let Some(current) = send_submit::claude_paste_placeholder(&pane) {
-                if !navigation.identity() {
-                    return Err(CliError::runtime(
-                        "send-identity-mismatch",
-                        "paste runtime identity changed",
-                        None,
-                    ));
-                }
-                if changed.get()
-                    || known
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|label| label != &current)
-                {
-                    return Err(CliError::runtime(
-                        "send-composer-mismatch",
-                        "paste placeholder changed",
-                        None,
-                    ));
-                }
-                *known.borrow_mut() = Some(current.clone());
-                if !navigation.prove(&current) {
-                    return Err(CliError::runtime(
-                        "send-composer-mismatch",
-                        "paste placeholder is not the complete logical input",
-                        None,
-                    ));
-                }
-            } else if known.borrow().is_none() && unchanged_image_input(&pane) {
-                // Delivery already tied these labels and this one placeholder
-                // to the prompt it pasted; Enter needs the composer unchanged.
-            } else if known.borrow().is_some() || send_submit::has_claude_paste_placeholder(&pane) {
-                return Err(CliError::runtime(
-                    "send-composer-mismatch",
-                    "paste placeholder changed or has adjacent input",
-                    None,
-                ));
-            } else if matches!(
-                verify_before_enter(Some(&pane), text),
-                BeforeEnter::Mismatch
-            ) {
-                return Err(CliError::runtime(
-                    "send-composer-mismatch",
-                    "composer contains different input",
-                    None,
-                ));
-            }
-            enter().map(|()| false)
+            let joined = capture_joined(tmux, &target, navigation.remaining());
+            verify_claude_before_enter(
+                joined.as_deref(),
+                physical.borrow().as_deref(),
+                text,
+                |label| {
+                    if structured
+                        || known
+                            .borrow()
+                            .as_deref()
+                            .is_some_and(|known| known != label)
+                        || !navigation.prove(label)
+                    {
+                        return false;
+                    }
+                    *known.borrow_mut() = Some(label.to_owned());
+                    true
+                },
+            )?;
+            attempted.set(true);
+            enter().map(|()| true)
         },
     );
     let mut known = known.into_inner();
-    let failure = match result {
+    let mut failure = match result {
         Ok(report)
-            if !changed.get()
-                && matches!(
-                    report.outcome,
-                    send_submit::SubmitOutcome::Submitted | send_submit::SubmitOutcome::Queued
-                ) =>
+            if matches!(
+                report.outcome,
+                send_submit::SubmitOutcome::Submitted | send_submit::SubmitOutcome::Queued
+            ) =>
         {
             return Ok(report);
         }
         Ok(report) => {
-            // Nonopaque sends retain their receipt contract. The HTTP owner
-            // separately requires provider acknowledgement after lock release.
             if known.is_none() {
                 known = observe(
                     record,
@@ -278,35 +194,20 @@ fn submit(
         }
         Err(error) => error,
     };
-    let known =
-        known.or_else(|| observe(record, tmux, Instant::now() + Duration::from_millis(2500)));
-    if let Some(label) = known {
-        return Err(report_failure(
-            context,
-            record,
-            tmux,
-            text,
-            failure,
-            Some(&label),
-        ));
+    if !attempted.get() {
+        let details = failure.0.details.get_or_insert_with(|| json!({}));
+        details["not_sent"] = json!(true);
+        details["submitted"] = json!(false);
     }
-    let mut error = failure;
-    let details = error.0.details.get_or_insert_with(|| json!({}));
-    details["pasted"] = json!(true);
-    details["cleared"] = json!(false);
-    details["remaining_input"] = json!("unobservable");
-    Err(error)
-}
-
-pub(crate) fn submit_after_empty(
-    context: &CliContext,
-    record: &SessionRecord,
-    text: &str,
-    tmux: &Path,
-    deadline: Instant,
-    enter: impl FnMut() -> Result<(), CliError>,
-) -> Result<send_submit::SubmitReport, CliError> {
-    submit(context, record, tmux, None, text, deadline, enter)
+    Err(report_failure(
+        context,
+        record,
+        tmux,
+        text,
+        failure,
+        known.as_deref(),
+        attempted.get(),
+    ))
 }
 
 struct Navigation<'a> {
@@ -335,7 +236,7 @@ impl Navigation<'_> {
             verify_composer: false,
             deadline: self.deadline,
         }
-        .identity("cleanup")
+        .identity_with("cleanup", true)
         .is_ok()
     }
     fn key(&self, keys: &[&str], clear: bool) -> bool {
@@ -491,13 +392,14 @@ pub(crate) fn admit(record: &SessionRecord, tmux: &Path) -> Result<(), CliError>
     Err(CliError::runtime(code, message, Some(details)))
 }
 
-pub(crate) fn report_failure(
+fn report_failure(
     context: &CliContext,
     record: &SessionRecord,
     tmux: &Path,
     text: &str,
     error: CliError,
     label: Option<&str>,
+    observed: bool,
 ) -> CliError {
     let args = GuardArgs {
         require_empty_composer: true,
@@ -512,5 +414,5 @@ pub(crate) fn report_failure(
         verify_composer: true,
         deadline: Instant::now() + Duration::from_millis(2500),
     };
-    admission.report_owned_input(error, text, true, label)
+    admission.report_owned_input(error, text, observed, label)
 }

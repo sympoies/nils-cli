@@ -13,7 +13,8 @@ async fn recorded_receipt(composer: &str, rows: &str, stale: bool) -> (StatusCod
     let project = root.join("projects/project");
     fs::create_dir_all(&project).unwrap();
     let transcript = project.join("provider-fixture.jsonl");
-    let mut baseline = "{\"type\":\"user\",\"sessionId\":\"provider-fixture\",\"cwd\":\"/repo\"}\n".to_string();
+    let mut baseline =
+        "{\"type\":\"user\",\"sessionId\":\"provider-fixture\",\"cwd\":\"/repo\"}\n".to_string();
     if stale {
         baseline.push_str(rows);
         baseline.push('\n');
@@ -39,20 +40,35 @@ async fn recorded_receipt(composer: &str, rows: &str, stale: bool) -> (StatusCod
     let record = load_session_record(&st.context, id).unwrap();
     crate::activity::activate_runtime(&st.context, &record).unwrap();
     let rows = rows.to_string();
+    let entered_for_writer = entered.clone();
     let writer = tokio::spawn(async move {
-        while !entered.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_for_file(&entered_for_writer).await;
         // The enqueue arrives immediately. The attachment has the same provider
         // timestamp but is written only when the running tool finishes later.
         if !stale {
-            writeln!(fs::OpenOptions::new().append(true).open(transcript).unwrap(), "{rows}").unwrap();
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(transcript)
+                    .unwrap(),
+                "{rows}"
+            )
+            .unwrap();
         }
     });
-    let request = || post_json(&format!("/sessions/{id}/prompt/v2"), Some(TOKEN),
-        json!({"text":text,"expected_session_incarnation":launch,"request_id":"recorded-image-attempt"}));
+    let request = || {
+        post_json(
+            &format!("/sessions/{id}/prompt/v2"),
+            Some(TOKEN),
+            json!({"text":text,"expected_session_incarnation":launch,"request_id":"recorded-image-attempt"}),
+        )
+    };
     let (status, body) = call(router(st.clone()), request()).await;
-    writer.await.unwrap();
+    if entered.exists() {
+        writer.await.unwrap();
+    } else {
+        writer.abort();
+    }
     let (replay_status, replay) = call(router(st), request()).await;
     assert_eq!(replay_status, status);
     assert_eq!(replay, body);
@@ -61,7 +77,8 @@ async fn recorded_receipt(composer: &str, rows: &str, stale: bool) -> (StatusCod
 
 #[tokio::test]
 async fn recorded_image_enqueue_resolves_receipt_before_attachment_is_written() {
-    let (status, body) = recorded_receipt("[Image #2]", RECORDED.lines().next().unwrap(), false).await;
+    let (status, body) =
+        recorded_receipt("[Image #2]", RECORDED.lines().next().unwrap(), false).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["receipt"]["outcome"], "submitted");
     assert_eq!(body["data"]["queued"], true);
@@ -69,21 +86,23 @@ async fn recorded_image_enqueue_resolves_receipt_before_attachment_is_written() 
 
 #[tokio::test]
 async fn recorded_image_attachment_matches_the_observed_composer_label() {
-    let (status, body) = recorded_receipt("[Image #2]", RECORDED.lines().nth(1).unwrap(), false).await;
+    let (status, body) =
+        recorded_receipt("[Image #2]", RECORDED.lines().nth(1).unwrap(), false).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["queued"], true);
 }
 
 #[tokio::test]
-async fn recorded_image_label_without_composer_observation_stays_unknown() {
+async fn recorded_image_label_without_composer_observation_holds_enter() {
     let (status, body) = recorded_receipt("", RECORDED.lines().next().unwrap(), false).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(!status.is_success(), "{body}");
     assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
 }
 
 #[tokio::test]
 async fn recorded_image_label_from_another_submission_stays_unknown() {
-    let (status, body) = recorded_receipt("[Image #3]", RECORDED.lines().next().unwrap(), false).await;
+    let (status, body) =
+        recorded_receipt("[Image #3]", RECORDED.lines().next().unwrap(), false).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
 }
 

@@ -46,7 +46,7 @@ fn compaction_tmux(dir: &Path, compacting: bool) -> PathBuf {
         ),
     );
     fs::write(&bin, script).unwrap();
-    bin
+    model_claude_paste(bin)
 }
 
 async fn submit(st: &Arc<ServeState>, id: &str, launch: &str) -> (StatusCode, Value) {

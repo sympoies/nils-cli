@@ -450,6 +450,7 @@ fn confirm_prompt_submission(
             text,
             tmux_bin,
             hold_started + guarded_hold_budget(record, false),
+            false,
             press_enter,
         );
     }
@@ -851,7 +852,6 @@ fn guarded(
     let mut owned_placeholder = None;
     let command_ui = Cell::new(false);
     let enter_attempted = Cell::new(false);
-    let unobserved = Cell::new(false);
     // From here the pasted text sits in the input: a refusal must report it.
     let mut after_paste = || -> Result<Option<send_submit::SubmitReport>, CliError> {
         if let Some(text) = literal
@@ -871,28 +871,35 @@ fn guarded(
             let physical_before_enter = RefCell::new(None::<String>);
             let mut press_enter = || {
                 manual_input.arm(context, &record)?;
-                if owned_placeholder.is_some() {
-                    admission.bind_placeholder(&mut owned_placeholder)?;
-                }
-                if first_enter {
-                    if args.guards.claude_structured_prompt {
-                        unobserved.set(!admission.verify_structured_submit(
-                            text,
-                            physical_before_enter.borrow().as_deref(),
-                            owned_placeholder.as_deref(),
-                        )?);
-                    } else {
-                        admission.check_first_submit(text, text_wake.is_some())?;
+                if !args.guards.claude_structured_prompt {
+                    if owned_placeholder.is_some() {
+                        admission.bind_placeholder(&mut owned_placeholder)?;
                     }
-                    first_enter = false;
-                } else {
-                    admission.check(Some(text), "submit")?;
+                    if first_enter {
+                        admission.check_first_submit(text, text_wake.is_some())?;
+                    } else {
+                        admission.check(Some(text), "submit")?;
+                    }
+                } else if args.guards.expected_idle_ready_boundary.is_some() {
+                    admission.check_first_submit(text, text_wake.is_some())?;
                 }
+                if record.agent == "claude" {
+                    let marker = (!args.guards.claude_structured_prompt)
+                        .then_some(owned_placeholder.as_deref())
+                        .flatten();
+                    admission.verify_claude_submit(
+                        text,
+                        physical_before_enter.borrow().as_deref(),
+                        marker,
+                        "submit",
+                    )?;
+                }
+                first_enter = false;
                 delivery.dispatch();
                 enter_attempted.set(true);
                 admission
                     .send_key(SpecialKey::Enter)
-                    .map(|()| !unobserved.get())
+                    .map(|()| record.agent == "claude")
             };
             if let Some(probe) = probe {
                 let mut observations = 0;
@@ -906,7 +913,7 @@ fn guarded(
                         } else {
                             capture_visible_pane_with_timeout(tmux_bin, &target, timeout)
                         };
-                        if observations == 0 && args.guards.claude_structured_prompt {
+                        if record.agent == "claude" {
                             *physical_before_enter.borrow_mut() = pane.clone();
                         }
                         if observations > 0
@@ -921,7 +928,7 @@ fn guarded(
                         pane
                     },
                     |timeout| recorded_tmux_runtime_stopped(tmux_bin, &record, timeout),
-                    || !command_ui.get() && !unobserved.get(),
+                    || !command_ui.get(),
                     press_enter,
                 )?;
                 if command_ui.get() {
@@ -978,18 +985,10 @@ fn guarded(
     record.updated_at = ZonedDateTime::now().timestamp().to_string();
     write_session_record(context, &record)?;
     delivery.record_updated_at(&record);
-    if !unobserved.get() {
-        claude_ack = None;
-    } else if let Some(ack) = claude_ack.as_mut() {
-        ack.stranded_evidence = stranded.take();
-    }
     if let Some(report) = submission
-        && claude_ack.is_none()
         && !command_ui.get()
-        && matches!(
-            report.outcome,
-            send_submit::SubmitOutcome::Stuck | send_submit::SubmitOutcome::Unverified
-        )
+        && (report.outcome == send_submit::SubmitOutcome::Stuck
+            || (claude_ack.is_none() && report.outcome == send_submit::SubmitOutcome::Unverified))
     {
         let error = CliError::runtime(
             if report.outcome == send_submit::SubmitOutcome::Stuck {
@@ -1007,6 +1006,9 @@ fn guarded(
             observed_paste,
             owned_placeholder.as_deref(),
         ));
+    }
+    if let Some(ack) = claude_ack.as_mut() {
+        ack.stranded_evidence = stranded.take();
     }
     if let Some(evidence) = stranded.as_mut()
         && submission.is_some_and(|report| {

@@ -9515,7 +9515,7 @@ async fn claude_structured_prompt_reports_submitted_after_provider_turn() {
     let tmp = tempfile::TempDir::new().unwrap();
     let launch_id = seed_claude_prompt_session(tmp.path(), "claude-structured");
     let (tmux, entered) = empty_composer_tmux_marking_enter(tmp.path());
-    let st = state(tmp.path(), Some(TOKEN), tmux);
+    let st = state(tmp.path(), Some(TOKEN), model_claude_paste(tmux));
     let record = load_session_record(&st.context, "claude-structured").unwrap();
     crate::activity::activate_runtime(&st.context, &record).unwrap();
 
@@ -9535,7 +9535,6 @@ async fn claude_structured_prompt_reports_submitted_after_provider_turn() {
         .await
         .unwrap();
     });
-
     let (status, body) = call(
         router(st.clone()),
         post_json(
@@ -9548,8 +9547,8 @@ async fn claude_structured_prompt_reports_submitted_after_provider_turn() {
         ),
     )
     .await;
-    acknowledger.await.unwrap();
     assert_eq!(status, StatusCode::OK, "body={body}");
+    acknowledger.await.unwrap();
     assert_eq!(body["data"]["submitted"], true);
     assert!(body["data"].get("queued").is_none());
     assert_eq!(body["data"]["session_incarnation"], launch_id);
@@ -9559,10 +9558,10 @@ async fn claude_structured_prompt_reports_submitted_after_provider_turn() {
 async fn claude_structured_prompt_without_provider_turn_reports_unknown_outcome() {
     let tmp = tempfile::TempDir::new().unwrap();
     let launch_id = seed_claude_prompt_session(tmp.path(), "claude-unacknowledged");
-    let st = state(tmp.path(), Some(TOKEN), empty_composer_tmux(tmp.path()));
+    let tmux = model_claude_paste(empty_composer_tmux(tmp.path()));
+    let st = state(tmp.path(), Some(TOKEN), tmux);
     let record = load_session_record(&st.context, "claude-unacknowledged").unwrap();
     crate::activity::activate_runtime(&st.context, &record).unwrap();
-
     let (status, body) = response_parts(
         submit_claude_structured_prompt(
             &st,
@@ -9596,7 +9595,7 @@ async fn claude_structured_prompt_queued_behind_a_running_turn_reports_submitted
     let st = state(
         tmp.path(),
         Some(TOKEN),
-        minimal_tmux_showing(tmp.path(), QUEUED_CLAUDE_PANE),
+        model_claude_paste(minimal_tmux_showing(tmp.path(), QUEUED_CLAUDE_PANE)),
     );
     let record = load_session_record(&st.context, "claude-queued").unwrap();
     crate::activity::activate_runtime(&st.context, &record).unwrap();
@@ -9626,7 +9625,7 @@ async fn claude_structured_prompt_is_unknown_when_the_queue_lists_another_messag
     let st = state(
         tmp.path(),
         Some(TOKEN),
-        minimal_tmux_showing(tmp.path(), QUEUED_CLAUDE_PANE),
+        model_claude_paste(minimal_tmux_showing(tmp.path(), QUEUED_CLAUDE_PANE)),
     );
     let record = load_session_record(&st.context, "claude-queue-other").unwrap();
     crate::activity::activate_runtime(&st.context, &record).unwrap();
@@ -9652,7 +9651,7 @@ async fn claude_structured_prompt_ignores_progress_on_an_existing_turn() {
     let tmp = tempfile::TempDir::new().unwrap();
     let launch_id = seed_claude_prompt_session(tmp.path(), "claude-in-flight");
     let (tmux, entered) = empty_composer_tmux_marking_enter(tmp.path());
-    let st = state(tmp.path(), Some(TOKEN), tmux);
+    let st = state(tmp.path(), Some(TOKEN), model_claude_paste(tmux));
     let record = load_session_record(&st.context, "claude-in-flight").unwrap();
     crate::activity::activate_runtime(&st.context, &record).unwrap();
     crate::activity::ingest_event(
@@ -21418,6 +21417,7 @@ pub(super) fn provider_discovery_record(
 mod prompt_composer;
 use prompt_composer::{
     empty_composer_tmux, empty_composer_tmux_marking_enter, minimal_tmux_showing,
+    model_claude_paste,
 };
 #[path = "tests/prompt_receipts.rs"]
 mod prompt_receipts_tests;

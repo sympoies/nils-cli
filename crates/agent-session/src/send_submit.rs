@@ -22,8 +22,7 @@ pub(crate) use composer::cleanup::{
     wrapped_paste_is_prefix,
 };
 pub(crate) use composer::placeholder::{
-    claude_joined_input, claude_marked_composer, claude_paste_placeholder,
-    has_claude_paste_placeholder, paste_marker_lines,
+    claude_joined_input, claude_paste_placeholder, has_claude_paste_placeholder,
 };
 pub(crate) use composer::terminal_wrap::terminal_layout;
 pub(crate) use composer::{

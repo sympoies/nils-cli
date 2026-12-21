@@ -97,9 +97,10 @@ test-group = "process-capacity"
 # `capture-failed` (#4704). A retry does not help once the whole queue is that
 # loaded, and a serial group does not either: the contention comes from the rest
 # of the suite, not from these tests. Reserve every test slot instead, so each
-# of them runs with no other test in flight. They take about a minute in total.
+# of them runs with no other test in flight. The Codex retained-input fixture
+# also has a one-second tmux deadline on its runtime fence before recovery.
 [[profile.ci.overrides]]
-filter = 'package(=nils-agent-session) & binary(=guarded_send) & test(/^terminal_wrap::/)'
+filter = 'package(=nils-agent-session) & binary(=guarded_send) & test(/^(terminal_wrap::|attempt::attempt_retained_input_recovery_uses_one_enter_without_paste$)/)'
 threads-required = "num-cpus"
 
 # The longest tests (20-90 s each) start right after the exclusive ones, so

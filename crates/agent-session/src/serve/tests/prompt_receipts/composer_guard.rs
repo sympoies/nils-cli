@@ -16,6 +16,9 @@ fn composer_fixture(root: &Path, rendering: Option<&str>, fail_read: bool) -> Pa
         "    print('────────────────────────────\\n❯ '",
         r#"    if text and (root / 'unobservable-paste').exists(): sys.exit(1)
     if text and '-J' in args and (root / 'unobservable-joined').exists(): sys.exit(1)
+    if text and '-J' in args and (root / 'joined-paste').exists():
+        print((root / 'joined-paste').read_text(), end='')
+        sys.exit(0)
     if text and '-J' not in args and (root / 'unobservable-physical').exists(): sys.exit(1)
     if text and (root / 'rendered-paste').exists():
         print((root / 'rendered-paste').read_text(), end='')
@@ -40,6 +43,13 @@ async fn submit_with_hook(
     let tmp = tempfile::TempDir::new().unwrap();
     let launch = seed_claude_prompt_session(tmp.path(), ID);
     let tmux = composer_fixture(tmp.path(), rendering, fail_read);
+    if rendering.is_some() {
+        fs::write(
+            tmp.path().join("joined-paste"),
+            format!("────────────────────────────\n❯ {text}\n────────────────────────────\n"),
+        )
+        .unwrap();
+    }
     observe_fixture_pane(&tmux, "hs-claude-composer-guard", 1);
     let st = state(tmp.path(), Some(TOKEN), tmux);
     make_idle(&st.context, ID, &launch);
@@ -88,7 +98,7 @@ async fn submit_with_hook(
 }
 
 #[tokio::test]
-async fn word_wrapped_three_row_claude_prompt_submits_after_empty_admission() {
+async fn terminal_joined_three_row_claude_prompt_submits_after_empty_admission() {
     // Reuse the narrow Claude corpus's styled divider with a synthetic
     // composer. The captured picker rows belong to an interactive dialog.
     let corpus: Value = serde_json::from_str(include_str!(
@@ -116,9 +126,9 @@ async fn word_wrapped_three_row_claude_prompt_submits_after_empty_admission() {
 }
 
 #[tokio::test]
-async fn unreadable_after_empty_claude_paste_enters_and_records_hook_proof() {
+async fn readable_claude_paste_records_hook_proof_and_admission_window() {
     let (response, tmp) =
-        submit_with_hook(None, true, false, "inspect the synthetic workspace").await;
+        submit_with_hook(None, false, false, "inspect the synthetic workspace").await;
     assert_eq!(response["data"]["receipt"]["outcome"], "submitted");
     assert_eq!(response["data"]["receipt"]["delivery_proof"], "hook_turn");
     assert_eq!(

@@ -175,7 +175,7 @@ fn terminal_wrap_rejects_trailing_whitespace_and_mid_proof_edits() {
             "replacement draft".to_owned(),
         ),
     ] {
-        let f = setup(&[marker]);
+        let f = setup(&[marker, "ascii-wrap-proof"]);
         assert_ne!(send(&f, &text, KEY).code, 0);
         assert_eq!(enter_count(&f), 0);
         assert_eq!(

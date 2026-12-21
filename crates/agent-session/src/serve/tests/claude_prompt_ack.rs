@@ -39,7 +39,7 @@ fn queue_draining_tmux(dir: &Path, queued_for: Duration, queued_pane: &str) -> P
             ),
         );
     std::fs::write(&bin, script).unwrap();
-    bin
+    model_claude_paste(bin)
 }
 
 async fn submit(
@@ -169,7 +169,7 @@ async fn list_form_queued_prompt_resolves_delivery_receipt() {
     persisted["provider_resume"] = json!({"provider":"claude", "session_id":"provider-fixture", "capture_method":"test", "captured_at":"2000-01-01T00:00:00Z", "resume_args":[]});
     std::fs::write(&record_path, serde_json::to_vec(&persisted).unwrap()).unwrap();
     let (tmux, entered) = empty_composer_tmux_marking_enter(tmp.path());
-    let st = state(tmp.path(), Some(TOKEN), tmux);
+    let st = state(tmp.path(), Some(TOKEN), model_claude_paste(tmux));
     let record = load_session_record(&st.context, id).unwrap();
     crate::activity::activate_runtime(&st.context, &record).unwrap();
     let writer = tokio::spawn(async move {

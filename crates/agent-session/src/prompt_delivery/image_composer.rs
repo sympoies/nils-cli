@@ -1,11 +1,4 @@
-//! Claude's composer for a prompt of image paths followed by long text.
-//!
-//! Claude replaces each image path with an `[Image #N]` label and collapses a
-//! multi-line remainder into one `[Pasted text #M +K lines]` placeholder. `K`
-//! never exceeds the number of line breaks in that remainder, but Claude may
-//! count fewer, so the exact value is not part of the proof.
-use crate::send_submit;
-
+//! Claude image labels after a paste of known image paths.
 /// The text after `count` contiguous image labels, with labels numbered one
 /// after another. Whitespace between labels is the renderer's choice.
 pub(super) fn after_image_labels(input: &str, count: usize) -> Option<&str> {
@@ -27,26 +20,4 @@ pub(super) fn after_image_labels(input: &str, count: usize) -> Option<&str> {
         shown = after;
     }
     Some(shown)
-}
-
-/// Whether `shown` is exactly one placeholder that stands for the multi-line
-/// `rest`: a count `K` with `1 <= K <=` the line breaks of `rest`. A
-/// single-line rest is never collapsed into a counted placeholder.
-pub(super) fn is_collapsed_rest(shown: &str, rest: &str) -> bool {
-    let line_breaks = rest.lines().count().saturating_sub(1);
-    matches!(
-        send_submit::paste_marker_lines(shown.trim()),
-        Some(Some(extra)) if usize::try_from(extra).is_ok_and(|extra| extra <= line_breaks)
-    )
-}
-
-/// Whether `input` is contiguous image labels followed by exactly one counted
-/// placeholder and nothing else. The caller has already tied the placeholder
-/// to the prompt's own remainder.
-pub(crate) fn is_images_then_placeholder(input: &str) -> bool {
-    (1..=input.matches("[Image #").count()).any(|count| {
-        after_image_labels(input, count).is_some_and(|after| {
-            matches!(send_submit::paste_marker_lines(after.trim()), Some(Some(_)))
-        })
-    })
 }

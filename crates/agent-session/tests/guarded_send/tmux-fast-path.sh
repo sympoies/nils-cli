@@ -6,6 +6,9 @@
 # model's output and call-log line, and hand every other call, except the two opt-in
 # ASCII wrap fixtures below, to the model before anything is logged.
 root=${0%/*}
+[ "$1" = -S ] && [ "$2" = "$root/fixture.sock" ] || exit 64
+[ -z "${TMUX+x}${TMUX_TMPDIR+x}" ] || exit 65
+shift 2
 
 simple() {
     for arg in "$@"; do
@@ -59,7 +62,7 @@ ascii_wrap_proof() {
     if [ "$1" = send-keys ]; then
         [ "$4" = -N ] || return 1
         case "$6:${7-}" in
-        C-a:) cursor=0 ;;
+        C-a:) [ ! -e "$root/draft-on-home" ] || return 1; cursor=0 ;;
         Right: | Right:Left)
             cursor=$((cursor + $5))
             if [ "$cursor" -gt "${#text}" ]; then cursor=${#text}; fi
@@ -83,6 +86,12 @@ ascii_wrap_proof() {
     pane='capture-pane -p -e -N -T'
     marker=
     case "$#:$*" in
+    "8:$pane -J -t $target")
+        log_call "$@"
+        border='────────────────────────────────────────────────────────────────────────────────'
+        printf '%s\n❯ %s\n%s\n  status\n' "$border" "$text" "$border"
+        return 0
+        ;;
     "4:capture-pane -p -t $target" | "7:$pane -t $target") ;;
     34:*)
         marker=${14}

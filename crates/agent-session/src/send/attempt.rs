@@ -542,11 +542,14 @@ fn recover_retained(
         require_empty_composer: true,
         ..guards.clone()
     };
-    send_guard::Admission {
+    let recovery_admission = send_guard::Admission {
         args: &recovery_guards,
         ..admission
+    };
+    recovery_admission.check(Some(&text), "recovery")?;
+    if record.agent == "claude" {
+        recovery_admission.verify_claude_submit(&text, None, None, "recovery")?;
     }
-    .check(Some(&text), "recovery")?;
     // The old proof must be durably unavailable before Enter can reach tmux.
     claim.consume_recovery(context, &record)?;
     let mut command = ProcessCommand::new(tmux);

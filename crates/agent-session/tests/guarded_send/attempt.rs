@@ -84,6 +84,21 @@ fn attempt_retained_input_recovery_uses_one_enter_without_paste() {
     }
     fixture.refused(&fixture.send(GUARDS), "send-session-not-idle");
     fs::write(activity, idle).unwrap();
+    // A transport that cannot answer the runtime fence must fail before Enter,
+    // even when the previous pane and durable claim both prove retained text.
+    assert_eq!(status(&fixture, "synthetic-attempt")["composer"], "exact");
+    let slow_fence = fixture.root().join("delay-runtime-fence");
+    fs::write(&slow_fence, "").unwrap();
+    let before = fixture.calls().len();
+    let refused = query(&fixture, "recover", "synthetic-attempt");
+    fixture.refused(&refused, "attempt-recovery-unproven");
+    assert!(
+        fixture.calls()[before..]
+            .iter()
+            .all(|call| { !matches!(call[0].as_str(), "send-keys" | "if-shell" | "paste-buffer") })
+    );
+    fs::remove_file(slow_fence).unwrap();
+
     let before = fixture.calls().len();
     let output = query(&fixture, "recover", "synthetic-attempt");
     assert_eq!(output.code, 0, "{}", output.stdout_text());

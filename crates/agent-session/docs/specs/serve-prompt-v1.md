@@ -135,21 +135,17 @@ the contract below describes implemented behavior.
   leave recovery armed. An empty composer behind a working Codex turn remains
   admitted, subject to the existing provider controls.
 
-  After empty admission and paste, Claude's pre-Enter check compares the
-  terminal's joined logical rows against the submitted text. A positively
-  observed mismatch, an unexpected mixed paste marker, or a visible
-  confirmation dialog stops Enter. When the rendered text is unobservable, the
-  route proceeds under the runtime and input guards. Unobservable and
-  joined multiline renders require a provider hook or queue sighting after
-  Enter. The explicit idle-ready boundary continues to require its logical
-  cursor proof.
+  After empty admission and paste, Claude sends Enter only when the joined
+  logical composer matches the prompt. A failed capture, ambiguous row, empty
+  or unknown composer, paste marker, or visible confirmation control withholds
+  Enter. The explicit idle-ready boundary also requires its logical cursor proof.
 
-  A lone opaque paste marker uses the same
-  send-local logical-end proof and verified cleanup as
-  [Send v1](send-v1.md#claude-submitted-paste-ownership). Unconfirmed owned markers
-  are cleared only after that proof; mixed owner input remains untouched. Normal
-  direct prompts retain their provider acknowledgement and image-label handling.
-  Initial creation prompts retain their separate accepted-before-render contract.
+  A submitted receipt requires provider acknowledgement, including when an
+  exact single-row composer clears. An unacknowledged Enter leaves the original
+  receipt unknown. When Enter is withheld, a fresh request ID is safe once
+  cleanup proves the composer returned to the empty baseline. Cleanup
+  preserves foreign content. An opaque token can be cleared only after the
+  logical-end proof described in [Send v1](send-v1.md#claude-submitted-paste-ownership).
 
   The direct Claude route sends prompt text in a bracketed paste. An existing
   PNG, JPEG, GIF, or WebP path can appear on its own line, with optional quotes.
