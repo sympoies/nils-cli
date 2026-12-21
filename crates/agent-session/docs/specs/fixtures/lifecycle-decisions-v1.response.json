@@ -1,0 +1,140 @@
+{
+  "schema_version": "cli.agent-session.lifecycle-decide.v1",
+  "ok": true,
+  "data": {
+    "results": [
+      {
+        "correlation_id": "local",
+        "decision": {
+          "actor": {
+            "created_at": 10,
+            "incarnation": "run",
+            "machine": "node",
+            "session_id": "caller"
+          },
+          "decision_id": "1bmmqffvPLuJBVjx_7qJS5ry3f0JisoBg1zG2RJGZfc",
+          "evidence": [
+            {
+              "exempt": false,
+              "field": "RouteRevision",
+              "missing": null,
+              "observed_at": 95,
+              "retry_at": null,
+              "revision": 4,
+              "source": "router",
+              "unit": "Revision",
+              "value": 4
+            },
+            {
+              "exempt": false,
+              "field": "MessagePersisted",
+              "missing": null,
+              "observed_at": 96,
+              "retry_at": null,
+              "revision": 7,
+              "source": "mailbox",
+              "unit": "Flag",
+              "value": 0
+            }
+          ],
+          "expected_versions": {
+            "policy": 1,
+            "sources": [
+              [
+                "RouteRevision",
+                4
+              ],
+              [
+                "MessagePersisted",
+                7
+              ]
+            ]
+          },
+          "next": {
+            "Execute": "Deliver"
+          },
+          "outcome": "Eligible",
+          "reasons": [],
+          "retry_at": null,
+          "step": "Deliver",
+          "target": {
+            "created_at": 10,
+            "incarnation": "run",
+            "machine": "node",
+            "session_id": "local"
+          }
+        }
+      },
+      {
+        "correlation_id": "remote",
+        "decision": {
+          "actor": {
+            "created_at": 10,
+            "incarnation": "run",
+            "machine": "node",
+            "session_id": "caller"
+          },
+          "decision_id": "h3xhsx7dVYKUxmuGzabwvjR-Spbxu_u5kY2cgmM2Z6I",
+          "evidence": [
+            {
+              "exempt": false,
+              "field": "RouteRevision",
+              "missing": null,
+              "observed_at": 95,
+              "retry_at": null,
+              "revision": 4,
+              "source": "router",
+              "unit": "Revision",
+              "value": 4
+            },
+            {
+              "exempt": false,
+              "field": "MessagePersisted",
+              "missing": "Offline",
+              "observed_at": 96,
+              "retry_at": null,
+              "revision": 7,
+              "source": "mailbox",
+              "unit": "Flag",
+              "value": null
+            }
+          ],
+          "expected_versions": {
+            "policy": 1,
+            "sources": [
+              [
+                "RouteRevision",
+                4
+              ],
+              [
+                "MessagePersisted",
+                7
+              ]
+            ]
+          },
+          "next": "RefreshEvidence",
+          "outcome": "EvidenceNeeded",
+          "reasons": [
+            {
+              "actual": null,
+              "code": "Missing",
+              "field": "MessagePersisted",
+              "observed_at": 96,
+              "required": 0,
+              "source": "mailbox",
+              "unit": "Flag"
+            }
+          ],
+          "retry_at": null,
+          "step": "Deliver",
+          "target": {
+            "created_at": 10,
+            "incarnation": "run",
+            "machine": "node",
+            "session_id": "remote"
+          }
+        }
+      }
+    ]
+  }
+}

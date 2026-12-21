@@ -15,6 +15,7 @@ pub(crate) fn command_name(command: &Command) -> Option<&'static str> {
         }),
         Command::AuthAlert(args) => Some(cli::auth_alert::name(args)),
         Command::Rules(_) => Some("rules"),
+        Command::LifecycleDecide(_) => Some(cli::lifecycle_decide::COMMAND),
         Command::ResumeMove(args) => Some(args.name()),
         Command::AutoResume(_) => Some("auto-resume"),
         Command::PrepareShutdown(_) => Some("prepare-shutdown"),
@@ -86,6 +87,17 @@ pub(crate) fn command_name(command: &Command) -> Option<&'static str> {
     }
 }
 
+pub(crate) fn parse_error(args: &[OsString], err: &clap::Error) -> (Option<&'static str>, String) {
+    let leaf = leaf_from_raw_args(args);
+    let message = match leaf {
+        Some(cli::lifecycle_decide::COMMAND) => {
+            "Expected lifecycle-decide --batch-stdin --format json".into()
+        }
+        _ => crate::render_clap_message(err),
+    };
+    (leaf, message)
+}
+
 pub(crate) fn leaf_from_raw_args(args: &[OsString]) -> Option<&'static str> {
     let mut root_args = args.iter().skip(1);
     while let Some(arg) = root_args.next() {
@@ -96,6 +108,7 @@ pub(crate) fn leaf_from_raw_args(args: &[OsString]) -> Option<&'static str> {
             }
             arg if arg.starts_with(b"--state-dir=") || arg.starts_with(b"--host=") => {}
             b"rules" => return Some("rules"),
+            b"lifecycle-decide" => return Some(cli::lifecycle_decide::COMMAND),
             b"auto-resume" => return Some("auto-resume"),
             b"prepare-shutdown" => return Some("prepare-shutdown"),
             b"notice" => return Some("notice"),
@@ -173,6 +186,7 @@ pub(crate) fn command_format(command: &Command) -> OutputFormat {
 
         Command::AuthAlert(args) => cli::auth_alert::format(args),
         Command::Rules(args) => args.format,
+        Command::LifecycleDecide(_) => OutputFormat::Json,
         Command::Workspace(args) => crate::origin::format(args),
         Command::Readiness(args) => args.format,
         Command::Delegation(args) => crate::coordination::delegation::format(args),

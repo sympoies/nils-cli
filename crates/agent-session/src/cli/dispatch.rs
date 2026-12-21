@@ -8,6 +8,9 @@ pub(crate) fn parsed(cli: Cli, attested_create_token: Option<String>) -> i32 {
     if let Command::Completion(args) = cli.command {
         return completion::run(args.shell);
     }
+    if let Command::LifecycleDecide(_) = cli.command {
+        return cli::lifecycle_decide::run();
+    }
     let format = coordination_routing::command_format(&cli.command);
     let context = match CliContext::resolve(cli.state_dir, cli.host) {
         Ok(context) => context,
@@ -80,6 +83,8 @@ fn run(context: &CliContext, command: Command, attested_create_token: Option<Str
         Command::CodexAppServerProxy(args) => codex_app_server::run_proxy(context, args),
         Command::Delete(args) => run_delete(context, args),
         Command::Tmp(args) => runtime_environment::session_tmp::run(context, args),
-        Command::Completion(_) | Command::Rules(_) => unreachable!("handled earlier"),
+        Command::Completion(_) | Command::Rules(_) | Command::LifecycleDecide(_) => {
+            unreachable!("handled earlier")
+        }
     }
 }

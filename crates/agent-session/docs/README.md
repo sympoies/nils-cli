@@ -35,6 +35,8 @@ or integrating a specific subsystem.
 
 ## Stable contracts
 
+- [Read-only lifecycle decisions v1](specs/lifecycle-decisions-v1.md) defines
+  batch requests, mandatory evidence, candidate comparison and item errors.
 - [Authentication alert delivery v1](specs/auth-alert-delivery-v1.md): durable
   consumer records, configured person/watchdog targets and delivery acknowledgements.
 - [Authentication failover v1](specs/auth-failover-v1.md): fresh broker policy

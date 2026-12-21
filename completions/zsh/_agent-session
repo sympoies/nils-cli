@@ -86,6 +86,16 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
+(lifecycle-decide)
+_arguments "${_arguments_options[@]}" : \
+'--format=[Return correlated decisions and item errors. Each input requires as_of in Unix seconds]:FORMAT:(json)' \
+'--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
+'--host=[Hostname used in generated ssh attach commands]:HOST:_default' \
+'--batch-stdin[Read agent-session.lifecycle-decide.v1 from stdin (1–256 items, at most 1 MiB)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (start)
 _arguments "${_arguments_options[@]}" : \
 '--agy-account=[Run agy under this saved nickname'\''s access-only environment]:NICKNAME:_default' \
@@ -1900,6 +1910,7 @@ _agent-session_commands() {
     local commands; commands=(
 'auth-alert:Consume and acknowledge independent authentication alerts' \
 'rules:Show or validate the shared operator rules file' \
+'lifecycle-decide:Preview lifecycle decisions from a read-only JSON batch. No decision grants write authority' \
 'start:Start an interactive tmux-backed agent session' \
 'run:Run a one-shot agent task in a tmux session and write output to a log file' \
 'auto-resume:Inspect or opt a session into daemon-owned automatic recovery' \
@@ -2199,6 +2210,11 @@ _agent-session__subcmd__input_commands() {
 _agent-session__subcmd__input__subcmd__classify_commands() {
     local commands; commands=()
     _describe -t commands 'agent-session input classify commands' commands "$@"
+}
+(( $+functions[_agent-session__subcmd__lifecycle-decide_commands] )) ||
+_agent-session__subcmd__lifecycle-decide_commands() {
+    local commands; commands=()
+    _describe -t commands 'agent-session lifecycle-decide commands' commands "$@"
 }
 (( $+functions[_agent-session__subcmd__lineage_commands] )) ||
 _agent-session__subcmd__lineage_commands() {
