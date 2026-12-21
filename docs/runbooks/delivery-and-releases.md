@@ -170,11 +170,15 @@ Provision a dedicated, absolute directory outside the per-job home, Cargo
 home, checkout and runner temp. Give the runner user ownership and mode
 `0700`, and set `NILS_MACOS_BUILD_CACHE_ROOT` in the runner service environment
 to that directory. Keep it outside the host reset's deletion roots and allow
-only one active runner job to use it. The workflow stores
+only one active runner job to use it.
+
+The workflow stores
 `entries/<toolchain-hash>-<lockfile-hash>/{registry,git,target}` there. The key
 uses `rustc -vV` and `Cargo.lock`. Only the Cargo registry and Git dependency
-caches and build outputs survive. The checkout, tool installs, credentials
-and Cargo configuration stay in the disposable job directories.
+caches and build outputs survive. Keep the absolute checkout and Cargo home
+paths stable per seat, and recreate those directories between jobs. Cargo
+invalidates compiled dependencies when their source paths move. Cargo tool
+installs, credentials and configuration stay in the disposable Cargo home.
 
 The workflow checks the whole cache before and after eligible jobs. Usage
 over 30 GiB of allocated disk space wipes all keys. Usage can exceed the cap
