@@ -240,7 +240,7 @@ async fn exact_joined_multiline_pane_clear_needs_provider_proof() {
         "1"
     );
     assert_eq!(fs::read_to_string(tmp.path().join("composer")).unwrap(), "");
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{response}");
+    assert_eq!(status, StatusCode::CONFLICT, "{response}");
     assert_eq!(
         response["error"]["details"]["receipt"]["outcome"],
         "unknown"
