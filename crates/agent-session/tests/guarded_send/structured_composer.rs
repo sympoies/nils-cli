@@ -83,11 +83,14 @@ fn event(root: &std::path::Path, event_id: &str, kind: &str, turn: &str) {
     );
 }
 
-fn submit(fixture: &Fixture, require_idle: bool, hook: bool) -> (u16, Value) {
+fn serve(fixture: &Fixture) -> (Server, String) {
     let root = fixture.root();
     let state = root.join("state");
     let endpoint = state.join("coordination/daemon-endpoint.json");
     let binary = nils_test_support::bin::resolve("agent-session");
+    if endpoint.exists() {
+        fs::remove_file(&endpoint).unwrap();
+    }
     let mut server = Server(
         serve_fixture::command(root, &binary, &state, &root.join("tmux"), |cmd| {
             cmd.args([
@@ -110,7 +113,12 @@ fn submit(fixture: &Fixture, require_idle: bool, hook: bool) -> (u16, Value) {
         endpoint.exists()
     });
     let endpoint: Value = serde_json::from_slice(&fs::read(endpoint).unwrap()).unwrap();
-    let url = endpoint["url"].as_str().unwrap();
+    (server, endpoint["url"].as_str().unwrap().to_owned())
+}
+
+fn submit(fixture: &Fixture, require_idle: bool, hook: bool) -> (u16, Value) {
+    let root = fixture.root();
+    let (_server, url) = serve(fixture);
     event(root, "idle-start", "turn_started", "idle-turn");
     event(root, "idle-done", "turn_completed", "idle-turn");
     let client = Client::builder()
@@ -345,4 +353,69 @@ fn exact_joined_single_row_with_hook_records_provider_proof() {
             "Structured Claude admission-to-Enter (require_idle={require_idle}): {elapsed} ns"
         );
     }
+}
+
+#[test]
+fn settle_preserves_the_original_claim_while_confirmation_is_visible() {
+    let fixture = fixture(
+        &["fail-joined-after-paste", "fail-physical-after-paste"],
+        None,
+    );
+    let (status, response) = submit(&fixture, false, false);
+    assert!(status >= 400, "{response}");
+    assert_eq!(
+        response["error"]["details"]["receipt"]["outcome"],
+        "unknown"
+    );
+    assert_eq!(enter_count(&fixture), 0, "{response}");
+    let root = fixture.root();
+    assert_eq!(fs::read_to_string(root.join("composer")).unwrap(), TEXT);
+    fs::remove_file(root.join("fail-joined-after-paste")).unwrap();
+    fs::remove_file(root.join("fail-physical-after-paste")).unwrap();
+    let dialog = root.join("render-physical-after-paste");
+    fs::write(
+        &dialog,
+        format!("{BOX}\n❯ {TEXT}\n{BOX}\nEnter to confirm\n"),
+    )
+    .unwrap();
+    let (_server, url) = serve(&fixture);
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(25))
+        .build()
+        .unwrap();
+    let settle = || {
+        client
+            .post(format!(
+                "{url}{PROMPT}/composer-attempt/settle?expected_session_incarnation=runtime-one"
+            ))
+            .bearer_auth(TOKEN)
+            .json(&json!({}))
+            .send()
+            .unwrap()
+    };
+    let response: Value = settle().json().unwrap();
+    assert_eq!(enter_count(&fixture), 0, "{response}");
+    assert_eq!(fs::read_to_string(root.join("composer")).unwrap(), TEXT);
+    fs::remove_file(dialog).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            wait_until(|| root.join("submissions").exists());
+            event(root, "settle-hook", "turn_started", "settle-turn");
+        });
+        let response = settle();
+        let status = response.status();
+        let response: Value = response.json().unwrap();
+        assert!(status.is_success(), "{response}");
+        assert_eq!(response["data"]["receipt"]["outcome"], "submitted");
+        assert_eq!(enter_count(&fixture), 1, "{response}");
+        assert_eq!(
+            fixture
+                .calls()
+                .iter()
+                .filter(|call| call[0] == "paste-buffer")
+                .count(),
+            1
+        );
+    });
 }

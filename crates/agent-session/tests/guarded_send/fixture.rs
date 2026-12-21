@@ -331,6 +331,9 @@ elif command == 'capture-pane':
     text = (root / 'composer').read_text()
     if text and '-J' in args and (root / 'fail-joined-after-paste').exists(): sys.exit(1)
     if text and '-J' not in args and (root / 'fail-physical-after-paste').exists(): sys.exit(1)
+    if text and '-J' not in args and (root / 'render-physical-after-paste').exists():
+        print((root / 'render-physical-after-paste').read_text(), end='')
+        sys.exit(0)
     if text and (root / 'render-after-paste').exists():
         print((root / 'render-after-paste').read_text(), end='')
         sys.exit(0)

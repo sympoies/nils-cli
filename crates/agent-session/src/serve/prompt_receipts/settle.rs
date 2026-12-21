@@ -268,14 +268,28 @@ fn decide(state: &ServeState, checked: ResultRecord) -> Result<Decision, CliErro
                 Some(&text),
                 &[SpecialKey::Enter],
             )?;
-            if crate::send_guard::capture_joined(
+            let physical = crate::send_guard::capture_styled(
                 &state.tmux_bin,
                 &target,
                 crate::PANE_OBSERVATION_COMMAND_TIMEOUT,
-            )
-            .and_then(|pane| crate::send_submit::claude_receipt_composer(&pane))
-            .as_deref()
+            );
+            let joined = crate::send_guard::capture_joined(
+                &state.tmux_bin,
+                &target,
+                crate::PANE_OBSERVATION_COMMAND_TIMEOUT,
+            );
+            if joined
+                .as_deref()
+                .and_then(crate::send_submit::claude_receipt_composer)
+                .as_deref()
                 != Some(text.as_str())
+                || crate::send_guard::verify_claude_before_enter(
+                    joined.as_deref(),
+                    physical.as_deref(),
+                    &text,
+                    |_| false,
+                )
+                .is_err()
             {
                 return Ok(Decision::Return(original));
             }

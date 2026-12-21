@@ -483,9 +483,13 @@ Settlement reconciles the durable claim first and returns any completed result.
 Claude transcript confirmation requires a whole user turn after the pre-paste
 baseline and reports `delivery_proof: transcript_match`. For Claude, if the
 composer holds the exact claimed payload and the original turn baseline still
-holds, settle can press Enter once and await acknowledgement. The recovery key
-is consumed durably before Enter. A foreign draft returns `unknown` with
-`composer-not-empty` and stays in the composer.
+holds, settle can press Enter once and await acknowledgement. A fresh joined
+capture must match before recovery. A visible confirmation control or an
+unverified composer leaves the original claim available for another settlement
+attempt. The recovery key is consumed durably before Enter.
+
+A foreign draft returns `unknown` with `composer-not-empty` and stays in
+the composer.
 
 After at least 30 seconds of verified idle, an empty input channel with no
 delivery evidence or queue sighting can settle as `refused` with
