@@ -64,7 +64,7 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
             format,
             CliError::usage(
                 "start-account-unsupported",
-                "--account requires agy, --via-console or --resume",
+                "--account is only supported with --via-console or --resume",
                 Some(json!({"session_created":false,"safe_to_retry":false})),
             ),
         );
