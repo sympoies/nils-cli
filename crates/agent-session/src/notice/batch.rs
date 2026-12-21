@@ -230,6 +230,7 @@ fn settled(record: &SessionRecord, items: Vec<ItemReceipt>) -> Receipt {
             sent_text: true,
             keys: Vec::new(),
             command_dispatched: false,
+            claude_ack: None,
             submission: Some(send_submit::SubmitReport {
                 outcome: send_submit::SubmitOutcome::Submitted,
                 enter_presses: 0,

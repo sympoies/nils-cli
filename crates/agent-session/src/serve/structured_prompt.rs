@@ -302,6 +302,23 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
         }
     };
 
+    finish_claude_ack(
+        state,
+        record,
+        delivery,
+        acknowledgement_wait,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+    .await
+}
+
+pub(super) async fn finish_claude_ack(
+    state: &Arc<ServeState>,
+    record: &SessionRecord,
+    delivery: crate::prompt_delivery::ClaudePromptDelivery,
+    acknowledgement_wait: Duration,
+    unknown_status: StatusCode,
+) -> Response {
     match claude_prompt_ack::await_claude_prompt_ack(
         state,
         record,
@@ -334,24 +351,33 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
                 "session_incarnation": delivery.session_incarnation,
             }));
         }
-        Ok(claude_prompt_ack::ClaudePromptAck::Unknown) => {
-            let exited = recorded_runtime_stopped(state, record).await;
-            if exited {
-                confirm_claude_stranded(state, record, delivery.stranded_evidence).await;
-                return envelope_ok(json!({
-                    "machine": state.machine,
-                    "submitted": true,
-                    "session_incarnation": delivery.session_incarnation,
-                }));
-            }
-        }
+        Ok(claude_prompt_ack::ClaudePromptAck::Unknown) => {}
         Err(()) => return join_err(),
     }
-    status_json(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "structured-prompt-outcome-unknown",
-        "structured prompt submission outcome is unknown",
+    let tmux = state.tmux_bin.clone();
+    let target = format!("{}:0.0", record.tmux_session);
+    let remaining = tokio::task::spawn_blocking(move || {
+        crate::prompt_delivery::post_paste::remaining_input(
+            &tmux,
+            &target,
+            &delivery.acknowledgement_text,
+        )
+    })
+    .await
+    .unwrap_or("unobservable");
+    (
+        unknown_status,
+        envelope_err(CliError::runtime(
+            "structured-prompt-outcome-unknown",
+            "structured prompt submission outcome is unknown",
+            Some(json!({
+                "pasted":true,
+                "cleared":remaining == "empty",
+                "remaining_input":remaining,
+            })),
+        )),
     )
+        .into_response()
 }
 
 async fn confirm_claude_stranded(

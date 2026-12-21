@@ -186,7 +186,16 @@ case "$1" in
     dead=''; case "$5" in *pane_dead*) dead=' 0' ;; esac
     printf '%s\t%s\t%s%s\n' '$77' '%77' "$(cat "$root/pane")" "$dead" ;;
   has-session) [ -f "$root/stall-status" ] && {{ : > "$root/status-stalled"; sleep 20; }} ;;
-  show-environment) [ -f "$root/stall" ] && sleep 20; grep "^$4=" "$root/env" || exit 1 ;;
+  show-environment)
+    [ -f "$root/stall" ] && sleep 20
+    while [ "$#" -ge 4 ] && [ "$1" = show-environment ] && [ "$2" = -t ]; do
+      grep "^$4=" "$root/env" || exit 1
+      shift 4
+      [ "$#" -eq 0 ] && break
+      [ "$1" = ';' ] || exit 1
+      shift
+    done
+    [ "$#" -eq 0 ] || exit 1 ;;
   capture-pane) cat "$root/screen" ;;
   load-buffer) cat "$4" >> "$root/pasted-input" ;;
   paste-buffer) [ -f "$root/echo-paste" ] && printf '%s\n' '────────────────────' "❯$(printf '\302\240')$(tail -n 1 "$root/pasted-input")" '────────────────────' '  status' > "$root/screen" ;;

@@ -353,6 +353,7 @@ pub(super) fn deliver(
                 confirmation: "notice_row_observed",
             }),
             command_dispatched: false,
+            claude_ack: None,
         })
     })();
     match result {

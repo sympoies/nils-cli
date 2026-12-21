@@ -745,8 +745,7 @@ fn assert_activity_capacity_quarantine(structured: bool) {
             &tmux,
             &|| Ok(()),
         )
-        .err()
-        .expect("structured prompt must be refused")
+        .expect_err("structured prompt must be refused")
     } else {
         crate::send::send_to_session(
             &context,

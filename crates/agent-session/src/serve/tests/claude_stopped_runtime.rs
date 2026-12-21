@@ -1,4 +1,4 @@
-//! Claude's stopped-runtime fallback applies only when acknowledgement is unknown.
+//! A Claude runtime exit leaves unacknowledged prompt delivery unknown.
 use super::*;
 use pretty_assertions::assert_eq;
 
@@ -6,7 +6,14 @@ fn stopping_tmux(dir: &Path, id: &str, stop_after_submit: bool) -> PathBuf {
     let bin = guard_tmux(dir, id);
     let mut script = fs::read_to_string(&bin).unwrap().replace(
         "if args[0] == 'capture-pane':",
-        "if args[0] == 'has-session':\n    if (root / 'stopped').exists(): print(\"can't find session: $77\", file=sys.stderr); sys.exit(1)\n    sys.exit(0)\nif args[0] == 'capture-pane':",
+        r#"if args[0] == 'has-session':
+    if (root / 'stopped').exists():
+        print("can't find session: $77", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
+if args[0] == 'capture-pane' and (root / 'stopped').exists():
+    sys.exit(1)
+if args[0] == 'capture-pane':"#,
     );
     if stop_after_submit {
         fs::write(dir.join("stop-after-submit"), "").unwrap();
@@ -17,6 +24,20 @@ fn stopping_tmux(dir: &Path, id: &str, stop_after_submit: bool) -> PathBuf {
     }
     fs::write(&bin, script).unwrap();
     observe_fixture_pane(&bin, &format!("hs-claude-{id}"), 77);
+    let wrapper = fs::read_to_string(&bin).unwrap().replacen(
+        "#!/bin/sh\n",
+        r#"#!/bin/sh
+unset TMUX TMUX_TMPDIR
+socket="${0%/*}/fixture.sock"
+if [ "$1" != -S ]; then
+  exec "$0" -S "$socket" "$@"
+fi
+[ "$2" = "$socket" ] || exit 64
+shift 2
+"#,
+        1,
+    );
+    fs::write(&bin, wrapper).unwrap();
     bin
 }
 
@@ -48,14 +69,17 @@ async fn submit_without_ack(id: &str) -> (StatusCode, Value) {
         .await,
     )
     .await;
+    assert!(tmp.path().join("stopped").exists(), "body={body}");
     (status, body)
 }
 
 #[tokio::test]
-async fn unknown_claude_ack_with_stopped_runtime_is_submitted() {
+async fn unknown_claude_ack_with_stopped_runtime_stays_unknown() {
     let (status, body) = submit_without_ack("claude-stopped-unknown").await;
-    assert_eq!(status, StatusCode::OK, "body={body}");
-    assert_eq!(body["data"]["submitted"], true);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body={body}");
+    assert_eq!(body["error"]["code"], "structured-prompt-outcome-unknown");
+    assert_eq!(body["error"]["details"]["remaining_input"], "unobservable");
+    assert!(body.pointer("/data/submitted").is_none());
 }
 
 #[tokio::test]

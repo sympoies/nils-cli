@@ -27,7 +27,7 @@ the contract below describes implemented behavior.
   remains private. These mutations never send multiline text through terminal keys; unsupported or
   not-yet-ready sessions fail closed.
 
-  If provider acknowledgement is lost while the recorded exact tmux runtime is confirmed stopped, the
+  If Codex acknowledgement is lost while the recorded exact tmux runtime is confirmed stopped, the
   route treats the prompt as submitted. It probes the runtime identity recorded for the locked session,
   not the reusable tmux session name. Missing identity, probe errors, and a runtime that remains live do
   not confirm submission and retain the unknown outcome.
@@ -135,13 +135,19 @@ the contract below describes implemented behavior.
   leave recovery armed. An empty composer behind a working Codex turn remains
   admitted, subject to the existing provider controls.
 
-  A request-bound Claude paste stays inside bounded composer confirmation after
-  admission, including a transient first post-paste capture. A lone opaque paste
-  marker uses the same send-local logical-end proof and verified cleanup as
-  [Send v1](send-v1.md#claude-submitted-paste-ownership). Unconfirmed owned markers
-  are cleared only after that proof; mixed owner input remains untouched. Normal
-  direct prompts retain their provider acknowledgement and image-label handling.
-  Initial creation prompts retain their separate accepted-before-render contract.
+  After empty admission and a completed Claude text paste, both prompt routes
+  inspect the physical and joined composer before Enter. Visible conflicting
+  input, a confirmation control or an opaque paste marker blocks Enter. When
+  the composer cannot be read, the first Enter may proceed once. A retry
+  requires the exact paste. Guarded delivery rechecks identity and idle state
+  before each Enter. A change in identity blocks the key even when the
+  composer is unreadable.
+
+  A Claude text prompt requires a new provider turn or matching queue evidence
+  for a submitted receipt. A cleared pane or a stopped runtime alone leaves
+  delivery unknown. The direct route can clear a lone opaque marker only after
+  the [ownership proof](send-v1.md#claude-submitted-paste-ownership).
+  Image labels and initial creation prompts keep their separate handling.
 
   The direct Claude route sends prompt text in a bracketed paste. An existing
   PNG, JPEG, GIF, or WebP path can appear on its own line, with optional quotes.
@@ -210,8 +216,9 @@ the contract below describes implemented behavior.
 
   A Claude prompt that failed before it was pasted is `refused` with the
   original error code, never `unknown`. It was not sent and may be retried. A
-  failure after the paste stays `unknown`, even when cleanup left the composer
-  empty, because the provider may have taken the prompt. The daemon logs one
+  direct text paste that collapses into an owned marker can also be `refused`
+  if Enter was withheld and cleanup verified the empty composer. Once Enter
+  could have reached Claude, cleanup alone leaves delivery `unknown`. The daemon logs one
   line per non-success keyed attempt with request id, status and error code
   (no prompt text).
 

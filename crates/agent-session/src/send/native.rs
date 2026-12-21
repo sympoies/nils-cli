@@ -210,6 +210,7 @@ pub(super) fn deliver(
             confirmation,
         }),
         command_dispatched: false,
+        claude_ack: None,
     })
 }
 

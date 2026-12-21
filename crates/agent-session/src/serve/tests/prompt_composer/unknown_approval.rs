@@ -100,8 +100,7 @@ fn pane_prompt_refuses_pending_approval_with_unknown_idle_view() {
         &tmux,
         &|| Ok(()),
     )
-    .err()
-    .expect("pending approval must refuse pane delivery");
+    .expect_err("pending approval must refuse pane delivery");
 
     assert_eq!(error.code(), "agent-blocked");
     assert!(!tmux_wrote_to_the_pane(&journal));

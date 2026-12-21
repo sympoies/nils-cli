@@ -623,6 +623,26 @@ fn make_idle(context: &CliContext, id: &str, launch: &str) {
     }
 }
 
+fn acknowledge_guarded_claude(
+    state: &ServeState,
+    dir: &Path,
+    id: &str,
+    launch: &str,
+) -> tokio::task::JoinHandle<()> {
+    let submitted = dir.join("submitted");
+    let context = state.context.clone();
+    let id = id.to_owned();
+    let event = claude_turn_started_event(launch, "fixture-prompt", "fixture-turn");
+    tokio::spawn(async move {
+        wait_for_file(&submitted).await;
+        tokio::task::spawn_blocking(move || {
+            activity::ingest_event(&context, &id, event).unwrap();
+        })
+        .await
+        .unwrap();
+    })
+}
+
 #[tokio::test]
 async fn idle_guard_preserves_draft_and_can_submit_with_a_fresh_attempt() {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -657,8 +677,10 @@ async fn idle_guard_preserves_draft_and_can_submit_with_a_fresh_attempt() {
     .await;
     assert_eq!(still_refused, refusal);
     body["request_id"] = json!("attempt-2");
+    let hook = acknowledge_guarded_claude(&st, tmp.path(), "idle-keyed", &launch);
     let (status, submitted) = call(router(st), post_json(uri, Some(TOKEN), body)).await;
     assert_eq!(status, StatusCode::OK, "{submitted}");
+    hook.await.unwrap();
     assert_eq!(submitted["data"]["receipt"]["outcome"], "submitted");
     assert_eq!(
         fs::read_to_string(tmp.path().join("submitted")).unwrap(),
@@ -730,12 +752,14 @@ async fn idle_claude_guard_retries_swallowed_enter_without_residue() {
     let mut body = keyed_body(&launch);
     body["require_idle"] = json!(true);
     let uri = "/sessions/swallowed/prompt/v2";
+    let hook = acknowledge_guarded_claude(&st, tmp.path(), "swallowed", &launch);
     let (status, result) = call(
         router(st.clone()),
         post_json(uri, Some(TOKEN), body.clone()),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{result}");
+    hook.await.unwrap();
     assert_eq!(result["data"]["receipt"]["outcome"], "submitted");
     assert_eq!(
         fs::read_to_string(tmp.path().join("submitted")).unwrap(),
@@ -990,4 +1014,31 @@ async fn keyed_claude_prompt_refused_before_paste_is_not_unknown() {
     let receipt = &result["error"]["details"]["receipt"];
     assert_eq!(receipt["outcome"], "refused", "{result}");
     assert_eq!(receipt["code"], "session-not-running", "{result}");
+}
+
+#[tokio::test]
+async fn exact_joined_multiline_pane_clear_needs_provider_proof() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = tmp.path();
+    let id = "multiline-proof";
+    let launch = seed_claude_prompt_session(root, id);
+    let tmux = guard_tmux(root, id);
+    observe_fixture_pane(&tmux, "hs-claude-multiline-proof", 1);
+    let st = state(root, Some(TOKEN), tmux);
+    make_idle(&st.context, id, &launch);
+    let mut body = keyed_body(&launch);
+    body["require_idle"] = json!(true);
+    body["text"] = json!("first line\nsecond line");
+    let (status, response) = call(
+        router(st),
+        post_json("/sessions/multiline-proof/prompt/v2", Some(TOKEN), body),
+    )
+    .await;
+    assert_eq!(fs::read_to_string(root.join("enter-count")).unwrap(), "1");
+    assert_eq!(fs::read_to_string(root.join("composer")).unwrap(), "");
+    assert_eq!(status, StatusCode::CONFLICT, "{response}");
+    assert_eq!(
+        response["error"]["details"]["receipt"]["outcome"],
+        "unknown"
+    );
 }
