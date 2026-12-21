@@ -4,6 +4,7 @@ use pretty_assertions::assert_eq;
 use reqwest::blocking::Client;
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[path = "../common/serve_fixture.rs"]
@@ -101,11 +102,15 @@ fn submit(fixture: &Fixture, require_idle: bool, hook: bool) -> (u16, Value) {
         .build()
         .unwrap();
 
+    let response_received = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let observer = hook.then(|| {
             scope.spawn(|| {
-                wait_until(|| root.join("submissions").exists());
-                event(root, "composer-hook", "turn_started", "composer-turn");
+                let submitted = root.join("submissions");
+                wait_until(|| submitted.exists() || response_received.load(Ordering::Acquire));
+                if submitted.exists() {
+                    event(root, "composer-hook", "turn_started", "composer-turn");
+                }
             })
         });
         let response = client
@@ -119,6 +124,7 @@ fn submit(fixture: &Fixture, require_idle: bool, hook: bool) -> (u16, Value) {
             }))
             .send()
             .unwrap();
+        response_received.store(true, Ordering::Release);
         if let Some(observer) = observer {
             observer.join().unwrap();
         }
@@ -175,34 +181,92 @@ fn direct_failed_joined_capture_preserves_a_visible_owner_edit() {
 }
 
 #[test]
-fn unavailable_or_ambiguous_composer_holds_enter() {
+fn visible_conflicting_composer_holds_enter() {
     let mut violations = Vec::new();
-    for (flags, rendering) in [
-        (&["fail-joined-after-paste"][..], None),
-        (
-            &["fail-joined-after-paste", "fail-physical-after-paste"][..],
-            None,
-        ),
-        (
-            &[][..],
-            Some(format!("{BOX}\n❯ inspect the\n  fixture\n{BOX}\n")),
-        ),
-        (&[][..], Some("unknown composer\n".to_owned())),
-        (&[][..], Some(format!("{BOX}\n❯ \n{BOX}\n"))),
+    for rendering in [
+        format!("{BOX}\n❯ inspect another\n  fixture\n{BOX}\n"),
+        format!("{BOX}\n❯ [Pasted text #1]\n{BOX}\n"),
+        format!("{BOX}\n❯ {TEXT} [Pasted text #1]\n{BOX}\n"),
+        format!("{BOX}\n❯ {TEXT}\n{BOX}\nEnter to confirm\n"),
     ] {
         for require_idle in [false, true] {
-            let fixture = fixture(flags, rendering.as_deref());
+            let fixture = fixture(&[], Some(&rendering));
             let (status, response) = submit(&fixture, require_idle, false);
             assert!(
                 fixture.root().join("paste-completed").exists(),
                 "{response}"
             );
             if enter_count(&fixture) != 0 || status < 400 {
-                violations.push(format!("require_idle={require_idle}, flags={flags:?}, rendering={rendering:?}: {response}"));
+                violations.push(format!(
+                    "require_idle={require_idle}, rendering={rendering:?}: {response}"
+                ));
             }
         }
     }
     assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn standalone_confirmation_dialog_is_not_an_unobservable_composer() {
+    let rendered = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n";
+    for require_idle in [false, true] {
+        let fixture = fixture(&[], Some(rendered));
+        let (status, response) = submit(&fixture, require_idle, false);
+        assert!(fixture.root().join("paste-completed").exists());
+        assert_eq!(enter_count(&fixture), 0, "{response}");
+        assert!(status >= 400, "{response}");
+    }
+}
+
+#[test]
+fn unreadable_composer_after_empty_admission_submits_once_with_hook() {
+    let drawn_wrap = format!("{BOX}\n❯ inspect the\n  fixture\n{BOX}\n");
+    for (flags, rendering) in [
+        (&["fail-joined-after-paste"][..], None),
+        (&[][..], Some("unknown composer\n")),
+        (&[][..], Some(drawn_wrap.as_str())),
+    ] {
+        for require_idle in [false, true] {
+            let fixture = fixture(flags, rendering);
+            let (status, response) = submit(&fixture, require_idle, true);
+            assert_eq!(enter_count(&fixture), 1, "{response}");
+            assert_eq!(status, 200, "{response}");
+            assert_eq!(response["data"]["receipt"]["outcome"], "submitted");
+            assert_eq!(response["data"]["receipt"]["delivery_proof"], "hook_turn");
+        }
+    }
+}
+
+#[test]
+fn unreadable_composer_after_empty_admission_stays_unknown_without_hook() {
+    for require_idle in [false, true] {
+        let fixture = fixture(
+            &["fail-joined-after-paste", "fail-physical-after-paste"],
+            None,
+        );
+        let (status, response) = submit(&fixture, require_idle, false);
+        assert_eq!(enter_count(&fixture), 1, "{response}");
+        assert_eq!(status, 500, "{response}");
+        let receipt = &response["error"]["details"]["receipt"];
+        assert_eq!(receipt["outcome"], "unknown");
+        assert_eq!(receipt["composer_cleanup"]["remaining_input"], "empty");
+    }
+}
+
+#[test]
+fn a_claude_runtime_exit_does_not_acknowledge_a_structured_prompt() {
+    for require_idle in [false, true] {
+        let fixture = fixture(&["exit-after-enter"], None);
+        let (status, response) = submit(&fixture, require_idle, false);
+        assert_eq!(enter_count(&fixture), 1, "{response}");
+        assert_eq!(status, 500, "{response}");
+        let receipt = &response["error"]["details"]["receipt"];
+        assert_eq!(receipt["outcome"], "unknown");
+        assert_eq!(
+            receipt["composer_cleanup"]["remaining_input"],
+            "unobservable"
+        );
+    }
 }
 
 #[test]
@@ -226,11 +290,21 @@ fn exact_joined_single_row_pane_clear_needs_provider_proof() {
 #[test]
 fn exact_joined_single_row_with_hook_records_provider_proof() {
     for require_idle in [false, true] {
-        let fixture = fixture(&[], None);
+        let fixture = fixture(&["measure-structured-admission"], None);
         let (status, response) = submit(&fixture, require_idle, true);
         assert_eq!(status, 200, "{response}");
         assert_eq!(enter_count(&fixture), 1);
         assert_eq!(response["data"]["receipt"]["outcome"], "submitted");
         assert_eq!(response["data"]["receipt"]["delivery_proof"], "hook_turn");
+        let timestamp = |name| {
+            fs::read_to_string(fixture.root().join(name))
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        };
+        eprintln!(
+            "Structured Claude admission-to-Enter (require_idle={require_idle}): {} ns",
+            timestamp("enter-ns") - timestamp("admission-ns")
+        );
     }
 }

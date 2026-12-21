@@ -49,6 +49,11 @@ root = pathlib.Path(__file__).parent
 args = sys.argv[1:]
 with (root / 'calls').open('a') as out: out.write(json.dumps(args) + '\n')
 command = args[0]
+if (root / 'measure-structured-admission').exists():
+    if command == 'capture-pane' and not (root / 'paste-completed').exists():
+        (root / 'admission-ns').write_text(str(time.monotonic_ns()))
+    if command == 'send-keys' and args[-1] == 'Enter':
+        (root / 'enter-ns').write_text(str(time.monotonic_ns()))
 if (root / 'tmux-latency-ms').exists(): time.sleep(int((root / 'tmux-latency-ms').read_text()) / 1000)
 if (root / 'tmux-latency-after-paste-ms').exists() and (root / 'paste-completed').exists(): time.sleep(int((root / 'tmux-latency-after-paste-ms').read_text()) / 1000)
 provider = (root / 'provider').read_text()

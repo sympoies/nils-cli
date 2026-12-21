@@ -343,24 +343,33 @@ pub(super) async fn finish_claude_ack(
                 "session_incarnation": delivery.session_incarnation,
             }));
         }
-        Ok(claude_prompt_ack::ClaudePromptAck::Unknown) => {
-            let exited = recorded_runtime_stopped(state, record).await;
-            if exited {
-                confirm_claude_stranded(state, record, delivery.stranded_evidence).await;
-                return envelope_ok(json!({
-                    "machine": state.machine,
-                    "submitted": true,
-                    "session_incarnation": delivery.session_incarnation,
-                }));
-            }
-        }
+        Ok(claude_prompt_ack::ClaudePromptAck::Unknown) => {}
         Err(()) => return join_err(),
     }
-    status_json(
+    let tmux = state.tmux_bin.clone();
+    let target = format!("{}:0.0", record.tmux_session);
+    let remaining = tokio::task::spawn_blocking(move || {
+        crate::prompt_delivery::post_paste::remaining_input(
+            &tmux,
+            &target,
+            &delivery.acknowledgement_text,
+        )
+    })
+    .await
+    .unwrap_or("unobservable");
+    (
         StatusCode::INTERNAL_SERVER_ERROR,
-        "structured-prompt-outcome-unknown",
-        "structured prompt submission outcome is unknown",
+        envelope_err(CliError::runtime(
+            "structured-prompt-outcome-unknown",
+            "structured prompt submission outcome is unknown",
+            Some(json!({
+                "pasted":true,
+                "cleared":remaining == "empty",
+                "remaining_input":remaining,
+            })),
+        )),
     )
+        .into_response()
 }
 
 async fn confirm_claude_stranded(

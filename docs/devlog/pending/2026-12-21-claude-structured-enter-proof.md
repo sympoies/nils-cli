@@ -1,15 +1,16 @@
-## 2026-12-21 - Require Claude composer proof before structured Enter
+## 2026-12-21 - Guard structured Claude Enter against visible composer conflicts
 <!-- devlog-id: 2026-12-21-claude-structured-enter-proof -->
 
 ### Result
 
-- Structured Claude sends withhold Enter on missing or ambiguous composer
-  evidence and require provider acknowledgement before recording delivery.
+- Structured Claude sends withhold Enter on visible composer conflicts. After
+  empty admission, an unobservable paste can receive one Enter. Delivery
+  requires provider acknowledgement.
 
 ### Why / context
 
-- An empty composer proves admission only. A capture failure can hide an owner
-  edit, and a cleared composer does not prove provider acceptance.
+- The physical pane can reveal an owner edit when the joined capture fails.
+  A cleared composer alone leaves the delivery receipt unknown.
 
 ### Evidence
 

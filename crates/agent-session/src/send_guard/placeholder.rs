@@ -117,6 +117,7 @@ pub(crate) fn submit_after_empty(
         .unwrap_or_else(|| send_submit::probe("[Pasted text #1]").expect("marker probe"));
     let physical = RefCell::new(None::<String>);
     let attempted = Cell::new(false);
+    let unobserved_enter = Cell::new(false);
     let known = RefCell::new(None::<String>);
     let result = send_submit::submit_and_confirm(
         "claude",
@@ -129,8 +130,9 @@ pub(crate) fn submit_after_empty(
         },
         |timeout| crate::send::recorded_tmux_runtime_stopped(tmux, record, timeout),
         || {
-            crate::activity::controller_state_for_record(context, record)
-                .is_none_or(|turn| turn.phase != crate::activity::TurnPhase::NeedsInput)
+            !unobserved_enter.get()
+                && crate::activity::controller_state_for_record(context, record)
+                    .is_none_or(|turn| turn.phase != crate::activity::TurnPhase::NeedsInput)
         },
         || {
             if !structured && !navigation.identity() {
@@ -141,10 +143,11 @@ pub(crate) fn submit_after_empty(
                 ));
             }
             let joined = capture_joined(tmux, &target, navigation.remaining());
-            verify_claude_before_enter(
+            let verified = verify_claude_before_enter(
                 joined.as_deref(),
                 physical.borrow().as_deref(),
                 text,
+                structured && !attempted.get(),
                 |label| {
                     if structured
                         || known
@@ -159,10 +162,19 @@ pub(crate) fn submit_after_empty(
                     true
                 },
             )?;
+            unobserved_enter.set(!verified);
             attempted.set(true);
-            enter().map(|()| true)
+            enter().map(|()| verified)
         },
     );
+    if unobserved_enter.get()
+        && let Ok(report) = &result
+    {
+        return Ok(send_submit::SubmitReport {
+            outcome: send_submit::SubmitOutcome::Unverified,
+            enter_presses: report.enter_presses,
+        });
+    }
     let mut known = known.into_inner();
     let mut failure = match result {
         Ok(report)

@@ -548,7 +548,7 @@ fn recover_retained(
     };
     recovery_admission.check(Some(&text), "recovery")?;
     if record.agent == "claude" {
-        recovery_admission.verify_claude_submit(&text, None, None, "recovery")?;
+        recovery_admission.verify_claude_submit(&text, None, None, false, "recovery")?;
     }
     // The old proof must be durably unavailable before Enter can reach tmux.
     claim.consume_recovery(context, &record)?;

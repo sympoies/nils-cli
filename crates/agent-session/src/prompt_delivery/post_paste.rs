@@ -63,7 +63,7 @@ fn event(record: &SessionRecord, error: &CliError) -> Result<Event, FieldError> 
         .unwrap_or(event))
 }
 
-pub(super) fn remaining_input(tmux: &std::path::Path, target: &str, pasted: &str) -> &'static str {
+pub(crate) fn remaining_input(tmux: &std::path::Path, target: &str, pasted: &str) -> &'static str {
     let input =
         crate::send_guard::capture_styled(tmux, target, crate::PANE_OBSERVATION_COMMAND_TIMEOUT)
             .and_then(|pane| {

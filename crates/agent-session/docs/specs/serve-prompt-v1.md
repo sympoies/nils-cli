@@ -27,7 +27,7 @@ the contract below describes implemented behavior.
   remains private. These mutations never send multiline text through terminal keys; unsupported or
   not-yet-ready sessions fail closed.
 
-  If provider acknowledgement is lost while the recorded exact tmux runtime is confirmed stopped, the
+  If Codex acknowledgement is lost while the recorded exact tmux runtime is confirmed stopped, the
   route treats the prompt as submitted. It probes the runtime identity recorded for the locked session,
   not the reusable tmux session name. Missing identity, probe errors, and a runtime that remains live do
   not confirm submission and retain the unknown outcome.
@@ -135,14 +135,16 @@ the contract below describes implemented behavior.
   leave recovery armed. An empty composer behind a working Codex turn remains
   admitted, subject to the existing provider controls.
 
-  After empty admission and paste, Claude sends Enter only when the joined
-  logical composer matches the prompt. A failed capture, ambiguous row, empty
-  or unknown composer, paste marker, or visible confirmation control withholds
-  Enter. The explicit idle-ready boundary also requires its logical cursor proof.
+  After empty admission and paste, Claude checks the joined logical composer.
+  Visible conflicting text, a confirmation control, or an opaque paste marker
+  withholds Enter. A capture that cannot establish what is in the composer can
+  authorize one Enter after a proved empty admission. A verified paste on the
+  explicit idle-ready boundary also requires its logical cursor proof.
 
   A submitted receipt requires provider acknowledgement, including when an
   exact single-row composer clears. An unacknowledged Enter leaves the original
-  receipt unknown. When Enter is withheld, a fresh request ID is safe once
+  receipt unknown with the observed remaining input classification. When Enter
+  is withheld, a fresh request ID is safe once
   cleanup proves the composer returned to the empty baseline. Cleanup
   preserves foreign content. An opaque token can be cleared only after the
   logical-end proof described in [Send v1](send-v1.md#claude-submitted-paste-ownership).

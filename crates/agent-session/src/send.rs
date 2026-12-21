@@ -852,6 +852,7 @@ fn guarded(
     let mut owned_placeholder = None;
     let command_ui = Cell::new(false);
     let enter_attempted = Cell::new(false);
+    let unobserved_enter = Cell::new(false);
     // From here the pasted text sits in the input: a refusal must report it.
     let mut after_paste = || -> Result<Option<send_submit::SubmitReport>, CliError> {
         if let Some(text) = literal
@@ -871,6 +872,10 @@ fn guarded(
             let physical_before_enter = RefCell::new(None::<String>);
             let mut press_enter = || {
                 manual_input.arm(context, &record)?;
+                let allow_unobserved = first_enter
+                    && args.guards.claude_structured_prompt
+                    && args.guards.require_empty_composer;
+                let mut boundary_unobserved = None;
                 if !args.guards.claude_structured_prompt {
                     if owned_placeholder.is_some() {
                         admission.bind_placeholder(&mut owned_placeholder)?;
@@ -881,23 +886,36 @@ fn guarded(
                         admission.check(Some(text), "submit")?;
                     }
                 } else if args.guards.expected_idle_ready_boundary.is_some() {
-                    admission.check_first_submit(text, text_wake.is_some())?;
+                    match admission.check_first_submit(text, text_wake.is_some()) {
+                        Err(error)
+                            if allow_unobserved && error.code() == "send-composer-unobservable" =>
+                        {
+                            boundary_unobserved = Some(error);
+                        }
+                        result => result?,
+                    }
                 }
+                let mut verified = true;
                 if record.agent == "claude" {
                     let marker = (!args.guards.claude_structured_prompt)
                         .then_some(owned_placeholder.as_deref())
                         .flatten();
-                    admission.verify_claude_submit(
+                    verified = admission.verify_claude_submit(
                         text,
                         physical_before_enter.borrow().as_deref(),
                         marker,
+                        allow_unobserved,
                         "submit",
                     )?;
+                    if verified && let Some(error) = boundary_unobserved {
+                        return Err(error);
+                    }
+                    unobserved_enter.set(!verified);
                 }
                 first_enter = false;
                 delivery.dispatch();
                 enter_attempted.set(true);
-                admission.send_key(SpecialKey::Enter).map(|()| true)
+                admission.send_key(SpecialKey::Enter).map(|()| verified)
             };
             if let Some(probe) = probe {
                 let mut observations = 0;
@@ -926,7 +944,7 @@ fn guarded(
                         pane
                     },
                     |timeout| recorded_tmux_runtime_stopped(tmux_bin, &record, timeout),
-                    || !command_ui.get(),
+                    || !command_ui.get() && !unobserved_enter.get(),
                     press_enter,
                 )?;
                 if command_ui.get() {
@@ -985,7 +1003,7 @@ fn guarded(
     delivery.record_updated_at(&record);
     if let Some(report) = submission
         && !command_ui.get()
-        && (report.outcome == send_submit::SubmitOutcome::Stuck
+        && ((report.outcome == send_submit::SubmitOutcome::Stuck && !unobserved_enter.get())
             || (claude_ack.is_none() && report.outcome == send_submit::SubmitOutcome::Unverified))
     {
         let error = CliError::runtime(

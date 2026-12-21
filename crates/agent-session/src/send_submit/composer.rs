@@ -295,7 +295,10 @@ pub(crate) fn claude_composer_has_dialog(pane: &str) -> bool {
         return false;
     };
     let lines: Vec<_> = plain.lines().collect();
-    claude_composer(&lines).is_some_and(|(_, footer)| footer_has_dialog(footer))
+    // A live confirmation can replace the composer, leaving its control
+    // hints as the only readable evidence in the pane.
+    let controls = claude_composer(&lines).map_or(lines.as_slice(), |(_, footer)| footer);
+    footer_has_dialog(controls)
 }
 
 /// The same classification, naming the first observation step that failed.
