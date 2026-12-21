@@ -299,7 +299,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
                 }
                 tokio::time::sleep(compaction::POLL_INTERVAL).await;
             }
-            Ok(Err(err)) => return envelope_err(err),
+            Ok(Err(err)) => return prompt_receipts::direct_failure(err),
             Err(_) => return join_err(),
         }
     };

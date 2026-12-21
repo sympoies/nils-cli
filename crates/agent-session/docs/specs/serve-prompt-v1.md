@@ -219,8 +219,14 @@ the contract below describes implemented behavior.
   A Claude prompt that failed before it was pasted is `refused` with the
   original error code, never `unknown`. It was not sent and may be retried. A
   text paste on either route can also be `refused` if Enter was withheld and
-  cleanup verified the empty composer. Once Enter could have reached Claude,
-  cleanup alone leaves delivery `unknown`. The daemon logs one
+  cleanup verified the empty composer. This requires explicit evidence of zero
+  Enter attempts, `cleared: true` and `remaining_input: "empty"`. Removing the
+  paste while preserving an owner suffix leaves the outcome `unknown`. An
+  exact retained paste reports `remaining_input: "pasted_text"`. Missing or
+  conflicting evidence leaves delivery `unknown`, even after successful
+  cleanup following Enter. Repeated POST and receipt GET retain the cleanup
+  observation while the outcome is `unknown`. An exact transcript match can
+  upgrade it to `submitted` without another dispatch. The daemon logs one
   line per non-success keyed attempt with request id, status and error code
   (no prompt text).
 
