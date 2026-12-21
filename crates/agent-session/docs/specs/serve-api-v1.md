@@ -264,6 +264,7 @@ usual serve error envelope:
 | `POST /sessions/{id}/messages/remote/v1` | Current local session capability in `Authorization: Bearer` | Durable source delivery projection |
 | `GET /sessions/{id}/messages/peers/v1` | Current local session capability | Ownership-filtered peer metadata |
 | `GET /sessions/{id}/messages/{message_id}/delivery/v1` | Current local sender capability | Source delivery projection; no body |
+| `POST /coordination/messages/wake-status/v1` | Operator bearer plus dedicated ingress header | [Message-scoped wake status](coordination-federation-v1.md#wake-status) |
 | `POST /coordination/messages/receive/v1` | Operator bearer plus dedicated ingress header | Destination persistence receipt |
 | `POST /sessions/{id}/console-start/v1` | Current local session capability | `agent-session.console-start.v1`, HTTP 201; see [owned child sessions](session-coordination-v1.md#owned-child-sessions-v1) |
 

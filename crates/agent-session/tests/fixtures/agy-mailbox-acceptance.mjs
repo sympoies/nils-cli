@@ -114,6 +114,8 @@ async function api(host, route, body, ingress = false) {
   });
 }
 
+let statusMode = 'normal';
+let statusCalls = 0;
 const relay = createServer(async (req, res) => {
   const respond = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   try {
@@ -145,6 +147,18 @@ const relay = createServer(async (req, res) => {
       const result = await response.json();
       if (response.ok) register(worker, result.data.session);
       return respond(response.status, result);
+    }
+    if (url.pathname === '/api/coordination/wake-status/v1') {
+      assert.deepEqual(Object.keys(body).sort(), ['from', 'message_id', 'to']);
+      assert.deepEqual(body.from, address(source));
+      assert.deepEqual(body.to, address(worker));
+      statusCalls++;
+      if (statusMode === 'unsupported') return respond(404, {});
+      const result = await api(worker, '/coordination/messages/wake-status/v1', body, true);
+      const projection = await result.json();
+      if (statusMode === 'foreign') projection.from.session_incarnation = 'another';
+      if (statusMode === 'untrusted') projection.wake.reason = 'private-content';
+      return respond(result.status, projection);
     }
     assert.equal(url.pathname, '/api/coordination/relay/v1');
     assert.deepEqual(body.from, address(source));
@@ -276,6 +290,37 @@ try {
   assert.equal(receipt.state, 'attempt_unknown');
   assert.equal(receipt.last_reason, 'agy-no-provider-work');
   assert.match(wake, /message show --session .* --message MESSAGE_ID/);
+  const lookup = () => cli(dispatcher, ['message', 'delivery', '--session', dispatcher.id, '--message', ignored.message_id]);
+  const status = await lookup();
+  assert.equal(status.state, 'delivered');
+  assert.deepEqual(status.wake, { state: 'attempt_unknown', reason: 'agy-no-provider-work', detail: null });
+  assert.equal(statusCalls, 1);
+  const query = { message_id: ignored.message_id, from: address(dispatcher), to: address(worker) };
+  const route = '/coordination/messages/wake-status/v1';
+  assert.equal((await api(worker, route, query)).status, 401);
+  const allowed = await api(worker, route, query, true);
+  assert.equal(allowed.status, 200);
+  assert.deepEqual(await allowed.json(), { ...query, wake: status.wake });
+  const missing = await api(worker, route, { ...query, message_id: randomUUID() }, true);
+  assert.equal(missing.status, 401);
+  const denied = await missing.json();
+  for (const invalid of [
+    { from: { ...query.from, session_id: 'other' } },
+    { from: { ...query.from, session_incarnation: 'stale' } },
+    { to: { ...query.to, session_incarnation: 'stale' } },
+    { to: { ...query.to, machine: 'other' } },
+  ]) {
+    const response = await api(worker, route, { ...query, ...invalid }, true);
+    assert.equal(response.status, missing.status);
+    assert.deepEqual(await response.json(), denied);
+  }
+  for (statusMode of ['foreign', 'untrusted', 'unsupported']) {
+    const result = await lookup();
+    assert.equal(result.state, 'delivered');
+    assert.deepEqual(result.wake, { state: 'unavailable', detail: null,
+      reason: statusMode === 'unsupported' ? 'wake-status-unsupported' : 'wake-status-unavailable' });
+  }
+  assert.equal(readFileSync(prompts, 'utf8').trim().split('\n').length, 3);
   console.log('agy mailbox fixture passed: owned discovery, new ACP turn, inbound read, outbound report, list activity');
 } catch (error) {
   console.error(error.name + ': ' + error.message);

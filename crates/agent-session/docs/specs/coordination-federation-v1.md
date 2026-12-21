@@ -36,6 +36,46 @@ allowance or bypasses discovery for a new send. The edge binds its outbound serv
 machine and chooses destinations from its configured machine inventory. Configure an allowance in the
 owning relay implementation; no additional daemon setting is required.
 
+### Wake status
+
+On an explicit `message delivery` read of a delivered, unsuppressed remote
+session message, the source daemon uses the authenticated outbox identity.
+After releasing its locks it posts only `{message_id, from, to}` to
+`POST /api/coordination/wake-status/v1` with its relay bearer. Both addresses
+are complete triples of `machine`, `session_id` and `session_incarnation`.
+The relay must bind the source machine, check current ownership and permission
+to message the exact destination, and forward the same query to
+`POST /coordination/messages/wake-status/v1` with the destination operator
+bearer and `X-Agent-Session-Relay-Token`.
+
+The destination checks both full addresses against the stored message.
+An unknown ID, expired message or mismatched address produces the same
+HTTP 401 `coordination-unauthorized` response. A successful response contains
+`{message_id, from, to, wake: {state, reason, detail}}`. The caller checks
+all three echoed fields before accepting the projection. No message body,
+envelope, prompt, capability or audit history travels in this exchange.
+
+| Wake state | Allowed reasons |
+| --- | --- |
+| `queued` | `notification-pending`, `recipient-working`, `provider-not-ready`, `recipient-coordination-not-quiescent` |
+| `attempting` | `notification-attempting` |
+| `attempt_unknown` | `agy-no-provider-work`, `submission-outcome-unknown`, `notification-attempt-deadline-exceeded`, `recipient-runtime-unavailable` |
+| `prompt_submitted` | `prompt-accepted` |
+| `undeliverable` | `recipient-incarnation-replaced`, `coordination-disabled`, `provider-unsupported`, `notification-state-invalid` |
+| `unavailable` | `wake-status-unsupported`, `wake-status-unavailable` |
+
+`detail` is null or a fixed notification condition code. Both daemons apply
+the [receipt detail allowlist](../../src/coordination/notification.rs).
+The relay must discard unknown fields and unrecognized detail. A missing
+route (HTTP 404) maps to `wake-status-unsupported`. A timeout (three seconds),
+unreachable endpoint, unknown state or reason, invalid echo, or missing
+matching agy evidence yields `wake-status-unavailable`. This includes
+recipients without an agy projection.
+
+The CLI exposes this snapshot under `wake`. The outer `delivered` receipt
+still proves persistence only. Lookup never resubmits mail, claims a generation,
+marks a message read or initiates a prompt.
+
 ### Conditional send
 
 `message send --to-machine MACHINE --to ID --expect-label KEY=VALUE` carries the
