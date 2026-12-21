@@ -15,6 +15,7 @@ fn composer_fixture(root: &Path, rendering: Option<&str>, fail_read: bool) -> Pa
     let fixture = fixture.replace(
         "    print('────────────────────────────\\n❯ '",
         r#"    if text and (root / 'unobservable-paste').exists(): sys.exit(1)
+    if text and '-J' in args and (root / 'unobservable-joined').exists(): sys.exit(1)
     if text and (root / 'rendered-paste').exists():
         print((root / 'rendered-paste').read_text(), end='')
         sys.exit(0)
@@ -23,7 +24,7 @@ fn composer_fixture(root: &Path, rendering: Option<&str>, fail_read: bool) -> Pa
     print('────────────────────────────\n❯ '"#,
     ).replace(
         "    count_file = root / 'enter-count'",
-        "    if args[-1] == 'Enter': (root / 'enter-at').write_text(str(time.monotonic_ns()))\n    count_file = root / 'enter-count'",
+        "    if args[-1] != 'Enter': sys.exit(0)\n    (root / 'enter-at').write_text(str(time.monotonic_ns()))\n    count_file = root / 'enter-count'",
     );
     fs::write(&tmux, fixture).unwrap();
     tmux
@@ -132,4 +133,83 @@ async fn unreadable_after_empty_claude_paste_enters_and_records_hook_proof() {
     let admission_to_enter = Duration::from_nanos(timestamp("enter-at") - timestamp("empty-at"));
     eprintln!("fake tmux admission-to-Enter window: {admission_to_enter:?}");
     assert!(admission_to_enter < Duration::from_secs(5));
+}
+
+async fn submit_without_hook(
+    rendering: &str,
+    text: &str,
+    require_idle: bool,
+    hide_joined: bool,
+) -> (StatusCode, Value, tempfile::TempDir) {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let launch = seed_claude_prompt_session(tmp.path(), ID);
+    let tmux = composer_fixture(tmp.path(), Some(rendering), false);
+    if hide_joined {
+        fs::write(tmp.path().join("unobservable-joined"), "").unwrap();
+        fs::write(tmp.path().join("owner-addition"), "").unwrap();
+    }
+    observe_fixture_pane(&tmux, "hs-claude-composer-guard", 1);
+    let st = state(tmp.path(), Some(TOKEN), tmux);
+    make_idle(&st.context, ID, &launch);
+    let body = json!({
+        "text": text,
+        "expected_session_incarnation": launch,
+        "request_id": "composer-attempt",
+        "require_idle": require_idle,
+    });
+    let (status, response) = call(
+        router(st),
+        post_json("/sessions/composer-guard/prompt/v2", Some(TOKEN), body),
+    )
+    .await;
+    (status, response, tmp)
+}
+
+#[tokio::test]
+async fn observed_marker_without_logical_end_proof_holds_enter() {
+    let (status, response, tmp) = submit_without_hook(
+        "────────────────────────────\n❯ [Pasted text #1]\n────────────────────────────\n",
+        "inspect the synthetic workspace",
+        false,
+        true,
+    )
+    .await;
+    assert!(tmp.path().join("buffer").exists());
+    assert!(!tmp.path().join("enter-at").exists(), "{response}");
+    assert!(!status.is_success(), "{response}");
+}
+
+#[tokio::test]
+async fn joined_composer_with_deleted_interior_space_holds_enter() {
+    let (status, response, tmp) = submit_without_hook(
+        "────────────────────────────\n❯ runtask\n  next\n────────────────────────────\n",
+        "run task\nnext",
+        true,
+        false,
+    )
+    .await;
+    assert!(tmp.path().join("buffer").exists());
+    assert!(!tmp.path().join("enter-at").exists(), "{response}");
+    assert!(!status.is_success(), "{response}");
+}
+
+#[tokio::test]
+async fn exact_joined_multiline_pane_clear_needs_provider_proof() {
+    let (status, response, tmp) = submit_without_hook(
+        "────────────────────────────\n❯ first line\n  second line\n────────────────────────────\n",
+        "first line\nsecond line",
+        true,
+        false,
+    )
+    .await;
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("enter-count")).unwrap(),
+        "1"
+    );
+    assert_eq!(fs::read_to_string(tmp.path().join("composer")).unwrap(), "");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{response}");
+    assert_eq!(
+        response["error"]["details"]["receipt"]["outcome"],
+        "unknown"
+    );
 }

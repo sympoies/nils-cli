@@ -162,6 +162,15 @@ fn submit(
                         None,
                     ));
                 }
+                if let Some(label) = known.borrow().as_deref()
+                    && (changed.get() || !navigation.prove(label))
+                {
+                    return Err(CliError::runtime(
+                        "send-composer-mismatch",
+                        "paste placeholder is not the complete logical input",
+                        None,
+                    ));
+                }
                 return enter().map(|()| false);
             };
             if let Some(current) = send_submit::claude_paste_placeholder(&pane) {

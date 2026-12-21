@@ -138,8 +138,9 @@ the contract below describes implemented behavior.
   After empty admission and paste, Claude's pre-Enter check compares the
   terminal's joined logical rows against the submitted text. A positively
   observed mismatch stops Enter. When the rendered text is unobservable, the
-  route proceeds to Enter under the runtime and input guards and waits for
-  a provider hook or queue sighting. The explicit idle-ready boundary continues
+  route proceeds to Enter under the runtime and input guards. Unobservable and
+  joined multiline renders require a provider hook or queue sighting after
+  Enter. The explicit idle-ready boundary continues
   to require its logical cursor proof. A lone opaque paste marker uses the same
   send-local logical-end proof and verified cleanup as
   [Send v1](send-v1.md#claude-submitted-paste-ownership). Unconfirmed owned markers

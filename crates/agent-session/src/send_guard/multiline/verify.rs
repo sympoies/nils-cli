@@ -36,15 +36,12 @@ pub(crate) fn verify_before_enter(baseline: Option<&str>, pasted: &str) -> Befor
         Err(_) => return BeforeEnter::Proceed { observed: false },
     };
     if send_submit::composer_holds("claude", &input, pasted) {
-        return BeforeEnter::Proceed { observed: true };
+        // A joined multiline match permits Enter. The provider must still
+        // acknowledge the send after the composer clears.
+        return BeforeEnter::Proceed { observed: !wrapped };
     }
     let ambiguous = if wrapped {
-        let visible = |text: &str| {
-            text.chars()
-                .filter(|ch| !ch.is_whitespace())
-                .collect::<String>()
-        };
-        visible(pasted) == visible(&input)
+        could_be_drawn_wrap(&input, pasted)
     } else {
         input.is_empty()
             || send_submit::composer_holds("claude", &input, pasted.trim_end_matches(['\r', '\n']))
@@ -54,6 +51,20 @@ pub(crate) fn verify_before_enter(baseline: Option<&str>, pasted: &str) -> Befor
     } else {
         BeforeEnter::Mismatch
     }
+}
+
+fn could_be_drawn_wrap(input: &str, pasted: &str) -> bool {
+    // Only a rendered row boundary can obscure whitespace. Within a visible
+    // row, keep every character, including spaces between words.
+    let mut remaining = pasted;
+    for (index, row) in input.split('\n').enumerate() {
+        let row = if index == 0 { row } else { row.trim_start() };
+        let Some(suffix) = remaining.strip_prefix(row.trim_end()) else {
+            return false;
+        };
+        remaining = suffix.trim_start();
+    }
+    remaining.is_empty()
 }
 
 impl crate::send_guard::Admission<'_> {
