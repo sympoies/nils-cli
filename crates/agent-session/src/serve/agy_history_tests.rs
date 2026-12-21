@@ -531,23 +531,7 @@ async fn agy_transcript_bounds_a_forward_scan_without_a_line_boundary() {
 async fn agy_transcript_continuation_places_mailbox_events_once() {
     let fixture = Fixture::new();
     fixture.write(ID, &pair());
-    let history = provider_history::stable_history_id("agy", None, ID);
-    let ledger = fixture
-        .registry
-        .join(format!("history/mailbox-reads/{history}.jsonl"));
-    fs::create_dir_all(ledger.parent().unwrap()).unwrap();
-    let anchor = format!("{}\n", user("first question")).len();
-    let event = json!({
-        "op": "create",
-        "message_id": "11111111-1111-4111-8111-111111111111",
-        "sender": {"kind":"session", "machine":"machine-a", "session_id":"sender-1"},
-        "category": "handoff",
-        "body": "fixture mailbox read\n",
-        "anchor": anchor,
-        "created_at_ms": 1_793_000_000_000_i64,
-        "acknowledged": false,
-    });
-    fs::write(ledger, format!("{event}\n")).unwrap();
+    record_mailbox_read(&fixture, format!("{}\n", user("first question")).len());
     let first = fixture.page(ID, "limit=1").await;
     assert_eq!(first["messages"][0]["role"], "user");
     assert_eq!(first["messages"][1]["role"], "notice");
@@ -630,4 +614,201 @@ async fn agy_launch_preview_projects_the_latest_user_request() {
     assert_eq!(sessions[0]["last_user_prompt_preview"], "second question");
     assert!(!list.to_string().contains("second answer"));
     assert!(!list.to_string().contains("partial question"));
+}
+
+impl Fixture {
+    fn shell_events(&self, anchor: u64) -> PathBuf {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = self
+            .registry
+            .join("sessions/managed-agy")
+            .join(format!("agy-shell-{ID}.json"));
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../docs/specs/fixtures/history-row-classes-v1.json"
+        ))
+        .unwrap();
+        let events = fixture["agy_shell_events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|shell| {
+                json!({
+                    "launch":"fixture-launch", "request":"fixture-request",
+                    "timestamp":TIME, "anchor":anchor, "shell":shell
+                })
+            })
+            .collect::<Vec<_>>();
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap()
+            .write_all(&serde_json::to_vec(&events).unwrap())
+            .unwrap();
+        path
+    }
+}
+
+#[tokio::test]
+async fn agy_shell_history_without_transcript_is_authenticated_and_pageable() {
+    let fixture = Fixture::new();
+    fixture.shell_events(0);
+    let history = provider_history::stable_history_id("agy", None, ID);
+    assert_eq!(
+        fixture
+            .request(&format!("/history/sessions/{history}/messages"), false)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let page = fixture.page(ID, "limit=1&parts=v1").await;
+    let input = &page["messages"][0];
+    assert_eq!(input["row_class"], "shell_command");
+    assert_eq!(
+        input["shell_command"],
+        json!({"phase":"input","command":"echo hello"})
+    );
+    assert_eq!(input["text"], "echo hello");
+    assert_eq!(input["parts"], json!([]));
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let output_page = fixture
+        .page(ID, &format!("limit=1&parts=v1&cursor={cursor}"))
+        .await;
+    let output = &output_page["messages"][0];
+    assert_ne!(input["id"], output["id"]);
+    assert_eq!(output["row_class"], "shell_command");
+    assert_eq!(output["text"], "");
+    assert_eq!(
+        output["shell_command"],
+        json!({"phase":"output","stdout":"hello\n","stderr":"","truncated":false})
+    );
+    assert_eq!(output["parts"], json!([]));
+    let latest = fixture.page(ID, "direction=latest&limit=1&parts=v1").await;
+    assert_eq!(&latest["messages"][0], output);
+    let older = latest["older_cursor"].as_str().unwrap();
+    assert_eq!(
+        &fixture
+            .page(
+                ID,
+                &format!("direction=older&limit=1&parts=v1&cursor={older}")
+            )
+            .await["messages"][0],
+        input
+    );
+    assert_eq!(
+        fixture.messages(OTHER, &format!("cursor={cursor}")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, list) = fixture
+        .request("/history/sessions?provider=agy", true)
+        .await;
+    assert_eq!(list["data"]["sessions"].as_array().unwrap().len(), 1);
+    assert!(!list.to_string().contains("hello"));
+}
+
+#[tokio::test]
+async fn agy_shell_history_pages_across_equal_anchors_and_partial_tail() {
+    let fixture = Fixture::new();
+    let question = format!("{}\n", user("first question"));
+    fixture.shell_events(question.len() as u64);
+    let file = fixture.write(ID, pair().trim_end());
+    let page = fixture.page(ID, "limit=2").await;
+    assert_eq!(page["messages"][0]["text"], "first question");
+    assert_eq!(page["messages"][1]["text"], "echo hello");
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let next = fixture.page(ID, &format!("cursor={cursor}")).await;
+    assert_eq!(next["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(next["messages"][0]["shell_command"]["phase"], "output");
+    fs::OpenOptions::new()
+        .append(true)
+        .open(file)
+        .unwrap()
+        .write_all(b"\n")
+        .unwrap();
+    let tail = fixture
+        .page(
+            ID,
+            &format!("cursor={}", next["next_cursor"].as_str().unwrap()),
+        )
+        .await;
+    assert_eq!(tail["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(tail["messages"][0]["text"], "first answer");
+    let latest = fixture.page(ID, "direction=latest&limit=2").await;
+    assert_eq!(latest["messages"][0], next["messages"][0]);
+    let before = latest["older_cursor"].as_str().unwrap();
+    assert_eq!(
+        fixture
+            .page(ID, &format!("direction=older&limit=2&cursor={before}"))
+            .await["messages"],
+        page["messages"]
+    );
+    let (_, list) = fixture
+        .request("/history/sessions?provider=agy", true)
+        .await;
+    assert_eq!(
+        list["data"]["sessions"][0]["last_user_prompt_preview"],
+        "first question"
+    );
+}
+
+#[tokio::test]
+async fn agy_shell_history_rejects_linked_storage() {
+    let fixture = Fixture::new();
+    fixture.write(ID, &pair());
+    let path = fixture.shell_events(0);
+    let outside = fixture.temp.path().join("outside");
+    fs::rename(&path, &outside).unwrap();
+    std::os::unix::fs::symlink(outside, path).unwrap();
+    let (status, body) = fixture.messages(ID, "").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!body.to_string().contains("hello"));
+}
+
+fn record_mailbox_read(fixture: &Fixture, anchor: usize) {
+    let history = provider_history::stable_history_id("agy", None, ID);
+    let ledger = fixture
+        .registry
+        .join(format!("history/mailbox-reads/{history}.jsonl"));
+    fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+    let event = json!({
+        "op": "create",
+        "message_id": "11111111-1111-4111-8111-111111111111",
+        "sender": {"kind":"session", "machine":"machine-a", "session_id":"sender-1"},
+        "category": "handoff",
+        "body": "fixture mailbox read\n",
+        "anchor": anchor,
+        "created_at_ms": 1_793_000_000_000_i64,
+        "acknowledged": false,
+    });
+    fs::write(ledger, format!("{event}\n")).unwrap();
+}
+
+#[tokio::test]
+async fn agy_shell_history_places_mailbox_at_zero_only_once_in_both_directions() {
+    let fixture = Fixture::new();
+    fixture.shell_events(0);
+    record_mailbox_read(&fixture, 0);
+    let first = fixture.page(ID, "limit=1").await;
+    assert_eq!(first["messages"][0]["role"], "notice");
+    assert_eq!(first["messages"][1]["shell_command"]["phase"], "input");
+    let last = fixture.page(ID, "limit=1&direction=latest").await;
+    assert_eq!(last["messages"].as_array().unwrap().len(), 1);
+    let next = fixture
+        .page(
+            ID,
+            &format!("limit=1&cursor={}", first["next_cursor"].as_str().unwrap()),
+        )
+        .await;
+    let older = fixture
+        .page(
+            ID,
+            &format!(
+                "limit=1&direction=older&cursor={}",
+                last["older_cursor"].as_str().unwrap()
+            ),
+        )
+        .await;
+    assert_eq!(next["messages"], last["messages"]);
+    assert_eq!(older["messages"], first["messages"]);
 }
