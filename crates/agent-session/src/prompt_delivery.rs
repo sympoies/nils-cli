@@ -141,8 +141,10 @@ fn paste_prompt_file_observing(
                     "send-submit-stuck",
                     "prompt submission was not confirmed",
                     Some(json!({"id":record.id,"outcome":report.outcome,
-                        "enter_presses":report.enter_presses,"atomic":false,
-                        "pasted":true,"cleared":false,"remaining_input":"unobservable"})),
+                    "enter_presses":report.enter_presses,"atomic":false,
+                    "pasted":true,"cleared":false,"remaining_input":post_paste::remaining_input(
+                        tmux_bin, &target, represented_text.as_deref().unwrap_or(text)
+                    )})),
                 ));
             }
             if matches!(
@@ -333,6 +335,14 @@ pub(crate) struct ClaudePromptDelivery {
     pub(crate) prompt_tail: Option<crate::provider_prompt::ProviderPromptTail>,
     pub(crate) queue_before: Option<String>,
     pub(crate) stranded_evidence: Option<send::stranded::Record>,
+}
+
+impl std::fmt::Debug for ClaudePromptDelivery {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ClaudePromptDelivery")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Only a single existing image path may be rewritten to an observed image

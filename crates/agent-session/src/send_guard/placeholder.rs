@@ -1,4 +1,5 @@
 //! Ownership is local to one paste after an observed empty admission.
+use super::multiline::{BeforeEnter, capture_joined, verify_before_enter};
 use super::{Admission, GuardArgs, capture_styled, observation};
 use crate::{CliContext, CliError, SessionRecord, send_submit};
 use serde_json::json;
@@ -153,13 +154,16 @@ fn submit(
                     .is_none_or(|turn| turn.phase != crate::activity::TurnPhase::NeedsInput)
         },
         || {
-            let pane = capture_styled(tmux, &target, navigation.remaining()).ok_or_else(|| {
-                CliError::runtime(
-                    "send-composer-unobservable",
-                    "paste composer is unobservable",
-                    None,
-                )
-            })?;
+            let Some(pane) = capture_joined(tmux, &target, navigation.remaining()) else {
+                if !navigation.identity() {
+                    return Err(CliError::runtime(
+                        "send-identity-mismatch",
+                        "paste runtime identity changed",
+                        None,
+                    ));
+                }
+                return enter().map(|()| false);
+            };
             if let Some(current) = send_submit::claude_paste_placeholder(&pane) {
                 if !navigation.identity() {
                     return Err(CliError::runtime(
@@ -200,10 +204,10 @@ fn submit(
                     "paste placeholder changed or has adjacent input",
                     None,
                 ));
-            } else if let Ok(input) = send_submit::direct_composer_observation("claude", &pane)
-                && !input.is_empty()
-                && !send_submit::composer_holds("claude", &input, text)
-            {
+            } else if matches!(
+                verify_before_enter(Some(&pane), text),
+                BeforeEnter::Mismatch
+            ) {
                 return Err(CliError::runtime(
                     "send-composer-mismatch",
                     "composer contains different input",

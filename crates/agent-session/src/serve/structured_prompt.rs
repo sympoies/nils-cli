@@ -302,6 +302,15 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
         }
     };
 
+    finish_claude_ack(state, record, delivery, acknowledgement_wait).await
+}
+
+pub(super) async fn finish_claude_ack(
+    state: &Arc<ServeState>,
+    record: &SessionRecord,
+    delivery: crate::prompt_delivery::ClaudePromptDelivery,
+    acknowledgement_wait: Duration,
+) -> Response {
     match claude_prompt_ack::await_claude_prompt_ack(
         state,
         record,

@@ -26,7 +26,8 @@ impl Admission<'_> {
     /// remove its own paste. Measure one real round trip first and refuse
     /// while nothing is pasted, so the caller can retry.
     pub(crate) fn require_affordable_proof(&self, text: &str) -> Result<(), CliError> {
-        if self.record.agent != "claude"
+        if self.args.claude_structured_prompt
+            || self.record.agent != "claude"
             || !self.args.require_empty_composer
             || text.width() <= SINGLE_ROW_CELLS
         {

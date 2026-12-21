@@ -495,3 +495,62 @@ async fn submitted_receipt_carries_the_proof_and_old_receipts_still_load() {
     let loaded: Receipt = serde_json::from_value(old).unwrap();
     assert_eq!(loaded.delivery_proof, None);
 }
+
+#[tokio::test]
+async fn post_paste_refusal_requires_a_proven_empty_baseline_in_the_receipt_store() {
+    for (cleared, remaining, outcome) in [
+        (false, "pasted_text", Outcome::Unknown),
+        (true, "different_text", Outcome::Unknown),
+        (true, "empty", Outcome::Refused),
+    ] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let context = CliContext {
+            state_dir: temp.path().to_path_buf(),
+            host: None,
+        };
+        fs::create_dir_all(session_dir(&context, "fixture-session")).unwrap();
+        let receipt = Receipt::unknown(
+            "fixture-session".into(),
+            "runtime-one".into(),
+            "guarded-attempt".into(),
+        );
+        let store::ClaimResult::New(claim) = store::claim(
+            &context,
+            receipt.clone(),
+            &store::fingerprint("synthetic prompt", true),
+        )
+        .unwrap() else {
+            panic!("new claim");
+        };
+        let error = CliError::runtime(
+            "send-composer-mismatch",
+            "observed a changed composer before Enter",
+            Some(
+                json!({"stage":"submit", "pasted":true, "submitted":false, "not_sent":true,
+                "cleared":cleared, "remaining_input":remaining}),
+            ),
+        );
+        let result = classify(terminal::failure(error), receipt.clone()).await;
+        store::finish(claim, &result).unwrap();
+        let stored = store::lookup(&context, &receipt).unwrap().unwrap();
+        assert_eq!(
+            stored.receipt.outcome, outcome,
+            "cleanup {cleared} {remaining}"
+        );
+        assert_eq!(
+            serde_json::to_value(&stored.receipt).unwrap()["composer_cleanup"],
+            json!({"cleared":cleared,"remaining_input":remaining})
+        );
+        if outcome == Outcome::Unknown {
+            assert_eq!(
+                stored.receipt.code.as_deref(),
+                Some("structured-prompt-outcome-unknown")
+            );
+        } else {
+            assert_eq!(
+                stored.receipt.code.as_deref(),
+                Some("send-composer-mismatch")
+            );
+        }
+    }
+}

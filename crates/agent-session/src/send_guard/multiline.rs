@@ -66,3 +66,6 @@ pub(super) fn capture(
     }
     Some((logical, physical, cursor))
 }
+
+mod verify;
+pub(super) use verify::{BeforeEnter, capture_joined, verify_before_enter};

@@ -51,6 +51,8 @@ pub(crate) struct SendResult {
     /// Internal owner-only proof; the HTTP receipt carries its typed outcome.
     #[serde(skip)]
     pub(crate) command_dispatched: bool,
+    #[serde(skip)]
+    pub(crate) claude_ack: Option<crate::prompt_delivery::ClaudePromptDelivery>,
     /// Present when the send typed text and pressed exactly `enter`: what the
     /// pane showed after the submit. A stuck prompt is an error instead.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -400,6 +402,7 @@ fn send_observing(
         guards: None,
         native: None,
         command_dispatched: false,
+        claude_ack: None,
     })
 }
 
@@ -708,6 +711,7 @@ fn guarded(
     };
     let mut delivery = send_guard::key::Attempt::default();
     let mut stranded = None;
+    let mut claude_ack = None;
     if let Some(text) = literal {
         let recovery_fence = if args.guards.idempotency_key.is_some()
             && args.guards.require_empty_composer
@@ -780,6 +784,26 @@ fn guarded(
                 if args.guards.idempotency_key.is_none() && args.keys == [SpecialKey::Enter] {
                     stranded = Some(stranded::begin(context, &record, text)?);
                 }
+                if args.guards.claude_structured_prompt {
+                    let prompt_tail =
+                        crate::provider_prompt::ProviderPromptTail::resolve_source(&record)
+                            .and_then(
+                                crate::provider_prompt::ProviderPromptTail::open_source_at_eof,
+                            );
+                    claude_ack = Some(crate::prompt_delivery::ClaudePromptDelivery {
+                        session_incarnation: record
+                            .runtime
+                            .as_ref()
+                            .expect("guarded runtime")
+                            .launch_id
+                            .clone(),
+                        acknowledgement_text: text.to_owned(),
+                        turn_baseline: activity::prompt_turn_baseline(context, &record),
+                        prompt_tail,
+                        queue_before: crate::capture_visible_pane(tmux_bin, &target),
+                        stranded_evidence: None,
+                    });
+                }
                 input_origin::record(
                     context,
                     &record,
@@ -826,6 +850,8 @@ fn guarded(
     let mut observed_paste = false;
     let mut owned_placeholder = None;
     let command_ui = Cell::new(false);
+    let enter_attempted = Cell::new(false);
+    let unobserved = Cell::new(false);
     // From here the pasted text sits in the input: a refusal must report it.
     let mut after_paste = || -> Result<Option<send_submit::SubmitReport>, CliError> {
         if let Some(text) = literal
@@ -848,13 +874,20 @@ fn guarded(
                     admission.bind_placeholder(&mut owned_placeholder)?;
                 }
                 if first_enter {
-                    admission.check_first_submit(text, text_wake.is_some())?;
+                    if args.guards.claude_structured_prompt && owned_placeholder.is_none() {
+                        unobserved.set(!admission.verify_structured_submit(text)?);
+                    } else {
+                        admission.check_first_submit(text, text_wake.is_some())?;
+                    }
                     first_enter = false;
                 } else {
                     admission.check(Some(text), "submit")?;
                 }
                 delivery.dispatch();
-                admission.send_key(SpecialKey::Enter).map(|()| true)
+                enter_attempted.set(true);
+                admission
+                    .send_key(SpecialKey::Enter)
+                    .map(|()| !unobserved.get())
             };
             if let Some(probe) = probe {
                 let mut observations = 0;
@@ -880,7 +913,7 @@ fn guarded(
                         pane
                     },
                     |timeout| recorded_tmux_runtime_stopped(tmux_bin, &record, timeout),
-                    || !command_ui.get(),
+                    || !command_ui.get() && !unobserved.get(),
                     press_enter,
                 )?;
                 if command_ui.get() {
@@ -916,7 +949,15 @@ fn guarded(
     };
     let submission = match (after_paste(), literal) {
         (Ok(submission), _) => submission,
-        (Err(error), Some(text)) => {
+        (Err(mut error), Some(text)) => {
+            if args.guards.claude_structured_prompt && !enter_attempted.get() {
+                let details = error.0.details.get_or_insert_with(|| json!({}));
+                if !details.is_object() {
+                    *details = json!({});
+                }
+                details["not_sent"] = json!(true);
+                details["submitted"] = json!(false);
+            }
             return Err(admission.report_owned_input(
                 error,
                 text,
@@ -929,7 +970,13 @@ fn guarded(
     record.updated_at = ZonedDateTime::now().timestamp().to_string();
     write_session_record(context, &record)?;
     delivery.record_updated_at(&record);
+    if !unobserved.get() {
+        claude_ack = None;
+    } else if let Some(ack) = claude_ack.as_mut() {
+        ack.stranded_evidence = stranded.take();
+    }
     if let Some(report) = submission
+        && claude_ack.is_none()
         && !command_ui.get()
         && matches!(
             report.outcome,
@@ -976,6 +1023,7 @@ fn guarded(
         guards: Some(send_guard::GuardReport { atomic: false }),
         native: None,
         command_dispatched: command_ui.get(),
+        claude_ack,
     })
 }
 

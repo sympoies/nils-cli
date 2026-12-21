@@ -31,12 +31,23 @@ pub(super) fn nothing_sent(details: &Value) -> bool {
         && (details["stage"] == "admission" || details["dispatched"] == false)
 }
 
+pub(super) fn safe_refusal(details: &Value) -> bool {
+    if details["cleared"] == false {
+        return false;
+    }
+    if details["pasted"] == true {
+        return details["not_sent"] == true
+            && details["submitted"] == false
+            && details["dispatched"] != true
+            && details["cleared"] == true
+            && details["remaining_input"] == "empty";
+    }
+    nothing_sent(details) || details["not_sent"] == true
+}
+
 pub(super) fn failure(error: CliError) -> Response {
     let details = error.details().cloned().unwrap_or(Value::Null);
-    let before_delivery = nothing_sent(&details);
-    // Cleanup proves what remains in the composer, not that a provider did
-    // nothing. Post-paste attempts remain unknown and keep their original key.
-    let code = if before_delivery {
+    let code = if safe_refusal(&details) {
         error.code()
     } else {
         "structured-prompt-outcome-unknown"

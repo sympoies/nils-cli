@@ -991,3 +991,6 @@ async fn keyed_claude_prompt_refused_before_paste_is_not_unknown() {
     assert_eq!(receipt["outcome"], "refused", "{result}");
     assert_eq!(receipt["code"], "session-not-running", "{result}");
 }
+
+#[path = "prompt_receipts/composer_guard.rs"]
+mod composer_guard;

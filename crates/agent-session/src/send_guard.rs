@@ -47,6 +47,9 @@ mod text;
 
 #[derive(Clone, Debug, Default, Args)]
 pub struct GuardArgs {
+    /// Structured Claude prompt with an empty composer admitted before paste.
+    #[arg(skip)]
+    pub(crate) claude_structured_prompt: bool,
     /// Internal admission for a replacement's one-line mailbox wake.
     #[arg(skip)]
     pub(crate) claude_mailbox_native_idle: bool,

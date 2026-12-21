@@ -135,9 +135,12 @@ the contract below describes implemented behavior.
   leave recovery armed. An empty composer behind a working Codex turn remains
   admitted, subject to the existing provider controls.
 
-  A request-bound Claude paste stays inside bounded composer confirmation after
-  admission, including a transient first post-paste capture. A lone opaque paste
-  marker uses the same send-local logical-end proof and verified cleanup as
+  After empty admission and paste, Claude's pre-Enter check compares the
+  terminal's joined logical rows against the submitted text. A positively
+  observed mismatch stops Enter. When the rendered text is unobservable, the
+  route proceeds to Enter under the runtime and input guards and waits for
+  a provider hook or queue sighting. A lone opaque paste marker uses the same
+  send-local logical-end proof and verified cleanup as
   [Send v1](send-v1.md#claude-submitted-paste-ownership). Unconfirmed owned markers
   are cleared only after that proof; mixed owner input remains untouched. Normal
   direct prompts retain their provider acknowledgement and image-label handling.
@@ -209,11 +212,11 @@ the contract below describes implemented behavior.
   guarded dispatch failures described below, which return HTTP 409.
 
   A Claude prompt that failed before it was pasted is `refused` with the
-  original error code, never `unknown`. It was not sent and may be retried. A
-  failure after the paste stays `unknown`, even when cleanup left the composer
-  empty, because the provider may have taken the prompt. The daemon logs one
-  line per non-success keyed attempt with request id, status and error code
-  (no prompt text).
+  original error code and may be retried. A post-paste failure can be
+  `refused` when Enter was withheld and cleanup proves the composer returned
+  to the empty baseline. If Enter could have reached Claude or cleanup could
+  not prove the empty baseline, the outcome is `unknown`. The daemon logs one
+  line per non-success keyed attempt with request id, status and error code.
 
   For a submitted Codex prompt, history may include a `prompt_request` object on the
   matching user message. Its `request_id`, `session_id` and
@@ -379,9 +382,9 @@ the contract below describes implemented behavior.
   Keyed receipts retain optional `composer_cleanup` with `cleared`
   (boolean) and `remaining_input` (`empty`, `pasted_text`, `different_text`, or
   `unobservable`). This reports residue without exposing composer contents;
-  failed cleanup must not be treated as an empty composer. Cleanup does not
-  prove non-dispatch: the receipt remains `unknown`, the key stays consumed,
-  and clients reconcile that key instead of blindly resending. All guarded
+  an unsuccessful cleanup leaves a post-paste receipt `unknown`. Its key stays
+  consumed and clients reconcile that key before deciding whether to send again.
+  All guarded
   pre-delivery observation refusals return HTTP 409: positive busy observations
   use `busy`; identity, unsupported-observation, timeout and unobservable
   refusals preserve their stable guard code. Guarded dispatch also returns

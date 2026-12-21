@@ -62,3 +62,17 @@ fn event(record: &SessionRecord, error: &CliError) -> Result<Event, FieldError> 
         .with_disposition(error.code())
         .unwrap_or(event))
 }
+
+pub(super) fn remaining_input(tmux: &std::path::Path, target: &str, pasted: &str) -> &'static str {
+    let input =
+        crate::send_guard::capture_styled(tmux, target, crate::PANE_OBSERVATION_COMMAND_TIMEOUT)
+            .and_then(|pane| {
+                crate::send_submit::cleanup_composer_input("claude", &pane, Some(pasted))
+            });
+    match input.as_deref() {
+        Some("") => "empty",
+        Some(input) if crate::send_submit::composer_holds("claude", input, pasted) => "pasted_text",
+        Some(_) => "different_text",
+        None => "unobservable",
+    }
+}
