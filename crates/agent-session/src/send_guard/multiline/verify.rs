@@ -148,14 +148,11 @@ impl crate::send_guard::Admission<'_> {
             &format!("{}:0.0", self.record.tmux_session),
             self.timeout(stage)?,
         );
-        let verified = verify_claude_before_enter(
-            joined.as_deref(),
-            physical,
-            pasted,
-            unobserved,
-            |label| proven_marker == Some(label),
-        )
-        .map_err(|error| self.refusal(error.code(), error.message(), "composer", stage))?;
+        let verified =
+            verify_claude_before_enter(joined.as_deref(), physical, pasted, unobserved, |label| {
+                proven_marker == Some(label)
+            })
+            .map_err(|error| self.refusal(error.code(), error.message(), "composer", stage))?;
         self.idle(stage)?;
         self.identity_with(stage, batched)?;
         Ok(verified)
