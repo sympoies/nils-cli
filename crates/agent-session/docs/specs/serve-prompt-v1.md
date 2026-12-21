@@ -140,7 +140,9 @@ the contract below describes implemented behavior.
   input or a confirmation control blocks Enter. A paragraph break can obscure
   row boundaries. Visible edits on either side still block Enter, including
   changes to spaces inside a row. An ambiguous layout alone cannot authorize
-  a retry or removal of the paste. A lone paste marker must match
+  a retry or removal of the paste.
+
+  A lone paste marker must match
   the joined read and pass the [ownership proof](send-v1.md#claude-submitted-paste-ownership)
   before each Enter. Mixed, changed or unproven markers block the key. When
   the composer cannot be read and no marker was observed, the first Enter may
