@@ -30,6 +30,12 @@ impl Case {
             now,
         )
     }
+    fn set_action(&mut self, action: Action) {
+        self.facts.action = action.clone();
+        self.intent.action = action;
+        self.policy.intent = self.intent.clone();
+    }
+
     fn sample(&mut self, key: Field) -> &mut Sample {
         self.facts
             .samples
@@ -106,6 +112,7 @@ fn only_relevant_versions_values_and_time_boundaries_change_the_candidate() {
     assert_ne!(first.decision_id, c.run(99).decision_id);
     c.prior.candidate = Some(first.decision_id.clone());
     c.sample(Field::Unread).observed_at = 101;
+    assert_eq!(first.decision_id, c.run(102).decision_id);
     let other = c.sample(Field::Unread).clone();
     c.facts.samples.insert(
         (session("other"), Field::Unread),
@@ -132,11 +139,9 @@ fn only_relevant_versions_values_and_time_boundaries_change_the_candidate() {
 #[test]
 fn quota_absence_is_null_and_only_an_observed_reset_allows_retry() {
     let mut c = fixture();
-    c.intent.action = Action::Resume {
+    c.set_action(Action::Resume {
         conversation_id: "thread".into(),
-    };
-    c.policy.intent = c.intent.clone();
-    c.facts.action = c.intent.action.clone();
+    });
     c.policy.steps = vec![Stage {
         step: Step::Resume,
         checks: BTreeMap::from([(Field::WeeklyQuota, Rule::AtLeast(1))]),
@@ -155,6 +160,14 @@ fn quota_absence_is_null_and_only_an_observed_reset_allows_retry() {
         .insert((c.intent.target.clone(), Field::WeeklyQuota), quota);
     assert_eq!(c.run(100).retry_at, Some(110));
     assert_eq!(c.run(110).retry_at, None);
+    c.sample(Field::WeeklyQuota).retry_at = Some(130);
+    let stale = c.run(116);
+    assert_eq!(stale.evidence[0].missing, Some(Missing::Stale));
+    assert_eq!(stale.retry_at, None);
+    c.sample(Field::WeeklyQuota).observed_at = 117;
+    let invalid = c.run(116);
+    assert_eq!(invalid.evidence[0].missing, Some(Missing::Invalid));
+    assert_eq!(invalid.retry_at, None);
 }
 
 #[test]
@@ -166,7 +179,13 @@ fn replay_is_bound_to_identity_parameters_and_the_first_unconfirmed_step() {
         confirmed: vec![],
         uncertain: Some(Step::Delete),
     });
-    assert_eq!(c.run(100).outcome, Outcome::Reconcile);
+    let uncertain = c.run(100);
+    assert_eq!(uncertain.outcome, Outcome::Reconcile);
+    assert_eq!(uncertain.next, Next::ReadBack);
+    c.prior.candidate = Some(uncertain.decision_id.clone());
+    assert_eq!(c.run(101).next, Next::ReadBack);
+    assert_eq!(c.run(101).decision_id, uncertain.decision_id);
+    c.prior.candidate = None;
     c.intent.reason_code = "changed".into();
     assert_eq!(c.run(100).outcome, Outcome::Denied);
     c.intent.reason_code = "finished".into();
@@ -302,17 +321,15 @@ fn exemption_is_scoped_expires_and_cannot_hide_another_blocker() {
     assert_eq!(c.run(100).outcome, Outcome::Denied);
 }
 
-#[test]
-fn assignment_checks_the_observed_head_and_generation_before_eligibility() {
+fn assignment_fixture() -> Case {
     let mut c = fixture();
-    c.intent.action = Action::Assign {
+    c.set_action(Action::Assign {
         repository: "owner/project".into(),
         number: 7,
         head: "a".repeat(40),
         generation: 3,
         reviewer: session("reviewer"),
-    };
-    c.policy.intent = c.intent.clone();
+    });
     c.policy.steps = vec![Stage {
         step: Step::Assign,
         checks: BTreeMap::from([(Field::AssignmentGeneration, Rule::Equals(3))]),
@@ -323,7 +340,12 @@ fn assignment_checks_the_observed_head_and_generation_before_eligibility() {
         (c.intent.target.clone(), Field::AssignmentGeneration),
         generation,
     );
-    c.facts.action = c.intent.action.clone();
+    c
+}
+
+#[test]
+fn assignment_checks_the_observed_head_and_generation_before_eligibility() {
+    let mut c = assignment_fixture();
     let eligible = c.run(100);
     assert_eq!(eligible.next, Next::Execute(Step::Assign));
     assert_eq!(
@@ -333,10 +355,136 @@ fn assignment_checks_the_observed_head_and_generation_before_eligibility() {
     c.sample(Field::AssignmentGeneration).value = Some(2);
     assert_eq!(c.run(100).outcome, Outcome::Denied);
     c.sample(Field::AssignmentGeneration).value = Some(3);
-    if let Action::Assign { head, .. } = &mut c.facts.action {
-        *head = "b".repeat(40);
-    }
-    assert_eq!(c.run(100).outcome, Outcome::Denied);
+    let Action::Assign { head, .. } = &mut c.facts.action else {
+        unreachable!();
+    };
+    *head = "b".repeat(40);
+    assert_mismatch_reported(&c.run(100));
+    c.facts
+        .samples
+        .remove(&(c.intent.target.clone(), Field::AssignmentGeneration));
+    assert_mismatch_reported(&c.run(100));
+}
+
+#[test]
+fn mismatched_policy_intent_reports_observed_and_requested_values() {
+    let mut c = assignment_fixture();
+    c.policy.intent.reason_code = "other-reason".into();
+    assert_mismatch_reported(&c.run(100));
+}
+
+fn assert_mismatch_reported(decision: &Decision) {
+    assert_eq!(decision.outcome, Outcome::Denied);
+    assert_eq!(decision.next, Next::ResolveBlocker);
+    let reason = &decision.reasons[0];
+    assert!(matches!(reason.code, ReasonCode::Identity));
+    assert!(
+        matches!(
+            (&reason.actual, &reason.required),
+            (Some(Value::Digest(actual)), Some(Value::Digest(required))) if actual != required
+        ),
+        "expected distinct comparison digests, got actual={:?}, required={:?}",
+        reason.actual,
+        reason.required
+    );
+}
+
+#[test]
+fn assignment_rejects_an_incomplete_reviewer_identity() {
+    let mut c = assignment_fixture();
+    let mut action = c.intent.action.clone();
+    let Action::Assign { reviewer, .. } = &mut action else {
+        unreachable!();
+    };
+    reviewer.incarnation.clear();
+    c.set_action(action);
+    assert_identity_denied(&c.run(100));
+}
+
+#[test]
+fn transfer_rejects_an_incomplete_successor_identity() {
+    let mut c = fixture();
+    c.policy.steps = vec![Stage {
+        step: Step::Transfer,
+        checks: BTreeMap::from([(Field::Unread, Rule::Equals(0))]),
+    }];
+    let mut successor = session("successor");
+    c.set_action(Action::Transfer {
+        successor: successor.clone(),
+        work_id: "work".into(),
+    });
+    assert_eq!(c.run(100).next, Next::Execute(Step::Transfer));
+    successor.incarnation.clear();
+    c.set_action(Action::Transfer {
+        successor,
+        work_id: "work".into(),
+    });
+    assert_identity_denied(&c.run(100));
+}
+
+fn assert_identity_denied(decision: &Decision) {
+    assert_eq!(decision.outcome, Outcome::Denied);
+    assert_eq!(decision.next, Next::ResolveBlocker);
+    assert!(matches!(decision.reasons[0].code, ReasonCode::Identity));
+}
+
+#[test]
+fn reused_request_id_with_changed_action_parameters_conflicts_before_evidence() {
+    let mut c = assignment_fixture();
+    c.prior.receipt = Some(Receipt {
+        actor: c.actor.clone(),
+        intent: c.intent.clone(),
+        confirmed: vec![],
+        uncertain: None,
+    });
+    let mut action = c.intent.action.clone();
+    let Action::Assign { head, .. } = &mut action else {
+        unreachable!();
+    };
+    *head = "b".repeat(40);
+    c.set_action(action);
+    c.facts.samples.clear();
+    let decision = c.run(100);
+    assert_eq!(decision.outcome, Outcome::Denied);
+    assert!(matches!(
+        decision.reasons[0].code,
+        ReasonCode::RequestConflict
+    ));
+    assert!(decision.evidence.is_empty());
+}
+
+#[test]
+fn known_blocker_precedes_missing_evidence_and_preserves_provenance() {
+    let mut c = fixture();
+    c.facts
+        .samples
+        .remove(&(c.intent.target.clone(), Field::Unread));
+    let decision = c.run(99);
+    assert_eq!(decision.outcome, Outcome::Denied);
+    assert!(matches!(decision.reasons[0].code, ReasonCode::Blocked));
+    assert!(matches!(decision.reasons[1].code, ReasonCode::Missing));
+    assert_eq!(decision.reasons[0].actual, Some(Value::Quantity(50)));
+    assert_eq!(decision.reasons[0].required, Some(Value::Quantity(49)));
+    let output = serde_json::to_value(decision).unwrap();
+    assert_eq!(
+        output["evidence"],
+        serde_json::json!([
+            {
+                "field": "Unread", "value": null, "unit": "Messages", "missing": "Absent",
+                "source": null, "revision": null, "observed_at": null, "retry_at": null,
+                "exempt": false
+            },
+            {
+                "field": "LastProgress", "value": 50, "unit": "UnixSeconds", "missing": null,
+                "source": "native", "revision": 2, "observed_at": 95, "retry_at": null,
+                "exempt": false
+            }
+        ])
+    );
+    assert_eq!(
+        output["expected_versions"],
+        serde_json::json!({"policy": 3, "sources": [["LastProgress", 2]]})
+    );
 }
 
 #[test]

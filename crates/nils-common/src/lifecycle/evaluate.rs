@@ -75,29 +75,64 @@ fn reason(code: ReasonCode) -> Reason {
     }
 }
 
-fn stage<'a>(
+fn comparison(code: ReasonCode, actual: Value, required: Value) -> Reason {
+    Reason {
+        actual: Some(actual),
+        required: Some(required),
+        ..reason(code)
+    }
+}
+
+enum StageError<'a> {
+    ActorMismatch,
+    TargetMismatch,
+    IncompleteIdentity,
+    RequestConflict(&'a Receipt),
+    PolicyIntentMismatch,
+    ActionMismatch,
+    InvalidPlan,
+    Uncertain(&'a Receipt),
+}
+
+fn incomplete(identity: &Identity) -> bool {
+    identity.session_id.is_empty() || identity.machine.is_empty() || identity.incarnation.is_empty()
+}
+
+fn stage<'policy, 'prior>(
     intent: &Intent,
     actor: &Identity,
     facts: &Facts,
-    policy: &'a Policy,
-    prior: &Prior,
-) -> Result<Option<&'a Stage>, (Outcome, ReasonCode)> {
-    if actor != &policy.actor
-        || facts.target != intent.target
-        || [actor, &intent.target].iter().any(|id| {
-            id.session_id.is_empty() || id.machine.is_empty() || id.incarnation.is_empty()
-        })
+    policy: &'policy Policy,
+    prior: &'prior Prior,
+) -> Result<Option<&'policy Stage>, StageError<'prior>> {
+    if actor != &policy.actor {
+        return Err(StageError::ActorMismatch);
+    }
+    if facts.target != intent.target {
+        return Err(StageError::TargetMismatch);
+    }
+    let secondary = match &intent.action {
+        Action::Assign { reviewer, .. } => Some(reviewer),
+        Action::Transfer { successor, .. } => Some(successor),
+        _ => None,
+    };
+    if incomplete(actor)
+        || incomplete(&intent.target)
+        || secondary.is_some_and(incomplete)
         || intent.request_id.is_empty()
     {
-        return Err((Outcome::Denied, ReasonCode::Identity));
+        return Err(StageError::IncompleteIdentity);
     }
-    if let Some(r) = &prior.receipt
-        && (&r.actor != actor || &r.intent != intent)
+    if let Some(receipt) = &prior.receipt
+        && (&receipt.actor != actor || &receipt.intent != intent)
     {
-        return Err((Outcome::Denied, ReasonCode::RequestConflict));
+        return Err(StageError::RequestConflict(receipt));
     }
-    if policy.intent != *intent || facts.action != intent.action {
-        return Err((Outcome::Denied, ReasonCode::Identity));
+    if policy.intent != *intent {
+        return Err(StageError::PolicyIntentMismatch);
+    }
+    if facts.action != intent.action {
+        return Err(StageError::ActionMismatch);
     }
     if policy.steps.is_empty()
         || policy.steps.iter().any(|s| {
@@ -107,7 +142,7 @@ fn stage<'a>(
                 })
         })
     {
-        return Err((Outcome::Denied, ReasonCode::InvalidPlan));
+        return Err(StageError::InvalidPlan);
     }
     let Some(receipt) = &prior.receipt else {
         return Ok(policy.steps.first());
@@ -120,7 +155,7 @@ fn stage<'a>(
             .take(receipt.confirmed.len())
             .eq(receipt.confirmed.iter().copied())
     {
-        return Err((Outcome::Reconcile, ReasonCode::Uncertain));
+        return Err(StageError::Uncertain(receipt));
     }
     Ok(policy.steps.get(receipt.confirmed.len()))
 }
@@ -183,6 +218,15 @@ fn digest(input: &impl Serialize) -> String {
 }
 
 /// Evaluate the first outstanding step against a caller-supplied UTC instant.
+///
+/// Identities, including reviewers and successors, require a machine, session ID
+/// and incarnation. The actor, target and action must agree with the caller's
+/// authoritative policy and facts. Action and intent mismatches report opaque
+/// comparison digests.
+///
+/// Receipts confirm an ordered prefix after authoritative readback. An uncertain
+/// or inconsistent receipt requires reconciliation. Equivalent fresh observations
+/// preserve the candidate ID, which adapters revalidate before a conditional write.
 pub fn decide(
     intent: &Intent,
     actor: &Identity,
@@ -212,44 +256,54 @@ pub fn decide(
     match current {
         Ok(Some(s)) => applied = evaluate(&mut d, s, facts, policy, as_of),
         Ok(None) => d.outcome = Outcome::Complete,
-        Err((outcome, code)) => {
-            d.outcome = outcome;
-            if outcome == Outcome::Reconcile {
-                d.step = prior.receipt.as_ref().and_then(|r| r.uncertain);
-            }
-            let mut r = reason(code);
-            match r.code {
-                ReasonCode::Identity if actor != &policy.actor => {
-                    r.actual = Some(Value::Identity(actor.clone()));
-                    r.required = Some(Value::Identity(policy.actor.clone()));
-                }
-                ReasonCode::Identity if facts.target != intent.target => {
-                    r.actual = Some(Value::Identity(facts.target.clone()));
-                    r.required = Some(Value::Identity(intent.target.clone()));
-                }
-                ReasonCode::RequestConflict => {
-                    if let Some(receipt) = &prior.receipt {
-                        r.actual = Some(Value::Digest(digest(&(actor, intent))));
-                        r.required =
-                            Some(Value::Digest(digest(&(&receipt.actor, &receipt.intent))));
-                    }
-                }
-                ReasonCode::Uncertain => {
-                    if let Some(receipt) = &prior.receipt {
-                        r.actual = Some(Value::Steps(receipt.confirmed.clone()));
-                        r.required = Some(Value::Steps(
+        Err(error) => {
+            d.outcome = Outcome::Denied;
+            let failure = match error {
+                StageError::ActorMismatch => comparison(
+                    ReasonCode::Identity,
+                    Value::Identity(actor.clone()),
+                    Value::Identity(policy.actor.clone()),
+                ),
+                StageError::TargetMismatch => comparison(
+                    ReasonCode::Identity,
+                    Value::Identity(facts.target.clone()),
+                    Value::Identity(intent.target.clone()),
+                ),
+                StageError::IncompleteIdentity => reason(ReasonCode::Identity),
+                StageError::RequestConflict(receipt) => comparison(
+                    ReasonCode::RequestConflict,
+                    Value::Digest(digest(&(actor, intent))),
+                    Value::Digest(digest(&(&receipt.actor, &receipt.intent))),
+                ),
+                StageError::PolicyIntentMismatch => comparison(
+                    ReasonCode::Identity,
+                    Value::Digest(digest(&policy.intent)),
+                    Value::Digest(digest(intent)),
+                ),
+                StageError::ActionMismatch => comparison(
+                    ReasonCode::Identity,
+                    Value::Digest(digest(&facts.action)),
+                    Value::Digest(digest(&intent.action)),
+                ),
+                StageError::InvalidPlan => reason(ReasonCode::InvalidPlan),
+                StageError::Uncertain(receipt) => {
+                    d.outcome = Outcome::Reconcile;
+                    d.step = receipt.uncertain;
+                    comparison(
+                        ReasonCode::Uncertain,
+                        Value::Steps(receipt.confirmed.clone()),
+                        Value::Steps(
                             policy
                                 .steps
                                 .iter()
                                 .map(|s| s.step)
                                 .take(receipt.confirmed.len() + 1)
                                 .collect(),
-                        ));
-                    }
+                        ),
+                    )
                 }
-                _ => {}
-            }
-            d.reasons.push(r);
+            };
+            d.reasons.push(failure);
         }
     }
     // Keep individual threshold crossings even when another blocker still wins.

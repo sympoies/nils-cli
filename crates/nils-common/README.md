@@ -29,9 +29,13 @@ Workspace-level keep/delete ownership decisions are tracked in
 
 ## Modules and purpose
 
-- `lifecycle::decide` evaluates one step for session and forge operations. Callers supply an authenticated actor, a target-bound
-  policy, authoritative samples, prior receipts and Unix time in seconds. The decision ID identifies a candidate for revalidation.
-  Adapters still own authentication, locks, conditional writes and readback. Use opaque identifiers and reason codes only.
+- `lifecycle::decide` evaluates the first unconfirmed step for session and forge operations. Callers supply an authenticated actor,
+  action-bound policy and facts, authoritative samples and receipts, and Unix time in seconds. Actor, target, reviewer, and successor
+  identities require a machine, session ID, and incarnation. Action and policy intent comparisons report opaque digests.
+  `Eligible` permits execution, `Complete` ends the plan, `Denied` requires resolving a blocker, `EvidenceNeeded` requests fresh evidence,
+  `Changed` requests recomputation, and `Reconcile` requires readback. Known blockers take precedence over missing evidence.
+  Equivalent fresh samples preserve the candidate ID. Adapters revalidate it and the expected versions under their native write guards.
+  Adapters own authentication, locking, conditional writes, and authoritative readback. Use opaque identifiers and reason codes only.
 - `worktree_lifecycle`: private, canonical checkout-keyed cross-process exclusion
   shared by session startup and worktree removal. Immediate lock contention
   returns a structured result; callers own error text and retain the RAII guard
