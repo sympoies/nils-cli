@@ -357,10 +357,14 @@ fn exact_joined_single_row_with_hook_records_provider_proof() {
 
 #[test]
 fn settle_preserves_the_original_claim_while_confirmation_is_visible() {
-    let fixture = fixture(
-        &["fail-joined-after-paste", "fail-physical-after-paste"],
-        None,
-    );
+    let fixture = fixture(&["fail-joined-after-paste"], None);
+    let root = fixture.root();
+    let dialog = root.join("render-physical-after-paste");
+    fs::write(
+        &dialog,
+        format!("{BOX}\n❯ {TEXT}\n{BOX}\nEnter to confirm\n"),
+    )
+    .unwrap();
     let (status, response) = submit(&fixture, false, false);
     assert!(status >= 400, "{response}");
     assert_eq!(
@@ -368,16 +372,8 @@ fn settle_preserves_the_original_claim_while_confirmation_is_visible() {
         "unknown"
     );
     assert_eq!(enter_count(&fixture), 0, "{response}");
-    let root = fixture.root();
     assert_eq!(fs::read_to_string(root.join("composer")).unwrap(), TEXT);
     fs::remove_file(root.join("fail-joined-after-paste")).unwrap();
-    fs::remove_file(root.join("fail-physical-after-paste")).unwrap();
-    let dialog = root.join("render-physical-after-paste");
-    fs::write(
-        &dialog,
-        format!("{BOX}\n❯ {TEXT}\n{BOX}\nEnter to confirm\n"),
-    )
-    .unwrap();
     let (_server, url) = serve(&fixture);
     let client = Client::builder()
         .no_proxy()
