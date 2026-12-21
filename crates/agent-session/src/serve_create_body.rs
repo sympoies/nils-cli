@@ -23,6 +23,7 @@ pub(super) struct CreateBody {
     #[serde(default)]
     pub(super) launch_env: crate::launch_env::LaunchEnv,
     pub(super) agent: String,
+    pub(super) model: Option<String>,
     #[serde(default)]
     pub(super) title_mode: crate::display_metadata::TitleMode,
     #[serde(default)]

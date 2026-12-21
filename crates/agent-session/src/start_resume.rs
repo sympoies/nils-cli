@@ -19,6 +19,21 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
     } else {
         START_COMMAND
     };
+    if let Some(model) = args.model.take() {
+        let fresh =
+            args.resume.is_none() && !args.check_resume && !args.console_operation.reconcile;
+        let mut switches = match launch_env::from_flags(&args.launch_env) {
+            Ok(switches) => switches,
+            Err(error) => return render_error(start_command, format, error),
+        };
+        if let Err(error) = agy::select_model(args.agent, fresh, model, &mut switches) {
+            return render_error(start_command, format, error);
+        }
+        args.launch_env = switches
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+    }
     if args.agent == AgentKind::Agy && args.account.is_some() && args.resume.is_none() {
         if args.agy_account.is_some() || args.console_operation.reconcile {
             return render_error(

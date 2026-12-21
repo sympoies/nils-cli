@@ -13,6 +13,8 @@ mod config;
 mod control;
 mod launch;
 mod launch_probe;
+mod selection;
+pub(super) use selection::select_model;
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]

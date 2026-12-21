@@ -149,10 +149,12 @@ the destination. The launcher checks its usage before ACP and refuses any
 exhausted window or incomplete result. Omission uses the launcher's `HOME`. The launcher canonicalizes and verifies that directory and pins
 it for the bridge and its child.
 
-The launcher checks `AGENT_SESSION_AGY_MODEL` against the installed models.
-An explicit launch switch with that name takes precedence over the launcher
-environment. The bridge requires a confirmed family echo for the selected
-model and verifies `default` mode. The pane
+The fresh launch selector `--model` (HTTP `model`) sets the public
+`AGENT_SESSION_AGY_MODEL` switch and takes precedence over the environment.
+An explicit switch and selector cannot be combined. The launcher checks the
+exact ID against the installed models in the selected home. Unless ACP already
+reports that ID, the bridge requires a set reply that confirms the ID or its
+advertised family at a dash boundary. It also verifies `default` mode. The pane
 reports the verified mode. A mode change in either ACP update shape fences
 bridge control. The bridge selects the provider's reject option on every
 permission request it does not approve and supplies no client filesystem,

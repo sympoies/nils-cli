@@ -27,10 +27,15 @@ const MODEL: &str = "fixture-neon-medium";
 /// `echo-no-boundary` advertises and echoes a non-boundary prefix;
 /// `echo-unadvertised-family` echoes a boundary prefix the session never
 /// advertises; `echo-missing` answers the set without a model option.
-const PROVIDER: &str = r#"#!/bin/sh
+pub(super) const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
 if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
+if [ "$*" = "usage --json" ]; then
+  printf '%s\n' '{"response":"fixture\tWeekly Limit Remaining\t50%\t"}'
+  exit 0
+fi
 if [ "$*" = "models" ]; then
+  touch "$HOME/listed"
   if [ -f listing-prefix-only ]; then
     printf 'fixture-neon\tFixture Neon\n'
     printf 'fixture-carbon\tFixture Carbon\n'
@@ -56,7 +61,10 @@ if [ "$*" = "models" ]; then
   exit 0
 fi
 [ "$*" = "acp --stdio" ] || exit 10
+touch "$HOME/acp-started"
+# Distinct simultaneous sessions must never share a conversation writer lock.
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
+if [ -f "$HOME/second-session" ]; then SID=0b6e3c39-5d0e-4c1e-9d0e-6a3c1a2b7f41; fi
 IFS= read -r line || exit 11
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
 IFS= read -r line || exit 12
@@ -68,14 +76,18 @@ fi
 IFS= read -r line || exit 13
 case "$line" in
   *'"method":"session/set_config_option"'*'"configId":"model"'*'"value":"fixture-neon-medium"'*) ;;
+  *'"method":"session/set_config_option"'*'"configId":"model"'*'"value":"fixture-carbon"'*) carbon=1 ;;
   *) exit 14 ;;
 esac
 touch model-set
+printf '%s' "$line" > "$HOME/model-request"
 if [ -f set-rejected ]; then
   printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Unknown model ID: fixture-neon-medium"}}'
   exec cat
 fi
-if [ -f echo-missing ]; then
+if [ "$carbon" = 1 ]; then
+  printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"fixture-carbon"}]}}'
+elif [ -f echo-missing ]; then
   printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{}}'
 elif [ -f echo-no-boundary ]; then
   printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"fixture-neon-me"}]}}'
@@ -93,7 +105,9 @@ case "$line" in
 esac
 printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}'
 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}'
-exec cat
+while IFS= read -r line; do
+  case "$line" in *'"method":"session/prompt"'*) touch prompt-seen ;; esac
+done
 "#;
 
 #[test]

@@ -83,9 +83,10 @@ refusal reason when creation is unavailable. The reviewed agy settings admit
 agy home. The session checks that `useG1Credits` is false or absent before
 launch and each prompt.
 
-The session record carries `agy_acp_credits: "disabled"`. Set
-`AGENT_SESSION_AGY_MODEL` to a model from the launch host's `agy models`
-listing to select it at launch.
+The session record carries `agy_acp_credits: "disabled"`. Use
+`start --agent agy --model ID` locally or with `--via-console` to override
+`AGENT_SESSION_AGY_MODEL` for one fresh start. The destination checks the
+exact ID in `agy models` and verifies the ACP selection before sending a prompt.
 [Provider permission scopes](docs/specs/agy-provider-design.md#provider-permission-scopes).
 
 Select a saved nickname with `start --agent agy --account NICKNAME` locally

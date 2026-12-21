@@ -44,6 +44,18 @@ before sending notice metadata; the preceding release ignores those fields.
   Combining `account` with a provider-specific account returns `invalid-account`. Combining an agy
   account with `provider_resume_id` returns `agy-account-provider-resume-conflict` (both HTTP 400).
 
+  A fresh agy create can include `model` alone or alongside `account`, for example
+  `{"agent":"agy","account":"sample","model":"example-medium"}`. The destination checks
+  the exact ID in the first column of a successful `agy models` listing under the selected home.
+  The ACP option must already match or a set must confirm the exact ID or its advertised
+  dash-delimited family. An unknown model, failed set, missing or mismatched echo returns
+  HTTP 422 `agy-model-unverified` before readiness or initial prompt delivery.
+
+  `model` overrides the ambient `AGENT_SESSION_AGY_MODEL` and is recorded in `launch_env` under
+  that key. Launch switch validation applies. Providing both explicitly returns HTTP 400
+  `launch-env-key-duplicate`. Other providers and imports reject `model` with HTTP 400
+  `agy-model-unsupported`. Omitting both preserves the destination's default selection.
+
   The server resolves the profile's executable, provider config root, readiness command, and auto-resume
   capability; callers cannot submit or override those fields. A fresh Codex create may additionally
   provide `codex_account`; like `claude_account`, an explicit account must be a valid nickname the broker

@@ -192,3 +192,114 @@ touch "$HOME/started""#,
         Some("disabled")
     );
 }
+
+#[test]
+fn serve_agy_model_overrides_the_default_in_each_selected_home() {
+    let h = harness_with(super::model_tests::PROVIDER);
+    let accounts = h.home().join("accounts");
+    let binary = h.home().join("fake-agy");
+    let (_daemon, url) = launch_serve_with_env(
+        &h.context,
+        &h.tmux,
+        h.home(),
+        &[
+            ("AGENT_SESSION_AGY_BIN", binary.as_path()),
+            ("AGENT_SESSION_AGY_ACCOUNT_ROOT", accounts.as_path()),
+            (
+                "AGENT_SESSION_AGY_MODEL",
+                std::path::Path::new("ambient-unlisted"),
+            ),
+        ],
+    );
+    let selections = [
+        ("first", "fixture-neon-medium"),
+        ("second", "fixture-carbon"),
+    ];
+    for (account, model) in selections {
+        let home = install(&accounts, account);
+        if account == "second" {
+            std::fs::write(home.join("second-session"), []).unwrap();
+        }
+        h.sessions.lock().unwrap().push(account.to_string());
+        let (status, body) = post(
+            &url,
+            json!({"agent":"agy","id":account,"cwd":h.root,"model":model,"account":account}),
+        );
+        assert_eq!(status, 200, "{account}: {body}");
+        let session = &body["data"]["session"];
+        assert_eq!(session["startup"]["state"], "ready");
+        assert_eq!(session["model"], model);
+        assert_eq!(session["launch_env"]["AGENT_SESSION_AGY_MODEL"], model);
+        assert!(home.join("listed").exists());
+        assert!(home.join("acp-started").exists());
+    }
+    for (account, model) in selections {
+        let record = crate::load_session_record(&h.context, account).unwrap();
+        assert_eq!(super::bound(&record), Some(account));
+        assert_eq!(
+            crate::runtime_extra_string(&record, super::MODEL_KEY),
+            Some(model)
+        );
+        let request: Value = serde_json::from_slice(
+            &std::fs::read(accounts.join(account).join("model-request")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(request["params"]["value"], model);
+    }
+    assert!(!h.home().join("listed").exists());
+}
+
+#[test]
+fn serve_agy_model_refuses_unknown_and_unverified_selections_before_prompt() {
+    for (id, model) in [
+        ("unlisted", "unknown"),
+        ("echo-missing", "fixture-neon-medium"),
+        ("echo-wrong-family", "fixture-neon-medium"),
+        ("set-rejected", "fixture-neon-medium"),
+    ] {
+        let h = harness_with(super::model_tests::PROVIDER);
+        h.touch(id);
+        let binary = h.home().join("fake-agy");
+        let (_daemon, url) = launch_serve_with_env(
+            &h.context,
+            &h.tmux,
+            h.home(),
+            &[("AGENT_SESSION_AGY_BIN", binary.as_path())],
+        );
+        h.sessions.lock().unwrap().push(id.to_string());
+        let (status, body) = post(
+            &url,
+            json!({"agent":"agy","cwd":h.root,"id":id,"model":model,"prompt":"synthetic prompt"}),
+        );
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(body["error"]["code"], "agy-model-unverified", "{body}");
+        assert!(h.home().join("listed").exists());
+        assert_eq!(h.home().join("acp-started").exists(), id != "unlisted");
+        assert_eq!(h.root.join("model-set").exists(), id != "unlisted");
+        assert!(!h.root.join("prompt-seen").exists());
+    }
+}
+
+#[test]
+fn serve_agy_model_rejects_conflicting_or_unsupported_selectors() {
+    let h = harness_with(PROVIDER);
+    let (_daemon, url) = launch_serve(&h.context, &h.tmux, h.home());
+    for (request, code) in [
+        (
+            json!({"agent":"agy","model":"sample","launch_env":{"AGENT_SESSION_AGY_MODEL":"sample"}}),
+            "launch-env-key-duplicate",
+        ),
+        (
+            json!({"agent":"agy","model":"sample","provider_resume_id":"id"}),
+            "agy-model-unsupported",
+        ),
+        (
+            json!({"agent":"claude","model":"sample"}),
+            "agy-model-unsupported",
+        ),
+    ] {
+        let (status, body) = post(&url, request);
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"]["code"], code);
+    }
+}

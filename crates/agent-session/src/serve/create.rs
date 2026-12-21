@@ -94,6 +94,16 @@ pub(super) async fn create_handler_inner(
         ));
     }
     let resuming = body.resume.is_some();
+    if let Some(model) = body.model.take()
+        && let Err(error) = crate::agy::select_model(
+            agent,
+            !resuming && body.provider_resume_id.is_none(),
+            model,
+            &mut body.launch_env,
+        )
+    {
+        return envelope_err(error);
+    }
     let mut agy_account = None;
     if !resuming && let Some(account) = body.account.take() {
         if body.codex_account.is_some() || body.claude_account.is_some() {
@@ -338,6 +348,7 @@ pub(super) async fn create_handler_inner(
     let deferred_prompt = selected_account.as_ref().and_then(|_| prompt.clone());
     let args = cli::StartArgs {
         agy_account,
+        model: None,
         resume: body.resume,
         move_id: None,
         check_resume: false,

@@ -1013,3 +1013,76 @@ fn account_show_reports_the_exact_and_pending_nickname_for_every_provider() {
         );
     }
 }
+
+#[test]
+fn direct_agy_model_takes_precedence_and_probes_the_selected_home() {
+    let f = Scenario::new();
+    let (cwd, _) = git_checkout(&f);
+    let home = install_account_home(&f, "selected");
+    executable(
+        &f.agent,
+        r#"#!/bin/sh
+case "$*" in
+  --version) echo 'agy 1.5.32' ;;
+  "acp --help") echo '  --stdio  Run over stdio' ;;
+  "usage --json") printf '%s\n' '{"response":"fixture\tWeekly Limit Remaining\t50%\t"}' ;;
+  models) touch "$HOME/listed"; printf 'ambient\tAmbient\n' ;;
+  *) touch "$HOME/provider-ran"; exit 99 ;;
+esac
+"#,
+    );
+    let output = f
+        .process(&[
+            "start",
+            "--agent",
+            "agy",
+            "--agent-bin",
+            f.agent.to_str().unwrap(),
+            "--cwd",
+            cwd.to_str().unwrap(),
+            "--account",
+            "selected",
+            "--model",
+            "unlisted",
+            "--format",
+            "json",
+        ])
+        .env("AGENT_SESSION_AGY_ACCOUNT_ROOT", home.parent().unwrap())
+        .env("AGENT_SESSION_AGY_MODEL", "ambient")
+        .output()
+        .unwrap();
+    assert_eq!(error_code(&output), "agy-model-unverified");
+    assert!(home.join("listed").exists());
+    assert!(!home.join("provider-ran").exists());
+}
+
+#[test]
+fn direct_agy_model_requires_one_fresh_selector() {
+    let f = Scenario::new();
+    for (extra, code) in [
+        (
+            vec!["--agent", "agy", "--env", "AGENT_SESSION_AGY_MODEL=same"],
+            "launch-env-key-duplicate",
+        ),
+        (
+            vec!["--agent", "agy", "--resume", RESUME_ID],
+            "agy-model-unsupported",
+        ),
+        (vec!["--agent", "codex"], "agy-model-unsupported"),
+        (
+            vec![
+                "--agent",
+                "agy",
+                "--via-console",
+                "--operation-id",
+                "unused",
+                "--reconcile",
+            ],
+            "agy-model-unsupported",
+        ),
+    ] {
+        let mut args = vec!["start", "--model", "same", "--format", "json"];
+        args.extend(extra);
+        assert_eq!(error_code(&f.command(&args)), code, "{args:?}");
+    }
+}

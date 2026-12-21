@@ -1126,8 +1126,10 @@ the access-only home on the destination before starting. The destination checks
 Keep `--agy-account` for direct starts only. Combining both selectors returns `invalid-account`.
 
 An agy Console start carries `AGENT_SESSION_AGY_MODEL` from the caller unless
-an explicit `--env AGENT_SESSION_AGY_MODEL=MODEL` selects it. The destination
-checks the model against its local agy installation and applies it through ACP.
+an explicit `--model ID` or `--env AGENT_SESSION_AGY_MODEL=ID` selects it.
+Use only one selector. For example, `start --agent agy --via-console --account NAME --model ID`
+checks the listing and applies the model through ACP in the same isolated home.
+On `agy-model-unverified`, check the destination's `agy models` listing and ACP option response.
 
 The daemon pins `PATH`, `CODEX_AUTH_PROFILE_NAMES`, `AGENT_SESSION_BIN`, and
 `AGENT_RUNTIME_TRUSTED_CLI_ROOT` into each new or resumed pane so a long-lived

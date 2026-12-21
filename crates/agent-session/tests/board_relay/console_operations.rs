@@ -958,3 +958,51 @@ fn console_partial_capacity_refusal_remains_ambiguous() {
         assert_eq!(result["reconciliation"]["safe_to_retry"], false);
     }
 }
+
+#[test]
+fn console_agy_model_and_account_are_bound_to_the_replay_receipt() {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let _serve = fixture.serve(&[], Some(&aggregator));
+    let switches = json!({"AGENT_SESSION_AGY_MODEL":"fixture-neon"});
+    aggregator.reply_json(
+        201,
+        &json!({"ok":true,"data":{"session":{"id":"child","agent":"agy","launch_env":switches}}}),
+    );
+    let start = |account: &str, model: &str| {
+        fixture.start_via_console(
+            &[
+                "--agent",
+                "agy",
+                "--account",
+                account,
+                "--model",
+                model,
+                "--operation-id",
+                operation(),
+                "--format",
+                "json",
+            ],
+            true,
+        )
+    };
+    for _ in 0..2 {
+        let output = start("selected", "fixture-neon");
+        assert_eq!(output.code, 0, "{}", output.stdout_text());
+        assert_eq!(output.stdout_json()["data"]["session"]["id"], "child");
+    }
+    for output in [
+        start("other", "fixture-neon"),
+        start("selected", "fixture-carbon"),
+    ] {
+        assert_eq!(
+            error_of(&output)["code"],
+            "console-start-operation-conflict"
+        );
+    }
+    let seen = aggregator.seen();
+    assert_eq!(seen.len(), 1);
+    let session = &seen[0].body.as_ref().unwrap()["session"];
+    assert_eq!(session["account"], "selected");
+    assert_eq!(session["launch_env"], switches);
+}
