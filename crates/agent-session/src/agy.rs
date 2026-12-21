@@ -369,6 +369,13 @@ pub(super) fn run_bridge(context: &CliContext, id: &str) -> i32 {
     }
 }
 
+fn ready_line(mode: &str) -> String {
+    match mode {
+        "plan" => "agy ACP ready (read-only), mode plan".into(),
+        _ => format!("agy ACP ready, mode {mode}"),
+    }
+}
+
 async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
     let record = crate::load_session_record(context, id)?;
     let socket = runtime_socket(&record)?;
@@ -543,7 +550,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         .guard_settings(home.to_path_buf());
         let mut frames = protocol::FrameReader::new(output);
         let listener = control::Listener::bind(&socket)?;
-        println!("agy ACP ready (read-only), mode {}", session.mode);
+        println!("{}", ready_line(session.mode));
         tokio::select! {
             biased;
             result = protocol::drain(

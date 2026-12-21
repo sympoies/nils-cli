@@ -215,7 +215,7 @@ fn resume_loads_the_recorded_conversation_once_without_a_turn() {
         ]
     );
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !pane(&h, &record).contains("agy ACP ready (read-only), mode default") {
+    while !pane(&h, &record).contains("agy ACP ready, mode default") {
         assert!(
             Instant::now() < deadline,
             "the resumed bridge never reported ready"
