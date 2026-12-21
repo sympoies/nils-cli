@@ -303,7 +303,7 @@ fn decide(state: &ServeState, checked: ResultRecord) -> Result<Decision, CliErro
         {
             return Ok(Decision::Return(original));
         }
-    } else if !native_idle(context, &record) {
+    } else if !native_idle(state, &record) {
         return Ok(Decision::Return(original));
     }
 
@@ -322,11 +322,21 @@ fn decide(state: &ServeState, checked: ResultRecord) -> Result<Decision, CliErro
     store::finish_at(&path, &refused).map(Decision::Return)
 }
 
-fn native_idle(context: &CliContext, record: &SessionRecord) -> bool {
+fn native_idle(state: &ServeState, record: &SessionRecord) -> bool {
     if crate::agy::is_ours(record) {
-        return crate::agy::readiness(context, record) == crate::agy::Readiness::Idle;
+        return crate::agy::readiness(&state.context, record) == crate::agy::Readiness::Idle;
     }
-    codex_app_server::runtime_is_supported(record)
+    if !codex_app_server::runtime_is_supported(record) {
+        return false;
+    }
+    let target = format!("{}:0.0", record.tmux_session);
+    crate::send_guard::capture_styled(
+        &state.tmux_bin,
+        &target,
+        crate::PANE_OBSERVATION_COMMAND_TIMEOUT,
+    )
+    .and_then(|pane| crate::send_submit::exact_composer_input("codex", &pane))
+    .is_some_and(|input| input.is_empty())
         && codex_app_server::guarded::idle(record, Instant::now() + crate::send_submit::HOLD_BUDGET)
             .is_ok()
 }

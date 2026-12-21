@@ -727,3 +727,69 @@ async fn settle_codex_unknown_reconciles_without_dispatching_again() {
     assert_eq!(response["data"]["receipt"]["delivery_proof"], "native_ack");
     assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn settle_codex_requires_empty_composer_before_proving_non_delivery() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (st, launch, _lease, provider) = native_fixture(tmp.path());
+    provider.busy.store(false, Ordering::SeqCst);
+    provider.acknowledge.store(false, Ordering::SeqCst);
+    let mut request = keyed_body(&launch);
+    request["require_idle"] = json!(true);
+    let uri = "/sessions/native-receipt/prompt/v2";
+    let (_, response) = call(router(st.clone()), post_json(uri, Some(TOKEN), request)).await;
+    assert_eq!(
+        response["error"]["details"]["receipt"]["outcome"], "unknown",
+        "{response}"
+    );
+    assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+
+    let dir = session_dir(&st.context, "native-receipt");
+    for (event_id, kind) in [
+        ("fixture-start", "turn_started"),
+        ("fixture-finish", "turn_completed"),
+    ] {
+        let event = serde_json::from_value(json!({
+            "schema_version":activity::TURN_EVENT_VERSION,"event_id":event_id,
+            "runtime_id":launch,"provider":"codex","provider_session_id":"receipt-thread",
+            "provider_turn_id":"fixture-turn","kind":kind,"confidence":"authoritative",
+            "source_kind":"provider_hook"
+        }))
+        .unwrap();
+        activity::ingest_event(&st.context, "native-receipt", event).unwrap();
+    }
+    let activity_path = dir.join("activity.json");
+    let mut activity: Value = serde_json::from_slice(&fs::read(&activity_path).unwrap()).unwrap();
+    activity["state"]["phase_changed_at"] = json!("2000-01-01T00:00:00Z");
+    fs::write(activity_path, activity.to_string()).unwrap();
+    let claim = fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|file| {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("prompt-receipt-") && name.ends_with(".json")
+        })
+        .unwrap();
+    fs::File::open(claim.path())
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(31))
+        .unwrap();
+
+    let settle = format!("{uri}/attempt-1/settle?expected_session_incarnation={launch}");
+    fs::write(tmp.path().join("composer"), "foreign draft").unwrap();
+    let (_, draft) = call(
+        router(st.clone()),
+        post_json(&settle, Some(TOKEN), json!({})),
+    )
+    .await;
+    assert_eq!(
+        draft["error"]["details"]["receipt"]["outcome"], "unknown",
+        "{draft}"
+    );
+
+    fs::write(tmp.path().join("composer"), "").unwrap();
+    let (_, empty) = call(router(st), post_json(&settle, Some(TOKEN), json!({}))).await;
+    assert_eq!(empty["error"]["code"], "prompt-not-delivered", "{empty}");
+    assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+}
