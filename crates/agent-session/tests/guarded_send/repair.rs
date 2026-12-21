@@ -291,3 +291,19 @@ fn guarded_send_post_input_refusal_retains_control_state() {
         submissions
     );
 }
+
+#[test]
+fn codex_confirms_clear_after_the_admission_proves_the_paste() {
+    let fixture = Fixture::new("codex");
+    fs::write(fixture.root().join("fail-post-paste-capture-once"), "1").unwrap();
+    let output = fixture.send_text(Some("continue-fixture"), &["--require-empty-composer"]);
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["data"]["submission"]["outcome"],
+        "submitted"
+    );
+    assert_eq!(
+        output.stdout_json()["data"]["submission"]["enter_presses"],
+        1
+    );
+}

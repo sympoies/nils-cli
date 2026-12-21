@@ -3,6 +3,10 @@ use super::*;
 use crate::{CliError, send_submit};
 
 pub(crate) fn capture_joined(tmux: &Path, target: &str, timeout: Duration) -> Option<String> {
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(pane) = crate::restart::test_control::capture(tmux) {
+        return pane;
+    }
     let mut command = Command::new(tmux);
     command.args(["capture-pane", "-p", "-e", "-N", "-T", "-J", "-t", target]);
     let output =
@@ -90,7 +94,7 @@ impl crate::send_guard::Admission<'_> {
         proven_marker: Option<&str>,
         stage: &str,
     ) -> Result<(), CliError> {
-        self.identity_with(stage, true)?;
+        self.identity(stage)?;
         self.idle(stage)?;
         let joined = capture_joined(
             self.tmux_bin,
@@ -102,6 +106,6 @@ impl crate::send_guard::Admission<'_> {
         })
         .map_err(|error| self.refusal(error.code(), error.message(), "composer", stage))?;
         self.idle(stage)?;
-        self.identity_with(stage, true)
+        self.identity(stage)
     }
 }

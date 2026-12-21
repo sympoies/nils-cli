@@ -897,9 +897,7 @@ fn guarded(
                 first_enter = false;
                 delivery.dispatch();
                 enter_attempted.set(true);
-                admission
-                    .send_key(SpecialKey::Enter)
-                    .map(|()| record.agent == "claude")
+                admission.send_key(SpecialKey::Enter).map(|()| true)
             };
             if let Some(probe) = probe {
                 let mut observations = 0;
