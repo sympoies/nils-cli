@@ -2,7 +2,7 @@ mod config_path;
 mod permission;
 mod trusted_config;
 pub use permission::dispatch_timeout_seconds;
-use permission::owned_json_handler;
+use permission::{owned_json_handler, prior_owned_json_handler};
 use trusted_config::read_optional_config;
 mod notification_entrypoint;
 
@@ -1552,7 +1552,7 @@ fn inspect_json_handlers(
                     owned += 1;
                     owned_groups.insert((event.clone(), matcher.clone()));
                     prior_owned |= permission::stale_timeout(handler, product, event);
-                } else if prior_owned_json_handler(handler, product) {
+                } else if prior_owned_json_handler(handler, product, event) {
                     owned += 1;
                     owned_groups.insert((event.clone(), matcher.clone()));
                     prior_owned = true;
@@ -1607,7 +1607,7 @@ fn remove_owned_and_legacy_json(
                 })?;
             handlers.retain(|handler| {
                 !owned_json_handler(handler, product)
-                    && !prior_owned_json_handler(handler, product)
+                    && !prior_owned_json_handler(handler, product, &event)
                     && !legacy_json_handler(handler, product, loaded)
             });
         }
@@ -1666,17 +1666,6 @@ fn append_json_group(
     );
     groups.push(Value::Object(object));
     Ok(())
-}
-
-fn prior_owned_json_handler(handler: &Value, product: Product) -> bool {
-    handler.as_object().is_some_and(|object| object.len() == 3)
-        && handler.get("type").and_then(Value::as_str) == Some("command")
-        && handler.get("command").and_then(Value::as_str)
-            == Some(format!("agent-hook dispatch --product {}", product.as_str()).as_str())
-        && matches!(
-            handler.get("timeout").and_then(Value::as_i64),
-            Some(PRIOR_DISPATCH_TIMEOUT_SECONDS | DISPATCH_TIMEOUT_SECONDS)
-        )
 }
 
 fn legacy_json_handler(handler: &Value, product: Product, loaded: &LoadedPolicy) -> bool {
