@@ -360,6 +360,10 @@ fn assignment_checks_the_observed_head_and_generation_before_eligibility() {
     };
     *head = "b".repeat(40);
     assert_mismatch_reported(&c.run(100));
+    c.facts
+        .samples
+        .remove(&(c.intent.target.clone(), Field::AssignmentGeneration));
+    assert_mismatch_reported(&c.run(100));
 }
 
 #[test]
