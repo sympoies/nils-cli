@@ -641,7 +641,6 @@ async fn settle_agy_unknown_reconciles_without_dispatching_again() {
     assert!(result.agy_baseline.is_some());
     store::finish(claim, &result).unwrap();
     let transcript = root
-        .path()
         .join(".gemini/antigravity-cli/brain")
         .join(CONVERSATION)
         .join(".system_generated/logs/transcript_full.jsonl");
