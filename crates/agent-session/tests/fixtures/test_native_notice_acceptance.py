@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -32,6 +33,15 @@ class NativeNoticeAcceptance(unittest.TestCase):
         self.assertEqual(run.returncode, expected_exit, run.stdout + run.stderr)
         self.assertEqual(run.stderr, "")
         return json.loads(run.stdout)
+
+    def test_plain_claude_launch_and_hook_setup_share_default_home(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(runtime, "ROOT", Path(directory)), \
+                mock.patch.dict(os.environ, {}, clear=True):
+            runtime.configure()
+            home = Path(os.environ["HOME"])
+            self.assertEqual(home, Path(directory) / "home")
+            self.assertNotIn("CLAUDE_CONFIG_DIR", os.environ)
 
     def test_dry_run_reports_bounded_plan(self):
         plan = self.invoke("--dry-run")

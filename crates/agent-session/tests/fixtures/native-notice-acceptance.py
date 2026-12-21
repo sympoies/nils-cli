@@ -41,7 +41,7 @@ def executable(value):
     return path
 
 
-def run(args):
+def run(args, versions):
     bubblewrap = shutil.which("bwrap")
     if not sys.platform.startswith("linux") or not bubblewrap:
         return refusal("sandbox-unavailable"), 2
@@ -77,7 +77,7 @@ def run(args):
     # The worker imports only the mounted fixture and the system standard library.
     command.extend((
         "--chdir", "/f", "/usr/bin/python3", "-E", "-s", "-B",
-        "/fixture/native_notice_runtime.py", json.dumps(VERSIONS),
+        "/fixture/native_notice_runtime.py", json.dumps(versions),
         "enabled" if args.enable_writers else "disabled",
     ))
     try:
@@ -102,15 +102,21 @@ def main():
     parser.add_argument("--agent-session", help="native agent-session binary with its matching agent-hook sibling")
     parser.add_argument("--claude", help="native Claude Code binary")
     parser.add_argument("--codex", help="native Codex CLI binary")
+    parser.add_argument("--agent-version", default=VERSIONS["agent-session"],
+                        help="exact version required for both agent-session and agent-hook")
+    parser.add_argument("--claude-version", default=VERSIONS["claude"],
+                        help="exact Claude Code version required for this run")
     args = parser.parse_args()
+    versions = {**VERSIONS, "agent-session": args.agent_version,
+                "agent-hook": args.agent_version, "claude": args.claude_version}
 
     if args.dry_run:
         result, exit_code = {"status": "DRY_RUN", "resources": RESOURCES, "created": 0}, 0
     else:
         if not all((args.agent_session, args.claude, args.codex)):
             parser.error("provide --agent-session, --claude, and --codex for a real run")
-        result, exit_code = run(args)
-    print(json.dumps({"schema_version": SCHEMA, "versions": VERSIONS, **result}, sort_keys=True))
+        result, exit_code = run(args, versions)
+    print(json.dumps({"schema_version": SCHEMA, "versions": versions, **result}, sort_keys=True))
     return exit_code
 
 

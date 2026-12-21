@@ -98,7 +98,9 @@ def wait_for(probe, seconds, code):
 
 
 def configure():
-    for name in ("home", "claude", "codex", "work", "run", "tmux", "state"):
+    # Plain Claude launches clear CLAUDE_CONFIG_DIR. Keep hook setup and
+    # history on the same private default home as the pane.
+    for name in ("home", "codex", "work", "run", "tmux", "state"):
         (ROOT / name).mkdir(mode=0o700)
     os.environ.update({
         "PATH": "/fixture/bin:/usr/bin:/bin",
@@ -106,7 +108,6 @@ def configure():
         "XDG_RUNTIME_DIR": str(ROOT / "run"),
         "TMUX_TMPDIR": str(ROOT / "tmux"),
         "AGENT_SESSION_STATE_DIR": str(ROOT / "state"),
-        "CLAUDE_CONFIG_DIR": str(ROOT / "claude"),
         "CODEX_HOME": str(ROOT / "codex"),
         "SHELL": "/bin/sh",
         "LANG": "C.UTF-8",
@@ -144,8 +145,7 @@ def configure_providers(endpoint):
         "hasCompletedOnboarding": True,
         "projects": {workdir: {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True}},
     }
-    for directory in ("home", "claude"):
-        (ROOT / directory / ".claude.json").write_text(json.dumps(onboarding), encoding="utf-8")
+    (ROOT / "home" / ".claude.json").write_text(json.dumps(onboarding), encoding="utf-8")
 
     (ROOT / "codex/config.toml").write_text(f'''
 model = "gpt-5.4"
