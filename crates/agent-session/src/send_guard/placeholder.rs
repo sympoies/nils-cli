@@ -125,12 +125,25 @@ fn submit(
     let probe = send_submit::probe(probe_text).expect("nonempty text or paste marker probe");
     let known = RefCell::new(label.map(str::to_owned));
     let changed = Cell::new(false);
+    let unsafe_composer = Cell::new(false);
+    let unchanged_image_input = |pane: &str| {
+        crate::prompt_delivery::image_composer::is_images_then_placeholder(text)
+            && send_submit::claude_marked_composer(pane).as_deref() == Some(text)
+    };
     let result = send_submit::submit_and_confirm(
         "claude",
         &probe,
         deadline,
         |timeout| {
             let pane = crate::capture_visible_pane_with_timeout(tmux, &target, timeout);
+            if pane.as_deref().is_some_and(|pane| {
+                send_submit::claude_composer_has_dialog(pane)
+                    || (send_submit::has_claude_paste_placeholder(pane)
+                        && send_submit::claude_paste_placeholder(pane).is_none()
+                        && !unchanged_image_input(pane))
+            }) {
+                unsafe_composer.set(true);
+            }
             if let Some(current) = pane
                 .as_deref()
                 .and_then(send_submit::claude_paste_placeholder)
@@ -149,11 +162,19 @@ fn submit(
         },
         |timeout| crate::send::recorded_tmux_runtime_stopped(tmux, record, timeout),
         || {
-            !changed.get()
+            !unsafe_composer.get()
+                && !changed.get()
                 && crate::activity::controller_state_for_record(context, record)
                     .is_none_or(|turn| turn.phase != crate::activity::TurnPhase::NeedsInput)
         },
         || {
+            if unsafe_composer.get() {
+                return Err(CliError::runtime(
+                    "send-composer-mismatch",
+                    "composer contains a confirmation dialog or mixed paste placeholder",
+                    None,
+                ));
+            }
             let Some(pane) = capture_joined(tmux, &target, navigation.remaining()) else {
                 if !navigation.identity() {
                     return Err(CliError::runtime(
@@ -201,10 +222,7 @@ fn submit(
                         None,
                     ));
                 }
-            } else if known.borrow().is_none()
-                && crate::prompt_delivery::image_composer::is_images_then_placeholder(text)
-                && send_submit::claude_marked_composer(&pane).as_deref() == Some(text)
-            {
+            } else if known.borrow().is_none() && unchanged_image_input(&pane) {
                 // Delivery already tied these labels and this one placeholder
                 // to the prompt it pasted; Enter needs the composer unchanged.
             } else if known.borrow().is_some() || send_submit::has_claude_paste_placeholder(&pane) {

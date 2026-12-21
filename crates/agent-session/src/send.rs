@@ -15,7 +15,7 @@ mod multiline_paste;
 mod native;
 #[cfg(test)]
 pub(crate) mod test_budget;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
@@ -868,14 +868,19 @@ fn guarded(
                 send_submit::probe(text)
             };
             let mut first_enter = true;
+            let physical_before_enter = RefCell::new(None::<String>);
             let mut press_enter = || {
                 manual_input.arm(context, &record)?;
                 if owned_placeholder.is_some() {
                     admission.bind_placeholder(&mut owned_placeholder)?;
                 }
                 if first_enter {
-                    if args.guards.claude_structured_prompt && owned_placeholder.is_none() {
-                        unobserved.set(!admission.verify_structured_submit(text)?);
+                    if args.guards.claude_structured_prompt {
+                        unobserved.set(!admission.verify_structured_submit(
+                            text,
+                            physical_before_enter.borrow().as_deref(),
+                            owned_placeholder.as_deref(),
+                        )?);
                     } else {
                         admission.check_first_submit(text, text_wake.is_some())?;
                     }
@@ -901,6 +906,9 @@ fn guarded(
                         } else {
                             capture_visible_pane_with_timeout(tmux_bin, &target, timeout)
                         };
+                        if observations == 0 && args.guards.claude_structured_prompt {
+                            *physical_before_enter.borrow_mut() = pane.clone();
+                        }
                         if observations > 0
                             && attempt.terminal_command
                             && pane.as_deref().is_some_and(|pane| {

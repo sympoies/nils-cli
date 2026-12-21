@@ -25,6 +25,11 @@ pub(crate) fn verify_before_enter(baseline: Option<&str>, pasted: &str) -> Befor
     let Some(pane) = baseline else {
         return BeforeEnter::Proceed { observed: false };
     };
+    if send_submit::claude_composer_has_dialog(pane)
+        || send_submit::has_claude_paste_placeholder(pane)
+    {
+        return BeforeEnter::Mismatch;
+    }
     let (input, wrapped) = match send_submit::direct_composer_observation("claude", pane) {
         Ok(input) => (input, false),
         Err(Unobserved::RegionNotSingleRow) => {
@@ -68,8 +73,16 @@ fn could_be_drawn_wrap(input: &str, pasted: &str) -> bool {
 }
 
 impl crate::send_guard::Admission<'_> {
-    pub(crate) fn verify_structured_submit(&self, pasted: &str) -> Result<bool, crate::CliError> {
+    pub(crate) fn verify_structured_submit(
+        &self,
+        pasted: &str,
+        physical: Option<&str>,
+        known_marker: Option<&str>,
+    ) -> Result<bool, crate::CliError> {
         use crate::CliError;
+        use crate::send_submit::{
+            claude_composer_has_dialog, claude_paste_placeholder, has_claude_paste_placeholder,
+        };
         let stage = "submit";
         self.identity(stage)?;
         self.idle(stage)?;
@@ -78,15 +91,46 @@ impl crate::send_guard::Admission<'_> {
             &format!("{}:0.0", self.record.tmux_session),
             self.timeout(stage)?,
         );
-        let verified = match verify_before_enter(pane.as_deref(), pasted) {
-            BeforeEnter::Proceed { observed } => observed,
-            BeforeEnter::Mismatch => {
-                return Err(self.refusal(
-                    "send-composer-mismatch",
-                    "composer no longer contains exactly the submitted text",
-                    "composer",
-                    stage,
-                ));
+        let mismatch = || {
+            self.refusal(
+                "send-composer-mismatch",
+                "composer no longer contains exactly the submitted text",
+                "composer",
+                stage,
+            )
+        };
+        let physical_marker = physical.and_then(claude_paste_placeholder);
+        let joined_marker = pane.as_deref().and_then(claude_paste_placeholder);
+        for (view, marker) in [
+            (physical, &physical_marker),
+            (pane.as_deref(), &joined_marker),
+        ] {
+            if view.is_some_and(|view| {
+                claude_composer_has_dialog(view)
+                    || (marker.is_none() && has_claude_paste_placeholder(view))
+            }) {
+                return Err(mismatch());
+            }
+        }
+        let verified = if let Some(label) = joined_marker
+            .as_deref()
+            .or(physical_marker.as_deref())
+            .or(known_marker)
+        {
+            if [physical_marker.as_deref(), known_marker]
+                .into_iter()
+                .flatten()
+                .any(|seen| seen != label)
+                || (pane.is_some() && joined_marker.as_deref() != Some(label))
+                || !self.prove_placeholder(label)
+            {
+                return Err(mismatch());
+            }
+            false
+        } else {
+            match verify_before_enter(pane.as_deref(), pasted) {
+                BeforeEnter::Proceed { observed } => observed,
+                BeforeEnter::Mismatch => return Err(mismatch()),
             }
         };
         self.idle(stage)?;

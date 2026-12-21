@@ -137,8 +137,9 @@ the contract below describes implemented behavior.
 
   After empty admission and paste, Claude's pre-Enter check compares the
   terminal's joined logical rows against the submitted text. A positively
-  observed mismatch stops Enter. When the rendered text is unobservable, the
-  route proceeds to Enter under the runtime and input guards. Unobservable and
+  observed mismatch, an unexpected mixed paste marker, or a visible
+  confirmation dialog stops Enter. When the rendered text is unobservable, the
+  route proceeds under the runtime and input guards. Unobservable and
   joined multiline renders require a provider hook or queue sighting after
   Enter. The explicit idle-ready boundary continues
   to require its logical cursor proof. A lone opaque paste marker uses the same

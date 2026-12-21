@@ -290,6 +290,14 @@ fn footer_has_dialog(footer: &[&str]) -> bool {
     })
 }
 
+pub(crate) fn claude_composer_has_dialog(pane: &str) -> bool {
+    let Some((plain, _)) = styled_text(pane) else {
+        return false;
+    };
+    let lines: Vec<_> = plain.lines().collect();
+    claude_composer(&lines).is_some_and(|(_, footer)| footer_has_dialog(footer))
+}
+
 /// The same classification, naming the first observation step that failed.
 fn observe_input(agent: &str, pane: &str, allow_queued_hint: bool) -> Result<String, Unobserved> {
     let (plain, dim) = styled_text(pane).ok_or(Unobserved::PaneUnparsable)?;

@@ -16,6 +16,7 @@ fn composer_fixture(root: &Path, rendering: Option<&str>, fail_read: bool) -> Pa
         "    print('────────────────────────────\\n❯ '",
         r#"    if text and (root / 'unobservable-paste').exists(): sys.exit(1)
     if text and '-J' in args and (root / 'unobservable-joined').exists(): sys.exit(1)
+    if text and '-J' not in args and (root / 'unobservable-physical').exists(): sys.exit(1)
     if text and (root / 'rendered-paste').exists():
         print((root / 'rendered-paste').read_text(), end='')
         sys.exit(0)
@@ -135,17 +136,29 @@ async fn unreadable_after_empty_claude_paste_enters_and_records_hook_proof() {
     assert!(admission_to_enter < Duration::from_secs(5));
 }
 
+#[derive(Default)]
+struct ComposerOptions {
+    require_idle: bool,
+    hide_joined: bool,
+    hide_physical: bool,
+    owner_addition: bool,
+}
+
 async fn submit_without_hook(
     rendering: &str,
     text: &str,
-    require_idle: bool,
-    hide_joined: bool,
+    options: ComposerOptions,
 ) -> (StatusCode, Value, tempfile::TempDir) {
     let tmp = tempfile::TempDir::new().unwrap();
     let launch = seed_claude_prompt_session(tmp.path(), ID);
     let tmux = composer_fixture(tmp.path(), Some(rendering), false);
-    if hide_joined {
+    if options.hide_joined {
         fs::write(tmp.path().join("unobservable-joined"), "").unwrap();
+    }
+    if options.hide_physical {
+        fs::write(tmp.path().join("unobservable-physical"), "").unwrap();
+    }
+    if options.owner_addition {
         fs::write(tmp.path().join("owner-addition"), "").unwrap();
     }
     observe_fixture_pane(&tmux, "hs-claude-composer-guard", 1);
@@ -155,7 +168,7 @@ async fn submit_without_hook(
         "text": text,
         "expected_session_incarnation": launch,
         "request_id": "composer-attempt",
-        "require_idle": require_idle,
+        "require_idle": options.require_idle,
     });
     let (status, response) = call(
         router(st),
@@ -170,8 +183,11 @@ async fn observed_marker_without_logical_end_proof_holds_enter() {
     let (status, response, tmp) = submit_without_hook(
         "────────────────────────────\n❯ [Pasted text #1]\n────────────────────────────\n",
         "inspect the synthetic workspace",
-        false,
-        true,
+        ComposerOptions {
+            hide_joined: true,
+            owner_addition: true,
+            ..Default::default()
+        },
     )
     .await;
     assert!(tmp.path().join("buffer").exists());
@@ -184,8 +200,10 @@ async fn joined_composer_with_deleted_interior_space_holds_enter() {
     let (status, response, tmp) = submit_without_hook(
         "────────────────────────────\n❯ runtask\n  next\n────────────────────────────\n",
         "run task\nnext",
-        true,
-        false,
+        ComposerOptions {
+            require_idle: true,
+            ..Default::default()
+        },
     )
     .await;
     assert!(tmp.path().join("buffer").exists());
@@ -198,8 +216,10 @@ async fn exact_joined_multiline_pane_clear_needs_provider_proof() {
     let (status, response, tmp) = submit_without_hook(
         "────────────────────────────\n❯ first line\n  second line\n────────────────────────────\n",
         "first line\nsecond line",
-        true,
-        false,
+        ComposerOptions {
+            require_idle: true,
+            ..Default::default()
+        },
     )
     .await;
     assert_eq!(
@@ -212,4 +232,71 @@ async fn exact_joined_multiline_pane_clear_needs_provider_proof() {
         response["error"]["details"]["receipt"]["outcome"],
         "unknown"
     );
+}
+
+#[tokio::test]
+async fn idle_prompt_with_mixed_marker_preserves_owner_input() {
+    let (status, response, tmp) = submit_without_hook(
+        "────────────────────────────\n❯ [Pasted text #1] owner addition\n────────────────────────────\n",
+        "inspect the synthetic workspace",
+        ComposerOptions {
+            require_idle: true,
+            owner_addition: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(tmp.path().join("buffer").exists());
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("composer")).unwrap(),
+        "inspect the synthetic workspace owner addition"
+    );
+    assert!(!tmp.path().join("enter-at").exists(), "{response}");
+    assert!(!status.is_success(), "{response}");
+}
+
+#[tokio::test]
+async fn joined_only_lone_marker_needs_cursor_proof() {
+    let (status, response, tmp) = submit_without_hook(
+        "────────────────────────────\n❯ [Pasted text #1]\n────────────────────────────\n",
+        "inspect the synthetic workspace",
+        ComposerOptions {
+            require_idle: true,
+            hide_physical: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(tmp.path().join("buffer").exists());
+    assert!(!tmp.path().join("enter-at").exists(), "{response}");
+    assert!(!status.is_success(), "{response}");
+}
+
+#[tokio::test]
+async fn idle_prompt_holds_enter_for_visible_confirmation() {
+    let (status, response, tmp) = submit_without_hook(
+        "────────────────────────────\n❯ inspect synthetic fixture\n────────────────────────────\n  Enter to confirm\n",
+        "inspect synthetic fixture",
+        ComposerOptions {
+            require_idle: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(tmp.path().join("buffer").exists());
+    assert!(!tmp.path().join("enter-at").exists(), "{response}");
+    assert!(!status.is_success(), "{response}");
+}
+
+#[tokio::test]
+async fn direct_multiline_prompt_holds_enter_for_visible_confirmation() {
+    let (status, response, tmp) = submit_without_hook(
+        "────────────────────────────\n❯ first line\n  second line\n────────────────────────────\n  Enter to confirm\n",
+        "first line\nsecond line",
+        ComposerOptions::default(),
+    )
+    .await;
+    assert!(tmp.path().join("buffer").exists());
+    assert!(!tmp.path().join("enter-at").exists(), "{response}");
+    assert!(!status.is_success(), "{response}");
 }
