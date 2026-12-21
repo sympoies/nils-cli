@@ -26,7 +26,7 @@ capability = { id = "decision.allow.v1", reason_code = "tool" }
 
 const EVENTS: [&str; 3] = ["PreToolUse", "PostToolUse", "PostToolUseFailure"];
 // Exact command emitted by provider_entrypoint::command at 4610d61d.
-const OBSOLETE: &str = include_str!("fixtures/claude-selector-4610d61d.txt");
+const PRIOR_COMMAND: &str = include_str!("fixtures/claude-selector-4610d61d.txt");
 
 fn setup(fixture: &Fixture, action: &str) -> Value {
     let args = ["setup", "--product", "claude", "--format", "json"];
@@ -52,12 +52,12 @@ fn claude_setup_dispatches_once_per_matcher_after_selector_migration() {
         let mut input = json!({"hooks":{}});
         for event in EVENTS {
             input["hooks"][event] = json!([
-                {"matcher":"Bash", "hooks":[{"type":"command", "command":OBSOLETE, "timeout":60}]},
+                {"matcher":"Bash", "hooks":[{"type":"command", "command":PRIOR_COMMAND, "timeout":60}]},
                 {"matcher":"Bash", "hooks":[managed]}
             ]);
         }
         let user_group = json!({"matcher":"Edit", "hooks":[
-            {"type":"command", "command":OBSOLETE.replacen("40", "41", 1), "timeout":60},
+            {"type":"command", "command":PRIOR_COMMAND.replacen("40", "41", 1), "timeout":60},
             {"type":"command", "command":"custom-hook", "timeout":60}
         ]});
         input["hooks"]["PreToolUse"]
