@@ -66,3 +66,6 @@ pub(super) fn capture(
     }
     Some((logical, physical, cursor))
 }
+
+mod verify;
+pub(crate) use verify::{capture_joined, verify_claude_before_enter};

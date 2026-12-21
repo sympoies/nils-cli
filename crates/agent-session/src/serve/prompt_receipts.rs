@@ -594,6 +594,7 @@ async fn dispatch_observing(
         }),
         require_idle: true,
         require_empty_composer: true,
+        claude_structured_prompt: record.agent == "claude" && owner_command.is_none(),
         client_message_id,
         expected_idle_ready_boundary,
         ..Default::default()
@@ -602,8 +603,9 @@ async fn dispatch_observing(
     let observed_proof = proof.clone();
     let cache = state.tmux_cache.clone();
     let tmux = state.tmux_bin.clone();
+    let dispatch_record = record.clone();
     match tokio::task::spawn_blocking(move || {
-        tmux_cache::admit(&tmux, &record)?;
+        tmux_cache::admit(&tmux, &dispatch_record)?;
         let _mutation = tmux_cache::Mutation(cache);
         #[cfg(test)]
         let _budget = crate::send::test_budget::Scope::for_fixture(&context.state_dir);
@@ -622,6 +624,18 @@ async fn dispatch_observing(
     })
     .await
     {
+        Ok(Ok(mut sent)) if sent.claude_ack.is_some() => {
+            structured_prompt::finish_claude_ack(
+                &state,
+                &record,
+                sent.claude_ack
+                    .take()
+                    .expect("Claude acknowledgement baseline"),
+                CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
+                StatusCode::CONFLICT,
+            )
+            .await
+        }
         Ok(Ok(sent)) if sent.command_dispatched => envelope_ok(json!({
             "machine":state.machine, "submitted":false, "command_dispatched":true,
             "session_incarnation":body.expected_session_incarnation

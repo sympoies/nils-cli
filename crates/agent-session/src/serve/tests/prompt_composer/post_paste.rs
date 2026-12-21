@@ -55,9 +55,7 @@ fn short_prompt_left_in_composer_is_reported_unconfirmed() {
 
     let (_, delivered) = deliver(tmp.path(), &tmux, text);
 
-    let error = delivered
-        .err()
-        .expect("a pending composer must not report success");
+    let error = delivered.expect_err("a pending composer must not report success");
     assert_eq!(error.code(), "send-submit-stuck");
     assert_eq!(error.details().unwrap()["pasted"], true);
     assert_eq!(error.details().unwrap()["cleared"], false);

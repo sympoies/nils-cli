@@ -36,6 +36,7 @@ pub(crate) use composer::require_empty_composer;
 pub(crate) use composer::require_empty_composer_within;
 pub(crate) mod key;
 mod multiline;
+pub(crate) use multiline::{capture_joined, verify_claude_before_enter};
 mod observation;
 mod ownership;
 mod pasted;
@@ -47,6 +48,9 @@ mod text;
 
 #[derive(Clone, Debug, Default, Args)]
 pub struct GuardArgs {
+    /// Structured Claude prompt with an empty composer admitted before paste.
+    #[arg(skip)]
+    pub(crate) claude_structured_prompt: bool,
     /// Internal admission for a replacement's one-line mailbox wake.
     #[arg(skip)]
     pub(crate) claude_mailbox_native_idle: bool,

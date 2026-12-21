@@ -97,13 +97,13 @@ impl Admission<'_> {
 
 /// Observe throughout one empty-admitted send; normal Console delivery still
 /// receives its authoritative provider acknowledgement after the lock releases.
-fn submit(
+pub(crate) fn submit_after_empty(
     context: &CliContext,
     record: &SessionRecord,
-    tmux: &Path,
-    label: Option<&str>,
     text: &str,
+    tmux: &Path,
     deadline: Instant,
+    structured_text: bool,
     mut enter: impl FnMut() -> Result<(), CliError>,
 ) -> Result<send_submit::SubmitReport, CliError> {
     let navigation = Navigation {
@@ -113,16 +113,18 @@ fn submit(
         deadline,
     };
     let target = format!("{}:0.0", record.tmux_session);
-    let represented = label.unwrap_or(text);
     // Whitespace has no text probe. Only an actual opaque marker can establish
     // pending input; ordinary whitespace keeps its single-Enter receipt.
-    let probe_text = if represented.chars().all(char::is_whitespace) {
+    let probe_text = if text.chars().all(char::is_whitespace) {
         "[Pasted text #1]"
     } else {
-        represented
+        text
     };
     let probe = send_submit::probe(probe_text).expect("nonempty text or paste marker probe");
-    let known = RefCell::new(label.map(str::to_owned));
+    let known = RefCell::new(None::<String>);
+    let physical = RefCell::new(None);
+    let mut attempted = false;
+    let unobserved_enter = Cell::new(false);
     let changed = Cell::new(false);
     let result = send_submit::submit_and_confirm(
         "claude",
@@ -144,15 +146,33 @@ fn submit(
                     *known.borrow_mut() = Some(current);
                 }
             }
+            if structured_text {
+                *physical.borrow_mut() = pane.clone();
+            }
             pane
         },
         |timeout| crate::send::recorded_tmux_runtime_stopped(tmux, record, timeout),
         || {
             !changed.get()
+                && !unobserved_enter.get()
                 && crate::activity::controller_state_for_record(context, record)
                     .is_none_or(|turn| turn.phase != crate::activity::TurnPhase::NeedsInput)
         },
         || {
+            if structured_text {
+                let joined = super::capture_joined(tmux, &target, navigation.remaining());
+                let verified = super::verify_claude_before_enter(
+                    joined.as_deref(),
+                    physical.borrow().as_deref(),
+                    text,
+                    !attempted,
+                    &mut known.borrow_mut(),
+                    |label| !changed.get() && navigation.prove(label),
+                )?;
+                unobserved_enter.set(!verified);
+                attempted = true;
+                return enter().map(|()| verified);
+            }
             let pane = capture_styled(tmux, &target, navigation.remaining()).ok_or_else(|| {
                 CliError::runtime(
                     "send-composer-unobservable",
@@ -213,6 +233,14 @@ fn submit(
             enter().map(|()| false)
         },
     );
+    if unobserved_enter.get()
+        && let Ok(report) = result
+    {
+        return Ok(send_submit::SubmitReport {
+            outcome: send_submit::SubmitOutcome::Unverified,
+            enter_presses: report.enter_presses,
+        });
+    }
     let mut known = known.into_inner();
     let failure = match result {
         Ok(report)
@@ -250,14 +278,11 @@ fn submit(
     let known =
         known.or_else(|| observe(record, tmux, Instant::now() + Duration::from_millis(2500)));
     if let Some(label) = known {
-        return Err(report_failure(
-            context,
-            record,
-            tmux,
-            text,
-            failure,
-            Some(&label),
-        ));
+        let mut error = report_failure(context, record, tmux, text, failure, Some(&label));
+        if structured_text && !attempted {
+            mark_cleared_before_enter(&mut error);
+        }
+        return Err(error);
     }
     let mut error = failure;
     let details = error.0.details.get_or_insert_with(|| json!({}));
@@ -267,15 +292,13 @@ fn submit(
     Err(error)
 }
 
-pub(crate) fn submit_after_empty(
-    context: &CliContext,
-    record: &SessionRecord,
-    text: &str,
-    tmux: &Path,
-    deadline: Instant,
-    enter: impl FnMut() -> Result<(), CliError>,
-) -> Result<send_submit::SubmitReport, CliError> {
-    submit(context, record, tmux, None, text, deadline, enter)
+pub(crate) fn mark_cleared_before_enter(error: &mut CliError) {
+    if let Some(details) = error.details_mut()
+        && details["cleared"] == true
+        && details["remaining_input"] == "empty"
+    {
+        details["not_sent"] = json!(true);
+    }
 }
 
 struct Navigation<'a> {

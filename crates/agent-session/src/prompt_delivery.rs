@@ -98,6 +98,7 @@ fn paste_prompt_file_observing(
     };
     let submitted = (|| {
         let mut represented_text = response_context.map(|(_, text)| text.to_owned());
+        let image = before_enter.is_some();
         if let Some(observe) = before_enter
             && let Some(rendered) = settle::settled_rendering(
                 || capture_visible_pane(tmux_bin, &target),
@@ -117,6 +118,7 @@ fn paste_prompt_file_observing(
                 represented_text.as_deref().unwrap_or(text),
                 tmux_bin,
                 Instant::now() + send::guarded_hold_budget(record, false),
+                !image,
                 || {
                     send_guard::response::watch(
                         context,
@@ -208,9 +210,7 @@ pub(crate) fn deliver_claude_structured_prompt_locked(
     .map_err(|error| mark_not_sent_before_paste(error, pasting.get()))
 }
 
-/// Only an error raised before the paste proves the provider never took the
-/// prompt. After the paste, Enter may already have been pressed, so the
-/// outcome stays `unknown` and the original code rides in the receipt.
+/// Failures before paste require no further evidence of non-delivery.
 fn mark_not_sent_before_paste(mut error: CliError, pasted: bool) -> CliError {
     if !pasted {
         let details = error.0.details.get_or_insert_with(|| json!({}));
@@ -333,6 +333,14 @@ pub(crate) struct ClaudePromptDelivery {
     pub(crate) prompt_tail: Option<crate::provider_prompt::ProviderPromptTail>,
     pub(crate) queue_before: Option<String>,
     pub(crate) stranded_evidence: Option<send::stranded::Record>,
+}
+
+impl std::fmt::Debug for ClaudePromptDelivery {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ClaudePromptDelivery")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Only a single existing image path may be rewritten to an observed image

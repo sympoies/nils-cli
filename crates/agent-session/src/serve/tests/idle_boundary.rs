@@ -351,13 +351,41 @@ async fn observe_claude(
     }
 }
 
+fn acknowledge_boundary_prompt(
+    state: &ServeState,
+    root: &Path,
+    launch: &str,
+) -> tokio::task::JoinHandle<()> {
+    let context = state.context.clone();
+    let submitted = root.join("submitted");
+    let event = serde_json::from_value(json!({
+        "schema_version": activity::TURN_EVENT_VERSION,
+        "event_id": "boundary-prompt-accepted",
+        "runtime_id": launch,
+        "provider": "claude",
+        "provider_session_id": "fixture-provider-conversation",
+        "provider_turn_id": "boundary-prompt-turn",
+        "kind": "turn_started",
+        "confidence": "authoritative"
+    }))
+    .unwrap();
+    tokio::spawn(async move {
+        wait_for_file(&submitted).await;
+        tokio::task::spawn_blocking(move || {
+            activity::ingest_event(&context, CLAUDE, event).unwrap();
+        })
+        .await
+        .unwrap();
+    })
+}
+
 #[tokio::test]
 async fn idle_boundary_claude_checks_the_real_composer_before_paste() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
     fs::write(root.join("composer"), "owner draft").unwrap();
     let request_with_draft = request(&launch, "draft-refused", &json!(available.token));
@@ -385,8 +413,10 @@ async fn idle_boundary_claude_checks_the_real_composer_before_paste() {
     let renewed = boundary_for_session(&app, CLAUDE).await;
     assert_ne!(renewed["token"], json!(available.token));
     let send = request(&launch, "fresh-attempt", &renewed["token"]);
+    let hook = acknowledge_boundary_prompt(&state, root, &launch);
     let (status, response) = call(app, post_json(&uri, Some(TOKEN), send)).await;
     assert_eq!(status, StatusCode::OK, "{response}");
+    hook.await.unwrap();
     assert_eq!(
         response["data"]["receipt"]["delivery_kind"],
         "idle_boundary"
@@ -405,7 +435,7 @@ async fn idle_boundary_distinguishes_literal_paths_from_owner_commands() {
         let root = temp.path();
         let (state, launch, record) = claude_fixture(root);
         let available = observe_claude(&state, &record).await;
-        let app = router(state);
+        let app = router(state.clone());
         let uri = format!("/sessions/{CLAUDE}/prompt/v2");
         let token = json!(available.token);
 
@@ -418,8 +448,10 @@ async fn idle_boundary_distinguishes_literal_paths_from_owner_commands() {
 
         let mut prompt = request(&launch, "literal", &token);
         prompt["text"] = json!(literal);
+        let hook = acknowledge_boundary_prompt(&state, root, &launch);
         let (status, response) = call(app.clone(), post_json(&uri, Some(TOKEN), prompt)).await;
         assert_eq!(status, StatusCode::OK, "{literal}: {response}");
+        hook.await.unwrap();
         let submitted = &response["data"]["receipt"];
         assert_eq!(submitted["outcome"], "submitted");
         assert_eq!(submitted["delivery_kind"], "idle_boundary");
@@ -633,12 +665,14 @@ async fn idle_boundary_claude_multiline_submits_intact_once() {
     let root = temp.path();
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
     let mut body = request(&launch, "multiline", &json!(available.token));
     body["text"] = json!("first line\nsecond line");
+    let hook = acknowledge_boundary_prompt(&state, root, &launch);
     let (status, response) = call(app, post_json(&uri, Some(TOKEN), body)).await;
     assert_eq!(status, StatusCode::OK, "{response}");
+    hook.await.unwrap();
     assert_eq!(
         fs::read_to_string(root.join("submitted")).unwrap(),
         "first line\nsecond line"
@@ -973,6 +1007,7 @@ async fn replay_same_turn_after_settled_stop(more_work: bool) {
         replay_idle_sample(&state, &record);
     }
     replay_hook(&state, &launch, "b-idle", "turn_completed");
+    let hook = (!more_work).then(|| acknowledge_boundary_prompt(&state, temp.path(), &launch));
     let app = router(state);
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
     let result = call(
@@ -989,6 +1024,7 @@ async fn replay_same_turn_after_settled_stop(more_work: bool) {
         assert!(!temp.path().join("submitted").exists());
     } else {
         assert_eq!(result.0, StatusCode::OK, "{}", result.1);
+        hook.unwrap().await.unwrap();
         assert!(temp.path().join("submitted").exists());
     }
 }

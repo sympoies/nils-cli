@@ -70,6 +70,7 @@ pub(super) fn deliver(
                     confirmation: confirmation.as_str(),
                 }),
                 command_dispatched: false,
+                claude_ack: None,
             })
         }
         // The bridge wrote nothing: the claim stays reusable.

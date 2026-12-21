@@ -27,7 +27,7 @@ the contract below describes implemented behavior.
   remains private. These mutations never send multiline text through terminal keys; unsupported or
   not-yet-ready sessions fail closed.
 
-  If provider acknowledgement is lost while the recorded exact tmux runtime is confirmed stopped, the
+  If Codex acknowledgement is lost while the recorded exact tmux runtime is confirmed stopped, the
   route treats the prompt as submitted. It probes the runtime identity recorded for the locked session,
   not the reusable tmux session name. Missing identity, probe errors, and a runtime that remains live do
   not confirm submission and retain the unknown outcome.
@@ -135,13 +135,21 @@ the contract below describes implemented behavior.
   leave recovery armed. An empty composer behind a working Codex turn remains
   admitted, subject to the existing provider controls.
 
-  A request-bound Claude paste stays inside bounded composer confirmation after
-  admission, including a transient first post-paste capture. A lone opaque paste
-  marker uses the same send-local logical-end proof and verified cleanup as
-  [Send v1](send-v1.md#claude-submitted-paste-ownership). Unconfirmed owned markers
-  are cleared only after that proof; mixed owner input remains untouched. Normal
-  direct prompts retain their provider acknowledgement and image-label handling.
-  Initial creation prompts retain their separate accepted-before-render contract.
+  After empty admission and a completed Claude text paste, both prompt routes
+  inspect the physical and joined composer before Enter. Visible conflicting
+  input or a confirmation control blocks Enter. A lone paste marker must match
+  the joined read and pass the [ownership proof](send-v1.md#claude-submitted-paste-ownership)
+  before each Enter. Mixed, changed or unproven markers block the key. When
+  the composer cannot be read and no marker was observed, the first Enter may
+  proceed once. A retry requires the exact paste or the same proven marker.
+  Guarded delivery rechecks identity and idle state before each Enter.
+  A change in identity blocks the key even when the
+  composer is unreadable.
+
+  A Claude text prompt requires a new provider turn or matching queue evidence
+  for a submitted receipt. A cleared pane or a stopped runtime alone leaves
+  delivery unknown. Cleanup repeats the ownership proof before removing a marker.
+  Image labels and initial creation prompts keep their separate handling.
 
   The direct Claude route sends prompt text in a bracketed paste. An existing
   PNG, JPEG, GIF, or WebP path can appear on its own line, with optional quotes.
@@ -210,8 +218,9 @@ the contract below describes implemented behavior.
 
   A Claude prompt that failed before it was pasted is `refused` with the
   original error code, never `unknown`. It was not sent and may be retried. A
-  failure after the paste stays `unknown`, even when cleanup left the composer
-  empty, because the provider may have taken the prompt. The daemon logs one
+  text paste on either route can also be `refused` if Enter was withheld and
+  cleanup verified the empty composer. Once Enter could have reached Claude,
+  cleanup alone leaves delivery `unknown`. The daemon logs one
   line per non-success keyed attempt with request id, status and error code
   (no prompt text).
 
@@ -379,8 +388,8 @@ the contract below describes implemented behavior.
   Keyed receipts retain optional `composer_cleanup` with `cleared`
   (boolean) and `remaining_input` (`empty`, `pasted_text`, `different_text`, or
   `unobservable`). This reports residue without exposing composer contents;
-  failed cleanup must not be treated as an empty composer. Cleanup does not
-  prove non-dispatch: the receipt remains `unknown`, the key stays consumed,
+  failed cleanup must not be treated as an empty composer. After any Enter
+  attempt the receipt remains `unknown` without delivery proof, the key stays consumed,
   and clients reconcile that key instead of blindly resending. All guarded
   pre-delivery observation refusals return HTTP 409: positive busy observations
   use `busy`; identity, unsupported-observation, timeout and unobservable
@@ -389,7 +398,7 @@ the contract below describes implemented behavior.
   completes without a confirmed submission; these outcomes do not prove
   non-delivery and are never safe refusals.
 
-  A `refused` receipt proves no provider dispatch/paste. Refusals, including
+  A `refused` receipt proves no provider dispatch. Refusals, including
   `busy`, are terminal for that key. After a definite refusal and refreshed
   session state, a client may mint a new attempt ID for the same outbox item.
   Unknown attempts retain their original key and use lookup; clients MUST NOT

@@ -52,3 +52,38 @@ pub(super) fn minimal_tmux_showing(dir: &Path, pane: &str) -> PathBuf {
     fs::write(&bin, script).unwrap();
     bin
 }
+
+/// Give an existing acknowledgement fixture a real pre-Enter composer.
+pub(super) fn model_claude_paste(tmux: PathBuf) -> PathBuf {
+    let script = fs::read_to_string(&tmux).unwrap().replacen(
+        "#!/usr/bin/env sh\n",
+        r#"#!/usr/bin/env sh
+unset TMUX TMUX_TMPDIR
+root=${0%/*}
+socket="$root/fixture.sock"
+if [ "$1" != -S ]; then
+  exec "$0" -S "$socket" "$@"
+fi
+[ "$2" = "$socket" ] || exit 64
+shift 2
+case "$1" in
+  load-buffer)
+    for file do :; done
+    cat "$file" > "$root/claude-model-buffer" ;;
+  paste-buffer)
+    cat "$root/claude-model-buffer" > "$root/claude-model-composer" ;;
+  send-keys)
+    for key do :; done
+    if [ "$key" = Enter ]; then : > "$root/claude-model-composer"; fi ;;
+  capture-pane)
+    if [ -s "$root/claude-model-composer" ]; then
+      printf '────────────────────\n❯ %s\n────────────────────\n' "$(cat "$root/claude-model-composer")"
+      exit 0
+    fi ;;
+esac
+"#,
+        1,
+    );
+    fs::write(&tmux, script).unwrap();
+    tmux
+}

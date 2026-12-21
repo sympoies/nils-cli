@@ -25,7 +25,8 @@ impl Admission<'_> {
         if trimmed.is_empty()
             || (trimmed.contains(['\n', '\r'])
                 && !(self.record.agent == "claude"
-                    && self.args.expected_idle_ready_boundary.is_some()
+                    && (self.args.claude_structured_prompt
+                        || self.args.expected_idle_ready_boundary.is_some())
                     && self.args.require_empty_composer
                     && !text.chars().any(|c| c.is_control() && c != '\n')))
         {

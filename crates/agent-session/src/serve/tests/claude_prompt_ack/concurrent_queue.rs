@@ -1,5 +1,6 @@
 // Only the first of two concurrent identical requests reaches the queue.
 use super::*;
+use crate::serve::tests::prompt_composer::model_claude_paste;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
@@ -55,7 +56,7 @@ sys.stdout.write(pane)
             capture=capture.display(), root=tmp.path().display(), lock=lock_path.display()),
     );
     fs::write(&tmux, script).unwrap();
-    let st = state(tmp.path(), Some(TOKEN), tmux);
+    let st = state(tmp.path(), Some(TOKEN), model_claude_paste(tmux));
     let record = load_session_record(&st.context, id).unwrap();
     crate::activity::activate_runtime(&st.context, &record).unwrap();
     // Create the real lock file used by both submissions and the fixture probe.
