@@ -352,13 +352,13 @@ jobs:
       - name: Test isolation guard
         run: bash scripts/ci/test-env-isolation-guard.sh
 
-  # Saves the `nextest` cache that ordinary merge groups restore. The instrumented
-  # runs on main save only the `llvm-cov` key, and merge groups never save, so
-  # without this job every ordinary group would build its dependencies cold. It
-  # lives in this workflow so the workflow-level env that rust-cache hashes
-  # matches the consumer. It is not part of the gate and never runs for merge
-  # groups, pull requests or tags. Release's own dispatch must not run it: a
-  # warmer failure there would fail release validation.
+  # Saves the `macos-test-nextest` namespace that ordinary merge groups restore.
+  # The instrumented runs on main save only `macos-test-llvm-cov`, and merge
+  # groups never save, so without this job every ordinary group would build its
+  # dependencies cold. It lives in this workflow so the workflow-level env that
+  # rust-cache hashes matches the consumer. It is not part of the gate and never
+  # runs for merge groups, pull requests or tags. Release's own dispatch must not
+  # run it: a warmer failure there would fail release validation.
   macos_plain_cache:
     if: ${{ github.workflow == 'CI' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: macos-15
@@ -381,8 +381,9 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: macos-test
-          key: nextest
+          # rust-cache reads `key` only when `shared-key` is unset, so the
+          # namespace has to go through `shared-key`.
+          shared-key: macos-test-nextest
           save-if: ${{ github.ref == 'refs/heads/main' && runner.environment == 'github-hosted' }}
 
       - name: Install cargo-nextest
@@ -437,14 +438,16 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          # rust-cache never overwrites an existing key, and the key cut before
-          # this job ran instrumented tests holds no llvm-cov-target
+          # rust-cache never overwrites an existing key, and the namespace cut
+          # before this job ran instrumented tests holds no llvm-cov-target
           # dependencies, so every run rebuilt ~400 crates (~6 min). A distinct
-          # key lets main save a cache that includes them. Ordinary merge groups
-          # run plain nextest and restore the `nextest` key that
-          # `macos_plain_cache` saves from main; they hold no llvm-cov-target.
-          shared-key: macos-test
-          key: ${{ inputs.macos_partitions_only && 'nextest' || 'llvm-cov' }}
+          # namespace lets main save a cache that includes them. Ordinary merge
+          # groups run plain nextest and restore the `macos-test-nextest`
+          # namespace that `macos_plain_cache` saves from main; they hold no
+          # llvm-cov-target. This has to go through `shared-key`: rust-cache
+          # reads `key` only when `shared-key` is unset, so a `key` set beside
+          # one is silently inert and both variants collapse into one namespace.
+          shared-key: ${{ inputs.macos_partitions_only && 'macos-test-nextest' || 'macos-test-llvm-cov' }}
           # Only main saves. rust-cache stores dependencies, not workspace
           # crates, so a PR copy (~1 GB) adds nothing over main's and just
           # evicts the main caches every run restores. A self-hosted host never
