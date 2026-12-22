@@ -28,14 +28,15 @@ impl Archive {
     }
 
     pub fn append(&self, row: Row) -> Outcome {
-        self.append_turn(vec![row])[0]
+        self.append_turn(vec![row], || {})[0]
     }
 
     /// A notification can include several prompts and an answer. Share one
     /// lock wait per destination so every row can spool before the hook exits.
-    pub fn append_turn(&self, mut rows: Vec<Row>) -> Vec<Outcome> {
+    /// `saved` runs after the rows are in the spool and before a month is read.
+    pub fn append_turn(&self, mut rows: Vec<Row>, saved: impl FnOnce()) -> Vec<Outcome> {
         let mut outcomes = Vec::with_capacity(rows.len());
-        let mut pending = Vec::new();
+        let mut indices = Vec::with_capacity(rows.len());
         rows.retain_mut(|row| {
             if !self.config.enabled(row) {
                 outcomes.push(Outcome::Disabled);
@@ -46,25 +47,25 @@ impl Archive {
                 return false;
             }
             row.prepare();
-            // A live helper may exit at its deadline while the month is
-            // still being scanned. Make the redacted receipt durable first.
-            pending.push((outcomes.len(), self.spool(row).ok()));
+            indices.push(outcomes.len());
             outcomes.push(Outcome::Failed);
             true
         });
-        let mut indices = pending.into_iter();
+        // A live helper may exit at its deadline while the month is still
+        // being scanned. Save the redacted receipts first.
+        let mut pending = indices.into_iter().zip(self.spool(&mut rows));
+        saved();
+        let mut stored = Vec::new();
         let mut appended = false;
         for group in
             rows.chunk_by(|a, b| a.role == b.role && a.host == b.host && a.ts[..7] == b.ts[..7])
         {
             let result = append_batch(&self.config.dir, group, false, LIVE_WAIT);
-            for ((i, row), (index, receipt)) in group.iter().enumerate().zip(&mut indices) {
+            for ((i, row), (index, receipt)) in group.iter().enumerate().zip(&mut pending) {
                 outcomes[index] = match &result {
                     Ok(written) => {
                         appended = true;
-                        if let Some(receipt) = receipt {
-                            self.remove_receipt(&row.id, &receipt);
-                        }
+                        stored.extend(receipt.map(|receipt| (row.id.as_str(), receipt)));
                         if written[i] {
                             Outcome::Written
                         } else {
@@ -77,6 +78,7 @@ impl Archive {
             }
         }
         if appended {
+            self.remove_receipts(stored.iter().map(|(id, receipt)| (*id, &receipt[..])));
             self.drain_spool();
         }
         outcomes
@@ -88,13 +90,45 @@ impl Archive {
         path.into()
     }
 
-    fn spool(&self, row: &mut Row) -> io::Result<Vec<u8>> {
+    /// The receipt of each row, or `None` for a row that was not saved.
+    fn spool(&self, rows: &mut [Row]) -> Vec<Option<Vec<u8>>> {
+        if rows.is_empty() {
+            return Vec::new();
+        }
         let dir = self.spool_dir();
-        private_dir(&dir)?;
+        // The rows share one lock wait. A wait for each of them could use up
+        // the caller's deadline.
+        let mut lock = None;
+        let ready = private_dir(&dir).is_ok();
+        rows.iter_mut()
+            .map(|row| {
+                ready.then_some(())?;
+                self.save_receipt(&dir, row, &mut lock).ok()
+            })
+            .collect()
+    }
+
+    fn save_receipt(
+        &self,
+        dir: &Path,
+        row: &mut Row,
+        lock: &mut Option<io::Result<Lock>>,
+    ) -> io::Result<Vec<u8>> {
+        let path = dir.join(format!("{}.json", row.id));
+        let receipt = serde_json::to_vec(row)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(&receipt)?;
+        // A new id needs no lock, so other writers cannot delay it.
+        tmp = match tmp.persist_noclobber(&path) {
+            Ok(_) => return Ok(receipt),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => error.file,
+            Err(error) => return Err(error.error),
+        };
         // Serialize replacement and removal without leaving lock files among
         // the spool rows. Preserve the winner when the same id fails twice.
-        let _lock = Lock::on(File::open(&dir)?, LIVE_WAIT)?;
-        let path = dir.join(format!("{}.json", row.id));
+        if let Err(error) = lock.get_or_insert_with(|| spool_lock(dir)) {
+            return Err(error.kind().into());
+        }
         if let Ok(previous) = fs::read(&path)
             && let Ok(old) = serde_json::from_slice::<Row>(&previous)
             && old.id == row.id
@@ -108,21 +142,24 @@ impl Archive {
             *row = old;
             return Ok(previous);
         }
-        let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
-        let receipt = serde_json::to_vec(row)?;
-        tmp.write_all(&receipt)?;
         tmp.persist(path)?;
         Ok(receipt)
     }
 
-    // A concurrent writer can replace the same id with a later final answer.
-    fn remove_receipt(&self, id: &str, receipt: &[u8]) -> bool {
+    /// Remove the receipts of stored rows, and count them. A concurrent writer
+    /// can replace the same id with a later final answer, which stays.
+    fn remove_receipts<'a>(&self, receipts: impl Iterator<Item = (&'a str, &'a [u8])>) -> usize {
         let dir = self.spool_dir();
-        let path = dir.join(format!("{id}.json"));
-        let Ok(_lock) = File::open(dir).and_then(|dir| Lock::on(dir, LIVE_WAIT)) else {
-            return false;
+        let Ok(_lock) = spool_lock(&dir) else {
+            return 0;
         };
-        fs::read(&path).is_ok_and(|current| current == receipt) && fs::remove_file(path).is_ok()
+        receipts
+            .filter(|(id, receipt)| {
+                let path = dir.join(format!("{id}.json"));
+                fs::read(&path).is_ok_and(|current| current == *receipt)
+                    && fs::remove_file(path).is_ok()
+            })
+            .count()
     }
 
     /// Give the next hook a bounded recovery budget, even after a long outage.
@@ -160,13 +197,17 @@ impl Archive {
                 LIVE_WAIT,
             )
             .is_ok()
-                && self.remove_receipt(&row.id, &bytes)
             {
-                drained += 1;
+                drained += self.remove_receipts([(row.id.as_str(), &bytes[..])].into_iter());
             }
         }
         drained
     }
+}
+
+/// Shared by everything that replaces or removes a spooled row.
+fn spool_lock(dir: &Path) -> io::Result<Lock> {
+    Lock::on(File::open(dir)?, LIVE_WAIT)
 }
 
 fn private_dir(path: &Path) -> io::Result<()> {

@@ -261,7 +261,7 @@ fn the_rows_of_one_turn_share_one_wait_for_a_held_spool() {
     let archive = Archive::new(ArchiveConfig::with_dir(tmp.path().join("archive")));
     let start = std::time::Instant::now();
     assert_eq!(
-        archive.append_turn(codex_inputs(20)),
+        archive.append_turn(codex_inputs(20), || {}),
         vec![Outcome::Written; 20]
     );
     // A wait of 50 ms for each row would take at least one second.
@@ -284,7 +284,7 @@ fn a_new_row_is_spooled_while_other_writers_hold_both_locks() {
     fs::write(&month, "").unwrap();
     let locks = (held(&spool), held(&month));
     assert_eq!(
-        archive.append_turn(codex_inputs(2)),
+        archive.append_turn(codex_inputs(2), || {}),
         vec![Outcome::Spooled; 2]
     );
     drop(locks);

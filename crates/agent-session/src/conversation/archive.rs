@@ -4,6 +4,7 @@ use crate::{
 };
 use agent_memory::{Archive, ArchiveConfig, Cls, SessionContext, capture};
 use serde_json::Value;
+use std::io::Write;
 
 fn session(record: &SessionRecord) -> SessionContext {
     let settings = ModelSettings::for_record(record);
@@ -52,6 +53,18 @@ struct ArchiveTurn {
 }
 
 const TURN_FILE: &str = "archive-turn.json";
+
+impl ArchiveTurn {
+    /// Replace the file without a sync, which could use up the time that is
+    /// left for the month. After a power loss the file can be missing or
+    /// empty, and mail then has no turn id.
+    fn save(&self, session: &std::path::Path) -> std::io::Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(session)?;
+        file.write_all(&serde_json::to_vec(self)?)?;
+        file.persist(session.join(TURN_FILE))?;
+        Ok(())
+    }
+}
 
 pub(crate) fn observe(
     context: &CliContext,
@@ -137,15 +150,14 @@ pub(crate) fn observe(
                 provider_session_id: row.provider_session_id.clone(),
                 turn_id: row.turn_id.clone(),
             });
-        // The month scan can outlast this helper. Save the turn that mail joins
-        // before it starts.
-        if let Some(turn) = turn
-            && let Ok(bytes) = serde_json::to_vec(&turn)
-        {
-            let path = crate::session_dir(&context, &id).join(TURN_FILE);
-            let _ = crate::write_private_file(&path, &bytes);
-        }
-        archive.append_turn(rows);
+        // The month scan can outlast this helper, so the turn that mail joins
+        // is saved before it. The rows come first: storage can block on
+        // replacing the turn file, and a row that is not saved is lost.
+        archive.append_turn(rows, || {
+            if let Some(turn) = turn {
+                let _ = turn.save(&crate::session_dir(&context, &id));
+            }
+        });
     });
 }
 
