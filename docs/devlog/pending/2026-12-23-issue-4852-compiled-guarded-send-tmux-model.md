@@ -19,10 +19,11 @@
   the test executable adds no new executable file per fixture. Tests must not
   write through that link: Fixture::wrap_tmux puts a script in front of the
   model instead.
-- The model must survive a kill. A wrapped send always uses up its 500 ms retry
-  window after the paste, and often kills the last pane read. When a kill fell
-  between truncating and writing a counter file, every later read failed. The
-  Python model had the same weakness. State files are now replaced by a rename.
+- The model must survive a kill. A wrapped send uses up its 500 ms retry window
+  after the paste and then kills a pane read that is still running, about once
+  in 110 sends here. When a kill fell between truncating and writing a counter
+  file, every later read failed. The Python model had the same weakness. State
+  files are now replaced by a rename.
 
 ### Evidence
 
