@@ -296,10 +296,12 @@ impl Tracker {
         // followed by end_turn. Never retain the error (it can include URLs).
         if kind == "agent_message_chunk"
             && text(&update["content"], "text").is_some_and(|s| {
-                s.trim()
+                let message = s.trim();
+                message
+                    .strip_prefix("⚠ ")
+                    .unwrap_or(message)
                     .starts_with("agent executor error: generating and executing: request failed:")
-                    && s.trim()
-                        .ends_with("oauth2: token expired and refresh token is not set")
+                    && message.ends_with("oauth2: token expired and refresh token is not set")
             })
         {
             active.executor_failed = true;
@@ -634,7 +636,7 @@ mod tests {
         let (reply, mut result) = oneshot::channel();
         tracker.arm_send(reply);
         tracker.observe(&update("agent_message_chunk", json!({"content":{
-            "type":"text", "text":"The logged failure was agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
+            "type":"text", "text":"The logged failure was ⚠ agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
         }})));
         assert_eq!(result.try_recv().unwrap(), Ok(Confirmation::ProviderWork));
         assert_eq!(

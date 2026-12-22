@@ -95,7 +95,7 @@ fn run_probe(agent_bin: &Path) -> Advertised {
     };
     let refusal = if launch::verify_version(&version).is_err() {
         Some(launch::VERSION_UNSUPPORTED_CODE)
-    } else if super::check_launch_flag(&path, &home, &home, false).is_err() {
+    } else if super::check_launch_flag(&path, &home, &home).is_err() {
         Some(launch::FLAGS_UNVERIFIED_CODE)
     } else {
         None
@@ -140,7 +140,9 @@ mod tests {
 
     #[test]
     fn usable_only_for_a_supported_binary_with_the_launch_flag() {
+        let lock = GlobalStateLock::new();
         let tmp = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set(&lock, "HOME", tmp.path().to_str().unwrap());
         let good = fixture(tmp.path(), "good", GOOD_AGY);
         let newer = fixture(tmp.path(), "newer", &GOOD_AGY.replace("1.5.32", "9.9.9"));
         let older = fixture(tmp.path(), "older", &GOOD_AGY.replace("1.5.32", "1.5.31"));
@@ -168,6 +170,25 @@ mod tests {
         assert_eq!(untrusted.refusal, Some(launch::EXECUTABLE_UNTRUSTED_CODE));
         assert_eq!(untrusted.create(), false);
         assert_eq!(run_probe(&tmp.path().join("missing")).create(), false);
+
+        let login = tmp
+            .path()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token");
+        crate::write_private_file(
+            &login,
+            br#"{"token":{"access_token":"fixture","expiry":"2099-01-01T00:00:00Z"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run_probe(&good).refusal,
+            Some(launch::FLAGS_UNVERIFIED_CODE)
+        );
+        let isolated = fixture(
+            tmp.path(),
+            "isolated",
+            &GOOD_AGY.replace("--stdio", "--process-per-session x\n  --stdio"),
+        );
+        assert_eq!(run_probe(&isolated).create(), true);
     }
 
     #[test]
@@ -201,6 +222,7 @@ mod tests {
     async fn advertised_follows_the_pinned_agy_binary() {
         let lock = GlobalStateLock::new();
         let tmp = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set(&lock, "HOME", tmp.path().to_str().unwrap());
         let good = fixture(tmp.path(), "good", GOOD_AGY);
         let bad = fixture(tmp.path(), "bad", "exit 1");
         let _env = EnvGuard::set(&lock, "AGENT_SESSION_AGY_BIN", good.to_str().unwrap());

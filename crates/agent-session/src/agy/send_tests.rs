@@ -35,7 +35,7 @@ while IFS= read -r line; do
       printf '%s\n' "$line" >> prompts
       [ -f silent ] && continue
       if [ -f executor-error ]; then
-        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk","messageId":"fixture","content":{"type":"text","text":"\n\nagent executor error: generating and executing: request failed: synthetic request: oauth2: token expired and refresh token is not set\n\n"}}}}'
+        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk","messageId":"fixture","content":{"type":"text","text":"\n\n⚠ agent executor error: generating and executing: request failed: synthetic request: oauth2: token expired and refresh token is not set"}}}}'
         printf '%s\n' '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"end_turn"}}'
         continue
       fi

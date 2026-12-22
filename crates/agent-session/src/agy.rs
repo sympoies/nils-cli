@@ -158,14 +158,9 @@ fn installed_version(path: &Path, cwd: &Path, home: &Path) -> Result<String, Cli
     }
 }
 
-/// The launch runs `acp --stdio`; refuse an agy whose `acp` help does not
-/// list the flag. agy prints help on stderr.
-fn check_launch_flag(
-    path: &Path,
-    cwd: &Path,
-    home: &Path,
-    separate_worker: bool,
-) -> Result<(), CliError> {
+/// Check the flags needed by this login for both preview and launch.
+/// agy prints help on stderr.
+fn check_launch_flag(path: &Path, cwd: &Path, home: &Path) -> Result<(), CliError> {
     let mut command = child_command(path, cwd, home);
     command.args(["acp", "--help"]);
     let output =
@@ -182,7 +177,7 @@ fn check_launch_flag(
     };
     if output.status.success()
         && lists_flag(launch::LAUNCH_FLAG)
-        && (!separate_worker || lists_flag("--process-per-session"))
+        && (account::access_expiry(home).is_none() || lists_flag("--process-per-session"))
     {
         Ok(())
     } else {
@@ -293,12 +288,7 @@ pub(super) fn configure(
     launch::verify_binary(&agent_bin, workspace)?;
     let version = installed_version(&agent_bin, cwd, &home)?;
     launch::verify_version(&version)?;
-    check_launch_flag(
-        &agent_bin,
-        cwd,
-        &home,
-        account::access_expiry(&home).is_some(),
-    )?;
+    check_launch_flag(&agent_bin, cwd, &home)?;
     if binary_identity(&agent_bin)? != binary {
         return Err(launch::executable_unavailable());
     }
