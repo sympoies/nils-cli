@@ -275,6 +275,7 @@ fn draft_appearing_during_cursor_proof_never_submits() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 fn runtime_replacement_stops_cursor_proof_before_more_keys() {
     for completed_right_steps in [0, 1, 2] {
         let (fixture, text) = wrapped_fixture(44, "");

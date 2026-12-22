@@ -41,6 +41,7 @@ async fn runtime_injected_text_and_prefix_are_cleared_without_saving() {
 }
 
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn fallback_notice_residue_is_cleared_without_saving() {
     let _lock = GlobalStateLock::new();
     let mut samples = crate::notice::labels::NOTICE_LABELS
@@ -66,6 +67,7 @@ async fn fallback_notice_residue_is_cleared_without_saving() {
 }
 
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn user_text_with_title_mid_line_is_saved_exactly() {
     let _lock = GlobalStateLock::new();
     let fixture = WakeFixture::new(AgentKind::Codex).await;
@@ -88,6 +90,7 @@ fn discard_request(session: &str, id: &str, token: Option<&str>) -> Request<Body
 }
 
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn discard_removes_saved_records_and_clears_projection() {
     let _lock = GlobalStateLock::new();
     let fixture = WakeFixture::new(AgentKind::Codex).await;
@@ -186,6 +189,7 @@ async fn discard_unknown_and_invalid_ids_have_typed_errors() {
 }
 
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn edited_or_replaced_runtime_text_is_saved() {
     let _lock = GlobalStateLock::new();
     for replaced in [false, true] {

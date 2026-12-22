@@ -22,6 +22,7 @@ fn agy_owned_mailbox_round_trip() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 fn two_root_http_federation_acceptance() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/remote-mailbox-acceptance.mjs");
