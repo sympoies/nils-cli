@@ -96,7 +96,7 @@ pub(crate) enum HistoryPart {
     },
 }
 
-pub(super) fn correlate_tool_status(
+pub(in crate::provider_history) fn correlate_tool_status(
     messages: &mut [super::HistoryMessage],
     extra_results: &[HistoryPart],
 ) {
@@ -498,13 +498,21 @@ pub(in crate::provider_history) fn push_tool_call(
     }
     let name = bounded_name(name);
     let source = question_source(&name);
-    let parsed_input = input.map(parse_json_string).unwrap_or(Value::Null);
-    let summary = bounded_summary(&parsed_input);
-    let owner_input_summary = owner_sibling(
-        &summary,
-        &owner_input_summary(&parsed_input),
-        MAX_PART_SUMMARY_CHARS,
-    );
+    let parsed_input = input
+        .map(parse_json_string)
+        .filter(|value| !value.is_null());
+    let (summary, owner_input_summary) = parsed_input
+        .as_ref()
+        .map(|value| {
+            let summary = bounded_summary(value);
+            let owner = owner_sibling(
+                &summary,
+                &owner_input_summary(value),
+                MAX_PART_SUMMARY_CHARS,
+            );
+            (summary, owner)
+        })
+        .unwrap_or_default();
     parts.push(HistoryPart::ToolCall {
         id: id.to_string(),
         call_id: call_id.clone(),
@@ -519,15 +527,11 @@ pub(in crate::provider_history) fn push_tool_call(
         ended_at: None,
     });
     if let Some(source) = source.filter(|_| parts.len() < MAX_PARTS_PER_MESSAGE) {
-        let text = input
-            .map(parse_json_string)
-            .as_ref()
-            .and_then(question_text)
-            .map(|value| {
-                let masked = truncate(&redact_text(&value), MAX_QUESTION_CHARS);
-                let owner = owner_sibling(&masked, &owner_text(&value), MAX_QUESTION_CHARS);
-                (masked, owner)
-            });
+        let text = parsed_input.as_ref().and_then(question_text).map(|value| {
+            let masked = truncate(&redact_text(&value), MAX_QUESTION_CHARS);
+            let owner = owner_sibling(&masked, &owner_text(&value), MAX_QUESTION_CHARS);
+            (masked, owner)
+        });
         parts.push(HistoryPart::Question {
             id: id.to_string(),
             timestamp: timestamp.map(str::to_string),
@@ -538,7 +542,7 @@ pub(in crate::provider_history) fn push_tool_call(
     }
 }
 
-fn push_tool_result(
+pub(in crate::provider_history) fn push_tool_result(
     output: Option<&Value>,
     is_error: bool,
     id: &str,
