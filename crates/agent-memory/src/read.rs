@@ -47,14 +47,18 @@ fn field<'a>(row: &'a Value, key: &str) -> &'a str {
     row.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
+fn incomplete(row: &Value) -> bool {
+    row.get("incomplete").and_then(Value::as_bool) == Some(true)
+}
+
 /// `(ts, host)` ascending: the earliest, then the smaller host.
 fn earliest_key(row: &Value) -> (&str, &str) {
     (field(row, "ts"), field(row, "host"))
 }
 
 /// One record per `id`: the first row for `human`, `peer` and `notice`; for
-/// `final`, the non-empty row with the latest `ts` (or the earliest row when
-/// every one is empty). Records keep the order their ids first appeared in.
+/// `final`, the non-empty row with the latest `ts`, where a complete row comes
+/// before an incomplete one (or the earliest row when every one is empty). Records keep the order their ids first appeared in.
 pub fn select_records(rows: Vec<Value>) -> Vec<Value> {
     let mut order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, Vec<Value>> = HashMap::new();
@@ -80,7 +84,11 @@ pub fn select_records(rows: Vec<Value>) -> Vec<Value> {
                 .min_by(|(ai, a), (bi, b)| {
                     let (ats, ahost) = earliest_key(a);
                     let (bts, bhost) = earliest_key(b);
-                    bts.cmp(ats).then(ahost.cmp(bhost)).then(ai.cmp(bi))
+                    incomplete(a)
+                        .cmp(&incomplete(b))
+                        .then(bts.cmp(ats))
+                        .then(ahost.cmp(bhost))
+                        .then(ai.cmp(bi))
                 });
             with_text.map(|(index, _)| index)
         } else {

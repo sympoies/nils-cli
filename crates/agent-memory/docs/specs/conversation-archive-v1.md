@@ -50,6 +50,10 @@ Optional fields:
   `data` key, a `data:` URI, or base64 content) is invalid.
 - `truncated`: `true` when `text` was cut at the 1 MiB per-row cap. The cut
   falls on a UTF-8 character boundary at or below 1,048,576 bytes.
+- `incomplete`: `true` on a `final` row whose turn never ended. The session
+  stopped while the turn ran, and `text` is the last text the agent wrote in
+  it. The field is absent on every other row. A turn that stopped before the
+  agent wrote any text has no `final` row.
 
 ### Classes
 
@@ -191,8 +195,9 @@ Readers treat rows with the same `id` as one record:
 
 - `human`, `peer`, `notice`: the first row wins, by earliest `ts`, then
   lexicographically smaller `host`, then file order.
-- `final`: the winner is the row with non-empty `text` and the latest `ts`
-  (same tie-breaks). If every row is empty, the earliest wins. This keeps the
+- `final`: only rows with non-empty `text` compete. A row without `incomplete`
+  wins over one with it, then the latest `ts` wins (same tie-breaks). If every
+  row is empty, the earliest wins. This keeps the
   real answer after a blocking Stop hook produces a second Stop with the same
   `prompt_id`, or after an empty interrupt row.
 
@@ -212,6 +217,12 @@ a copy that landed in an adjacent month never counts twice.
 
 The `.lock` file is the per-month exclusive lock (see [Appending](#appending)).
 It holds no rows and readers ignore it.
+
+A month is one of the two row files: `.jsonl` while it is open and `.jsonl.zst`
+after its [close](#monthly-close). A copy to another host takes only these two
+kinds. It leaves out `.lock` files, hidden temporary files (`.tmp*`), which a
+close or a late row creates in the role directory, and the
+[spool](#fail-open), whose rows reach a month file later.
 
 - The month comes from the row's UTC `ts`.
 - Directories are mode `0700` and files are mode `0600`.
@@ -247,6 +258,24 @@ idempotent.
 
 A reader skips a final line that does not parse as JSON. Any other unparsable
 line is a corrupt row: it is skipped and reported, and does not stop the read.
+
+Files change while they are read, and a reader takes no lock:
+
+- An open month grows, and its rows are not in `ts` order, because an import
+  adds older turns later. A partial last line can also be cut off before the
+  next append. A copy that only adds bytes must therefore stop at the last
+  `\n`.
+- A closed month can gain frames. When the last frame is cut off, the rows
+  before it are valid, and the next read finds the rest.
+- During a close both files exist for a moment, and they stay if the close is
+  killed there. A reader reads both, because equal ids collapse. When a listed
+  `.jsonl` is gone, the reader opens the `.jsonl.zst` of the same month.
+
+[sample-month.jsonl](fixtures/conversation-archive-v1/sample-month.jsonl) is a
+made-up month from the real writer: all three harnesses, imported and
+reconciled rows, an interrupted turn that was answered later (two rows with one
+id) and an incomplete turn. After a format change, renew it with
+`UPDATE_ARCHIVE_SAMPLE=1 cargo test -p nils-agent-memory --test sample_month`.
 
 ## Redaction
 

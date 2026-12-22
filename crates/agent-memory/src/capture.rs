@@ -169,6 +169,7 @@ impl Builder<'_> {
             stop_reason: None,
             images: None,
             truncated: None,
+            incomplete: None,
         }
     }
 
