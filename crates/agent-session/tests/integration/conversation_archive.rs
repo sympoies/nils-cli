@@ -609,4 +609,10 @@ fn large_month_keeps_the_row_on_append_or_in_the_spool() {
         month.metadata().unwrap().len() > before || spooled == 1,
         "a deadline must not drop the row"
     );
+    let turn = Path::new(&session.state_arg)
+        .join("sessions")
+        .join(&session.id)
+        .join("archive-turn.json");
+    let turn: Value = serde_json::from_slice(&fs::read(turn).unwrap()).unwrap();
+    assert_eq!(turn["turn_id"], "t", "mail must join the running turn");
 }

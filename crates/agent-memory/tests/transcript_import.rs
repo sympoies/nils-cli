@@ -196,6 +196,26 @@ fn import_routes_rows_by_role_and_utc_month_and_is_idempotent() {
 }
 
 #[test]
+fn import_waits_for_a_month_lock_that_live_capture_holds_briefly() {
+    let dir = TempDir::new().unwrap();
+    let role = dir.path().join("builder");
+    fs::create_dir_all(&role).unwrap();
+    let lock = fs::File::create(role.join("2026-12.host-a.lock")).unwrap();
+    lock.lock().unwrap();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(lock);
+    });
+    let sources = [claude_source(
+        &["claude-main.jsonl", "claude-rotated.jsonl"],
+        Some(owner()),
+    )];
+    let report = import(&sources, &options(&dir, false));
+    holder.join().unwrap();
+    assert_eq!(report.unwrap().total_written(), 7);
+}
+
+#[test]
 fn import_does_not_append_turns_live_capture_already_wrote() {
     let dir = TempDir::new().unwrap();
     let live = dir.path().join("builder/2026-12.host-a.jsonl");
