@@ -24,8 +24,16 @@
 
 - With 0.35, 0.7 and 1.05 seconds added to each Python start, 40, 45 and 56 of
   the 59 affected agent-session tests failed on Linux; 58 passed without the
-  delay. A randomized comparison of the old and new models over about 21,000
-  tmux commands covered output, exit status and state files.
+  delay. With 1.05 seconds, the 20 affected guarded_send tests all failed
+  before this change and all pass after it.
+- A randomized comparison of the old and new models found no difference in
+  output, exit status or state files over 38,423 tmux commands.
+- Side by side at 8 threads each on a loaded Linux host, the 283 tests took 105
+  instead of 154 seconds; the median test went from 1.96 to 1.07 seconds and
+  p90 from 10.47 to 5.30. One wrapped send starts about 51 programs instead of
+  163.
+- These are Linux results. The macOS merge checks have to confirm the effect
+  there.
 
 ### Links
 
