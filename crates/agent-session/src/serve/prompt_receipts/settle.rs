@@ -441,6 +441,20 @@ fn idle_long_enough(
     now.duration_since(dispatch.max(idle)) >= jiff::SignedDuration::from_secs(IDLE_SECONDS)
 }
 
+fn refuse_not_delivered(
+    context: &CliContext,
+    mut result: ResultRecord,
+) -> Result<ResultRecord, CliError> {
+    result.receipt.outcome = Outcome::Refused;
+    result.receipt.code = Some("prompt-not-delivered".into());
+    result.receipt.confirmation_diagnostic = None;
+    result.receipt.composer_cleanup = None;
+    result.receipt.observation = None;
+    result.status = 409;
+    result.agy_baseline = None;
+    store::finish_at(&store::path(context, &result.receipt), &result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,18 +470,4 @@ mod tests {
         assert!(idle_long_enough(ready, older, later));
         assert!(idle_long_enough(ready, later, older));
     }
-}
-
-fn refuse_not_delivered(
-    context: &CliContext,
-    mut result: ResultRecord,
-) -> Result<ResultRecord, CliError> {
-    result.receipt.outcome = Outcome::Refused;
-    result.receipt.code = Some("prompt-not-delivered".into());
-    result.receipt.confirmation_diagnostic = None;
-    result.receipt.composer_cleanup = None;
-    result.receipt.observation = None;
-    result.status = 409;
-    result.agy_baseline = None;
-    store::finish_at(&store::path(context, &result.receipt), &result)
 }
