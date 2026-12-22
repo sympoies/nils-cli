@@ -202,6 +202,13 @@ fn macos_survivor_uses_the_executable_and_ignores_launch_text() {
     fs::create_dir_all(&bin).unwrap();
     let executable = bin.join("helper");
     fs::copy("/bin/sleep", &executable).unwrap();
+    // macOS ends a copied system binary at launch unless it is signed again.
+    let signed = ProcessCommand::new("/usr/bin/codesign")
+        .args(["-f", "-s", "-"])
+        .arg(&executable)
+        .status()
+        .unwrap();
+    assert!(signed.success(), "codesign failed: {signed}");
     let mut child = ProcessCommand::new(&executable)
         .arg0("private-launch-label")
         .arg("10")
