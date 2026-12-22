@@ -625,11 +625,10 @@ fn large_month_keeps_the_row_on_append_or_in_the_spool() {
     assert_eq!(turn["turn_id"], "t", "mail must join the running turn");
 }
 
+/// Build the shim for slow storage. `LD_PRELOAD` takes the returned path.
 #[cfg(target_os = "linux")]
-#[test]
-fn a_slow_turn_write_does_not_lose_the_row() {
-    let session = start("claude");
-    let shim = session.tmp.path().join("slow-sync.so");
+fn slow_storage(dir: &Path) -> String {
+    let shim = dir.join("slow-sync.so");
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/integration/conversation_archive/slow_sync_shim.c");
     let compiled = std::process::Command::new("cc")
@@ -644,8 +643,16 @@ fn a_slow_turn_write_does_not_lose_the_row() {
         "{}",
         String::from_utf8_lossy(&compiled.stderr)
     );
+    shim.into_os_string().into_string().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slow_turn_write_does_not_lose_the_row() {
+    let session = start("claude");
+    let shim = slow_storage(session.tmp.path());
     let event = json!({"hook_event_name":"UserPromptSubmit","session_id":session.provider_id,"prompt_id":"t","prompt":"synthetic"});
-    let output = session.archive_hook("claude", &event, &[("LD_PRELOAD", shim.to_str().unwrap())]);
+    let output = session.archive_hook("claude", &event, &[("LD_PRELOAD", &shim)]);
     assert_eq!(output.code, 0);
     assert_eq!(
         session.rows().len().max(session.spooled()),
@@ -661,5 +668,28 @@ fn a_slow_turn_write_does_not_lose_the_row() {
             .mode()
             & 0o777,
         0o600
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_blocked_turn_file_does_not_lose_the_row() {
+    let session = start("claude");
+    let shim = slow_storage(session.tmp.path());
+    let event = json!({"hook_event_name":"UserPromptSubmit","session_id":session.provider_id,"prompt_id":"t","prompt":"synthetic"});
+    let output = session.archive_hook(
+        "claude",
+        &event,
+        &[("LD_PRELOAD", &shim), ("SLOW_SESSION_FILES", "1")],
+    );
+    assert_eq!(output.code, 0);
+    assert!(
+        !session.turn_file().exists(),
+        "the shim did not delay the turn file"
+    );
+    assert_eq!(
+        session.rows().len().max(session.spooled()),
+        1,
+        "the row must be saved before the turn file"
     );
 }
