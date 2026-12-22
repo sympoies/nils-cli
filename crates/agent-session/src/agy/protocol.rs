@@ -16,7 +16,7 @@ const ACP_VERSION: u64 = 1;
 const FRAME_LIMIT: u64 = 64 * 1024;
 
 mod login;
-pub(super) use login::Login;
+pub(super) use login::{Login, expired as login_expired};
 
 pub(super) fn provider_unavailable() -> CliError {
     CliError::runtime(

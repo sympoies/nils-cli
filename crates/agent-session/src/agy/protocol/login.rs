@@ -18,7 +18,7 @@ pub(in crate::agy) struct Login<'a> {
     loaded: Timestamp,
 }
 
-fn expired() -> CliError {
+pub(in crate::agy) fn expired() -> CliError {
     CliError::unavailable(
         "agy-login-expired",
         "agy requires a renewed access-only login",

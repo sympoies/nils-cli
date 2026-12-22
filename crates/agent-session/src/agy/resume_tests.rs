@@ -139,6 +139,22 @@ fn refusal(result: Result<(), CliError>) -> (String, Value) {
 }
 
 #[test]
+fn start_reports_an_expired_access_only_login_before_spawning_agy() {
+    let h = harness_with(PROVIDER);
+    let login = h
+        .home()
+        .join(".gemini/antigravity-cli/antigravity-oauth-token");
+    crate::write_private_file(
+        &login,
+        br#"{"token":{"access_token":"fixture","expiry":"2000-01-01T00:00:00Z"}}"#,
+    )
+    .unwrap();
+    let err = h.start_idle_outcome(ID).unwrap_err();
+    assert_eq!(err.code(), "agy-login-expired");
+    assert!(!h.root.join("methods.log").exists());
+}
+
+#[test]
 fn refreshed_access_only_login_reloads_before_the_next_prompt() {
     let h = harness_with(PROVIDER);
     let login = h
@@ -152,7 +168,7 @@ fn refreshed_access_only_login_reloads_before_the_next_prompt() {
     install("2097-01-01T00:00:00Z");
     h.start_with(ID, &[]);
     h.wait_file("effects");
-    h.wait_phase(ID, "waiting");
+    let launch = h.wait_phase(ID, "waiting");
     h.touch("rotated");
     let key = ["--idempotency-key", "renewed"];
     install("2000-01-01T00:00:00Z");
@@ -161,6 +177,9 @@ fn refreshed_access_only_login_reloads_before_the_next_prompt() {
     assert_eq!(err.details().unwrap()["dispatched"], false);
     install("2099-01-01T00:00:00Z");
     super::send_tests::send(&h, ID, "next", &key).unwrap();
+    let finished = h.wait_next_result(ID, &launch);
+    assert_eq!(finished["phase"], "waiting");
+    assert_eq!(finished["last_turn"]["outcome"], "completed");
     assert_eq!(
         fs::read_to_string(h.root.join("effects")).unwrap(),
         "100\n101\n"

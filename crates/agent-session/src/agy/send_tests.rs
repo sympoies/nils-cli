@@ -106,18 +106,8 @@ fn expired_executor_message_after_launch_does_not_confirm_submission() {
     assert_eq!(code, "agy-no-provider-work");
     assert_eq!(details["dispatched"], true);
     assert_eq!(details["submitted"], Value::Null);
-    // The sender holds the record lock until it has the receipt. Wait for
-    // projection of this turn, not the launch's still-visible waiting state.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let last = h.turn_state(id)["last_turn"].clone();
-        if last.is_object() && last["provider_turn_id"] != launch["last_turn"]["provider_turn_id"] {
-            assert_eq!(last["outcome"], "failed");
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "{last}");
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    let finished = h.wait_next_result(id, &launch);
+    assert_eq!(finished["last_turn"]["outcome"], "failed");
     assert!(send(&h, id, "follow-up", &key).is_err());
     assert_eq!(prompts(&h), 2);
 }

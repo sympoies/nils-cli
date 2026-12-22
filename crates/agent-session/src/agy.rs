@@ -618,6 +618,7 @@ fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliEr
         b"agy-acp-provider-unavailable" => Some(protocol::provider_unavailable()),
         b"agy-acp-invalid-frame" => Some(protocol::invalid_frame()),
         b"agy-not-logged-in" => Some(protocol::not_logged_in()),
+        b"agy-login-expired" => Some(protocol::login_expired()),
         b"agy-acp-identity-unverified" => Some(protocol::identity_unverified()),
         b"agy-acp-permission-unverified" => Some(protocol::permission_unverified()),
         b"agy-initial-prompt-unavailable" => Some(protocol::prompt_unavailable()),
