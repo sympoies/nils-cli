@@ -6255,29 +6255,29 @@ fn local_input_ownership_rejects_expiry_and_runtime_replacement() {
     ));
     drop(replacement);
 
-    let valid = write_manual_input_marker(&context, &record, &launch, fresh);
-    let wrong_thread = json!({
-        "id": 2,
-        "method": "turn/start",
-        "params": { "threadId": "thread-b", "input": [] }
-    });
+    let mut valid = write_manual_input_marker(&context, &record, &launch, fresh);
+    let mut wrong_thread = turn.clone();
+    wrong_thread["params"]["threadId"] = json!("thread-b");
     assert!(matches!(
         gate(&wrong_thread),
         Err(TuiMutationRejection::ManualMarkerThreadMismatch)
     ));
     assert!(manual_input_section_path(&context, &record).exists());
-    let malformed = json!({
-        "id": 3,
-        "method": "turn/start",
-        "params": { "threadId": "thread-a" }
-    });
+    let mut malformed = turn.clone();
+    malformed["params"] = json!({ "threadId": "thread-a" });
     assert!(matches!(
         gate(&malformed),
         Err(TuiMutationRejection::TurnRequestInvalid)
     ));
     assert!(manual_input_section_path(&context, &record).exists());
     drop(gate(&turn).unwrap());
+    // Holder gone: a sender that died leaves its marker file on disk but
+    // releases the lease lock, and the production gate must admit the turn
+    // instead of holding it behind the dead manual-input section.
+    valid.cleanup_on_drop = false;
     drop(valid);
+    assert!(manual_input_section_path(&context, &record).exists());
+    assert!(gate(&turn).is_ok());
 }
 
 #[test]

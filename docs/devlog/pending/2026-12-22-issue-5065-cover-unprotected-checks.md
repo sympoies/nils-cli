@@ -19,8 +19,10 @@
 
 - Red demonstrations for all four checks captured locally (merge proceeded,
   freeze closed, expired marker accepted while the check was disabled), then
-  restored; targeted tests and the local-fast checks entrypoint pass on the PR
-  branch.
+  restored; a review-repair demonstration additionally flipped the marker
+  gate's holder-gone admit-the-turn branch to a refusal and showed the new
+  admission assertion fail, then restored it; targeted tests and the
+  local-fast checks entrypoint pass on the PR branch.
 
 ### Links
 
