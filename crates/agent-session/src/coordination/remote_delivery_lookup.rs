@@ -57,7 +57,7 @@ pub(crate) fn delivery(
 
 /// Project only the wake covering this authorized message. A newer attempt
 /// may belong to a different sender, even on the same recipient incarnation.
-fn wake_status(
+pub(super) fn wake_status(
     context: &CliContext,
     registry: &Registry,
     message: &StoredMessage,

@@ -14,6 +14,8 @@ mod delivery_notice;
 pub(crate) use delivery_notice::State as NoticeState;
 #[path = "remote_delivery_lookup.rs"]
 mod delivery_lookup;
+#[path = "remote_wake_status.rs"]
+pub(crate) mod wake_status;
 pub(crate) use delivery_lookup::delivery;
 #[path = "remote_send_label.rs"]
 mod send_label;

@@ -526,7 +526,8 @@ with `agy-bridge-unavailable`. A terminal response with no agent work
 reports `attempt_unknown` and `agy-no-provider-work`. Inspect the recipient
 and outstanding mail before sending any new instruction. Never replay
 an uncertain generation. The outer mailbox state independently records
-whether the body was read.
+whether the body was read. For cross-host lookups see the
+[federated wake status contract](coordination-federation-v1.md#wake-status).
 
 The private persisted receipt retains a content-free compatibility
 `message_id` that encodes only its recipient-key digest and generation. This
