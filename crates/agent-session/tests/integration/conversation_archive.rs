@@ -123,6 +123,43 @@ impl Session {
         )
     }
 
+    /// The helper call that agent-hook makes for the archive alone.
+    fn archive_hook(&self, agent: &str, payload: &Value, envs: &[(&str, &str)]) -> CmdOutput {
+        let options = super::hermetic_provider_options(self.tmp.path())
+            .with_env("AGENT_SESSION_ID", &self.id)
+            .with_env("AGENT_SESSION_RUNTIME_ID", &self.runtime_id)
+            .with_env("AGENT_SESSION_STATE_DIR", &self.state_arg)
+            .with_env("AGENT_SESSION_ARCHIVE_DIR", self.archive.to_str().unwrap())
+            .with_envs(envs)
+            .with_stdin_str(&payload.to_string());
+        run_resolved(
+            "agent-session",
+            &[
+                "activity",
+                "hook",
+                "--agent",
+                agent,
+                "--event",
+                "ConversationArchive",
+            ],
+            &options,
+        )
+    }
+
+    fn spooled(&self) -> usize {
+        fs::read_dir(self.tmp.path().join("archive.spool"))
+            .into_iter()
+            .flatten()
+            .count()
+    }
+
+    fn turn_file(&self) -> PathBuf {
+        Path::new(&self.state_arg)
+            .join("sessions")
+            .join(&self.id)
+            .join("archive-turn.json")
+    }
+
     fn rows(&self) -> Vec<Value> {
         let mut rows = Vec::new();
         collect(&self.archive, &mut rows);
@@ -579,40 +616,50 @@ fn large_month_keeps_the_row_on_append_or_in_the_spool() {
     let before = month.metadata().unwrap().len();
     drop(lock);
     let event = json!({"hook_event_name":"UserPromptSubmit","session_id":session.provider_id,"prompt_id":"t","prompt":"synthetic"});
-    let options = super::hermetic_provider_options(session.tmp.path())
-        .with_env("AGENT_SESSION_ID", &session.id)
-        .with_env("AGENT_SESSION_RUNTIME_ID", &session.runtime_id)
-        .with_env("AGENT_SESSION_STATE_DIR", &session.state_arg)
-        .with_env(
-            "AGENT_SESSION_ARCHIVE_DIR",
-            session.archive.to_str().unwrap(),
-        )
-        .with_stdin_str(&event.to_string());
-    let output = run_resolved(
-        "agent-session",
-        &[
-            "activity",
-            "hook",
-            "--agent",
-            "claude",
-            "--event",
-            "ConversationArchive",
-        ],
-        &options,
-    );
-    assert_eq!(output.code, 0);
-    let spooled = fs::read_dir(session.tmp.path().join("archive.spool"))
-        .into_iter()
-        .flatten()
-        .count();
+    assert_eq!(session.archive_hook("claude", &event, &[]).code, 0);
     assert!(
-        month.metadata().unwrap().len() > before || spooled == 1,
+        month.metadata().unwrap().len() > before || session.spooled() == 1,
         "a deadline must not drop the row"
     );
-    let turn = Path::new(&session.state_arg)
-        .join("sessions")
-        .join(&session.id)
-        .join("archive-turn.json");
-    let turn: Value = serde_json::from_slice(&fs::read(turn).unwrap()).unwrap();
+    let turn: Value = serde_json::from_slice(&fs::read(session.turn_file()).unwrap()).unwrap();
     assert_eq!(turn["turn_id"], "t", "mail must join the running turn");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slow_turn_write_does_not_lose_the_row() {
+    let session = start("claude");
+    let shim = session.tmp.path().join("slow-sync.so");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/integration/conversation_archive/slow_sync_shim.c");
+    let compiled = std::process::Command::new("cc")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .args(["-shared", "-fPIC", "-o"])
+        .args([&shim, &source])
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let event = json!({"hook_event_name":"UserPromptSubmit","session_id":session.provider_id,"prompt_id":"t","prompt":"synthetic"});
+    let output = session.archive_hook("claude", &event, &[("LD_PRELOAD", shim.to_str().unwrap())]);
+    assert_eq!(output.code, 0);
+    assert_eq!(
+        session.rows().len().max(session.spooled()),
+        1,
+        "slow storage must not drop the row"
+    );
+    let turn: Value = serde_json::from_slice(&fs::read(session.turn_file()).unwrap()).unwrap();
+    assert_eq!(turn["turn_id"], "t");
+    assert_eq!(
+        fs::metadata(session.turn_file())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
 }
