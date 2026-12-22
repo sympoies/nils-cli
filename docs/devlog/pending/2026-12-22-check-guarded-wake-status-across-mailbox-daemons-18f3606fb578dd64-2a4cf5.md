@@ -14,7 +14,8 @@
 ### Evidence
 
 - The two-daemon mailbox fixture checked matching identities, uniform denials,
-  an unsupported relay and a no-work wake.
+  an unsupported relay, untrusted detail and the transition from a no-work
+  wake to a drained mailbox.
 
 ### Links
 

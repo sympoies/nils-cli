@@ -58,6 +58,7 @@ fn checked(wake: &Value) -> Option<Value> {
         | (
             "attempt_unknown",
             "agy-no-provider-work"
+            | "mailbox-drained"
             | "submission-outcome-unknown"
             | "notification-attempt-deadline-exceeded"
             | "recipient-runtime-unavailable",

@@ -158,6 +158,7 @@ const relay = createServer(async (req, res) => {
       const projection = await result.json();
       if (statusMode === 'foreign') projection.from.session_incarnation = 'another';
       if (statusMode === 'untrusted') projection.wake.reason = 'private-content';
+      if (statusMode === 'untrusted-detail') projection.wake.detail = 'private-content';
       return respond(result.status, projection);
     }
     assert.equal(url.pathname, '/api/coordination/relay/v1');
@@ -282,11 +283,12 @@ try {
   // A later prompt that receives only end_turn has no evidence of provider work.
   const ignored = await cli(dispatcher, ['message', 'send', '--from', dispatcher.id, '--to', worker.id,
     '--to-machine', worker.machine, '--body-file', bodyFile, '--idempotency-key', 'fixture-empty-turn']);
-  const receipt = await until(() => {
+  const settledWake = () => {
     const registry = JSON.parse(readFileSync(join(worker.root, 'coordination', 'registry.json'), 'utf8'));
     return Object.values(registry.notifications).find(entry =>
       entry.attempted_message_ids?.includes(ignored.message_id) && entry.state !== 'attempting');
-  }, 'wake settlement');
+  };
+  const receipt = await until(settledWake, 'wake settlement');
   assert.equal(receipt.state, 'attempt_unknown');
   assert.equal(receipt.last_reason, 'agy-no-provider-work');
   assert.match(wake, /message show --session .* --message MESSAGE_ID/);
@@ -320,6 +322,13 @@ try {
     assert.deepEqual(result.wake, { state: 'unavailable', detail: null,
       reason: statusMode === 'unsupported' ? 'wake-status-unsupported' : 'wake-status-unavailable' });
   }
+  statusMode = 'untrusted-detail';
+  assert.deepEqual((await lookup()).wake, status.wake);
+  statusMode = 'normal';
+  const drained = await cli(worker, ['message', 'show', '--session', worker.id, '--message', ignored.message_id]);
+  assert.equal(drained.state, 'read');
+  await until(() => settledWake()?.last_reason === 'mailbox-drained', 'recipient drain settlement');
+  assert.deepEqual((await lookup()).wake, { state: 'attempt_unknown', reason: 'mailbox-drained', detail: null });
   assert.equal(readFileSync(prompts, 'utf8').trim().split('\n').length, 3);
   console.log('agy mailbox fixture passed: owned discovery, new ACP turn, inbound read, outbound report, list activity');
 } catch (error) {
