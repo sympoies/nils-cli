@@ -76,6 +76,25 @@ impl Host {
         fs::write(dir.join("session.json"), record.to_string()).unwrap();
     }
 
+    /// The history entry that `archive` keeps after it deletes a session.
+    fn deleted(&self, id: &str, role: Option<&str>, provider: &str, profile: Option<&str>) {
+        const TIME: &str = "2026-12-01T00:00:00Z";
+        let dir = self.path("state/history/archives");
+        fs::create_dir_all(&dir).unwrap();
+        let history = format!("h-{}", hex(&format!("{provider}{profile:?}")));
+        let mut entry = json!({
+            "schema_version": "agent-session.history-archive.v1", "history_id": history,
+            "provider": "claude", "provider_session_id": provider, "session_id": id,
+            "cwd": "/fixture/work", "created_at": TIME, "updated_at": TIME, "archived_at": TIME,
+        });
+        for (key, value) in [("role", role), ("agent_profile", profile)] {
+            if let Some(value) = value {
+                entry[key] = value.into();
+            }
+        }
+        fs::write(dir.join(format!("{history}.json")), entry.to_string()).unwrap();
+    }
+
     fn claude(&self, project: &str, id: &str, name: &str) -> PathBuf {
         self.install(
             &format!("home/.claude/projects/{project}/{id}.jsonl"),
@@ -482,14 +501,58 @@ fn a_cleared_conversation_still_belongs_to_its_session() {
 
 #[test]
 fn conflicting_owners_are_not_resolved_by_guessing() {
+    let refused = |host: &Host| {
+        host.claude("work", "prov-claude-1", "claude-main.jsonl");
+        let report = host.import(&[]);
+        let field = |key: &str| report[key].as_u64();
+        assert_eq!(
+            (
+                field("written"),
+                field("unowned_transcripts"),
+                field("conflicting_transcripts")
+            ),
+            (Some(0), Some(1), Some(1))
+        );
+    };
+    let records = Host::new();
+    records.record("claude-one", "claude", Some("builder"), "prov-claude-1");
+    records.record("claude-two", "claude", None, "prov-claude-1");
+    refused(&records);
+
+    // Two entries are never one owner, even when they agree on the role.
+    let entries = Host::new();
+    entries.deleted("claude-one", Some("builder"), "prov-claude-1", None);
+    entries.deleted(
+        "claude-two",
+        Some("builder"),
+        "prov-claude-1",
+        Some("other"),
+    );
+    refused(&entries);
+
+    let mixed = Host::new();
+    mixed.record("claude-one", "claude", None, "prov-claude-1");
+    mixed.deleted("claude-two", Some("builder"), "prov-claude-1", None);
+    refused(&mixed);
+}
+
+#[test]
+fn a_deleted_session_still_owns_its_last_conversation() {
     let host = Host::new();
-    host.record("claude-one", "claude", Some("builder"), "prov-claude-1");
-    host.record("claude-two", "claude", None, "prov-claude-1");
+    host.deleted("claude-gone", Some("builder"), "prov-claude-1", None);
     host.claude("work", "prov-claude-1", "claude-main.jsonl");
+    // Only the exact conversation id counts, not the shared directory.
+    host.claude("work", "prov-claude-10", "claude-injected.jsonl");
     let report = host.import(&[]);
     assert_eq!(
         (&report["written"], &report["unowned_transcripts"]),
-        (&json!(0), &json!(1))
+        (&json!(5), &json!(1))
+    );
+    assert_eq!(report["conflicting_transcripts"], 0);
+    assert!(
+        host.rows()
+            .iter()
+            .all(|(role, row)| role == "builder" && row["session_id"] == "claude-gone")
     );
 }
 
