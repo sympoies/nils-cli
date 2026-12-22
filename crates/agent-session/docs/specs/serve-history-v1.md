@@ -166,7 +166,10 @@ ends matching. Running steps and successful steps without output leave
 their calls unknown. Error, canceled and invalid steps mark calls failed
 even without output, in which case the summary is empty. History reserves
 space for status and end times so results cannot displace visible calls.
-Thinking, raw rows and provider error details stay private.
+
+Failed steps use the same masked and owner summaries as other results.
+Their `content` may repeat the error message. History never emits the
+separate `error` field, thinking or raw rows.
 
 The agy 1.6.x planner transcript reports a model and no reasoning effort.
 History does not infer effort from a model suffix, thinking or token counts.
