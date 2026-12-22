@@ -166,6 +166,13 @@ test('a passed final gate never replaces authorization or a verified receipt', a
   }
 });
 
+test('a run cancelled by a person has no successful final gate and stays refused', async () => {
+  for (const conclusion of ['cancelled', 'failure', 'skipped']) {
+    await assert.rejects(async () => requireReleaseValidation(
+      gateRequest([{ ...finalGate, conclusion }], { fallback: 'cancelled' })), /validation/i);
+  }
+});
+
 test('a release refuses a failed or foreign final gate', async () => {
   for (const change of [
     { conclusion: 'failure' }, { status: 'in_progress', conclusion: null },
