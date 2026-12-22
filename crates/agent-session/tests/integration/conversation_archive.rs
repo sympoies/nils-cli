@@ -15,6 +15,7 @@ struct Session {
     tmp: tempfile::TempDir,
     id: String,
     runtime_id: String,
+    provider_id: Option<String>,
     state_arg: String,
     archive: PathBuf,
 }
@@ -70,6 +71,9 @@ fn start(agent: &str) -> Session {
         tmp,
         id,
         runtime_id,
+        provider_id: record["provider_resume"]["session_id"]
+            .as_str()
+            .map(str::to_owned),
         state_arg,
         archive,
     }
@@ -177,11 +181,11 @@ fn codex_hook_and_notify_for_one_turn_archive_one_prompt_and_one_final_answer() 
 fn claude_prompt_and_stop_hooks_archive_one_prompt_and_one_final_answer_and_replays_add_nothing() {
     let session = start("claude");
     let prompt = json!({
-        "hook_event_name": "UserPromptSubmit", "session_id": "claude-session-1",
+        "hook_event_name": "UserPromptSubmit", "session_id": session.provider_id,
         "prompt_id": "prompt-1", "prompt": "Summarize the release notes.", "effort": {"level": "high"}
     });
     let stop = json!({
-        "hook_event_name": "Stop", "session_id": "claude-session-1", "prompt_id": "prompt-1",
+        "hook_event_name": "Stop", "session_id": session.provider_id, "prompt_id": "prompt-1",
         "last_assistant_message": "Three fixes and one feature.", "model":"sample", "effort": {"level": "high"}
     });
     for _ in 0..2 {
@@ -195,6 +199,10 @@ fn claude_prompt_and_stop_hooks_archive_one_prompt_and_one_final_answer_and_repl
     assert_eq!(rows[1]["model"], "sample");
     assert_eq!(rows[1]["harness"], "claude");
     assert_eq!(rows[0]["turn_id"], "prompt-1");
+    assert_eq!(
+        rows[0]["provider_session_id"],
+        session.provider_id.as_deref().expect("bound provider")
+    );
     for row in rows {
         let ts = row["ts"].as_str().unwrap();
         assert_eq!(ts.len(), 24);
@@ -229,7 +237,8 @@ fn an_unwritable_archive_never_fails_the_hook_and_the_row_waits_in_the_spool() {
 #[test]
 fn interrupt_keeps_only_supplied_text() {
     let session = start("claude");
-    let payload = json!({"hook_event_name":"Interrupt","session_id":"thread","prompt_id":"p"});
+    let payload =
+        json!({"hook_event_name":"Interrupt","session_id":session.provider_id,"prompt_id":"p"});
     assert_eq!(session.hook("claude", &payload).code, 0);
     let rows = session.rows();
     assert_eq!(rows.len(), 1);
@@ -261,7 +270,7 @@ fn stop_excludes_thinking_tools_and_commentary() {
         include_str!("../../../agent-memory/tests/fixtures/transcripts/claude-main.jsonl"),
     )
     .unwrap();
-    let payload = json!({"hook_event_name":"Stop","session_id":"thread","prompt_id":"p",
+    let payload = json!({"hook_event_name":"Stop","session_id":session.provider_id,"prompt_id":"p",
         "last_assistant_message":"answer", "transcript_path":transcript,
         "thinking":"hidden","tool_call":"hidden","tool_result":"hidden","commentary":"hidden"});
     assert_eq!(session.hook("claude", &payload).code, 0);
@@ -314,7 +323,7 @@ fn lock_contention_spools_a_private_redacted_row_and_recovers() {
     let (base, lock) = hold_month_lock(&session);
     let secret = format!("ghp_{}", "a1B2".repeat(9));
     let body = format!("{secret} --password fixture-option-value");
-    let prompt = json!({"hook_event_name":"UserPromptSubmit","session_id":"thread","prompt_id":"p","prompt":body});
+    let prompt = json!({"hook_event_name":"UserPromptSubmit","session_id":session.provider_id,"prompt_id":"p","prompt":body});
     let start = std::time::Instant::now();
     assert_eq!(session.hook("claude", &prompt).code, 0);
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
@@ -366,7 +375,7 @@ fn config_disables_prompt_without_disabling_final() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("archive.toml"), "[archive]\nuser = false\n").unwrap();
     for event in ["UserPromptSubmit", "Stop"] {
-        let payload = json!({"hook_event_name":event,"session_id":"thread","prompt_id":"p",
+        let payload = json!({"hook_event_name":event,"session_id":session.provider_id,"prompt_id":"p",
             "prompt":"private","last_assistant_message":"answer"});
         assert_eq!(session.hook("claude", &payload).code, 0);
     }
@@ -382,7 +391,7 @@ fn concurrent_hooks_write_private_utc_month_file_without_loss() {
         for n in 0..8 {
             let session = &session;
             scope.spawn(move || {
-                let payload = json!({"hook_event_name":"UserPromptSubmit","session_id":"thread",
+                let payload = json!({"hook_event_name":"UserPromptSubmit","session_id":session.provider_id,
                     "prompt_id":format!("p-{n}"), "prompt":"test"});
                 assert_eq!(session.hook("claude", &payload).code, 0);
             });
@@ -410,7 +419,7 @@ fn concurrent_hooks_write_private_utc_month_file_without_loss() {
 #[test]
 fn notice_requires_opt_in_and_uses_the_envelope_id() {
     let session = start("claude");
-    let payload = json!({"hook_event_name":"UserPromptSubmit","session_id":"thread","prompt_id":"p",
+    let payload = json!({"hook_event_name":"UserPromptSubmit","session_id":session.provider_id,"prompt_id":"p",
         "prompt":"<!-- agent-notice:v1 kind=mailbox.wake source=agent-session id=note-1 -->\n\nnotice body"});
     assert_eq!(session.hook("claude", &payload).code, 0);
     assert!(session.rows().is_empty());
@@ -569,7 +578,7 @@ fn large_month_keeps_the_row_on_append_or_in_the_spool() {
     }
     let before = month.metadata().unwrap().len();
     drop(lock);
-    let event = json!({"hook_event_name":"UserPromptSubmit","session_id":"thread","prompt_id":"t","prompt":"synthetic"});
+    let event = json!({"hook_event_name":"UserPromptSubmit","session_id":session.provider_id,"prompt_id":"t","prompt":"synthetic"});
     let options = super::hermetic_provider_options(session.tmp.path())
         .with_env("AGENT_SESSION_ID", &session.id)
         .with_env("AGENT_SESSION_RUNTIME_ID", &session.runtime_id)

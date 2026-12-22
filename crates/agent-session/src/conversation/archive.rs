@@ -42,6 +42,17 @@ fn best_effort(work: impl FnOnce() + Send + 'static) {
     }
 }
 
+// Activity deliberately projects identifiers. Keep only the latest private
+// provider binding outside the activity journal for opt-in mailbox capture.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct ArchiveTurn {
+    runtime: String,
+    provider_session_id: Option<String>,
+    turn_id: String,
+}
+
+const TURN_FILE: &str = "archive-turn.json";
+
 pub(crate) fn observe(
     context: &CliContext,
     id: &str,
@@ -66,7 +77,12 @@ pub(crate) fn observe(
     );
     best_effort(move || {
         let config = ArchiveConfig::from_env();
-        if !(config.user || config.final_answer || config.notice) {
+        if !(config.user
+            || config.final_answer
+            || config.notice
+            || config.mail_in
+            || config.mail_out)
+        {
             return;
         }
         let Ok(record) = load_session_record(&context, &id) else {
@@ -111,7 +127,23 @@ pub(crate) fn observe(
                 capture::notice(row, id.as_deref(), &body);
             }
         }
+        let turn = rows
+            .last()
+            .filter(|row| {
+                archive.config.enabled(row) || archive.config.mail_in || archive.config.mail_out
+            })
+            .map(|row| ArchiveTurn {
+                runtime,
+                provider_session_id: row.provider_session_id.clone(),
+                turn_id: row.turn_id.clone(),
+            });
         archive.append_turn(rows);
+        if let Some(turn) = turn
+            && let Ok(bytes) = serde_json::to_vec(&turn)
+        {
+            let path = crate::session_dir(&context, &id).join(TURN_FILE);
+            let _ = crate::write_private_file(&path, &bytes);
+        }
     });
 }
 
@@ -140,22 +172,32 @@ pub(crate) fn mail(context: &CliContext, id: &str, msg_id: &str, sender: Option<
         else {
             return;
         };
-        let state = crate::activity::controller_state_for_record(&context, &record);
-        let turn = state.as_ref().and_then(|s| {
-            s.current_turn
-                .as_ref()
-                .and_then(|t| t.provider_turn_id.as_deref())
-                .or_else(|| s.last_turn.as_ref()?.provider_turn_id.as_deref())
-        });
+        let path = crate::session_dir(&context, &id).join(TURN_FILE);
+        let turn = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ArchiveTurn>(&bytes).ok())
+            .filter(|t| {
+                record
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|r| r.launch_id == t.runtime)
+                    && crate::activity::state_view::archive_provider_matches(
+                        &context,
+                        &record,
+                        agent,
+                        t.provider_session_id.as_deref(),
+                    )
+            });
         let provider = record
             .provider_resume
             .as_ref()
-            .map(|p| p.session_id.as_str());
+            .map(|p| p.session_id.as_str())
+            .or_else(|| turn.as_ref()?.provider_session_id.as_deref());
         Archive::new(config).append(capture::mail(
             &session(&record),
             agent.as_str(),
             provider,
-            turn,
+            turn.as_ref().map(|t| t.turn_id.as_str()),
             &msg_id,
             sender.as_deref(),
             &body,

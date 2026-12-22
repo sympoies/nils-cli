@@ -12,7 +12,8 @@ for file settings and environment overrides.
 Use `capture` to map provider payloads to rows and `Archive::append` for
 live writes. `transcript_import::import` uses the same keys, redaction and
 locked appends. The importer reports I/O errors to its caller. Live writes
-spool redacted rows beside the archive on failure and retry on the next write.
+spool redacted rows beside the archive before scanning the month. A successful
+append or replay removes the matching receipt and retries pending rows.
 `read::select_records` resolves duplicates across files.
 `close::close_months` verifies compressed months before removing originals.
 Closing and accessing compressed months require `zstd`.

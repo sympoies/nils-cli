@@ -485,7 +485,11 @@ only selected private fields through a separate local stdin projection for
 `UserPromptSubmit`, `Stop` and `Interrupt`. Codex completion notifications can
 also supply prompts and a final answer. The turn event, journal, diagnostics
 and retry payload remain metadata-only. Archive failure has no effect on
-activity admission or the hook decision.
+activity admission or the hook decision. The archive verifies the provider
+session separately, including when recording activity fails. A private
+`archive-turn.json` in the session directory holds the latest launch, provider
+session and raw turn identifiers for opt-in mail. It contains no message text.
+A runtime or provider change invalidates that binding.
 
 ## Codex completion recovery and quiet projection
 
