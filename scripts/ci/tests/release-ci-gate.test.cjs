@@ -118,16 +118,60 @@ test('pagination includes required jobs beyond the first page', async () => {
   assert.equal((await findReusableValidation({ ...f, context: reuseContext })).runId, 42);
 });
 
-test('a reused receipt or successful fallback is required, after authorization', () => {
+// The caller sees a non-success result when a first macOS attempt was cancelled
+// for capacity, even if its retry and the final gate passed.
+const gateRun = { runId: 7, attempt: 2 };
+const finalGate = {
+  name: 'full_validation / gate', status: 'completed', conclusion: 'success',
+  run_id: gateRun.runId, run_attempt: gateRun.attempt, head_sha: reuseSha,
+};
+function gateRequest(jobs, needs) {
+  return {
+    github: {
+      rest: { actions: { listJobsForWorkflowRunAttempt: 'jobs' } },
+      paginate: async (method, params) => {
+        assert.deepEqual([method, params.run_id, params.attempt_number], ['jobs', gateRun.runId, gateRun.attempt]);
+        return jobs;
+      },
+    },
+    context: { ...reuseContext, runId: gateRun.runId }, attempt: gateRun.attempt,
+    authorization: 'success', reused: 'false', ...needs,
+  };
+}
+
+test('a reused receipt or successful fallback is required, after authorization', async () => {
   for (const authorization of ['success', 'failure', 'cancelled', 'skipped', '']) {
     for (const reused of ['true', 'false', '', undefined]) {
       for (const fallback of ['success', 'failure', 'cancelled', 'skipped', '']) {
         const allowed = authorization === 'success' && (
           reused === 'true' ? fallback === 'skipped' : fallback === 'success');
-        const check = () => requireReleaseValidation({ authorization, reused, fallback });
-        if (allowed) assert.equal(check(), true);
-        else assert.throws(check, /validation|authorization/i);
+        const check = async () => requireReleaseValidation(gateRequest([], { authorization, reused, fallback }));
+        if (allowed) assert.equal(await check(), true);
+        else await assert.rejects(check, /validation|authorization/i);
       }
     }
+  }
+});
+
+test('a recovered macOS retry releases once the final gate of this exact run passed', async () => {
+  for (const fallback of ['failure', 'cancelled']) {
+    await assert.doesNotReject(async () => requireReleaseValidation(gateRequest([finalGate], { fallback })));
+  }
+});
+
+test('a passed final gate never replaces authorization or a verified receipt', async () => {
+  for (const needs of [{ authorization: 'failure' }, { reused: 'true' }]) {
+    await assert.rejects(async () => requireReleaseValidation(
+      gateRequest([finalGate], { fallback: 'failure', ...needs })), /validation|authorization/i);
+  }
+});
+
+test('a release refuses a failed or foreign final gate', async () => {
+  for (const change of [
+    { conclusion: 'failure' }, { status: 'in_progress', conclusion: null },
+    { run_attempt: 1 }, { head_sha: queueSha },
+  ]) {
+    await assert.rejects(async () => requireReleaseValidation(
+      gateRequest([{ ...finalGate, ...change }], { fallback: 'failure' })), /validation/i);
   }
 });
