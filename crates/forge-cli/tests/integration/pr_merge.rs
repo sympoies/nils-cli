@@ -399,6 +399,47 @@ fn pr_merge_expected_base_rejects_provider_drift_before_mutation() {
     );
 }
 
+/// Lockdown rules 6 and 7: each row flips exactly one field of the provider
+/// stub (draft flag, or the repository default branch) so the typed refusal
+/// is attributed to a single rule, and pins that the refusal precedes any
+/// merge mutation.
+#[test]
+fn pr_merge_refuses_drafts_and_non_default_bases_before_mutation() {
+    for (from, to, expected) in [
+        (
+            r#""isDraft":false"#,
+            r#""isDraft":true"#,
+            "draft_merge_refused",
+        ),
+        (
+            r#""defaultBranchRef":{"name":"main"}"#,
+            r#""defaultBranchRef":{"name":"trunk"}"#,
+            "default_branch_protected",
+        ),
+    ] {
+        let tempdir = make_github_repo(None);
+        let repo_path = tempdir.path().join("repo");
+        let stub = StubEnv::new();
+        let merged = stub.tempdir.path().join("github-merged");
+        let body = github_merge_stub(&stub, "", "", false).replace(from, to);
+        let stub = stub.gh_gate_stub(&body);
+
+        let out = run_github_merge(&stub, &repo_path, &[]);
+
+        assert_eq!(
+            out.code, 65,
+            "kind={expected} stdout={}\nstderr={}",
+            out.stdout, out.stderr
+        );
+        let env = parse_envelope(&out.stdout);
+        assert_eq!(env["error"]["code"], expected, "kind={expected}");
+        assert!(
+            !merged.exists(),
+            "kind={expected}: the refusal must precede the merge mutation"
+        );
+    }
+}
+
 #[test]
 fn pr_merge_expected_head_allows_the_matching_provider_head() {
     let tempdir = make_github_repo(None);

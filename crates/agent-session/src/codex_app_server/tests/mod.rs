@@ -6233,50 +6233,50 @@ fn local_input_ownership_rejects_expiry_and_runtime_replacement() {
         "method": "turn/start",
         "params": { "threadId": "thread-a", "input": [] }
     });
+    // The production proxy gate, with its typed rejections.
+    let gate = |value: &Value| acquire_turn_start_gate(&context, &record, value);
+    let launch = record.runtime.as_ref().unwrap().launch_id.clone();
+    let stale = epoch_millis().unwrap().saturating_sub(1);
+    let fresh = epoch_millis()
+        .unwrap()
+        .saturating_add(u64::try_from(MANUAL_INPUT_SECTION_TTL.as_millis()).unwrap());
 
-    let expired = write_manual_input_marker(
-        &context,
-        &record,
-        &record.runtime.as_ref().unwrap().launch_id,
-        epoch_millis().unwrap().saturating_sub(1),
-    );
-    assert!(acquire_manual_input_gate(&context, &record, &turn).is_none());
+    let expired = write_manual_input_marker(&context, &record, &launch, stale);
+    assert!(matches!(
+        gate(&turn),
+        Err(TuiMutationRejection::ManualMarkerInvalid)
+    ));
     drop(expired);
 
-    let replacement = write_manual_input_marker(
-        &context,
-        &record,
-        "replacement-runtime",
-        epoch_millis()
-            .unwrap()
-            .saturating_add(u64::try_from(MANUAL_INPUT_SECTION_TTL.as_millis()).unwrap()),
-    );
-    assert!(acquire_manual_input_gate(&context, &record, &turn).is_none());
+    let replacement = write_manual_input_marker(&context, &record, "replacement-runtime", fresh);
+    assert!(matches!(
+        gate(&turn),
+        Err(TuiMutationRejection::ManualMarkerInvalid)
+    ));
     drop(replacement);
 
-    let valid = write_manual_input_marker(
-        &context,
-        &record,
-        &record.runtime.as_ref().unwrap().launch_id,
-        epoch_millis()
-            .unwrap()
-            .saturating_add(u64::try_from(MANUAL_INPUT_SECTION_TTL.as_millis()).unwrap()),
-    );
+    let valid = write_manual_input_marker(&context, &record, &launch, fresh);
     let wrong_thread = json!({
         "id": 2,
         "method": "turn/start",
         "params": { "threadId": "thread-b", "input": [] }
     });
-    assert!(acquire_manual_input_gate(&context, &record, &wrong_thread).is_none());
+    assert!(matches!(
+        gate(&wrong_thread),
+        Err(TuiMutationRejection::ManualMarkerThreadMismatch)
+    ));
     assert!(manual_input_section_path(&context, &record).exists());
     let malformed = json!({
         "id": 3,
         "method": "turn/start",
         "params": { "threadId": "thread-a" }
     });
-    assert!(acquire_manual_input_gate(&context, &record, &malformed).is_none());
+    assert!(matches!(
+        gate(&malformed),
+        Err(TuiMutationRejection::TurnRequestInvalid)
+    ));
     assert!(manual_input_section_path(&context, &record).exists());
-    drop(acquire_manual_input_gate(&context, &record, &turn).unwrap());
+    drop(gate(&turn).unwrap());
     drop(valid);
 }
 
