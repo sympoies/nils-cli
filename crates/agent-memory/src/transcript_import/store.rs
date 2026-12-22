@@ -1,6 +1,7 @@
 //! Idempotent append of parsed rows into `<archive>/<role>/<YYYY-MM>.<host>.jsonl`.
 
 use super::{Row, Source, parse_counted};
+use crate::lock::IMPORT_WAIT;
 use crate::writer::append_batch;
 use std::collections::BTreeMap;
 use std::{fs, io, path::PathBuf};
@@ -73,7 +74,7 @@ pub fn import(sources: &[Source], options: &ImportOptions) -> io::Result<Report>
         }
     }
     for ((role, month), rows) in groups {
-        let outcome = append_batch(&options.archive_dir, &rows, options.dry_run)?;
+        let outcome = append_batch(&options.archive_dir, &rows, options.dry_run, IMPORT_WAIT)?;
         for (row, written) in rows.iter().zip(outcome) {
             let counts = report
                 .counts

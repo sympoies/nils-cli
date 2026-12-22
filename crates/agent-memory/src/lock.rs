@@ -9,7 +9,10 @@ use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-const WAIT: Duration = Duration::from_millis(50);
+/// Hooks exit at a deadline, and a row that misses the lock is spooled.
+pub(crate) const LIVE_WAIT: Duration = Duration::from_millis(50);
+/// Imported rows have no spool, so an import outlasts live appends.
+pub(crate) const IMPORT_WAIT: Duration = Duration::from_secs(10);
 const STEP: Duration = Duration::from_millis(2);
 
 /// Held until dropped; closing the descriptor releases the `flock`.
@@ -18,8 +21,8 @@ pub(crate) struct Lock {
 }
 
 impl Lock {
-    /// Take `LOCK_EX` on `path`, waiting a bounded time.
-    pub(crate) fn acquire(path: &Path) -> io::Result<Self> {
+    /// Take `LOCK_EX` on `path`, waiting at most `wait`.
+    pub(crate) fn acquire(path: &Path, wait: Duration) -> io::Result<Self> {
         let file = OpenOptions::new()
             .write(true)
             .create(true)
@@ -31,10 +34,10 @@ impl Lock {
         if !file.metadata()?.is_file() {
             return Err(io::Error::other("expected a regular archive lock"));
         }
-        Self::on(file)
+        Self::on(file, wait)
     }
 
-    pub(crate) fn on(file: File) -> io::Result<Self> {
+    pub(crate) fn on(file: File, wait: Duration) -> io::Result<Self> {
         let started = Instant::now();
         loop {
             // SAFETY: the descriptor stays valid for the life of `file`.
@@ -43,7 +46,7 @@ impl Lock {
                 return Ok(Self { _file: file });
             }
             let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::WouldBlock || started.elapsed() >= WAIT {
+            if error.kind() != io::ErrorKind::WouldBlock || started.elapsed() >= wait {
                 return Err(error);
             }
             sleep(STEP);

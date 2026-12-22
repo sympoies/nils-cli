@@ -137,13 +137,15 @@ pub(crate) fn observe(
                 provider_session_id: row.provider_session_id.clone(),
                 turn_id: row.turn_id.clone(),
             });
-        archive.append_turn(rows);
+        // The month scan can outlast this helper. Save the turn that mail joins
+        // before it starts.
         if let Some(turn) = turn
             && let Ok(bytes) = serde_json::to_vec(&turn)
         {
             let path = crate::session_dir(&context, &id).join(TURN_FILE);
             let _ = crate::write_private_file(&path, &bytes);
         }
+        archive.append_turn(rows);
     });
 }
 

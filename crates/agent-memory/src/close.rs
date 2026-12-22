@@ -9,7 +9,7 @@ use jiff::civil::Date;
 
 use crate::config::ArchiveConfig;
 use crate::key::sha256_hex as digest;
-use crate::lock::Lock;
+use crate::lock::{LIVE_WAIT, Lock};
 use crate::zstd;
 
 const GRACE_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -72,7 +72,7 @@ fn month_end_seconds(month: &str) -> Option<i64> {
 
 fn close_one(role_dir: &Path, month: &str, host: &str) -> io::Result<Option<PathBuf>> {
     let base = format!("{month}.{host}");
-    let _lock = Lock::acquire(&role_dir.join(format!("{base}.lock")))?;
+    let _lock = Lock::acquire(&role_dir.join(format!("{base}.lock")), LIVE_WAIT)?;
     let original = role_dir.join(format!("{base}.jsonl"));
     let closed = role_dir.join(format!("{base}.jsonl.zst"));
     if closed.exists() || !original.exists() {

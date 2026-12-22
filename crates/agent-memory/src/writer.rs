@@ -4,8 +4,9 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use crate::lock::Lock;
+use crate::lock::{LIVE_WAIT, Lock};
 use crate::{ArchiveConfig, Cls, Row, zstd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +57,7 @@ impl Archive {
         for group in
             rows.chunk_by(|a, b| a.role == b.role && a.host == b.host && a.ts[..7] == b.ts[..7])
         {
-            let result = append_batch(&self.config.dir, group, false);
+            let result = append_batch(&self.config.dir, group, false, LIVE_WAIT);
             for ((i, row), (index, receipt)) in group.iter().enumerate().zip(&mut indices) {
                 outcomes[index] = match &result {
                     Ok(written) => {
@@ -92,7 +93,7 @@ impl Archive {
         private_dir(&dir)?;
         // Serialize replacement and removal without leaving lock files among
         // the spool rows. Preserve the winner when the same id fails twice.
-        let _lock = Lock::on(File::open(&dir)?)?;
+        let _lock = Lock::on(File::open(&dir)?, LIVE_WAIT)?;
         let path = dir.join(format!("{}.json", row.id));
         if let Ok(previous) = fs::read(&path)
             && let Ok(old) = serde_json::from_slice::<Row>(&previous)
@@ -118,7 +119,7 @@ impl Archive {
     fn remove_receipt(&self, id: &str, receipt: &[u8]) -> bool {
         let dir = self.spool_dir();
         let path = dir.join(format!("{id}.json"));
-        let Ok(_lock) = File::open(dir).and_then(Lock::on) else {
+        let Ok(_lock) = File::open(dir).and_then(|dir| Lock::on(dir, LIVE_WAIT)) else {
             return false;
         };
         fs::read(&path).is_ok_and(|current| current == receipt) && fs::remove_file(path).is_ok()
@@ -132,7 +133,7 @@ impl Archive {
         let started = std::time::Instant::now();
         let mut drained = 0;
         for entry in entries.flatten() {
-            if started.elapsed() >= std::time::Duration::from_millis(50) {
+            if started.elapsed() >= Duration::from_millis(50) {
                 break;
             }
             let path = entry.path();
@@ -152,7 +153,13 @@ impl Archive {
             {
                 continue;
             }
-            if append_batch(&self.config.dir, std::slice::from_ref(&row), false).is_ok()
+            if append_batch(
+                &self.config.dir,
+                std::slice::from_ref(&row),
+                false,
+                LIVE_WAIT,
+            )
+            .is_ok()
                 && self.remove_receipt(&row.id, &bytes)
             {
                 drained += 1;
@@ -168,7 +175,12 @@ fn private_dir(path: &Path) -> io::Result<()> {
 
 /// Every caller supplies a single prepared role/month/host group. Dry runs
 /// consult the same records without creating directories, locks or files.
-pub(crate) fn append_batch(root: &Path, rows: &[Row], dry: bool) -> io::Result<Vec<bool>> {
+pub(crate) fn append_batch(
+    root: &Path,
+    rows: &[Row],
+    dry: bool,
+    wait: Duration,
+) -> io::Result<Vec<bool>> {
     let row = &rows[0];
     let dir = root.join(&row.role);
     let base = dir.join(format!("{}.{}", &row.ts[..7], row.host));
@@ -181,7 +193,7 @@ pub(crate) fn append_batch(root: &Path, rows: &[Row], dry: bool) -> io::Result<V
         None
     } else {
         private_dir(&dir)?;
-        Some(Lock::acquire(&path(".lock"))?)
+        Some(Lock::acquire(&path(".lock"), wait)?)
     };
     let closed = path(".jsonl.zst");
     let compressed = closed.try_exists()?;
