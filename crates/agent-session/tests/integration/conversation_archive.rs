@@ -471,6 +471,20 @@ fn opted_in_mail_is_archived_on_send_and_body_read() {
         );
         data(&output.stdout_json()).clone()
     };
+    let event = json!({"hook_event_name":"UserPromptSubmit","session_id":"thread","turn_id":"raw-turn","prompt":"fixture"});
+    let options = super::hermetic_provider_options(tmp.path())
+        .with_env("AGENT_SESSION_ID", "sender")
+        .with_env("AGENT_SESSION_RUNTIME_ID", "sender-incarnation")
+        .with_env("AGENT_SESSION_STATE_DIR", state.to_str().unwrap())
+        .with_env("AGENT_SESSION_ARCHIVE_DIR", archive.to_str().unwrap())
+        .with_env("AGENT_SESSION_ARCHIVE_MAIL_OUT", "1")
+        .with_stdin_str(&event.to_string());
+    let output = run_resolved(
+        "agent-session",
+        &["activity", "hook", "--agent", "codex"],
+        &options,
+    );
+    assert_eq!(output.code, 0);
     let sent = invoke(
         "sender",
         &[
@@ -494,8 +508,15 @@ fn opted_in_mail_is_archived_on_send_and_body_read() {
     }
     let mut rows = Vec::new();
     collect(&archive, &mut rows);
+    let prompt = rows.remove(
+        rows.iter()
+            .position(|r| r["cls"] == "human")
+            .expect("prompt"),
+    );
+    assert_eq!(prompt["turn_id"], "raw-turn");
     assert_eq!(rows.len(), 2);
     rows.sort_by_key(|r| r["speaker"].as_str().unwrap().to_owned());
+    assert_eq!(rows[0]["turn_id"], prompt["turn_id"]);
     assert_eq!(rows[0]["speaker"], "agent");
     assert_eq!(rows[0]["who"], Value::Null);
     assert_eq!(rows[1]["speaker"], "user");
@@ -505,4 +526,78 @@ fn opted_in_mail_is_archived_on_send_and_body_read() {
         assert_eq!(row["text"], "synthetic mail");
         assert_eq!(row["source"], json!({"kind":"mailbox","msg_id":id}));
     }
+}
+
+#[test]
+fn reject_foreign_provider_on_hook_and_notify() {
+    let session = start("codex");
+    let path = Path::new(&session.state_arg)
+        .join("sessions")
+        .join(&session.id)
+        .join("session.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["provider_resume"] = json!({"provider":"codex", "session_id":"bound",
+        "captured_at":"2026-12-01T00:00:00Z","capture_method":"fixture","resume_args":["resume","bound"]});
+    fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+    for thread in ["nested", "bound"] {
+        let hook = json!({"hook_event_name":"Stop","session_id":thread,"turn_id":"a",
+            "last_assistant_message":"fixture"});
+        let notify = json!({"type":"agent-turn-complete","thread-id":thread,"turn-id":"b",
+            "input-messages":["question"],"last-assistant-message":"answer"});
+        session.hook("codex", &hook);
+        session.notify(&notify);
+    }
+    let rows = session.rows();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row["provider_session_id"] == "bound"));
+}
+
+#[test]
+fn large_month_keeps_the_row_on_append_or_in_the_spool() {
+    use std::io::Write;
+    let session = start("claude");
+    let (base, lock) = hold_month_lock(&session);
+    let path = PathBuf::from(format!("{}.jsonl", base.display()));
+    let mut month = fs::File::create(&path).unwrap();
+    let line = format!(
+        "{{\"text\":\"{}\",\"id\":\"{}\"}}\n",
+        "a".repeat(16384),
+        "f".repeat(64)
+    );
+    for _ in 0..4096 {
+        month.write_all(line.as_bytes()).unwrap();
+    }
+    let before = month.metadata().unwrap().len();
+    drop(lock);
+    let event = json!({"hook_event_name":"UserPromptSubmit","session_id":"thread","prompt_id":"t","prompt":"synthetic"});
+    let options = super::hermetic_provider_options(session.tmp.path())
+        .with_env("AGENT_SESSION_ID", &session.id)
+        .with_env("AGENT_SESSION_RUNTIME_ID", &session.runtime_id)
+        .with_env("AGENT_SESSION_STATE_DIR", &session.state_arg)
+        .with_env(
+            "AGENT_SESSION_ARCHIVE_DIR",
+            session.archive.to_str().unwrap(),
+        )
+        .with_stdin_str(&event.to_string());
+    let output = run_resolved(
+        "agent-session",
+        &[
+            "activity",
+            "hook",
+            "--agent",
+            "claude",
+            "--event",
+            "ConversationArchive",
+        ],
+        &options,
+    );
+    assert_eq!(output.code, 0);
+    let spooled = fs::read_dir(session.tmp.path().join("archive.spool"))
+        .into_iter()
+        .flatten()
+        .count();
+    assert!(
+        month.metadata().unwrap().len() > before || spooled == 1,
+        "a deadline must not drop the row"
+    );
 }

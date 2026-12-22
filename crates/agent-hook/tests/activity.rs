@@ -783,3 +783,58 @@ cat >/dev/null
     );
     assert!(!result.stdout_text().contains("synthetic text"));
 }
+
+fn archive_dispatch(event: &str, fail_activity: bool) -> serde_json::Value {
+    let fixture = Fixture::new(&POLICY.replace("UserPromptSubmit", event));
+    let fake = fixture.root.join("agent-session-fake");
+    let path = fixture.root.join("archive.json");
+    fs::write(
+        &fake,
+        r#"#!/bin/sh
+if [ "$6" = ConversationArchive ]; then cat > "$CAPTURE_STDIN"; exit 0; fi
+cat > "$CAPTURE_EVENT"
+exit "$ACTIVITY_STATUS"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let activity = fixture.root.join("event.json");
+    let raw = serde_json::json!({"hook_event_name":event,"session_id":"thread","prompt_id":"turn","prompt":"fixture"});
+    let result = fixture.run_with_env(
+        &["dispatch", "--product", "claude", "--format", "json"],
+        Some(&raw.to_string()),
+        &[
+            ("AGENT_SESSION_BIN", fake.to_str().unwrap()),
+            ("AGENT_SESSION_ID", "managed-session"),
+            ("AGENT_SESSION_RUNTIME_ID", "managed-runtime"),
+            ("CAPTURE_STDIN", path.to_str().unwrap()),
+            ("CAPTURE_EVENT", activity.to_str().unwrap()),
+            ("ACTIVITY_STATUS", if fail_activity { "1" } else { "0" }),
+        ],
+    );
+    if !fail_activity {
+        assert_eq!(result.code, 0, "{}", result.stdout_text());
+        assert!(
+            fs::read_to_string(activity)
+                .unwrap()
+                .contains("stop_observed")
+        );
+    }
+    assert!(path.exists(), "archive skipped on {event}");
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn archive_still_runs_when_activity_recording_fails() {
+    let payload = archive_dispatch("UserPromptSubmit", true);
+    assert_eq!(payload["prompt"], "fixture");
+}
+
+#[test]
+fn archive_claude_interrupt_reaches_private_capture_without_inventing_an_answer() {
+    let payload = archive_dispatch("Interrupt", false);
+    assert_eq!(
+        payload,
+        serde_json::json!({"hook_event_name":"Interrupt","session_id":"thread","prompt_id":"turn"})
+    );
+}

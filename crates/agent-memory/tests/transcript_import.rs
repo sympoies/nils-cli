@@ -647,3 +647,25 @@ fn import_appends_a_late_frame_and_replays_the_closed_month_once() {
         );
     }
 }
+
+#[test]
+fn image_uri_examples_retain_prose_and_mask_only_inline_content() {
+    let prose = "Check that src starts with data:image/ before decoding.";
+    let image = "left data:image/png;base64,QUJDRA== right";
+    let parsed = parse_claude(&[user_row("s1", "p1", prose), user_row("s1", "p2", image)]);
+    assert_eq!(parsed.rows.len(), 2);
+    assert_eq!(parsed.rows[0].text, prose);
+    assert_eq!(parsed.rows[1].text, "left [redacted] right");
+    assert_eq!(parsed.rows[1].redactions, 1);
+}
+
+#[test]
+fn archive_keeps_ordinary_urls_and_masks_all_history_credentials() {
+    let ordinary = "Follow https://example.invalid/index?lang=en#top for notes.";
+    let input = "DB_PASSWORD=fixture1 AWS_SECRET_ACCESS_KEY=fixture2 client_secret=fixture3 https://user:fixture4@example.invalid/path?signature=fixture5 --password fixture6";
+    let parsed = parse_claude(&[user_row("s1", "p1", ordinary), user_row("s1", "p2", input)]);
+    assert_eq!(parsed.rows[0].text, ordinary);
+    assert_eq!(parsed.rows[0].redactions, 0);
+    assert_eq!(parsed.rows[1].redactions, 6);
+    assert!(!parsed.rows[1].text.contains("fixture"));
+}
