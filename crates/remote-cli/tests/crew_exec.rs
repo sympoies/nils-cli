@@ -574,7 +574,21 @@ fn private_files_are_removed_after_a_deadline() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(124), "{output:?}");
-    assert_eq!(json(&output)["error"]["code"], "deadline-exceeded");
+    let value = json(&output);
+    assert_eq!(value["error"]["code"], "deadline-exceeded");
+    // The fake transport holds the termination request too, which is bounded.
+    assert_eq!(value["data"]["remote_termination"], "unconfirmed");
+    assert!(!fx.config_dir().exists(), "temp dir left behind");
+}
+
+#[test]
+fn a_deadline_terminates_the_remote_command_over_the_verified_crew_route() {
+    let fx = Fixture::new();
+    // The fake ssh accepts nothing but the private `-F` config.
+    let output = fx.exec(&["--timeout", "1"], &["sleep", "20"]);
+    assert_eq!(output.status.code(), Some(124), "{output:?}");
+    let value = json(&output);
+    assert_eq!(value["data"]["remote_termination"], "confirmed", "{value}");
     assert!(!fx.config_dir().exists(), "temp dir left behind");
 }
 

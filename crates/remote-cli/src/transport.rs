@@ -1,3 +1,5 @@
+mod deadline;
+
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal};
@@ -11,8 +13,12 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use nils_common::{cli_contract::exit, shell::quote_posix_single as quote};
 
-use crate::crew::{Verified, compose};
+use crate::crew::{Composed, Verified, compose};
 use crate::{Failure, Remote, Work, interrupt::Interrupts};
+pub(super) use deadline::Termination;
+
+/// Followed by a per-run nonce, this names one run in its remote arguments.
+const MARKER_PREFIX: &str = "remote-cli-exit-255-";
 
 const SSH_UNAVAILABLE: Failure = Failure::new(
     exit::UNAVAILABLE,
@@ -40,6 +46,8 @@ pub(super) enum EndReason {
 pub(super) struct Capture {
     pub status: ExitStatus,
     pub end_reason: EndReason,
+    /// Set only after a deadline.
+    pub termination: Option<Termination>,
     pub remote_255: bool,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -72,8 +80,8 @@ pub(super) fn run(
     // identify a remote command that actually returned that same status.
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|_| LOCAL_IO)?;
-    let nonce = u128::from_ne_bytes(random);
-    let marker = format!("remote-cli-exit-255-{nonce:032x}");
+    let nonce = format!("{:032x}", u128::from_ne_bytes(random));
+    let marker = format!("{MARKER_PREFIX}{nonce}");
     let command = remote_command(remote, work, &marker);
     // File-backed capture preserves both streams without waiting for EOF
     // from a proxy or other helper that outlives the local OpenSSH process.
@@ -87,36 +95,12 @@ pub(super) fn run(
         .transpose()?;
     let started_at = Timestamp::now();
     let started = Instant::now();
-    let mut ssh = Command::new("ssh");
-    match &composed {
-        None => {
-            ssh.args(["-T", "-o", "BatchMode=yes", "-o"])
-                .arg(format!("ConnectTimeout={}", remote.connect_timeout))
-                .arg("-o")
-                .arg(if forward_stdin {
-                    "StdinNull=no"
-                } else {
-                    "StdinNull=yes"
-                })
-                .args(["--", &remote.host, &command]);
-        }
-        Some((verified, composed)) => {
-            crate::crew::scrub(&mut ssh);
-            ssh.args(crew_args(
-                composed.config(),
-                !forward_stdin,
-                &verified.route.alias,
-                &command,
-            ));
-        }
-    }
-    let mut child = ssh
-        .stdin(stdin)
+    let route = composed.as_ref();
+    let mut ssh = ssh_command(remote, route, forward_stdin, &command);
+    ssh.stdin(stdin)
         .stdout(stdout.try_clone().map_err(|_| LOCAL_IO)?)
-        .stderr(stderr.try_clone().map_err(|_| LOCAL_IO)?)
-        .process_group(0)
-        .spawn()
-        .map_err(|_| SSH_UNAVAILABLE)?;
+        .stderr(stderr.try_clone().map_err(|_| LOCAL_IO)?);
+    let mut child = spawn(&mut ssh).map_err(|_| SSH_UNAVAILABLE)?;
 
     let (status, end_reason) = wait(
         &mut child,
@@ -126,6 +110,10 @@ pub(super) fn run(
     )
     .map_err(|_| LOCAL_IO)?;
     let elapsed_ms = started.elapsed().as_millis();
+    let termination = matches!(end_reason, EndReason::TimedOut).then(|| {
+        let ssh = ssh_command(remote, route, false, &deadline::command(&nonce));
+        deadline::terminate(ssh, &nonce, &interrupts)
+    });
     let stdout = captured_bytes(&stdout).map_err(|_| LOCAL_IO)?;
     let mut stderr = captured_bytes(&stderr).map_err(|_| LOCAL_IO)?;
     let remote_255 = remove_marker(&mut stderr, &marker);
@@ -135,12 +123,50 @@ pub(super) fn run(
     Ok(Capture {
         status,
         end_reason,
+        termination,
         remote_255,
         stdout,
         stderr,
         started_at,
         elapsed_ms,
     })
+}
+
+fn ssh_command(
+    remote: &Remote,
+    crew: Option<&(&Verified, Composed)>,
+    forward_stdin: bool,
+    command: &str,
+) -> Command {
+    let mut ssh = Command::new("ssh");
+    match crew {
+        None => {
+            ssh.args(["-T", "-o", "BatchMode=yes", "-o"])
+                .arg(format!("ConnectTimeout={}", remote.connect_timeout))
+                .arg("-o")
+                .arg(if forward_stdin {
+                    "StdinNull=no"
+                } else {
+                    "StdinNull=yes"
+                })
+                .args(["--", &remote.host, command]);
+        }
+        Some((verified, composed)) => {
+            crate::crew::scrub(&mut ssh);
+            ssh.args(crew_args(
+                composed.config(),
+                !forward_stdin,
+                &verified.route.alias,
+                command,
+            ));
+        }
+    }
+    ssh
+}
+
+/// Start ssh as the leader of its own process group, which [`stop`] kills.
+fn spawn(ssh: &mut Command) -> io::Result<Child> {
+    ssh.process_group(0).spawn()
 }
 
 /// The only options on the crew path come from the `-F` file: crew's

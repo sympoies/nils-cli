@@ -330,6 +330,110 @@ fn deadline_preserves_partial_output_and_differs_from_remote_exit_124() {
     assert_eq!(payload["data"]["timeout_ms"], 0);
 }
 
+/// Poll until the remote payload has published its PID in `path`.
+fn remote_pid(path: &Path) -> i32 {
+    let limit = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(pid) = fs::read_to_string(path)
+            .ok()
+            .and_then(|pid| pid.strip_suffix('\n')?.parse().ok())
+        {
+            return pid;
+        }
+        assert!(Instant::now() < limit, "the remote payload did not start");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether the remote payload survived. It is killed here if it did, so a
+/// failing assertion leaves nothing behind.
+fn remote_survived(pid: i32) -> bool {
+    // SAFETY: The payload published its own PID and sleeps far longer than
+    // the test, so the PID still names it or nothing.
+    unsafe { libc::kill(pid, libc::SIGKILL) == 0 }
+}
+
+#[test]
+fn deadline_terminates_only_its_own_remote_process_group() {
+    let fixture = Fixture::new();
+    // Ignored signals are inherited, so the sleeping child resists TERM too.
+    let payload = "trap '' TERM; printf partial; sleep 60 & echo $! > \"$HOME/pid\"; wait";
+    let script = fixture.file("payload.sh", payload.as_bytes());
+    let pid_file = fixture.remote_home.join("pid");
+    let bystander = fixture
+        .command()
+        .args(["exec", "fixture.invalid", "--timeout", "0", "--"])
+        .args(["/bin/sh", "-c", "sleep 5; echo undisturbed"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    for name in ["exec", "shell"] {
+        let _ = fs::remove_file(&pid_file);
+        let mut command = fixture.command();
+        command.args([
+            name,
+            "fixture.invalid",
+            "--format",
+            "json",
+            "--timeout",
+            "1",
+        ]);
+        if name == "exec" {
+            command.args(["--", "/bin/sh", "-c", payload]);
+        } else {
+            command.arg("--script-file").arg(&script);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            !remote_survived(remote_pid(&pid_file)),
+            "{name}: the remote command outlived the deadline"
+        );
+        let payload = result(&output, 124, &format!("cli.remote-cli.{name}.v1"));
+        assert_eq!(payload["error"]["code"], "deadline-exceeded");
+        assert_eq!(payload["data"]["remote_termination"], "confirmed");
+        assert_eq!(payload["data"]["remote_outcome"], "unknown");
+        assert_eq!(payload["data"]["stdout"], "partial");
+        let message = payload["error"]["message"].as_str().unwrap();
+        for hint in ["was terminated", "--timeout <N>", "--timeout 0"] {
+            assert!(message.contains(hint), "{message}");
+        }
+    }
+
+    let bystander = bystander.wait_with_output().unwrap();
+    assert!(bystander.status.success(), "{bystander:?}");
+    assert_eq!(bystander.stdout, b"undisturbed\n");
+}
+
+#[test]
+fn deadline_reports_a_termination_it_could_not_confirm() {
+    for cleanup in ["refused", "no-ps"] {
+        let fixture = Fixture::new();
+        let output = fixture
+            .command()
+            .env("FAKE_CLEANUP", cleanup)
+            .args(["exec", "fixture.invalid", "--timeout", "1", "--"])
+            .args(["/bin/sh", "-c", "echo $$ > \"$HOME/pid\"; exec sleep 60"])
+            .output()
+            .unwrap();
+        assert!(
+            remote_survived(remote_pid(&fixture.remote_home.join("pid"))),
+            "{cleanup}: the fixture should have kept the remote command alive"
+        );
+        assert_eq!(output.status.code(), Some(124), "{output:?}");
+        let message = String::from_utf8(output.stderr).unwrap();
+        for hint in [
+            "could not be confirmed",
+            "may still be running",
+            "--timeout <N>",
+            "--timeout 0",
+        ] {
+            assert!(message.contains(hint), "{cleanup}: {message}");
+        }
+    }
+}
+
 #[test]
 fn interruption_reaps_ssh_even_without_a_deadline() {
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
