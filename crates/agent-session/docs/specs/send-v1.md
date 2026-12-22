@@ -599,7 +599,8 @@ included in refusal output. Use `--format json` to consume `error.code` and
 | `send-idempotency-persist-failed` | The claim could not be durably written; no input follows. |
 | `send-invalid-idempotency-key` | The key is outside the documented length bound. |
 | `send-native-command-unsupported` | The native continuation profile cannot execute this slash command; no input follows. |
-| `agy-no-provider-work` | The ACP turn ended without agent work. The key stays consumed. Inspect the recipient before requesting another turn. |
+| `agy-login-expired` | Renew the access-only login before sending. The bridge wrote no prompt. |
+| `agy-no-provider-work` | The ACP turn ended without agent work, including an executor login error alone. The key stays consumed. Inspect the recipient before requesting another turn. |
 | `send-native-unconfirmed` | Native dispatch or subsequent exact-input confirmation is uncertain; the key is retained. |
 | `send-submit-stuck` | Text remains after at most two guarded Enter presses; the claim is retained. |
 | `send-submit-unconfirmed` | Pane observations cannot prove submission; the claim is retained. |

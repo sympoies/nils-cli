@@ -162,6 +162,21 @@ fn an_eligible_generation_wakes_the_idle_recipient_once_without_the_body() {
 }
 
 #[test]
+fn expired_executor_message_retains_the_mailbox_generation() {
+    let h = harness_with(super::send_tests::PROVIDER);
+    let id = "agy-wake";
+    h.start_with(id, &["finish"]);
+    h.wait_file("prompts");
+    h.wait_phase(id, "waiting");
+    h.touch("executor-error");
+    let candidate = queue_wake(&h, id);
+    assert_eq!(wake(&h, id, &candidate), Outcome::Retained);
+    assert_eq!(receipt(&h)["last_reason"], "agy-no-provider-work");
+    assert_eq!(receipt(&h)["state"], "attempt_unknown");
+    assert_eq!(prompts(&h).len(), 2);
+}
+
+#[test]
 fn an_empty_end_turn_after_launch_is_not_a_successful_mail_wake() {
     let h = harness();
     let id = "agy-wake";

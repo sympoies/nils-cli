@@ -210,13 +210,21 @@ Requests outside the [approval policy](#approval-policy) receive a one-time
 rejection or cancellation.
 [ACP tool calls and permissions](https://agentclientprotocol.com/protocol/v1/tool-calls).
 
-agy owns its authentication. The integration never reads, copies or logs agy
-credentials or account state, including token files, account files and
-credential-bearing environment values. Take account identity only from a
-verified, read-only agy CLI authentication-status surface, projecting the
-minimum identity needed for the binding. The authentication-status surface
-remains unverified. If unavailable, leave account identity unknown and refuse
-operations that require verified account identity.
+agy owns authentication. For an access-only login, the launcher checks the
+owner-private login file and keeps only the expiry in memory. It never
+copies a credential into a session record or log. Login renewal remains
+external. The expiry does not establish account identity.
+
+Access-only launches additionally require `agy acp --process-per-session`.
+In agy 1.6.2 each worker keeps the login it loaded at startup. Before a
+guarded send or mailbox wake, an idle bridge checks the login again. An
+expired login or one with at most 30 seconds left yields `agy-login-expired`
+before sending the prompt. A changed expiry triggers `session/close` and
+`session/load` for the exact conversation on the same ACP connection. The
+new worker reads the renewed login. The bridge drains history and verifies
+the configured model and default mode before writing the prompt once.
+Access-only sends allow up to five additional seconds for this setup.
+The bridge never replaces an active worker mid-turn or replays a prompt.
 
 Reuse [send](../../src/send.rs), the common part of
 [guarded admission](../../src/send_guard.rs), and the existing attempt receipts
@@ -244,8 +252,11 @@ A pre-write refusal leaves the claim reusable. A write without evidence keeps th
 consumed claim and reports `send-native-unconfirmed` on timeout or lost
 confirmation. When a correlated terminal response arrives without provider
 work the result is `agy-no-provider-work`. An echo of the user's text, an
-empty text chunk and a stop reason alone cannot confirm submission. The
-activity journal can still show a completed turn with zero denials.
+empty text chunk and a stop reason alone cannot confirm submission. agy
+1.6.2 can also emit an expired-login executor error as assistant text and
+then return `end_turn`. The bridge records a failed turn even if earlier
+work already confirmed submission. An error-only turn reports
+`agy-no-provider-work` and keeps the claim.
 
 Route wakes from [mailbox dispatch](../../src/serve/terminal_notification/mailbox_dispatch.rs)
 through the same guarded ACP send. Reuse recipient-incarnation checks,

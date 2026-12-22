@@ -104,6 +104,7 @@ async fn either_provider_mode_update_can_fence_a_ready_bridge() {
             None,
             &policy,
             &capture,
+            None,
         )
         .await
         .unwrap_err();
@@ -141,7 +142,8 @@ async fn permission_outside_a_turn_is_rejected_and_audited() {
             &mut turns,
             None,
             &policy,
-            &capture
+            &capture,
+            None,
         )
         .await
         .is_err()
@@ -195,6 +197,7 @@ async fn idle_permission_queue_is_refused_queue_before_a_prompt() {
             initial.then_some("fixture"),
             &policy,
             &capture,
+            None,
         )
         .await;
         let response = input

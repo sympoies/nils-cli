@@ -34,6 +34,11 @@ while IFS= read -r line; do
       id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
       printf '%s\n' "$line" >> prompts
       [ -f silent ] && continue
+      if [ -f executor-error ]; then
+        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk","messageId":"fixture","content":{"type":"text","text":"\n\n⚠ agent executor error: generating and executing: request failed: synthetic request: oauth2: token expired and refresh token is not set"}}}}'
+        printf '%s\n' '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"end_turn"}}'
+        continue
+      fi
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}}}'
       owner=$$
       (
@@ -53,7 +58,7 @@ fn prompts(h: &Harness) -> usize {
     fs::read_to_string(h.root.join("prompts")).map_or(0, |text| text.lines().count())
 }
 
-fn send(h: &Harness, id: &str, text: &str, extra: &[&str]) -> Result<Value, CliError> {
+pub(super) fn send(h: &Harness, id: &str, text: &str, extra: &[&str]) -> Result<Value, CliError> {
     let record = crate::load_session_record(&h.context, id).unwrap();
     let launch = record.runtime.as_ref().unwrap().launch_id.clone();
     let mut argv = vec![
@@ -86,6 +91,25 @@ fn refused(result: Result<Value, CliError>) -> (String, Value) {
         error.code().to_string(),
         error.details().cloned().unwrap_or(Value::Null),
     )
+}
+
+#[test]
+fn expired_executor_message_after_launch_does_not_confirm_submission() {
+    let h = harness();
+    let id = "agy-send";
+    h.start_with(id, &["finish"]);
+    h.wait_file("prompts");
+    let launch = h.wait_phase(id, "waiting");
+    h.touch("executor-error");
+    let key = ["--idempotency-key", "expired-turn"];
+    let (code, details) = refused(send(&h, id, "follow-up", &key));
+    assert_eq!(code, "agy-no-provider-work");
+    assert_eq!(details["dispatched"], true);
+    assert_eq!(details["submitted"], Value::Null);
+    let finished = h.wait_next_result(id, &launch);
+    assert_eq!(finished["last_turn"]["outcome"], "failed");
+    assert!(send(&h, id, "follow-up", &key).is_err());
+    assert_eq!(prompts(&h), 2);
 }
 
 #[test]
@@ -289,6 +313,32 @@ fn only_one_concurrent_writer_reaches_the_provider() {
         "{results:?}"
     );
     assert_eq!(prompts(&h), 1);
+}
+
+#[test]
+fn incomplete_text_send_names_only_the_missing_requirements() {
+    let h = harness();
+    h.start_idle("agy-send");
+    let record = crate::load_session_record(&h.context, "agy-send").unwrap();
+    let enter = [crate::SpecialKey::Enter];
+    for (keys, idle, empty, missing) in [
+        (
+            &[][..],
+            true,
+            false,
+            "--key enter, --require-empty-composer",
+        ),
+        (&enter[..], false, true, "--require-idle"),
+        (&[][..], true, true, "--key enter"),
+    ] {
+        let guards = crate::send_guard::GuardArgs {
+            require_idle: idle,
+            require_empty_composer: empty,
+            ..Default::default()
+        };
+        let error = super::refuse_send(&record, Some("body"), keys, &guards, false).unwrap_err();
+        assert_eq!(error.message(), format!("agy text send requires {missing}"));
+    }
 }
 
 #[test]

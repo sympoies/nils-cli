@@ -522,7 +522,10 @@ contains only `state`, `reason` and nullable `detail` for a matching
 notification. Suppressed mail has no wake. A blocked operation reports
 `recipient-coordination-not-quiescent` and a condition such as
 `active-operation`. A pre-write bridge refusal reports `provider-not-ready`
-with `agy-bridge-unavailable`. A terminal response with no agent work
+with `agy-bridge-unavailable` or `agy-login-expired`. After external login
+renewal the queued generation can wake the same conversation.
+
+A terminal response with no agent work, including an executor login error alone,
 reports `attempt_unknown` and `agy-no-provider-work`. Inspect the recipient
 and outstanding mail before sending any new instruction. Never replay
 an uncertain generation. The outer mailbox state independently records

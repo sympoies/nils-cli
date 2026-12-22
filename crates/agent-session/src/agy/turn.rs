@@ -74,6 +74,7 @@ pub(super) type SendReply = oneshot::Sender<Result<Confirmation, SendRefusal>>;
 
 struct Active {
     request: u64,
+    executor_failed: bool,
     denials: u32,
     open_tools: BTreeSet<String>,
     interrupt: Option<Reply>,
@@ -160,6 +161,7 @@ impl Tracker {
         self.next_request += 1;
         self.active = Some(Active {
             request,
+            executor_failed: false,
             denials: 0,
             open_tools: BTreeSet::new(),
             interrupt: None,
@@ -290,6 +292,21 @@ impl Tracker {
                 return None;
             }
         }
+        // agy 1.6.2 emits an executor failure as ordinary assistant text,
+        // followed by end_turn. Never retain the error (it can include URLs).
+        if kind == "agent_message_chunk"
+            && text(&update["content"], "text").is_some_and(|s| {
+                let message = s.trim();
+                message
+                    .strip_prefix("⚠ ")
+                    .unwrap_or(message)
+                    .starts_with("agent executor error: generating and executing: request failed:")
+                    && message.ends_with("oauth2: token expired and refresh token is not set")
+            })
+        {
+            active.executor_failed = true;
+            return None;
+        }
         // A provider can echo the user's prompt and immediately end the turn.
         // Neither the echo nor an empty text chunk demonstrates agent work.
         let work = match kind {
@@ -333,6 +350,9 @@ impl Tracker {
         }
         let stop = message["result"]["stopReason"].as_str();
         let (kind, reason, outcome) = match (stop, message.get("error")) {
+            (Some("end_turn"), None) if active.executor_failed => {
+                (TurnEventKind::TurnFailed, "end_turn", Outcome::Failed)
+            }
             (Some("end_turn"), None) => {
                 (TurnEventKind::TurnCompleted, "end_turn", Outcome::Completed)
             }
@@ -486,6 +506,15 @@ impl<'a> Turns<'a> {
         .then_some(turn.request)
     }
 
+    pub(super) fn idle(&self) -> bool {
+        self.tracker.active.is_none()
+            && self
+                .tracker
+                .view
+                .lock()
+                .is_ok_and(|view| *view == View::Idle)
+    }
+
     pub(super) fn close(&mut self) {
         self.tracker.close();
     }
@@ -520,7 +549,7 @@ impl<'a> Turns<'a> {
 
     /// Dispatch one standalone prompt. The tracker opens the turn only while
     /// the bridge is idle, so this loop is the single writer of the session.
-    async fn send(
+    pub(super) async fn send(
         &mut self,
         input: &mut (impl AsyncWrite + Unpin),
         conversation: &str,
@@ -557,22 +586,12 @@ impl<'a> Turns<'a> {
         }
     }
 
-    pub(super) async fn command(
+    pub(super) async fn interrupt(
         &mut self,
         input: &mut (impl AsyncWrite + Unpin),
         conversation: &str,
-        command: Command,
+        reply: Reply,
     ) -> Result<(), CliError> {
-        let reply = match command {
-            Command::Interrupt(reply) => reply,
-            Command::Send {
-                text,
-                reply,
-                finished,
-            } => {
-                return self.send(input, conversation, &text, reply, finished).await;
-            }
-        };
         if self.tracker.arm_interrupt(reply).is_none() {
             return Ok(());
         }
@@ -608,6 +627,22 @@ mod tests {
 
     fn response(id: u64, stop: &str) -> Value {
         json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":stop}})
+    }
+
+    #[test]
+    fn an_answer_explaining_an_expired_login_is_still_work() {
+        let (mut tracker, _) = fixture();
+        let (id, _) = tracker.begin().unwrap();
+        let (reply, mut result) = oneshot::channel();
+        tracker.arm_send(reply);
+        tracker.observe(&update("agent_message_chunk", json!({"content":{
+            "type":"text", "text":"The logged failure was ⚠ agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
+        }})));
+        assert_eq!(result.try_recv().unwrap(), Ok(Confirmation::ProviderWork));
+        assert_eq!(
+            tracker.observe(&response(id, "end_turn")).unwrap().kind,
+            TurnEventKind::TurnCompleted
+        );
     }
 
     #[test]
