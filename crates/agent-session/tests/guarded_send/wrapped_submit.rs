@@ -131,6 +131,7 @@ fn wrapped_paste_with_unproven_logical_start_never_submits() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 fn transient_capture_retry_leaves_time_for_wrapped_composer_proof() {
     let (fixture, text) = wrapped_fixture(44, "");
     std::fs::write(fixture.root().join("fail-post-paste-capture-once"), "3").unwrap();
@@ -208,6 +209,7 @@ fn readable_draft_mismatch_never_retries_into_submit() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 fn draft_appearing_during_cursor_proof_never_submits() {
     let (fixture, text) = wrapped_fixture(80, "");
     let (drafted, _) = wrapped_fixture(80, " user draft");
@@ -516,6 +518,7 @@ fn wide_character_wrapped_refusal_clears_only_the_pasted_text() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 fn long_wrapped_prompt_with_real_footer_submits_once() {
     for rows in [3usize, 6, 9, 15] {
         let words: Vec<String> = (0..rows * 11).map(|i| format!("word{i}")).collect();

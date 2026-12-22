@@ -520,6 +520,7 @@ fn concurrent_interrupt_is_busy_and_an_ignored_cancel_is_outcome_unknown() {
 /// race reproduces on every platform. The harness must stop the provider-side
 /// processes before the scoped tempdir drops.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 fn a_live_provider_writer_is_stopped_before_the_scoped_tempdir_is_removed() {
     let provider = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi

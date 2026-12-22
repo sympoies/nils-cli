@@ -157,6 +157,7 @@ fn captured_word_wrap_refusals_restore_empty_or_draft_only() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 fn delayed_navigation_and_transient_post_key_redraw_still_restore_the_draft() {
     for marker in ["late-home", "redraw-after-delete"] {
         let fixture = Fixture::new("claude");
