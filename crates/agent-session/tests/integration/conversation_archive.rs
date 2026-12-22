@@ -625,12 +625,13 @@ fn large_month_keeps_the_row_on_append_or_in_the_spool() {
     assert_eq!(turn["turn_id"], "t", "mail must join the running turn");
 }
 
-/// Build the shim for slow storage. `LD_PRELOAD` takes the returned path.
+/// Build a shim. `LD_PRELOAD` takes the returned path.
 #[cfg(target_os = "linux")]
-fn slow_storage(dir: &Path) -> String {
-    let shim = dir.join("slow-sync.so");
+fn shim(dir: &Path, name: &str) -> String {
+    let shim = dir.join(format!("{name}.so"));
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/integration/conversation_archive/slow_sync_shim.c");
+        .join("tests/integration/conversation_archive")
+        .join(format!("{name}.c"));
     let compiled = std::process::Command::new("cc")
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -650,7 +651,7 @@ fn slow_storage(dir: &Path) -> String {
 #[test]
 fn a_slow_turn_write_does_not_lose_the_row() {
     let session = start("claude");
-    let shim = slow_storage(session.tmp.path());
+    let shim = shim(session.tmp.path(), "slow_sync_shim");
     let event = json!({"hook_event_name":"UserPromptSubmit","session_id":session.provider_id,"prompt_id":"t","prompt":"synthetic"});
     let output = session.archive_hook("claude", &event, &[("LD_PRELOAD", &shim)]);
     assert_eq!(output.code, 0);
@@ -675,7 +676,7 @@ fn a_slow_turn_write_does_not_lose_the_row() {
 #[test]
 fn a_blocked_turn_file_does_not_lose_the_row() {
     let session = start("claude");
-    let shim = slow_storage(session.tmp.path());
+    let shim = shim(session.tmp.path(), "slow_sync_shim");
     let event = json!({"hook_event_name":"UserPromptSubmit","session_id":session.provider_id,"prompt_id":"t","prompt":"synthetic"});
     let output = session.archive_hook(
         "claude",
@@ -692,4 +693,49 @@ fn a_blocked_turn_file_does_not_lose_the_row() {
         1,
         "the row must be saved before the turn file"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_spooled_row_does_not_replace_one_that_a_later_writer_saved_meanwhile() {
+    let session = start("claude");
+    let shim = shim(session.tmp.path(), "spool_race_shim");
+    let stop = |text: &str| json!({"hook_event_name":"Stop","session_id":session.provider_id,"prompt_id":"t","last_assistant_message":text});
+    // An unusable archive directory keeps the first answer in the spool.
+    fs::write(&session.archive, "").unwrap();
+    session.archive_hook("claude", &stop("first answer"), &[]);
+    fs::remove_file(&session.archive).unwrap();
+    let spool = session.archive.with_extension("spool");
+    let stored = fs::read_dir(&spool)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut row: Value = serde_json::from_slice(&fs::read(&stored).unwrap()).unwrap();
+    row["text"] = "last answer".into();
+    row["ts"] = "2999-01-01T00:00:00.000Z".into();
+    let later = session.tmp.path().join("later.json");
+    fs::write(&later, row.to_string()).unwrap();
+
+    let output = session.archive_hook(
+        "claude",
+        &stop("second answer"),
+        &[
+            ("LD_PRELOAD", &shim),
+            ("SPOOL_STORED", stored.to_str().unwrap()),
+            ("SPOOL_LATER", later.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(output.code, 0);
+    let mut kept: Vec<Value> = session.rows();
+    kept.extend(
+        fs::read_dir(&spool).unwrap().map(|entry| {
+            serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap()
+        }),
+    );
+    let has = |text: &str| kept.iter().any(|row| row["text"] == text);
+    assert!(has("second answer"), "{kept:?}");
+    // The later writer gets its turn only if this one leaves a gap for it.
+    assert!(later.exists() || has("last answer"), "{kept:?}");
 }

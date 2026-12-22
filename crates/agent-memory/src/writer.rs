@@ -119,18 +119,21 @@ impl Archive {
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         tmp.write_all(&receipt)?;
         // A new id needs no lock, so other writers cannot delay it.
-        tmp = match tmp.persist_noclobber(&path) {
-            Ok(_) => return Ok(receipt),
-            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => error.file,
-            Err(error) => return Err(error.error),
+        let Some(tmp) = persist_new(tmp, &path)? else {
+            return Ok(receipt);
         };
         // Serialize replacement and removal without leaving lock files among
         // the spool rows. Preserve the winner when the same id fails twice.
         if let Err(error) = lock.get_or_insert_with(|| spool_lock(dir)) {
             return Err(error.kind().into());
         }
-        if let Ok(previous) = fs::read(&path)
-            && let Ok(old) = serde_json::from_slice::<Row>(&previous)
+        // The holder may have removed the row, and then the path is open to a
+        // writer without the lock. Replace only a row that was compared here.
+        let Some(tmp) = persist_new(tmp, &path)? else {
+            return Ok(receipt);
+        };
+        let previous = fs::read(&path)?;
+        if let Ok(old) = serde_json::from_slice::<Row>(&previous)
             && old.id == row.id
             && old.valid_target()
             && old.role == crate::row::sanitize_role(&old.role)
@@ -202,6 +205,18 @@ impl Archive {
             }
         }
         drained
+    }
+}
+
+/// Returns the file when `path` is already taken.
+fn persist_new(
+    tmp: tempfile::NamedTempFile,
+    path: &Path,
+) -> io::Result<Option<tempfile::NamedTempFile>> {
+    match tmp.persist_noclobber(path) {
+        Ok(_) => Ok(None),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(Some(error.file)),
+        Err(error) => Err(error.error),
     }
 }
 
