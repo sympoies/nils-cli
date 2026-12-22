@@ -224,9 +224,11 @@ the contract below describes implemented behavior.
   paste while preserving an owner suffix leaves the outcome `unknown`. An
   exact retained paste reports `remaining_input: "pasted_text"`. Missing or
   conflicting evidence leaves delivery `unknown`, even after successful
-  cleanup following Enter. Repeated POST and receipt GET retain the cleanup
-  observation while the outcome is `unknown`. An exact transcript match can
-  upgrade it to `submitted` without another dispatch. The daemon logs one
+  cleanup following Enter.
+
+  Repeated POST and receipt GET retain the cleanup observation while the
+  outcome is `unknown`. An exact transcript match can upgrade the outcome
+  to `submitted` without another dispatch. The daemon logs one
   line per non-success keyed attempt with request id, status and error code
   (no prompt text).
 
