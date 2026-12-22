@@ -100,7 +100,7 @@ getrandom = "0.4"
 # pkg-config can find (e.g. Homebrew's) dynamically and without an rpath, so the
 # binary cannot start outside cargo's environment, including inside the
 # finish-line contained unit.
-git2 = { version = "0.21", features = ["vendored-libgit2"] }
+git2 = { version = "0.22", features = ["vendored-libgit2"] }
 libc = "0.2"
 
 [profile.dev]
