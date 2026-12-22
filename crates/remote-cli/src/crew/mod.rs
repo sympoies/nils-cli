@@ -19,7 +19,7 @@ use serde::Serialize;
 
 use crate::{BINARY, Failure, emit_json};
 use client::Client;
-pub(crate) use compose::compose;
+pub(crate) use compose::{Composed, compose};
 pub use env::CrewEnv;
 pub(crate) use env::scrub;
 use keyscan::HostKey;

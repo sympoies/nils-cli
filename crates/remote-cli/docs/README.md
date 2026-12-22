@@ -29,7 +29,7 @@ Both commands accept the options below.
 | `--sudo` | Run from the selected directory using `sudo -n --`. Existing sudo policy controls whether elevation succeeds. |
 | `--via crew` | Resolve the host through the crew ssh service and run OpenSSH with its verified config. See [Crew execution](#crew-execution---via-crew). Off by default; without it the OpenSSH arguments are unchanged. |
 | `--connect-timeout S` | OpenSSH connect timeout in seconds, default `6`. Set `0` for the OpenSSH system default. Not accepted with `--via crew`, where the crew config sets it. |
-| `--timeout S` | Local wall-clock deadline in seconds, default `40`. Set `0` to disable it. A deadline stops local OpenSSH and its process group. The remote command may continue. |
+| `--timeout S` | Local wall-clock deadline in seconds, default `40`. Set `0` to disable it. A deadline stops local OpenSSH and terminates the remote command's process group. See [Deadlines and long commands](#deadlines-and-long-commands). |
 | `--format text\|json` | Output format, default `text`. |
 
 `exec` also accepts `--sudo-user U` with `--sudo` to select a sudo user and
@@ -40,6 +40,41 @@ invocation attempts the operation once. SIGINT, SIGTERM, and SIGHUP stop
 the local SSH process group and preserve captured output.
 
 `remote-cli completion bash` and `remote-cli completion zsh` print completions.
+
+## Deadlines and long commands
+
+The default deadline of 40 seconds is meant to fail fast on a hang. Give a test,
+build or validation run a `--timeout` well above its expected duration, for
+example `--timeout 1800`. When a supervised background job already bounds the
+run, use `--timeout 0`.
+
+When the deadline expires, remote-cli stops local OpenSSH and then sends one
+more request over the same route. That request finds the process group of this
+run by a random marker, sends it SIGTERM, and sends SIGKILL about one second
+later if a member is still alive. It never repeats the command. The request
+takes at most 10 seconds, connection included, and adds to the total run time
+but not to `elapsed_ms`.
+
+The result says whether termination was confirmed:
+
+- **Confirmed:** when the request started, every process traced to the command was
+  in its process group, and the remote process list no longer shows a live
+  member of that group.
+- **Unconfirmed:** anything else, so check the host before retrying. The remote
+  command may still be running. Causes include a lost connection, a command that
+  already ended, a remote host that hides the processes of other users, and one
+  without `awk` or a `ps` that supports `-A -ww -o`.
+
+Only the process group of this run is signaled. A command that puts its work in
+another group, as GNU `timeout` and `setsid` do, can therefore survive and is
+reported as unconfirmed. The request runs as the SSH user, without `--sudo`, so
+a command started with `--sudo` usually survives too and is reported the same
+way.
+
+Processes are traced by parent and, on Linux, by session. A process that left the
+group cannot be traced once it is orphaned and has its own session, as a daemon
+does. On macOS, being orphaned is enough, because `ps` does not report sessions
+there. Such a process can survive a confirmed termination.
 
 ## Output and exit status
 
@@ -58,6 +93,7 @@ the exit status. `data` carries the fields below.
 | `interrupted_by_signal` | Signal received by remote-cli when it stops local OpenSSH. Omitted outside interruptions. |
 | `stdout`, `stderr` | Captured output, including partial output after failures. Non-UTF-8 bytes are replaced in JSON. |
 | `remote_outcome` | `succeeded`, `failed`, or `unknown`. A connection failure, disconnect, or local deadline can leave the outcome unknown. |
+| `remote_termination` | `confirmed` or `unconfirmed`. Present only after the local deadline expired. |
 | `route_alias`, `crew_from`, `inventory_pin`, `config_revision` | Route provenance, present only with `--via crew`. |
 
 The JSON result contains the supplied argv and command output. Keep
@@ -68,7 +104,7 @@ credentials out of arguments and avoid writing secrets to the captured streams.
 | `0`            |                                       | Remote operation succeeded.                                                                           |
 | Remote status  | `remote-exit`                         | Remote operation returned a nonzero status, including `124` or `255`.                                 |
 | `255`          | `ssh-transport`                       | OpenSSH reported a connection or session error and did not confirm a remote exit of `255`.            |
-| `124`          | `deadline-exceeded`                   | The local deadline expired.                                                                           |
+| `124`          | `deadline-exceeded`                   | The local deadline expired. The message says whether remote termination was confirmed.                |
 | `128 + signal` | `interrupted`                         | The CLI received SIGINT, SIGTERM, or SIGHUP and stopped local OpenSSH. The remote outcome is unknown. |
 | `128 + signal` | `ssh-signaled`                        | The local OpenSSH process was terminated by a signal before the deadline.                             |
 | `64`           | `parse-error` or `unknown-subcommand` | CLI usage error, with schema `cli.remote-cli.error.v1`.                                               |
