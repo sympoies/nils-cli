@@ -290,7 +290,23 @@ impl Tracker {
                 return None;
             }
         }
-        self.confirm_send();
+        // A provider can echo the user's prompt and immediately end the turn.
+        // Neither the echo nor an empty text chunk demonstrates agent work.
+        let work = match kind {
+            "agent_message_chunk" | "agent_thought_chunk" => {
+                let content = &update["content"];
+                match text(content, "type") {
+                    Some("text") => text(content, "text").is_some_and(|s| !s.trim().is_empty()),
+                    Some("image" | "audio" | "resource" | "resource_link") => true,
+                    _ => false,
+                }
+            }
+            "tool_call" | "tool_call_update" | "plan" => true,
+            _ => false,
+        };
+        if work {
+            self.confirm_send();
+        }
         let active = self.active.as_mut()?;
         if active.last_progress.elapsed() < PROGRESS_INTERVAL {
             return None;
@@ -335,7 +351,11 @@ impl Tracker {
             }
         };
         let denials = active.denials;
-        self.confirm_send();
+        // A correlated stop settles activity, even when it is the only
+        // response. A still-armed sender has seen no provider work.
+        if let Some(reply) = self.active.as_mut()?.send.take() {
+            let _ = reply.send(Err(SendRefusal::NoProviderWork));
+        }
         let observation = self.observation(
             kind,
             AgyTurn {
@@ -354,7 +374,11 @@ impl Tracker {
 /// A request from control to the bridge loop, which alone writes to the child.
 pub(super) enum Command {
     Interrupt(Reply),
-    Send { text: String, reply: SendReply },
+    Send {
+        text: String,
+        reply: SendReply,
+        finished: oneshot::Receiver<()>,
+    },
 }
 
 pub(super) type Sink<'a> = Box<dyn FnMut(Observation) -> bool + 'a>;
@@ -502,11 +526,16 @@ impl<'a> Turns<'a> {
         conversation: &str,
         text: &str,
         reply: SendReply,
+        finished: oneshot::Receiver<()>,
     ) -> Result<(), CliError> {
         if let Err(error) = self.settings_admitted() {
             // Nothing was written. The bridge ends, so no later prompt can
             // reach agy while its settings are unverified.
+            self.tracker.close();
             let _ = reply.send(Err(SendRefusal::Unavailable));
+            // Returning ends the listener as well as the provider. Give
+            // control its bounded write interval to deliver this refusal.
+            let _ = tokio::time::timeout(super::CONTROL_TIMEOUT, finished).await;
             return Err(error);
         }
         let Some((request, observation)) = self.tracker.begin() else {
@@ -536,8 +565,12 @@ impl<'a> Turns<'a> {
     ) -> Result<(), CliError> {
         let reply = match command {
             Command::Interrupt(reply) => reply,
-            Command::Send { text, reply } => {
-                return self.send(input, conversation, &text, reply).await;
+            Command::Send {
+                text,
+                reply,
+                finished,
+            } => {
+                return self.send(input, conversation, &text, reply, finished).await;
             }
         };
         if self.tracker.arm_interrupt(reply).is_none() {

@@ -42,13 +42,15 @@ impl Confirmation {
 }
 
 /// Nothing reached the provider for `Busy`, `Unavailable` and `TargetChanged`.
-/// `Unconfirmed` may have written the prompt.
+/// NoProviderWork received a terminal response without work. Unconfirmed
+/// may have written the prompt. Neither permits replay.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SendRefusal {
     Busy,
     TargetChanged,
     Unavailable,
+    NoProviderWork,
     Unconfirmed,
 }
 

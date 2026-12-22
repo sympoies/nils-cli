@@ -544,6 +544,9 @@ async fn answer_inner(
             })
             && processes_match(&current, &status.processes)
     });
+    // Keep the bridge alive until this socket has carried a pre-write
+    // refusal. Dropping the sender also releases the waiter on disconnect.
+    let mut send_finished = None;
     let response = match (valid, &request) {
         (false, Request::Inspect { .. } | Request::Readiness { .. }) => Response::InvalidBinding,
         (false, Request::Interrupt { .. }) => Response::Refused {
@@ -563,16 +566,20 @@ async fn answer_inner(
                 Response::Readiness { view: *view }
             }),
         (true, Request::Send { text, wait_ms, .. }) => {
-            send_prompt(control, text.clone(), *wait_ms).await
+            let (finished, wait) = oneshot::channel();
+            send_finished = Some(finished);
+            send_prompt(control, text.clone(), *wait_ms, wait).await
         }
     };
-    tokio::time::timeout(
+    let result = tokio::time::timeout(
         CONTROL_TIMEOUT,
         protocol::write_frame(stream.get_mut(), &response),
     )
     .await
     .map_err(|_| unavailable())?
-    .map_err(|_| unavailable())
+    .map_err(|_| unavailable());
+    drop(send_finished);
+    result
 }
 
 /// Dispatch cancellation to the bridge loop, which alone writes to the child.
@@ -614,7 +621,12 @@ async fn interrupt_active(control: &Control) -> Response {
 
 /// Hand the prompt to the bridge loop, which alone writes to the child, and
 /// wait for provider evidence attributable to it.
-async fn send_prompt(control: &Control, text: String, wait_ms: u64) -> Response {
+async fn send_prompt(
+    control: &Control,
+    text: String,
+    wait_ms: u64,
+    finished: oneshot::Receiver<()>,
+) -> Response {
     let refused = |refusal| Response::SendRefused { refusal };
     match control.view.lock().map(|view| *view) {
         Ok(View::Idle) => {}
@@ -622,7 +634,11 @@ async fn send_prompt(control: &Control, text: String, wait_ms: u64) -> Response 
         Ok(View::Closed) | Err(_) => return refused(SendRefusal::Unavailable),
     }
     let (reply, wait) = oneshot::channel();
-    if let Err(error) = control.commands.try_send(Command::Send { text, reply }) {
+    if let Err(error) = control.commands.try_send(Command::Send {
+        text,
+        reply,
+        finished,
+    }) {
         return refused(match error {
             mpsc::error::TrySendError::Full(_) => SendRefusal::Busy,
             mpsc::error::TrySendError::Closed(_) => SendRefusal::Unavailable,

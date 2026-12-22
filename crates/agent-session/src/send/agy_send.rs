@@ -81,6 +81,12 @@ pub(super) fn deliver(
         Err(SendRefusal::Unavailable) => {
             Err(refused(&record, "agy-bridge-unavailable", "claimed", false))
         }
+        // A terminal response proves the prompt reached the provider.
+        // Keep the claim even if the turn produced no agent work.
+        Err(SendRefusal::NoProviderWork) => {
+            delivery.dispatch();
+            Err(refused(&record, "agy-no-provider-work", "submit", true))
+        }
         // The prompt may be in the provider; the consumed claim stays.
         Err(SendRefusal::Unconfirmed) => {
             delivery.dispatch();

@@ -3126,6 +3126,15 @@ mod tests {
             }))
             .expect("stored mailbox message"),
         );
+        super::super::notification::schedule(
+            &mut registry.registry,
+            "recipient",
+            "recipient-incarnation",
+            now_epoch(),
+        );
+        let receipt = registry.registry.notifications.values_mut().next().unwrap();
+        receipt.last_reason = Some("provider-not-ready".into());
+        receipt.last_reason_detail = Some("agy-bridge-unavailable".into());
         registry.save().expect("persist accepted mailbox message");
         drop(registry);
 
@@ -3133,6 +3142,20 @@ mod tests {
             .expect("accepted local message must be inspectable");
         assert_eq!(status["message_id"], id);
         assert_eq!(status["state"], "unread");
+        assert!(
+            status.get("wake").is_none(),
+            "other providers do not change"
+        );
+        let mut record = crate::load_session_record(&context, "recipient").unwrap();
+        record.agent = "agy".into();
+        crate::write_session_record(&context, &record).unwrap();
+        let status = delivery(&context, "recipient", TOKEN, id).unwrap();
+        assert_eq!(
+            status["wake"],
+            json!({
+                "state":"queued", "reason":"provider-not-ready", "detail":"agy-bridge-unavailable"
+            })
+        );
         let mut registry = lock_registry(&context).expect("registry");
         registry.registry.messages[0].state = "read".into();
         registry.save().expect("persist read state");
@@ -3141,6 +3164,20 @@ mod tests {
             delivery(&context, "recipient", TOKEN, id).expect("updated delivery state")["state"],
             "read"
         );
+        for (sender, incarnation) in [("other", "recipient-incarnation"), ("recipient", "stale")] {
+            let mut registry = lock_registry(&context).unwrap();
+            let message = &mut registry.registry.messages[0];
+            message.sender_session_id = sender.into();
+            message.sender_incarnation = incarnation.into();
+            registry.save().unwrap();
+            drop(registry);
+            assert_eq!(
+                delivery(&context, "recipient", TOKEN, id)
+                    .unwrap_err()
+                    .code(),
+                "message-not-found"
+            );
+        }
         let missing = delivery(&context, "recipient", TOKEN, "unknown-message-0001")
             .expect_err("unknown message remains a not-found error");
         assert!(missing.message().contains("same idempotency key"));

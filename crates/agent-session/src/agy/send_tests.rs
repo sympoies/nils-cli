@@ -34,7 +34,7 @@ while IFS= read -r line; do
       id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
       printf '%s\n' "$line" >> prompts
       [ -f silent ] && continue
-      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk"}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}}}'
       owner=$$
       (
         while [ ! -f finish ]; do kill -0 $owner 2>/dev/null || exit; sleep 0.05; done
@@ -154,8 +154,19 @@ fn busy_session_refuses_before_any_write_and_keeps_the_key_usable() {
 
     h.touch("finish");
     h.wait_phase("agy-send", "waiting");
-    send(&h, "agy-send", "second body", &["--idempotency-key", "k2"]).unwrap();
-    assert_eq!(prompts(&h), 2);
+    let result = send(&h, "agy-send", "second body", &["--idempotency-key", "k2"]).unwrap();
+    assert_eq!(result["submission"]["enter_presses"], 0);
+    let frames = fs::read_to_string(h.root.join("prompts")).unwrap();
+    let frames: Vec<Value> = frames
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 2);
+    assert_ne!(frames[0]["id"], frames[1]["id"]);
+    assert_eq!(
+        frames[0]["params"]["sessionId"],
+        frames[1]["params"]["sessionId"]
+    );
 }
 
 #[test]
