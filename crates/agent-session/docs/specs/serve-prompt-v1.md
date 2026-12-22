@@ -562,6 +562,29 @@ dispatch fence leaves an uncertain claim consumed.
 
 Refusals default to HTTP 409 unless marked otherwise.
 
+## Settle an unknown receipt
+
+Call `POST /sessions/{id}/prompt/v2/{request_id}/settle?expected_session_incarnation=launch-id`
+with write authorization and the original request ID. The daemon resolves the
+canonical session ID and checks the active incarnation under the session
+lock before acting on the claim. A stale incarnation returns HTTP 409
+`session-incarnation-conflict`. Receipt GET still reads historical attempts.
+
+Settlement first reconciles the durable claim. It returns existing submitted,
+command-dispatched, refused or pending outcomes. For an unknown Claude attempt,
+an exact observation of the original owned composer and an unchanged turn
+baseline permit one recovery Enter. The daemon consumes that opportunity before
+writing the key and waits for provider acknowledgement. Repeated calls and
+daemon restarts use the same claim. A foreign draft returns HTTP 409
+`composer-not-empty` with an unknown receipt and leaves the draft in place.
+
+An empty input channel can establish non-delivery after at least 30 seconds
+of verified continuous idle, with no delivery proof or queue sighting and
+complete provider observations. The daemon records a refused receipt with
+HTTP 409 `prompt-not-delivered`. Missing or contradictory observations keep the
+outcome unknown. Codex and agy only reconcile or assess non-delivery. Settlement
+performs no new paste, provider prompt dispatch or owner command.
+
 ## Idle-ready boundary
 
 A queue client uses the session list's `idle_ready_boundary.token` and exact

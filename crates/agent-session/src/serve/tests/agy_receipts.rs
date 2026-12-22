@@ -632,3 +632,39 @@ fn agy_shell_rejects_stopped_wrong_provider_and_replaced_directory() {
         assert!(!dir.join("unexpected").exists());
     });
 }
+
+#[test]
+fn settle_agy_unknown_and_confirmed_never_dispatch_again() {
+    let keyed = Keyed::new();
+    block_on(async {
+        keyed.user_turn("earlier synthetic turn");
+        keyed.harness.touch("silent");
+        let (_, first) = keyed.submit(TEXT, &keyed.launch).await;
+        assert_eq!(
+            first["error"]["details"]["receipt"]["outcome"], "unknown",
+            "{first}"
+        );
+        let uri = format!(
+            "/sessions/{ID}/prompt/v2/{REQUEST}/settle?expected_session_incarnation={}",
+            keyed.launch
+        );
+        let (_, unknown) = call(
+            router(keyed.state.clone()),
+            post_json(&uri, Some(TOKEN), json!({})),
+        )
+        .await;
+        assert_eq!(unknown["error"]["details"]["receipt"]["outcome"], "unknown");
+        assert_eq!(keyed.prompts(), 1);
+
+        keyed.user_turn(TEXT);
+        let (status, confirmed) = call(
+            router(keyed.state.clone()),
+            post_json(&uri, Some(TOKEN), json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{confirmed}");
+        assert_eq!(confirmed["data"]["receipt"]["outcome"], "submitted");
+        assert_eq!(keyed.prompts(), 1);
+        assert_eq!(keyed.tmux_writes(), 0);
+    });
+}

@@ -13,6 +13,14 @@ pub(super) fn routes() -> Router<Arc<ServeState>> {
             post(prompt_receipts::agy_shell::submit),
         )
         .route("/sessions/{id}/interrupt", post(interrupt::handler))
+        .route(
+            "/sessions/{id}/prompt/v2/{request_id}/settle",
+            post(prompt_receipts::settle::handler),
+        )
+        .route(
+            "/sessions/{id}/prompt/v2/receipts/settle",
+            post(prompt_receipts::settle::named_settle).get(prompt_receipts::settle::named_lookup),
+        )
 }
 
 #[derive(Default)]
@@ -145,6 +153,14 @@ pub(super) async fn submit_structured_prompt_locked(
             let client_message_id = request_id
                 .as_deref()
                 .and_then(|id| prompt_receipts::client_message_id(&current, id));
+            if let Some(key) = request_id.as_deref() {
+                prompt_receipts::evidence::capture_native(
+                    &lock_context,
+                    &current,
+                    key,
+                    client_message_id.as_deref(),
+                )?;
+            }
             Ok::<_, CliError>((
                 record_lock,
                 actual_launch_id,

@@ -17,6 +17,13 @@ pub(crate) struct Turn {
     pub(crate) id: String,
 }
 
+#[derive(Default)]
+pub(crate) struct Observation {
+    pub(crate) turn: Option<Turn>,
+    pub(crate) saw_user_turn: bool,
+    pub(crate) saw_queue_match: bool,
+}
+
 impl Baseline {
     pub(crate) fn capture(record: &SessionRecord) -> Option<Self> {
         let source = ProviderPromptTail::resolve_source(record)?;
@@ -33,6 +40,14 @@ impl Baseline {
         record: &SessionRecord,
         matches: impl Fn(&str) -> bool,
     ) -> Option<Turn> {
+        self.observe(record, matches)?.turn
+    }
+
+    pub(crate) fn observe(
+        &self,
+        record: &SessionRecord,
+        matches: impl Fn(&str) -> bool,
+    ) -> Option<Observation> {
         let source = ProviderPromptTail::resolve_source(record)?;
         (source.provider == ProviderKind::Claude && source.session_id == self.conversation)
             .then_some(())?;
@@ -49,7 +64,7 @@ impl Baseline {
         file.seek(SeekFrom::Start(self.stamp.eof)).ok()?;
         let mut appended = vec![0; length as usize];
         file.read_exact(&mut appended).ok()?;
-        if appended.last() != Some(&b'\n')
+        if (!appended.is_empty() && appended.last() != Some(&b'\n'))
             || file.metadata().ok()?.len() != metadata.len()
             || !self.continuous(&mut file)
             || !opened_file_still_current(path, identity)
@@ -57,7 +72,7 @@ impl Baseline {
             return None;
         }
 
-        let mut id = None;
+        let mut observed = Observation::default();
         let mut seen = std::collections::HashSet::new();
         for row in appended.split_inclusive(|byte| *byte == b'\n') {
             if row.len() > MAX_PROVIDER_LINE_BYTES {
@@ -70,6 +85,12 @@ impl Baseline {
             if row_classes::claude_boundary(&value) {
                 return None;
             }
+            observed.saw_queue_match |= claude_queued_prompt_value(&value)
+                .filter(|content| text_only(content))
+                .and_then(|_| claude_queued_prompt_text(&value))
+                .is_some_and(|text| matches(&text));
+            observed.saw_user_turn |= claude_user_message_text(&value)
+                .is_some_and(|text| row_classes::human_user_text("claude", &text));
             let Some(text) = whole_user_text(&value) else {
                 continue;
             };
@@ -80,16 +101,16 @@ impl Baseline {
                 return None;
             }
             if matches(&text) {
-                if id.is_some() {
+                if observed.turn.is_some() {
                     return None;
                 }
-                id = Some(turn_id?.to_owned());
+                observed.turn = Some(Turn {
+                    conversation: self.conversation.clone(),
+                    id: turn_id?.to_owned(),
+                });
             }
         }
-        Some(Turn {
-            conversation: self.conversation.clone(),
-            id: id?,
-        })
+        Some(observed)
     }
 
     fn continuous(&self, file: &mut File) -> bool {
@@ -100,8 +121,13 @@ impl Baseline {
 
 fn whole_user_text(value: &Value) -> Option<String> {
     let content = value.pointer("/message/content")?;
-    if !content.is_string()
-        && !content.as_array().is_some_and(|blocks| {
+    text_only(content).then_some(())?;
+    claude_user_message_text(value).filter(|text| row_classes::human_user_text("claude", text))
+}
+
+fn text_only(content: &Value) -> bool {
+    content.is_string()
+        || content.as_array().is_some_and(|blocks| {
             blocks.iter().all(|block| {
                 block["type"] == "text"
                     && block["text"]
@@ -109,10 +135,6 @@ fn whole_user_text(value: &Value) -> Option<String> {
                         .is_some_and(|text| !text.trim().is_empty())
             })
         })
-    {
-        return None;
-    }
-    claude_user_message_text(value).filter(|text| row_classes::human_user_text("claude", text))
 }
 
 pub(crate) fn user_turn_id(value: &Value) -> Option<&str> {

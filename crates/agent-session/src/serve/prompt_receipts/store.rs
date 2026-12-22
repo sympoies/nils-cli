@@ -217,6 +217,29 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+// The claim inode is immutable. A live original attempt or a recovery owns
+// the lease until it publishes, and a process exit releases the kernel lock.
+pub(super) fn try_lease(context: &CliContext, receipt: &Receipt) -> Result<Option<File>, CliError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path(context, receipt))
+        .map_err(persist_error)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(persist_error(error)),
+    }
+}
+
+pub(super) fn consume_recovery(context: &CliContext, receipt: &Receipt) -> Result<bool, CliError> {
+    persist_once(
+        &path(context, receipt).with_extension("recovery-enter"),
+        &true,
+    )
+}
+
 pub(super) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&read(path).ok()?).ok()
 }
