@@ -650,3 +650,43 @@ fn an_unattributed_later_answer_discards_the_earlier_candidate() {
     assert_eq!(summary(&parsed.rows), vec![pair("human", "question")]);
     assert_eq!(parsed.unattributed, 1);
 }
+
+#[test]
+fn import_appends_a_late_frame_and_replays_the_closed_month_once() {
+    let dir = TempDir::new().unwrap();
+    let role = dir.path().join("builder");
+    fs::create_dir(&role).unwrap();
+    let closed = role.join("2026-12.host-a.jsonl.zst");
+    let source = claude_source(&["claude-main.jsonl"], Some(owner()));
+    let empty = std::process::Command::new("zstd")
+        .args(["-q", "-c"])
+        .output()
+        .unwrap();
+    assert!(empty.status.success());
+    fs::write(&closed, empty.stdout).unwrap();
+    let sources = [source];
+    let result = import(&sources, &options(&dir, false), redact).unwrap();
+    assert_eq!(result.total_written(), 5);
+    assert!(
+        !role.join("2026-12.host-a.jsonl").exists(),
+        "late rows must stay in the closed month"
+    );
+    let decoded = std::process::Command::new("zstd")
+        .args(["-dcq"])
+        .arg(closed)
+        .output()
+        .unwrap();
+    assert!(decoded.status.success());
+    assert_eq!(
+        String::from_utf8(decoded.stdout).unwrap().lines().count(),
+        5
+    );
+    for dry_run in [true, false] {
+        assert_eq!(
+            import(&sources, &options(&dir, dry_run), redact)
+                .unwrap()
+                .total_skipped(),
+            5
+        );
+    }
+}
