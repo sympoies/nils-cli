@@ -19,6 +19,10 @@
   the test executable adds no new executable file per fixture. Tests must not
   write through that link: Fixture::wrap_tmux puts a script in front of the
   model instead.
+- The model must survive a kill. A wrapped send always uses up its 500 ms retry
+  window after the paste, and often kills the last pane read. When a kill fell
+  between truncating and writing a counter file, every later read failed. The
+  Python model had the same weakness. State files are now replaced by a rename.
 
 ### Evidence
 
@@ -26,12 +30,15 @@
   the 59 affected agent-session tests failed on Linux; 58 passed without the
   delay. With 1.05 seconds, the 20 affected guarded_send tests all failed
   before this change and all pass after it.
+- Before the rename fix, killing 2,494 pane reads at random moments broke the
+  next read 83 times; after it, 1,560 kills broke none.
+- With retries disabled on a loaded Linux host, 28 of 28 runs of the 22
+  affected tests passed, and 408 of 408 runs of the row-boundary test.
 - A randomized comparison of the old and new models found no difference in
   output, exit status or state files over 38,423 tmux commands.
-- Side by side at 8 threads each on a loaded Linux host, the 283 tests took 105
-  instead of 154 seconds; the median test went from 1.96 to 1.07 seconds and
-  p90 from 10.47 to 5.30. One wrapped send starts about 51 programs instead of
-  163.
+- Side by side at 8 threads each, the 283 tests took 108 instead of 160
+  seconds; the median test went from 2.18 to 1.11 seconds and p90 from 9.67 to
+  5.48. One wrapped send starts about 51 programs instead of 163.
 - These are Linux results. The macOS merge checks have to confirm the effect
   there.
 
