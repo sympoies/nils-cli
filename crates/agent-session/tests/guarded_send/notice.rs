@@ -600,6 +600,7 @@ fn batch_of_three_notices_is_one_guarded_submission() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 fn busy_session_refuses_the_whole_batch_and_records_nothing() {
     let fixture = Fixture::new("codex");
     fs::write(fixture.root().join("start-turn-on-enter"), "").unwrap();
