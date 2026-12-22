@@ -457,7 +457,7 @@ fn inventory(layout: &GitLayout) -> Result<Vec<Worktree>, HookError> {
         ));
     }
     for name in names.iter() {
-        let Ok(Some(name)) = name else {
+        let Ok(name) = name else {
             return Err(unavailable(
                 "workspace-recovery-worktrees-unavailable",
                 "workspace recovery worktree inventory is unavailable",
@@ -735,7 +735,6 @@ mod tests {
             .iter()
             .next()
             .and_then(Result::ok)
-            .flatten()
             .expect("linked worktree name");
         let expected_git_dir = worktree_admin_git_dir(&primary_identity.common_dir, name)
             .expect("worktree admin directory");

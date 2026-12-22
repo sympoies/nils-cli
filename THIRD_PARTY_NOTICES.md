@@ -3,7 +3,7 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `ee887f9bd24231066f6d27d5fedd21f6ce3c649a9af8f3e58c2b091c212d22a0`
+- Cargo.lock SHA256: `e10c4dd4d62001a7e5e4a4bcbb4a013740f91b118a23278fa43f1551d9ce4a34`
 - Third-party crates (`source != null`): 481
 
 ## Notice Extraction Policy
@@ -1105,7 +1105,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### git2 0.21.0
+### git2 0.22.0
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -1705,7 +1705,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### libgit2-sys 0.18.8+1.9.7
+### libgit2-sys 0.19.0+2.0.0
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -2241,7 +2241,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### pin-project-lite 0.2.17
+### pin-project-lite 0.2.19
 
 - License: `Apache-2.0 OR MIT`
 - Source: `crates.io`
