@@ -228,9 +228,11 @@ Codex and agy transcripts in the default provider directories and in those that
 the session records name. It never changes a provider file.
 
 - The role and the session id come from the session record that owns the
-  conversation, including one that a clear replaced. A session without a role
-  uses `_unassigned`. A transcript with no owner, or with owners in different
-  roles, is counted as unowned and skipped.
+  conversation, including one that a clear replaced. For a deleted session they
+  come from the history entry that names the exact conversation. A session
+  without a role uses `_unassigned`. A transcript with no owner is counted as
+  unowned and skipped. So is one with owners in different roles or with several
+  history entries, which `conflicting_transcripts` also counts.
 - `--since` is an inclusive UTC date. `--dry-run` counts rows and writes nothing.
 - The result counts rows as `written`, `skipped` (already in the archive) and
   `unowned` for each role, harness and month. `unowned_transcripts` counts

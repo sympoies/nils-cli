@@ -34,6 +34,8 @@ pub struct Report {
     pub counts: BTreeMap<(String, String, String), Counts>,
     /// Transcripts with no owning session (skipped, never guessed).
     pub unowned: usize,
+    /// Those of them that have several claims and no single owner.
+    pub conflicting: usize,
     /// Rows of those transcripts, keyed by `(harness, YYYY-MM)`.
     pub unowned_rows: BTreeMap<(String, String), usize>,
     /// Copied transcript rows whose origin session is not stated or has no
@@ -113,7 +115,11 @@ fn run(
                 let key = (row.harness, row.ts[..7].to_string());
                 *report.unowned_rows.entry(key).or_default() += 1;
             }
-            report.unowned += usize::from(report.unowned_rows.values().sum::<usize>() > before);
+            if report.unowned_rows.values().sum::<usize>() > before {
+                report.unowned += 1;
+                let owner = options.owners.of(source.harness, &source.conversation);
+                report.conflicting += usize::from(matches!(owner, Ownership::Conflicting));
+            }
             continue;
         }
         for mut row in wanted {

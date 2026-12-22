@@ -34,6 +34,10 @@ impl ArchivedLineage {
         }
     }
 
+    pub(crate) fn role(&self) -> Option<&str> {
+        self.role.as_deref()
+    }
+
     /// The lineage of a history resume on `machine`: the archived opener,
     /// parent and role, under the same coordinator rule as a start.
     pub(crate) fn restore(&self, machine: &str) -> Result<crate::InitialLineage, CliError> {

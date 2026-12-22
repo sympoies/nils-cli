@@ -8,8 +8,9 @@
 
 ### Why / context
 
-- Ownership comes only from session records, continuity links and clear
-  receipts. A transcript whose owners disagree on the role stays unowned.
+- Ownership comes only from session records, continuity links, clear receipts
+  and the history entries of deleted sessions. A transcript whose owners
+  disagree on the role, or that several history entries claim, stays unowned.
 - An agy turn is keyed by the conversation id and the step index of its input,
   because two turns can have the same prompt. Live agy capture must use the
   same key.

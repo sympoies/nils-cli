@@ -1,6 +1,7 @@
 //! `archive import` and `archive close-month`. This module lists the session
 //! records and renders the result. The archive work is in `agent-memory`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -191,6 +192,13 @@ fn inventory(context: &CliContext) -> (Owners, Vec<Root>, Vec<String>) {
             owners.claim(harness, &conversation, &owner);
         }
     }
+    for ((harness, conversation), claims) in deleted_owners(context, &mut failures) {
+        match claims.as_slice() {
+            [Some(owner)] => owners.claim(harness, &conversation, owner),
+            [None] => {}
+            _ => owners.dispute(harness, &conversation),
+        }
+    }
     root(Harness::Claude, crate::claude_projects_root());
     root(Harness::Codex, crate::codex_sessions_root());
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -199,6 +207,50 @@ fn inventory(context: &CliContext) -> (Owners, Vec<Root>, Vec<String>) {
         home.map(|home| agy::conversations_root(&home)),
     );
     (owners, roots, failures)
+}
+
+/// The sessions that history entries name as the last to run a conversation.
+/// An entry outlives the record of its deleted session.
+fn deleted_owners(
+    context: &CliContext,
+    failures: &mut Vec<String>,
+) -> BTreeMap<(Harness, String), Vec<Option<Owner>>> {
+    let mut owners: BTreeMap<_, Vec<Option<Owner>>> = BTreeMap::new();
+    let root = crate::provider_history::archive_root(&context.state_dir);
+    for entry in fs::read_dir(&root).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Some(id) = path
+            .file_name()
+            .and_then(|name| name.to_str()?.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        // A hidden file is an unfinished write or the copy it replaces.
+        if id.starts_with('.') {
+            continue;
+        }
+        let Some(entry) = crate::provider_history::read_archive(&root, id) else {
+            failures.push(format!("{}: unreadable history entry", path.display()));
+            continue;
+        };
+        let harness = match AgentKind::from_name(&entry.provider) {
+            Some(AgentKind::Claude) => Harness::Claude,
+            Some(AgentKind::Codex) => Harness::Codex,
+            Some(AgentKind::Agy) => Harness::Agy,
+            _ => continue,
+        };
+        // An entry from before the session id was recorded names no owner, but
+        // it still disputes the claim of another entry.
+        let owner = entry.session_id.map(|session_id| Owner {
+            role: entry.hierarchy.role().unwrap_or_default().to_owned(),
+            session_id,
+            host: host(),
+            account: None,
+        });
+        let key = (harness, entry.provider_session_id);
+        owners.entry(key).or_default().push(owner);
+    }
+    owners
 }
 
 fn view(report: &Report, args: &Import) -> Value {
@@ -220,6 +272,7 @@ fn view(report: &Report, args: &Import) -> Value {
         "skipped": report.total_skipped(),
         "unowned": report.unowned_rows.values().sum::<usize>(),
         "unowned_transcripts": report.unowned,
+        "conflicting_transcripts": report.conflicting,
         "unattributed": report.unattributed,
         "counts": owned.chain(unowned).collect::<Vec<_>>(),
     })
@@ -245,8 +298,8 @@ fn import_text(value: &Value) -> String {
     }
     text.push_str(&line("total".into(), value));
     text.push_str(&format!(
-        "unowned transcripts {}, unattributed rows {}\n",
-        value["unowned_transcripts"], value["unattributed"]
+        "unowned transcripts {} (conflicting owners {}), unattributed rows {}\n",
+        value["unowned_transcripts"], value["conflicting_transcripts"], value["unattributed"]
     ));
     text
 }

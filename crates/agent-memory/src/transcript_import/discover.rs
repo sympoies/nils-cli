@@ -28,7 +28,7 @@ pub struct Owners(HashMap<(Harness, String), Option<Owner>>);
 
 pub(super) enum Ownership<'a> {
     Owned(&'a Owner),
-    /// Records with different roles claim the conversation.
+    /// The claims on the conversation do not name one owner.
     Conflicting,
     Unknown,
 }
@@ -46,6 +46,11 @@ impl Owners {
                 }
             })
             .or_insert_with(|| Some(owner.clone()));
+    }
+
+    /// Leave `conversation` without an owner, whatever claims it.
+    pub fn dispute(&mut self, harness: Harness, conversation: &str) {
+        self.0.insert((harness, conversation.to_string()), None);
     }
 
     pub(super) fn of(&self, harness: Harness, conversation: &str) -> Ownership<'_> {
