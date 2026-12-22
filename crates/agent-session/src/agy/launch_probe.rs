@@ -95,7 +95,7 @@ fn run_probe(agent_bin: &Path) -> Advertised {
     };
     let refusal = if launch::verify_version(&version).is_err() {
         Some(launch::VERSION_UNSUPPORTED_CODE)
-    } else if super::check_launch_flag(&path, &home, &home).is_err() {
+    } else if super::check_launch_flag(&path, &home, &home, false).is_err() {
         Some(launch::FLAGS_UNVERIFIED_CODE)
     } else {
         None

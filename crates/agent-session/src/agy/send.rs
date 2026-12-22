@@ -48,6 +48,7 @@ impl Confirmation {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SendRefusal {
     Busy,
+    LoginExpired,
     TargetChanged,
     Unavailable,
     NoProviderWork,
