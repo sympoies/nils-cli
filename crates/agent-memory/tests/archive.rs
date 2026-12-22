@@ -234,29 +234,60 @@ fn nonregular_month_lock_spools_without_waiting_for_a_pipe_reader() {
     assert!(expected.is_file());
 }
 
-#[test]
-fn the_rows_of_one_turn_share_one_wait_for_a_held_spool() {
-    let tmp = tempfile::tempdir().unwrap();
-    let spool = tmp.path().join("archive.spool");
-    fs::create_dir(&spool).unwrap();
-    let lock = fs::File::open(&spool).unwrap();
+fn held(path: &std::path::Path) -> fs::File {
+    let lock = fs::File::open(path).unwrap();
     lock.lock().unwrap();
+    lock
+}
+
+fn codex_inputs(count: usize) -> Vec<agent_memory::Row> {
     let ctx = SessionContext {
         host: "example".into(),
         session_id: "session".into(),
         ..Default::default()
     };
-    let inputs: Vec<String> = (0..20).map(|i| format!("input {i}")).collect();
+    let inputs: Vec<String> = (0..count).map(|i| format!("input {i}")).collect();
     let payload = json!({"type":"agent-turn-complete","thread-id":"thread","turn-id":"turn",
         "input-messages":inputs});
-    let rows = capture::codex_notify(&ctx, &payload, 0);
+    capture::codex_notify(&ctx, &payload, 0)
+}
+
+#[test]
+fn the_rows_of_one_turn_share_one_wait_for_a_held_spool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let spool = tmp.path().join("archive.spool");
+    fs::create_dir(&spool).unwrap();
+    let _lock = held(&spool);
     let archive = Archive::new(ArchiveConfig::with_dir(tmp.path().join("archive")));
     let start = std::time::Instant::now();
-    assert_eq!(archive.append_turn(rows), vec![Outcome::Written; 20]);
+    assert_eq!(
+        archive.append_turn(codex_inputs(20)),
+        vec![Outcome::Written; 20]
+    );
     // A wait of 50 ms for each row would take at least one second.
     let elapsed = start.elapsed();
     assert!(
         elapsed < std::time::Duration::from_millis(500),
         "{elapsed:?}"
     );
+}
+
+#[test]
+fn a_new_row_is_spooled_while_other_writers_hold_both_locks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("archive");
+    let archive = Archive::new(ArchiveConfig::with_dir(&root));
+    let spool = tmp.path().join("archive.spool");
+    let month = root.join("_unassigned/1970-01.example.lock");
+    fs::create_dir_all(&spool).unwrap();
+    fs::create_dir_all(month.parent().unwrap()).unwrap();
+    fs::write(&month, "").unwrap();
+    let locks = (held(&spool), held(&month));
+    assert_eq!(
+        archive.append_turn(codex_inputs(2)),
+        vec![Outcome::Spooled; 2]
+    );
+    drop(locks);
+    assert_eq!(archive.drain_spool(), 2);
+    assert_eq!(fs::read_dir(spool).unwrap().count(), 0);
 }
