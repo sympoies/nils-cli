@@ -117,6 +117,13 @@ GitHub still reports the run as failed after a recovered retry. The release's
 `validation_gate` therefore reads the final `full_validation / gate` job of the
 same run attempt and commit, and builds start only if that job succeeded.
 
+After such a release has published, never use **Re-run failed jobs** and never
+re-run the cancelled partition. Both also restart every dependent job, including
+`build` and `release`, and replace the published archives and checksums. If a
+later job such as `publish_crates` failed, re-run only that job. Automation must
+follow the same rule: it must not rerun a run whose release is already published,
+even if the run conclusion is `failure`.
+
 ## Self-hosted macOS runner (opt-in)
 
 Hosted macOS capacity can block a merge group or release although no test

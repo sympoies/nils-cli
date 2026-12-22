@@ -688,10 +688,10 @@ See [the CI consumption contract](../specs/affected-scope-ci-consumption-v1.md)
 for candidate bindings and receipts.
 
 CI gives unacquired hosted macOS jobs one retry in the same workflow attempt
-for nightly or manual validation on main. A merge group gets up to three retry
-waves (`_retry`, `_retry2`, `_retry3`), each after a short backoff, because one
-capacity miss otherwise ejects every queued pull request (issue #4760). The plan reads the
-current attempt through the Actions and Checks APIs. It retries only a cancelled
+for nightly or manual validation on main and for a stable release tag. A merge
+group gets up to three retry waves (`_retry`, `_retry2`, `_retry3`), each after a
+short backoff, because one capacity miss otherwise ejects every queued pull
+request (issue #4760). The plan reads the current attempt through the Actions and Checks APIs. It retries only a cancelled
 expected job on the exact commit with zero steps, `runner_id=0`, an empty runner
 name, and GitHub's exact hosted-acquisition failure annotation. A real failure,
 timeout, ordinary cancellation, or missing evidence blocks retry. Each retried
@@ -713,7 +713,7 @@ exhausted`.
 
 The run summary shows the retry limit (three in a merge group, otherwise one)
 and reports `capacity, retries exhausted` if the last allowed wave also misses
-capacity. The merge queue's 90-minute check timeout still applies and bounds how
+capacity. The merge queue's 150-minute check timeout still applies and bounds how
 many waves can finish; each unacquired wave can wait 15 to 40 minutes. After exhaustion, the maintainer can re-enqueue when
 capacity recovers. For the first natural recovery, compare the run summary
 and API jobs with the required `test` check or nightly report, and confirm the
