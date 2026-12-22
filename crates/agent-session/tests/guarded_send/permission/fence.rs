@@ -4,6 +4,22 @@ use pretty_assertions::assert_eq;
 
 const DIALOG: &str = "Bash command\n  fixture-operation\n\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No\nEsc to cancel · Tab to amend\n";
 
+/// Claude Code 2.1.354 spells the footer lower case and leads with the amend
+/// hint, so the cancel phrase is no longer the leading text of the row.
+const FOOTER_2_1_354: &str = "tab to amend · esc to cancel";
+
+fn pending_with_footer(version: &str, footer: &str, titled: bool) -> Fixture {
+    let mut screen = format!(
+        "Bash command\n  fixture-operation\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\n{footer}\n"
+    );
+    if titled {
+        screen.push_str("──────────── session title ────────────\n");
+    }
+    let f = pending(version);
+    pane(&f, &screen);
+    f
+}
+
 fn pending(version: &str) -> Fixture {
     let f = Fixture::new("claude");
     set_version(&f, version);
@@ -86,6 +102,27 @@ fn claude_permission_titled_pane_admits_guarded_dialog_key() {
     let f = pending("2.1.325");
     pane(&f, &format!("{DIALOG}─── session title ─────────\n"));
     admitted(&f);
+}
+
+#[test]
+fn claude_permission_current_footer_admits_guarded_dialog_key() {
+    for titled in [false, true] {
+        admitted(&pending_with_footer("2.1.354", FOOTER_2_1_354, titled));
+    }
+}
+
+#[test]
+fn claude_permission_current_footer_refuses_a_row_that_only_mentions_it() {
+    // The admission reads the footer row, so a sentence that merely contains
+    // the phrase is not a dialog footer.
+    for footer in [
+        "the prompt says esc to cancel to leave",
+        "note: tab to amend · esc to cancel now",
+    ] {
+        let f = pending_with_footer("2.1.354", footer, false);
+        f.refused(&approve(&f), "permission-dialog-unobservable");
+        f.no_delivery();
+    }
 }
 
 #[test]
