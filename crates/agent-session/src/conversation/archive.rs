@@ -80,6 +80,16 @@ pub(crate) fn observe(
         {
             return;
         }
+        let provider = if event == "agent-turn-complete" {
+            raw["thread-id"].as_str()
+        } else {
+            raw["session_id"].as_str()
+        };
+        if !crate::activity::state_view::archive_provider_matches(
+            &context, &record, agent, provider,
+        ) {
+            return;
+        }
         let ctx = session(&record);
         let mut rows = match agent {
             AgentKind::Claude => capture::claude_hook(&ctx, &event, &raw, now),

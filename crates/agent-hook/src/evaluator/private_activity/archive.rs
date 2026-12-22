@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-pub(super) fn deliver(request: &NormalizedRequest, raw: &[u8]) {
+pub(in crate::evaluator) fn deliver(request: &NormalizedRequest, raw: &[u8]) {
     let field = match request.event.as_str() {
         "UserPromptSubmit" => "prompt",
         "Stop" | "Interrupt" => "last_assistant_message",
