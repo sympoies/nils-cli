@@ -611,18 +611,44 @@ async fn stale_incarnation_receipt_remains_readable_after_runtime_replacement() 
 fn make_idle(context: &CliContext, id: &str, launch: &str) {
     let record = load_session_record(context, id).unwrap();
     activity::activate_runtime(context, &record).unwrap();
+    let conversation = record
+        .provider_resume
+        .as_ref()
+        .map(|resume| &resume.session_id);
     for (event_id, kind) in [
         ("idle-start", "turn_started"),
         ("idle-done", "turn_completed"),
     ] {
         let event = serde_json::from_value(json!({
             "schema_version":activity::TURN_EVENT_VERSION, "event_id":event_id,
-            "runtime_id":launch, "provider":"claude", "provider_turn_id":"idle-turn",
-            "kind":kind, "confidence":"authoritative"
+            "runtime_id":launch, "provider":record.agent, "provider_turn_id":"idle-turn",
+            "provider_session_id":conversation, "kind":kind, "confidence":"authoritative"
         }))
         .unwrap();
         activity::ingest_event(context, id, event).unwrap();
     }
+}
+
+fn age_idle_dispatch(state: &ServeState, id: &str, extension: &str) {
+    const OLD_SECONDS: u64 = 946684800;
+    let dir = session_dir(&state.context, id);
+    let activity_path = dir.join("activity.json");
+    let mut activity: Value = serde_json::from_slice(&fs::read(&activity_path).unwrap()).unwrap();
+    assert_eq!(activity["state"]["phase"], "waiting");
+    activity["state"]["phase_changed_at"] = json!("2000-01-01T00:00:00Z");
+    fs::write(activity_path, activity.to_string()).unwrap();
+    let evidence_path = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == extension))
+        .unwrap();
+    let mut evidence: Value = serde_json::from_slice(&fs::read(&evidence_path).unwrap()).unwrap();
+    evidence["dispatched_at"] = json!(OLD_SECONDS);
+    fs::write(&evidence_path, evidence.to_string()).unwrap();
+    fs::File::open(evidence_path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(OLD_SECONDS))
+        .unwrap();
 }
 
 fn acknowledge_guarded_claude(

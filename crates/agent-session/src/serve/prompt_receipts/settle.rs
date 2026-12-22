@@ -2,7 +2,9 @@
 use super::*;
 use crate::send::attempt::{fenced_enter, terminal_fence};
 use crate::send_guard::{Admission, GuardArgs};
-use crate::send_submit::{claude_composer_has_dialog, claude_joined_input};
+use crate::send_submit::{
+    Unobserved, claude_composer_has_dialog, claude_joined_input, exact_composer_observation,
+};
 
 mod native;
 
@@ -194,7 +196,7 @@ fn claude(
     let Some(before) = crate::send_guard::capture_joined(tmux, &target, timeout) else {
         return Ok(Decision::Return(Box::new(original)));
     };
-    let Some(text) = claude_joined_input(&before) else {
+    let Some(text) = composer_input(&before) else {
         return Ok(Decision::Return(Box::new(original)));
     };
     let matches_claim = |text: &str| claim.matches(text, false) || claim.matches(text, true);
@@ -232,7 +234,7 @@ fn claude(
         }
         return Ok(Decision::Return(Box::new(original)));
     }
-    if observed.saw_user_turn
+    if observed.saw_user_row
         || observed.saw_queue_match
         || activity::state_for_view(context, &record).is_none()
         || activity::prompt_turn_started_since(context, &record, &evidence.turn)
@@ -290,11 +292,7 @@ fn claude(
     let physical = crate::send_guard::capture_styled(tmux, &target, timeout);
     let joined = crate::send_guard::capture_joined(tmux, &target, timeout);
     if physical.is_none()
-        || joined
-            .as_deref()
-            .and_then(claude_joined_input)
-            .as_deref()
-            != Some(text.as_str())
+        || joined.as_deref().and_then(composer_input).as_deref() != Some(text.as_str())
         || !matches!(
             crate::send_guard::verify_claude_before_enter(
                 joined.as_deref(),
@@ -315,7 +313,7 @@ fn claude(
             .transcript
             .as_ref()
             .and_then(|baseline| baseline.observe(&record, matches_claim))
-            .is_some_and(|fresh| !fresh.saw_user_turn && !fresh.saw_queue_match)
+            .is_some_and(|fresh| !fresh.saw_user_row && !fresh.saw_queue_match)
     {
         return Ok(Decision::Return(Box::new(original)));
     }
@@ -339,6 +337,14 @@ fn claude(
         tail,
         lease,
     })))
+}
+
+fn composer_input(joined: &str) -> Option<String> {
+    match exact_composer_observation("claude", joined) {
+        Ok(input) => Some(input),
+        Err(Unobserved::RegionNotSingleRow) => claude_joined_input(joined),
+        Err(_) => None,
+    }
 }
 
 async fn finish_recovery(

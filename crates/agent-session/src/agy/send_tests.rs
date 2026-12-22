@@ -39,7 +39,7 @@ while IFS= read -r line; do
         printf '%s\n' '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"end_turn"}}'
         continue
       fi
-      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}}}'
+      [ -f silent-until-finish ] || printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}}}'
       owner=$$
       (
         while [ ! -f finish ]; do kill -0 $owner 2>/dev/null || exit; sleep 0.05; done

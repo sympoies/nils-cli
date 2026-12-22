@@ -19,6 +19,42 @@ fn fixture() -> (tempfile::TempDir, CliContext, Receipt) {
 }
 
 #[test]
+fn a_concurrent_settler_cannot_lease_a_new_claim_before_dispatch() {
+    let (_temp, context, receipt) = fixture();
+    std::thread::scope(|scope| {
+        let (visible_tx, visible_rx) = std::sync::mpsc::channel();
+        let (observed_tx, observed_rx) = std::sync::mpsc::channel();
+        let context = &context;
+        let receipt = &receipt;
+        let submit = scope.spawn(move || {
+            let ClaimResult::New(owner) = claim(
+                context,
+                receipt.clone(),
+                &fingerprint("first dispatch", false),
+            )
+            .unwrap() else {
+                panic!("expected first claim");
+            };
+            visible_tx.send(()).unwrap();
+            observed_rx.recv().unwrap();
+            finish(owner, &ResultRecord::unknown(receipt.clone())).unwrap();
+        });
+        visible_rx.recv().unwrap();
+        assert!(lookup(context, receipt).unwrap().is_some());
+        let lease = try_lease(context, receipt).unwrap();
+        let excluded = lease.is_none();
+        drop(lease);
+        observed_tx.send(()).unwrap();
+        submit.join().unwrap();
+        assert!(
+            excluded,
+            "a visible first claim must already exclude settlement"
+        );
+        assert!(try_lease(context, receipt).unwrap().is_some());
+    });
+}
+
+#[test]
 fn unfinished_and_partial_claims_are_unknown_and_consumed() {
     let (_temp, context, receipt) = fixture();
     let fingerprint = fingerprint("private prompt canary", true);

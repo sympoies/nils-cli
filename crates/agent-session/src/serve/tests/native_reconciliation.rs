@@ -735,3 +735,36 @@ async fn settle_codex_unknown_and_confirmed_never_dispatch_again() {
     assert_eq!(confirmed["data"]["receipt"]["outcome"], "submitted");
     assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn settle_codex_idle_refusal_requires_readable_composer() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (st, launch, _lease, provider) = native_fixture(tmp.path());
+    provider.busy.store(false, Ordering::SeqCst);
+    provider.acknowledge.store(false, Ordering::SeqCst);
+    let uri = "/sessions/native-receipt/prompt/v2";
+    let mut body = keyed_body(&launch);
+    body["require_idle"] = json!(true);
+    let (_, first) = call(router(st.clone()), post_json(uri, Some(TOKEN), body)).await;
+    assert_eq!(
+        first["error"]["details"]["receipt"]["outcome"], "unknown",
+        "{first}"
+    );
+    make_idle(&st.context, "native-receipt", &launch);
+    age_idle_dispatch(&st, "native-receipt", "native-dispatch");
+    let settle_uri = format!("{uri}/attempt-1/settle?expected_session_incarnation={launch}");
+    let post = || post_json(&settle_uri, Some(TOKEN), json!({}));
+
+    let delayed_capture = tmp.path().join("capture-delay");
+    fs::write(&delayed_capture, "").unwrap();
+    let (_, unknown) = call(router(st.clone()), post()).await;
+    assert_eq!(unknown["error"]["details"]["receipt"]["outcome"], "unknown");
+
+    fs::remove_file(delayed_capture).unwrap();
+    let (status, refused) = call(router(st.clone()), post()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"]["code"], "prompt-not-delivered");
+    assert_eq!(refused["error"]["details"]["receipt"]["outcome"], "refused");
+    assert_eq!(call(router(st), post()).await.1, refused);
+    assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+}

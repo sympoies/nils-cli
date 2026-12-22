@@ -63,6 +63,7 @@ impl Payload {
 pub(super) struct Claim {
     pub(super) receipt: Receipt,
     path: PathBuf,
+    _lease: File,
 }
 
 pub(super) enum ClaimResult {
@@ -289,14 +290,26 @@ pub(super) fn claim(
         payload: payload.clone(),
         receipt: receipt.clone(),
     };
-    if persist_once(&path, &record)? {
-        Ok(ClaimResult::New(Claim { receipt, path }))
+    let staged = stage_record(&path, &record)?;
+    // The claim becomes visible at install. Lock the staged inode first so
+    // settlement cannot take the lease before the original dispatch starts.
+    staged.as_file().lock().map_err(persist_error)?;
+    if let Some(lease) = install_record(&path, staged)? {
+        Ok(ClaimResult::New(Claim {
+            receipt,
+            path,
+            _lease: lease,
+        }))
     } else {
         existing()
     }
 }
 
 pub(super) fn persist_once(path: &Path, record: &impl Serialize) -> Result<bool, CliError> {
+    Ok(install_record(path, stage_record(path, record)?)?.is_some())
+}
+
+fn stage_record(path: &Path, record: &impl Serialize) -> Result<tempfile::NamedTempFile, CliError> {
     let bytes = serde_json::to_vec(record).map_err(persist_error)?;
     let mut staged = tempfile::NamedTempFile::new_in(path.parent().expect("private directory"))
         .map_err(persist_error)?;
@@ -304,9 +317,15 @@ pub(super) fn persist_once(path: &Path, record: &impl Serialize) -> Result<bool,
         .write_all(&bytes)
         .and_then(|()| staged.as_file().sync_all())
         .map_err(persist_error)?;
+    Ok(staged)
+}
+
+fn install_record(path: &Path, staged: tempfile::NamedTempFile) -> Result<Option<File>, CliError> {
     match staged.persist_noclobber(path) {
-        Ok(_) => sync_parent(path).map(|()| true).map_err(persist_error),
-        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Ok(file) => sync_parent(path)
+            .map(|()| Some(file))
+            .map_err(persist_error),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
         Err(error) => Err(persist_error(error)),
     }
 }
@@ -514,13 +533,7 @@ pub(super) fn publish(
     confirmed.history_turn_id = history_turn_id;
     confirmed.history_session_id = history_session_id;
     confirmed.native_confirmation = None;
-    finish(
-        Claim {
-            receipt: confirmed.receipt.clone(),
-            path: path(context, &confirmed.receipt),
-        },
-        &confirmed,
-    )
+    finish_at(&path(context, &confirmed.receipt), &confirmed)
 }
 
 #[cfg(test)]

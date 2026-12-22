@@ -22,7 +22,21 @@ fn model_fenced_enter(attempt: &Attempt) {
             r#"#!/bin/sh
 case "$1:$*" in
     capture-pane:*)
-        {path} "$@" | awk '/^❯ / {{ editing=1; print; next }} /^─/ {{ editing=0 }} {{ print (editing ? "  " : "") $0 }}'
+        case " $* " in (*" -J "*) joined=1;; (*) joined=0;; esac
+        {path} "$@" | awk -v joined="$joined" '
+            /^❯ / {{ editing=1; row=$0; next }}
+            /^─/ && editing {{
+                if (row == "❯ ") row = row "\033[2mTry a suggestion\033[22m"
+                if (!joined && row == "  third line") {{
+                    print "  third"
+                    row = "  line"
+                }}
+                print row "                                "
+                editing=0
+            }}
+            editing {{ print row; row="  " $0; next }}
+            {{ print }}
+        '
         case " $* " in (*" -J "*) exit 0;; esac
         if [ -f {dialog} ]; then
             printf '%s\n' 'Do you want to proceed?' 'Esc to cancel'
@@ -180,9 +194,10 @@ async fn settle_reserved_path_names_replay_terminal_receipts() {
 }
 
 #[tokio::test]
-async fn settle_empty_claude_requires_observed_idle() {
+async fn settle_padded_dim_hint_requires_observed_idle() {
     let attempt = Attempt::new();
     attempt.send_without_ack(false).await;
+    model_fenced_enter(&attempt);
     let calls = attempt.input_calls();
     let (_, response) = settle(
         attempt.state.clone(),
@@ -196,23 +211,7 @@ async fn settle_empty_claude_requires_observed_idle() {
         "unknown"
     );
 
-    let dir = session_dir(&attempt.state.context, ID);
-    let activity_path = dir.join("activity.json");
-    let mut activity: Value = serde_json::from_slice(&fs::read(&activity_path).unwrap()).unwrap();
-    activity["state"]["phase_changed_at"] = json!("2000-01-01T00:00:00Z");
-    fs::write(activity_path, activity.to_string()).unwrap();
-    let evidence_path = fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.extension().is_some_and(|ext| ext == "claude"))
-        .unwrap();
-    let mut evidence: Value = serde_json::from_slice(&fs::read(&evidence_path).unwrap()).unwrap();
-    evidence["dispatched_at"] = json!(946684800);
-    fs::write(&evidence_path, evidence.to_string()).unwrap();
-    fs::File::open(evidence_path)
-        .unwrap()
-        .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(946684800))
-        .unwrap();
+    age_idle_dispatch(&attempt.state, ID, "claude");
 
     let (status, response) = settle(
         attempt.state.clone(),
@@ -228,6 +227,60 @@ async fn settle_empty_claude_requires_observed_idle() {
         "refused"
     );
     assert_eq!(attempt.input_calls(), calls);
+}
+
+#[tokio::test]
+async fn settle_shell_escape_transcript_keeps_delivery_unknown() {
+    let attempt = Attempt::new();
+    attempt.append(&attempt.row("baseline", CONVERSATION, json!("a previous turn")));
+    let (_, original) = call(
+        router(attempt.state.clone()),
+        post_json(
+            URI,
+            Some(TOKEN),
+            json!({
+                "text":"!ls", "expected_session_incarnation":attempt.launch, "request_id":"attempt-1"
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        original["error"]["details"]["receipt"]["outcome"],
+        "unknown"
+    );
+    assert_eq!(attempt.input_calls(), (1, 1));
+    assert_eq!(
+        fs::read_to_string(attempt.root.path().join("submitted")).unwrap(),
+        "!ls"
+    );
+    attempt.append(&attempt.row(
+        "shell-input",
+        CONVERSATION,
+        json!("<bash-input>ls</bash-input>"),
+    ));
+    attempt.append(&attempt.row(
+        "shell-output",
+        CONVERSATION,
+        json!("<bash-stdout>fixture.txt\n</bash-stdout><bash-stderr></bash-stderr>"),
+    ));
+    age_idle_dispatch(&attempt.state, ID, "claude");
+
+    let (_, response) = settle(
+        attempt.state.clone(),
+        "attempt-1",
+        &attempt.launch,
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(
+        response["error"]["details"]["receipt"]["outcome"], "unknown",
+        "{response}"
+    );
+    assert_eq!(
+        attempt.lookup(attempt.state.clone()).await["outcome"],
+        "unknown"
+    );
+    assert_eq!(attempt.input_calls(), (1, 1));
 }
 
 #[tokio::test]
@@ -298,12 +351,12 @@ async fn settle_owned_multiline_paste_uses_exact_logical_rows() {
 }
 
 #[tokio::test]
-async fn settle_does_not_enter_after_the_draft_gains_trailing_space() {
+async fn settle_does_not_enter_after_the_draft_gains_internal_space() {
     let attempt = Attempt::new();
     retained_paste(&attempt).await;
     model_fenced_enter(&attempt);
     let composer = attempt.root.path().join("composer");
-    fs::write(&composer, "ok ").unwrap();
+    fs::write(&composer, "o k").unwrap();
     let calls = attempt.input_calls();
     let (status, response) = settle(
         attempt.state.clone(),
@@ -315,7 +368,7 @@ async fn settle_does_not_enter_after_the_draft_gains_trailing_space() {
     assert_eq!(status, StatusCode::CONFLICT, "{response}");
     assert_eq!(response["error"]["code"], "composer-not-empty");
     assert_eq!(attempt.input_calls(), calls);
-    assert_eq!(fs::read_to_string(composer).unwrap(), "ok ");
+    assert_eq!(fs::read_to_string(composer).unwrap(), "o k");
 }
 
 #[tokio::test]

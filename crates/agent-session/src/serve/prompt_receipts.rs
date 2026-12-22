@@ -396,13 +396,6 @@ async fn run_claimed(
 ) -> Response {
     let receipt = claim.receipt.clone();
     let attempt = waiting::AttemptGuard::new(&state.context, receipt.clone());
-    let context = state.context.clone();
-    let lease_key = receipt.clone();
-    let Ok(Ok(Some(_lease))) =
-        tokio::task::spawn_blocking(move || store::try_lease(&context, &lease_key)).await
-    else {
-        return ResultRecord::unknown(receipt).response(&state.machine);
-    };
     let proof = Arc::new(Mutex::new(None));
     let agy_baseline = {
         let (context, receipt) = (state.context.clone(), receipt.clone());

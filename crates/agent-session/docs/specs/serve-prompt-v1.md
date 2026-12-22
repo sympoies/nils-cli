@@ -577,10 +577,13 @@ baseline permit one recovery Enter. The daemon consumes that opportunity before
 writing the key and waits for provider acknowledgement. Repeated calls and
 daemon restarts use the same claim. A foreign draft returns HTTP 409
 `composer-not-empty` with an unknown receipt and leaves the draft in place.
+Claude renders trailing ASCII spaces as pane padding. Settlement compares
+visible logical rows using the same padding convention as guarded submission.
 
 An empty input channel can establish non-delivery after at least 30 seconds
 of verified continuous idle, with no delivery proof or queue sighting and
-complete provider observations. The daemon records a refused receipt with
+complete provider observations. Claude shell input and output rows count as
+activity when assessing non-delivery. The daemon records a refused receipt with
 HTTP 409 `prompt-not-delivered`. Missing or contradictory observations keep the
 outcome unknown. Codex and agy only reconcile or assess non-delivery. Settlement
 performs no new paste, provider prompt dispatch or owner command.

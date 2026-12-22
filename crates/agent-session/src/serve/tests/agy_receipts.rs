@@ -668,3 +668,49 @@ fn settle_agy_unknown_and_confirmed_never_dispatch_again() {
         assert_eq!(keyed.tmux_writes(), 0);
     });
 }
+
+#[test]
+fn settle_agy_idle_refusal_requires_continuous_transcript() {
+    // Delay all provider evidence until the request has returned unknown.
+    for observed in [false, true] {
+        let keyed = Keyed::new();
+        block_on(async {
+            if observed {
+                keyed.user_turn("earlier synthetic turn");
+            }
+            keyed.harness.touch("silent-until-finish");
+            let (_, first) = keyed.submit(TEXT, &keyed.launch).await;
+            assert_eq!(
+                first["error"]["details"]["receipt"]["outcome"], "unknown",
+                "{first}"
+            );
+            keyed.harness.touch("finish");
+            keyed.harness.wait_phase(ID, "waiting");
+            // The snapshot can show waiting while its event still owns the
+            // ingress lock. Age the snapshot after the event has committed.
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while activity::pending::event_pending(&keyed.state.context, ID).unwrap() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("completion event released the ingress lock");
+            age_idle_dispatch(&keyed.state, ID, "native-dispatch");
+            let uri = format!(
+                "/sessions/{ID}/prompt/v2/{REQUEST}/settle?expected_session_incarnation={}",
+                keyed.launch
+            );
+            let post = || post_json(&uri, Some(TOKEN), json!({}));
+            let (status, settled) = call(router(keyed.state.clone()), post()).await;
+            if observed {
+                assert_eq!(status, StatusCode::CONFLICT, "{settled}");
+                assert_eq!(settled["error"]["code"], "prompt-not-delivered");
+                assert_eq!(keyed.lookup().await["outcome"], "refused");
+            } else {
+                assert_eq!(settled["error"]["details"]["receipt"]["outcome"], "unknown");
+            }
+            assert_eq!(keyed.prompts(), 1);
+            assert_eq!(keyed.tmux_writes(), 0);
+        });
+    }
+}

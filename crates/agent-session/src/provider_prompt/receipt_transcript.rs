@@ -20,7 +20,7 @@ pub(crate) struct Turn {
 #[derive(Default)]
 pub(crate) struct Observation {
     pub(crate) turn: Option<Turn>,
-    pub(crate) saw_user_turn: bool,
+    pub(crate) saw_user_row: bool,
     pub(crate) saw_queue_match: bool,
 }
 
@@ -89,8 +89,10 @@ impl Baseline {
                 .filter(|content| text_only(content))
                 .and_then(|_| claude_queued_prompt_text(&value))
                 .is_some_and(|text| matches(&text));
-            observed.saw_user_turn |= claude_user_message_text(&value)
-                .is_some_and(|text| row_classes::human_user_text("claude", &text));
+            // Shell and other user rows can prove activity without carrying
+            // whole prompt text that can be bound to this receipt.
+            observed.saw_user_row |=
+                value["type"] == "user" && value["isMeta"] != true && value["isSidechain"] != true;
             let Some(text) = whole_user_text(&value) else {
                 continue;
             };
