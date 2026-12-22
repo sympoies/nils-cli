@@ -80,6 +80,22 @@ impl Row {
     /// Hash raw text before redaction. Only the prepared row may reach disk.
     pub(crate) fn prepare(&mut self) {
         self.role = sanitize_role(&self.role);
+        // Scrub actual image data URIs but keep ordinary prose that names
+        // the scheme, including code examples with just a MIME prefix.
+        if self.text.contains(':') {
+            static IMAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+            let pattern = IMAGE.get_or_init(|| {
+                regex::Regex::new(r#"(?i)data:image/[a-z0-9.+_-]+(?:;[^,\s"'<>]*)?,[^\s"'<>)\]]+"#)
+                    .expect("image data URI pattern")
+            });
+            let text = pattern.replace_all(&self.text, |_: &regex::Captures<'_>| {
+                self.redactions += 1;
+                "[redacted]"
+            });
+            if let std::borrow::Cow::Owned(text) = text {
+                self.text = text;
+            }
+        }
         let masked = crate::redaction::credentials(&self.text);
         self.redactions += masked.replacements as u32;
         self.text = masked.value;
@@ -91,8 +107,7 @@ impl Row {
     }
 
     pub(crate) fn valid_target(&self) -> bool {
-        !self.text.to_ascii_lowercase().contains("data:image/")
-            && !self.host.is_empty()
+        !self.host.is_empty()
             && !self.host.contains(['/', '\\', '\0'])
             && valid_ts(&self.ts)
             && is_hex(&self.id, 64)

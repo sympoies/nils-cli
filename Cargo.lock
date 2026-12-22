@@ -2162,6 +2162,7 @@ dependencies = [
  "libc",
  "nils-common",
  "pretty_assertions",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
