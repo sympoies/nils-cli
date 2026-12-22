@@ -1,10 +1,11 @@
 //! The agy 1.6.0 JSONL history surface. Only managed conversation bindings
 //! select a file. File offsets distinguish rows even when step indices repeat.
 mod shell;
-mod tools;
 
 use super::*;
 use history_images::{ImageReadError, open_beneath_root};
+
+mod tools;
 
 const PROVIDER: &str = "agy";
 const CURSOR_VERSION: &str = "agy-v1";
@@ -551,7 +552,10 @@ pub(super) fn project(
                 &mut parts,
             );
         }
-        history_images::history_parts::bound_parts(parts)
+        // Reserve the longest serialized UTC end time and the growth from
+        // "unknown" to "completed" before results can arrive on a later read.
+        const STATUS_BYTES: usize = r#","ended_at":"-009999-12-31T23:59:59.999999999Z""#.len() + 2;
+        history_images::history_parts::bound_parts_with_call_reserve(parts, STATUS_BYTES)
     });
     Some(HistoryMessage {
         id,

@@ -160,10 +160,13 @@ With `parts=v1`, agy planner calls include bounded summaries of structured
 arguments. Missing input has an empty `input_summary`. The transcript has no
 native call ID, so the planner's History ID and call position identify each
 pair. Results follow calls in the same message, even at a page boundary.
-Only consecutive, completed `GENERIC` model steps immediately after the
-planner qualify, in call order within the next 1 MiB. A gap or incomplete
-row ends matching. Missing output adds no result. Thinking, raw rows and
-provider error details stay private.
+Consecutive `GENERIC` model steps immediately after the planner occupy
+one slot each in call order within the next 1 MiB. A gap or incomplete row
+ends matching. Running steps and successful steps without output leave
+their calls unknown. Error, canceled and invalid steps mark calls failed
+even without output, in which case the summary is empty. History reserves
+space for status and end times so results cannot displace visible calls.
+Thinking, raw rows and provider error details stay private.
 
 The agy 1.6.x planner transcript reports a model and no reasoning effort.
 History does not infer effort from a model suffix, thinking or token counts.

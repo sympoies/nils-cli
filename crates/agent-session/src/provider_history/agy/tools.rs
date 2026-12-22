@@ -66,21 +66,29 @@ pub(super) fn attach_results(
             let Some(next) = step.checked_add(1) else {
                 break;
             };
-            if row["type"] != "GENERIC"
-                || row["source"] != "MODEL"
-                || row["status"] != "DONE"
-                || row["step_index"] != next
-            {
+            if row["type"] != "GENERIC" || row["source"] != "MODEL" || row["step_index"] != next {
                 break;
             }
             step = next;
-            if row["content"].as_str().is_none_or(|s| s.trim().is_empty()) {
+            // A running or silent step still consumes exactly one call slot.
+            let failed = match row["status"].as_str() {
+                Some("RUNNING") => continue,
+                Some("ERROR" | "CANCELED" | "INVALID") => true,
+                Some("DONE") => {
+                    row["exit_code"].as_i64().is_some_and(|code| code != 0)
+                        || row["error"].as_str().is_some_and(|error| !error.is_empty())
+                }
+                _ => break,
+            };
+            let output = row
+                .get("content")
+                .filter(|value| value.as_str().is_some_and(|text| !text.trim().is_empty()));
+            if output.is_none() && !failed {
                 continue;
             }
-            let failed = row["exit_code"].as_i64().is_some_and(|code| code != 0)
-                || row["error"].as_str().is_some_and(|error| !error.is_empty());
+            // Preserve the failure even without output. Never use provider error text.
             history_parts::push_tool_result(
-                row.get("content"),
+                Some(output.unwrap_or(&Value::String(String::new()))),
                 failed,
                 &format!("{}-result-{index}", message.id),
                 Some(call_id.clone()),

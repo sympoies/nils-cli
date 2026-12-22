@@ -701,6 +701,94 @@ async fn agy_tools_bound_and_mask_both_forms_only_on_typed_reads() {
 }
 
 #[tokio::test]
+async fn agy_tools_keep_later_results_after_failed_and_running_steps() {
+    let fixture = Fixture::new();
+    for status in ["ERROR", "CANCELED", "INVALID", "RUNNING"] {
+        let mut planner = assistant("");
+        planner["tool_calls"] = json!([{"name":"run_command"}, {"name":"read_file"}]);
+        let mut first = row("GENERIC", "MODEL", "");
+        first["step_index"] = json!(5);
+        first["status"] = json!(status);
+        first["error"] = json!("private-provider-error");
+        let second = command_result(6, "file contents", 0);
+        fixture.write(ID, &format!("{planner}\n{first}\n{second}\n"));
+        let page = fixture.page(ID, "parts=v1").await;
+        let parts = &page["messages"][0]["parts"];
+        let running = status == "RUNNING";
+        assert_eq!(
+            parts[0]["status"],
+            if running { "unknown" } else { "failed" },
+            "{status}"
+        );
+        assert_eq!(parts[1]["status"], "completed");
+        let results = &parts.as_array().unwrap()[2..];
+        assert_eq!(results.len(), if running { 1 } else { 2 });
+        if !running {
+            assert_eq!(results[0]["is_error"], true);
+            assert_eq!(results[0]["call_id"], parts[0]["call_id"]);
+            assert_eq!(results[0]["summary"], "");
+        }
+        let last = results.last().unwrap();
+        assert_eq!(last["call_id"], parts[1]["call_id"]);
+        assert_eq!(last["summary"], "file contents");
+        assert!(!page.to_string().contains("private-"));
+    }
+}
+
+#[tokio::test]
+async fn agy_tools_appended_results_preserve_visible_calls_within_byte_limit() {
+    let fixture = Fixture::new();
+    let mut planner = assistant("");
+    let call = json!({"name":"run_command","args":{"CommandLine":"x".repeat(1490)}});
+    planner["tool_calls"] = json!(vec![call; 36]);
+    let path = fixture.write(ID, &format!("{planner}\n"));
+    let calls = |page: &Value| {
+        let parts = &page["messages"][0]["parts"];
+        assert!(serde_json::to_vec(parts).unwrap().len() <= 64 * 1024);
+        parts
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["kind"] == "tool_call")
+            .map(|p| p["call_id"].clone())
+            .collect::<Vec<_>>()
+    };
+    let before = calls(&fixture.page(ID, "parts=v1").await);
+    assert!(!before.is_empty());
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    for index in 5..41 {
+        writeln!(file, "{}", command_result(index, "done", 0)).unwrap();
+    }
+    let after = fixture.page(ID, "parts=v1").await;
+    assert_eq!(after["messages"][0]["parts"][0]["status"], "completed");
+    assert_eq!(calls(&after), before);
+}
+
+#[tokio::test]
+async fn agy_tools_do_not_shift_results_across_filtered_or_empty_slots() {
+    let fixture = Fixture::new();
+    for (name, output) in [("invalid name", "private-filtered"), ("read_file", "")] {
+        let mut planner = assistant("");
+        planner["tool_calls"] = json!([{"name":name}, {"name":"run_command"}]);
+        let first = command_result(5, output, 0);
+        let second = command_result(6, "later output", 0);
+        fixture.write(ID, &format!("{planner}\n{first}\n{second}\n"));
+        let page = fixture.page(ID, "parts=v1").await;
+        let parts = page["messages"][0]["parts"].as_array().unwrap();
+        assert_eq!(parts[0]["status"], "unknown");
+        if output.is_empty() {
+            assert_eq!(parts.len(), 3);
+            assert_eq!(parts[2]["call_id"], parts[1]["call_id"]);
+            assert_eq!(parts[2]["summary"], "later output");
+        } else {
+            assert_eq!(parts.len(), 1);
+            assert_eq!(parts[0]["name"], "run_command");
+            assert!(!page.to_string().contains("private-"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn agy_tools_omit_missing_details_and_reject_unmatched_results() {
     let fixture = Fixture::new();
     let mut planner = command_step(Value::Null);

@@ -186,9 +186,19 @@ pub(crate) fn record_parts(
 }
 
 pub(in crate::provider_history) fn bound_parts(parts: Vec<HistoryPart>) -> Vec<HistoryPart> {
+    bound_parts_with_call_reserve(parts, 0)
+}
+
+pub(in crate::provider_history) fn bound_parts_with_call_reserve(
+    parts: Vec<HistoryPart>,
+    reserve: usize,
+) -> Vec<HistoryPart> {
     let mut output = Vec::new();
     let mut used: usize = 2;
     for mut part in parts {
+        if matches!(part, HistoryPart::ToolCall { .. }) {
+            used = used.saturating_add(reserve);
+        }
         let encoded_len = serde_json::to_vec(&part).map_or(usize::MAX, |bytes| bytes.len());
         let separator = usize::from(!output.is_empty());
         if used.saturating_add(separator).saturating_add(encoded_len) <= MAX_PART_BYTES_PER_MESSAGE
