@@ -168,6 +168,7 @@ fn codex_hook_and_notify_for_one_turn_archive_one_prompt_and_one_final_answer() 
     assert_eq!(rows[1]["cls"], "final");
     assert_eq!(rows[1]["text"], "Two follow-ups are open.");
     assert_eq!(rows[1]["harness"], "codex");
+    assert_eq!(rows[1]["stop_reason"], Value::Null);
     assert_eq!(rows[0]["role"], "_unassigned");
     assert_eq!(rows[0]["session_id"], session.id.as_str());
 }
@@ -270,9 +271,7 @@ fn stop_excludes_thinking_tools_and_commentary() {
     assert!(!rows[0].to_string().contains("hidden"));
 }
 
-#[test]
-fn lock_contention_spools_a_private_redacted_row_and_recovers() {
-    let session = start("claude");
+fn hold_month_lock(session: &Session) -> (PathBuf, fs::File) {
     let role = session.archive.join("_unassigned");
     fs::create_dir_all(&role).unwrap();
     let host = String::from_utf8(
@@ -291,6 +290,28 @@ fn lock_contention_spools_a_private_redacted_row_and_recovers() {
     ));
     let lock = fs::File::create(format!("{}.lock", base.display())).unwrap();
     lock.lock().unwrap();
+    (base, lock)
+}
+
+#[test]
+fn contended_notify_spools_every_input_and_final_before_exit() {
+    let session = start("codex");
+    let (_, lock) = hold_month_lock(&session);
+    let payload = json!({"type":"agent-turn-complete","thread-id":"thread","turn-id":"t",
+        "input-messages":["first","second"],"last-assistant-message":"answer"});
+    assert_eq!(session.notify(&payload).code, 0);
+    let spool = session.tmp.path().join("archive.spool");
+    assert_eq!(fs::read_dir(&spool).unwrap().count(), 3);
+    drop(lock);
+    assert_eq!(session.notify(&payload).code, 0);
+    assert_eq!(session.rows().len(), 3);
+    assert_eq!(fs::read_dir(spool).unwrap().count(), 0);
+}
+
+#[test]
+fn lock_contention_spools_a_private_redacted_row_and_recovers() {
+    let session = start("claude");
+    let (base, lock) = hold_month_lock(&session);
     let secret = format!("ghp_{}", "a1B2".repeat(9));
     let prompt = json!({"hook_event_name":"UserPromptSubmit","session_id":"thread","prompt_id":"p","prompt":secret});
     let start = std::time::Instant::now();
