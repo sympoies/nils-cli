@@ -252,10 +252,6 @@ Ordinary Claude prompts and Codex composer policy retain their existing proof.
 
 ### Tested Claude Code range
 
-Native acceptance: PENDING for candidate `2.1.354`. Contract checks do not
-prove native delivery. Before this draft range change may merge, attach the
-exact-version native notice acceptance and complete reviewed merge gates.
-
 Native acceptance: PENDING for candidate `2.1.337`. Contract checks do not
 prove native delivery. Before this draft range change may merge, attach the
 exact-version native notice acceptance and complete reviewed merge gates.
