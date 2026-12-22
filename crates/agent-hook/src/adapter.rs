@@ -1003,7 +1003,7 @@ pub fn normalize_activity_event(
         (Product::Claude, "Notification", Some("idle_prompt"), _) => {
             ("turn_completed", None, "observed")
         }
-        (Product::Claude, "Stop", _, _) => ("stop_observed", None, "observed"),
+        (Product::Claude, "Stop" | "Interrupt", _, _) => ("stop_observed", None, "observed"),
         (Product::Claude, "StopFailure", _, _) => ("turn_failed", None, "authoritative"),
         _ => return Ok(None),
     };
