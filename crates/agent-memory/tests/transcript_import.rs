@@ -689,3 +689,23 @@ fn archive_keeps_ordinary_urls_and_masks_all_history_credentials() {
     assert_eq!(parsed.rows[1].redactions, 6);
     assert!(!parsed.rows[1].text.contains("fixture"));
 }
+
+/// Machine input shares the shapes of a prompt, and a transcript can end
+/// while the turn still runs.
+#[test]
+fn injected_input_and_a_running_turn_yield_no_human_or_final_row() {
+    let rows = parse(Harness::Claude, &[&text("claude-injected.jsonl")], &owner());
+    let without_the_notice: Vec<_> = summary(&rows)
+        .into_iter()
+        .filter(|(_, text)| !text.contains("agent-notice"))
+        .collect();
+    assert_eq!(
+        without_the_notice,
+        vec![
+            pair("human", "typed question"),
+            pair("final", "typed answer"),
+            pair("final", "answer to the notice"),
+            pair("human", "question still running"),
+        ]
+    );
+}
