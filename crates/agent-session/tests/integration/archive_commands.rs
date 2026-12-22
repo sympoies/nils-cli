@@ -148,7 +148,7 @@ impl Host {
         self.rows()
             .into_iter()
             .map(|(role, row)| {
-                let field = |key: &str| row[key].as_str().unwrap().to_owned();
+                let field = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
                 (role, field("cls"), field("text"))
             })
             .collect()

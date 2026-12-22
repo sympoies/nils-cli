@@ -1,0 +1,268 @@
+//! `archive import` and `archive close-month`. This module lists the session
+//! records and renders the result. The archive work is in `agent-memory`.
+
+use std::fs;
+use std::path::PathBuf;
+
+use agent_memory::ArchiveConfig;
+use agent_memory::close::close_months;
+use agent_memory::transcript_import::{
+    Harness, ImportOptions, Owner, Owners, Report, Root, import_roots,
+};
+use clap::{Args as ClapArgs, Subcommand};
+use nils_common::cli_contract::OutputFormat;
+use serde_json::{Value, json};
+
+use crate::{
+    AgentKind, CliContext, CliError, SessionRecord, conversation::archive::host,
+    provider_history::agy, provider_prompt::history_root_for_record,
+};
+
+pub(crate) const IMPORT: &str = "archive-import";
+pub(crate) const CLOSE_MONTH: &str = "archive-close-month";
+
+#[derive(Debug, ClapArgs)]
+pub struct Args {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Add the prompts and final answers of existing provider transcripts.
+    Import(Import),
+    /// Compress each month that ended at least seven days ago.
+    CloseMonth(CloseMonth),
+}
+
+#[derive(Debug, ClapArgs)]
+pub struct Import {
+    /// First UTC date to import, as YYYY-MM-DD.
+    #[arg(long, value_name = "DATE", value_parser = date)]
+    pub since: String,
+    /// Count what would be written without writing anything.
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    pub format: OutputFormat,
+}
+
+#[derive(Debug, ClapArgs)]
+pub struct CloseMonth {
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    pub format: OutputFormat,
+}
+
+impl Args {
+    pub(crate) fn name(&self) -> &'static str {
+        match &self.command {
+            Command::Import(_) => IMPORT,
+            Command::CloseMonth(_) => CLOSE_MONTH,
+        }
+    }
+
+    pub(crate) fn format(&self) -> OutputFormat {
+        match &self.command {
+            Command::Import(args) => args.format,
+            Command::CloseMonth(args) => args.format,
+        }
+    }
+}
+
+fn date(value: &str) -> Result<String, String> {
+    match value.parse::<jiff::civil::Date>() {
+        Ok(date) if date.to_string() == value => Ok(date.to_string()),
+        _ => Err("expected a calendar date as YYYY-MM-DD".into()),
+    }
+}
+
+pub(crate) fn run(context: &CliContext, args: Args) -> i32 {
+    let (name, format) = (args.name(), args.format());
+    let result = match args.command {
+        Command::Import(args) => import(context, args),
+        Command::CloseMonth(_) => close_month(),
+    };
+    match result {
+        Ok(value) if name == IMPORT => {
+            crate::render_single_success(name, format, &value, import_text)
+        }
+        Ok(value) => crate::render_single_success(name, format, &value, close_text),
+        Err(error) => crate::render_error(name, format, error),
+    }
+}
+
+fn close_month() -> Result<Value, CliError> {
+    let now = jiff::Timestamp::now().as_second();
+    let report = close_months(&ArchiveConfig::from_env(), &host(), now).map_err(|error| {
+        CliError::runtime(
+            "archive-close-failed",
+            format!("a finished month was not closed: {error}"),
+            None,
+        )
+    })?;
+    Ok(json!({ "closed": report.closed }))
+}
+
+fn import(context: &CliContext, args: Import) -> Result<Value, CliError> {
+    let (owners, roots, failures) = inventory(context);
+    let options = ImportOptions {
+        config: ArchiveConfig::from_env(),
+        host: host(),
+        since: Some(args.since.clone()),
+        dry_run: args.dry_run,
+        notice: |text| {
+            let notice = crate::notice::parse_notice(text)?;
+            Some((
+                notice.metadata.id().map(str::to_owned),
+                notice.body.to_owned(),
+            ))
+        },
+        owners,
+    };
+    import_roots(&roots, &options, failures)
+        .map(|report| view(&report, &args))
+        .map_err(|incomplete| {
+            let mut details = view(&incomplete.report, &args);
+            details["failures"] = json!(incomplete.failures);
+            CliError::runtime(
+                "archive-import-incomplete",
+                incomplete.to_string(),
+                Some(details),
+            )
+        })
+}
+
+/// The owner of each provider conversation and the directories that can hold
+/// its transcript, from the session records on this host.
+fn inventory(context: &CliContext) -> (Owners, Vec<Root>, Vec<String>) {
+    let sessions = context.state_dir.join("sessions");
+    let (mut records, mut failures) = (Vec::new(), Vec::new());
+    for entry in fs::read_dir(&sessions).into_iter().flatten().flatten() {
+        if entry.path().join("session.json").is_file()
+            && let Some(id) = entry.file_name().to_str()
+        {
+            match crate::load_session_record(context, id) {
+                Ok(record) => records.push(record),
+                // Its transcripts count as unowned, so report the cause.
+                Err(error) => failures.push(error.into_inner().message),
+            }
+        }
+    }
+    let created = |record: &SessionRecord| record.created_at.parse::<jiff::Timestamp>().ok();
+    records.sort_by_cached_key(|record| (created(record), record.id.clone()));
+
+    let mut owners = Owners::default();
+    let mut roots = Vec::new();
+    let mut root = |harness, path: Option<PathBuf>| {
+        if let Some(root) = path.map(|path| Root { harness, path })
+            && !roots.contains(&root)
+        {
+            roots.push(root);
+        }
+    };
+    for record in &records {
+        let owner = Owner {
+            role: record.role.clone().unwrap_or_default(),
+            session_id: record.id.clone(),
+            host: host(),
+            // The record states the account of today, not of an earlier turn.
+            account: None,
+        };
+        let harness = match AgentKind::from_name(&record.agent) {
+            Some(AgentKind::Claude) => Harness::Claude,
+            Some(AgentKind::Codex) => Harness::Codex,
+            Some(AgentKind::Agy) => {
+                if let Some((id, home)) = agy::binding(record) {
+                    owners.claim(Harness::Agy, id, &owner);
+                    root(Harness::Agy, Some(agy::conversations_root(home)));
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        root(harness, history_root_for_record(record));
+        let bound = record.provider_resume.as_ref();
+        for conversation in bound
+            .filter(|resume| resume.provider == record.agent)
+            .map(|resume| resume.session_id.clone())
+            .into_iter()
+            .chain(crate::conversation::earlier_conversations(context, record))
+        {
+            owners.claim(harness, &conversation, &owner);
+        }
+    }
+    root(Harness::Claude, crate::claude_projects_root());
+    root(Harness::Codex, crate::codex_sessions_root());
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    root(
+        Harness::Agy,
+        home.map(|home| agy::conversations_root(&home)),
+    );
+    (owners, roots, failures)
+}
+
+fn view(report: &Report, args: &Import) -> Value {
+    let owned = report
+        .counts
+        .iter()
+        .map(|((role, harness, month), counts)| {
+            json!({"role": role, "harness": harness, "month": month,
+            "written": counts.written, "skipped": counts.skipped, "unowned": 0})
+        });
+    let unowned = report.unowned_rows.iter().map(|((harness, month), rows)| {
+        json!({"role": null, "harness": harness, "month": month,
+            "written": 0, "skipped": 0, "unowned": rows})
+    });
+    json!({
+        "since": args.since,
+        "dry_run": args.dry_run,
+        "written": report.total_written(),
+        "skipped": report.total_skipped(),
+        "unowned": report.unowned_rows.values().sum::<usize>(),
+        "unowned_transcripts": report.unowned,
+        "unattributed": report.unattributed,
+        "counts": owned.chain(unowned).collect::<Vec<_>>(),
+    })
+}
+
+fn import_text(value: &Value) -> String {
+    let written = if value["dry_run"] == true {
+        "would write"
+    } else {
+        "written"
+    };
+    let line = |label: String, row: &Value| {
+        format!(
+            "{label}: {written} {}, skipped {}, unowned {}\n",
+            row["written"], row["skipped"], row["unowned"]
+        )
+    };
+    let field = |row: &Value, key: &str| row[key].as_str().unwrap_or("(unowned)").to_owned();
+    let mut text = String::new();
+    for row in value["counts"].as_array().into_iter().flatten() {
+        let label = ["role", "harness", "month"].map(|key| field(row, key));
+        text.push_str(&line(label.join(" "), row));
+    }
+    text.push_str(&line("total".into(), value));
+    text.push_str(&format!(
+        "unowned transcripts {}, unattributed rows {}\n",
+        value["unowned_transcripts"], value["unattributed"]
+    ));
+    text
+}
+
+fn close_text(value: &Value) -> String {
+    let closed: Vec<_> = value["closed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if closed.is_empty() {
+        return "no month to close\n".into();
+    }
+    closed
+        .iter()
+        .map(|path| format!("closed {path}\n"))
+        .collect()
+}

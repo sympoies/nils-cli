@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use agent_memory::Row;
 use agent_memory::transcript_import::{Harness, ImportOptions, Owner, Source, import, parse};
+use agent_memory::{ArchiveConfig, Row};
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -147,16 +147,19 @@ fn claude_source(files: &[&str], owner: Option<Owner>) -> Source {
     Source {
         harness: Harness::Claude,
         owner,
+        conversation: "prov-claude-1".into(),
         files: files.iter().map(|f| fixture(f)).collect(),
     }
 }
 
 fn options(dir: &TempDir, dry_run: bool) -> ImportOptions {
     ImportOptions {
-        archive_dir: dir.path().to_path_buf(),
+        config: ArchiveConfig::with_dir(dir.path()),
         host: "host-a".into(),
         since: None,
         dry_run,
+        notice: |_| None,
+        owners: Default::default(),
     }
 }
 
@@ -308,6 +311,7 @@ fn codex_skips_turns_live_capture_already_wrote() {
     let source = Source {
         harness: Harness::Codex,
         owner: Some(owner()),
+        conversation: "prov-codex-1".into(),
         files: vec![fixture("codex-rollout.jsonl")],
     };
     let report = import(&[source], &options(&dir, false)).unwrap();

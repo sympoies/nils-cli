@@ -117,7 +117,12 @@ and the provider transcript. The provider message id is never an input.
 | --- | --- | --- | --- | --- |
 | `claude` | hook `session_id` | the row's own `sessionId` | `UserPromptSubmit`, `Stop`, `Interrupt` carry `prompt_id` | `promptId` on the turn's human user row |
 | `codex` | hook `session_id`, or notify `thread-id` | the thread the turn's `task_started` was recorded in | hook `turn_id`; notify `turn-id` | `turn_id` of the turn's `task_started` and `turn_context` events |
-| `agy` | defined by #4731 | defined by #4731 | defined by #4731 | defined by #4731 |
+| `agy` | the conversation id | the conversation id, which names the directory that holds the log | must equal the transcript's | the decimal `step_index` of the turn's `USER_INPUT` step |
+
+Live agy capture ([#4731](https://github.com/sympoies/nils-cli/issues/4731))
+must derive the same key as the transcript. It must not write a row under
+another key, and it does not use the `text:<text key>` fallback: two turns of
+one conversation can have the same prompt, and both are kept.
 
 ### Human rows in the transcript
 
@@ -129,7 +134,15 @@ text-block content, or an `attachment` row of type `queued_command` (its
 - the content is only `tool_result` blocks;
 - the text is a command or caveat wrapper (`<command-name>`,
   `<local-command-caveat>`, `<local-command-stdout>` and similar), which is a
-  notice.
+  notice;
+- the row, or its attachment, states an `origin.kind` other than `human`, a
+  `commandMode` other than `prompt` or a `promptSource` of `system`, or the
+  text starts with other machine markup (`<task-notification` and similar);
+- the text is the `[Request interrupted by user` marker.
+
+An excluded row that states another `promptId` still starts a turn, so its
+answer is keyed to that turn. A prompt that is an agent-session notice is a
+`notice` row, as in live capture.
 
 A human row takes the `promptId` of its own row, or, for a `queued_command`
 attachment, of the nearest preceding human `user` row. A Codex `user_message`
@@ -138,6 +151,13 @@ notify `input-messages` element is its own human row.
 
 The `final` row of a turn is the last assistant `text` block that follows the
 turn's last human row and precedes the next turn's, never thinking or tool use.
+At the end of a transcript, text that a tool call follows is not an answer yet:
+the turn may still run, so no `final` row is written for it.
+
+An agy human row is a `USER_INPUT` step with source `USER_EXPLICIT` and status
+`DONE`. Its text is the content of the `<USER_REQUEST>` block. The `final` row
+is the last `PLANNER_RESPONSE` step with source `MODEL`, status `DONE` and text
+before the next human step. The step log shape is pinned to agy 1.6.0.
 
 ### Copied rows after a resume or fork
 
@@ -145,7 +165,8 @@ A transcript that continues or forks another may contain copied earlier rows.
 A copied row keeps its original key: the reconciler uses the row's own
 `sessionId` (Claude) or the thread the turn started in (Codex), never the id of
 the file that holds it. A copied row whose origin the transcript does not state
-is skipped and counted, not guessed. New turns after the resume use the new
+is skipped and counted, not guessed. A copied row whose origin conversation
+belongs to another known session keeps that session's role and id. New turns after the resume use the new
 session id live, and the transcript agrees.
 
 ### Fixture findings

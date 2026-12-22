@@ -7,9 +7,35 @@ use serde_json::Value;
 
 use super::{Draft, Row, RowBuilder, known_stop_reason};
 
+/// Leading markup of input that a task, peer, hook or local command produced.
+/// It shares the shapes of a prompt but is a notice, not a human row.
+const MACHINE_PREFIXES: [&str; 7] = [
+    "<task-notification",
+    "<cross-session-message",
+    "<agent-message",
+    "<system-reminder",
+    "<bash-",
+    "<local-command-",
+    "<command-",
+];
+/// Claude writes this `user` row when a turn is interrupted.
+const INTERRUPT_MARKER: &str = "[Request interrupted by user";
+
 struct Turn {
     id: String,
     final_text: Option<Final>,
+    /// A tool call follows the candidate, so the turn has not ended with it.
+    open: bool,
+}
+
+impl Turn {
+    fn new(id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            final_text: None,
+            open: false,
+        }
+    }
 }
 
 struct Final {
@@ -45,11 +71,24 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
         let ts = row["timestamp"].as_str().unwrap_or_default();
         match row["type"].as_str() {
             Some("user") => {
+                // Injected input runs a turn of its own. Its answer must not
+                // become the answer of the human turn before it.
+                if let Some(id) = row["promptId"].as_str()
+                    && row["isCompactSummary"].as_bool() != Some(true)
+                    && turn
+                        .as_ref()
+                        .is_some_and(|turn| !turn.id.is_empty() && turn.id != id)
+                {
+                    flush(&mut turn, build, &mut rows);
+                    turn = Some(Turn::new(id));
+                }
                 if row["isMeta"].as_bool() == Some(true)
                     || row["isCompactSummary"].as_bool() == Some(true)
                     // Rows with no origin are human prompts (spec); a stated
                     // origin other than human is not.
                     || row["origin"]["kind"].as_str().is_some_and(|k| k != "human")
+                    || row["promptSource"].as_str() == Some("system")
+                    || row["isVisibleInTranscriptOnly"].as_bool() == Some(true)
                 {
                     continue;
                 }
@@ -77,10 +116,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                     effort: None,
                     stop_reason: None,
                 }));
-                turn = Some(Turn {
-                    id: key.to_string(),
-                    final_text: None,
-                });
+                turn = Some(Turn::new(key));
             }
             Some("attachment") if row["attachment"]["type"].as_str() == Some("queued_command") => {
                 if row["isMeta"].as_bool() == Some(true)
@@ -88,7 +124,18 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                 {
                     continue;
                 }
-                let Some(text) = user_text(&row["attachment"]["prompt"]) else {
+                let queued = &row["attachment"];
+                if queued["isMeta"].as_bool() == Some(true)
+                    || queued["commandMode"]
+                        .as_str()
+                        .is_some_and(|m| m != "prompt")
+                    || queued["origin"]["kind"]
+                        .as_str()
+                        .is_some_and(|k| k != "human")
+                {
+                    continue;
+                }
+                let Some(text) = user_text(&queued["prompt"]) else {
                     continue;
                 };
                 // A queued prompt inherits only the promptId of the nearest
@@ -101,6 +148,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                 // The final answer follows the turn's last human row, so an
                 // answer given before this prompt no longer counts.
                 turn.final_text = None;
+                turn.open = false;
                 rows.extend(build.build(Draft {
                     cls: "human",
                     ts,
@@ -115,13 +163,20 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
             }
             Some("assistant") => {
                 let Some(turn) = turn.as_mut() else { continue };
-                let last_text = row["message"]["content"].as_array().and_then(|blocks| {
-                    blocks
-                        .iter()
-                        .rev()
-                        .filter(|block| block["type"] == "text")
-                        .find_map(|block| block["text"].as_str().filter(|t| !t.trim().is_empty()))
-                });
+                let mut last_text = None;
+                for block in row["message"]["content"].as_array().into_iter().flatten() {
+                    match block["type"].as_str() {
+                        Some("tool_use") => turn.open = true,
+                        Some("text") => {
+                            let text = block["text"].as_str().filter(|t| !t.trim().is_empty());
+                            if text.is_some() {
+                                last_text = text;
+                                turn.open = false;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some(text) = last_text {
                     let Some(provider) = stated_session(&row) else {
                         *unattributed += 1;
@@ -145,7 +200,11 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
             _ => {}
         }
     }
-    flush(&mut turn, build, &mut rows);
+    // The transcript can end while the turn runs. Text before a tool call is
+    // not its answer yet; a later import finds the real one.
+    if !turn.as_ref().is_some_and(|turn| turn.open) {
+        flush(&mut turn, build, &mut rows);
+    }
     rows
 }
 
@@ -153,6 +212,7 @@ fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Vec<Row>) {
     let Some(Turn {
         id,
         final_text: Some(done),
+        ..
     }) = turn.take()
     else {
         return;
@@ -184,9 +244,11 @@ fn user_text(content: &Value) -> Option<String> {
         _ => return None,
     };
     let trimmed = text.trim_start();
-    // Command and caveat wrappers are notices, not human prompts.
-    let wrapper = trimmed.starts_with("<command-") || trimmed.starts_with("<local-command-");
-    (!text.trim().is_empty() && !wrapper).then_some(text)
+    let machine = trimmed.starts_with(INTERRUPT_MARKER)
+        || MACHINE_PREFIXES
+            .iter()
+            .any(|prefix| trimmed.starts_with(prefix));
+    (!trimmed.is_empty() && !machine).then_some(text)
 }
 
 /// Lowercase level string, from a string or an object with `level`.
