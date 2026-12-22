@@ -25,32 +25,13 @@ fn wrapped_fixture(provider: &str) -> Fixture {
     }
     if provider == "codex" {
         // The synthetic cursor indexes the wrapped rows after the header.
-        let path = fixture.root().join("tmux-model");
-        let script = fs::read_to_string(&path).unwrap();
-        let render = "print('› ' + shown + '\\n' + rows";
-        assert!(script.contains(render));
-        fs::write(
-            &path,
-            script.replace(render, "print('header\\n› ' + shown + '\\n' + rows"),
-        )
-        .unwrap();
+        fs::write(fixture.root().join("header-row"), "").unwrap();
     }
     fixture
 }
 
 fn delay_paste(fixture: &Fixture, first_chunk: usize) {
-    let path = fixture.root().join("tmux-model");
-    let script = fs::read_to_string(&path).unwrap();
-    let paste = "if (root / 'late-render').exists(): (root / 'late').write_text((root / 'buffer').read_text())";
-    let reveal = "if n >= 3:";
-    assert!(script.contains(paste));
-    assert!(script.contains(reveal));
-    let script = script
-        .replace(paste, &format!(
-            "if (root / 'late-render').exists(): (root / 'composer').write_text((root / 'buffer').read_text()[:{first_chunk}]); (root / 'late').write_text((root / 'divergent-tail').read_text() if (root / 'divergent-tail').exists() else (root / 'buffer').read_text()[{first_chunk}:])"
-        ))
-        .replace(reveal, "if not (root / 'stall-paste').exists() and n >= 3:");
-    fs::write(&path, script).unwrap();
+    fs::write(fixture.root().join("first-chunk"), first_chunk.to_string()).unwrap();
     fs::write(fixture.root().join("late-render"), "").unwrap();
 }
 
@@ -387,14 +368,7 @@ fn long_paste_patrol_detects_a_seven_row_attempt_without_text() {
         "prefix_end": [2 + rows.last().unwrap().len(), rows.len()],
     });
     fs::write(fixture.root().join("captured-layout"), captured.to_string()).unwrap();
-    let tmux_model = fixture.root().join("tmux-model");
-    let script = fs::read_to_string(&tmux_model).unwrap();
-    let capture = "if command == 'has-session':";
-    assert!(script.contains(capture));
-    fs::write(
-        &tmux_model,
-        script.replace(capture, "if command == 'list-windows': print('modeled-guarded\\t0'); sys.exit(0)\nif command == 'has-session':"),
-    ).unwrap();
+    fs::write(fixture.root().join("listed-window"), "").unwrap();
     let before = fixture.calls().len();
     let status = super::attempt::status(&fixture, KEY);
     let row = list_row(&fixture, &text);
@@ -420,14 +394,7 @@ fn long_paste_patrol_detects_a_seven_row_attempt_without_text() {
 
     // Occupancy remains observable when attached. Exact recovery still
     // requires the original detached pane stamp.
-    let script = fs::read_to_string(&tmux_model).unwrap();
-    let detached = "print('0|0|$42|%42|42|0|0')";
-    assert!(script.contains(detached));
-    fs::write(
-        tmux_model,
-        script.replace(detached, "print('1|0|$42|%42|42|0|0')"),
-    )
-    .unwrap();
+    fs::write(fixture.root().join("client-attached"), "").unwrap();
     assert_eq!(list_row(&fixture, &text)["unsubmitted_attempt"], true);
     fixture.refused(
         &attempt(&fixture, "recover", &text),
@@ -476,11 +443,7 @@ fn capture_loss_after_paste_is_visible_to_patrol_without_text() {
     assert_eq!(receipt["error"]["details"]["pasted"], true);
     assert_eq!(receipt["error"]["details"]["submitted"], false);
     assert_eq!(enter_count(&fixture), 0);
-    let tmux_model = fixture.root().join("tmux-model");
-    let script = fs::read_to_string(&tmux_model).unwrap();
-    let marker = "if command == 'has-session':";
-    assert!(script.contains(marker));
-    fs::write(&tmux_model, script.replace(marker, "if command == 'list-windows': print('modeled-guarded\\t0'); sys.exit(0)\nif command == 'has-session':")).unwrap();
+    fs::write(fixture.root().join("listed-window"), "").unwrap();
     let status = super::attempt::status(&fixture, KEY);
     assert_eq!(status["composer"], "unknown");
     assert_eq!(status["unsubmitted_attempt"], true);
@@ -504,12 +467,7 @@ fn unkeyed_wake_capture_loss_is_visible_until_composer_is_empty() {
     assert_eq!(output.code, 1);
     assert_eq!(output.stdout_json()["error"]["details"]["pasted"], true);
     assert_eq!(enter_count(&fixture), 0);
-    // Keep patrol's bounded observations independent of Python startup.
-    fs::write(
-        fixture.root().join("tmux"),
-        include_str!("stranded-patrol-tmux.sh"),
-    )
-    .unwrap();
+    fixture.wrap_tmux(include_str!("stranded-patrol-tmux.sh"));
     assert_eq!(list_row(&fixture, text)["unsubmitted_attempt"], true);
     let board = run_resolved(
         "agent-session",
@@ -552,9 +510,7 @@ fn unkeyed_wake_capture_loss_is_visible_until_composer_is_empty() {
 fn submitted_unkeyed_send_supersedes_older_keyed_stranded_signal() {
     let text = "synthetic mailbox wake";
     let fixture = Fixture::new("claude");
-    let tmux = fixture.root().join("tmux");
-    fs::copy(&tmux, fixture.root().join("tmux-fast")).unwrap();
-    fs::write(&tmux, r#"#!/bin/sh
+    fixture.wrap_tmux(r#"#!/bin/sh
 root=${0%/*}
 if [ "$1" = capture-pane ]; then
     [ ! -e "$root/capture-fails" ] || exit 1
@@ -565,8 +521,8 @@ if [ "$1" = capture-pane ]; then
     done
     exit 0
 fi
-exec "$root/tmux-fast" "$@"
-"#).unwrap();
+exec "$root/tmux-model" "$@"
+"#);
     fs::write(fixture.root().join("fail-capture-after-paste"), "").unwrap();
     let first = fixture.send_text(Some(text), GUARDS);
     assert_eq!(first.code, 1, "{}", first.stdout_text());
@@ -582,6 +538,10 @@ exec "$root/tmux-fast" "$@"
     let sent = fixture.send_text(Some(text), &["--require-idle", "--require-empty-composer"]);
     assert_eq!(sent.code, 0, "{}", sent.stdout_text());
     fs::write(fixture.root().join("composer"), "new owner draft").unwrap();
-    fs::write(&tmux, include_str!("stranded-patrol-tmux.sh")).unwrap();
+    fs::write(
+        fixture.root().join("tmux"),
+        include_str!("stranded-patrol-tmux.sh"),
+    )
+    .unwrap();
     assert_ne!(list_row(&fixture, text)["unsubmitted_attempt"], true);
 }

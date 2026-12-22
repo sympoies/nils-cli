@@ -69,11 +69,19 @@ pub fn command(
         "CLAUDE_CONFIG_DIR",
         "AGENT_SESSION_CODEX_BIN",
         "AGENT_SESSION_CLAUDE_BIN",
-        "AGENT_SESSION_TMUX_BIN",
         "TMUX_TMPDIR",
     ] {
         assert_inside(&root, key, Path::new(env(key)));
     }
+    // A compiled tmux model is a link to this test executable. Serve only runs
+    // it; a link to any other file outside the fixture stays refused.
+    let test_executable = std::env::current_exe().and_then(fs::canonicalize);
+    let tmux_file = if tmux.canonicalize().ok() == test_executable.ok() {
+        tmux.parent().expect("tmux has a parent directory")
+    } else {
+        tmux
+    };
+    assert_inside(&root, "AGENT_SESSION_TMUX_BIN", tmux_file);
     assert_inside(
         &root,
         "session temp root",
