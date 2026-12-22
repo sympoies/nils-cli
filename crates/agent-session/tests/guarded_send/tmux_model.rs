@@ -193,8 +193,14 @@ impl Model {
         serde_json::from_str(&self.text(name)).unwrap()
     }
 
+    /// Replace a state file in one step. A send kills a tmux command that
+    /// outlasts its budget; the terminal must keep its state when that happens.
     fn set(&self, name: &str, text: &str) {
-        fs::write(self.root.join(name), text).unwrap();
+        let pending = self
+            .root
+            .join(format!(".tmux-model-{}", std::process::id()));
+        fs::write(&pending, text).unwrap();
+        fs::rename(&pending, self.root.join(name)).unwrap();
     }
 
     fn append(&self, name: &str, text: &str) {
