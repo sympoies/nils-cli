@@ -36,9 +36,15 @@ fi
 
 export HOME="$FIXTURE_REMOTE_HOME" SHELL="$FIXTURE_REMOTE_SHELL"
 cd "$HOME"
-if [ "$cleanup" = no-ps ]; then
-  export PATH="$HOME"
-fi
+case "$cleanup" in
+  no-ps) export PATH="$HOME" ;;
+  # A host that hides the processes of other users, init included.
+  hidden)
+    printf '%s\n' '#!/bin/sh' "/bin/ps \"\$@\" | awk '\$1 != 1'" > "$HOME/ps"
+    chmod 700 "$HOME/ps"
+    export PATH="$HOME:$PATH"
+    ;;
+esac
 # Like sshd, run the remote side in its own session: stopping the local ssh
 # process group does not reach it.
 exec /usr/bin/perl -MPOSIX -e '

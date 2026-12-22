@@ -20,8 +20,14 @@ const BUDGET: Duration = Duration::from_secs(10);
 
 /// `$1` and `$2` are the two halves of the marker. They stay separate
 /// arguments so that this script's own processes never match it. Only a group
-/// whose leader carries the marker is signaled, and only a process list that
-/// no longer shows a live member prints the confirmation.
+/// whose leader carries the marker is signaled.
+///
+/// The confirmation needs a process list that no longer shows a live member.
+/// It also needs `contained` to hold before the first signal: no process of
+/// the run has another process group, as GNU `timeout` creates, and the list
+/// shows init, so the host does not hide the processes of other users. The run
+/// is the leader's descendants and, where `ps` reports it, the leader's
+/// session, which also holds orphans. macOS reports every session as 0.
 const SCRIPT: &str = r#"
 marker=$1$2
 leader() {
@@ -29,6 +35,21 @@ leader() {
     [ "$pid" = "$pgid" ] || continue
     case $args in *"$marker"*) echo "$pid"; break ;; esac
   done
+}
+contained() {
+  ps -A -o pid= -o ppid= -o pgid= -o sess= | awk -v leader="$group" '
+    { parent[$1] = $2; pgid[$1] = $3; session[$1] = $4 }
+    END {
+      if (!(1 in parent) || pgid[leader] != leader) exit 1
+      for (pid in parent) {
+        if (pgid[pid] == leader) continue
+        if (session[pid] == leader) exit 1
+        up = pid
+        for (hops = 0; hops < 1000 && up != leader && up + 0 > 1 && (up in parent); hops++)
+          up = parent[up]
+        if (up == leader) exit 1
+      }
+    }'
 }
 members() {
   all=$(ps -A -o pgid= -o stat=) && [ -n "$all" ] || { echo unknown; return; }
@@ -38,11 +59,15 @@ members() {
 }
 group=$(leader)
 [ -n "$group" ] || exit 1
+contained && provable=yes || provable=no
 for signal in TERM KILL; do
   kill -s "$signal" -- "-$group"
   for _ in 1 2 3 4 5; do
     sleep 0.2
-    [ -n "$(members)" ] || { echo "remote-cli-terminated-$2"; exit 0; }
+    [ -z "$(members)" ] || continue
+    [ "$provable" = yes ] || exit 1
+    echo "remote-cli-terminated-$2"
+    exit 0
   done
 done
 exit 1

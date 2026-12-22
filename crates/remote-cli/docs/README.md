@@ -57,16 +57,24 @@ but not to `elapsed_ms`.
 
 The result says whether termination was confirmed:
 
-- **Confirmed:** the remote process list no longer shows a live member of the
-  group.
-- **Unconfirmed:** anything else, such as a lost connection, a remote host
-  without a `ps` that supports `-A -ww -o`, or a command that already ended.
-  The remote command may still be running, so check the host before retrying.
+- **Confirmed:** when the request started, every process traced to the command was
+  in its process group, and the remote process list no longer shows a live
+  member of that group.
+- **Unconfirmed:** anything else, so check the host before retrying. The remote
+  command may still be running. Causes include a lost connection, a command that
+  already ended, a remote host that hides the processes of other users, and one
+  without `awk` or a `ps` that supports `-A -ww -o`.
 
-The request runs as the SSH user, without `--sudo`. A command started with
-`--sudo` therefore usually stays alive and is reported as unconfirmed. A process
-that moved itself to another process group or session is not covered, even when
-termination is confirmed.
+Only the process group of this run is signaled. A command that puts its work in
+another group, as GNU `timeout` and `setsid` do, can therefore survive and is
+reported as unconfirmed. The request runs as the SSH user, without `--sudo`, so
+a command started with `--sudo` usually survives too and is reported the same
+way.
+
+Processes are traced by parent and, on Linux, by session. A process that left the
+group cannot be traced once it is orphaned and has its own session, as a daemon
+does. On macOS, being orphaned is enough, because `ps` does not report sessions
+there. Such a process can survive a confirmed termination.
 
 ## Output and exit status
 

@@ -408,28 +408,57 @@ fn deadline_terminates_only_its_own_remote_process_group() {
 
 #[test]
 fn deadline_reports_a_termination_it_could_not_confirm() {
-    for cleanup in ["refused", "no-ps"] {
+    let plain: &[&str] = &[];
+    // Like GNU `timeout`, move the payload to a process group of its own.
+    let regrouped: &[&str] = &["/usr/bin/perl", "-e", "setpgrp; exec @ARGV"];
+    let mut cases = vec![
+        ("refused", plain, true),
+        ("no-ps", plain, true),
+        ("run", regrouped, true),
+        ("hidden", plain, false),
+    ];
+    // The same payload after its parent exited. Only its session still links
+    // it to the run, and `ps` reports sessions on Linux but not on macOS.
+    if cfg!(target_os = "linux") {
+        cases.push((
+            "run",
+            &[
+                "/bin/sh",
+                "-c",
+                "(\"$@\" &); sleep 60",
+                "sh",
+                "/usr/bin/perl",
+                "-e",
+                "setpgrp; exec @ARGV",
+            ],
+            true,
+        ));
+    }
+    for (cleanup, prefix, survives) in cases {
         let fixture = Fixture::new();
         let output = fixture
             .command()
             .env("FAKE_CLEANUP", cleanup)
             .args(["exec", "fixture.invalid", "--timeout", "1", "--"])
+            .args(prefix)
             .args(["/bin/sh", "-c", "echo $$ > \"$HOME/pid\"; exec sleep 60"])
             .output()
             .unwrap();
-        assert!(
+        assert_eq!(
             remote_survived(remote_pid(&fixture.remote_home.join("pid"))),
-            "{cleanup}: the fixture should have kept the remote command alive"
+            survives,
+            "{cleanup}: unexpected state of the remote command"
         );
         assert_eq!(output.status.code(), Some(124), "{output:?}");
         let message = String::from_utf8(output.stderr).unwrap();
+        println!("{cleanup} {prefix:?}: {message}");
         for hint in [
             "could not be confirmed",
             "may still be running",
             "--timeout <N>",
             "--timeout 0",
         ] {
-            assert!(message.contains(hint), "{cleanup}: {message}");
+            assert!(message.contains(hint));
         }
     }
 }
