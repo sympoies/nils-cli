@@ -127,6 +127,18 @@ if [ -e "$root/ascii-wrap-proof" ] && ascii_wrap_proof "$@"; then
 fi
 
 case "$1" in
+display-message)
+    # Serve admission gives this fixed pane identity reply one second.
+    if [ "$#" -eq 5 ] && [ "$2" = -p ] && [ "$3" = -t ] &&
+        [ "$4" = =modeled-guarded:0.0 ] &&
+        [ "$5" = '#{pid}|#{session_id}|#{session_created}|#{pane_id}|#{pane_pid}' ] &&
+        [ ! -e "$root/tmux-latency-ms" ] && [ ! -e "$root/tmux-latency-after-paste-ms" ] &&
+        [ ! -e "$root/slow-cleanup-roundtrip" ]; then
+        log_call "$@"
+        printf '%s\n' '99|$42|100|%42|42'
+        exit 0
+    fi
+    ;;
 has-session)
     if simple "$@" && [ ! -e "$root/tmux-latency-ms" ] && [ ! -e "$root/entered" ] && [ ! -e "$root/exit-after-enter" ] &&
         [ ! -e "$root/start-turn" ]; then
