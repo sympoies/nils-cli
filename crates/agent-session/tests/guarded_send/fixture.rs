@@ -260,6 +260,10 @@ elif command == 'if-shell' and args[-2] == 'send-keys -t %42 Enter':
     (root / 'submissions').write_text(json.dumps((root / 'composer').read_text()) + '\n')
     (root / 'composer').write_text('')
 elif command == 'send-keys' and args[-1] == 'Enter':
+    # The two timestamps come from different processes. Python 3.9 on macOS
+    # gives monotonic_ns() a per-process origin, so use the OS clock directly.
+    if (root / 'measure-enter').exists() and not (root / 'first-enter').exists():
+        (root / 'first-enter').write_text(str(time.clock_gettime_ns(time.CLOCK_MONOTONIC)))
     if (root / 'start-turn-on-enter').exists():
         p = root / 'state/sessions/guarded/activity.json'
         d = json.loads(p.read_text()); d['state']['phase'] = 'working'; d['state']['revision'] += 1
@@ -321,6 +325,9 @@ elif command == 'capture-pane':
         sys.exit(0)
     if (root / 'draft-fourth-capture').exists() and count >= 4: (root / 'composer').write_text('user addition')
     text = (root / 'composer').read_text()
+    # The last styled empty read before paste authorizes the send.
+    if not text and '-e' in args and '-N' in args and (root / 'measure-enter').exists() and not (root / 'paste-completed').exists():
+        (root / 'empty-admission').write_text(str(time.clock_gettime_ns(time.CLOCK_MONOTONIC)))
     if text and '-J' in args and (root / 'fail-joined-after-paste').exists(): sys.exit(1)
     if text and '-J' not in args and (root / 'fail-physical-after-paste').exists(): sys.exit(1)
     if text and (root / 'render-after-paste').exists():

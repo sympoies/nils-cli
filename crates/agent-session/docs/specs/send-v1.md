@@ -36,6 +36,11 @@ before paste, including a plain send or a send carrying only a runtime guard.
 A pre-existing paste placeholder refuses with `observation: "paste-placeholder"`;
 owner input is preserved. Text-only composer editing keeps its existing behavior.
 
+For [structured Claude text](serve-prompt-v1.md), the physical and joined
+captures can each reveal a conflicting edit, including after a blank line.
+A drawn wrap or blank line alone permits the first Enter after empty admission.
+Retry and cleanup still require ownership proof.
+
 After that empty admission, a lone `[Pasted text #N]` or
 `[Pasted text #N +L lines]` belongs only to the current send. Before Enter, the
 send verifies its runtime and the complete logical input: C-a reaches the start,

@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 #[path = "../common/serve_fixture.rs"]
 mod serve_fixture;
 
+#[path = "structured_wrapped.rs"]
+mod wrapped;
+
 const TOKEN: &str = "synthetic-structured-prompt-token";
 const TEXT: &str = "inspect the fixture";
 const BOX: &str = "────────────────────────────";
