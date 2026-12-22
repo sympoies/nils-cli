@@ -76,10 +76,11 @@ pub fn command(
     // A compiled tmux model is a link to this test executable. Serve only runs
     // it; a link to any other file outside the fixture stays refused.
     let test_executable = std::env::current_exe().and_then(fs::canonicalize);
-    let tmux_file = if tmux.canonicalize().ok() == test_executable.ok() {
-        tmux.parent().expect("tmux has a parent directory")
-    } else {
-        tmux
+    let tmux_file = match (tmux.canonicalize(), test_executable) {
+        (Ok(target), Ok(executable)) if target == executable => {
+            tmux.parent().expect("tmux has a parent directory")
+        }
+        _ => tmux,
     };
     assert_inside(&root, "AGENT_SESSION_TMUX_BIN", tmux_file);
     assert_inside(
