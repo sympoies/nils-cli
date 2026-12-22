@@ -1,0 +1,25 @@
+## 2026-12-23 - Import existing provider transcripts into the conversation archive
+<!-- devlog-id: 2026-12-23-issue-4732-archive-import-close-month -->
+
+### Result
+
+- `agent-session archive import` adds missed Claude, Codex and agy turns, and
+  `agent-session archive close-month` compresses finished months.
+
+### Why / context
+
+- Ownership comes only from session records, continuity links and clear
+  receipts. A transcript whose owners disagree on the role stays unowned.
+- An agy turn is keyed by the conversation id and the step index of its input,
+  because two turns can have the same prompt. Live agy capture must use the
+  same key.
+
+### Evidence
+
+- Synthetic transcripts drive both real commands. The tests cover repeat runs,
+  turns that live capture already wrote, a held month lock, injected input and
+  a failed compression check.
+
+### Links
+
+- <https://github.com/sympoies/nils-cli/issues/4732>
