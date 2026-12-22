@@ -45,27 +45,38 @@ impl Archive {
                 return false;
             }
             row.prepare();
-            pending.push(outcomes.len());
+            // A live helper may exit at its deadline while the month is
+            // still being scanned. Make the redacted receipt durable first.
+            pending.push((outcomes.len(), self.spool(row).ok()));
             outcomes.push(Outcome::Failed);
             true
         });
-        if !rows.is_empty() {
-            // Restore the original receipt before a replay can replace its timestamp.
-            self.drain_spool();
-        }
         let mut indices = pending.into_iter();
+        let mut appended = false;
         for group in
             rows.chunk_by(|a, b| a.role == b.role && a.host == b.host && a.ts[..7] == b.ts[..7])
         {
             let result = append_batch(&self.config.dir, group, false);
-            for ((i, row), index) in group.iter().enumerate().zip(&mut indices) {
+            for ((i, row), (index, receipt)) in group.iter().enumerate().zip(&mut indices) {
                 outcomes[index] = match &result {
-                    Ok(written) if written[i] => Outcome::Written,
-                    Ok(_) => Outcome::Duplicate,
-                    Err(_) if self.spool(row).is_ok() => Outcome::Spooled,
+                    Ok(written) => {
+                        appended = true;
+                        if let Some(receipt) = receipt {
+                            self.remove_receipt(&row.id, &receipt);
+                        }
+                        if written[i] {
+                            Outcome::Written
+                        } else {
+                            Outcome::Duplicate
+                        }
+                    }
+                    Err(_) if receipt.is_some() => Outcome::Spooled,
                     Err(_) => Outcome::Failed,
                 };
             }
+        }
+        if appended {
+            self.drain_spool();
         }
         outcomes
     }
@@ -76,7 +87,7 @@ impl Archive {
         path.into()
     }
 
-    fn spool(&self, row: &Row) -> io::Result<()> {
+    fn spool(&self, row: &mut Row) -> io::Result<Vec<u8>> {
         let dir = self.spool_dir();
         private_dir(&dir)?;
         // Serialize replacement and removal without leaving lock files among
@@ -85,16 +96,32 @@ impl Archive {
         let path = dir.join(format!("{}.json", row.id));
         if let Ok(previous) = fs::read(&path)
             && let Ok(old) = serde_json::from_slice::<Row>(&previous)
+            && old.id == row.id
+            && old.valid_target()
+            && old.role == crate::row::sanitize_role(&old.role)
+            && self.config.enabled(&old)
             && (row.cls != Cls::Final
                 || row.text.is_empty()
                 || (!old.text.is_empty() && old.ts >= row.ts))
         {
-            return Ok(());
+            *row = old;
+            return Ok(previous);
         }
         let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
-        serde_json::to_writer(&mut tmp, row)?;
+        let receipt = serde_json::to_vec(row)?;
+        tmp.write_all(&receipt)?;
         tmp.persist(path)?;
-        Ok(())
+        Ok(receipt)
+    }
+
+    // A concurrent writer can replace the same id with a later final answer.
+    fn remove_receipt(&self, id: &str, receipt: &[u8]) -> bool {
+        let dir = self.spool_dir();
+        let path = dir.join(format!("{id}.json"));
+        let Ok(_lock) = File::open(dir).and_then(Lock::on) else {
+            return false;
+        };
+        fs::read(&path).is_ok_and(|current| current == receipt) && fs::remove_file(path).is_ok()
     }
 
     /// Give the next hook a bounded recovery budget, even after a long outage.
@@ -125,10 +152,8 @@ impl Archive {
             {
                 continue;
             }
-            if append_batch(&self.config.dir, &[row], false).is_ok()
-                && let Ok(_lock) = File::open(self.spool_dir()).and_then(Lock::on)
-                && fs::read(&path).is_ok_and(|current| current == bytes)
-                && fs::remove_file(path).is_ok()
+            if append_batch(&self.config.dir, std::slice::from_ref(&row), false).is_ok()
+                && self.remove_receipt(&row.id, &bytes)
             {
                 drained += 1;
             }
