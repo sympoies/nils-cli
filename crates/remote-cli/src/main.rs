@@ -218,7 +218,8 @@ impl Failure {
 const DEADLINE_TERMINATED: Failure = Failure::new(
     124,
     "deadline-exceeded",
-    "OpenSSH exceeded the local deadline; the remote command was terminated before it finished. \
+    "OpenSSH exceeded the local deadline; the remote command's process group was terminated and \
+     no remaining descendant was found. \
      For a long command, pass a larger --timeout <N>, or --timeout 0 from a background job",
 );
 const DEADLINE_UNCONFIRMED: Failure = Failure::new(

@@ -396,7 +396,7 @@ fn deadline_terminates_only_its_own_remote_process_group() {
         assert_eq!(payload["data"]["remote_outcome"], "unknown");
         assert_eq!(payload["data"]["stdout"], "partial");
         let message = payload["error"]["message"].as_str().unwrap();
-        for hint in ["was terminated", "--timeout <N>", "--timeout 0"] {
+        for hint in ["no remaining descendant", "--timeout <N>", "--timeout 0"] {
             assert!(message.contains(hint), "{message}");
         }
     }

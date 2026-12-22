@@ -29,7 +29,7 @@ Both commands accept the options below.
 | `--sudo` | Run from the selected directory using `sudo -n --`. Existing sudo policy controls whether elevation succeeds. |
 | `--via crew` | Resolve the host through the crew ssh service and run OpenSSH with its verified config. See [Crew execution](#crew-execution---via-crew). Off by default; without it the OpenSSH arguments are unchanged. |
 | `--connect-timeout S` | OpenSSH connect timeout in seconds, default `6`. Set `0` for the OpenSSH system default. Not accepted with `--via crew`, where the crew config sets it. |
-| `--timeout S` | Local wall-clock deadline in seconds, default `40`. Set `0` to disable it. A deadline stops local OpenSSH and terminates the remote command. See [Deadlines and long commands](#deadlines-and-long-commands). |
+| `--timeout S` | Local wall-clock deadline in seconds, default `40`. Set `0` to disable it. A deadline stops local OpenSSH and terminates the remote command's process group. See [Deadlines and long commands](#deadlines-and-long-commands). |
 | `--format text\|json` | Output format, default `text`. |
 
 `exec` also accepts `--sudo-user U` with `--sudo` to select a sudo user and
