@@ -51,10 +51,7 @@ pub fn codex_notify(ctx: &SessionContext, payload: &Value, now_ms: i64) -> Vec<R
         }
     }
     if let Some(answer) = str_field(payload, "last-assistant-message") {
-        rows.extend(builder.last(
-            answer,
-            str_field(payload, "stop_reason").unwrap_or("end_turn"),
-        ));
+        rows.extend(builder.last(answer, str_field(payload, "stop_reason")));
     }
     rows
 }
@@ -88,12 +85,7 @@ fn hook_rows(
             .into_iter()
             .collect(),
         "Stop" => message
-            .and_then(|answer| {
-                builder.last(
-                    answer,
-                    str_field(payload, "stop_reason").unwrap_or("end_turn"),
-                )
-            })
+            .and_then(|answer| builder.last(answer, str_field(payload, "stop_reason")))
             .into_iter()
             .collect(),
         "Interrupt" => builder
@@ -199,23 +191,23 @@ impl Builder<'_> {
         Some(self.base(Cls::Human, Speaker::User, turn, component, text))
     }
 
-    fn agent(&self, answer: &str, stop_reason: &str) -> Row {
+    fn agent(&self, answer: &str, stop_reason: Option<&str>) -> Row {
         let turn = self.turn_id(answer);
         let mut row = self.base(Cls::Final, Speaker::Agent, turn.clone(), turn, answer);
         row.model = self.model.clone().or_else(|| self.ctx.model.clone());
         row.effort = self.effort.clone().or_else(|| self.ctx.effort.clone());
         row.account = self.account.clone().or_else(|| self.ctx.account.clone());
-        row.stop_reason = Some(stop_reason.into());
+        row.stop_reason = stop_reason.map(str::to_owned);
         row
     }
 
-    fn last(&self, answer: &str, stop_reason: &str) -> Option<Row> {
+    fn last(&self, answer: &str, stop_reason: Option<&str>) -> Option<Row> {
         (!answer.trim().is_empty()).then(|| self.agent(answer, stop_reason))
     }
 
     /// An interrupt keeps whatever text the payload carries, even none.
     fn interrupt(&self, text: &str) -> Option<Row> {
-        Some(self.agent(text, "cancelled"))
+        Some(self.agent(text, Some("cancelled")))
     }
 }
 
@@ -240,9 +232,7 @@ pub(crate) fn imported(
     let mut row = if draft.cls == "human" {
         builder.human(draft.text)?
     } else {
-        let mut row = builder.last(draft.text, draft.stop_reason.unwrap_or_default())?;
-        row.stop_reason = draft.stop_reason.map(str::to_owned);
-        row
+        builder.last(draft.text, draft.stop_reason)?
     };
     row.provider_msg_id = draft.provider_msg_id.map(str::to_owned);
     row.capture = "import".into();

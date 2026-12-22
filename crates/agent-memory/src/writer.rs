@@ -26,27 +26,48 @@ impl Archive {
         Self { config }
     }
 
-    pub fn append(&self, mut row: Row) -> Outcome {
-        if !self.config.enabled(&row) {
-            return Outcome::Disabled;
-        }
-        if !row.valid_target() {
-            return Outcome::Failed;
-        }
-        row.prepare();
-        // Restore the original receipt before a replay can replace its timestamp.
-        self.drain_spool();
-        match append_batch(&self.config.dir, std::slice::from_ref(&row), false) {
-            Ok(written) => {
-                if written[0] {
-                    Outcome::Written
-                } else {
-                    Outcome::Duplicate
-                }
+    pub fn append(&self, row: Row) -> Outcome {
+        self.append_turn(vec![row])[0]
+    }
+
+    /// A notification can include several prompts and an answer. Share one
+    /// lock wait per destination so every row can spool before the hook exits.
+    pub fn append_turn(&self, mut rows: Vec<Row>) -> Vec<Outcome> {
+        let mut outcomes = Vec::with_capacity(rows.len());
+        let mut pending = Vec::new();
+        rows.retain_mut(|row| {
+            if !self.config.enabled(row) {
+                outcomes.push(Outcome::Disabled);
+                return false;
             }
-            Err(_) if self.spool(&row).is_ok() => Outcome::Spooled,
-            Err(_) => Outcome::Failed,
+            if !row.valid_target() {
+                outcomes.push(Outcome::Failed);
+                return false;
+            }
+            row.prepare();
+            pending.push(outcomes.len());
+            outcomes.push(Outcome::Failed);
+            true
+        });
+        if !rows.is_empty() {
+            // Restore the original receipt before a replay can replace its timestamp.
+            self.drain_spool();
         }
+        let mut indices = pending.into_iter();
+        for group in
+            rows.chunk_by(|a, b| a.role == b.role && a.host == b.host && a.ts[..7] == b.ts[..7])
+        {
+            let result = append_batch(&self.config.dir, group, false);
+            for ((i, row), index) in group.iter().enumerate().zip(&mut indices) {
+                outcomes[index] = match &result {
+                    Ok(written) if written[i] => Outcome::Written,
+                    Ok(_) => Outcome::Duplicate,
+                    Err(_) if self.spool(row).is_ok() => Outcome::Spooled,
+                    Err(_) => Outcome::Failed,
+                };
+            }
+        }
+        outcomes
     }
 
     fn spool_dir(&self) -> PathBuf {
@@ -216,10 +237,13 @@ type Known = HashSet<(String, Option<String>)>;
 fn existing(mut input: impl BufRead, rows: &[Row], known: &mut Known) -> io::Result<()> {
     let mut line = Vec::new();
     while input.read_until(b'\n', &mut line)? != 0 {
-        // A live hook needs only one id. Avoid parsing the entire month's
-        // unrelated JSON and retaining its text on every turn.
+        // For a live turn, parse only lines containing a candidate id.
+        // A bulk import must not scan for every imported id on every line.
         if line.ends_with(b"\n")
-            && (rows.len() != 1 || String::from_utf8_lossy(&line).contains(&rows[0].id))
+            && (rows[0].capture == "import" || {
+                let raw = String::from_utf8_lossy(&line);
+                rows.iter().any(|row| raw.contains(&row.id))
+            })
             && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line)
             && let Some(id) = value["id"].as_str()
         {

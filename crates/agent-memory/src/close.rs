@@ -85,7 +85,10 @@ fn close_one(role_dir: &Path, month: &str, host: &str) -> io::Result<Option<Path
             .rposition(|byte| *byte == b'\n')
             .map_or(0, |at| at + 1);
         content.truncate(keep);
-        fs::write(&original, &content)?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&original)?
+            .set_len(keep as u64)?;
     }
     let partial = tempfile::NamedTempFile::new_in(role_dir)?;
     compress_and_verify(&original, partial.path(), &content)?;

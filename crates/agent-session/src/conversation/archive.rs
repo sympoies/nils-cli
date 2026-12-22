@@ -81,7 +81,7 @@ pub(crate) fn observe(
             return;
         }
         let ctx = session(&record);
-        let rows = match agent {
+        let mut rows = match agent {
             AgentKind::Claude => capture::claude_hook(&ctx, &event, &raw, now),
             AgentKind::Codex if event == "agent-turn-complete" => {
                 capture::codex_notify(&ctx, &raw, now)
@@ -90,7 +90,7 @@ pub(crate) fn observe(
             _ => return,
         };
         let archive = Archive::new(config);
-        for mut row in rows {
+        for row in &mut rows {
             if row.cls == Cls::Human
                 && let Some(notice) = crate::notice::parse_notice(&row.text)
             {
@@ -98,10 +98,10 @@ pub(crate) fn observe(
                     notice.metadata.id().map(str::to_owned),
                     notice.body.to_owned(),
                 );
-                capture::notice(&mut row, id.as_deref(), &body);
+                capture::notice(row, id.as_deref(), &body);
             }
-            archive.append(row);
         }
+        archive.append_turn(rows);
     });
 }
 
