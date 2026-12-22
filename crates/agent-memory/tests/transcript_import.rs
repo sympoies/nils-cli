@@ -69,7 +69,7 @@ fn claude_extracts_human_and_final_only() {
         vec![
             pair("human", "first question"),
             pair("final", "first answer"),
-            pair("human", "second question token=[REDACTED]"),
+            pair("human", "second question token=[redacted]"),
             pair("human", "queued follow-up"),
             pair("final", "second final answer"),
         ]

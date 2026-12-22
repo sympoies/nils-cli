@@ -11,6 +11,7 @@ pub mod config;
 pub mod key;
 mod lock;
 pub mod read;
+pub mod redaction;
 pub mod row;
 pub mod transcript_import;
 pub mod writer;

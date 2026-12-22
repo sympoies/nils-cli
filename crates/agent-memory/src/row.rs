@@ -80,7 +80,7 @@ impl Row {
     /// Hash raw text before redaction. Only the prepared row may reach disk.
     pub(crate) fn prepare(&mut self) {
         self.role = sanitize_role(&self.role);
-        let masked = nils_common::redact::redact_text(&self.text);
+        let masked = crate::redaction::credentials(&self.text);
         self.redactions += masked.replacements as u32;
         self.text = masked.value;
         const LIMIT: usize = 1 << 20;
