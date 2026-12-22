@@ -313,7 +313,8 @@ fn lock_contention_spools_a_private_redacted_row_and_recovers() {
     let session = start("claude");
     let (base, lock) = hold_month_lock(&session);
     let secret = format!("ghp_{}", "a1B2".repeat(9));
-    let prompt = json!({"hook_event_name":"UserPromptSubmit","session_id":"thread","prompt_id":"p","prompt":secret});
+    let body = format!("{secret} --password fixture-option-value");
+    let prompt = json!({"hook_event_name":"UserPromptSubmit","session_id":"thread","prompt_id":"p","prompt":body});
     let start = std::time::Instant::now();
     assert_eq!(session.hook("claude", &prompt).code, 0);
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
@@ -341,7 +342,9 @@ fn lock_contention_spools_a_private_redacted_row_and_recovers() {
             if path.is_dir() {
                 check_tree(&path, secret);
             } else {
-                assert!(!fs::read_to_string(path).unwrap().contains(secret));
+                let stored = fs::read_to_string(path).unwrap();
+                assert!(!stored.contains(secret));
+                assert!(!stored.contains("fixture-option-value"));
             }
         }
     }

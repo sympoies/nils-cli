@@ -475,6 +475,18 @@ fn parse_claude(lines: &[String]) -> agent_memory::transcript_import::Parsed {
 }
 
 #[test]
+fn imported_text_masks_provider_history_credentials_and_counts_only_new_masks() {
+    let input = "https://example:fixture-one@example.invalid/path?signature=fixture-two --password fixture-three token=[redacted]";
+    let parsed = parse_claude(&[user_row("s1", "p1", input)]);
+    let row = &parsed.rows[0];
+    assert_eq!(row.redactions, 3);
+    assert_eq!(
+        row.text,
+        "https://example:[redacted]@example.invalid/path?signature=[redacted] --password [redacted] token=[redacted]"
+    );
+}
+
+#[test]
 fn a_secret_across_the_cap_is_redacted_before_truncation() {
     let marker = "token=sk-fixture-secret-0123456789";
     let text = format!("{} {marker}", "a".repeat((1 << 20) - 3));
