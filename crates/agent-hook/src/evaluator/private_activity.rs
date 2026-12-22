@@ -9,6 +9,8 @@ use crate::observe::{self, Severity};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+mod archive;
+
 const CODEX_CAPTURE_FAILED: &str = "codex-resume-identity-capture-failed";
 
 pub(super) fn evaluate(
@@ -37,6 +39,7 @@ pub(super) fn deliver(
     raw: &[u8],
     runtime_id: &str,
 ) -> Result<(), HookError> {
+    archive::deliver(request, raw);
     let Some(metadata) = project_private_activity_hook(request, raw, runtime_id) else {
         return Ok(());
     };

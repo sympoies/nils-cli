@@ -478,6 +478,15 @@ as hook identifiers. A matching notification emits authoritative
 normalized event is built. Unknown notification types no-op; invalid, oversized,
 stale, or mismatched payloads fail open to Codex and cannot complete the turn.
 
+### Conversation archive
+
+The [archive](../../agent-memory/docs/specs/conversation-archive-v1.md) receives
+only selected private fields through a separate local stdin projection for
+`UserPromptSubmit`, `Stop` and `Interrupt`. Codex completion notifications can
+also supply prompts and a final answer. The turn event, journal, diagnostics
+and retry payload remain metadata-only. Archive failure has no effect on
+activity admission or the hook decision.
+
 ## Codex completion recovery and quiet projection
 
 If a start hook is missed, accepted progress can name a newer turn while the

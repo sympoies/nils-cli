@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use agent_memory::transcript_import::{Harness, ImportOptions, Owner, Row, Source, import, parse};
+use agent_memory::Row;
+use agent_memory::transcript_import::{Harness, ImportOptions, Owner, Source, import, parse};
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -15,23 +16,6 @@ fn fixture(name: &str) -> PathBuf {
 
 fn text(name: &str) -> String {
     fs::read_to_string(fixture(name)).unwrap()
-}
-
-/// Test redactor: masks `sk-` tokens, mirroring the writer's contract of
-/// returning the redacted text and the number of replacements.
-fn redact(input: &str) -> (String, u32) {
-    let mut out = Vec::new();
-    let mut count = 0;
-    for word in input.split(' ') {
-        if let Some(rest) = word.strip_prefix("token=sk-") {
-            let _ = rest;
-            out.push("token=[REDACTED]".to_string());
-            count += 1;
-        } else {
-            out.push(word.to_string());
-        }
-    }
-    (out.join(" "), count)
 }
 
 fn owner() -> Owner {
@@ -50,7 +34,7 @@ fn key(harness: &str, session: &str, msg: &str, cls: &str) -> String {
 
 fn summary(rows: &[Row]) -> Vec<(String, String)> {
     rows.iter()
-        .map(|r| (r.cls.clone(), r.text.clone()))
+        .map(|r| (r.cls.as_str().to_string(), r.text.clone()))
         .collect()
 }
 
@@ -79,12 +63,7 @@ fn pair(cls: &str, text: &str) -> (String, String) {
 
 #[test]
 fn claude_extracts_human_and_final_only() {
-    let rows = parse(
-        Harness::Claude,
-        &[&text("claude-main.jsonl")],
-        &owner(),
-        redact,
-    );
+    let rows = parse(Harness::Claude, &[&text("claude-main.jsonl")], &owner());
     assert_eq!(
         summary(&rows),
         vec![
@@ -121,12 +100,7 @@ fn claude_extracts_human_and_final_only() {
 
 #[test]
 fn redaction_is_applied_and_counted() {
-    let rows = parse(
-        Harness::Claude,
-        &[&text("claude-main.jsonl")],
-        &owner(),
-        redact,
-    );
+    let rows = parse(Harness::Claude, &[&text("claude-main.jsonl")], &owner());
     assert_eq!(rows[2].redactions, 1);
     assert_eq!(rows[0].redactions, 0);
     assert!(!serde_json::to_string(&rows).unwrap().contains("sk-fixture"));
@@ -138,7 +112,6 @@ fn rotated_claude_files_yield_no_duplicates() {
         Harness::Claude,
         &[&text("claude-main.jsonl"), &text("claude-rotated.jsonl")],
         &owner(),
-        redact,
     );
     let mut ids: Vec<_> = rows.iter().map(|r| r.id.clone()).collect();
     let total = ids.len();
@@ -150,12 +123,7 @@ fn rotated_claude_files_yield_no_duplicates() {
 
 #[test]
 fn codex_keeps_final_answer_with_turn_context() {
-    let rows = parse(
-        Harness::Codex,
-        &[&text("codex-rollout.jsonl")],
-        &owner(),
-        redact,
-    );
+    let rows = parse(Harness::Codex, &[&text("codex-rollout.jsonl")], &owner());
     assert_eq!(
         summary(&rows),
         vec![
@@ -212,7 +180,7 @@ fn import_routes_rows_by_role_and_utc_month_and_is_idempotent() {
         &["claude-main.jsonl", "claude-rotated.jsonl"],
         Some(owner()),
     )];
-    let first = import(&sources, &options(&dir, false), redact).unwrap();
+    let first = import(&sources, &options(&dir, false)).unwrap();
     assert_eq!(first.total_written(), 7);
     assert_eq!(first.unowned, 0);
     let dec = dir.path().join("builder/2026-12.host-a.jsonl");
@@ -221,7 +189,7 @@ fn import_routes_rows_by_role_and_utc_month_and_is_idempotent() {
     assert_eq!(read_ids(&jan).len(), 2);
     let before = fs::read(&dec).unwrap();
 
-    let second = import(&sources, &options(&dir, false), redact).unwrap();
+    let second = import(&sources, &options(&dir, false)).unwrap();
     assert_eq!(second.total_written(), 0);
     assert_eq!(second.total_skipped(), 7);
     assert_eq!(fs::read(&dec).unwrap(), before);
@@ -241,7 +209,6 @@ fn import_does_not_append_turns_live_capture_already_wrote() {
     let report = import(
         &[claude_source(&["claude-main.jsonl"], Some(owner()))],
         &options(&dir, false),
-        redact,
     )
     .unwrap();
     assert_eq!(report.total_written(), 4);
@@ -257,12 +224,12 @@ fn unowned_transcripts_are_counted_and_dry_run_writes_nothing() {
         claude_source(&["claude-main.jsonl"], None),
         claude_source(&["claude-rotated.jsonl"], Some(owner())),
     ];
-    let dry = import(&sources, &options(&dir, true), redact).unwrap();
+    let dry = import(&sources, &options(&dir, true)).unwrap();
     assert_eq!(dry.unowned, 1);
     assert!(dry.total_written() > 0, "dry run still reports counts");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 
-    let real = import(&sources, &options(&dir, false), redact).unwrap();
+    let real = import(&sources, &options(&dir, false)).unwrap();
     assert_eq!(real.unowned, 1);
     assert_eq!(real.total_written(), dry.total_written());
 }
@@ -278,7 +245,6 @@ fn since_filters_older_rows() {
             Some(owner()),
         )],
         &opts,
-        redact,
     )
     .unwrap();
     assert_eq!(report.total_written(), 2);
@@ -291,7 +257,6 @@ fn archive_files_are_private() {
     import(
         &[claude_source(&["claude-main.jsonl"], Some(owner()))],
         &options(&dir, false),
-        redact,
     )
     .unwrap();
     let file = dir.path().join("builder/2026-12.host-a.jsonl");
@@ -325,19 +290,14 @@ fn codex_skips_turns_live_capture_already_wrote() {
         owner: Some(owner()),
         files: vec![fixture("codex-rollout.jsonl")],
     };
-    let report = import(&[source], &options(&dir, false), redact).unwrap();
+    let report = import(&[source], &options(&dir, false)).unwrap();
     assert_eq!(report.total_written(), 4);
     assert_eq!(report.total_skipped(), 1);
 }
 
 #[test]
 fn keys_follow_the_spec_turn_component() {
-    let rows = parse(
-        Harness::Claude,
-        &[&text("claude-main.jsonl")],
-        &owner(),
-        redact,
-    );
+    let rows = parse(Harness::Claude, &[&text("claude-main.jsonl")], &owner());
     // human: <turn id>#<text key>; final: the turn id. Never the message id.
     assert_eq!(
         rows[0].id,
@@ -356,12 +316,7 @@ fn keys_follow_the_spec_turn_component() {
 
 #[test]
 fn every_row_carries_harness_and_agent_fields() {
-    let rows = parse(
-        Harness::Codex,
-        &[&text("codex-rollout.jsonl")],
-        &owner(),
-        redact,
-    );
+    let rows = parse(Harness::Codex, &[&text("codex-rollout.jsonl")], &owner());
     for row in &rows {
         let value = serde_json::to_value(row).unwrap();
         assert_eq!(value["harness"], "codex");
@@ -383,7 +338,6 @@ fn unsafe_role_lands_under_unassigned() {
     import(
         &[claude_source(&["claude-main.jsonl"], Some(o))],
         &options(&dir, false),
-        redact,
     )
     .unwrap();
     assert!(dir.path().join("_unassigned/2026-12.host-a.jsonl").exists());
@@ -396,7 +350,6 @@ fn copied_rows_keep_their_origin_session_and_unattributed_rows_are_counted() {
         Harness::Claude,
         &[&text("claude-forked.jsonl")],
         &owner(),
-        redact,
     );
     assert_eq!(parsed.unattributed, 1);
     assert_eq!(
@@ -436,13 +389,13 @@ fn a_final_with_new_text_supersedes_an_empty_interrupt_row() {
     )
     .unwrap();
     let sources = [claude_source(&["claude-main.jsonl"], Some(owner()))];
-    let first = import(&sources, &options(&dir, false), redact).unwrap();
+    let first = import(&sources, &options(&dir, false)).unwrap();
     assert_eq!(
         first.total_written(),
         5,
         "final appended beside the empty one"
     );
-    let second = import(&sources, &options(&dir, false), redact).unwrap();
+    let second = import(&sources, &options(&dir, false)).unwrap();
     assert_eq!(second.total_written(), 0);
 }
 
@@ -476,14 +429,8 @@ fn ids_match_the_spec_expected_keys() {
         Harness::Claude,
         &[&spec("claude-transcript.jsonl")],
         &owner(),
-        redact,
     );
-    let codex = parse(
-        Harness::Codex,
-        &[&spec("codex-rollout.jsonl")],
-        &owner(),
-        redact,
-    );
+    let codex = parse(Harness::Codex, &[&spec("codex-rollout.jsonl")], &owner());
     let ids = |rows: &[Row]| rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
     assert_eq!(
         ids(&claude),
@@ -524,7 +471,7 @@ fn assistant_row(session: Option<&str>, uuid: Option<&str>, text: &str) -> Strin
 
 fn parse_claude(lines: &[String]) -> agent_memory::transcript_import::Parsed {
     let text = lines.join("\n");
-    agent_memory::transcript_import::parse_counted(Harness::Claude, &[&text], &owner(), redact)
+    agent_memory::transcript_import::parse_counted(Harness::Claude, &[&text], &owner())
 }
 
 #[test]
@@ -582,7 +529,6 @@ fn codex_turn_after_bad_session_meta_is_not_assigned_to_a_prior_thread() {
         Harness::Codex,
         &[&first, &second],
         &owner(),
-        redact,
     );
     assert!(parsed.rows.iter().all(|r| r.turn_id != "turn-9"));
     assert_eq!(parsed.unattributed, 1);
@@ -622,12 +568,7 @@ fn a_replayed_pair_parses_to_one_human_and_one_final() {
 
 #[test]
 fn stop_reason_is_null_unless_stated() {
-    let rows = parse(
-        Harness::Codex,
-        &[&text("codex-rollout.jsonl")],
-        &owner(),
-        redact,
-    );
+    let rows = parse(Harness::Codex, &[&text("codex-rollout.jsonl")], &owner());
     assert_eq!(rows[1].stop_reason, None);
     assert_eq!(rows[4].stop_reason, None);
     let stated = [
@@ -636,7 +577,7 @@ fn stop_reason_is_null_unless_stated() {
         r#"{"timestamp":"2026-12-06T08:00:01.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","last_agent_message":"cut","stop_reason":"max_tokens"}}"#,
     ]
     .join("\n");
-    let rows = parse(Harness::Codex, &[&stated], &owner(), redact);
+    let rows = parse(Harness::Codex, &[&stated], &owner());
     assert_eq!(rows[0].stop_reason.as_deref(), Some("max_tokens"));
 }
 
@@ -659,19 +600,23 @@ fn import_appends_a_late_frame_and_replays_the_closed_month_once() {
     let closed = role.join("2026-12.host-a.jsonl.zst");
     let source = claude_source(&["claude-main.jsonl"], Some(owner()));
     let empty = std::process::Command::new("zstd")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
         .args(["-q", "-c"])
         .output()
         .unwrap();
     assert!(empty.status.success());
     fs::write(&closed, empty.stdout).unwrap();
     let sources = [source];
-    let result = import(&sources, &options(&dir, false), redact).unwrap();
+    let result = import(&sources, &options(&dir, false)).unwrap();
     assert_eq!(result.total_written(), 5);
     assert!(
         !role.join("2026-12.host-a.jsonl").exists(),
         "late rows must stay in the closed month"
     );
     let decoded = std::process::Command::new("zstd")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
         .args(["-dcq"])
         .arg(closed)
         .output()
@@ -683,7 +628,7 @@ fn import_appends_a_late_frame_and_replays_the_closed_month_once() {
     );
     for dry_run in [true, false] {
         assert_eq!(
-            import(&sources, &options(&dir, dry_run), redact)
+            import(&sources, &options(&dir, dry_run))
                 .unwrap()
                 .total_skipped(),
             5

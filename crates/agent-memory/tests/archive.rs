@@ -1,0 +1,235 @@
+//! Cross-check the live writer against the frozen fixtures independently of the importer.
+use agent_memory::{
+    Archive, ArchiveConfig, Outcome, SessionContext, capture,
+    close::close_months,
+    read::{read_file, select_records},
+    row::validate,
+};
+use pretty_assertions::assert_eq;
+use serde_json::{Value, json};
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/specs/fixtures/conversation-archive-v1")
+}
+
+#[test]
+fn each_hook_and_notify_uses_exactly_the_published_keys() {
+    let expected: Value =
+        serde_json::from_slice(&fs::read(fixtures().join("expected-keys.json")).unwrap()).unwrap();
+    for entry in fs::read_dir(fixtures().join("payloads")).unwrap() {
+        let file = entry.unwrap().path();
+        let source = format!("payloads/{}", file.file_name().unwrap().to_str().unwrap());
+        let payload: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let ctx = SessionContext::default();
+        let rows = match payload["hook_event_name"].as_str() {
+            Some(event) if source.contains("claude") => {
+                capture::claude_hook(&ctx, event, &payload, 0)
+            }
+            Some(event) => capture::codex_hook(&ctx, event, &payload, 0),
+            None => capture::codex_notify(&ctx, &payload, 0),
+        };
+        let mut ids = rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>();
+        let mut keys = expected["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|case| case["sources"].as_array().unwrap().contains(&json!(source)))
+            .map(|case| case["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        ids.sort();
+        keys.sort();
+        assert_eq!(ids, keys, "{source}");
+    }
+}
+
+#[test]
+fn fixture_schema_and_cross_file_winners() {
+    let read = |name: &str| read_file(&fixtures().join(name)).unwrap().rows;
+    for row in read("rows-valid.jsonl") {
+        assert_eq!(validate(&row), Ok(()));
+    }
+    for file in fs::read_dir(fixtures().join("invalid")).unwrap() {
+        let path = file.unwrap().path();
+        let row: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(validate(&row).is_err(), "{}", path.display());
+    }
+    let mut all = read("dedup-collision.jsonl");
+    let first = all[0].clone();
+    let finals = read("final-supersede.jsonl");
+    let latest = finals.last().unwrap().clone();
+    all.extend(finals);
+    assert_eq!(select_records(all), vec![first, latest]);
+    let truncated = read_file(&fixtures().join("truncated-last-line.jsonl")).unwrap();
+    assert_eq!(truncated.corrupt, 0);
+    assert_eq!(
+        truncated.rows.len(),
+        fs::read_to_string(fixtures().join("truncated-last-line.jsonl"))
+            .unwrap()
+            .lines()
+            .count()
+            - 1
+    );
+}
+
+fn instant(ts: &str) -> jiff::Timestamp {
+    ts.parse().unwrap()
+}
+
+#[test]
+fn close_observes_utc_grace_verifies_and_keeps_late_frames_searchable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = Archive::new(ArchiveConfig::with_dir(tmp.path().join("archive")));
+    let ctx = SessionContext {
+        host: "example".into(),
+        session_id: "session".into(),
+        ..Default::default()
+    };
+    let append = |turn: &str, ts: &str| {
+        let payload = json!({"prompt_id":turn,"prompt":"needle"});
+        let row = capture::claude_hook(
+            &ctx,
+            "UserPromptSubmit",
+            &payload,
+            instant(ts).as_millisecond(),
+        )
+        .pop()
+        .unwrap();
+        archive.append(row)
+    };
+    let last = "2026-12-31T23:59:59.999Z";
+    assert_eq!(append("old", last), Outcome::Written);
+    assert_eq!(append("new", "2027-01-01T00:00:00.000Z"), Outcome::Written);
+    let role = archive.config.dir.join("_unassigned");
+    let plain = role.join("2026-12.example.jsonl");
+    let original = fs::read(&plain).unwrap();
+    let close = |ts: &str| {
+        close_months(&archive.config, "example", instant(ts).as_second())
+            .unwrap()
+            .closed
+    };
+    assert!(close("2027-01-07T23:59:59Z").is_empty());
+    let closed = role.join("2026-12.example.jsonl.zst");
+    assert_eq!(close("2027-01-08T00:00:00Z"), vec![closed.clone()]);
+    assert!(!plain.exists());
+    assert!(role.join("2027-01.example.jsonl").exists());
+    assert_eq!(
+        fs::metadata(&closed).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        Command::new("zstd")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .arg("-qdc")
+            .arg(&closed)
+            .output()
+            .unwrap()
+            .stdout,
+        original
+    );
+    let frame = fs::read(&closed).unwrap();
+    assert_eq!(append("late", last), Outcome::Written);
+    assert_eq!(append("late", last), Outcome::Duplicate);
+    assert!(fs::read(&closed).unwrap().starts_with(&frame));
+    assert_eq!(read_file(&closed).unwrap().rows.len(), 2);
+    let matches = Command::new("rg")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .args(["-z", "-c", "needle"])
+        .arg(&closed)
+        .output()
+        .unwrap();
+    assert_eq!(matches.stdout, b"2\n");
+}
+
+#[test]
+fn switches_gate_each_source_before_spooling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("blocked");
+    fs::write(&root, []).unwrap();
+    let ctx = SessionContext {
+        host: "example".into(),
+        session_id: "session".into(),
+        ..Default::default()
+    };
+    let payload = json!({"prompt_id":"turn","prompt":"prompt","last_assistant_message":"answer"});
+    let hook = |event| {
+        capture::claude_hook(&ctx, event, &payload, 0)
+            .pop()
+            .unwrap()
+    };
+    let mut notice = hook("UserPromptSubmit");
+    capture::notice(&mut notice, Some("note"), "notice");
+    let rows = [
+        hook("UserPromptSubmit"),
+        hook("Stop"),
+        capture::mail(&ctx, "claude", None, None, "in", Some("sender"), "mail"),
+        capture::mail(&ctx, "claude", None, None, "out", None, "mail"),
+        notice,
+    ];
+    let defaults = ArchiveConfig::with_dir(&root);
+    assert_eq!(
+        rows.each_ref().map(|r| defaults.enabled(r)),
+        [true, true, false, false, false]
+    );
+    for (disabled, key) in ["USER", "FINAL", "MAIL_IN", "MAIL_OUT", "NOTICE"]
+        .iter()
+        .enumerate()
+    {
+        let config = ArchiveConfig::resolve(
+            &|name| (name == format!("AGENT_SESSION_ARCHIVE_{key}")).then(|| "false".into()),
+            Some("[archive]\nmail_in=true\nmail_out=true\nnotice=true"),
+            root.clone(),
+        );
+        let archive = Archive::new(config);
+        for (i, row) in rows.iter().enumerate() {
+            let file = tmp
+                .path()
+                .join("blocked.spool")
+                .join(format!("{}.json", row.id));
+            let result = archive.append(row.clone());
+            if i == disabled {
+                assert_eq!(result, Outcome::Disabled);
+                assert!(!file.exists());
+            } else {
+                assert_eq!(result, Outcome::Spooled);
+                fs::remove_file(file).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn nonregular_month_lock_spools_without_waiting_for_a_pipe_reader() {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("archive");
+    let role = root.join("_unassigned");
+    fs::create_dir_all(&role).unwrap();
+    let path = role.join("1970-01.example.lock");
+    let fifo = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the NUL-terminated path belongs to this private test directory.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let ctx = SessionContext {
+        host: "example".into(),
+        session_id: "session".into(),
+        ..Default::default()
+    };
+    let row = capture::claude_hook(&ctx, "UserPromptSubmit", &json!({"prompt":"fixture"}), 0)
+        .pop()
+        .unwrap();
+    let expected = tmp
+        .path()
+        .join("archive.spool")
+        .join(format!("{}.json", row.id));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(Archive::new(ArchiveConfig::with_dir(root)).append(row));
+    });
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(2)),
+        Ok(Outcome::Spooled)
+    );
+    assert!(expected.is_file());
+}

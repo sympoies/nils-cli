@@ -4,8 +4,7 @@ version = "1.47.14"
 edition.workspace = true
 license.workspace = true
 
-publish = false
-description = "Transcript readers and backfill importer for the conversation archive."
+description = "Conversation archive writer, reader and transcript importer for managed agent sessions."
 repository = "https://github.com/sympoies/nils-cli"
 
 [lib]
@@ -13,6 +12,9 @@ name = "agent_memory"
 path = "src/lib.rs"
 
 [dependencies]
+nils-common = { version = "1.47.14", path = "../nils-common" }
+toml = { workspace = true }
+tempfile = "3"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -21,4 +23,3 @@ libc = { workspace = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
-tempfile = "3"

@@ -1,0 +1,234 @@
+//! The open and compressed files share one lock and one admission rule.
+use std::collections::HashSet;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use crate::lock::Lock;
+use crate::{ArchiveConfig, Cls, Row, zstd};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Written,
+    Duplicate,
+    Spooled,
+    Disabled,
+    Failed,
+}
+
+pub struct Archive {
+    pub config: ArchiveConfig,
+}
+
+impl Archive {
+    pub fn new(config: ArchiveConfig) -> Self {
+        Self { config }
+    }
+
+    pub fn append(&self, mut row: Row) -> Outcome {
+        if !self.config.enabled(&row) {
+            return Outcome::Disabled;
+        }
+        if !row.valid_target() {
+            return Outcome::Failed;
+        }
+        row.prepare();
+        // Restore the original receipt before a replay can replace its timestamp.
+        self.drain_spool();
+        match append_batch(&self.config.dir, std::slice::from_ref(&row), false) {
+            Ok(written) => {
+                if written[0] {
+                    Outcome::Written
+                } else {
+                    Outcome::Duplicate
+                }
+            }
+            Err(_) if self.spool(&row).is_ok() => Outcome::Spooled,
+            Err(_) => Outcome::Failed,
+        }
+    }
+
+    fn spool_dir(&self) -> PathBuf {
+        let mut path = self.config.dir.as_os_str().to_owned();
+        path.push(".spool");
+        path.into()
+    }
+
+    fn spool(&self, row: &Row) -> io::Result<()> {
+        let dir = self.spool_dir();
+        private_dir(&dir)?;
+        // Serialize replacement and removal without leaving lock files among
+        // the spool rows. Preserve the winner when the same id fails twice.
+        let _lock = Lock::on(File::open(&dir)?)?;
+        let path = dir.join(format!("{}.json", row.id));
+        if let Ok(previous) = fs::read(&path)
+            && let Ok(old) = serde_json::from_slice::<Row>(&previous)
+            && (row.cls != Cls::Final
+                || row.text.is_empty()
+                || (!old.text.is_empty() && old.ts >= row.ts))
+        {
+            return Ok(());
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+        serde_json::to_writer(&mut tmp, row)?;
+        tmp.persist(path)?;
+        Ok(())
+    }
+
+    /// Give the next hook a bounded recovery budget, even after a long outage.
+    pub fn drain_spool(&self) -> usize {
+        let Ok(entries) = fs::read_dir(self.spool_dir()) else {
+            return 0;
+        };
+        let started = std::time::Instant::now();
+        let mut drained = 0;
+        for entry in entries.flatten() {
+            if started.elapsed() >= std::time::Duration::from_millis(50) {
+                break;
+            }
+            let path = entry.path();
+            if !path.extension().is_some_and(|e| e == "json")
+                || !entry.file_type().is_ok_and(|t| t.is_file())
+            {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else { continue };
+            let Ok(row) = serde_json::from_slice::<Row>(&bytes) else {
+                continue;
+            };
+            if !self.config.enabled(&row)
+                || !row.valid_target()
+                || row.role != crate::row::sanitize_role(&row.role)
+                || path.file_stem() != Some(row.id.as_ref())
+            {
+                continue;
+            }
+            if append_batch(&self.config.dir, &[row], false).is_ok()
+                && let Ok(_lock) = File::open(self.spool_dir()).and_then(Lock::on)
+                && fs::read(&path).is_ok_and(|current| current == bytes)
+                && fs::remove_file(path).is_ok()
+            {
+                drained += 1;
+            }
+        }
+        drained
+    }
+}
+
+fn private_dir(path: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+/// Every caller supplies a single prepared role/month/host group. Dry runs
+/// consult the same records without creating directories, locks or files.
+pub(crate) fn append_batch(root: &Path, rows: &[Row], dry: bool) -> io::Result<Vec<bool>> {
+    let row = &rows[0];
+    let dir = root.join(&row.role);
+    let base = dir.join(format!("{}.{}", &row.ts[..7], row.host));
+    let path = |suffix: &str| {
+        let mut name = base.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let _lock = if dry {
+        None
+    } else {
+        private_dir(&dir)?;
+        Some(Lock::acquire(&path(".lock"))?)
+    };
+    let closed = path(".jsonl.zst");
+    let compressed = closed.try_exists()?;
+    let mut known = HashSet::new();
+    let mut target = None;
+    if compressed {
+        existing(&zstd::decompress(&closed)?[..], rows, &mut known)?;
+        if !dry {
+            target = Some(OpenOptions::new().append(true).open(closed)?);
+        }
+    } else {
+        let plain = path(".jsonl");
+        if !dry || plain.try_exists()? {
+            let file = OpenOptions::new()
+                .read(true)
+                .create(!dry)
+                .append(!dry)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                .mode(0o600)
+                .open(plain)?;
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::other("expected a regular archive file"));
+            }
+            if !dry {
+                repair_tail(&file)?;
+            }
+            existing(BufReader::new(&file), rows, &mut known)?;
+            target = Some(file);
+        }
+    }
+    let mut outcome = Vec::with_capacity(rows.len());
+    for row in rows {
+        let fresh = known.insert((
+            row.id.clone(),
+            (row.cls == Cls::Final).then(|| row.text.clone()),
+        ));
+        if fresh && !dry {
+            let mut line = serde_json::to_vec(row)?;
+            line.push(b'\n');
+            if compressed {
+                let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+                tmp.write_all(&line)?;
+                line = zstd::compress_to_bytes(tmp.path())?;
+            }
+            let file = target.as_mut().expect("non-dry append has an open file");
+            let len = file.metadata()?.len();
+            if file.write(&line)? != line.len() {
+                file.set_len(len)?;
+                return Err(io::Error::other("short archive write"));
+            }
+        }
+        outcome.push(fresh);
+    }
+    Ok(outcome)
+}
+
+fn repair_tail(file: &File) -> io::Result<()> {
+    let mut end = file.metadata()?.len();
+    let mut buf = [0; 8192];
+    while end > 0 {
+        let start = end.saturating_sub(buf.len() as u64);
+        let bytes = &mut buf[..(end - start) as usize];
+        file.read_exact_at(bytes, start)?;
+        if let Some(i) = bytes.iter().rposition(|b| *b == b'\n') {
+            let keep = start + i as u64 + 1;
+            if keep != file.metadata()?.len() {
+                file.set_len(keep)?;
+            }
+            return Ok(());
+        }
+        end = start;
+    }
+    file.set_len(0)
+}
+
+type Known = HashSet<(String, Option<String>)>;
+
+fn existing(mut input: impl BufRead, rows: &[Row], known: &mut Known) -> io::Result<()> {
+    let mut line = Vec::new();
+    while input.read_until(b'\n', &mut line)? != 0 {
+        // A live hook needs only one id. Avoid parsing the entire month's
+        // unrelated JSON and retaining its text on every turn.
+        if line.ends_with(b"\n")
+            && (rows.len() != 1 || String::from_utf8_lossy(&line).contains(&rows[0].id))
+            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line)
+            && let Some(id) = value["id"].as_str()
+        {
+            known.insert((id.to_owned(), None));
+            if let Some(text) = value["text"].as_str() {
+                known.insert((id.to_owned(), Some(text.to_owned())));
+            }
+        }
+        line.clear();
+    }
+    Ok(())
+}

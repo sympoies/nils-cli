@@ -277,6 +277,7 @@ fn lock_contention_spools_a_private_redacted_row_and_recovers() {
     fs::create_dir_all(&role).unwrap();
     let host = String::from_utf8(
         std::process::Command::new("hostname")
+            .env_clear()
             .arg("-s")
             .output()
             .unwrap()
@@ -313,14 +314,25 @@ fn lock_contention_spools_a_private_redacted_row_and_recovers() {
         fs::metadata(&files[0]).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    assert!(!fs::read_to_string(&files[0]).unwrap().contains(&secret));
+    fn check_tree(dir: &Path, secret: &str) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                check_tree(&path, secret);
+            } else {
+                assert!(!fs::read_to_string(path).unwrap().contains(secret));
+            }
+        }
+    }
+    check_tree(&spool, &secret);
+    check_tree(&session.archive, &secret);
     drop(lock);
     let file = PathBuf::from(format!("{}.jsonl", base.display()));
     fs::write(&file, b"{\"cut").unwrap();
     assert_eq!(session.hook("claude", &prompt).code, 0);
     assert_eq!(session.rows(), vec![row]);
     assert_eq!(fs::read_dir(spool).unwrap().count(), 0);
-    assert!(!fs::read_to_string(file).unwrap().contains(&secret));
+    check_tree(&session.archive, &secret);
 }
 
 #[test]

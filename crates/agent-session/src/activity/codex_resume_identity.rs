@@ -9,6 +9,10 @@ pub(crate) fn ingest_provider_hook_fail_open(
     agent: AgentKind,
     event_override: Option<&str>,
 ) {
+    if event_override == Some("ConversationArchive") {
+        crate::conversation::archive::receive(context, agent);
+        return;
+    }
     match ingest_provider_hook(context, agent, event_override) {
         Ok(true) => complete_file_hook(context, agent, event_override),
         Ok(false) => {}
