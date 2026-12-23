@@ -224,8 +224,10 @@ the contract below describes implemented behavior.
   A Claude prompt that failed before it was pasted is `refused` with the
   original error code, never `unknown`. It was not sent and may be retried. A
   text paste on either route can also be `refused` if Enter was withheld and
-  cleanup verified the empty composer. Once Enter could have reached Claude,
-  cleanup alone leaves delivery `unknown`. The daemon logs one
+  cleanup removed that paste and verified the empty composer. A composer that
+  was already empty leaves delivery `unknown`, because somebody at the terminal
+  may have submitted the prompt. Once Enter could have reached Claude, cleanup
+  alone also leaves delivery `unknown`. The daemon logs one
   line per non-success keyed attempt with request id, status and error code
   (no prompt text).
 

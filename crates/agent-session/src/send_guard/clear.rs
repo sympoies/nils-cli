@@ -67,7 +67,14 @@ impl Admission<'_> {
         error
     }
 
-    pub(super) fn clear_pasted(&self, text: &str, observed_paste: bool) -> (Option<String>, bool) {
+    /// `removed` becomes true only when this cleanup deleted text that it had
+    /// read. An input that was already empty can mean that somebody submitted it.
+    pub(super) fn clear_pasted(
+        &self,
+        text: &str,
+        observed_paste: bool,
+        removed: &mut bool,
+    ) -> (Option<String>, bool) {
         let budget = if self.record.agent == "codex" && self.args.notice_envelope {
             // The wrapped notice proof needs multiple cursor observations.
             crate::send::guarded_hold_budget(self.record, true)
@@ -79,7 +86,7 @@ impl Admission<'_> {
         } else {
             CLEAR_BUDGET
         };
-        self.clear_pasted_until(text, observed_paste, Instant::now() + budget)
+        self.clear_pasted_until(text, observed_paste, Instant::now() + budget, removed)
     }
 
     /// A wrapped Claude paste is deleted only after the exact-text proof that
@@ -121,6 +128,7 @@ impl Admission<'_> {
         text: &str,
         observed_paste: bool,
         deadline: Instant,
+        removed: &mut bool,
     ) -> (Option<String>, bool) {
         let cleanup = Admission {
             stopped_idle: &Default::default(),
@@ -132,18 +140,24 @@ impl Admission<'_> {
             verify_composer: self.verify_composer,
         };
         cleanup
-            .clear(text, observed_paste, false)
+            .clear(text, observed_paste, false, removed)
             .map_or((None, false), |(input, restored)| (Some(input), restored))
     }
 
     /// Preserve the shared cleanup keys but never remove a prefix or accept
     /// whitespace-normalized ownership for a saved owner draft.
     pub(super) fn clear_saved_draft(&self, text: &str) -> bool {
-        self.clear(text, false, true)
+        self.clear(text, false, true, &mut false)
             .is_some_and(|(remaining, cleared)| cleared && remaining.is_empty())
     }
 
-    fn clear(&self, text: &str, observed_paste: bool, exact_draft: bool) -> Option<(String, bool)> {
+    fn clear(
+        &self,
+        text: &str,
+        observed_paste: bool,
+        exact_draft: bool,
+        removed: &mut bool,
+    ) -> Option<(String, bool)> {
         let target = format!("{}:0.0", self.record.tmux_session);
         let observe = |stage: &str, navigate: bool| {
             if !exact_draft && self.record.agent == "codex" && self.args.notice_envelope {
@@ -379,6 +393,7 @@ impl Admission<'_> {
                 return last_observed.map(|input| (input, false));
             }
             if remaining.as_deref() == Some(expected.as_str()) {
+                *removed = sent;
                 return Some((remaining?, true));
             }
             if !sent || self.deadline.saturating_duration_since(Instant::now()) <= CLEAR_POLL {
