@@ -280,7 +280,9 @@ empty text chunk and a stop reason alone cannot confirm submission. agy
 1.6.2 can also emit an expired-login executor error as assistant text and
 then return `end_turn`. The bridge records a failed turn even if earlier
 work already confirmed submission. An error-only turn reports
-`agy-no-provider-work` and keeps the claim.
+`agy-no-provider-work` and keeps the claim. The sender gets this result
+even when the bridge then continues the turn with a newer login, so inspect
+the recipient before sending the task again.
 
 Route wakes from [mailbox dispatch](../../src/serve/terminal_notification/mailbox_dispatch.rs)
 through the same guarded ACP send. Reuse recipient-incarnation checks,

@@ -77,6 +77,11 @@ while IFS= read -r line; do
         response '"stopReason":"end_turn"'
         continue
       fi
+      if [ "$prompt" -eq 1 ] && [ -e launch-completes ]; then
+        answer 'launch completed'
+        response '"stopReason":"end_turn"'
+        continue
+      fi
       if [ "$failed" = yes ]; then
         if [ -e hold-continuation ] && [ ! -e continuation-entered ]; then gate continuation; fi
         if [ -e expire-again ]; then
@@ -262,6 +267,38 @@ fn expired_prompt_resumes_from_history_with_one_new_request() {
             ("turn_completed".into(), None),
         ]
     );
+}
+
+#[test]
+fn an_expired_guarded_send_continues_once_and_keeps_its_claim() {
+    let key = ["--idempotency-key", "expired-send"];
+    for did_work in [true, false] {
+        let mut switches = vec!["launch-completes"];
+        if did_work {
+            switches.push("complete-command");
+        }
+        let h = start(&switches, Some("2099-01-01T00:00:00Z"));
+        assert_eq!(prompt_frames_after_turn(&h).len(), 1);
+
+        // Work before the expiry confirms the send. An expiry alone does not,
+        // but the bridge still continues the prompt that it delivered.
+        let sent = send_tests::send(&h, ID, "guarded prompt", &key);
+        if did_work {
+            sent.unwrap();
+        } else {
+            assert_eq!(sent.unwrap_err().code(), "agy-no-provider-work");
+        }
+        let frames = prompt_frames_after_turn(&h);
+        assert_eq!(frames.len(), 3, "launch, send and one continuation");
+        assert_eq!(frames[1]["params"]["prompt"][0]["text"], "guarded prompt");
+        let continuation = frames[2]["params"]["prompt"][0]["text"].as_str().unwrap();
+        assert!(continuation.contains("history") && !continuation.contains("guarded prompt"));
+        assert_eq!(h.turn_state(ID)["last_turn"]["outcome"], "completed");
+
+        // The claim stays consumed: a retry cannot start the same task again.
+        let _ = send_tests::send(&h, ID, "guarded prompt", &key);
+        assert_eq!(prompt_frames_after_turn(&h).len(), 3);
+    }
 }
 
 #[test]
