@@ -190,12 +190,3 @@ bullet — is refused by `devlog check` before it can merge or fold.
 ## Pending
 
 <!-- devlog-pending-index -->
-
-- [2026-12-22-4696-claude-transcript-proof](pending/2026-12-22-4696-claude-transcript-proof.md)
-- [2026-12-22-check-guarded-wake-status-across-mailbox-daemons-18f3606fb578dd64-2a4cf5](pending/2026-12-22-check-guarded-wake-status-across-mailbox-daemons-18f3606fb578dd64-2a4cf5.md)
-- [2026-12-22-claude-text-enter-evidence-4678](pending/2026-12-22-claude-text-enter-evidence-4678.md)
-- [2026-12-22-macos-pane-identity-fixture-5051](pending/2026-12-22-macos-pane-identity-fixture-5051.md)
-- [2026-12-22-page-managed-agy-shell-commands-in-authenticated-history-18f35af309e2e590-40518](pending/2026-12-22-page-managed-agy-shell-commands-in-authenticated-history-18f35af309e2e590-40518.md)
-- [2026-12-22-preview-lifecycle-decisions-in-one-read-only-batch-18f356d7713b240b-2e23c5](pending/2026-12-22-preview-lifecycle-decisions-in-one-read-only-batch-18f356d7713b240b-2e23c5.md)
-- [2026-12-22-review-claude-code-2-1-354-for-native-session-notices-18f36f1dba1a370c-169fc0](pending/2026-12-22-review-claude-code-2-1-354-for-native-session-notices-18f36f1dba1a370c-169fc0.md)
-- [2026-12-22-verify-agy-mailbox-turns-through-provider-work-18f35fa787d3e8ed-1f42ab](pending/2026-12-22-verify-agy-mailbox-turns-through-provider-work-18f35fa787d3e8ed-1f42ab.md)
