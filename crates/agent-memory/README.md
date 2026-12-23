@@ -4,7 +4,9 @@ The [conversation archive](docs/specs/conversation-archive-v1.md) stores managed
 Claude and Codex prompts and final answers. The default directory is
 `$XDG_DATA_HOME/agent-session/conversations`, falling back to
 `$HOME/.local/share/agent-session/conversations`. The archive contains private
-text even after secret redaction. Set `AGENT_SESSION_ARCHIVE_USER=0` and
+text even after secret redaction. Only sessions whose role is on the
+[list of roles](docs/specs/conversation-archive-v1.md#roles) are stored, and the
+list is empty by default. Set `AGENT_SESSION_ARCHIVE_USER=0` and
 `AGENT_SESSION_ARCHIVE_FINAL=0` to disable both default sources. Mail in either
 direction and notices are opt-in. See the [switches](docs/specs/conversation-archive-v1.md#switches)
 for file settings and environment overrides.

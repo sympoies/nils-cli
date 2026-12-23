@@ -101,7 +101,9 @@ pub(crate) fn observe(
         let Ok(record) = load_session_record(&context, &id) else {
             return;
         };
-        if record.agent != agent.as_str()
+        let role = record.role.as_deref().unwrap_or_default();
+        if !config.archives(role)
+            || record.agent != agent.as_str()
             || record
                 .runtime
                 .as_ref()

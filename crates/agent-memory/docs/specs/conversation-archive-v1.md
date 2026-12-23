@@ -23,7 +23,7 @@ ignored by readers. Required fields on every row:
 | `id` | string | Dedup key, 64 lowercase hex characters ([Dedup key](#dedup-key)). |
 | `ts` | string | Event time, UTC RFC 3339 with exactly three fractional digits and a `Z` suffix, for example `2026-12-14T03:04:05.678Z`. Live capture uses the hook receipt time; a reconciler uses the transcript row's own timestamp. Any other form is invalid. |
 | `turn_id` | string | Provider turn id: Codex `turn_id`, Claude `prompt_id`, or `text:<text key>` when the provider gives none. For `peer` and `notice` rows, the id of the turn that was running or most recent when the row was written. |
-| `role` | string | The session record's `role`. A session without one uses `_unassigned`. |
+| `role` | string | The session record's `role`, which must be [on the list](#roles). `_unassigned` stands for a session without one, and such a row is not stored. |
 | `session_id` | string | The agent-session session id. |
 | `provider_session_id` | string or null | The provider's own session or thread id when known. |
 | `provider_msg_id` | string or null | The provider's own message id when known. Live capture usually has none; a reconciler may fill it. It is not part of the dedup key. |
@@ -245,6 +245,28 @@ the original's. A row that arrives after a month is closed is appended as a new
 zstd frame to the `.zst` file, so the file still decompresses as one stream and
 `rg -z` can search it.
 
+## Roles
+
+Only a session whose `role` is on the configured list is archived. A session
+with another role or without one writes nothing, not even a spool row. The list
+is empty by default, so nothing is archived until it is set:
+
+```toml
+[archive]
+roles = ["role-a", "role-b"]
+```
+
+- The rule is the same for live capture, import and reconcile. The match is
+  exact. `AGENT_SESSION_ARCHIVE_ROLES=role-a,role-b` replaces the list of the
+  file. An empty variable counts as not set.
+- Import and reconcile use the role that the session record or the history entry
+  has now, for all turns of the session. A copied turn follows the session that
+  ran it.
+- When a role leaves the list, its rows stay in the archive and new turns are
+  not stored. Its rows in the spool wait there, as for a disabled source.
+- When a role joins the list, reconcile also adds the earlier turns of its
+  sessions.
+
 ## Switches
 
 One switch per source. A disabled source writes nothing, not even a spool row.
@@ -260,11 +282,12 @@ One switch per source. A disabled source writes nothing, not even a spool row.
 Resolution order is environment variable, then config file, then default.
 
 - Config file: `${XDG_CONFIG_HOME:-$HOME/.config}/agent-session/archive.toml`,
-  an `[archive]` table with boolean keys named as in the table and an optional
-  string `dir`.
+  an `[archive]` table with boolean keys named as in the table, the list
+  [`roles`](#roles) and an optional string `dir`.
 - Environment: `AGENT_SESSION_ARCHIVE_<NAME>` with the upper-cased switch name
   (for example `AGENT_SESSION_ARCHIVE_MAIL_IN=1`), accepting `1`/`0` and
-  `true`/`false`; and `AGENT_SESSION_ARCHIVE_DIR` for the directory.
+  `true`/`false`; `AGENT_SESSION_ARCHIVE_ROLES` for the roles, separated by
+  commas; and `AGENT_SESSION_ARCHIVE_DIR` for the directory.
 
 ## Capture rules
 
