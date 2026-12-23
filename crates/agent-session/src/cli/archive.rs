@@ -322,6 +322,7 @@ fn view(report: &Report) -> Value {
         "compressed_rollouts": report.compressed_rollouts,
         "same_text_same_time": report.same_text_same_time,
         "same_text_other_time": report.same_text_other_time,
+        "missing_before_since": report.missing_before_since,
         "claude": claude.collect::<Vec<_>>(),
         "counts": owned.chain(unowned).collect::<Vec<_>>(),
     })
@@ -359,6 +360,13 @@ fn import_text(value: &Value) -> String {
         "held back because another role has the same text: same time {}, other time {}\n",
         value["same_text_same_time"], value["same_text_other_time"]
     ));
+    if value["since"].is_string() {
+        text.push_str(&format!(
+            "rows before {} that the archive does not have: {}\n",
+            value["since"].as_str().unwrap_or_default(),
+            value["missing_before_since"]
+        ));
+    }
     for row in value["claude"].as_array().into_iter().flatten() {
         let reasons = row["skipped_prompts"].as_object().into_iter().flatten();
         let skipped: Vec<_> = reasons

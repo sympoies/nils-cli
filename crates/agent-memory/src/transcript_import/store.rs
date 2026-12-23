@@ -69,6 +69,9 @@ pub struct Report {
     /// same time, or at another time.
     pub same_text_same_time: usize,
     pub same_text_other_time: usize,
+    /// Rows from before `since` that the archive does not have. A reconcile run
+    /// has no first date and would store them.
+    pub missing_before_since: usize,
     /// Transcripts that were not read, because nothing had changed.
     pub unchanged: usize,
 }
@@ -146,6 +149,10 @@ fn run(
             owner.is_some_and(|owner| owner.session_id == *session)
         })
     };
+    let early = |row: &Row| {
+        let since = options.since.as_deref();
+        since.is_some_and(|since| row.ts[..10] < *since)
+    };
     for (index, source) in sources.iter().enumerate() {
         if !selected(source) {
             continue;
@@ -183,14 +190,15 @@ fn run(
         let turn = |row: &Row| (row.provider_session_id.clone(), row.turn_id.clone());
         let prompts = parsed.rows.iter().filter(|row| row.cls != Cls::Final);
         let prompted: HashSet<_> = prompts.map(turn).collect();
-        let wanted = parsed.rows.into_iter().filter(|row| {
-            let since = options.since.as_deref();
-            options.config.source_enabled(row) && since.is_none_or(|since| row.ts[..10] >= *since)
-        });
+        let wanted = parsed.rows.into_iter();
+        let wanted = wanted.filter(|row| options.config.source_enabled(row));
         if source.owner.is_none() {
             let before = report.unowned_rows.values().sum::<usize>();
             for row in wanted {
                 texts.add(&row, None);
+                if early(&row) {
+                    continue;
+                }
                 let key = (row.harness, row.ts[..7].to_string());
                 *report.unowned_rows.entry(key).or_default() += 1;
             }
@@ -212,7 +220,7 @@ fn run(
                 // The transcript has an owner, so its own turns belong to it.
                 Ownership::Unknown if conversation == source.conversation => {}
                 Ownership::Conflicting | Ownership::Unknown => {
-                    report.unattributed += 1;
+                    report.unattributed += usize::from(!early(&row));
                     continue;
                 }
             }
@@ -221,7 +229,7 @@ fn run(
             if !archived {
                 continue;
             }
-            let answer = row.cls == Cls::Final;
+            let answer = row.cls == Cls::Final && !early(&row);
             report.answers_without_prompt += usize::from(answer && !prompted.contains(&turn(&row)));
             let key = (row.role.clone(), row.ts[..7].to_string());
             groups.entry(key).or_default().push((row, index));
@@ -234,6 +242,9 @@ fn run(
     }
     for ((role, month), mut found) in groups {
         found.retain(|(row, index)| {
+            if early(row) {
+                return !held.by_two_conversations(row) && texts.repeated(row).is_none();
+            }
             let mut unused = VersionCounts::default();
             let version = versions.get(index);
             let counts = version.and_then(|version| report.claude.get_mut(version));
@@ -261,6 +272,16 @@ fn run(
                 }
             }
         });
+        let (before, found): (Vec<_>, Vec<_>) = found.into_iter().partition(|(row, _)| early(row));
+        let before: Vec<Row> = before.into_iter().map(|(row, _)| row).collect();
+        if !before.is_empty() {
+            match append_batch(&options.config.dir, &before, true, IMPORT_WAIT) {
+                Ok(missing) => {
+                    report.missing_before_since += missing.iter().filter(|new| **new).count();
+                }
+                Err(error) => failures.push(format!("{role}/{month}: {error}")),
+            }
+        }
         if found.is_empty() {
             continue;
         }

@@ -113,3 +113,52 @@ fn a_dry_run_reports_each_version_and_no_text() {
     assert!(text.lines().any(|line| line == old), "{text}");
     assert!(!text.contains("same prompt") && !text.contains("prompt of"));
 }
+
+/// Reconcile has no date limit, so it stores later what `--since` leaves out.
+#[test]
+fn the_rows_before_the_first_date_are_counted() {
+    let host = Host::new();
+    session(
+        &host,
+        "early",
+        "builder",
+        "2.1.354",
+        "2026-11-05T10:00:00.000Z",
+    );
+    session(
+        &host,
+        "late",
+        "builder",
+        "2.1.354",
+        "2026-12-05T10:00:00.000Z",
+    );
+    session(
+        &host,
+        "other",
+        "other",
+        "2.1.354",
+        "2026-11-06T10:00:00.000Z",
+    );
+    session(
+        &host,
+        "old",
+        "builder",
+        "2.1.200",
+        "2026-11-07T10:00:00.000Z",
+    );
+    // The archive already has the early prompts.
+    let run = |args: &[&str]| host.run_with(args, &[("AGENT_SESSION_ARCHIVE_FINAL", "0")]);
+    let first = run(&["import", "--since", "2026-11-01"]);
+    assert_eq!(first.code, 0, "{}", first.stderr_text());
+    assert_eq!(host.texts().len(), 4);
+
+    let report = host.import(&["--dry-run"]);
+    assert_eq!(count(&report, "written"), 2);
+    assert_eq!(count(&report, "missing_before_since"), 2);
+    let report = host.import(&[]);
+    assert_eq!(count(&report, "written"), 2);
+    assert_eq!(count(&report, "missing_before_since"), 2);
+    let report = host.reconcile(&[]);
+    assert_eq!(count(&report, "written"), 2);
+    assert_eq!(count(&report, "missing_before_since"), 0);
+}

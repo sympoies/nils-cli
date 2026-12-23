@@ -260,6 +260,9 @@ the session records name. It never changes a provider file.
   can be an unknown kind of copy, or a coincidence such as "yes". Read the counts
   of a dry run first. `--include-repeated-text` then also stores those with
   another time. Those with the same time have no option.
+- `missing_before_since` counts the rows from before `--since` that the archive
+  does not have. A later reconcile run would store them, so choose an earlier
+  date until this is 0.
 - Codex rollouts are read from `sessions/` and, for archived threads, from
   `archived_sessions/`. A rollout that exists only as a compressed `*.jsonl.zst`
   file is not read. `compressed_rollouts` counts these files on the host, and
@@ -268,6 +271,14 @@ the session records name. It never changes a provider file.
   capture. If a session record, a transcript or a month cannot be read or
   written, the rest is still imported and the command exits 1 with
   `archive-import-incomplete`. The error details hold the counts and `failures`.
+
+Store the old turns of a host in this order:
+
+1. Install the version and set `roles`. Leave `reconcile_minutes` unset.
+2. Run `archive import --dry-run` with an early date, and read the counts.
+3. When the counts are approved, run the same import without `--dry-run`, and
+   check the result.
+4. Set `reconcile_minutes = 15`.
 
 `archive reconcile` stores what live capture could not store. It first moves
 all spooled rows into the archive, and then adds missing turns from the
@@ -289,9 +300,6 @@ before the `archive import` of that host is approved and done.
   `--session` does not read the other transcript and stores such rows.
 - A text of two roles stays held back in every run, once a run without
   `--session` has read both conversations.
-- To check the counts of `archive import --dry-run` before old turns are stored,
-  set `reconcile_minutes = 0` before `roles` is set for the first time. The first
-  periodic run otherwise stores them.
 - Only one run is active on a host. Another one exits 1 with
   `archive-reconcile-busy`. It is safe to stop a run: the next one completes it.
 - `spool` counts the rows that were stored and those that were kept, because

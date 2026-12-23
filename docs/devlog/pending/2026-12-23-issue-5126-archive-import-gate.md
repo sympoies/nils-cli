@@ -15,8 +15,8 @@
 
 - A copied turn would be stored under the role of the fork. A missing old turn is
   acceptable, a turn under the wrong role is not.
-- The periodic reconcile has no date limit. Until the counts of a dry run are
-  accepted, `reconcile_minutes = 0` keeps it from storing old turns.
+- Reconcile has no date limit, so it would store the turns from before the first
+  date of an import. The import counts these rows as `missing_before_since`.
 
 ### Evidence
 
