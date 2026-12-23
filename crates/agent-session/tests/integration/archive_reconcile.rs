@@ -51,7 +51,7 @@ impl Host {
         let mut turn = 0;
         for (index, (kind, value)) in lines.iter().enumerate() {
             let mut row = json!({
-                "uuid": format!("u-{index}"), "sessionId": id,
+                "uuid": format!("{id}-{index}"), "sessionId": id,
                 "timestamp": format!("2026-12-08T10:00:{index:02}.000Z"),
             });
             if *kind == "ask" {

@@ -40,8 +40,10 @@ const TRANSITIONS: [(&[&str], &str); 4] = [
 ];
 
 /// A stopped session whose only turn is not in the archive yet.
+/// Reconcile is switched on.
 fn stopped() -> Host {
     let host = Host::new();
+    host.archived_roles("roles = [\"builder\"]\nreconcile_minutes = 15");
     let mut record = host.record("one", "claude", Some("builder"), "prov-a");
     record["runtime"]["launch_id"] = LAUNCH.into();
     record["tmux_runtime_never_launched"] = LAUNCH.into();
@@ -103,11 +105,31 @@ fn each_transition_first_stores_the_missing_turns() {
 fn a_session_whose_role_is_not_on_the_list_has_no_run_and_no_note() {
     for (args, code) in TRANSITIONS {
         let host = stopped();
-        host.archived_roles("roles = [\"aide\"]");
+        host.archived_roles("roles = [\"aide\"]\nreconcile_minutes = 15");
         assert_outcome(&transition(&host, args), code);
         assert_eq!(recorded(&host), None, "{args:?}");
         assert!(!host.path("state/archive-reconcile").exists(), "{args:?}");
         assert_eq!(host.rows().len(), 0, "{args:?}");
+    }
+}
+
+/// A run stores every old turn of the session, so it needs the same decision by
+/// the operator as the periodic run.
+#[test]
+fn a_transition_has_no_run_while_reconcile_is_off() {
+    for table in [
+        "roles = [\"builder\"]",
+        "roles = [\"builder\"]\nreconcile_minutes = 0",
+    ] {
+        for (args, code) in TRANSITIONS {
+            let host = stopped();
+            host.archived_roles(table);
+            assert_outcome(&transition(&host, args), code);
+            assert_eq!(recorded(&host), None, "{args:?} {table}");
+            assert_eq!(host.rows().len(), 0, "{args:?} {table}");
+            // The import that comes later still finds the owner.
+            assert_eq!(host.import(&[])["written"], 2, "{args:?} {table}");
+        }
     }
 }
 
@@ -245,7 +267,19 @@ fn a_delete_continues_when_its_note_cannot_be_written() {
 #[test]
 fn the_daemon_stores_the_missing_turns_before_a_delete() {
     let host = stopped();
-    let (_daemon, health) = serve(&host, "0");
+    let (_daemon, health) = serve(&host, Some("15"));
+    eventually("the first periodic run ends", || {
+        host.answers() == [answer("ANSWER", false)]
+    });
+    host.transcript(
+        "prov-a",
+        &[
+            ("ask", "QUESTION"),
+            ("say", "ANSWER"),
+            ("ask", "NEXT"),
+            ("say", "LATER"),
+        ],
+    );
     let url = health.replace("/healthz", "/sessions/one");
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
@@ -258,5 +292,8 @@ fn the_daemon_stores_the_missing_turns_before_a_delete() {
         .unwrap();
     assert!(reply.status().is_success(), "{}", reply.text().unwrap());
     assert_eq!(recorded(&host), Some("complete".into()));
-    assert_eq!(host.answers(), [answer("ANSWER", false)]);
+    assert_eq!(
+        host.answers(),
+        [answer("ANSWER", false), answer("LATER", false)]
+    );
 }
