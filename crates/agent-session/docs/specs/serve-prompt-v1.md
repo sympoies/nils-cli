@@ -341,12 +341,12 @@ the contract below describes implemented behavior.
   the command guarded. A namespaced `/ns/cmd` name is therefore ordinary text
   too, since no supported provider command has that shape.
 
-  The context-command denylist mirrors Salon's
-  `packages/ui/src/terminalContextCommandGuard.ts`: Claude refuses `/clear`,
+  The daemon owns the context-command denylist: Claude refuses `/clear`,
   `/new`, `/reset`, `/resume`, `/branch`, `/teleport`, `/tp`; Codex refuses
   `/new`, `/clear`, `/resume`, `/fork`. An argument does not bypass an exact
   command refusal; bare prefixes that can complete to a listed command also
-  refuse. Changes to these lists must update both mirrors. Refusal returns
+  refuse. Salon removed its own terminal guard in
+  [salon#936](https://github.com/sympoies/salon/pull/936). Refusal returns
   `409 send-context-command-unsupported` with a terminal `refused` receipt and
   directs the owner to the managed session lifecycle.
 
