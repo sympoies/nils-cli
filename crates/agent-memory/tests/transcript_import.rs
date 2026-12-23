@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use agent_memory::transcript_import::{Harness, ImportOptions, Owner, Source, import, parse};
+use agent_memory::transcript_import::{
+    Harness, ImportOptions, Owner, Owners, Source, import, parse,
+};
 use agent_memory::{ArchiveConfig, Row};
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -714,4 +716,42 @@ fn injected_input_and_a_running_turn_yield_no_human_or_final_row() {
             pair("human", "question still running"),
         ]
     );
+}
+
+#[test]
+fn a_copied_turn_without_a_known_origin_is_counted_and_not_stored() {
+    let dir = TempDir::new().unwrap();
+    let mut options = options(&dir, false);
+    let mut owners = Owners::default();
+    owners.claim(Harness::Claude, "prov-claude-1", &owner());
+    options.owners = owners;
+    let sources = [claude_source(&["claude-forked.jsonl"], Some(owner()))];
+    let report = import(&sources, &options).unwrap();
+    let stored = fs::read_to_string(dir.path().join("builder/2026-12.host-a.jsonl")).unwrap();
+    let texts: Vec<String> = stored
+        .lines()
+        .map(|line| serde_json::from_str::<Row>(line).unwrap().text)
+        .collect();
+    assert_eq!(texts, ["question after resume", "answer after resume"]);
+    // The copied question and answer, and the prompt that states no session.
+    assert_eq!(report.unattributed, 3);
+}
+
+#[test]
+fn a_transcript_that_starts_with_a_command_keeps_its_answer() {
+    let parsed = parse_claude(&[
+        user_row("s1", "p1", "<command-name>/review</command-name>"),
+        assistant_row(Some("s1"), Some("a1"), "answer to the command"),
+        user_row("s1", "p2", "typed question"),
+        assistant_row(Some("s1"), Some("a2"), "typed answer"),
+    ]);
+    assert_eq!(
+        summary(&parsed.rows),
+        vec![
+            pair("final", "answer to the command"),
+            pair("human", "typed question"),
+            pair("final", "typed answer"),
+        ]
+    );
+    assert_eq!(parsed.rows[0].id, key("claude", "s1", "p1", "final"));
 }
