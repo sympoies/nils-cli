@@ -88,13 +88,14 @@ fn slow_tmux_refuses_a_prompt_when_the_pane_width_is_unreadable() {
 /// Admission measures one round trip, but a loaded host can slow down after
 /// the paste. The proof then runs out of budget; the cleanup that follows must
 /// still remove the paste instead of leaving a draft that blocks later sends.
+/// At 600 ms the budget now lasts until Enter, but not until its confirmation.
 #[test]
 fn latency_rise_after_admission_leaves_no_draft() {
     let words: Vec<String> = (0..99).map(|i| format!("word{i}")).collect();
     let text = format!("Generic prompt {}", words.join(" "));
     let (fixture, text) = wrapped_fixture_with(80, "", text, REAL_FOOTER);
     std::fs::write(fixture.root().join("tmux-latency-ms"), "40").unwrap();
-    std::fs::write(fixture.root().join("tmux-latency-after-paste-ms"), "600").unwrap();
+    std::fs::write(fixture.root().join("tmux-latency-after-paste-ms"), "700").unwrap();
     let output = guarded_text(&fixture, &text);
     let stdout = output.stdout_text();
     assert_eq!(composer(&fixture), "", "{stdout}");

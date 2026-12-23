@@ -98,7 +98,12 @@ root=${0%/*}
 case "$1" in
   has-session) printf '.\n' >> "$root/status-probes" ;;
   capture-pane) cat "$root/pane" ;;
-  show-environment) cat "$root/$4" ;;
+  show-environment)
+    while [ "$#" -ge 4 ]; do
+      cat "$root/$4"
+      shift 4
+      [ "$#" -eq 0 ] || shift
+    done ;;
   load-buffer)
     if [ -e "$root/fail-paste" ] && grep -q 'Synthetic first prompt' "$4"; then exit 1; fi
     cat "$4" > "$root/buffer" ;;

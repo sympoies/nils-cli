@@ -984,11 +984,15 @@ printf '%s\n' "$@" >> {calls}
 case "$1" in
   capture-pane) printf '%s\n' '────────────────────' '❯ ' '────────────────────' ;;
   show-environment)
-    case "$4" in
-      AGENT_SESSION_ID) printf '%s\n' AGENT_SESSION_ID={id} ;;
-      AGENT_SESSION_STATE_DIR) printf '%s\n' AGENT_SESSION_STATE_DIR={state_dir} ;;
-      AGENT_SESSION_RUNTIME_ID) printf '%s\n' AGENT_SESSION_RUNTIME_ID={runtime_id} ;;
-    esac ;;
+    while [ "$#" -ge 4 ]; do
+      case "$4" in
+        AGENT_SESSION_ID) printf '%s\n' AGENT_SESSION_ID={id} ;;
+        AGENT_SESSION_STATE_DIR) printf '%s\n' AGENT_SESSION_STATE_DIR={state_dir} ;;
+        AGENT_SESSION_RUNTIME_ID) printf '%s\n' AGENT_SESSION_RUNTIME_ID={runtime_id} ;;
+      esac
+      shift 4
+      [ "$#" -eq 0 ] || shift
+    done ;;
 esac
 "#,
                 calls = shell_words::quote(&tmp.path().join("tmux.calls").to_string_lossy()),

@@ -11,12 +11,16 @@ pub(super) fn composer_tmux(root: &Path, launch: &str) -> PathBuf {
 root=${0%/*}
 case "$1" in
   show-environment)
-    case "$4" in
-      AGENT_SESSION_ID) printf '%s\n' 'AGENT_SESSION_ID=beta' ;;
-      AGENT_SESSION_STATE_DIR) printf 'AGENT_SESSION_STATE_DIR=%s\n' "$root" ;;
-      AGENT_SESSION_RUNTIME_ID) printf 'AGENT_SESSION_RUNTIME_ID='; cat "$root/pane-runtime" ;;
-      *) exit 1 ;;
-    esac ;;
+    while [ "$#" -ge 4 ]; do
+      case "$4" in
+        AGENT_SESSION_ID) printf '%s\n' 'AGENT_SESSION_ID=beta' ;;
+        AGENT_SESSION_STATE_DIR) printf 'AGENT_SESSION_STATE_DIR=%s\n' "$root" ;;
+        AGENT_SESSION_RUNTIME_ID) printf 'AGENT_SESSION_RUNTIME_ID='; cat "$root/pane-runtime" ;;
+        *) exit 1 ;;
+      esac
+      shift 4
+      [ "$#" -eq 0 ] || shift
+    done ;;
   capture-pane)
     printf '› '
     cat "$root/composer" || exit 1
