@@ -326,6 +326,10 @@ long, such as a test suite. An optional `Cwd` must be an absolute path string
 that resolves inside the workspace or the session's private temporary
 directory.
 
+agy 1.6.2 lists one more optional command field, `IsDaemon` (boolean), and
+sends it when it is asked for a background process. It stays refused
+([#5113](https://github.com/sympoies/nils-cli/issues/5113)).
+
 An `args` copy, if present, equals `rawInput`. A missing, empty, NUL-bearing or
 over-8-KiB `CommandLine`, unknown keys, wrong types and invalid directories are
 refused. Approved commands are provider work, not denials. Everything else is
@@ -335,13 +339,14 @@ rejected and counted in `restricted_denial_count`.
 
 Every decision (approve or deny) appends one JSON line to a private file next
 to the bridge socket: timestamp, session id, decision, reason code, refused
-field, tool kind, and the SHA-256 of the command line. For an `execute` request
-refused because of an input field, `refused_field` is the name of that field,
-never its value. A name that is not 1 to 64 ASCII letters, digits or `_` is
-recorded as `invalid-name`. In every other row it is null. The command text
-itself is never recorded because it may carry arguments the operator did not
-intend to retain. The policy exists before the ACP handshake, so a permission
-request during session setup is rejected and recorded as reason `setup`.
+field, tool kind, and the SHA-256 of the command line. When a request other
+than `edit`, `delete` or `move` is refused because of an input field,
+`refused_field` is the name of that field, never its value. A name that is not
+1 to 64 ASCII letters, digits or `_` is recorded as `invalid-name`. In every
+other row it is null. The command text itself is never recorded because it may
+carry arguments the operator did not intend to retain. The policy exists before
+the ACP handshake, so a permission request during session setup is rejected and
+recorded as reason `setup`.
 
 The last denial in this file is shown as `last_denial` in
 `agent-session list --format json` and `glance`, and as one line in the text
