@@ -8,7 +8,10 @@
   process started through that link answers one tmux command from the state
   files beside it. The two Python models and the text edits that tests made to
   them are removed. Each edit is now a marker file.
-- No assertion changes.
+- The idle-boundary and native-reconciliation tests that do not measure time
+  install the test-only budget from #5049. Two native tests also end the
+  confirmation after the provider's acknowledgement instead of waiting it out.
+- No assertion and no production time limit changes.
 
 ### Why / context
 
@@ -27,6 +30,13 @@
   191 tests failed before this change. All 190 pass after it.
 - A randomized comparison of the old and new models found no difference in
   output, exit status, state files or file permissions over 18,782 commands.
+- With 250 ms added to each start of the new model, 34 of the 35 idle-boundary
+  and native-reconciliation tests pass. The other one,
+  `idle_boundary_list_does_not_wait_on_a_slow_provider`, limits a list read to
+  one second on purpose, so its limit stays.
+- Tests that keep the production cleanup limits can still exceed them on a
+  heavily loaded host. At a load of about 60 on 32 threads, two collapsed-paste
+  tests each did so once with the new model, and one of them once with the old.
 - Side by side at 6 threads each, the median test went from 2.5 to 1.8 seconds
   and the suite from 142 to 112 seconds.
 

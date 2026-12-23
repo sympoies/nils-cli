@@ -666,6 +666,10 @@ empty input, or the preserved suffix after removing this send's prefix.
 whether the paste remains or the input is uncertain. `cleared` concerns the
 owned paste, so an identical copy typed by the user can remain as their draft.
 
+For structured Claude prompts, only a verified empty composer with zero Enter
+attempts permits a post-paste `refused` receipt. An observed suffix keeps the
+outcome `unknown` even if cleanup removed the whole pasted prefix.
+
 During the existing paste-settlement interval, cleanup records whether an
 exact-paste observation preceded the conflict. Without that observation, a
 draft typed before the paste can share its prefix; mixed input is left intact

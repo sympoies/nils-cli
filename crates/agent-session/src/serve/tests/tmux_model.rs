@@ -211,7 +211,7 @@ impl Terminal {
     }
 
     /// The argument `back` places from the end; `1` is the last one.
-    fn from_end(&self, back: usize) -> &str {
+    fn nth_back(&self, back: usize) -> &str {
         &self.args[self.args.len() - back]
     }
 
@@ -262,7 +262,7 @@ impl Terminal {
         let record: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
         match self.arg(0) {
             "show-environment" => self.guard_environment(&record),
-            "display-message" if self.from_end(1) == "#{pane_width}" => {
+            "display-message" if self.nth_back(1) == "#{pane_width}" => {
                 self.line("80");
                 0
             }
@@ -320,7 +320,7 @@ impl Terminal {
     fn guard_keys(&self) -> i32 {
         if self.on("collapse-paste") {
             // The cursor stands before or after the one collapsed marker.
-            if self.from_end(1) == "C-a" {
+            if self.nth_back(1) == "C-a" {
                 self.set("cursor", "0");
                 self.touch("stale-home-cursor");
                 return 0;
@@ -329,11 +329,11 @@ impl Terminal {
                 self.set("cursor", "0");
                 return 0;
             }
-            if self.from_end(1) == "Right" {
+            if self.nth_back(1) == "Right" {
                 self.set("cursor", "1");
                 return 0;
             }
-            if self.from_end(1) == "BSpace" && self.text("composer") == "[Pasted text #1 +3 lines]"
+            if self.nth_back(1) == "BSpace" && self.text("composer") == "[Pasted text #1 +3 lines]"
             {
                 if self.text("cursor") == "1" {
                     self.set("composer", "");
@@ -342,7 +342,10 @@ impl Terminal {
                 return 0;
             }
         }
-        if self.from_end(1) == "BSpace" {
+        if self.nth_back(1) == "BSpace" {
+            if self.on("retain-paste") {
+                return 1;
+            }
             let count: usize = self.after("-N").parse().unwrap();
             let text = self.text("composer");
             let end = char_len(&text);
@@ -593,7 +596,7 @@ impl Terminal {
         let moved = if self.ends_with(&["Right", "Left"]) {
             (end.min(cursor + 1) - 1).max(2)
         } else {
-            match self.from_end(1) {
+            match self.nth_back(1) {
                 "Enter" => return self.wake_enter(&text),
                 "Delete" => {
                     if let Some(rest) = text.strip_prefix(&self.text("buffer")) {
@@ -603,7 +606,7 @@ impl Terminal {
                 }
                 "BSpace" => {
                     if !self.on("ignore-clear") {
-                        let count: usize = self.from_end(2).parse().unwrap();
+                        let count: usize = self.nth_back(2).parse().unwrap();
                         let at = cursor - 2;
                         self.set("composer", without(&text, at.saturating_sub(count), at));
                     }
@@ -611,7 +614,7 @@ impl Terminal {
                 }
                 "C-a" => 2,
                 "Right" if collapsed => end,
-                "Right" => end.min(cursor + self.from_end(2).parse::<usize>().unwrap()),
+                "Right" => end.min(cursor + self.nth_back(2).parse::<usize>().unwrap()),
                 "Left" if collapsed => 2,
                 _ => return 1,
             }

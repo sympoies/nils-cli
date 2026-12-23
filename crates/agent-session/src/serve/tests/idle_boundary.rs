@@ -96,6 +96,7 @@ fn assert_refused(result: &(StatusCode, Value), code: &str) -> Value {
 #[tokio::test]
 async fn idle_boundary_concurrent_requests_replay_and_conflict() {
     let temp = tempfile::TempDir::new().unwrap();
+    let _budget = host_load_budget(temp.path());
     let (state, launch, _lease, provider) = queue_fixture(temp.path());
     provider.busy.store(false, Ordering::SeqCst);
     provider
@@ -146,6 +147,7 @@ async fn idle_boundary_concurrent_requests_replay_and_conflict() {
 #[tokio::test]
 async fn idle_boundary_rejects_an_intervening_turn_between_list_reads() {
     let temp = tempfile::TempDir::new().unwrap();
+    let _budget = host_load_budget(temp.path());
     let (state, launch, _lease, provider) = queue_fixture(temp.path());
     provider.busy.store(false, Ordering::SeqCst);
     let app = router(state);
@@ -174,6 +176,7 @@ async fn idle_boundary_rejects_an_intervening_turn_between_list_reads() {
 #[tokio::test]
 async fn idle_boundary_rejects_a_replaced_incarnation() {
     let temp = tempfile::TempDir::new().unwrap();
+    let _budget = host_load_budget(temp.path());
     let (state, launch, _lease, provider) = queue_fixture(temp.path());
     provider.busy.store(false, Ordering::SeqCst);
     let app = router(state.clone());
@@ -380,6 +383,7 @@ fn acknowledge_boundary_prompt(
 async fn idle_boundary_claude_checks_the_real_composer_before_paste() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
+    let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
     let app = router(state.clone());
@@ -430,6 +434,7 @@ async fn idle_boundary_distinguishes_literal_paths_from_owner_commands() {
     for literal in ["/workspace/file", "/ns/cmd explain this"] {
         let temp = tempfile::TempDir::new().unwrap();
         let root = temp.path();
+        let _budget = host_load_budget(root);
         let (state, launch, record) = claude_fixture(root);
         let available = observe_claude(&state, &record).await;
         let app = router(state.clone());
@@ -467,6 +472,7 @@ async fn idle_boundary_distinguishes_literal_paths_from_owner_commands() {
 #[tokio::test]
 async fn idle_boundary_receipt_recovers_lost_acknowledgement_on_the_original_key() {
     let temp = tempfile::TempDir::new().unwrap();
+    let _budget = host_load_budget(temp.path());
     let (state, launch, _lease, provider) = queue_fixture(temp.path());
     provider.busy.store(false, Ordering::SeqCst);
     provider.acknowledge.store(false, Ordering::SeqCst);
@@ -492,6 +498,7 @@ async fn idle_boundary_receipt_recovers_lost_acknowledgement_on_the_original_key
 async fn idle_boundary_repair_refuses_late_terminal_ingress_before_paste() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
+    let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
 
@@ -554,6 +561,7 @@ async fn idle_boundary_repair_refuses_late_terminal_ingress_before_paste() {
 #[tokio::test]
 async fn idle_boundary_repair_admits_a_replaced_native_conversation() {
     let temp = tempfile::TempDir::new().unwrap();
+    let _budget = host_load_budget(temp.path());
     let (state, launch, _lease, provider) = queue_fixture(temp.path());
     provider.busy.store(false, Ordering::SeqCst);
     provider
@@ -601,6 +609,7 @@ async fn idle_boundary_repair_admits_a_replaced_native_conversation() {
 #[tokio::test]
 async fn idle_boundary_repair_keeps_a_spent_watermark_after_account_rebind() {
     let temp = tempfile::TempDir::new().unwrap();
+    let _budget = host_load_budget(temp.path());
     let (state, launch, _lease, provider) = queue_fixture(temp.path());
     provider.busy.store(false, Ordering::SeqCst);
     provider
@@ -660,6 +669,7 @@ async fn idle_boundary_repair_keeps_a_spent_watermark_after_account_rebind() {
 async fn idle_boundary_claude_multiline_submits_intact_once() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
+    let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
     let app = router(state.clone());
@@ -681,6 +691,7 @@ async fn idle_boundary_claude_multiline_submits_intact_once() {
 async fn idle_boundary_claude_multiline_unverified_never_submits() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
+    let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
     let app = router(state);
@@ -707,6 +718,7 @@ async fn idle_boundary_claude_multiline_unverified_never_submits() {
 async fn idle_boundary_claude_multiline_requires_bracketed_paste() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
+    let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
     let app = router(state);
@@ -736,6 +748,7 @@ async fn idle_boundary_claude_multiline_rejects_stale_or_busy() {
     for busy in [false, true] {
         let temp = tempfile::TempDir::new().unwrap();
         let root = temp.path();
+        let _budget = host_load_budget(root);
         let (state, launch, record) = claude_fixture(root);
         let available = observe_claude(&state, &record).await;
         if busy {
@@ -767,6 +780,7 @@ async fn idle_boundary_claude_multiline_rejects_stale_or_busy() {
 async fn idle_boundary_claude_multiline_refuses_embedded_controls_before_paste() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
+    let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
     let app = router(state);
@@ -785,6 +799,7 @@ async fn idle_boundary_claude_multiline_refuses_embedded_controls_before_paste()
 async fn idle_boundary_claude_multiline_changed_first_row_is_never_submitted() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
+    let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
     let app = router(state);
@@ -801,6 +816,7 @@ async fn idle_boundary_claude_multiline_changed_first_row_is_never_submitted() {
 async fn multiline_never_submits(flag: &str, key: &str, text: &str) -> Value {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
+    let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
     let app = router(state);
@@ -844,6 +860,7 @@ async fn idle_boundary_claude_multiline_refuses_c1_control_before_paste() {
 async fn idle_boundary_claude_multiline_uncertain_paste_stays_unknown() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
+    let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
     let app = router(state);
@@ -859,6 +876,14 @@ async fn idle_boundary_claude_multiline_uncertain_paste_stays_unknown() {
     );
     let (_, replay) = call(app, post_json(&uri, Some(TOKEN), body)).await;
     assert_eq!(response, replay);
+    // The outcome is only meaningful when the paste itself was tried, once.
+    let pastes = fs::read_to_string(root.join("transport-calls"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|call| call[0] == "if-shell")
+        .count();
+    assert_eq!(pastes, 1);
     assert!(!root.join("submitted").exists());
     assert!(!root.join("enter-count").exists());
 }
@@ -867,6 +892,7 @@ async fn idle_boundary_claude_multiline_uncertain_paste_stays_unknown() {
 async fn idle_boundary_claude_multiline_soft_wrap_never_submits() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
+    let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
     let app = router(state);
@@ -883,6 +909,7 @@ async fn idle_boundary_claude_multiline_soft_wrap_never_submits() {
 #[tokio::test]
 async fn claude_missing_completed_start_recovers_prior_boundary() {
     let temp = tempfile::TempDir::new().unwrap();
+    let _budget = host_load_budget(temp.path());
     let (state, _launch, record) = claude_fixture(temp.path());
     let _ = observe_claude(&state, &record).await;
     let dir = crate::session_dir(&state.context, CLAUDE);
@@ -908,6 +935,7 @@ async fn claude_missing_completed_start_recovers_prior_boundary() {
 async fn claude_prior_position_is_not_reused_for_known_or_open_start() {
     for completed in [false, true] {
         let temp = tempfile::TempDir::new().unwrap();
+        let _budget = host_load_budget(temp.path());
         let (state, launch, record) = claude_fixture(temp.path());
         let available = observe_claude(&state, &record).await;
         let events = if completed {
@@ -993,6 +1021,7 @@ fn replay_idle_sample(state: &Arc<ServeState>, record: &SessionRecord) {
 
 async fn replay_same_turn_after_settled_stop(more_work: bool) {
     let temp = tempfile::TempDir::new().unwrap();
+    let _budget = host_load_budget(temp.path());
     let (state, launch, record) = claude_fixture(temp.path());
     replay_hook(&state, &launch, "b-start", "turn_started");
     replay_hook(&state, &launch, "b-stop", "stop_observed");

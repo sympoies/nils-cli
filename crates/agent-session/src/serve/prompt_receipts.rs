@@ -14,6 +14,7 @@ mod reconcile;
 pub(crate) mod reply_delivery;
 mod store;
 mod terminal;
+pub(super) use terminal::direct_failure;
 pub(in crate::serve) mod waiting;
 
 pub(crate) fn history_bindings(
@@ -821,21 +822,7 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
         status.as_u16(),
         if code.is_empty() { "-" } else { code }
     );
-    let safe_guard_refusal = terminal::nothing_sent(details) || details["not_sent"] == true;
-    if safe_guard_refusal
-        || matches!(
-            code,
-            "busy"
-                | "idle-boundary-command-unsupported"
-                | "empty-prompt"
-                | "prompt-too-large"
-                | "unsafe-prompt-control"
-                | "session-incarnation-conflict"
-                | "structured-prompt-unsupported"
-                | "structured-prompt-unavailable"
-                | "agent-blocked"
-        )
-    {
+    if terminal::refusal(code, details) {
         receipt.outcome = Outcome::Refused;
         receipt.code = Some(code.to_string());
         receipt.observation = serde_json::from_value(details["observation"].clone()).ok();

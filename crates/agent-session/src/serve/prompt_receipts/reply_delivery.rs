@@ -36,7 +36,10 @@ impl ListObserver {
         let limit = candidates.len().min(MAX_OBSERVATIONS);
         let start = self.next_session.fetch_add(limit, Ordering::Relaxed) % candidates.len();
         let observer = self.clone();
-        let deadline = Instant::now() + OBSERVATION_BUDGET;
+        let budget = OBSERVATION_BUDGET;
+        #[cfg(test)]
+        let budget = crate::send::test_budget::for_fixture(&context.state_dir).unwrap_or(budget);
+        let deadline = Instant::now() + budget;
         tokio::spawn(async move {
             let mut tasks = tokio::task::JoinSet::new();
             for offset in 0..limit {
