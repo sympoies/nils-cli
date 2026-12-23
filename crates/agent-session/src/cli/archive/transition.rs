@@ -24,14 +24,13 @@ pub(crate) fn before(context: &CliContext, id: &str, tmux: &Path, caller: &str) 
     let Ok(record) = crate::load_session_record(context, id) else {
         return;
     };
-    if Session::of(context, &record).is_none() {
+    if !Session::of(context, &record).is_some_and(|session| session.is_archived()) {
         return;
     }
     let result = run(context, &record.id, tmux);
     if let Err(error) = &result {
         eprintln!("warning: {}", error.code());
     }
-    let result = result.as_ref().map(|()| ());
     let operation = "archive-reconcile";
     crate::lifecycle::record(
         context,
@@ -39,7 +38,7 @@ pub(crate) fn before(context: &CliContext, id: &str, tmux: &Path, caller: &str) 
         &record.id,
         operation,
         caller,
-        result,
+        result.as_ref().copied(),
         None,
     );
 }

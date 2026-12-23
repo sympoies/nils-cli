@@ -236,6 +236,11 @@ impl Session {
             earlier: crate::conversation::earlier_conversations(context, record),
         })
     }
+
+    /// Whether the role of the session is on the configured list.
+    fn is_archived(&self) -> bool {
+        ArchiveConfig::from_env().archives(&self.role)
+    }
 }
 
 fn harness(agent: &str) -> Option<Harness> {

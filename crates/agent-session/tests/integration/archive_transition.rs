@@ -100,6 +100,18 @@ fn each_transition_first_stores_the_missing_turns() {
 }
 
 #[test]
+fn a_session_whose_role_is_not_on_the_list_has_no_run_and_no_note() {
+    for (args, code) in TRANSITIONS {
+        let host = stopped();
+        host.archived_roles("roles = [\"aide\"]");
+        assert_outcome(&transition(&host, args), code);
+        assert_eq!(recorded(&host), None, "{args:?}");
+        assert!(!host.path("state/archive-reconcile").exists(), "{args:?}");
+        assert_eq!(host.rows().len(), 0, "{args:?}");
+    }
+}
+
+#[test]
 fn a_failed_run_does_not_change_the_transition() {
     for (args, code) in TRANSITIONS {
         let host = stopped();

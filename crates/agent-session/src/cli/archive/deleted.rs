@@ -41,7 +41,7 @@ pub(crate) fn note(context: &CliContext, record: &SessionRecord) {
     let Some(session) = Session::of(context, record) else {
         return;
     };
-    if session.current.is_none() && session.earlier.is_empty() {
+    if !session.is_archived() || session.current.is_none() && session.earlier.is_empty() {
         return;
     }
     if write(&dir(context), session).is_err() {

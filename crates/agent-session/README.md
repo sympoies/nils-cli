@@ -356,16 +356,19 @@ before the `archive import` of that host is approved and done.
   are reported as for import, with `archive-reconcile-incomplete`.
 - Rows for a closed month need `zstd` in the `PATH` of the daemon.
 
-The same run, for one session, comes before these changes of a session: delete,
-archive, clear, account switch and `resume-move stop`, from the CLI and from
-`serve`.
+The same run, for one session, comes before these changes of a session whose role
+is on the list: delete, archive, clear, account switch and `resume-move stop`,
+from the CLI and from `serve`.
 
 - The change waits for the run at most five seconds and then continues in any
   case. A client of `serve` needs a timeout that allows this.
-- The [lifecycle journal](docs/runbooks/lifecycle-journal.md) of the session has
-  the outcome as `archive-reconcile`. When the run did not complete, a warning
-  on standard error has the code `archive-reconcile-failed` or
-  `archive-reconcile-timed-out`.
+- To see whether a run failed, read the
+  [lifecycle journal](docs/runbooks/lifecycle-journal.md) with
+  `agent-session logs --lifecycle <session-id>`, also after a delete. The
+  `archive-reconcile` record has `archive-reconcile-failed` or
+  `archive-reconcile-timed-out` when the run did not complete. The command, or
+  the daemon log, has a warning with the same code. Run
+  `agent-session archive reconcile` to see what failed.
 - A delete keeps a private note in `archive-reconcile/deleted/` below the state
   directory: the role, the session id and the names of the conversations, but no
   message text. With it, later runs still find the owner of the transcripts. The
