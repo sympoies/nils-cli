@@ -3,8 +3,9 @@
 
 ### Result
 
-- auth remote export now exits 64 with tty-stdout-refused when stdout is a
-  terminal, printing nothing on either stream; --allow-tty lifts the refusal
+- auth remote export now exits 64 when stdout is a terminal, printing no payload
+  on either stream and naming the refusal and --allow-tty on stderr; --allow-tty
+  lifts the refusal
 
 ### Why / context
 

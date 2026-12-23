@@ -170,6 +170,23 @@ fn drain(master: File) -> String {
     String::from_utf8_lossy(&captured).into_owned()
 }
 
+/// The refusal is the guard, not some other failure: exit `64` is the usage
+/// exit this command returns for it, and stderr has to name the escape hatch so
+/// an operator who means the terminal knows what to pass.
+fn assert_refusal(run: &TerminalRun) {
+    assert_eq!(run.code, 64, "stderr: {}", run.stderr);
+    assert!(
+        run.stderr.contains("claude-remote-export:"),
+        "stderr does not name the command: {}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("--allow-tty"),
+        "stderr does not name the escape hatch: {}",
+        run.stderr
+    );
+}
+
 /// Neither stream may carry the payload, in any of its shapes.
 fn assert_no_payload(run: &TerminalRun, secrets: &[&str]) {
     for stream in [
@@ -207,6 +224,7 @@ fn auth_remote_export_all_refuses_a_terminal_stdout() {
     );
 
     assert_ne!(run.code, 0, "stdout: {}", run.terminal);
+    assert_refusal(&run);
     assert_no_payload(&run, &[ACCESS, REFRESH]);
 }
 
@@ -222,6 +240,7 @@ fn auth_remote_export_current_and_named_refuse_a_terminal_stdout() {
     ] {
         let run = run_on_terminal(&args, &fx.options());
         assert_ne!(run.code, 0, "{args:?} stdout: {}", run.terminal);
+        assert_refusal(&run);
         assert_no_payload(&run, &[ACCESS, REFRESH]);
     }
 }

@@ -260,9 +260,11 @@ emits the `command` shown with these stable result fields:
 switch the default first. `auth use` reports an ambiguous target with
 `ambiguous-profile` and `auth current` without a recorded default with
 `matched: false`; both exit `2`. `auth remote export` prints the transport
-payload rather than an envelope, and refuses a terminal stdout with
-`tty-stdout-refused` and exit `64` instead of printing live access tokens into
-the operator's terminal; `--allow-tty` lifts that refusal.
+payload rather than an envelope, and refuses a terminal stdout instead of
+printing live access tokens into the operator's terminal: no payload is printed
+on either stream, the command exits `64`, and stderr carries the
+`claude-remote-export:` line that names the refusal and `--allow-tty`. The
+refusal adds no error code to the output; `--allow-tty` lifts it.
 
 `auth current` and `diag rate-limits --all` agree on the current default: both
 read `CLAUDE_SECRET_DIR/current`. When that record is absent, the diagnostic
