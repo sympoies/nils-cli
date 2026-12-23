@@ -22,6 +22,7 @@ const WIRE_LIMIT: usize = 8 * FRAME_LIMIT;
 
 mod login;
 pub(super) use login::{Login, expired as login_expired};
+mod recovery;
 
 pub(super) fn provider_unavailable() -> CliError {
     CliError::runtime(
@@ -788,7 +789,7 @@ pub(super) async fn drain(
                     .then(|| policy.decide(&message, conversation))
                     .flatten()
                 {
-                    turns.permitted();
+                    turns.permitted(&message);
                     allow_once(input, &message["id"], option).await?;
                 } else {
                     if permission_request {
@@ -799,6 +800,18 @@ pub(super) async fn drain(
                     }
                 }
                 turns.observe(&message);
+                if turns.recovering() {
+                    recovery::resume(
+                        input,
+                        frames,
+                        conversation,
+                        turns,
+                        policy,
+                        capture,
+                        login.as_mut(),
+                    )
+                    .await?;
+                }
             }
             Event::InitialPrompt => {
                 if let Some(text) = initial_prompt.take() {
@@ -819,15 +832,19 @@ pub(super) async fn drain(
                     let result = login
                         .prepare(input, frames, conversation, policy, capture)
                         .await;
-                    if let Err(error) = result {
-                        if error.code() == "agy-login-expired" {
-                            let _ = reply.send(Err(super::SendRefusal::LoginExpired));
-                            continue;
+                    match result {
+                        Ok(true) => turns.worker_reloaded(),
+                        Ok(false) => {}
+                        Err(error) => {
+                            if error.code() == "agy-login-expired" {
+                                let _ = reply.send(Err(super::SendRefusal::LoginExpired));
+                                continue;
+                            }
+                            turns.close();
+                            let _ = reply.send(Err(super::SendRefusal::Unavailable));
+                            let _ = tokio::time::timeout(CONTROL_TIMEOUT, finished).await;
+                            return Err(error);
                         }
-                        turns.close();
-                        let _ = reply.send(Err(super::SendRefusal::Unavailable));
-                        let _ = tokio::time::timeout(CONTROL_TIMEOUT, finished).await;
-                        return Err(error);
                     }
                     if reply.is_closed() {
                         continue;
