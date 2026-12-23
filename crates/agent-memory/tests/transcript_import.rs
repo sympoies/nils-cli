@@ -756,9 +756,9 @@ fn a_transcript_that_starts_with_a_command_keeps_its_answer() {
     assert_eq!(parsed.rows[0].id, key("claude", "s1", "p1", "final"));
 }
 
-/// A fork of a legacy Codex thread: its own header, the copied parent with the
-/// parent's header, the marker of the fork, and then its new turn. Codex gives
-/// the copied lines the time of the fork.
+/// A Codex fork that holds a copy of its parent: its own header, the copied
+/// history with the parent's header, the marker of the fork, and then its new
+/// turn. Codex gives the copied lines the time of the fork.
 fn codex_fork(with_marker: bool) -> Vec<Value> {
     let event = |payload: Value| serde_json::json!({"timestamp":"2026-12-06T08:00:00.000Z","type":"event_msg","payload":payload});
     let header = |id: &str| serde_json::json!({"timestamp":"2026-12-06T08:00:00.000Z","type":"session_meta","payload":{"id":id}});
