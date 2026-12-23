@@ -305,7 +305,10 @@ fn stopped_only_delete_serializes_a_concurrent_resume_through_removal() {
     let incarnation = fixture.mark_runtime_stopped();
     fs::write(&fixture.name_status, "stopped-wait").unwrap();
 
-    let delete = Command::new(nils_test_support::bin::resolve("agent-session"))
+    // A delete reads the transcripts and the archive below the home directory.
+    let (mut delete, _home) =
+        nils_test_support::hermetic::command(nils_test_support::bin::resolve("agent-session"));
+    let delete = delete
         .args([
             "--state-dir",
             fixture.state.to_str().unwrap(),

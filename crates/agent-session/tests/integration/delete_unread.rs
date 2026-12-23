@@ -270,8 +270,9 @@ fn unread_guard_fences_concurrent_real_delivery_through_removal() {
     let incarnation = fixture.mark_runtime_stopped();
     seed_mailbox(&fixture, &incarnation);
     fs::write(&fixture.name_status, "stopped-wait").unwrap();
-    let mut command = Command::new(nils_test_support::bin::resolve("agent-session"));
-    nils_test_support::cmd::strip_ambient_managed_session_env(&mut command);
+    // A delete reads the transcripts and the archive below the home directory.
+    let (mut command, _home) =
+        nils_test_support::hermetic::command(nils_test_support::bin::resolve("agent-session"));
     let deleting = command
         .args([
             "--state-dir",

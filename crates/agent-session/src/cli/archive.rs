@@ -3,8 +3,10 @@
 //! result. The archive work is in `agent-memory`.
 
 mod batch;
+pub(crate) mod deleted;
 mod last_turn;
 mod reconcile;
+pub(crate) mod transition;
 mod without_role;
 
 use std::collections::BTreeMap;
@@ -18,6 +20,7 @@ use agent_memory::transcript_import::{
 };
 use clap::{Args as ClapArgs, Subcommand};
 use nils_common::cli_contract::OutputFormat;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
@@ -133,7 +136,9 @@ fn close_month() -> Result<Value, CliError> {
 }
 
 fn import(context: &CliContext, args: Import) -> Result<Value, CliError> {
-    let (owners, roots, failures) = inventory(context);
+    let mut failures = Vec::new();
+    let mut notes = deleted::notes(context, &mut failures);
+    let (owners, roots) = inventory(context, &mut notes, &mut failures);
     let batch = match args.dry_run {
         true => None,
         false => Some(batch::Run::start(context, "import")?),
@@ -191,11 +196,67 @@ fn options(owners: Owners, capture: &'static str) -> ImportOptions {
     }
 }
 
+/// What a session record says about the transcripts of its session.
+#[derive(Clone, Deserialize, Serialize)]
+struct Session {
+    #[serde(rename = "session_id")]
+    id: String,
+    role: String,
+    created_at: String,
+    agent: String,
+    /// The directory that can hold the transcripts.
+    root: Option<PathBuf>,
+    current: Option<String>,
+    earlier: Vec<String>,
+}
+
+impl Session {
+    /// `None` if the harness has no transcripts that an import can read.
+    fn of(context: &CliContext, record: &SessionRecord) -> Option<Self> {
+        let (root, current) = match AgentKind::from_name(&record.agent)? {
+            AgentKind::Agy => {
+                let (id, home) = agy::binding(record)?;
+                (Some(agy::conversations_root(home)), Some(id.to_owned()))
+            }
+            _ => {
+                harness(&record.agent)?;
+                let bound = record.provider_resume.as_ref();
+                let bound = bound.filter(|resume| resume.provider == record.agent);
+                let current = bound.map(|resume| resume.session_id.clone());
+                (history_root_for_record(record), current)
+            }
+        };
+        Some(Self {
+            id: record.id.clone(),
+            role: record.role.clone().unwrap_or_default(),
+            created_at: record.created_at.clone(),
+            agent: record.agent.clone(),
+            root,
+            current,
+            earlier: crate::conversation::earlier_conversations(context, record),
+        })
+    }
+}
+
+fn harness(agent: &str) -> Option<Harness> {
+    match AgentKind::from_name(agent)? {
+        AgentKind::Claude => Some(Harness::Claude),
+        AgentKind::Codex => Some(Harness::Codex),
+        AgentKind::Agy => Some(Harness::Agy),
+        _ => None,
+    }
+}
+
 /// The owner of each provider conversation and the directories that can hold
-/// its transcript, from the session records on this host.
-fn inventory(context: &CliContext) -> (Owners, Vec<Root>, Vec<String>) {
+/// its transcript, from the session records on this host and the `notes` of
+/// deleted sessions.
+fn inventory(
+    context: &CliContext,
+    notes: &mut [deleted::Note],
+    failures: &mut Vec<String>,
+) -> (Owners, Vec<Root>) {
     let sessions = context.state_dir.join("sessions");
-    let (mut records, mut failures) = (Vec::new(), Vec::new());
+    let mut records = Vec::new();
     for entry in fs::read_dir(&sessions).into_iter().flatten().flatten() {
         if entry.path().join("session.json").is_file()
             && let Some(id) = entry.file_name().to_str()
@@ -207,10 +268,24 @@ fn inventory(context: &CliContext) -> (Owners, Vec<Root>, Vec<String>) {
             }
         }
     }
-    let created = |record: &SessionRecord| record.created_at.parse::<jiff::Timestamp>().ok();
-    records.sort_by_cached_key(|record| (created(record), record.id.clone()));
-
     let tmux = last_turn::Running::snapshot();
+    let mut sessions: Vec<_> = records
+        .iter()
+        .filter_map(|record| {
+            let last_turn = tmux.last_turn(context, record);
+            Some((Session::of(context, record)?, last_turn))
+        })
+        .collect();
+    for note in notes {
+        let same = |record: &&SessionRecord| {
+            record.id == note.session.id && record.created_at == note.session.created_at
+        };
+        note.recorded = records.iter().any(|record| same(&record));
+        sessions.push((note.session.clone(), LastTurn::Store));
+    }
+    let created = |session: &Session| session.created_at.parse::<jiff::Timestamp>().ok();
+    sessions.sort_by_cached_key(|(session, _)| (created(session), session.id.clone()));
+
     let mut owners = Owners::default();
     let mut roots = Vec::new();
     let mut root = |harness, path: Option<PathBuf>| {
@@ -220,41 +295,31 @@ fn inventory(context: &CliContext) -> (Owners, Vec<Root>, Vec<String>) {
             roots.push(root);
         }
     };
-    for record in &records {
+    for (session, last_turn) in sessions {
+        let Some(harness) = harness(&session.agent) else {
+            continue;
+        };
+        root(harness, session.root);
         let owner = Owner {
-            role: record.role.clone().unwrap_or_default(),
-            session_id: record.id.clone(),
+            role: session.role,
+            session_id: session.id,
             host: host(),
             // The record states the account of today, not of an earlier turn.
             account: None,
-            last_turn: tmux.last_turn(context, record),
+            last_turn,
         };
-        let harness = match AgentKind::from_name(&record.agent) {
-            Some(AgentKind::Claude) => Harness::Claude,
-            Some(AgentKind::Codex) => Harness::Codex,
-            Some(AgentKind::Agy) => {
-                if let Some((id, home)) = agy::binding(record) {
-                    owners.claim(Harness::Agy, id, &owner);
-                    root(Harness::Agy, Some(agy::conversations_root(home)));
-                }
-                continue;
-            }
-            _ => continue,
-        };
-        root(harness, history_root_for_record(record));
-        let bound = record.provider_resume.as_ref();
-        if let Some(resume) = bound.filter(|resume| resume.provider == record.agent) {
-            owners.claim(harness, &resume.session_id, &owner);
+        if let Some(conversation) = session.current {
+            owners.claim(harness, &conversation, &owner);
         }
         let ended = Owner {
             last_turn: LastTurn::Store,
             ..owner
         };
-        for conversation in crate::conversation::earlier_conversations(context, record) {
+        for conversation in session.earlier {
             owners.claim(harness, &conversation, &ended);
         }
     }
-    for ((harness, conversation), claims) in deleted_owners(context, &mut failures) {
+    for ((harness, conversation), claims) in deleted_owners(context, failures) {
         match claims.as_slice() {
             [Some(owner)] => owners.claim(harness, &conversation, owner),
             [None] => {}
@@ -268,7 +333,7 @@ fn inventory(context: &CliContext) -> (Owners, Vec<Root>, Vec<String>) {
         Harness::Agy,
         home.map(|home| agy::conversations_root(&home)),
     );
-    (owners, roots, failures)
+    (owners, roots)
 }
 
 /// The sessions that history entries name as the last to run a conversation.
@@ -295,11 +360,8 @@ fn deleted_owners(
             failures.push(format!("{}: unreadable history entry", path.display()));
             continue;
         };
-        let harness = match AgentKind::from_name(&entry.provider) {
-            Some(AgentKind::Claude) => Harness::Claude,
-            Some(AgentKind::Codex) => Harness::Codex,
-            Some(AgentKind::Agy) => Harness::Agy,
-            _ => continue,
+        let Some(harness) = harness(&entry.provider) else {
+            continue;
         };
         // An entry from before the session id was recorded names no owner, but
         // it still disputes the claim of another entry.

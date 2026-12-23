@@ -89,6 +89,7 @@ pub(crate) fn run_account(context: &CliContext, args: AccountArgs) -> i32 {
             }
             let format = args.format;
             let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
+            crate::cli::archive::transition::before(context, &args.id, &tmux_bin, "cli");
             match switch(
                 context,
                 &args.id,

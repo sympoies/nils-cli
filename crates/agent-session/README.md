@@ -348,12 +348,31 @@ before the `archive import` of that host is approved and done.
   `--session` does not read the other transcript and stores such rows.
 - A text of two roles stays held back in every run, once a run without
   `--session` has read both conversations.
-- Only one run is active on a host. Another one exits 1 with
-  `archive-reconcile-busy`. It is safe to stop a run: the next one completes it.
+- Only one run is active on a host. Another one waits for `--wait` seconds
+  (default 0) and then exits 1 with `archive-reconcile-busy`. It is safe to stop
+  a run: the next one completes it.
 - `spool` counts the rows that were stored and those that were kept, because
   they are for a disabled source, changed meanwhile or cannot be read. Failures
   are reported as for import, with `archive-reconcile-incomplete`.
 - Rows for a closed month need `zstd` in the `PATH` of the daemon.
+
+The same run, for one session, comes before these changes of a session: delete,
+archive, clear, account switch and `resume-move stop`, from the CLI and from
+`serve`.
+
+- The change waits for the run at most five seconds and then continues in any
+  case. A client of `serve` needs a timeout that allows this.
+- The [lifecycle journal](docs/runbooks/lifecycle-journal.md) of the session has
+  the outcome as `archive-reconcile`. When the run did not complete, a warning
+  on standard error has the code `archive-reconcile-failed` or
+  `archive-reconcile-timed-out`.
+- A delete keeps a private note in `archive-reconcile/deleted/` below the state
+  directory: the role, the session id and the names of the conversations, but no
+  message text. With it, later runs still find the owner of the transcripts. The
+  first run that stores everything removes the note. After 30 days a run removes
+  it in any case and reports a failure.
+- A queued account switch and a delete by cleanup have no run of their own. The
+  periodic run stores their turns.
 
 `archive close-month` compresses each month of this host that ended at least
 seven days ago. It removes the original only after the compressed file is

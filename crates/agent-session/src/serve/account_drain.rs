@@ -18,9 +18,28 @@ pub(super) async fn run(state: std::sync::Arc<super::ServeState>) {
     tokio::join!(super::codex_control_loop(state.clone()), claude::run(state));
 }
 
-use super::AccountSwitchRegistry;
+use super::{AccountSwitchRegistry, ServeState};
 use crate::CliContext;
 use crate::codex_app_server::ControlHandle;
+
+/// Check that `record` can switch, after the archive run that comes first.
+pub(super) fn precheck_codex(
+    state: &ServeState,
+    record: crate::SessionRecord,
+    expected_incarnation: String,
+    account: String,
+) -> tokio::task::JoinHandle<Result<String, crate::CliError>> {
+    let (context, tmux) = (state.context.clone(), state.tmux_bin.clone());
+    tokio::task::spawn_blocking(move || {
+        let _owner = crate::lifecycle::archived(&context, &record.id, &tmux, "account-switch");
+        crate::session_account::codex_switch_precheck(
+            &context,
+            &record,
+            &expected_incarnation,
+            &account,
+        )
+    })
+}
 
 pub(super) async fn apply_pending_codex_accounts(handles: Vec<ControlHandle>) {
     let mut tasks = JoinSet::new();

@@ -1,9 +1,8 @@
 //! Starts `archive reconcile` at an interval. A child process keeps large
 //! transcripts out of the daemon, and its failure cannot stop the daemon.
 
-use std::ffi::OsString;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::Output;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -19,15 +18,11 @@ pub(super) fn start(context: &CliContext, tmux_bin: &Path) {
     if minutes == 0 {
         return;
     }
-    let args = [
-        "--state-dir".into(),
-        context.state_dir.clone().into_os_string(),
-    ];
-    let tmux = tmux_bin.as_os_str().to_owned();
+    let (context, tmux) = (context.clone(), tmux_bin.to_owned());
     // A thread of its own does not delay the end of the daemon.
     std::thread::spawn(move || {
         repeat(Duration::from_secs(u64::from(minutes) * 60), || {
-            eprintln!("{}", summary(run(&args, &tmux)));
+            eprintln!("{}", summary(run(&context, &tmux)));
             true
         });
     });
@@ -41,13 +36,9 @@ fn repeat(interval: Duration, mut run: impl FnMut() -> bool) {
     }
 }
 
-fn run(args: &[OsString], tmux: &OsString) -> std::io::Result<Output> {
-    Command::new(std::env::current_exe()?)
-        .args(args)
-        .args(["archive", "reconcile", "--changed", "--format", "json"])
-        .env("AGENT_SESSION_TMUX_BIN", tmux)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
+fn run(context: &CliContext, tmux: &Path) -> std::io::Result<Output> {
+    crate::cli::archive::transition::command(context, tmux)?
+        .args(["--changed", "--format", "json"])
         .output()
 }
 
