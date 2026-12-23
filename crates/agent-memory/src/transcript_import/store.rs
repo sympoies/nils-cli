@@ -146,7 +146,7 @@ fn run(
         };
         report.unattributed += parsed.unattributed;
         if source.harness == Harness::Claude {
-            held.add(&parsed.rows);
+            held.add(index, &parsed.rows);
         }
         let turn = |row: &Row| (row.provider_session_id.clone(), row.turn_id.clone());
         let prompts = parsed.rows.iter().filter(|row| row.cls != Cls::Final);
@@ -194,6 +194,11 @@ fn run(
             from.insert(index);
         }
     }
+    if let Some(unchanged) = &mut unchanged {
+        // The next run must read all of them again to see the common rows.
+        let sources = held.shared.iter();
+        sources.for_each(|index| unchanged.failed(*index));
+    }
     for ((role, month), (mut rows, from)) in groups {
         let found = rows.len();
         rows.retain(|row| !held.by_two_conversations(row));
@@ -233,31 +238,36 @@ fn run(
     }
 }
 
-/// The conversation that holds each Claude row, by the `uuid` of the row. `None`
-/// means that several do. A fork of an older Claude Code version repeats the
-/// rows of its parent under its own session id and marks nothing.
+/// The conversation that holds each Claude row. A fork of an older Claude Code
+/// version repeats the rows of its parent under its own session id and marks
+/// nothing.
 #[derive(Default)]
-struct HeldRows(HashMap<String, Option<String>>);
+struct HeldRows {
+    /// By the `uuid` of the row: its conversation, or `None` for several, and
+    /// the first source that holds it.
+    rows: HashMap<String, (Option<String>, usize)>,
+    /// The sources that hold a row of another conversation.
+    shared: HashSet<usize>,
+}
 
 impl HeldRows {
-    fn add(&mut self, rows: &[Row]) {
+    fn add(&mut self, index: usize, rows: &[Row]) {
         for row in rows {
             let (Some(uuid), session) = (&row.provider_msg_id, &row.provider_session_id) else {
                 continue;
             };
-            let held = self
-                .0
-                .entry(uuid.clone())
-                .or_insert_with(|| session.clone());
+            let held = self.rows.entry(uuid.clone());
+            let (held, first) = held.or_insert_with(|| (session.clone(), index));
             if held != session {
                 *held = None;
+                self.shared.extend([*first, index]);
             }
         }
     }
 
     fn by_two_conversations(&self, row: &Row) -> bool {
         let uuid = row.provider_msg_id.as_ref();
-        uuid.is_some_and(|uuid| self.0.get(uuid) == Some(&None))
+        uuid.is_some_and(|uuid| self.rows.get(uuid).is_some_and(|(held, _)| held.is_none()))
     }
 }
 

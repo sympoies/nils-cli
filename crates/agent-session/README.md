@@ -277,7 +277,9 @@ also adds older turns of every session on the host.
   session stopped before that, the last text is stored with `incomplete: true`.
 - `--session` reads only the transcripts of one session. `--changed` skips
   transcripts that have not changed since the last run with this option, which
-  `unchanged` counts. The daemon uses it.
+  `unchanged` counts. The daemon uses it. It always reads two transcripts that
+  hold the same rows without a mark, so that these rows stay unstored.
+  `--session` does not read the other transcript and stores such rows.
 - Only one run is active on a host. Another one exits 1 with
   `archive-reconcile-busy`. It is safe to stop a run: the next one completes it.
 - `spool` counts the rows that were stored and those that were kept, because
