@@ -172,7 +172,10 @@ agrees.
 - **Claude:** a copied row keeps its original key, from its own `sessionId` and
   never from the id of the file. It gets the role and id of the known session
   that owns that conversation. If the row states no `sessionId`, or no known
-  session owns it, the row is skipped and counted, not guessed.
+  session owns it, the row is skipped and counted, not guessed. So is a row
+  with `forkedFrom`: a fork gives the rows it copies its own `sessionId`, a new
+  `uuid` and, for the last one, a new time. This is pinned to `fork_session` of
+  the public Agent SDK 0.2.204.
 - **Codex:** copied turns are skipped and counted. Codex gives the copied lines
   the time of the fork, so only the rollout of the original thread has their
   real time. The copy starts at a `session_meta` of another thread. It ends at

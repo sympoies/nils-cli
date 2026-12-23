@@ -260,7 +260,9 @@ fn effort(value: &Value) -> Option<String> {
 }
 
 /// The row's own non-empty `sessionId`; a row that does not state one is not
-/// attributed to any session.
+/// attributed to any session. Neither is a row with `forkedFrom`: the fork that
+/// copied it put its own `sessionId` in it.
 fn stated_session(row: &Value) -> Option<&str> {
-    row["sessionId"].as_str().filter(|id| !id.is_empty())
+    let id = row["sessionId"].as_str().filter(|id| !id.is_empty());
+    id.filter(|_| row["forkedFrom"].is_null())
 }

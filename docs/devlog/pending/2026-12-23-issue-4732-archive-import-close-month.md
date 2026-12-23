@@ -14,9 +14,9 @@
 - An agy turn is keyed by the conversation id and the step index of its input,
   because two turns can have the same prompt. Live agy capture must use the
   same key.
-- Codex copies the parent history into the fork of an older thread and gives
-  the copied lines the time of the fork. The importer stores only the own turns
-  of a fork and counts the copied ones.
+- A fork copies the history of its parent. Codex gives the copied lines the
+  time of the fork, and Claude gives them the session id of the fork. The
+  importer stores only the own turns of a fork and counts the copied ones.
 
 ### Evidence
 

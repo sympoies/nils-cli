@@ -239,7 +239,7 @@ the session records name. It never changes a provider file.
 - The result counts rows as `written`, `skipped` (already in the archive) and
   `unowned` for each role, harness and month. `unowned_transcripts` counts
   files by conversation, and `unattributed` counts copied rows whose original
-  session is unknown, and the turns that a Codex fork copied. The [source switches](../agent-memory/docs/specs/conversation-archive-v1.md#switches)
+  session is unknown, and those that a fork copied. The [source switches](../agent-memory/docs/specs/conversation-archive-v1.md#switches)
   apply, and rows of a disabled source are not counted.
 - A repeat writes only what is missing, so the command is safe during live
   capture. If a session record, a transcript or a month cannot be read or
