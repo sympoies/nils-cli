@@ -14,7 +14,13 @@ use super::{capture_styled, drafts, send_submit};
 use crate::{CliContext, CliError, SessionRecord, activity, session_dir};
 
 impl super::Admission<'_> {
-    pub(crate) fn send_key(&self, key: crate::SpecialKey) -> Result<(), CliError> {
+    /// `dispatching` runs after the last admission check and right before tmux
+    /// can receive the key, so a refusal here proves that the key was not sent.
+    pub(crate) fn send_key(
+        &self,
+        key: crate::SpecialKey,
+        dispatching: impl FnOnce(),
+    ) -> Result<(), CliError> {
         let target = format!("{}:0.0", self.record.tmux_session);
         let action = || {
             let _permission_admission = crate::cli::permission::input_admission(
@@ -24,6 +30,7 @@ impl super::Admission<'_> {
                 None,
                 &[key],
             )?;
+            dispatching();
             crate::send_tmux_key(self.tmux_bin, &target, key)
         };
         if key == crate::SpecialKey::Enter {

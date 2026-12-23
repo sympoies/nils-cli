@@ -652,7 +652,8 @@ Observation refusals include the failed `guard` and `stage` (`admission`,
 `claimed` for the recheck right after the idempotency claim, or `submit`),
 `atomic: false`, and whether paste preceded the check. Existing
 session/runtime and I/O failure reasons still apply. A nonzero exit after
-claiming must never be treated as permission to resend the same delivery.
+claiming must never be treated as permission to resend the same delivery,
+except under a new key when the details report `not_sent: true` (see below).
 
 A failure while the guarded send checks or presses its Enter adds
 `pasted: true`, `cleared` and `remaining_input` to its details. This includes
@@ -665,6 +666,14 @@ empty input, or the preserved suffix after removing this send's prefix.
 `remaining_input`. `false` means restoration was not verified; the error message explicitly says
 whether the paste remains or the input is uncertain. `cleared` concerns the
 owned paste, so an identical copy typed by the user can remain as their draft.
+
+`not_sent: true` proves that this send pasted the prompt but sent no Enter, and
+that the composer was empty afterwards. A keyed guarded send reports it when the
+last admission check before its first Enter refuses, for example with
+`send-provider-event-pending` because a provider hook is waiting. Its claim then
+reads back as `not_submitted`. The key stays consumed; the caller may deliver the
+same prompt under a new key. The field is absent once an Enter may have reached
+tmux, and absence proves nothing.
 
 During the existing paste-settlement interval, cleanup records whether an
 exact-paste observation preceded the conflict. Without that observation, a
