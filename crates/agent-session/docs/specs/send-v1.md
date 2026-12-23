@@ -36,6 +36,11 @@ before paste, including a plain send or a send carrying only a runtime guard.
 A pre-existing paste placeholder refuses with `observation: "paste-placeholder"`;
 owner input is preserved. Text-only composer editing keeps its existing behavior.
 
+For [structured Claude text](serve-prompt-v1.md), the physical and joined
+captures can each reveal a conflicting edit, including after a blank line.
+A drawn wrap or blank line alone permits the first Enter after empty admission.
+Retry and cleanup still require ownership proof.
+
 After that empty admission, a lone `[Pasted text #N]` or
 `[Pasted text #N +L lines]` belongs only to the current send. Before Enter, the
 send verifies its runtime and the complete logical input: C-a reaches the start,
@@ -594,6 +599,8 @@ included in refusal output. Use `--format json` to consume `error.code` and
 | `send-idempotency-persist-failed` | The claim could not be durably written; no input follows. |
 | `send-invalid-idempotency-key` | The key is outside the documented length bound. |
 | `send-native-command-unsupported` | The native continuation profile cannot execute this slash command; no input follows. |
+| `agy-login-expired` | Renew the access-only login before sending. The bridge wrote no prompt. |
+| `agy-no-provider-work` | The ACP turn ended without agent work, including an executor login error alone. The key stays consumed. Inspect the recipient before requesting another turn. |
 | `send-native-unconfirmed` | Native dispatch or subsequent exact-input confirmation is uncertain; the key is retained. |
 | `send-submit-stuck` | Text remains after at most two guarded Enter presses; the claim is retained. |
 | `send-submit-unconfirmed` | Pane observations cannot prove submission; the claim is retained. |

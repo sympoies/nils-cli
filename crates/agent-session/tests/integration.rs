@@ -21,6 +21,8 @@ mod cli_launch_env;
 mod codex_notify;
 #[path = "integration/codex_resume_identity.rs"]
 mod codex_resume_identity;
+#[path = "integration/conversation_archive.rs"]
+mod conversation_archive;
 #[path = "integration/coordination.rs"]
 mod coordination;
 #[path = "integration/coordination_server.rs"]

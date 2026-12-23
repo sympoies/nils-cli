@@ -50,10 +50,13 @@ fn policy_registering_codex_interrupt_activity_validates() {
 }
 
 #[test]
-fn interrupt_is_codex_only_and_cannot_carry_context_or_block() {
+fn interrupt_cannot_carry_context_or_block() {
     for (products, capability, code) in [
-        // Claude has no Interrupt event.
-        (r#""claude""#, ACTIVITY, "policy-event-unsupported"),
+        (
+            r#""claude""#,
+            r#"{ id = "decision.block.v1", reason_code = "x-blocked", message = "blocked" }"#,
+            "policy-capability-event-unsupported",
+        ),
         // The upstream output schema only admits `systemMessage`, so a rule
         // that could emit a block or context action is rejected up front.
         (
@@ -189,11 +192,11 @@ fn interrupt_denial_uses_the_upstream_output_shape() {
 }
 
 #[test]
-fn claude_payload_naming_interrupt_is_unsupported() {
+fn claude_still_rejects_codex_only_post_compact() {
     let fixture = Fixture::new(&policy(r#""codex""#, "Interrupt", ACTIVITY));
     let output = fixture.run(
         &["dispatch", "--product", "claude", "--format", "json"],
-        Some(r#"{"hook_event_name":"Interrupt","session_id":"s1","turn_id":"t1"}"#),
+        Some(r#"{"hook_event_name":"PostCompact","session_id":"s1","turn_id":"t1"}"#),
     );
     assert!(output.code != 0);
     assert!(output.stdout_text().contains("provider-event-unsupported"));

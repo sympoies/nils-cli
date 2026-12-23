@@ -42,13 +42,16 @@ impl Confirmation {
 }
 
 /// Nothing reached the provider for `Busy`, `Unavailable` and `TargetChanged`.
-/// `Unconfirmed` may have written the prompt.
+/// NoProviderWork received a terminal response without work. Unconfirmed
+/// may have written the prompt. Neither permits replay.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SendRefusal {
     Busy,
+    LoginExpired,
     TargetChanged,
     Unavailable,
+    NoProviderWork,
     Unconfirmed,
 }
 
@@ -88,7 +91,7 @@ pub(crate) fn readiness(context: &CliContext, record: &SessionRecord) -> Readine
     });
     match view {
         Some(View::Idle) => Readiness::Idle,
-        Some(View::Active) => Readiness::Busy,
+        Some(View::Active | View::Reserved) => Readiness::Busy,
         Some(View::Closed) | None => Readiness::Unobservable,
     }
 }

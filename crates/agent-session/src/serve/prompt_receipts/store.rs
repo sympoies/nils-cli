@@ -31,6 +31,13 @@ pub(super) struct Payload {
 }
 
 impl Payload {
+    pub(super) fn shell(text: &str) -> Self {
+        Self {
+            fingerprint: format!("shell:{}", digest(&text)),
+            boundary: None,
+        }
+    }
+
     pub(super) fn new(text: &str, require_idle: bool, boundary: Option<&str>) -> Self {
         let fingerprint = match boundary {
             Some(token) => digest(&("idle_boundary", text, require_idle, token)),

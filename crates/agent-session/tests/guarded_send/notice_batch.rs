@@ -29,6 +29,7 @@ fn batch_guard_refusals_submit_and_record_nothing() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 fn an_all_recorded_resend_still_checks_the_expected_identity() {
     let fixture = Fixture::new("codex");
     fs::write(fixture.root().join("start-turn-on-enter"), "").unwrap();

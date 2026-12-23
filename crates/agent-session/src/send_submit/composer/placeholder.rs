@@ -28,20 +28,16 @@ fn claude_wrapped_input(pane: &str) -> Option<String> {
     claude_input_rows(pane, true)
 }
 
-/// The logical composer input as the terminal itself joins it: the pane must
-/// be captured with `capture-pane -J`, which rejoins wrapped rows and keeps
-/// the written trailing spaces (`-J` implies `-T`). In a joined capture a
-/// row break is the input's own newline - a soft wrap is already rejoined -
-/// and the spaces a wrap left at a row edge are real input, so no break
-/// evidence has to be inferred from row structure. The region's rows are the
-/// composer's logical rows: the first after its prompt glyph and one
-/// separating space, each continuation after its two-space layout prefix when
-/// Claude draws one. A space before an internal row break is the input's own
-/// and is never trimmed, so a paste that drops it is refused; only trailing
-/// spaces at the very end of the input are Claude's padding and are dropped
-/// (the convention `observe_input` and `composer_holds` already apply). A
-/// blank continuation row or a dialog footer makes the region unreadable.
+/// A blank continuation cannot prove ownership for retry or cleanup.
 pub(crate) fn claude_joined_input(pane: &str) -> Option<String> {
+    let (input, complete) = claude_rendered_input(pane)?;
+    complete.then_some(input)
+}
+
+/// Read the visible rows and whether they are complete enough for an exact
+/// comparison. Even after tmux joins soft wraps, Claude can draw its own
+/// breaks. A blank row makes the layout ambiguous but cannot hide later edits.
+pub(crate) fn claude_rendered_input(pane: &str) -> Option<(String, bool)> {
     let (plain, _) = styled_text(pane)?;
     let lines: Vec<_> = plain.lines().collect();
     let (region, footer) = claude_composer(&lines)?;
@@ -52,6 +48,7 @@ pub(crate) fn claude_joined_input(pane: &str) -> Option<String> {
         return None;
     }
     let mut input = String::new();
+    let mut complete = true;
     for (index, row) in region.iter().enumerate() {
         let content = if index == 0 {
             let after = row.trim_start().strip_prefix('❯')?;
@@ -61,21 +58,17 @@ pub(crate) fn claude_joined_input(pane: &str) -> Option<String> {
         } else {
             row.strip_prefix("  ").unwrap_or(row)
         };
-        if index > 0 && content.trim().is_empty() {
-            return None;
-        }
         if index > 0 {
+            complete &= !content.trim().is_empty();
             input.push('\n');
         }
         input.push_str(content);
     }
-    // Trailing spaces at the very end of the input are Claude's padding, not
-    // input: written padding and typed trailing spaces cannot be told apart,
-    // so - the same convention `observe_input` applies to a single-row composer
-    // and `composer_holds` applies to the paste side - the joined read drops
-    // them. Spaces before an internal row break are the input's own and are
-    // never trimmed, so a paste that drops one is refused.
-    Some(input.trim_end_matches(' ').to_owned())
+    if !complete && input.trim().is_empty() {
+        return None;
+    }
+    // Preserve internal spaces. Only the final row loses end padding.
+    Some((input.trim_end_matches(' ').to_owned(), complete))
 }
 
 fn claude_input_rows(pane: &str, allow_wrapped: bool) -> Option<String> {

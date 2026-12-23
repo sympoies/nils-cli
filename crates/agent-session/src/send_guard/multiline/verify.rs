@@ -58,10 +58,10 @@ pub(crate) fn verify_claude_before_enter(
             .then_some(true)
             .ok_or_else(mismatch);
     }
-    let conflicts = |input: &str, multiple_rows| {
+    let conflicts = |input: &str| {
         !input.is_empty()
             && !composer_holds("claude", input, pasted)
-            && if multiple_rows {
+            && if input.contains('\n') {
                 !could_be_drawn_wrap(input, pasted)
             } else {
                 !composer_holds("claude", input, pasted.trim_end_matches(['\r', '\n']))
@@ -69,15 +69,15 @@ pub(crate) fn verify_claude_before_enter(
     };
     if physical
         .and_then(composer_input)
-        .is_some_and(|(input, multiple_rows)| conflicts(&input, multiple_rows))
+        .is_some_and(|(input, _)| conflicts(&input))
     {
         return Err(mismatch());
     }
-    if let Some((input, multiple_rows)) = joined.and_then(composer_input) {
-        if !input.is_empty() && composer_holds("claude", &input, pasted) {
+    if let Some((input, complete)) = joined.and_then(composer_input) {
+        if complete && !input.is_empty() && composer_holds("claude", &input, pasted) {
             return Ok(true);
         }
-        if conflicts(&input, multiple_rows) {
+        if conflicts(&input) {
             return Err(mismatch());
         }
     }
@@ -94,9 +94,9 @@ pub(crate) fn verify_claude_before_enter(
 
 fn composer_input(pane: &str) -> Option<(String, bool)> {
     match send_submit::direct_composer_observation("claude", pane) {
-        Ok(input) => Some((input, false)),
+        Ok(input) => Some((input, true)),
         Err(send_submit::Unobserved::RegionNotSingleRow) => {
-            send_submit::claude_joined_input(pane).map(|input| (input, true))
+            send_submit::claude_rendered_input(pane)
         }
         Err(_) => None,
     }
@@ -161,4 +161,15 @@ impl crate::send_guard::Admission<'_> {
         self.identity_with(stage, true)?;
         Ok(verified)
     }
+}
+
+#[test]
+fn ambiguous_paragraph_can_veto_but_never_authorize_a_retry() {
+    let pane = "────────────────────\n❯ first\n  \n  second  line\n────────────────────\n";
+    let verify = |text, first| {
+        verify_claude_before_enter(Some(pane), None, text, first, &mut None, |_| unreachable!())
+    };
+    assert!(!verify("first\n\nsecond  line", true).unwrap());
+    assert!(verify("first\n\nsecond  line", false).is_err());
+    assert!(verify("first\n\nsecond line", true).is_err());
 }

@@ -89,6 +89,12 @@ pub(super) enum Request {
         binding: Binding,
         conversation_id: Option<String>,
     },
+    ReserveShell {
+        device: u64,
+        inode: u64,
+        binding: Binding,
+        conversation_id: Option<String>,
+    },
     Send {
         binding: Binding,
         conversation_id: Option<String>,
@@ -293,12 +299,13 @@ pub(super) fn publish(record: &mut SessionRecord, status: &BridgeStatus) -> Resu
         processes: status.processes.clone(),
     };
     let value = serde_json::to_value(published).map_err(|_| invalid_binding())?;
-    record
-        .runtime
-        .as_mut()
-        .ok_or_else(invalid_binding)?
-        .extra
-        .insert(PROCESS_KEY.into(), value);
+    let runtime = record.runtime.as_mut().ok_or_else(invalid_binding)?;
+    runtime.extra.insert(PROCESS_KEY.into(), value);
+    // Advertise only the incarnation that installed the reservation protocol.
+    runtime.extra.insert(
+        super::shell::CAPABILITY.into(),
+        serde_json::json!(status.binding.launch_id),
+    );
     Ok(())
 }
 
@@ -414,6 +421,16 @@ async fn inspect_async(
     let Response::Ready { status } = response else {
         return Err(invalid_binding());
     };
+    verify_status(record, binding, expected_conversation, peer_pid, status)
+}
+
+pub(super) fn verify_status(
+    record: &SessionRecord,
+    binding: Binding,
+    expected_conversation: Option<&str>,
+    peer_pid: Option<libc::pid_t>,
+    status: BridgeStatus,
+) -> Result<BridgeStatus, CliError> {
     if status.binding != binding
         || !protocol::valid_conversation_id(&status.conversation_id)
         || expected_conversation.is_some_and(|id| id != status.conversation_id)
@@ -529,6 +546,11 @@ async fn answer_inner(
         binding,
         conversation_id,
     }
+    | Request::ReserveShell {
+        binding,
+        conversation_id,
+        ..
+    }
     | Request::Send {
         binding,
         conversation_id,
@@ -544,8 +566,23 @@ async fn answer_inner(
             })
             && processes_match(&current, &status.processes)
     });
+    // Keep the bridge alive until this socket has carried a pre-write
+    // refusal. Dropping the sender also releases the waiter on disconnect.
+    let mut send_finished = None;
     let response = match (valid, &request) {
-        (false, Request::Inspect { .. } | Request::Readiness { .. }) => Response::InvalidBinding,
+        (true, Request::ReserveShell { device, inode, .. }) => {
+            // The bridge started in the session workspace. A new directory
+            // at that path must never receive a command for the old one.
+            let cwd = fs::metadata(".").map_err(|_| invalid_binding())?;
+            if (cwd.dev(), cwd.ino()) != (*device, *inode) {
+                return Err(invalid_binding());
+            }
+            return super::shell::hold(&control.view, status, stream).await;
+        }
+        (
+            false,
+            Request::Inspect { .. } | Request::Readiness { .. } | Request::ReserveShell { .. },
+        ) => Response::InvalidBinding,
         (false, Request::Interrupt { .. }) => Response::Refused {
             refusal: Refusal::TargetChanged,
         },
@@ -563,23 +600,27 @@ async fn answer_inner(
                 Response::Readiness { view: *view }
             }),
         (true, Request::Send { text, wait_ms, .. }) => {
-            send_prompt(control, text.clone(), *wait_ms).await
+            let (finished, wait) = oneshot::channel();
+            send_finished = Some(finished);
+            send_prompt(control, text.clone(), *wait_ms, wait).await
         }
     };
-    tokio::time::timeout(
+    let result = tokio::time::timeout(
         CONTROL_TIMEOUT,
         protocol::write_frame(stream.get_mut(), &response),
     )
     .await
     .map_err(|_| unavailable())?
-    .map_err(|_| unavailable())
+    .map_err(|_| unavailable());
+    drop(send_finished);
+    result
 }
 
 /// Dispatch cancellation to the bridge loop, which alone writes to the child.
 async fn interrupt_active(control: &Control) -> Response {
     let view = control.view.lock().map(|view| *view);
     match view {
-        Ok(View::Idle) => {
+        Ok(View::Idle | View::Reserved) => {
             return Response::Interrupted {
                 result: Outcome::NoActiveTurn,
             };
@@ -614,15 +655,24 @@ async fn interrupt_active(control: &Control) -> Response {
 
 /// Hand the prompt to the bridge loop, which alone writes to the child, and
 /// wait for provider evidence attributable to it.
-async fn send_prompt(control: &Control, text: String, wait_ms: u64) -> Response {
+async fn send_prompt(
+    control: &Control,
+    text: String,
+    wait_ms: u64,
+    finished: oneshot::Receiver<()>,
+) -> Response {
     let refused = |refusal| Response::SendRefused { refusal };
     match control.view.lock().map(|view| *view) {
         Ok(View::Idle) => {}
-        Ok(View::Active) => return refused(SendRefusal::Busy),
+        Ok(View::Active | View::Reserved) => return refused(SendRefusal::Busy),
         Ok(View::Closed) | Err(_) => return refused(SendRefusal::Unavailable),
     }
     let (reply, wait) = oneshot::channel();
-    if let Err(error) = control.commands.try_send(Command::Send { text, reply }) {
+    if let Err(error) = control.commands.try_send(Command::Send {
+        text,
+        reply,
+        finished,
+    }) {
         return refused(match error {
             mpsc::error::TrySendError::Full(_) => SendRefusal::Busy,
             mpsc::error::TrySendError::Closed(_) => SendRefusal::Unavailable,

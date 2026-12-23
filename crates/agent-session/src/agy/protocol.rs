@@ -15,6 +15,9 @@ use super::usage::Capture;
 const ACP_VERSION: u64 = 1;
 const FRAME_LIMIT: u64 = 64 * 1024;
 
+mod login;
+pub(super) use login::{Login, expired as login_expired};
+
 pub(super) fn provider_unavailable() -> CliError {
     CliError::runtime(
         "agy-acp-provider-unavailable",
@@ -187,6 +190,18 @@ pub(super) async fn resume(
     if initialize["agentCapabilities"]["loadSession"] != true {
         return Err(super::resume_unsupported());
     }
+    load(input, output, policy, cwd, conversation, model, capture).await
+}
+
+async fn load(
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncBufRead + Unpin),
+    policy: &Policy,
+    cwd: &str,
+    conversation: &str,
+    model: Option<&str>,
+    capture: &Capture,
+) -> Result<Session, CliError> {
     write_request(
         input,
         2,
@@ -577,6 +592,7 @@ pub(super) async fn drain(
     mut initial_prompt: Option<&str>,
     policy: &Policy,
     capture: &Capture,
+    mut login: Option<Login<'_>>,
 ) -> Result<(), CliError> {
     loop {
         let turn = turns.approval_turn();
@@ -632,8 +648,40 @@ pub(super) async fn drain(
                     turns.prompt(input, conversation, text).await?;
                 }
             }
-            Event::Command(command) => {
-                turns.command(input, conversation, command).await?;
+            Event::Command(super::turn::Command::Send {
+                text,
+                reply,
+                finished,
+            }) => {
+                if let Some(login) = login.as_mut()
+                    && turns.idle()
+                {
+                    if reply.is_closed() {
+                        continue;
+                    }
+                    let result = login
+                        .prepare(input, frames, conversation, policy, capture)
+                        .await;
+                    if let Err(error) = result {
+                        if error.code() == "agy-login-expired" {
+                            let _ = reply.send(Err(super::SendRefusal::LoginExpired));
+                            continue;
+                        }
+                        turns.close();
+                        let _ = reply.send(Err(super::SendRefusal::Unavailable));
+                        let _ = tokio::time::timeout(CONTROL_TIMEOUT, finished).await;
+                        return Err(error);
+                    }
+                    if reply.is_closed() {
+                        continue;
+                    }
+                }
+                turns
+                    .send(input, conversation, &text, reply, finished)
+                    .await?;
+            }
+            Event::Command(super::turn::Command::Interrupt(reply)) => {
+                turns.interrupt(input, conversation, reply).await?;
             }
         }
         // A flood of immediately-ready reads must still give the control

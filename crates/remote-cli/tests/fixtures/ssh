@@ -1,5 +1,10 @@
 #!/bin/sh
 set -eu
+# The request that terminates the remote side after a deadline has no stdin.
+cleanup=
+case "$*" in
+  *remote-cli-terminated-*) cleanup=${FAKE_CLEANUP:-run} EXPECT_STDIN_NULL=yes ;;
+esac
 [ "$1" = -T ]
 [ "$2" = -o ]
 [ "$3" = BatchMode=yes ]
@@ -11,6 +16,10 @@ set -eu
 [ "$9" = fixture.invalid ]
 shift 9
 [ "$#" -eq 1 ]
+
+if [ "$cleanup" = refused ]; then
+  exit 255
+fi
 
 if [ "${FAKE_SSH_MODE:-}" = disconnect ]; then
   printf 'partial transport output'
@@ -27,4 +36,20 @@ fi
 
 export HOME="$FIXTURE_REMOTE_HOME" SHELL="$FIXTURE_REMOTE_SHELL"
 cd "$HOME"
-exec /bin/sh -c "$1"
+case "$cleanup" in
+  no-ps) export PATH="$HOME" ;;
+  # A host that hides the processes of other users, init included.
+  hidden)
+    printf '%s\n' '#!/bin/sh' "/bin/ps \"\$@\" | awk '\$1 != 1'" > "$HOME/ps"
+    chmod 700 "$HOME/ps"
+    export PATH="$HOME:$PATH"
+    ;;
+esac
+# Like sshd, run the remote side in its own session: stopping the local ssh
+# process group does not reach it.
+exec /usr/bin/perl -MPOSIX -e '
+  my $pid = fork() // die;
+  if (!$pid) { POSIX::setsid(); exec @ARGV or die }
+  waitpid $pid, 0;
+  exit($? >> 8);
+' /bin/sh -c "$1"

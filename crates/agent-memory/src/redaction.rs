@@ -1,9 +1,11 @@
-#[path = "history_owner_credentials.rs"]
+//! Provider history and archive masking. The owner view keeps paths and URLs
+//! but masks credentials, while the restricted view also removes paths.
+
 mod owner_credentials;
 
 use serde_json::Value;
 
-pub(super) fn redact_value(value: &mut Value, key: Option<&str>) {
+pub fn redact_value(value: &mut Value, key: Option<&str>) {
     if key.is_some_and(sensitive_key) {
         *value = Value::String("[redacted]".to_string());
         return;
@@ -36,7 +38,7 @@ fn key_matches(key: &str, needles: &[&str]) -> bool {
         .any(|needle| normalized.contains(needle) || key.contains(needle))
 }
 
-pub(super) fn appears_path_or_url(value: &str) -> bool {
+pub fn appears_path_or_url(value: &str) -> bool {
     let value = path_or_url_candidate(value);
     path_like_fragment(value) || word_contains_path_or_url(value)
 }
@@ -117,7 +119,7 @@ fn strip_source_location(mut value: &str) -> &str {
     value
 }
 
-pub(super) fn redact_text(value: &str) -> String {
+pub fn redact_text(value: &str) -> String {
     let masked = if path_like_fragment(path_or_url_candidate(value)) {
         "[redacted]".to_string()
     } else {
@@ -137,7 +139,7 @@ pub(super) fn redact_text(value: &str) -> String {
     owner_text(&masked)
 }
 
-pub(super) fn owner_value(value: &mut Value, key: Option<&str>) {
+pub fn owner_value(value: &mut Value, key: Option<&str>) {
     if key.is_some_and(credential_key) {
         *value = Value::String("[redacted]".to_string());
         return;
@@ -177,7 +179,12 @@ fn credential_key(key: &str) -> bool {
 }
 
 // Keep URL spelling and surrounding command text; only credential spans change.
-pub(super) fn owner_text(value: &str) -> String {
+pub fn owner_text(value: &str) -> String {
+    credentials(value).value
+}
+
+pub(crate) fn credentials(value: &str) -> nils_common::redact::RedactedString {
+    let mut replacements = 0;
     let mut rest = value;
     let mut output = String::with_capacity(value.len());
     while let Some(colon) = rest.find(':') {
@@ -210,14 +217,14 @@ pub(super) fn owner_text(value: &str) -> String {
         let url = &rest[..end];
         if let Some(authority) = url.strip_prefix("//") {
             output.push_str("//");
-            output.push_str(&owner_url_tail(authority));
+            output.push_str(&owner_url_tail(authority, &mut replacements));
         } else {
-            let sanitized = owner_url_query(url);
+            let sanitized = owner_url_query(url, &mut replacements);
             // A label or an opaque scheme can precede an authority URL.
             if let Some((prefix, authority)) = sanitized.split_once("://") {
                 output.push_str(prefix);
                 output.push_str("://");
-                output.push_str(&owner_url_tail(authority));
+                output.push_str(&owner_url_tail(authority, &mut replacements));
             } else {
                 output.push_str(&sanitized);
             }
@@ -225,10 +232,15 @@ pub(super) fn owner_text(value: &str) -> String {
         rest = &rest[end..];
     }
     output.push_str(rest);
-    owner_credentials::redact(&owner_relative_queries(&output))
+    let output = owner_relative_queries(&output, &mut replacements);
+    let value = owner_credentials::redact(&output, &mut replacements);
+    nils_common::redact::RedactedString {
+        value,
+        replacements,
+    }
 }
 
-fn owner_relative_queries(value: &str) -> String {
+fn owner_relative_queries(value: &str, replacements: &mut usize) -> String {
     let mut output = String::with_capacity(value.len());
     for segment in value.split_inclusive(char::is_whitespace) {
         let whitespace = segment.find(char::is_whitespace).unwrap_or(segment.len());
@@ -253,7 +265,7 @@ fn owner_relative_queries(value: &str) -> String {
                 }
                 end -= closing.len_utf8();
             }
-            output.push_str(&owner_url_query(&path[..end]));
+            output.push_str(&owner_url_query(&path[..end], replacements));
             output.push_str(&path[end..]);
         } else {
             output.push_str(word);
@@ -263,21 +275,26 @@ fn owner_relative_queries(value: &str) -> String {
     output
 }
 
-fn owner_url_tail(value: &str) -> String {
+fn owner_url_tail(value: &str, replacements: &mut usize) -> String {
     let authority_end = value.find(['/', '?', '#']).unwrap_or(value.len());
     let (authority, suffix) = value.split_at(authority_end);
     let mut output = match authority.rsplit_once('@') {
-        Some((userinfo, host)) => match userinfo.split_once(':') {
-            Some((user, _)) => format!("{user}:[redacted]@{host}"),
-            None => format!("[redacted]@{host}"),
-        },
+        Some((userinfo, host)) => {
+            let (prefix, secret) = userinfo
+                .split_once(':')
+                .map_or(("", userinfo), |(user, secret)| {
+                    (&userinfo[..user.len() + 1], secret)
+                });
+            *replacements += usize::from(secret != "[redacted]");
+            format!("{prefix}[redacted]@{host}")
+        }
         None => authority.to_string(),
     };
-    output.push_str(&owner_url_query(suffix));
+    output.push_str(&owner_url_query(suffix, replacements));
     output
 }
 
-fn owner_url_query(value: &str) -> String {
+fn owner_url_query(value: &str, replacements: &mut usize) -> String {
     let mut output = String::new();
     let Some((path, query)) = value.split_once('?') else {
         output.push_str(value);
@@ -315,6 +332,7 @@ fn owner_url_query(value: &str) -> String {
         if let Some((key, separator)) = assignment.filter(|(key, _)| credential_query_key(key)) {
             output.push_str(key);
             output.push_str(separator);
+            *replacements += usize::from(&pair[key.len() + separator.len()..] != "[redacted]");
             output.push_str("[redacted]");
         } else {
             output.push_str(pair);
@@ -329,7 +347,7 @@ fn owner_url_query(value: &str) -> String {
 
 fn credential_query_key(key: &str) -> bool {
     // Decode names through the existing URL parser, without reserializing the URL.
-    let Ok(url) = reqwest::Url::parse(&format!("https://redaction.invalid/?{key}=")) else {
+    let Ok(url) = url::Url::parse(&format!("https://redaction.invalid/?{key}=")) else {
         return credential_key(key);
     };
     let Some((decoded, _)) = url.query_pairs().next() else {

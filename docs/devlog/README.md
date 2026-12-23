@@ -190,7 +190,3 @@ bullet — is refused by `devlog check` before it can merge or fold.
 ## Pending
 
 <!-- devlog-pending-index -->
-
-- [2026-12-21-agent-session-stopped-boundary-recovery](pending/2026-12-21-agent-session-stopped-boundary-recovery.md)
-- [2026-12-21-issue-4956-agy-launch-tmpdir-isolation](pending/2026-12-21-issue-4956-agy-launch-tmpdir-isolation.md)
-- [2026-12-21-issue-5003-agy-mailbox](pending/2026-12-21-issue-5003-agy-mailbox.md)

@@ -21,6 +21,7 @@ pub(super) async fn dispatch(
                     &context,
                     &candidate,
                     deferral.reason(),
+                    None,
                     COORDINATION_NOTIFICATION_RETRY,
                 )
             })

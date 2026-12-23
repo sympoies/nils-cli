@@ -651,11 +651,12 @@ pub(super) fn transition_attempt_at(
     receipt.attempted_queued_at_epoch = receipt.queued_at_epoch;
     receipt.attempted_at_epoch = now;
     receipt.attempted_at = Some(attempted_at.to_string());
-    receipt.attempted_prompt_format = Some(if candidate.is_text_wake() {
-        "mailbox-text-wake.v1".to_string()
-    } else {
-        notice::FORMAT.to_string()
-    });
+    receipt.attempted_prompt_format =
+        Some(if candidate.is_text_wake() || candidate.is_agy_wake() {
+            "mailbox-text-wake.v1".to_string()
+        } else {
+            notice::FORMAT.to_string()
+        });
     receipt.updated_at_epoch = now;
     receipt.last_reason = Some(REASON_ATTEMPTING.to_string());
     receipt.last_reason_detail = None;
@@ -703,6 +704,7 @@ fn transition_known_failure(
     registry: &mut Registry,
     candidate: &NotificationCandidate,
     reason: &str,
+    detail: Option<&str>,
     retry_at_epoch: i64,
     now: i64,
 ) -> bool {
@@ -716,8 +718,9 @@ fn transition_known_failure(
     receipt.next_attempt_at_epoch = retry_at_epoch.max(now);
     receipt.updated_at_epoch = now;
     receipt.last_reason = Some(safe_reason(reason));
-    receipt.last_reason_detail = None;
-    receipt.record_attempt(candidate.generation, reason, now);
+    let detail = detail.and_then(|value| safe_reason_detail(reason, value));
+    receipt.last_reason_detail = detail.clone();
+    receipt.record_attempt_with_detail(candidate.generation, reason, detail, now);
     true
 }
 
@@ -789,6 +792,7 @@ pub(crate) fn mark_known_failure(
     context: &CliContext,
     candidate: &NotificationCandidate,
     reason: &str,
+    detail: Option<&str>,
     retry_after_seconds: i64,
 ) -> Result<bool, CliError> {
     update_attempt(context, |registry, now| {
@@ -796,6 +800,7 @@ pub(crate) fn mark_known_failure(
             registry,
             candidate,
             reason,
+            detail,
             now.saturating_add(retry_after_seconds.max(0)),
             now,
         )
@@ -1088,6 +1093,7 @@ pub(super) fn safe_reason(reason: &str) -> String {
         | "provider-unsupported"
         | "coordination-disabled"
         | "recipient-unmanaged"
+        | "agy-no-provider-work"
         | "submission-outcome-unknown"
         | "notification-attempt-deadline-exceeded"
         | "recipient-runtime-unavailable"
@@ -1141,6 +1147,7 @@ pub(crate) fn safe_reason_detail(reason: &str, detail: &str) -> Option<String> {
                 | "broker-not-authoritative"
                 | "auth-quarantined"
                 | "restart-fenced"
+                | "wake-deferred"
                 | "clear-fenced"
         )
         .then(|| detail.to_string()),
@@ -1165,6 +1172,9 @@ fn provider_not_ready_detail(detail: &str) -> Option<String> {
             | "notice-recipient-attached"
             | "notice-attachment-unobservable"
             | "notice-coordination-unobservable"
+            | "agy-bridge-unavailable"
+            | "agy-login-expired"
+            | "mailbox-notice-not-ready"
             | "send-identity-mismatch"
             | "send-identity-unobservable"
             | "send-composer-not-empty"
@@ -1634,6 +1644,7 @@ mod tests {
             &mut registry,
             &candidate,
             "recipient-working",
+            None,
             120,
             102
         ));
@@ -1660,6 +1671,7 @@ mod tests {
             &mut registry,
             &candidate,
             "recipient-working",
+            None,
             122,
             122
         ));

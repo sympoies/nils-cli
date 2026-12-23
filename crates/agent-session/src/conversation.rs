@@ -1,4 +1,5 @@
 //! Provider-confirmed conversation transitions, independent of managed runtime identity.
+pub(crate) mod archive;
 mod clear;
 pub(crate) mod clear_card;
 mod native_clear;

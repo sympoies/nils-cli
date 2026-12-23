@@ -12,7 +12,7 @@ use nils_common::cli_contract::{
 };
 use serde::Serialize;
 
-use transport::EndReason;
+use transport::{EndReason, Termination};
 
 const BINARY: &str = "remote-cli";
 const EXAMPLES: &str = r#"Examples:
@@ -187,6 +187,8 @@ struct ResultData<'a> {
     stderr: std::borrow::Cow<'a, str>,
     remote_outcome: RemoteOutcome,
     #[serde(skip_serializing_if = "Option::is_none")]
+    remote_termination: Option<Termination>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     route_alias: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     crew_from: Option<&'a str>,
@@ -213,10 +215,19 @@ impl Failure {
     }
 }
 
-const DEADLINE: Failure = Failure::new(
+const DEADLINE_TERMINATED: Failure = Failure::new(
     124,
     "deadline-exceeded",
-    "OpenSSH exceeded the local deadline; remote outcome is unknown",
+    "OpenSSH exceeded the local deadline; the remote command's process group was terminated and \
+     no remaining descendant was found. \
+     For a long command, pass a larger --timeout <N>, or --timeout 0 from a background job",
+);
+const DEADLINE_UNCONFIRMED: Failure = Failure::new(
+    124,
+    "deadline-exceeded",
+    "OpenSSH exceeded the local deadline; remote termination could not be confirmed, so the \
+     remote command may still be running. Check the host before retrying. \
+     For a long command, pass a larger --timeout <N>, or --timeout 0 from a background job",
 );
 const SSH_TRANSPORT: Failure = Failure::new(
     255,
@@ -239,7 +250,13 @@ fn run(remote: Remote, work: Work<'_>, format: OutputFormat) -> io::Result<i32> 
     };
 
     let (outcome, failure) = match capture.end_reason {
-        EndReason::TimedOut => (RemoteOutcome::Unknown, Some(DEADLINE)),
+        EndReason::TimedOut => (
+            RemoteOutcome::Unknown,
+            Some(match capture.termination {
+                Some(Termination::Confirmed) => DEADLINE_TERMINATED,
+                Some(Termination::Unconfirmed) | None => DEADLINE_UNCONFIRMED,
+            }),
+        ),
         EndReason::Interrupted(signal) => (
             RemoteOutcome::Unknown,
             Some(Failure::new(
@@ -300,6 +317,7 @@ fn run(remote: Remote, work: Work<'_>, format: OutputFormat) -> io::Result<i32> 
             stdout: String::from_utf8_lossy(&capture.stdout),
             stderr: String::from_utf8_lossy(&capture.stderr),
             remote_outcome: outcome,
+            remote_termination: capture.termination,
             route_alias: crew.as_ref().map(|v| v.route.alias.as_str()),
             crew_from: crew.as_ref().map(|v| v.route.from.as_str()),
             inventory_pin: crew.as_ref().map(|v| v.route.inventory_pin.as_str()),

@@ -102,6 +102,21 @@ test-group = "process-capacity"
 filter = 'package(=nils-agent-session) & binary(=guarded_send) & test(/^terminal_wrap::/)'
 threads-required = "num-cpus"
 
+# The lib test binary carries the same hazard: the Claude draft-guard
+# fallback test drives the in-process serve against the modeled tmux Python
+# script, and every coordination drain probes the pane under the production
+# 1 s command timeout and the 15 s guarded hold budget. On a CPU-starved
+# runner an interpreter start can outlast those bounds, the guarded send
+# fails before its claim, and the notification defers as
+# `provider-not-ready` / `notice-attempt-not-admitted`, so the delivery
+# assertion fails intermittently (#4779). The remedy above applies unchanged:
+# the production bounds and the draft-preservation and delivered-once
+# assertions stay as they are, and the test runs with no other test in
+# flight. It spends only a few seconds alone.
+[[profile.ci.overrides]]
+filter = 'package(=nils-agent-session) & binary(=agent_session) & test(=serve::tests::terminal_mailbox::draft_guard::notices::configuration_fallback::claude_configuration_fallback_preserves_drafts_and_delivers_once)'
+threads-required = "num-cpus"
+
 # The longest tests (20-90 s each) start right after the exclusive ones, so
 # they overlap with the short tests instead of forming the tail of the run.
 [[profile.ci.overrides]]

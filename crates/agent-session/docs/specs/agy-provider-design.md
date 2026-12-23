@@ -210,13 +210,21 @@ Requests outside the [approval policy](#approval-policy) receive a one-time
 rejection or cancellation.
 [ACP tool calls and permissions](https://agentclientprotocol.com/protocol/v1/tool-calls).
 
-agy owns its authentication. The integration never reads, copies or logs agy
-credentials or account state, including token files, account files and
-credential-bearing environment values. Take account identity only from a
-verified, read-only agy CLI authentication-status surface, projecting the
-minimum identity needed for the binding. The authentication-status surface
-remains unverified. If unavailable, leave account identity unknown and refuse
-operations that require verified account identity.
+agy owns authentication. For an access-only login, the launcher checks the
+owner-private login file and keeps only the expiry in memory. It never
+copies a credential into a session record or log. Login renewal remains
+external. The expiry does not establish account identity.
+
+Access-only launches additionally require `agy acp --process-per-session`.
+In agy 1.6.2 each worker keeps the login it loaded at startup. Before a
+guarded send or mailbox wake, an idle bridge checks the login again. An
+expired login or one with at most 30 seconds left yields `agy-login-expired`
+before sending the prompt. A changed expiry triggers `session/close` and
+`session/load` for the exact conversation on the same ACP connection. The
+new worker reads the renewed login. The bridge drains history and verifies
+the configured model and default mode before writing the prompt once.
+Access-only sends allow up to five additional seconds for this setup.
+The bridge never replaces an active worker mid-turn or replays a prompt.
 
 Reuse [send](../../src/send.rs), the common part of
 [guarded admission](../../src/send_guard.rs), and the existing attempt receipts
@@ -238,9 +246,17 @@ and structured prompts. The bridge loop is the only writer of the child. It
 opens a turn only while idle, so a concurrent second sender is refused as busy
 before any write, because the provider does not refuse two writers
 (capability inventory row 9). The send is confirmed by the
-first provider work of its turn within the send budget. A refusal before the
-write leaves the claim reusable. A write without that evidence keeps the
-consumed claim and reports `send-native-unconfirmed`.
+first provider work of its turn within the send budget.
+
+A pre-write refusal leaves the claim reusable. A write without evidence keeps the
+consumed claim and reports `send-native-unconfirmed` on timeout or lost
+confirmation. When a correlated terminal response arrives without provider
+work the result is `agy-no-provider-work`. An echo of the user's text, an
+empty text chunk and a stop reason alone cannot confirm submission. agy
+1.6.2 can also emit an expired-login executor error as assistant text and
+then return `end_turn`. The bridge records a failed turn even if earlier
+work already confirmed submission. An error-only turn reports
+`agy-no-provider-work` and keeps the claim.
 
 Route wakes from [mailbox dispatch](../../src/serve/terminal_notification/mailbox_dispatch.rs)
 through the same guarded ACP send. Reuse recipient-incarnation checks,
@@ -249,14 +265,22 @@ coalescing, generation and receipt policies, and the
 Defer while the recipient is busy, needs input or has uncertain readiness.
 Resolve ambiguous dispatches through the claimed generation's receipt.
 
-The wake is the existing one-line text wake, the only wake form agy accepts,
-and it rides the guarded send above: the bridge loop stays the only writer,
-and the idempotency key `mailbox-<incarnation>-<generation>` makes a
-generation wake at most once. A refusal before the write releases the claim
-and defers the generation. A write without provider evidence keeps the
-consumed claim, marks the attempt unknown and is never replayed. The
-recipient reads its inbox with a command the
-[approval policy](#approval-policy) approves during the wake's turn.
+For a dispatched author, the launch prompt starts one turn. After
+`end_turn`, an eligible mailbox generation starts a new `session/prompt`
+with a fresh request ID on the same conversation. The bridge remains the
+only writer. The idempotency key `mailbox-<incarnation>-<generation>`
+allows at most one submission per generation. A proven pre-write refusal
+releases the claim for retry. A write without evidence of work keeps the
+claim as `attempt_unknown` and is never replayed.
+
+The ACP wake names the trusted executable and recipient in both the
+`message inbox` and `message show` commands. Use the inbox IDs to read
+unread bodies, verify sender and scope, continue the authorized assignment
+and reply with the revision from `show`. The [approval policy](#approval-policy)
+applies to every command. Prompt submission, a read revision and a delivery
+handoff are separate observations. The dispatcher should check the receipt
+and outstanding work before requesting another turn. There is no automatic
+loop after a terminal response.
 [Mailbox notification contract](coordination-mailbox-v1.md#notification-ownership).
 
 For cross-machine dispatch, start agy from the dispatcher's authenticated
@@ -388,6 +412,17 @@ operator rule is to restart the session after such a change; the bridge does
 not re-scan per prompt. Names are compared exactly, so a case variant on a
 case-insensitive filesystem is not recognised, and the temporary-directory
 root is lexical and trusts the session's private `TMPDIR`.
+
+## Owner shell execution
+
+A running managed session advertises `agy_shell_v1` in its session capabilities.
+[The dedicated shell route](serve-prompt-v1.md#managed-agy-shell-execution)
+requires an explicit keyed owner request. The daemon runs the command locally.
+The bridge verifies the launch, conversation, processes and workspace identity,
+then reserves its idle state on a private control connection. The same mutex
+admits a prompt or wake. Dropping the connection releases the reservation.
+A closed bridge stays closed. ACP processing continues during execution.
+No shell input enters ACP, the pane, model accounting or provider approvals.
 
 ## Activity, completion and interrupt
 

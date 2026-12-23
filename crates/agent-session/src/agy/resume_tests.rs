@@ -22,9 +22,9 @@ const CANARY: &str = "resume-replay-canary";
 /// A loaded conversation offers one model option to select.
 const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
-if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
+if [ "$*" = "acp --help" ]; then printf '  --stdio  Run over stdio\n  --process-per-session  Separate workers\n'; exit 0; fi
 if [ "$*" = "models" ]; then printf 'fixture-configured\tFixture Configured\n'; exit 0; fi
-[ "$*" = "acp --stdio" ] || exit 10
+case "$*" in "acp --stdio"|"acp --stdio --process-per-session") ;; *) exit 10 ;; esac
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 OTHER=0b6e3c39-5d0e-4c1e-9d0e-6a3c1a2b7f41
 MODES='"modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}'
@@ -36,14 +36,29 @@ while IFS= read -r line; do
   printf '%s\n' "$method" >> methods.log
   case "$method" in
     initialize)
-      caps='{"loadSession":true}'
+      caps='{"loadSession":true,"sessionCapabilities":{"close":{}}}'
       [ -f no-load ] && caps='{}'
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":%s}}\n' "$id" "$caps" ;;
     session/new)
+      worker=original
       new=$SID
       [ -f new-other ] && new=$OTHER
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s",%s}}\n' "$id" "$new" "$MODES" ;;
+    session/close)
+      [ "$sid" = "$SID" ] && [ "$*" = "acp --stdio --process-per-session" ] || exit 12
+      worker=closed
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+    session/prompt)
+      [ "$sid" = "$SID" ] || exit 13
+      if [ -f rotated ] && [ "$worker" != fresh ]; then
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","messageId":"fixture","content":{"type":"text","text":"agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"}}}}\n' "$sid"
+      else
+        printf '%s\n' "$id" >> effects
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}\n' "$sid"
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
     session/load)
+      if [ "$worker" = closed ]; then worker=fresh; fi
       replay=$sid
       [ -f wrong-id ] && replay=$OTHER
       for kind in user_message_chunk agent_message_chunk; do
@@ -124,10 +139,89 @@ fn refusal(result: Result<(), CliError>) -> (String, Value) {
 }
 
 #[test]
+fn start_reports_an_expired_access_only_login_before_spawning_agy() {
+    let h = harness_with(PROVIDER);
+    let login = h
+        .home()
+        .join(".gemini/antigravity-cli/antigravity-oauth-token");
+    crate::write_private_file(
+        &login,
+        br#"{"token":{"access_token":"fixture","expiry":"2000-01-01T00:00:00Z"}}"#,
+    )
+    .unwrap();
+    let err = h.start_idle_outcome(ID).unwrap_err();
+    assert_eq!(err.code(), "agy-login-expired");
+    assert!(!h.root.join("methods.log").exists());
+}
+
+#[test]
+fn refreshed_access_only_login_reloads_before_the_next_prompt() {
+    let h = harness_with(PROVIDER);
+    let login = h
+        .home()
+        .join(".gemini/antigravity-cli/antigravity-oauth-token");
+    let install = |expiry| {
+        let fixture =
+            json!({"token":{"access_token":uuid::Uuid::new_v4().to_string(), "expiry":expiry}});
+        crate::write_private_file(&login, &serde_json::to_vec(&fixture).unwrap()).unwrap();
+    };
+    install("2097-01-01T00:00:00Z");
+    h.start_with(ID, &[]);
+    h.wait_file("effects");
+    let launch = h.wait_phase(ID, "waiting");
+    h.touch("rotated");
+    let key = ["--idempotency-key", "renewed"];
+    install("2000-01-01T00:00:00Z");
+    let err = super::send_tests::send(&h, ID, "next", &key).unwrap_err();
+    assert_eq!(err.code(), "agy-login-expired");
+    assert_eq!(err.details().unwrap()["dispatched"], false);
+    install("2099-01-01T00:00:00Z");
+    super::send_tests::send(&h, ID, "next", &key).unwrap();
+    let finished = h.wait_next_result(ID, &launch);
+    assert_eq!(finished["phase"], "waiting");
+    assert_eq!(finished["last_turn"]["outcome"], "completed");
+    assert_eq!(
+        fs::read_to_string(h.root.join("effects")).unwrap(),
+        "100\n101\n"
+    );
+    assert_eq!(
+        methods(&h),
+        [
+            "initialize",
+            "session/new",
+            "session/set_mode",
+            "session/prompt",
+            "session/close",
+            "session/load",
+            "session/set_mode",
+            "session/prompt"
+        ]
+    );
+    // The next rotation is observed by the mailbox path too. Neither the
+    // replayed history nor the previous worker may confirm the new prompt.
+    install("2100-01-01T00:00:00Z");
+    let candidate = super::wake_tests::queue_wake(&h, ID);
+    assert_eq!(
+        super::wake_tests::wake(&h, ID, &candidate),
+        super::wake::Outcome::Submitted
+    );
+    assert_eq!(
+        fs::read_to_string(h.root.join("effects")).unwrap(),
+        "100\n101\n102\n"
+    );
+    assert!(methods(&h)[8..].iter().map(String::as_str).eq([
+        "session/close",
+        "session/load",
+        "session/set_mode",
+        "session/prompt"
+    ]));
+}
+
+#[test]
 fn named_resume_keeps_the_isolated_account_and_refuses_an_unusable_binding() {
     let provider = PROVIDER.replace(
-        "[ \"$*\" = \"acp --stdio\" ] || exit 10",
-        "[ \"$*\" = \"acp --stdio\" ] || exit 10\nprintf launched > \"$HOME/provider-home\"",
+        "SID=f9bff36a",
+        "printf launched > \"$HOME/provider-home\"\nSID=f9bff36a",
     );
     let h = harness_with(&provider);
     let account_root = h.home().join("accounts");

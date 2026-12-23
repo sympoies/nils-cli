@@ -196,12 +196,16 @@ Supported canonical events are:
   `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `PostCompact`,
   `SubagentStart`, `SubagentStop`, `Stop`, and `Interrupt`.
 - Claude: `SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `PreToolUse`,
-  `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `PermissionDenied`, `Stop`, `StopFailure`,
+  `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `PermissionDenied`, `Stop`, `Interrupt`, `StopFailure`,
   `Notification`, `SubagentStart`, `SubagentStop`, `Elicitation`, and
   `ElicitationResult`.
 - DSH: `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`,
   and `Stop`, normalized respectively from native `tools/pre-execute`,
   `tools/post-execute`, `agent/pre-step`, and `agent/turn-stopping` ingress.
+
+When a Claude adapter supplies `Interrupt`, dispatch records an observed stop.
+The private archive projection uses the supplied final text or an empty answer
+and marks the turn cancelled. No interruption is inferred from a missing hook.
 
 Codex `Interrupt` follows the upstream `interrupt.command.input` schema
 (openai/codex `rust-v0.162.1`; identical at `rust-v0.150.0`, which introduced

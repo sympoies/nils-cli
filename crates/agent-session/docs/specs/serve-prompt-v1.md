@@ -137,7 +137,12 @@ the contract below describes implemented behavior.
 
   After empty admission and a completed Claude text paste, both prompt routes
   inspect the physical and joined composer before Enter. Visible conflicting
-  input or a confirmation control blocks Enter. A lone paste marker must match
+  input or a confirmation control blocks Enter. A paragraph break can obscure
+  row boundaries. Visible edits on either side still block Enter, including
+  changes to spaces inside a row. An ambiguous layout alone cannot authorize
+  a retry or removal of the paste.
+
+  A lone paste marker must match
   the joined read and pass the [ownership proof](send-v1.md#claude-submitted-paste-ownership)
   before each Enter. Mixed, changed or unproven markers block the key. When
   the composer cannot be read and no marker was observed, the first Enter may
@@ -492,6 +497,78 @@ the contract below describes implemented behavior.
   two submissions within one incarnation. Clients MUST NOT automatically replay an arbitrary failed
   terminal send through this route because transport and busy failures can leave provider-delivery
   outcome unknown. Incarnation conflict and outcome-unknown handling retain the rules above.
+
+## Managed agy shell execution
+
+Check each running session's `capabilities` array for `agy_shell_v1`.
+If the array or entry is absent, keep the draft and refuse locally.
+For explicit owner shell input only, use the machine bearer and
+`POST /sessions/{id}/shell/v1` with exactly these fields.
+
+```json
+{
+  "text": "! echo hello",
+  "expected_session_incarnation": "launch-id",
+  "request_id": "shell-attempt-1"
+}
+```
+
+The same receipt key as a prompt binds the canonical session, expected
+incarnation and request ID. Reuse the same key and exact text on a retry.
+Changing the text or switching between shell and prompt with this key returns
+HTTP 409 `request-id-conflict`. Authentication, malformed JSON, extra fields
+and invalid or missing keys fail before a claim. Never retry as a prompt.
+
+The daemon fingerprints the original text and removes the leading `!` and
+one ASCII space. The remaining script must be nonblank. Text is limited to 16 KiB and its JSON string
+to 32 KiB. The server rejects DEL and C0 controls except LF. The fixed shell is
+`/bin/sh -c` with closed input, a cleared environment and `PATH=/usr/bin:/bin`.
+The working directory is the verified session workspace. Commands have the
+local session owner's filesystem permissions. A working directory is not a
+sandbox. The request cannot select a directory, interpreter or environment.
+
+If busy, record input once and wait up to five minutes to run **after the
+active turn**. Each command needs an exclusive idle reservation. No prompt or
+wake may begin during execution. After 30 seconds the daemon kills the process
+group and reaps the child. Authenticated [history](serve-history-v1.md)
+contains separate `shell_command` input and output rows. Input can precede
+output by a turn. Each output stream keeps up to 65,536 Unicode scalars.
+`truncated` indicates a cut stream or timeout. No command text or output
+appears in receipts. A shell request never creates a model turn.
+
+Use `GET /sessions/{id}/prompt/v2/receipts/{request_id}?expected_session_incarnation={launch-id}`
+to recover `data.receipt` after a disconnect or pending response. The receipt
+fields are `session_id`, `session_incarnation`, `request_id`, `outcome` and
+`code`. The POST uses the following outcomes.
+
+| HTTP | Receipt outcome | Meaning |
+| --- | --- | --- |
+| 202 | `pending` | `data.pending: true`, `data.submitted: false`. Poll for the same attempt. |
+| 200 | `command_dispatched` | `data.command_dispatched: true`, `data.submitted: false`. A nonzero exit still counts as dispatch. |
+| 400, 409 or 429 | `refused` | No child started. The reason is in `error.code` and `error.details.receipt.code`. |
+| 500 | `unknown` | `structured-prompt-outcome-unknown`. The key is consumed. Execution may have happened. Check the same receipt again. Never automatically issue a new key. |
+
+Successful and pending POSTs place the receipt in `data.receipt`. Failures
+place it in `error.details.receipt`. Provider messages cannot confirm shell
+execution. A restart abandons a durable wait. Loss of a result after the
+dispatch fence leaves an uncertain claim consumed.
+
+| Refusal code | Reason |
+| --- | --- |
+| `invalid-shell-command` | Missing prefix, empty, unsafe or oversized script (400). |
+| `prompt-attempts-saturated` | Eight active attempts already occupy this session (429). |
+| `session-incarnation-conflict` | Expected launch missing or replaced, or queued binding changed. |
+| `agy-shell-unsupported` | Target lacks a managed agy runtime or conversation. |
+| `agy-shell-input-blocked` | Input, quarantine or restart guard denied the request. |
+| `session-not-running` | The session is stopped. |
+| `agy-shell-unavailable` | Session lock, identity, wait marker or bridge reservation unavailable. |
+| `agy-shell-workspace-unavailable` | Workspace or configuration verification failed. |
+| `agy-shell-history-unavailable` | The private input event could not be recorded. |
+| `agy-shell-wait-timeout` | No exclusive idle slot before the wait deadline. |
+| `prompt-attempt-abandoned` | Restart or interrupted wait prevented dispatch. |
+| `agy-shell-spawn-failed` | The local shell could not start. |
+
+Refusals default to HTTP 409 unless marked otherwise.
 
 ## Idle-ready boundary
 

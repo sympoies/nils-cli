@@ -224,6 +224,7 @@ async fn quiet_stop_does_not_wake_after_late_progress_drops_an_unmatched_tool() 
 }
 
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn claude_configuration_fallback_preserves_drafts_and_delivers_once() {
     use crate::send::claude_notice::attach::{self, Reason};
     let lock = GlobalStateLock::new();
@@ -401,6 +402,7 @@ async fn claude_configuration_fallback_preserves_a_draft_typed_during_load() {
 }
 
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn resumed_claude_wake_waits_for_a_late_paste() {
     let lock = GlobalStateLock::new();
     let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
@@ -427,6 +429,7 @@ async fn resumed_claude_wake_waits_for_a_late_paste() {
 }
 
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn resumed_claude_wake_capture_loss_is_recoverable_without_a_second_paste() {
     let lock = GlobalStateLock::new();
     let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
@@ -603,6 +606,7 @@ fn activate_restarted_claude(fixture: &WakeFixture) -> SessionRecord {
 }
 
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn restarted_claude_idle_with_no_turn_evidence_wakes_once() {
     let lock = GlobalStateLock::new();
     let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");

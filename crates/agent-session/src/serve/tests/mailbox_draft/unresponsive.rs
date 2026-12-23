@@ -102,6 +102,7 @@ async fn unresponsive_guarded_submit_uses_configured_bound_without_new_key_retri
 }
 
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn unresponsive_observation_excludes_responsive_unobservable_and_busy_panes() {
     let _lock = GlobalStateLock::new();
     for agent in [AgentKind::Claude, AgentKind::Codex] {

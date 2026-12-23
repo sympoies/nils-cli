@@ -67,6 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
     steps:
       - name: Checkout release validation gate
@@ -74,13 +75,23 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      # A first macOS attempt cancelled for capacity makes the caller's result
+      # non-success even when its retry and the final gate passed. The script
+      # then reads that gate for this exact run attempt and commit.
       - name: Require authorized full validation
+        uses: actions/github-script@v9
         env:
           AUTHORIZATION: ${{ needs.verify_ci.result }}
           REUSED: ${{ needs.verify_ci.outputs.reused }}
           FALLBACK: ${{ needs.full_validation.result }}
-        run: |
-          node -e 'require("./.github/scripts/release-validation-reuse.cjs").requireReleaseValidation({authorization: process.env.AUTHORIZATION, reused: process.env.REUSED, fallback: process.env.FALLBACK})'
+        with:
+          script: |
+            const { requireReleaseValidation } = require('./.github/scripts/release-validation-reuse.cjs');
+            await requireReleaseValidation({
+              github, context, attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+              authorization: process.env.AUTHORIZATION, reused: process.env.REUSED,
+              fallback: process.env.FALLBACK,
+            });
 
   build:
     name: Build (${{ matrix.target }})

@@ -3,7 +3,7 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `32a4ede28b0b8807fb4d56d40d936105fbe4071aa1140665a4a5d2e31f611006`
+- Cargo.lock SHA256: `348d42684abe0c592da7a1c9c5fd0a1a7a0f8906abef4a08410fd92e40e25feb`
 - Third-party crates (`source != null`): 481
 - Workspace crates (`source == null`, excluded below): 44
 
@@ -180,7 +180,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | crates.io |
 | getrandom | 0.4.4 | MIT OR Apache-2.0 | crates.io |
 | gif | 0.14.2 | MIT OR Apache-2.0 | crates.io |
-| git2 | 0.21.0 | MIT OR Apache-2.0 | crates.io |
+| git2 | 0.22.0 | MIT OR Apache-2.0 | crates.io |
 | graphql-tools | 0.5.15 | MIT | crates.io |
 | harfrust | 0.15.0 | MIT | crates.io |
 | hashbrown | 0.12.3 | MIT OR Apache-2.0 | crates.io |
@@ -250,7 +250,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | kurbo | 0.13.1 | Apache-2.0 OR MIT | crates.io |
 | lazy_static | 1.5.0 | MIT OR Apache-2.0 | crates.io |
 | libc | 0.2.191 | MIT OR Apache-2.0 | crates.io |
-| libgit2-sys | 0.18.8+1.9.7 | MIT OR Apache-2.0 | crates.io |
+| libgit2-sys | 0.19.0+2.0.0 | MIT OR Apache-2.0 | crates.io |
 | libm | 0.2.16 | MIT | crates.io |
 | libz-sys | 1.1.33 | MIT OR Apache-2.0 | crates.io |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | crates.io |
@@ -315,7 +315,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | pem | 3.0.6 | MIT | crates.io |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | crates.io |
 | pico-args | 0.5.0 | MIT | crates.io |
-| pin-project-lite | 0.2.17 | Apache-2.0 OR MIT | crates.io |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | crates.io |
 | piper | 0.2.5 | MIT OR Apache-2.0 | crates.io |
 | pkg-config | 0.3.33 | MIT OR Apache-2.0 | crates.io |
 | png | 0.18.1 | MIT OR Apache-2.0 | crates.io |

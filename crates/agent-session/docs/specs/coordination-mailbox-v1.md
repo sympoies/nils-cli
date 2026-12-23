@@ -487,9 +487,9 @@ input rows.
 
 New durable attempt receipts record `attempted_prompt_format`
 `mailbox-notice.v1` with the exact envelope bytes, or `mailbox-text-wake.v1` for
-the single-line Claude text route. A native notice attempt requires
+the single-line Claude text route or the guarded agy ACP text prompt. A native notice attempt requires
 positive observation to resolve; absence leaves it parked. Text wakes use the
-guarded terminal submission result; an unknown result stays consumed. A receipt
+guarded provider submission result; an unknown result stays consumed. A receipt
 in a retired or unknown format never resolves by observation and never
 authorizes replay.
 
@@ -515,6 +515,22 @@ wakeups race. The controller dispatches distinct recipient generations with
 bounded concurrency so one slow terminal cannot head-of-line block unrelated
 sessions; the per-recipient generation CAS still permits only one side-effect
 owner.
+
+For a same-machine agy recipient, the authenticated original sender can
+inspect `message delivery --session ID --message ID`. Its `wake` field
+contains only `state`, `reason` and nullable `detail` for a matching
+notification. Suppressed mail has no wake. A blocked operation reports
+`recipient-coordination-not-quiescent` and a condition such as
+`active-operation`. A pre-write bridge refusal reports `provider-not-ready`
+with `agy-bridge-unavailable` or `agy-login-expired`. After external login
+renewal the queued generation can wake the same conversation.
+
+A terminal response with no agent work, including an executor login error alone,
+reports `attempt_unknown` and `agy-no-provider-work`. Inspect the recipient
+and outstanding mail before sending any new instruction. Never replay
+an uncertain generation. The outer mailbox state independently records
+whether the body was read. For cross-host lookups see the
+[federated wake status contract](coordination-federation-v1.md#wake-status).
 
 The private persisted receipt retains a content-free compatibility
 `message_id` that encodes only its recipient-key digest and generation. This

@@ -1,6 +1,6 @@
 //! Mailbox wakes for agy go through the guarded bridge send.
 //!
-//! The wake is the body-free text line that names the recipient's own inbox
+//! The wake is the body-free prompt that names the recipient's own inbox
 //! read. It rides the same single-writer bridge path as a standalone send, so
 //! a busy recipient refuses before any write and the idempotency key makes a
 //! generation wake at most once.
@@ -34,7 +34,7 @@ pub(crate) fn begin(
     candidate: &NotificationCandidate,
 ) -> Result<(), CliError> {
     let refused = || CliError::unavailable(NOT_READY, "mailbox notice eligibility changed", None);
-    if !candidate.is_text_wake()
+    if !candidate.is_agy_wake()
         || record.id != candidate.target_session_id
         || record
             .runtime
@@ -82,7 +82,7 @@ pub(crate) fn attempt(
         Outcome::Deferred
     };
     let mut wake = candidate.clone();
-    wake.prompt = wake.text_wake_prompt();
+    wake.prompt = wake.agy_wake_prompt();
     let Some(prompt) = wake.prompt.clone() else {
         return defer("provider-not-ready", Some("notice-runtime-unavailable"));
     };
@@ -123,15 +123,21 @@ pub(crate) fn attempt(
         let _ = crate::coordination::mark_notification_unknown(
             context,
             candidate,
-            "submission-outcome-unknown",
+            if error.code() == "agy-no-provider-work" {
+                "agy-no-provider-work"
+            } else {
+                "submission-outcome-unknown"
+            },
         );
         return Outcome::Retained;
     }
-    let busy = error.code() == "send-session-not-idle";
-    let reason = if busy {
-        "recipient-working"
-    } else {
-        "provider-not-ready"
+    let (reason, detail) = match error.code() {
+        "send-session-not-idle" => ("recipient-working", None),
+        crate::coordination::NOTIFICATION_NOT_QUIESCENT_CODE => (
+            "recipient-coordination-not-quiescent",
+            error.details().and_then(|d| d["condition"].as_str()),
+        ),
+        code => ("provider-not-ready", Some(code)),
     };
     // After a claim nothing reached the provider, so the exact claim is
     // released for a retry; before one, the generation is simply deferred.
@@ -139,14 +145,12 @@ pub(crate) fn attempt(
         context,
         candidate,
         reason,
+        detail,
         retry_after_seconds,
     )
     .unwrap_or(false)
     {
         return Outcome::Deferred;
     }
-    if busy {
-        return defer(reason, None);
-    }
-    defer(reason, Some(error.code()))
+    defer(reason, detail)
 }

@@ -3,6 +3,7 @@ use super::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+pub(super) mod agy_shell;
 mod client_message;
 pub(crate) mod evidence;
 pub(in crate::serve) mod idle_boundary;
@@ -309,9 +310,32 @@ pub(super) async fn submit(
     let Some(request_id) = body.request_id.clone() else {
         return dispatch(state, id, body).await;
     };
-    let context = state.context.clone();
-    let incarnation = body.expected_session_incarnation.clone();
     let payload = store::Payload::new(&body.text, body.require_idle, body.boundary());
+    submit_keyed(
+        state,
+        id,
+        body.expected_session_incarnation.clone(),
+        request_id,
+        payload,
+        Operation::Prompt(body),
+    )
+    .await
+}
+
+enum Operation {
+    Prompt(SubmitBody),
+    Shell(String),
+}
+
+async fn submit_keyed(
+    state: Arc<ServeState>,
+    id: String,
+    incarnation: String,
+    request_id: String,
+    payload: store::Payload,
+    operation: Operation,
+) -> Response {
+    let context = state.context.clone();
     let delivery_kind = payload.delivery_kind();
     let claimed = tokio::task::spawn_blocking(move || {
         // Resolve aliases before deriving the key. Do not fence against the current
@@ -353,8 +377,14 @@ pub(super) async fn submit(
     };
     // The attempt outlives the request: a client that disconnects mid-wait
     // cannot leave a claim without a terminal result.
-    let task = tokio::spawn(run_claimed(state, claim, body, delivery_kind, slot));
-    task.await.unwrap_or_else(|_| join_err())
+    match operation {
+        Operation::Prompt(body) => {
+            tokio::spawn(run_claimed(state, claim, body, delivery_kind, slot))
+                .await
+                .unwrap_or_else(|_| join_err())
+        }
+        Operation::Shell(text) => agy_shell::start(state, claim, text, slot).await,
+    }
 }
 
 async fn run_claimed(
@@ -365,7 +395,7 @@ async fn run_claimed(
     _slot: waiting::Slot,
 ) -> Response {
     let receipt = claim.receipt.clone();
-    let mut attempt = waiting::AttemptGuard::new(&state.context, receipt.clone());
+    let attempt = waiting::AttemptGuard::new(&state.context, receipt.clone());
     let proof = Arc::new(Mutex::new(None));
     let agy_baseline = {
         let (context, receipt) = (state.context.clone(), receipt.clone());
@@ -393,6 +423,15 @@ async fn run_claimed(
                 Some(ConfirmationDiagnostic::NativeInputUnconfirmed);
         }
     }
+    publish(state, claim, result, attempt).await
+}
+
+async fn publish(
+    state: Arc<ServeState>,
+    claim: store::Claim,
+    result: ResultRecord,
+    mut attempt: waiting::AttemptGuard,
+) -> Response {
     let persisted = result.clone();
     let published = tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await;
     match published {

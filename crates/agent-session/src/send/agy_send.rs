@@ -37,6 +37,8 @@ pub(super) fn deliver(
     let preflight = |result| reply_delivery::checked(context, &record, &args.guards, lock, result);
     admission.check_key()?;
     preflight(admission.check(None, "admission"))?;
+    let reload_budget = agy::reload_budget(context, &record)
+        .map_err(|error| refused(&record, error.code(), "admission", false))?;
     let mut delivery = admission.claim_key()?;
     preflight(admission.check(None, "claimed"))?;
     let mut prepared = false;
@@ -47,7 +49,8 @@ pub(super) fn deliver(
     let wait = admission
         .deadline
         .saturating_duration_since(Instant::now())
-        .min(evidence_budget);
+        .min(evidence_budget)
+        + reload_budget;
     match agy::dispatch_prompt(context, &record, &text, wait) {
         Ok(confirmation) => {
             delivery.submitted();
@@ -74,12 +77,21 @@ pub(super) fn deliver(
             })
         }
         // The bridge wrote nothing: the claim stays reusable.
+        Err(SendRefusal::LoginExpired) => {
+            Err(refused(&record, "agy-login-expired", "claimed", false))
+        }
         Err(SendRefusal::Busy) => Err(refused(&record, "send-session-not-idle", "claimed", false)),
         Err(SendRefusal::TargetChanged) => {
             Err(refused(&record, "send-identity-mismatch", "claimed", false))
         }
         Err(SendRefusal::Unavailable) => {
             Err(refused(&record, "agy-bridge-unavailable", "claimed", false))
+        }
+        // A terminal response proves the prompt reached the provider.
+        // Keep the claim even if the turn produced no agent work.
+        Err(SendRefusal::NoProviderWork) => {
+            delivery.dispatch();
+            Err(refused(&record, "agy-no-provider-work", "submit", true))
         }
         // The prompt may be in the provider; the consumed claim stays.
         Err(SendRefusal::Unconfirmed) => {
