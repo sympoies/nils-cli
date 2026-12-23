@@ -5,7 +5,7 @@
 
 - A delete, archive, clear, account switch or `resume-move stop` first runs
   `archive reconcile` for that session. It waits at most five seconds and then
-  continues in any case.
+  continues in any case. It is off unless `reconcile_minutes` is above 0.
 - The lifecycle journal has the outcome in an `archive-reconcile` row.
 - A delete leaves a private note with the names of the conversations, so a later
   run still knows which role and session own the transcripts.

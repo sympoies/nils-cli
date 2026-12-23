@@ -358,7 +358,8 @@ before the `archive import` of that host is approved and done.
 
 The same run, for one session, comes before these changes of a session whose role
 is on the list: delete, archive, clear, account switch and `resume-move stop`,
-from the CLI and from `serve`.
+from the CLI and from `serve`. It is off unless `reconcile_minutes` is above 0,
+because it also stores the old turns of the session.
 
 - The change waits for the run at most five seconds and then continues in any
   case. A client of `serve` needs a timeout that allows this.
@@ -370,8 +371,9 @@ from the CLI and from `serve`.
   the daemon log, has a warning with the same code. Run
   `agent-session archive reconcile` to see what failed.
 - A delete keeps a private note in `archive-reconcile/deleted/` below the state
-  directory: the role, the session id and the names of the conversations, but no
-  message text. With it, later runs still find the owner of the transcripts. The
+  directory, also while `reconcile_minutes` is 0: the role, the session id and
+  the names of the conversations, but no message text. With it, a later import or
+  reconcile run still finds the owner of the transcripts. The
   first run that stores everything removes the note. After 30 days a run removes
   it in any case and reports a failure.
 - A queued account switch and a delete by cleanup have no run of their own. The

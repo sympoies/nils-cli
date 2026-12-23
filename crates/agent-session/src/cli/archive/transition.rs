@@ -6,7 +6,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{OnceLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use agent_memory::ArchiveConfig;
 
 use super::Session;
 use crate::{CliContext, CliError};
@@ -19,6 +21,11 @@ const LIMIT: Duration = Duration::from_secs(5);
 pub(crate) fn before(context: &CliContext, id: &str, tmux: &Path, caller: &str) {
     // The executable of an in-process test is the test binary.
     if cfg!(test) {
+        return;
+    }
+    // The run stores every old turn of the session, so it needs the same switch
+    // as the periodic run.
+    if ArchiveConfig::from_env().reconcile_minutes == 0 {
         return;
     }
     let Ok(record) = crate::load_session_record(context, id) else {
@@ -52,6 +59,7 @@ fn run(context: &CliContext, id: &str, tmux: &Path) -> Result<(), CliError> {
         )
     };
     let limit = LIMIT.as_secs().to_string();
+    let started = Instant::now();
     let child = command(context, tmux).and_then(|mut command| {
         command
             .args(["--session", id, "--wait", &limit])
@@ -66,8 +74,9 @@ fn run(context: &CliContext, id: &str, tmux: &Path) -> Result<(), CliError> {
     std::thread::spawn(move || done.send(child.wait()));
     match ended.recv_timeout(LIMIT) {
         Ok(Ok(status)) if status.success() => Ok(()),
-        Ok(_) => failed(),
-        Err(_) => error(
+        // A run that only waited for another one ends at the limit too.
+        Ok(_) if started.elapsed() < LIMIT => failed(),
+        _ => error(
             "archive-reconcile-timed-out",
             "the archive run was still active after its time limit",
         ),
