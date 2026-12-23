@@ -50,8 +50,13 @@
   target 12.9 s window with zero overlap against the other 4203 tests. The
   early stops were six distinct unrelated time-tight tests.
 - Counting battery (9 consecutive whole-package runs with nextest
-  --no-fail-fast): in progress on the fix branch at entry time; results are
-  posted to the PR before merge.
+  --no-fail-fast): complete — 9 of 9 green on an 8-thread Linux host (Rust
+  1.99.1; the repository pins 1.100.0, and CI on the PR head covers the
+  pinned version). Every round: 4213 tests run, 4213 passed, 4 skipped, 0
+  failed; the target test passed in all nine rounds (6.7-13.2 s each); round
+  durations 517-554 s. One round had concurrent unrelated test activity from
+  another session on the host and was recorded with its loads; the round was
+  green. No run hit its memory cap. Per-round results are posted to the PR.
 - Local-fast gate (workspace lane): passed on the fix branch - full workspace
   Rust test and doc-test lanes green, test-env isolation guard ok.
 
