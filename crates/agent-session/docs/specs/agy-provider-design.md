@@ -324,10 +324,12 @@ optional `WaitMsBeforeAsync` (nonnegative integer milliseconds),
 agy 1.6.2 adds `NotificationTimeoutSeconds` to a command it expects to run for
 long, such as a test suite. An optional `Cwd` must be an absolute path string
 that resolves inside the workspace or the session's private temporary
-directory. An `args` copy, if present, equals `rawInput`. A missing, empty,
-NUL-bearing or over-8-KiB `CommandLine`, unknown keys, wrong types and invalid
-directories are refused. Approved commands are provider work, not denials.
-Everything else is rejected and counted in `restricted_denial_count`.
+directory.
+
+An `args` copy, if present, equals `rawInput`. A missing, empty, NUL-bearing or
+over-8-KiB `CommandLine`, unknown keys, wrong types and invalid directories are
+refused. Approved commands are provider work, not denials. Everything else is
+rejected and counted in `restricted_denial_count`.
 
 ### Audit record
 
