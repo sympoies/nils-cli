@@ -78,6 +78,27 @@ Empty or unknown names return `400 invalid-query` with the allowed values.
   successful result without windows remains `ok: true` and stale with a fixed `note`. A successful
   no-window result may use the helper's cached fallback; these cached results are stale and their windows
   are hidden because the helper does not expose the cache timestamp.
+
+  When the helper's result has a `limit_resets` object, the entry carries the status of the two Claude
+  limit-reset programs. Without one, all three fields below are omitted.
+
+  - `limit_resets`: `juniper_tide` and `cedar_ember`, each an object or `null`. A missing or malformed
+    program is `null` and does not change the other program, the windows, or `ok`.
+    - `juniper_tide`: `available`, `ineligible_reason`, `resets_per_week`, `next_available_at`, and
+      `weekly_resets_at`.
+    - `cedar_ember`: `available`, `ineligible_reason`, `grants`, `cooldown_until`, and `weekly_resets_at`.
+      Each of at most 16 grants has only `label`, `resets_total`, `resets_left`, `starts_at`, `ends_at`,
+      `clears`, and `usable_now`. `ends_at` is the grant's expiry. A grant without a readable `resets_left`
+      is dropped. Grant ids and `next_grant_id` never cross this boundary.
+    - Times are Unix seconds. A value the helper did not report, or that is not readable, is `null`. An
+      `ineligible_reason` that is not a bounded lowercase token becomes `unknown`.
+  - `limit_resets_stale: true` and `limit_resets_checked_at` (Unix seconds, or `null` when unknown) appear
+    together when the block is older than the entry's own read: the snapshot is served as last-good data, the
+    helper reused an earlier provider response, or the account's refresh failed. Otherwise both are omitted.
+
+  The block has its own age, so it stays, marked stale, when the windows beside it are hidden. An account
+  whose refresh fails keeps the block of the previous snapshot, marked stale, while the provider read that
+  supplied it is less than 600 seconds old at that refresh.
 - Agy contributes one entry per saved profile from `agy-cli diag rate-limits --all --format json`
   (schema `agy-cli.diag.rate-limits.v1`, `command: "diag rate-limits"`, `mode: "all"`) when selected with
   `?providers=agy`, with the same entry and window shape and `label: "Agy"`, `reset_credits: null`.
