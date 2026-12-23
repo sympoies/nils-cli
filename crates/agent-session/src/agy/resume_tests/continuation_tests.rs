@@ -177,20 +177,24 @@ fn prompt_frames_after_turn(h: &Harness) -> Vec<Value> {
     h.wait_phase(ID, "waiting");
     wait_for_admission(h, Readiness::Idle);
     let frames = prompts(h);
+    // Every prompt starts one turn and ends it.
+    wait_projected(h, 2 * frames.len());
+    frames
+}
+
+/// Projection is asynchronous. While it writes a row, admission refuses with
+/// `send-provider-event-pending` instead of reporting the bridge state.
+fn wait_projected(h: &Harness, rows: usize) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while terminal_events(h)
-        .iter()
-        .filter(|(kind, _)| kind != "turn_started")
-        .count()
-        < frames.len()
+    while terminal_events(h).len() < rows
+        || crate::activity::pending::event_pending(&h.context, ID).unwrap()
     {
         assert!(
             Instant::now() < deadline,
-            "the last terminal event was not projected"
+            "turn event {rows} was not projected"
         );
         std::thread::sleep(Duration::from_millis(25));
     }
-    frames
 }
 
 fn terminal_events(h: &Harness) -> Vec<(String, Option<String>)> {
@@ -397,8 +401,10 @@ fn guarded_send_and_wake_defer_through_reload_and_continuation() {
     bridge_entered_reload(&h);
     let candidate = wake_tests::queue_wake(&h, ID);
     let key = ["--idempotency-key", "blocked-during-recovery"];
-    for (gate, prompt_count) in [("reload", 1), ("continuation", 2)] {
+    // The first turn started and failed. The continuation then started.
+    for (gate, prompt_count, rows) in [("reload", 1, 2), ("continuation", 2, 3)] {
         h.wait_file(&format!("{gate}-entered"));
+        wait_projected(&h, rows);
         let err = send_tests::send(&h, ID, "competing prompt", &key).unwrap_err();
         assert_eq!(err.code(), "send-session-not-idle");
         assert_eq!(err.details().unwrap()["submitted"], false);
