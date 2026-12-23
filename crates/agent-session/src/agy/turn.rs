@@ -17,7 +17,7 @@ use tokio::io::AsyncWrite;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::activity::TurnEventKind;
-use crate::activity::agy_turn::{AgyTurn, MAX_DENIALS, Observation};
+use crate::activity::agy_turn::{AgyTurn, FailureCause, MAX_DENIALS, Observation};
 use crate::{CliContext, CliError};
 
 use super::protocol;
@@ -75,7 +75,7 @@ pub(super) type SendReply = oneshot::Sender<Result<Confirmation, SendRefusal>>;
 
 struct Active {
     request: u64,
-    executor_failed: bool,
+    failure: Option<FailureCause>,
     denials: u32,
     open_tools: BTreeSet<String>,
     interrupt: Option<Reply>,
@@ -149,6 +149,7 @@ impl Tracker {
             sequence: self.sequence,
             kind,
             turn,
+            failure: None,
         }
     }
 
@@ -171,7 +172,7 @@ impl Tracker {
         self.next_request += 1;
         self.active = Some(Active {
             request,
-            executor_failed: false,
+            failure: None,
             denials: 0,
             open_tools: BTreeSet::new(),
             interrupt: None,
@@ -313,7 +314,7 @@ impl Tracker {
                     && message.ends_with("oauth2: token expired and refresh token is not set")
             })
         {
-            active.executor_failed = true;
+            active.failure = Some(FailureCause::LoginExpired);
             return None;
         }
         // A provider can echo the user's prompt and immediately end the turn.
@@ -359,7 +360,7 @@ impl Tracker {
         }
         let stop = message["result"]["stopReason"].as_str();
         let (kind, reason, outcome) = match (stop, message.get("error")) {
-            (Some("end_turn"), None) if active.executor_failed => {
+            (Some("end_turn"), None) if active.failure.is_some() => {
                 (TurnEventKind::TurnFailed, "end_turn", Outcome::Failed)
             }
             (Some("end_turn"), None) => {
@@ -380,18 +381,20 @@ impl Tracker {
             }
         };
         let denials = active.denials;
+        let failure = active.failure.filter(|_| reason == "end_turn");
         // A correlated stop settles activity, even when it is the only
         // response. A still-armed sender has seen no provider work.
         if let Some(reply) = self.active.as_mut()?.send.take() {
             let _ = reply.send(Err(SendRefusal::NoProviderWork));
         }
-        let observation = self.observation(
+        let mut observation = self.observation(
             kind,
             AgyTurn {
                 restricted_denial_count: denials,
                 stop_reason: Some(reason.to_string()),
             },
         );
+        observation.failure = failure;
         if let Some(reply) = self.active.take().and_then(|active| active.interrupt) {
             let _ = reply.send(Ok(outcome));
         }

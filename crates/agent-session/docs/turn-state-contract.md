@@ -443,6 +443,11 @@ from the matching response only.
   reason, shows that work was refused.
 - `cancelled` closes the turn with `last_turn.outcome: "interrupted"`; `refusal`,
   `max_tokens` and `max_turn_requests` close it as `failed`.
+- A recognized executor login-expiry message followed by its matching
+  `end_turn` closes the turn as failed. The authoritative agy provider-hook
+  event records `failure_reason: "agy_login_expired"` and the last-turn view
+  exposes the same value as `provider_failure_kind`. Activity retains the
+  fixed reason and the original stop reason.
 - A response with a tool call that has no terminal status, a response with an
   unknown stop reason or JSON-RPC error, an update for another session, a
   response for another request, and provider work or a permission request

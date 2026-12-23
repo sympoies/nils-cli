@@ -172,7 +172,12 @@ fn completion_failure_extra(
             extra.insert("provider_failure_kind".into(), json!("authentication"));
             extra.insert(OAUTH_REVOKED.into(), Value::Bool(true));
         }
-        Some("provider_capacity" | "authentication" | "usage_exhausted") => {
+        Some(
+            "provider_capacity"
+            | "authentication"
+            | "usage_exhausted"
+            | agy_turn::LOGIN_EXPIRED_REASON,
+        ) => {
             extra.insert("provider_failure_kind".into(), json!(reason));
         }
         _ => {

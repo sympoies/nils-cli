@@ -108,6 +108,20 @@ fn expired_executor_message_after_launch_does_not_confirm_submission() {
     assert_eq!(details["submitted"], Value::Null);
     let finished = h.wait_next_result(id, &launch);
     assert_eq!(finished["last_turn"]["outcome"], "failed");
+    let journal =
+        fs::read_to_string(crate::session_dir(&h.context, id).join("activity.journal.jsonl"))
+            .unwrap();
+    let failure = journal
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|row| row["event"]["kind"] == "turn_failed")
+        .unwrap();
+    assert_eq!(failure["event"]["failure_reason"], "agy_login_expired");
+    assert_eq!(finished["last_turn"]["stop_reason"], "end_turn");
+    assert_eq!(
+        finished["last_turn"]["provider_failure_kind"],
+        "agy_login_expired"
+    );
     assert!(send(&h, id, "follow-up", &key).is_err());
     assert_eq!(prompts(&h), 2);
 }

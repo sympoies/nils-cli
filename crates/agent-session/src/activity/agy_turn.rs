@@ -2,13 +2,26 @@
 //!
 //! The bridge correlates one `session/prompt` request with its terminal
 //! response and counts the bridge's permission denials for that request. Only
-//! the count and a fixed stop-reason vocabulary enter activity; prompts,
-//! responses, tool inputs and provider identifiers never do.
+//! the count and fixed stop and failure reasons enter activity.
 
 use super::*;
 
 /// The largest denial count the view reports. Larger counts saturate.
 pub(crate) const MAX_DENIALS: u32 = 9_999;
+pub(crate) const LOGIN_EXPIRED_REASON: &str = "agy_login_expired";
+
+#[derive(Clone, Copy)]
+pub(crate) enum FailureCause {
+    LoginExpired,
+}
+
+impl FailureCause {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::LoginExpired => LOGIN_EXPIRED_REASON,
+        }
+    }
+}
 
 const STOP_REASONS: [&str; 5] = [
     "end_turn",
@@ -91,6 +104,7 @@ pub(crate) struct Observation {
     pub(crate) sequence: u64,
     pub(crate) kind: TurnEventKind,
     pub(crate) turn: AgyTurn,
+    pub(crate) failure: Option<FailureCause>,
 }
 
 /// Report one correlated bridge observation for the bound conversation.
@@ -106,11 +120,12 @@ pub(crate) fn ingest(
         sequence,
         kind,
         turn,
+        failure,
     } = observation;
     let terminal = turn.stop_reason.as_deref();
     let failure_reason = match (&kind, terminal) {
         (TurnEventKind::TurnFailed, Some("max_tokens")) => Some("max_output_tokens"),
-        (TurnEventKind::TurnFailed, _) => Some("unknown"),
+        (TurnEventKind::TurnFailed, _) => Some(failure.map_or("unknown", FailureCause::reason)),
         _ => None,
     };
     let confidence = if terminal.is_some() {
