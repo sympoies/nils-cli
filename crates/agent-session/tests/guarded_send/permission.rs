@@ -440,21 +440,7 @@ fn claude_permission_pending_ingress_refuses_terminal_answers() {
 #[test]
 fn claude_permission_ingress_cannot_overtake_a_guarded_paste() {
     let f = Fixture::new("claude");
-    let model = f.root().join("tmux-model");
-    let script = fs::read_to_string(&model).unwrap().replace(
-        "elif command == 'paste-buffer':",
-        r#"elif command == 'paste-buffer':
-    import fcntl
-    with (root / 'state/sessions/guarded/.activity-ingress.lock').open('a+') as ingress:
-        try:
-            fcntl.flock(ingress, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            pass
-        else:
-            (root / 'ingress-overtook-paste').touch()
-"#,
-    );
-    fs::write(model, script).unwrap();
+    fs::write(f.root().join("probe-ingress-on-paste"), "").unwrap();
     let output = f.send(&["--require-idle", "--require-empty-composer"]);
     assert_eq!(output.code, 0, "{}", output.stdout_text());
     assert!(

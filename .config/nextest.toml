@@ -89,17 +89,32 @@ filter = 'package(nils-agent-hook) & test(enforce_valid_read_only_bypasses_only_
 test-group = "process-capacity"
 
 # The guarded-send terminal-wrap tests drive the real `agent-session` binary
-# against a modeled tmux that is a Python script, so one send spawns dozens of
-# short-lived interpreters. Each pane read is bounded by the production 1 s
-# command timeout and each send by its production observation budget; both stay
-# unchanged. On a CPU-starved runner an interpreter start can outlast those
-# bounds, and the send fails with `send-guard-observation-timeout` or
-# `capture-failed` (#4704). A retry does not help once the whole queue is that
-# loaded, and a serial group does not either: the contention comes from the rest
-# of the suite, not from these tests. Reserve every test slot instead, so each
-# of them runs with no other test in flight. They take about a minute in total.
+# against a modeled tmux, so one send starts one short-lived process per tmux
+# command. Each pane read is bounded by the production 1 s command timeout and
+# each send by its production observation budget; both stay unchanged. On a
+# CPU-starved runner process starts can outlast those bounds, and the send fails
+# with `send-guard-observation-timeout` or `capture-failed` (#4704). A retry does
+# not help once the whole queue is that loaded, and a serial group does not
+# either: the contention comes from the rest of the suite, not from these tests.
+# Reserve every test slot instead, so each of them runs with no other test in
+# flight.
 [[profile.ci.overrides]]
 filter = 'package(=nils-agent-session) & binary(=guarded_send) & test(/^terminal_wrap::/)'
+threads-required = "num-cpus"
+
+# The lib test binary carries the same hazard: the Claude draft-guard
+# fallback test drives the in-process serve against the modeled tmux Python
+# script, and every coordination drain probes the pane under the production
+# 1 s command timeout and the 15 s guarded hold budget. On a CPU-starved
+# runner an interpreter start can outlast those bounds, the guarded send
+# fails before its claim, and the notification defers as
+# `provider-not-ready` / `notice-attempt-not-admitted`, so the delivery
+# assertion fails intermittently (#4779). The remedy above applies unchanged:
+# the production bounds and the draft-preservation and delivered-once
+# assertions stay as they are, and the test runs with no other test in
+# flight. It spends only a few seconds alone.
+[[profile.ci.overrides]]
+filter = 'package(=nils-agent-session) & binary(=agent_session) & test(=serve::tests::terminal_mailbox::draft_guard::notices::configuration_fallback::claude_configuration_fallback_preserves_drafts_and_delivers_once)'
 threads-required = "num-cpus"
 
 # The longest tests (20-90 s each) start right after the exclusive ones, so

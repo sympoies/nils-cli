@@ -190,3 +190,9 @@ bullet — is refused by `devlog check` before it can merge or fold.
 ## Pending
 
 <!-- devlog-pending-index -->
+
+- [2026-12-23-4779-draft-guard-exclusive-nextest](pending/2026-12-23-4779-draft-guard-exclusive-nextest.md)
+- [2026-12-23-agy-refused-shapes-5109](pending/2026-12-23-agy-refused-shapes-5109.md)
+- [2026-12-23-issue-4730-archive-roles](pending/2026-12-23-issue-4730-archive-roles.md)
+- [2026-12-23-issue-4852-compiled-guarded-send-tmux-model](pending/2026-12-23-issue-4852-compiled-guarded-send-tmux-model.md)
+- [2026-12-23-release-tag-macos-retry-5100](pending/2026-12-23-release-tag-macos-retry-5100.md)
