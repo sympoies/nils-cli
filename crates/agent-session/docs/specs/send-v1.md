@@ -667,13 +667,18 @@ empty input, or the preserved suffix after removing this send's prefix.
 whether the paste remains or the input is uncertain. `cleared` concerns the
 owned paste, so an identical copy typed by the user can remain as their draft.
 
-`not_sent: true` proves that this send pasted the prompt but sent no Enter, and
-that the composer was empty afterwards. A keyed guarded send reports it when the
-last admission check before its first Enter refuses, for example with
-`send-provider-event-pending` because a provider hook is waiting. Its claim then
-reads back as `not_submitted`. The key stays consumed; the caller may deliver the
-same prompt under a new key. The field is absent once an Enter may have reached
-tmux, and absence proves nothing.
+`paste_removed: true` means that this cleanup read the pasted text and deleted
+it. `cleared: true` with `paste_removed: false` means that the composer was
+already empty, so somebody at the terminal may have submitted the prompt.
+
+`not_sent: true` means that this send sent no Enter and removed its own paste. A
+keyed guarded send reports it when the last admission check before its first
+Enter refuses, for example with `send-provider-event-pending` because a provider
+hook is waiting. Its claim then reads back as `not_submitted`. The key stays
+consumed; the caller may deliver the same prompt under a new key. Without this
+proof, or once an Enter may have reached tmux, the field is absent and the claim
+reads back as `unknown`. One race remains: a person can press Enter between the
+cleanup's last read and its delete keys.
 
 During the existing paste-settlement interval, cleanup records whether an
 exact-paste observation preceded the conflict. Without that observation, a

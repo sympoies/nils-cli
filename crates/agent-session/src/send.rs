@@ -962,7 +962,8 @@ fn guarded(
                 manual_input.arm(context, &record)?;
                 admission.check(None, "submit")?;
                 prepare_guarded_input(context, &mut record, submits, &mut input_prepared)?;
-                admission.send_key(SpecialKey::Enter, || delivery.dispatch())?;
+                delivery.dispatch();
+                admission.send_key(SpecialKey::Enter, || {})?;
             }
             for key in &args.keys {
                 if *key == SpecialKey::Enter {
@@ -970,7 +971,8 @@ fn guarded(
                 }
                 admission.check(literal, "submit")?;
                 prepare_guarded_input(context, &mut record, submits, &mut input_prepared)?;
-                admission.send_key(*key, || delivery.dispatch())?;
+                delivery.dispatch();
+                admission.send_key(*key, || {})?;
             }
             Ok(None)
         }
@@ -984,10 +986,12 @@ fn guarded(
                 observed_paste,
                 owned_placeholder.as_deref(),
             );
-            if (enter_refused || (args.guards.claude_structured_prompt && first_enter))
+            let proven = (enter_refused || (args.guards.claude_structured_prompt && first_enter))
                 && args.keys == [SpecialKey::Enter]
-            {
-                send_guard::placeholder::mark_cleared_before_enter(&mut error);
+                && send_guard::placeholder::mark_cleared_before_enter(&mut error);
+            if enter_refused && !proven {
+                // Somebody at the terminal may have submitted the prompt.
+                delivery.dispatch();
             }
             return Err(error);
         }

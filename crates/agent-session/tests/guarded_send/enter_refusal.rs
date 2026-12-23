@@ -40,17 +40,19 @@ fn send_with_hook_when(fixture: &Fixture, key: &str, ready: fn(&Fixture) -> bool
     })
 }
 
+fn pasted(fixture: &Fixture) -> bool {
+    // The model can be writing the last row, so skip an incomplete one.
+    fs::read_to_string(fixture.root().join("calls"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Vec<String>>(line).ok())
+        .any(|call| call[0] == "paste-buffer")
+}
+
 #[test]
 fn hook_event_before_the_first_enter_reports_the_prompt_as_not_sent() {
     let fixture = Fixture::new("claude");
-    let output = send_with_hook_when(&fixture, "refused", |fixture| {
-        // The model can be writing the last row, so skip an incomplete one.
-        fs::read_to_string(fixture.root().join("calls"))
-            .unwrap()
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Vec<String>>(line).ok())
-            .any(|call| call[0] == "paste-buffer")
-    });
+    let output = send_with_hook_when(&fixture, "refused", pasted);
     let value = fixture.refused(&output, "send-provider-event-pending");
     assert!(
         fixture
@@ -98,4 +100,48 @@ fn hook_event_before_a_retry_enter_leaves_the_outcome_unknown() {
         "{value}"
     );
     assert_eq!(status(&fixture, "uncertain")["outcome"], "unknown");
+}
+
+fn assert_unproven(fixture: &Fixture, output: &CmdOutput, key: &str) {
+    let value = fixture.refused(output, "send-provider-event-pending");
+    let details = &value["error"]["details"];
+    assert!(details.get("not_sent").is_none(), "{value}");
+    assert_eq!(status(fixture, key)["outcome"], "unknown");
+    assert_eq!(details["paste_removed"], false, "{value}");
+}
+
+#[test]
+fn enter_from_the_terminal_leaves_the_outcome_unknown() {
+    let fixture = Fixture::new("claude");
+    // Somebody presses Enter right after the last composer check. The hook of
+    // that prompt then refuses the send, whose cleanup finds an empty composer.
+    fixture.wrap_tmux(
+        r#"#!/bin/sh
+root=${0%/*}
+"$root/tmux-model" "$@"
+code=$?
+if [ "$1" = capture-pane ] && grep -q paste-buffer "$root/calls"; then
+    echo capture >> "$root/captures"
+    if [ "$(wc -l < "$root/captures")" -eq 3 ]; then
+        "$root/tmux-model" send-keys -t %42 Enter
+        sleep 0.3
+    fi
+fi
+exit "$code"
+"#,
+    );
+    let output = send_with_hook_when(&fixture, "terminal", |fixture| {
+        fixture.root().join("submissions").exists()
+    });
+    assert!(fixture.root().join("submissions").exists());
+    assert_unproven(&fixture, &output, "terminal");
+}
+
+#[test]
+fn paste_that_cannot_be_removed_leaves_the_outcome_unknown() {
+    let fixture = Fixture::new("claude");
+    fs::write(fixture.root().join("backspace-ignored"), "").unwrap();
+    let output = send_with_hook_when(&fixture, "stuck", pasted);
+    assert_unproven(&fixture, &output, "stuck");
+    assert!(!fixture.root().join("submissions").exists());
 }
