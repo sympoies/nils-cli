@@ -177,7 +177,7 @@ impl Host {
         run_resolved("agent-session", &full, &self.options().with_envs(envs))
     }
 
-    fn import(&self, args: &[&str]) -> Value {
+    pub(super) fn import(&self, args: &[&str]) -> Value {
         let mut full = vec!["import", "--since", "2026-12-01"];
         full.extend_from_slice(args);
         succeeded(&self.run_with(&full, &[]))

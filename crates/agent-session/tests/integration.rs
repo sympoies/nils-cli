@@ -5,6 +5,8 @@ mod serve_fixture;
 mod activity_setup;
 #[path = "integration/admission.rs"]
 mod admission;
+#[path = "integration/archive_codex_files.rs"]
+mod archive_codex_files;
 #[path = "integration/archive_commands.rs"]
 mod archive_commands;
 #[path = "integration/archive_reconcile.rs"]
