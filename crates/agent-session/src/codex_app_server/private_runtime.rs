@@ -1,5 +1,6 @@
 //! Private runtime directory and per-incarnation socket namespace.
 use super::*;
+use std::os::unix::fs::DirBuilderExt;
 
 pub(crate) fn runtime_namespace(
     context: &CliContext,
@@ -57,14 +58,10 @@ pub(crate) fn private_runtime_dir(state_dir: &Path) -> Result<PathBuf, CliError>
     let runtime_root = crate::codex_runtime_dir::runtime_root(state_dir)?;
     validate_private_runtime_dir(&runtime_root)?;
     let dir = runtime_root.join("agent-session");
-    match fs::create_dir(&dir) {
-        Ok(()) => fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|err| {
-            CliError::runtime(
-                "codex-app-server-runtime-dir-unavailable",
-                format!("failed to secure the Codex app-server runtime directory: {err}"),
-                None,
-            )
-        })?,
+    // The mode is set at creation, because another first use can check the
+    // directory at once.
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(err) => {
             return Err(CliError::runtime(
