@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use nils_test_support::cmd::{CmdOutput, run_resolved};
@@ -208,7 +209,7 @@ fn a_deleted_session_leaves_a_private_note_until_its_turns_are_stored() {
     let lock = hold_run(&host);
     assert_outcome(&transition(&host, &["delete", "one"]), "");
     assert!(!host.session_dir("one").exists());
-    let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     let notes = tree(&host.path(NOTES));
     assert_eq!(notes.len(), 1);
     let (path, bytes) = notes.first_key_value().unwrap();
@@ -229,6 +230,15 @@ fn a_deleted_session_leaves_a_private_note_until_its_turns_are_stored() {
     assert_eq!(tree(&host.path(NOTES)).len(), 0);
 }
 
+/// Move the delete of a note to 30 days and one hour ago.
+fn age_note(host: &Host, name: &Path) {
+    let path = host.path(NOTES).join(name);
+    let mut note: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let old = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24 * 30 + 1);
+    note["deleted_at"] = old.to_string().into();
+    fs::write(path, note.to_string()).unwrap();
+}
+
 #[test]
 fn a_note_survives_an_incomplete_run_and_expires_after_30_days() {
     let host = stopped();
@@ -244,14 +254,28 @@ fn a_note_survives_an_incomplete_run_and_expires_after_30_days() {
     let notes = tree(&host.path(NOTES));
     assert_eq!(notes.len(), 1);
 
-    let (path, bytes) = notes.first_key_value().unwrap();
-    let mut note: Value = serde_json::from_slice(bytes).unwrap();
-    let old = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24 * 30 + 1);
-    note["deleted_at"] = old.to_string().into();
-    fs::write(host.path(NOTES).join(path), note.to_string()).unwrap();
+    age_note(&host, notes.first_key_value().unwrap().0);
     let failures = failures();
     assert!(failures.to_string().contains("expired"), "{failures}");
     assert_eq!(tree(&host.path(NOTES)).len(), 0);
+}
+
+/// Without a periodic run, no other run removes an old note.
+#[test]
+fn the_daemon_removes_an_expired_note_while_reconcile_is_off() {
+    let host = stopped();
+    host.archived_roles("roles = [\"builder\"]");
+    assert_outcome(&transition(&host, &["delete", "one"]), "");
+    let name = tree(&host.path(NOTES)).into_keys().next().unwrap();
+    let notes = host.path(NOTES);
+    fs::copy(notes.join(&name), notes.join("new.json")).unwrap();
+    age_note(&host, &name);
+
+    let (_daemon, _) = serve(&host, None);
+    eventually("the daemon removes the expired note", || {
+        tree(&notes).into_keys().eq([PathBuf::from("new.json")])
+    });
+    assert_eq!(host.rows().len(), 0);
 }
 
 #[test]
