@@ -120,7 +120,7 @@ and the provider transcript. The provider message id is never an input.
 | Harness | `provider_session_id` live | `provider_session_id` in the transcript | Turn id live | Turn id in the transcript |
 | --- | --- | --- | --- | --- |
 | `claude` | hook `session_id` | the row's own `sessionId` | `UserPromptSubmit`, `Stop`, `Interrupt` carry `prompt_id` | `promptId` on the turn's human user row |
-| `codex` | hook `session_id`, or notify `thread-id` | the thread the turn's `task_started` was recorded in | hook `turn_id`; notify `turn-id` | `turn_id` of the turn's `task_started` and `turn_context` events |
+| `codex` | hook `session_id`, or notify `thread-id` | the thread of the rollout, which its first `session_meta` states | hook `turn_id`; notify `turn-id` | `turn_id` of the turn's `task_started` and `turn_context` events |
 | `agy` | the conversation id | the conversation id, which names the directory that holds the log | must equal the transcript's | the decimal `step_index` of the turn's `USER_INPUT` step |
 
 Live agy capture ([#4731](https://github.com/sympoies/nils-cli/issues/4731))
@@ -149,9 +149,9 @@ answer is keyed to that turn. A prompt that is an agent-session notice is a
 `notice` row, as in live capture.
 
 A human row takes the `promptId` of its own row, or, for a `queued_command`
-attachment, of the nearest preceding human `user` row. A Codex `user_message`
-event is a human row for the turn whose `task_started` precedes it. Each Codex
-notify `input-messages` element is its own human row.
+attachment, of the turn that runs, also when an excluded row started it. A
+Codex `user_message` event is a human row for the turn whose `task_started`
+precedes it. Each Codex notify `input-messages` element is its own human row.
 
 The `final` row of a turn is the last assistant `text` block that follows the
 turn's last human row and precedes the next turn's, never thinking or tool use.
@@ -166,12 +166,19 @@ before the next human step. The step log shape is pinned to agy 1.6.0.
 ### Copied rows after a resume or fork
 
 A transcript that continues or forks another may contain copied earlier rows.
-A copied row keeps its original key: the reconciler uses the row's own
-`sessionId` (Claude) or the thread the turn started in (Codex), never the id of
-the file that holds it. A copied row whose origin the transcript does not state
-is skipped and counted, not guessed. A copied row whose origin conversation
-belongs to another known session keeps that session's role and id. New turns after the resume use the new
-session id live, and the transcript agrees.
+New turns after the resume use the new session id live, and the transcript
+agrees.
+
+- **Claude:** a copied row keeps its original key, from its own `sessionId` and
+  never from the id of the file. It gets the role and id of the known session
+  that owns that conversation. If the row states no `sessionId`, or no known
+  session owns it, the row is skipped and counted, not guessed.
+- **Codex:** copied turns are skipped and counted. Codex gives the copied lines
+  the time of the fork, so only the rollout of the original thread has their
+  real time. The copy starts at a `session_meta` of another thread. It ends at
+  a `thread_settings_applied` event with the `thread_id` of the fork. In a
+  rollout without that event, all turns after the other `session_meta` are
+  skipped and counted. This is pinned to the source of Codex 0.177.3.
 
 ### Fixture findings
 

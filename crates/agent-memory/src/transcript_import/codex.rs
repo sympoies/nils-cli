@@ -6,6 +6,8 @@ use super::{Draft, Row, RowBuilder, known_stop_reason};
 
 struct Turn {
     id: String,
+    /// The thread of the turn. Empty when it is not certain that the turn
+    /// belongs to the thread of the file; such a turn is counted, not stored.
     provider: String,
     model: Option<String>,
     effort: Option<String>,
@@ -15,6 +17,8 @@ struct Turn {
 
 pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut usize) -> Vec<Row> {
     let mut rows = Vec::new();
+    // The thread of the file, and the same while its own turns are read.
+    let mut own = String::new();
     let mut provider = String::new();
     let mut turn: Option<Turn> = None;
     let mut current_file = 0;
@@ -28,6 +32,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
         if file_index != current_file {
             current_file = file_index;
             flush(&mut turn, build, &mut rows);
+            own.clear();
             provider.clear();
         }
         let Ok(row) = serde_json::from_str::<Value>(line) else {
@@ -37,14 +42,27 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
         let payload = &row["payload"];
         match (row["type"].as_str(), payload["type"].as_str()) {
             (Some("session_meta"), _) => {
-                // Invalid metadata clears the thread: later turns are skipped
-                // and counted until a valid thread is stated.
+                // The first thread is that of the file. The metadata of another
+                // one starts the history that a fork copied. Codex gives those
+                // lines the time of the fork, so they are left to the
+                // transcript of the other thread. Invalid metadata also clears
+                // the thread.
                 flush(&mut turn, build, &mut rows);
-                provider = payload["id"]
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-                    .unwrap_or_default()
-                    .to_string();
+                let id = payload["id"].as_str().unwrap_or_default();
+                if own.is_empty() {
+                    own = id.to_string();
+                }
+                provider.clear();
+                if id == own {
+                    provider.push_str(id);
+                }
+            }
+            // A fork writes its settings after the copied history.
+            (Some("event_msg"), Some("thread_settings_applied"))
+                if provider.is_empty() && payload["thread_id"].as_str() == Some(own.as_str()) =>
+            {
+                flush(&mut turn, build, &mut rows);
+                provider.push_str(&own);
             }
             (Some("event_msg"), Some("task_started")) => {
                 flush(&mut turn, build, &mut rows);
@@ -69,6 +87,9 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                 let (Some(turn), Some(text)) = (turn.as_ref(), payload["message"].as_str()) else {
                     continue;
                 };
+                if turn.provider.is_empty() {
+                    continue;
+                }
                 rows.extend(build.build(Draft {
                     cls: "human",
                     ts,
@@ -107,16 +128,12 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
     rows
 }
 
-/// A turn belongs to the thread its `task_started` was recorded in. With no
-/// stated thread it is skipped and counted, never guessed.
+/// A turn whose thread is not certain is counted once and never guessed.
 fn new_turn(id: Option<&str>, provider: &str, unattributed: &mut usize) -> Option<Turn> {
-    let id = id?;
-    if provider.is_empty() {
-        *unattributed += 1;
-        return None;
-    }
+    let id = id?.to_string();
+    *unattributed += usize::from(provider.is_empty());
     Some(Turn {
-        id: id.to_string(),
+        id,
         provider: provider.to_string(),
         model: None,
         effort: None,
@@ -133,7 +150,7 @@ fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Vec<Row>) {
         effort,
         final_text: Some((text, ts)),
         stop_reason,
-    }) = turn.take()
+    }) = turn.take().filter(|turn| !turn.provider.is_empty())
     else {
         return;
     };

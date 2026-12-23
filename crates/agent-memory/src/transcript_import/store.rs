@@ -39,7 +39,7 @@ pub struct Report {
     /// Rows of those transcripts, keyed by `(harness, YYYY-MM)`.
     pub unowned_rows: BTreeMap<(String, String), usize>,
     /// Copied transcript rows whose origin session is not stated, or has no
-    /// known or no single owner.
+    /// known or no single owner, and the turns that a Codex fork copied.
     pub unattributed: usize,
 }
 
