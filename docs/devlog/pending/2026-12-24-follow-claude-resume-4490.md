@@ -32,7 +32,6 @@
   the provider before it noticed that it could not open the conversation again.
   Codex runs its hooks in their own terminal session, so its switch was not
   shown. Both have a test that failed first.
-
 - The review found that a switch was lost when `agent-hook` stopped the helper
   after two seconds, while the helper waited for the record lock. The switch is
   now written before the session scan and the lock.
