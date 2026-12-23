@@ -38,8 +38,8 @@ pub struct Report {
     pub conflicting: usize,
     /// Rows of those transcripts, keyed by `(harness, YYYY-MM)`.
     pub unowned_rows: BTreeMap<(String, String), usize>,
-    /// Copied transcript rows whose origin session is not stated or has no
-    /// single owner.
+    /// Copied transcript rows whose origin session is not stated, or has no
+    /// known or no single owner.
     pub unattributed: usize,
 }
 
@@ -129,11 +129,12 @@ fn run(
                     row.role = crate::row::sanitize_role(&owner.role);
                     row.session_id = owner.session_id.clone();
                 }
-                Ownership::Conflicting => {
+                // The transcript has an owner, so its own turns belong to it.
+                Ownership::Unknown if conversation == source.conversation => {}
+                Ownership::Conflicting | Ownership::Unknown => {
                     report.unattributed += 1;
                     continue;
                 }
-                Ownership::Unknown => {}
             }
             if !options.config.archives(&row.role) {
                 continue;

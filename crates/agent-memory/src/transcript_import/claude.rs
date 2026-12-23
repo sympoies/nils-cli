@@ -77,7 +77,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                     && row["isCompactSummary"].as_bool() != Some(true)
                     && turn
                         .as_ref()
-                        .is_some_and(|turn| !turn.id.is_empty() && turn.id != id)
+                        .is_none_or(|turn| !turn.id.is_empty() && turn.id != id)
                 {
                     flush(&mut turn, build, &mut rows);
                     turn = Some(Turn::new(id));
