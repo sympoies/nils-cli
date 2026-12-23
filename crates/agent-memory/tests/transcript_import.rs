@@ -850,3 +850,26 @@ fn a_codex_fork_that_does_not_mark_its_own_turns_stores_none() {
         assert_eq!(import_codex_fork(false, parent), (vec![], 2), "{parent:?}");
     }
 }
+
+/// A Claude fork gives the copied rows its own `sessionId` and marks them with
+/// `forkedFrom`.
+#[test]
+fn a_claude_fork_keeps_only_its_own_turns() {
+    let copied = |row: String| {
+        let mut row: Value = serde_json::from_str(&row).unwrap();
+        row["forkedFrom"] = serde_json::json!({"sessionId":"origin","messageUuid":"m-1"});
+        row.to_string()
+    };
+    let parsed = parse_claude(&[
+        copied(user_row("fork", "p1", "copied question")),
+        copied(assistant_row(Some("fork"), Some("a1"), "copied answer")),
+        user_row("fork", "p2", "own question"),
+        assistant_row(Some("fork"), Some("a2"), "own answer"),
+    ]);
+    assert_eq!(
+        summary(&parsed.rows),
+        vec![pair("human", "own question"), pair("final", "own answer")]
+    );
+    assert_eq!(parsed.rows[1].id, key("claude", "fork", "p2", "final"));
+    assert_eq!(parsed.unattributed, 1);
+}
