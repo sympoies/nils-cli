@@ -10,7 +10,7 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// Tool kinds decided here. `execute` is decided in `approval`.
 pub(super) const KINDS: &[&str] = &["edit", "delete", "move"];
@@ -42,6 +42,8 @@ pub(super) fn check(params: &Value, roots: &[PathBuf]) -> Result<(), &'static st
 /// observed shape. agy 1.5.32 sends `rawInput` `{Path, Content}` for
 /// `write_file` and `{Path, Target, Replacement}` for `edit_file`, repeats it
 /// as `args`, and names the path again in `locations` and the diff `content`.
+/// For several edits in one call agy 1.6.2 sends `{Path, Edits}` with a list
+/// of `{Target, Replacement}`, and one diff per edit.
 fn request_paths(call: &Value) -> Option<Vec<&str>> {
     let input = call["rawInput"].as_object()?;
     if call
@@ -57,11 +59,17 @@ fn request_paths(call: &Value) -> Option<Vec<&str>> {
                 && input.get("Overwrite").is_none_or(Value::is_boolean)
                 && input.len() == 2 + usize::from(input.contains_key("Overwrite"))
         }
-        "edit" if call["name"] == "edit_file" => {
-            input.len() == 3
-                && input.get("Target")?.is_string()
-                && input.get("Replacement")?.is_string()
-        }
+        "edit" if call["name"] == "edit_file" => match input.get("Edits") {
+            Some(edits) => {
+                let edits = edits.as_array()?;
+                input.len() == 2
+                    && !edits.is_empty()
+                    && edits
+                        .iter()
+                        .all(|edit| edit.as_object().is_some_and(|edit| replaces_text(edit, 2)))
+            }
+            None => replaces_text(input, 3),
+        },
         "delete" | "move" => input.len() == 1,
         _ => false,
     };
@@ -91,6 +99,14 @@ fn request_paths(call: &Value) -> Option<Vec<&str>> {
         paths.push(diff.get("path")?.as_str()?);
     }
     Some(paths)
+}
+
+/// `Target` and `Replacement` strings in an object of exactly `fields` keys.
+fn replaces_text(edit: &Map<String, Value>, fields: usize) -> bool {
+    edit.len() == fields
+        && ["Target", "Replacement"]
+            .iter()
+            .all(|key| edit.get(*key).is_some_and(Value::is_string))
 }
 
 fn optional_array<'a>(call: &'a Value, key: &str) -> Option<&'a [Value]> {

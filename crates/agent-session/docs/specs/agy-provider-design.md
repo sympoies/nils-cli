@@ -316,26 +316,36 @@ outside the child environment.
 ### Command approval
 
 During the bound conversation's active turn the bridge approves an `execute`
-request by its single `allow_once` option when the request is understood.
-The [observed execute request](agy-capability-inventory.md) has a string
+request by its single `allow_once` option when the request is understood. The
+[observed execute request](agy-capability-inventory.md) has a string
 `CommandLine` and two metadata fields in `rawInput`. The bridge accepts
-optional `WaitMsBeforeAsync` (nonnegative integer milliseconds) and
-`toolSummary` (string). An optional `Cwd` must be an absolute path string
+optional `WaitMsBeforeAsync` (nonnegative integer milliseconds),
+`NotificationTimeoutSeconds` (nonnegative integer) and `toolSummary` (string).
+agy 1.6.2 adds `NotificationTimeoutSeconds` to a command it expects to run for
+long, such as a test suite. An optional `Cwd` must be an absolute path string
 that resolves inside the workspace or the session's private temporary
 directory. An `args` copy, if present, equals `rawInput`. A missing, empty,
-NUL-bearing or over-8-KiB `CommandLine`, unknown keys, wrong types and
-invalid directories are refused. Approved commands are provider work, not
-denials. Everything else is rejected and counted in
-`restricted_denial_count`.
+NUL-bearing or over-8-KiB `CommandLine`, unknown keys, wrong types and invalid
+directories are refused. Approved commands are provider work, not denials.
+Everything else is rejected and counted in `restricted_denial_count`.
 
 ### Audit record
 
 Every decision (approve or deny) appends one JSON line to a private file next
-to the bridge socket: timestamp, session id, decision, reason code, tool kind,
-and the SHA-256 of the command line. The command text itself is never
-recorded because it may carry arguments the operator did not intend to
-retain. The policy exists before the ACP handshake, so a permission request
-during session setup is rejected and recorded as reason `setup`.
+to the bridge socket: timestamp, session id, decision, reason code, refused
+field, tool kind, and the SHA-256 of the command line. For an `execute` request
+refused because of an input field, `refused_field` is the name of that field,
+never its value. A name that is not 1 to 64 ASCII letters, digits or `_` is
+recorded as `invalid-name`. In every other row it is null. The command text
+itself is never recorded because it may carry arguments the operator did not
+intend to retain. The policy exists before the ACP handshake, so a permission
+request during session setup is rejected and recorded as reason `setup`.
+
+The last denial in this file is shown as `last_denial` in
+`agent-session list --format json` and `glance`, and as one line in the text
+form of `glance`. It has `at` (time), `reason` and, when known, `kind` (tool
+kind) and `refused_field`. It never holds command text, paths or file content.
+A later approval does not clear it.
 
 ### Write approvals
 
@@ -349,7 +359,9 @@ request's single `allow_once` option only when all of these hold:
 
 - `rawInput` has a string `Path`. For an `edit`, `write_file` also requires
   string `Content` and permits boolean `Overwrite`, while `edit_file` requires
-  both string `Target` and string `Replacement`. Other kinds use only `Path`.
+  either string `Target` and string `Replacement`, or a non-empty `Edits`
+  list whose items have exactly those two strings. Other kinds use only
+  `Path`.
   Extra keys are refused. An `args` copy, if present, equals `rawInput`.
 - Each `content` item is a diff with a string `path` and `newText`.
   Optional `oldText` is a string or null.
@@ -376,10 +388,13 @@ Observed with agy 1.5.32 in mode `plan`: the first turn writes its plan into
 agy's own state without a permission request. Once the plan is accepted, the
 `write_file` (`{Path, Content}`) and `edit_file` (`{Path, Target,
 Replacement}`) tools ask for kind `edit` with options `allow_once` and
-`reject_once`. agy offers no file delete or move tool; such work goes
-through `execute`. The resolution is checked when the request arrives.
-A link that a concurrent command creates afterwards is the same trust
-boundary as the `.agents/` snapshot below.
+`reject_once`. For several edits in one `edit_file` call, agy 1.6.2 in mode
+`default` sends `{Path, Edits: [{Target, Replacement}]}`, one location and one
+`content` diff per edit. One path outside the roots refuses the whole call. agy
+offers no file delete or move tool; such work goes through `execute`. The
+resolution is checked when the request arrives. A link that a concurrent
+command creates afterwards is the same trust boundary as the `.agents/`
+snapshot below.
 
 ### `.agents/` workspaces
 
