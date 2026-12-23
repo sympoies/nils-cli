@@ -229,17 +229,7 @@ fn native_fixture(root: &Path) -> (Arc<ServeState>, String, fs::File, Provider) 
     assert_eq!(unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_SH) }, 0);
     let provider = Provider::start(&socket_path, socket_dir);
     let tmux = guard_tmux(root, "native-receipt");
-    let script = fs::read_to_string(&tmux).unwrap().replacen(
-        "print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-        "print('› ' + text + '\\n\\n  status')",
-        1,
-    );
-    let script = script.replacen(
-        "if args[0] == 'capture-pane':",
-        "if args[0] == 'capture-pane':\n    if (root / 'capture-delay').exists(): time.sleep(1.25)",
-        1,
-    );
-    fs::write(&tmux, script).unwrap();
+    fs::write(root.join("provider-layout"), "").unwrap();
     (state(root, Some(TOKEN), tmux), launch, lease, provider)
 }
 

@@ -12,6 +12,9 @@ mod owner_command_ui;
 #[path = "direct_prompt.rs"]
 mod direct_prompt;
 
+#[path = "tmux_model.rs"]
+pub(super) mod tmux_model;
+
 #[path = "native_busy_reply.rs"]
 mod native_busy_reply;
 
@@ -228,21 +231,8 @@ async fn accepted_prompt_with_recorded_runtime_exit_is_receipted_as_submitted() 
         .is_some()
     );
     let tmux = guard_tmux(tmp.path(), "exit-after-submit");
-    let script = fs::read_to_string(&tmux).unwrap().replacen(
-        "print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-        "if record['agent'] == 'codex': print('› ' + text + '\\n\\n  status')\n    else: print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-        1,
-    );
-    let (script, final_exit) = script.rsplit_once("sys.exit(0)\n").unwrap();
-    assert!(final_exit.is_empty());
-    let script = format!(
-        "{script}if args[0] == 'has-session':\n    target = args[args.index('-t') + 1]\n    if target == '=$98':\n        print(\"can't find session: $98\", file=sys.stderr); sys.exit(1)\n    sys.exit(0)\nsys.exit(0)\n"
-    );
-    assert!(
-        script.contains("target == '=$98'"),
-        "exit status fixture was not installed"
-    );
-    fs::write(&tmux, script).unwrap();
+    fs::write(tmp.path().join("provider-layout"), "").unwrap();
+    fs::write(tmp.path().join("gone-target"), "=$98").unwrap();
     assert!(crate::send::recorded_tmux_runtime_stopped(
         &tmux,
         &load_session_record(
@@ -370,17 +360,8 @@ async fn codex_worker_readiness_refusal_with_stopped_runtime_remains_unknown() {
     });
     fs::write(&record_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
     let tmux = guard_tmux(tmp.path(), "readiness-refusal-exit");
-    let script = fs::read_to_string(&tmux).unwrap().replacen(
-        "print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-        "if record['agent'] == 'codex': print('› ' + text + '\\n\\n  status')\n    else: print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-        1,
-    );
-    let (script, final_exit) = script.rsplit_once("sys.exit(0)\n").unwrap();
-    assert!(final_exit.is_empty());
-    let script = format!(
-        "{script}if args[0] == 'has-session':\n    target = args[args.index('-t') + 1]\n    if target == '=$96':\n        print(\"can't find session: $96\", file=sys.stderr); sys.exit(1)\n    sys.exit(0)\nsys.exit(0)\n"
-    );
-    fs::write(&tmux, script).unwrap();
+    fs::write(tmp.path().join("provider-layout"), "").unwrap();
+    fs::write(tmp.path().join("gone-target"), "=$96").unwrap();
     observe_fixture_pane(&tmux, record["tmux_session"].as_str().unwrap(), 96);
     let st = state(tmp.path(), Some(TOKEN), tmux);
     let (handle, mut commands) = codex_app_server::control_channel();
@@ -458,50 +439,9 @@ async fn require_idle_busy_refusal_is_typed_and_terminal() {
 // The actual guard reads exact identity and composer state from this modeled
 // transport. No live terminal or provider is used.
 pub(super) fn guard_tmux(root: &Path, id: &str) -> PathBuf {
-    let path = root.join("guard-tmux");
     fs::write(root.join("guard-id"), id).unwrap();
     fs::write(root.join("composer"), "").unwrap();
-    fs::write(&path, r#"#!/usr/bin/env python3
-import json, pathlib, sys, time
-root = pathlib.Path(__file__).parent
-if (root / 'transport-delay-ms').exists(): time.sleep(int((root / 'transport-delay-ms').read_text()) / 1000)
-args = sys.argv[1:]
-with (root / 'transport-calls').open('a') as out: out.write(json.dumps(args) + '\n')
-record = json.loads((root / 'sessions' / (root / 'guard-id').read_text() / 'session.json').read_text())
-if args[0] == 'show-environment':
-    values = {'AGENT_SESSION_ID': record['id'], 'AGENT_SESSION_STATE_DIR': str(root), 'AGENT_SESSION_RUNTIME_ID': record['runtime']['launch_id']}
-    keys = [key for key in args if key in values]
-    if keys:
-        for key in keys: print(key + '=' + values[key])
-        sys.exit(0)
-    sys.exit(1)
-if args[0] == 'display-message' and args[-1] == '#{pane_width}':
-    print(80)
-    sys.exit(0)
-if args[0] == 'capture-pane':
-    text = (root / 'composer').read_text()
-    print('────────────────────────────\n❯ ' + text + '\n────────────────────────────')
-    sys.exit(0)
-if args[0] == 'load-buffer': (root / 'buffer').write_bytes(pathlib.Path(args[-1]).read_bytes())
-if args[0] == 'paste-buffer':
-    (root / 'composer').write_bytes((root / 'buffer').read_bytes())
-    if (root / 'owner-addition').exists():
-        with (root / 'composer').open('a') as out: out.write(' owner addition')
-if args[0] == 'send-keys':
-    if args[-1] == 'BSpace':
-        count = int(args[args.index('-N') + 1])
-        text = (root / 'composer').read_text()
-        (root / 'composer').write_text(text[:-count]); sys.exit(0)
-    count_file = root / 'enter-count'
-    count = int(count_file.read_text()) + 1 if count_file.exists() else 1
-    count_file.write_text(str(count))
-    if (root / 'stuck').exists() or ((root / 'swallow-first').exists() and count == 1): sys.exit(0)
-    (root / 'submitted').write_text((root / 'composer').read_text())
-    (root / 'composer').write_text('')
-sys.exit(0)
-"#).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    path
+    tmux_model::install_guard(root)
 }
 
 #[tokio::test]
