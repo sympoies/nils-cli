@@ -77,3 +77,36 @@ pub(crate) fn private_runtime_dir(state_dir: &Path) -> Result<PathBuf, CliError>
     validate_private_runtime_dir(&dir)?;
     Ok(dir)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nils_test_support::{EnvGuard, GlobalStateLock};
+    use pretty_assertions::assert_eq;
+    use std::sync::Barrier;
+
+    #[test]
+    fn first_uses_at_the_same_time_all_get_the_private_directory() {
+        const USES: usize = 4;
+        let lock = GlobalStateLock::new();
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let _root = EnvGuard::set(&lock, "XDG_RUNTIME_DIR", root.path().to_str().unwrap());
+        let dir = root.path().join("agent-session");
+        // One round rarely has a use between two steps of another one.
+        for round in 0..500 {
+            let start = Barrier::new(USES);
+            let first_use = || {
+                start.wait();
+                private_runtime_dir(root.path()).map_err(|error| error.code().to_owned())
+            };
+            let results: Vec<_> = thread::scope(|scope| {
+                let uses: Vec<_> = (0..USES).map(|_| scope.spawn(first_use)).collect();
+                uses.into_iter().map(|used| used.join().unwrap()).collect()
+            });
+            assert_eq!(results, vec![Ok(dir.clone()); USES], "round {round}");
+            assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+            fs::remove_dir(&dir).unwrap();
+        }
+    }
+}
