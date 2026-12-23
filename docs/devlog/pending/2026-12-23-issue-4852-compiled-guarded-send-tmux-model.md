@@ -12,10 +12,11 @@
 
 ### Why / context
 
-- On a loaded host the interpreter start of the modeled tmux used up the
-  production one-second command bound and the 15-second send budget, so sends
-  failed before they reached the behavior under test. Delaying only those
-  Python starts reproduced the macOS merge-queue failures on Linux. A link to
+- Slow interpreter starts of the modeled tmux can use up the production
+  one-second command bound and the 15-second send budget, so sends fail before
+  they reach the behavior under test. This is shown only with a delay added to
+  those starts. It is not proven that slow starts caused the macOS merge-queue
+  failures: CPU load alone did not make the old tests fail on a Mac. A link to
   the test executable adds no new executable file per fixture. Tests must not
   write through that link: Fixture::wrap_tmux puts a script in front of the
   model instead.
@@ -40,8 +41,11 @@
 - Side by side at 8 threads each, the 283 tests took 108 instead of 160
   seconds; the median test went from 2.18 to 1.11 seconds and p90 from 9.67 to
   5.48. One wrapped send starts about 51 programs instead of 163.
-- These are Linux results. The macOS merge checks have to confirm the effect
-  there.
+- On a 30-core Mac with 60 busy processes, the 273 guarded_send tests passed in
+  3 of 3 runs both before and after this change. With 0.7 seconds added to each
+  Python start, 57 failed before and none after.
+- Whether the macOS merge checks fail less often is still open; it has to be
+  measured there after the merge.
 
 ### Links
 
