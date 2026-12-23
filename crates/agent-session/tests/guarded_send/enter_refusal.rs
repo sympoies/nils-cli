@@ -13,7 +13,12 @@ const GUARDS: &[&str] = &[
 ];
 
 /// Send while a modeled hook advertises ingress from the moment `ready` holds.
-fn send_with_hook_when(fixture: &Fixture, key: &str, ready: fn(&Fixture) -> bool) -> CmdOutput {
+fn send_with_hook_when(
+    fixture: &Fixture,
+    key: &str,
+    guards: &[&str],
+    ready: fn(&Fixture) -> bool,
+) -> CmdOutput {
     let ingress = fs::OpenOptions::new()
         .append(true)
         .create(true)
@@ -36,7 +41,7 @@ fn send_with_hook_when(fixture: &Fixture, key: &str, ready: fn(&Fixture) -> bool
                 0
             );
         });
-        fixture.send(&[GUARDS, &[key]].concat())
+        fixture.send(&[GUARDS, &[key], guards].concat())
     })
 }
 
@@ -52,7 +57,7 @@ fn pasted(fixture: &Fixture) -> bool {
 #[test]
 fn hook_event_before_the_first_enter_reports_the_prompt_as_not_sent() {
     let fixture = Fixture::new("claude");
-    let output = send_with_hook_when(&fixture, "refused", pasted);
+    let output = send_with_hook_when(&fixture, "refused", &[], pasted);
     let value = fixture.refused(&output, "send-provider-event-pending");
     assert!(
         fixture
@@ -88,7 +93,7 @@ fn hook_event_before_a_retry_enter_leaves_the_outcome_unknown() {
     fixture.wrap_tmux(
         "#!/bin/sh\nfor last in \"$@\"; do :; done\nif [ \"$1 $last\" = 'send-keys Enter' ]; then\n  echo sent >> \"${0%/*}/ignored-enters\"\n  exit 0\nfi\nexec \"${0%/*}/tmux-model\" \"$@\"\n",
     );
-    let output = send_with_hook_when(&fixture, "uncertain", |fixture| {
+    let output = send_with_hook_when(&fixture, "uncertain", &[], |fixture| {
         fixture.root().join("ignored-enters").exists()
     });
     let value = fixture.refused(&output, "send-provider-event-pending");
@@ -102,6 +107,19 @@ fn hook_event_before_a_retry_enter_leaves_the_outcome_unknown() {
     assert_eq!(status(&fixture, "uncertain")["outcome"], "unknown");
 }
 
+#[test]
+fn hook_event_before_the_idle_check_reports_the_prompt_as_not_sent() {
+    let fixture = Fixture::new("claude");
+    // `--require-idle` sees the hook event before the last check for Enter does.
+    let output = send_with_hook_when(&fixture, "idle", &["--require-idle"], pasted);
+    let value = fixture.refused(&output, "send-provider-event-pending");
+    let details = &value["error"]["details"];
+    assert_eq!(details["guard"], "idle", "{value}");
+    assert_eq!(details["not_sent"], true, "{value}");
+    assert_eq!(status(&fixture, "idle")["outcome"], "not_submitted");
+    assert!(!fixture.root().join("submissions").exists());
+}
+
 fn assert_unproven(fixture: &Fixture, output: &CmdOutput, key: &str) {
     let value = fixture.refused(output, "send-provider-event-pending");
     let details = &value["error"]["details"];
@@ -110,38 +128,62 @@ fn assert_unproven(fixture: &Fixture, output: &CmdOutput, key: &str) {
     assert_eq!(details["paste_removed"], false, "{value}");
 }
 
-#[test]
-fn enter_from_the_terminal_leaves_the_outcome_unknown() {
-    let fixture = Fixture::new("claude");
-    // Somebody presses Enter right after the last composer check. The hook of
-    // that prompt then refuses the send, whose cleanup finds an empty composer.
+/// Somebody presses Enter after the given composer capture that follows the
+/// paste. The hook of that prompt then refuses the send, whose cleanup finds an
+/// empty composer.
+fn send_with_terminal_enter(
+    fixture: &Fixture,
+    key: &str,
+    guards: &[&str],
+    capture: &str,
+) -> CmdOutput {
     fixture.wrap_tmux(
-        r#"#!/bin/sh
+        &r#"#!/bin/sh
 root=${0%/*}
 "$root/tmux-model" "$@"
 code=$?
 if [ "$1" = capture-pane ] && grep -q paste-buffer "$root/calls"; then
     echo capture >> "$root/captures"
-    if [ "$(wc -l < "$root/captures")" -eq 3 ]; then
+    if [ "$(wc -l < "$root/captures")" -eq CAPTURE ]; then
         "$root/tmux-model" send-keys -t %42 Enter
         sleep 0.3
     fi
 fi
 exit "$code"
-"#,
+"#
+        .replace("CAPTURE", capture),
     );
-    let output = send_with_hook_when(&fixture, "terminal", |fixture| {
+    let output = send_with_hook_when(fixture, key, guards, |fixture| {
         fixture.root().join("submissions").exists()
     });
     assert!(fixture.root().join("submissions").exists());
+    output
+}
+
+#[test]
+fn enter_from_the_terminal_leaves_the_outcome_unknown() {
+    let fixture = Fixture::new("claude");
+    // The third capture belongs to the last composer check.
+    let output = send_with_terminal_enter(&fixture, "terminal", &[], "3");
     assert_unproven(&fixture, &output, "terminal");
+}
+
+#[test]
+fn enter_from_the_terminal_before_the_idle_check_is_not_reported_as_not_sent() {
+    let fixture = Fixture::new("claude");
+    let output = send_with_terminal_enter(&fixture, "terminal-idle", &["--require-idle"], "1");
+    let value = fixture.refused(&output, "send-provider-event-pending");
+    let details = &value["error"]["details"];
+    assert_eq!(details["guard"], "idle", "{value}");
+    assert_eq!(details["paste_removed"], false, "{value}");
+    assert!(details.get("not_sent").is_none(), "{value}");
 }
 
 #[test]
 fn paste_that_cannot_be_removed_leaves_the_outcome_unknown() {
     let fixture = Fixture::new("claude");
     fs::write(fixture.root().join("backspace-ignored"), "").unwrap();
-    let output = send_with_hook_when(&fixture, "stuck", pasted);
+    let output = send_with_hook_when(&fixture, "stuck", &[], pasted);
     assert_unproven(&fixture, &output, "stuck");
     assert!(!fixture.root().join("submissions").exists());
 }

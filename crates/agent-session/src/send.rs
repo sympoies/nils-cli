@@ -986,7 +986,7 @@ fn guarded(
                 observed_paste,
                 owned_placeholder.as_deref(),
             );
-            let proven = (enter_refused || (args.guards.claude_structured_prompt && first_enter))
+            let proven = first_enter
                 && args.keys == [SpecialKey::Enter]
                 && send_guard::placeholder::mark_cleared_before_enter(&mut error);
             if enter_refused && !proven {
