@@ -8,6 +8,8 @@
   every `reconcile_minutes` (default 15, `0` turns it off).
 - The last turn of a session that has ended is stored with `incomplete: true`
   when it never completed. The last turn of a live session waits.
+- Only sessions whose role is on the `roles` list of `archive.toml` are archived,
+  by live capture, import and reconcile alike. The list is empty by default.
 
 ### Why / context
 
