@@ -11,6 +11,8 @@ mod approval;
 mod approval_tests;
 mod config;
 mod control;
+mod last_denial;
+pub(crate) use last_denial::LastDenial;
 mod launch;
 mod launch_probe;
 #[cfg(test)]
@@ -823,14 +825,17 @@ pub(super) struct TerminalAccess {
     terminal: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_input: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_denial: Option<LastDenial>,
 }
 
 impl TerminalAccess {
-    pub(super) fn for_record(record: &SessionRecord) -> Self {
+    pub(super) fn for_record(context: &CliContext, record: &SessionRecord) -> Self {
         if is_ours(record) {
             Self {
                 terminal: Some("attachable"),
                 terminal_input: Some("read_only"),
+                last_denial: LastDenial::for_record(context, record),
             }
         } else {
             Self::default()

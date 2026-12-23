@@ -9,6 +9,12 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 
+/// The defaults, with the role that these tests use on the list.
+fn config(dir: impl Into<PathBuf>) -> ArchiveConfig {
+    let file = "[archive]\nroles = [\"role-a\"]";
+    ArchiveConfig::resolve(&|_| None, Some(file), dir.into())
+}
+
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/specs/fixtures/conversation-archive-v1")
 }
@@ -79,10 +85,11 @@ fn instant(ts: &str) -> jiff::Timestamp {
 #[test]
 fn close_observes_utc_grace_verifies_and_keeps_late_frames_searchable() {
     let tmp = tempfile::tempdir().unwrap();
-    let archive = Archive::new(ArchiveConfig::with_dir(tmp.path().join("archive")));
+    let archive = Archive::new(config(tmp.path().join("archive")));
     let ctx = SessionContext {
         host: "example".into(),
         session_id: "session".into(),
+        role: Some("role-a".into()),
         ..Default::default()
     };
     let append = |turn: &str, ts: &str| {
@@ -100,7 +107,7 @@ fn close_observes_utc_grace_verifies_and_keeps_late_frames_searchable() {
     let last = "2026-12-31T23:59:59.999Z";
     assert_eq!(append("old", last), Outcome::Written);
     assert_eq!(append("new", "2027-01-01T00:00:00.000Z"), Outcome::Written);
-    let role = archive.config.dir.join("_unassigned");
+    let role = archive.config.dir.join("role-a");
     let plain = role.join("2026-12.example.jsonl");
     let original = fs::read(&plain).unwrap();
     let close = |ts: &str| {
@@ -151,6 +158,7 @@ fn switches_gate_each_source_before_spooling() {
     let ctx = SessionContext {
         host: "example".into(),
         session_id: "session".into(),
+        role: Some("role-a".into()),
         ..Default::default()
     };
     let payload = json!({"prompt_id":"turn","prompt":"prompt","last_assistant_message":"answer"});
@@ -168,7 +176,7 @@ fn switches_gate_each_source_before_spooling() {
         capture::mail(&ctx, "claude", None, None, "out", None, "mail"),
         notice,
     ];
-    let defaults = ArchiveConfig::with_dir(&root);
+    let defaults = config(&root);
     assert_eq!(
         rows.each_ref().map(|r| defaults.enabled(r)),
         [true, true, false, false, false]
@@ -179,7 +187,7 @@ fn switches_gate_each_source_before_spooling() {
     {
         let config = ArchiveConfig::resolve(
             &|name| (name == format!("AGENT_SESSION_ARCHIVE_{key}")).then(|| "false".into()),
-            Some("[archive]\nmail_in=true\nmail_out=true\nnotice=true"),
+            Some("[archive]\nroles=[\"role-a\"]\nmail_in=true\nmail_out=true\nnotice=true"),
             root.clone(),
         );
         let archive = Archive::new(config);
@@ -205,7 +213,7 @@ fn nonregular_month_lock_spools_without_waiting_for_a_pipe_reader() {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("archive");
-    let role = root.join("_unassigned");
+    let role = root.join("role-a");
     fs::create_dir_all(&role).unwrap();
     let path = role.join("1970-01.example.lock");
     let fifo = CString::new(path.as_os_str().as_bytes()).unwrap();
@@ -214,6 +222,7 @@ fn nonregular_month_lock_spools_without_waiting_for_a_pipe_reader() {
     let ctx = SessionContext {
         host: "example".into(),
         session_id: "session".into(),
+        role: Some("role-a".into()),
         ..Default::default()
     };
     let row = capture::claude_hook(&ctx, "UserPromptSubmit", &json!({"prompt":"fixture"}), 0)
@@ -225,7 +234,7 @@ fn nonregular_month_lock_spools_without_waiting_for_a_pipe_reader() {
         .join(format!("{}.json", row.id));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(Archive::new(ArchiveConfig::with_dir(root)).append(row));
+        let _ = tx.send(Archive::new(config(root)).append(row));
     });
     assert_eq!(
         rx.recv_timeout(std::time::Duration::from_secs(2)),
@@ -244,6 +253,7 @@ fn codex_inputs(count: usize) -> Vec<agent_memory::Row> {
     let ctx = SessionContext {
         host: "example".into(),
         session_id: "session".into(),
+        role: Some("role-a".into()),
         ..Default::default()
     };
     let inputs: Vec<String> = (0..count).map(|i| format!("input {i}")).collect();
@@ -258,7 +268,7 @@ fn the_rows_of_one_turn_share_one_wait_for_a_held_spool() {
     let spool = tmp.path().join("archive.spool");
     fs::create_dir(&spool).unwrap();
     let _lock = held(&spool);
-    let archive = Archive::new(ArchiveConfig::with_dir(tmp.path().join("archive")));
+    let archive = Archive::new(config(tmp.path().join("archive")));
     let start = std::time::Instant::now();
     assert_eq!(
         archive.append_turn(codex_inputs(20), || {}),
@@ -276,9 +286,9 @@ fn the_rows_of_one_turn_share_one_wait_for_a_held_spool() {
 fn a_new_row_is_spooled_while_other_writers_hold_both_locks() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("archive");
-    let archive = Archive::new(ArchiveConfig::with_dir(&root));
+    let archive = Archive::new(config(&root));
     let spool = tmp.path().join("archive.spool");
-    let month = root.join("_unassigned/1970-01.example.lock");
+    let month = root.join("role-a/1970-01.example.lock");
     fs::create_dir_all(&spool).unwrap();
     fs::create_dir_all(month.parent().unwrap()).unwrap();
     fs::write(&month, "").unwrap();
@@ -288,6 +298,12 @@ fn a_new_row_is_spooled_while_other_writers_hold_both_locks() {
         vec![Outcome::Spooled; 2]
     );
     drop(locks);
-    assert_eq!(archive.drain_spool(), 2);
+    // One call can leave a row, because it has a budget of 50 ms.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut drained = 0;
+    while drained < 2 && std::time::Instant::now() < deadline {
+        drained += archive.drain_spool();
+    }
+    assert_eq!(drained, 2);
     assert_eq!(fs::read_dir(spool).unwrap().count(), 0);
 }

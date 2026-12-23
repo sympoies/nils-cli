@@ -14,6 +14,8 @@ Priority model:
 
 Use these as the source of truth to avoid policy drift:
 
+- When a procedure should become a command:
+  - [agent-runtime-kit `core/policies/commands-and-documents.md`](https://github.com/sympoies/agent-runtime-kit/blob/main/core/policies/commands-and-documents.md)
 - Global CLI priorities and completion expectations:
   - `AGENTS.md`
 - Local validation and CI coverage policy:

@@ -88,7 +88,6 @@ fn terminal_row_boundaries_submit_once() {
         (158, &["wrap-pending"]),
     ] {
         let f = setup(markers);
-        fs::write(f.root().join("ascii-wrap-proof"), "").unwrap();
         let out = send(&f, &"x".repeat(length), KEY);
         assert_eq!(out.code, 0, "length {length}: {}", out.stdout_text());
         assert_eq!(enter_count(&f), 1);
@@ -134,7 +133,7 @@ fn retained_wrap_recovers_once_without_repaste() {
 }
 
 fn check_recovery(length: usize) {
-    let f = setup(&["start-after-paste", "backspace-ignored", "ascii-wrap-proof"]);
+    let f = setup(&["start-after-paste", "backspace-ignored"]);
     let text = "x".repeat(length);
     f.refused(&send(&f, &text, KEY), "send-session-not-idle");
     f.idle();

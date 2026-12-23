@@ -5915,7 +5915,7 @@ fn session_view_from_parts(
         provider_continuity: provider_continuity::projection(record, &status),
         runtime_exit: lifecycle::recovery::projection(context, record, &status),
         boot_recovery: runtime_environment::boot_recovery::projection(record),
-        terminal_access: agy::TerminalAccess::for_record(record),
+        terminal_access: agy::TerminalAccess::for_record(context, record),
         status,
         resumable,
         resume_blocked_reason,
