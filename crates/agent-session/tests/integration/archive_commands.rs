@@ -36,7 +36,15 @@ impl Host {
             tmp: tempfile::tempdir().unwrap(),
         };
         fs::create_dir_all(host.path("state/sessions")).unwrap();
+        host.archived_roles("roles = [\"aide\", \"builder\"]");
         host
+    }
+
+    /// Replace the `[archive]` table of the configuration file.
+    fn archived_roles(&self, table: &str) {
+        let dir = self.path("config/agent-session");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("archive.toml"), format!("[archive]\n{table}\n")).unwrap();
     }
 
     fn path(&self, relative: &str) -> PathBuf {
@@ -233,7 +241,7 @@ fn populated() -> Host {
     let host = Host::new();
     host.record("claude-one", "claude", Some("builder"), "prov-claude-1");
     host.record("codex-one", "codex", Some("builder"), "prov-codex-1");
-    host.record("agy-one", "agy", None, AGY);
+    host.record("agy-one", "agy", Some("aide"), AGY);
     host.claude("work", "prov-claude-1", "claude-main.jsonl");
     host.claude("work-moved", "prov-claude-1", "claude-rotated.jsonl");
     host.codex("prov-codex-1");
@@ -249,10 +257,10 @@ fn import_writes_the_expected_rows_once_and_leaves_the_transcripts_alone() {
     assert_eq!(
         host.texts(),
         vec![
-            text("_unassigned", "human", "agy question"),
-            text("_unassigned", "final", "agy answer"),
-            text("_unassigned", "human", "agy question"),
-            text("_unassigned", "final", "second agy answer"),
+            text("aide", "human", "agy question"),
+            text("aide", "final", "agy answer"),
+            text("aide", "human", "agy question"),
+            text("aide", "final", "second agy answer"),
             text("builder", "human", "first question"),
             text("builder", "final", "first answer"),
             text("builder", "human", "second question token=[redacted]"),
@@ -274,7 +282,7 @@ fn import_writes_the_expected_rows_once_and_leaves_the_transcripts_alone() {
     assert_eq!(
         report["counts"],
         json!([
-            count("_unassigned", "agy", "2026-12", 4),
+            count("aide", "agy", "2026-12", 4),
             count("builder", "claude", "2026-12", 5),
             count("builder", "claude", "2027-01", 2),
             count("builder", "codex", "2026-12", 5),
@@ -348,11 +356,7 @@ fn import_does_not_write_a_turn_that_live_capture_already_wrote() {
             hex("codex|prov-codex-1|turn-1|final"),
             "codex final answer",
         ),
-        (
-            "_unassigned",
-            hex(&format!("agy|{AGY}|0|final")),
-            "agy answer",
-        ),
+        ("aide", hex(&format!("agy|{AGY}|0|final")), "agy answer"),
     ];
     for (role, id, text) in &live {
         let path = host.path(&month_file(role, "2026-12"));
@@ -423,13 +427,13 @@ fn unowned_transcripts_are_counted_and_a_dry_run_writes_nothing() {
 #[test]
 fn injected_input_and_a_running_turn_are_not_imported_as_conversation() {
     let host = Host::new();
-    host.record("claude-one", "claude", None, "prov-injected");
+    host.record("claude-one", "claude", Some("aide"), "prov-injected");
     host.claude("work", "prov-injected", "claude-injected.jsonl");
     let expected = vec![
-        text("_unassigned", "human", "typed question"),
-        text("_unassigned", "final", "typed answer"),
-        text("_unassigned", "final", "answer to the notice"),
-        text("_unassigned", "human", "question still running"),
+        text("aide", "human", "typed question"),
+        text("aide", "final", "typed answer"),
+        text("aide", "final", "answer to the notice"),
+        text("aide", "human", "question still running"),
     ];
     host.import(&[]);
     assert_eq!(host.texts(), expected);
@@ -516,7 +520,7 @@ fn conflicting_owners_are_not_resolved_by_guessing() {
     };
     let records = Host::new();
     records.record("claude-one", "claude", Some("builder"), "prov-claude-1");
-    records.record("claude-two", "claude", None, "prov-claude-1");
+    records.record("claude-two", "claude", Some("aide"), "prov-claude-1");
     refused(&records);
 
     // Two entries are never one owner, even when they agree on the role.
@@ -531,7 +535,7 @@ fn conflicting_owners_are_not_resolved_by_guessing() {
     refused(&entries);
 
     let mixed = Host::new();
-    mixed.record("claude-one", "claude", None, "prov-claude-1");
+    mixed.record("claude-one", "claude", Some("aide"), "prov-claude-1");
     mixed.deleted("claude-two", Some("builder"), "prov-claude-1", None);
     refused(&mixed);
 }
@@ -560,14 +564,14 @@ fn a_deleted_session_still_owns_its_last_conversation() {
 fn a_copied_turn_stays_with_the_session_that_ran_it() {
     let host = Host::new();
     host.record("claude-origin", "claude", Some("builder"), "prov-claude-0");
-    host.record("claude-fork", "claude", None, "prov-claude-1");
+    host.record("claude-fork", "claude", Some("aide"), "prov-claude-1");
     host.claude("work", "prov-claude-1", "claude-forked.jsonl");
     host.import(&[]);
     assert_eq!(
         host.texts(),
         vec![
-            text("_unassigned", "human", "question after resume"),
-            text("_unassigned", "final", "answer after resume"),
+            text("aide", "human", "question after resume"),
+            text("aide", "final", "answer after resume"),
             text("builder", "human", "copied question"),
             text("builder", "final", "copied answer"),
         ]
@@ -577,6 +581,45 @@ fn a_copied_turn_stays_with_the_session_that_ran_it() {
             .iter()
             .all(|(role, row)| { (role == "builder") == (row["session_id"] == "claude-origin") })
     );
+}
+
+#[test]
+fn import_stores_only_sessions_whose_role_is_on_the_list() {
+    for (role, table, written) in [
+        (Some("builder"), "roles = [\"builder\"]", 5),
+        (Some("aide"), "roles = [\"builder\"]", 0),
+        (None, "roles = [\"builder\"]", 0),
+        (Some("builder"), "roles = []", 0),
+        (Some("builder"), "", 0),
+    ] {
+        let host = Host::new();
+        host.record("codex-one", "codex", role, "prov-codex-1");
+        host.codex("prov-codex-1");
+        host.archived_roles(table);
+        assert_eq!(host.import(&["--dry-run"])["written"], written, "{table}");
+        let report = host.import(&[]);
+        assert_eq!(report["written"], written, "{role:?} {table}");
+        assert_eq!(report["unowned_transcripts"], 0, "{role:?} {table}");
+        assert_eq!(host.rows().len(), written, "{role:?} {table}");
+        assert_eq!(host.path("archive").exists(), written > 0, "{table}");
+    }
+}
+
+#[test]
+fn a_copied_turn_follows_the_role_of_the_session_that_ran_it() {
+    for (role, expected) in [
+        ("aide", ["question after resume", "answer after resume"]),
+        ("builder", ["copied question", "copied answer"]),
+    ] {
+        let host = Host::new();
+        host.record("claude-origin", "claude", Some("builder"), "prov-claude-0");
+        host.record("claude-fork", "claude", Some("aide"), "prov-claude-1");
+        host.claude("work", "prov-claude-1", "claude-forked.jsonl");
+        host.archived_roles(&format!("roles = [\"{role}\"]"));
+        host.import(&[]);
+        let texts: Vec<_> = host.texts().into_iter().map(|(_, _, text)| text).collect();
+        assert_eq!(texts, expected, "{role}");
+    }
 }
 
 #[test]

@@ -154,7 +154,11 @@ fn claude_source(files: &[&str], owner: Option<Owner>) -> Source {
 
 fn options(dir: &TempDir, dry_run: bool) -> ImportOptions {
     ImportOptions {
-        config: ArchiveConfig::with_dir(dir.path()),
+        config: ArchiveConfig::resolve(
+            &|_| None,
+            Some("[archive]\nroles = [\"builder\"]"),
+            dir.path().into(),
+        ),
         host: "host-a".into(),
         since: None,
         dry_run,
@@ -355,17 +359,15 @@ fn every_row_carries_harness_and_agent_fields() {
 }
 
 #[test]
-fn unsafe_role_lands_under_unassigned() {
+fn an_unsafe_role_never_names_a_directory() {
     let dir = TempDir::new().unwrap();
     let mut o = owner();
     o.role = "../escape".into();
-    import(
-        &[claude_source(&["claude-main.jsonl"], Some(o))],
-        &options(&dir, false),
-    )
-    .unwrap();
-    assert!(dir.path().join("_unassigned/2026-12.host-a.jsonl").exists());
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    let mut options = options(&dir, false);
+    let file = "[archive]\nroles = [\"../escape\", \"_unassigned\"]";
+    options.config = ArchiveConfig::resolve(&|_| None, Some(file), dir.path().into());
+    import(&[claude_source(&["claude-main.jsonl"], Some(o))], &options).unwrap();
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]

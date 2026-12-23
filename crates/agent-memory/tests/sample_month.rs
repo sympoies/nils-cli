@@ -57,7 +57,8 @@ fn claude(event: &str, turn: &str, ts: &str, field: &str, text: Option<&str>) ->
 
 /// Write the sample turns below `dir` and return the bytes of the month file.
 fn write_month(dir: &Path) -> Vec<u8> {
-    let config = ArchiveConfig::with_dir(dir.join("archive"));
+    let file = "[archive]\nroles = [\"worker\"]";
+    let config = ArchiveConfig::resolve(&|_| None, Some(file), dir.join("archive"));
     let archive = Archive::new(config.clone());
     let answer = "last_assistant_message";
     let codex = json!({
