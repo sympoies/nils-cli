@@ -207,11 +207,12 @@ test('the wait still checks run, attempt and commit of a finished gate', async (
   assert.deepEqual(fixture.polls, [0]);
 });
 
-const ci = readFileSync(path.join(__dirname, '../../../.github/workflows/ci.yml'), 'utf8');
+const workflow = name => readFileSync(path.join(__dirname, '../../../.github/workflows', name), 'utf8');
+const ci = workflow('ci.yml');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
-function workflowScript(job, step) {
-  const body = ci.split(`\n  ${job}:\n`)[1].split(/\n  [a-z_]+:\n/)[0];
+function workflowScript(job, step, text = ci) {
+  const body = text.split(`\n  ${job}:\n`)[1].split(/\n  [a-z_]+:\n/)[0];
   const script = body.split(`      - name: ${step}\n`)[1]?.match(/          script: \|\n((?: {12}[^\n]*\n)+)/)?.[1];
   assert.ok(script, `missing script for ${job} / ${step}`);
   return new AsyncFunction('github', 'context', 'core', 'process', 'require', script);
@@ -249,4 +250,69 @@ for (const event of ['schedule', 'workflow_dispatch']) {
       }
     });
   }
+}
+
+// The retry plan runs its real inline script: partition 1/2 is hosted and
+// partition 2/2 passed on the self-hosted seat.
+async function planRetry({ eventName, ref, missed = {} }) {
+  const plan = workflowScript('macos_retry_plan', 'Classify required macOS jobs and plan at most one retry',
+    workflow('full-validation.yml'));
+  const seat = ['self-hosted', 'nils-macos'];
+  const partition = (number, labels, extra) => ({
+    name: `full_validation / test_macos_partition (${number}/2)`, status: 'completed', head_sha: sha, labels, ...extra,
+  });
+  const jobs = [
+    partition(1, ['macos-15'], {
+      conclusion: 'cancelled', steps: [], runner_id: 0, runner_name: '',
+      check_run_url: 'https://api.github.com/repos/owner/repo/check-runs/1', ...missed,
+    }),
+    partition(2, seat, { conclusion: 'success' }),
+  ];
+  const annotations = [{
+    annotation_level: 'failure',
+    message: 'The job was not acquired by Runner of type hosted even after multiple attempts',
+  }];
+  const github = {
+    rest: { actions: { listJobsForWorkflowRunAttempt: 'jobs' }, checks: { listAnnotations: 'annotations' } },
+    paginate: async route => (route === 'jobs' ? jobs : annotations),
+  };
+  const outputs = {};
+  const summary = { addRaw: () => summary, write: async () => {} };
+  const core = { error() {}, summary, setOutput: (name, value) => { outputs[name] = value; } };
+  const context = { repo: { owner: 'owner', repo: 'repo' }, runId: 1, sha, eventName, ref };
+  await plan(github, context, core, { env: { NON_MACOS_PASSED: 'true', MACOS_RUNNER: JSON.stringify(seat) } },
+    () => require('../../../.github/scripts/macos-runner-capacity.cjs'));
+  return outputs.retry_partitions;
+}
+
+for (const [description, eventName, ref] of [
+  ['a stable release tag', 'push', 'refs/tags/v1.2.3'],
+  ['a recovery dispatch on a stable release tag', 'workflow_dispatch', 'refs/tags/v1.2.3'],
+  ['main', 'schedule', 'refs/heads/main'],
+  ['a merge group', 'merge_group', 'refs/heads/gh-readonly-queue/main/pr-1'],
+]) {
+  test(`${description} plans one retry for a partition no hosted runner took`, async () => {
+    assert.deepEqual(await planRetry({ eventName, ref }), [1]);
+  });
+}
+
+test('a stable release tag never retries a partition whose tests failed', async () => {
+  const missed = {
+    conclusion: 'failure', runner_id: 7, runner_name: 'hosted',
+    steps: [{ name: 'Set up job', status: 'completed', conclusion: 'success' },
+      { name: 'Nextest partition (instrumented)', status: 'completed', conclusion: 'failure' }],
+  };
+  assert.deepEqual(await planRetry({ eventName: 'push', ref: 'refs/tags/v1.2.3', missed }), []);
+});
+
+for (const [eventName, ref] of [
+  ['pull_request', 'refs/pull/1/merge'],
+  ['push', 'refs/tags/v1.2.3-rc.1'],
+  ['push', 'refs/tags/v1.2'],
+  ['push', 'refs/heads/v1.2.3'],
+  ['workflow_dispatch', 'refs/heads/topic'],
+]) {
+  test(`${eventName} on ${ref} plans no retry`, async () => {
+    assert.deepEqual(await planRetry({ eventName, ref }), []);
+  });
 }

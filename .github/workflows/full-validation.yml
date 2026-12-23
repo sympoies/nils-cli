@@ -63,11 +63,13 @@ jobs:
     runs-on: ubuntu-24.04
     # Backstop for stuck setup, builds, audits, or tests. Per-test limits
     # remain in the nextest ci profile.
-    # 23m47s setup/build (run 45961417194) + 21m43s from test start to job
-    # completion (v1.44.0 validation, run 45809621111) + 10m headroom =
-    # 55m30s, rounded up. This ceiling stays below both the release PR's
-    # 60-minute check wait and the merge queue's 90-minute check timeout.
-    timeout-minutes: 56
+    # 18m58s from job start to nextest start (run 50809569270) + 36m16s from
+    # nextest start to job completion (run 51158762084) + 10m headroom =
+    # 65m14s, rounded up. Both are the slowest of 34 passed jobs from 15 to 22
+    # December 2026. The release PR's 60-minute check wait does not cover this
+    # job, which never runs on a pull request. The ceiling stays below the
+    # 120-minute gate wait in ci.yml and the merge queue's 150-minute timeout.
+    timeout-minutes: 66
     permissions:
       contents: read
       checks: write
@@ -597,8 +599,11 @@ jobs:
             await reportMacosCapacity({
               github, context, core, runner: process.env.MACOS_RUNNER,
               partitions: [1, 2],
+              // Merge groups, main and stable release tags. No pull request,
+              // pre-release tag or other ref gets a second pool.
               allowRetry: process.env.NON_MACOS_PASSED === 'true' &&
-                (context.eventName === 'merge_group' || context.ref === 'refs/heads/main'),
+                (context.eventName === 'merge_group' || context.ref === 'refs/heads/main' ||
+                  /^refs\/tags\/v\d+\.\d+\.\d+$/.test(context.ref)),
             });
 
   test_macos_partition_retry:
@@ -617,7 +622,8 @@ jobs:
     steps: *macos_partition_steps
 
   # Merge-group only: a capacity miss ejects every queued pull request, so a
-  # still-missing job gets another wave after a short backoff.
+  # still-missing job gets another wave after a short backoff. Main and release
+  # tags keep the one retry above.
   macos_retry_plan2:
     needs: [macos_retry_plan, test_macos_partition_retry]
     if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan.result == 'success' && (needs.test_macos_partition_retry.result == 'failure' || needs.test_macos_partition_retry.result == 'cancelled') }}

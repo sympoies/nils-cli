@@ -1,5 +1,7 @@
 'use strict';
 
+const { requireValidatedCommit } = require('./full-validation-gate.cjs');
+
 const SHA = /^[0-9a-f]{40}$/;
 const FULL_JOBS = Object.freeze([
   'test', 'test_macos', 'coverage', 'test_containment',
@@ -74,10 +76,15 @@ async function findReusableValidation({ github, context, core }) {
   return null;
 }
 
-function requireReleaseValidation({ authorization, reused, fallback }) {
+// `fallback` is the caller's view of the tag validation. It is not `success`
+// when a macOS job was cancelled for capacity, even if the retry recovered it,
+// so the final gate of this exact run attempt and commit then decides.
+async function requireReleaseValidation({ github, context, attempt, authorization, reused, fallback }) {
   if (authorization !== 'success') throw new Error('Release authorization did not succeed');
-  if (!(reused === 'true' ? fallback === 'skipped' : fallback === 'success')) {
-    throw new Error('Release requires reusable full validation or successful tag validation');
+  if (reused === 'true') {
+    if (fallback !== 'skipped') throw new Error('Reused release validation must skip tag validation');
+  } else if (fallback !== 'success') {
+    await requireValidatedCommit({ github, context, attempt });
   }
   return true;
 }
