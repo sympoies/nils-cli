@@ -1,0 +1,447 @@
+use super::*;
+use crate::agy::send::{Readiness, readiness};
+use crate::agy::turn::Outcome;
+use crate::agy::{send_tests, wake, wake_tests};
+use crate::load_session_record;
+use pretty_assertions::assert_eq;
+
+const EXPIRED: &str = "agy_login_expired";
+
+const PEER: &str = r#"#!/bin/sh
+if [ "$*" = "--version" ]; then echo 'agy 1.6.2'; exit 0; fi
+if [ "$*" = "acp --help" ]; then printf '  --stdio  Run over stdio\n  --process-per-session  Separate workers\n'; exit 0; fi
+[ "$*" = "acp --stdio --process-per-session" ] || exit 10
+
+sid=f9bff36a-8b35-4a34-8be3-706623580c78
+login="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+modes='"modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}'
+expiry='agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set'
+
+response() {
+  printf '{"jsonrpc":"2.0","id":%s,"result":{%s}}\n' "$id" "$1"
+}
+update() {
+  printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{%s}}}\n' "$sid" "$1"
+}
+answer() {
+  update '"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"'"$1"'"}'
+}
+tool() {
+  update '"sessionUpdate":"tool_call","toolCallId":"command-1","kind":"execute","status":"in_progress"'
+  case "$1" in
+    open) ;;
+    unconfirmed) update '"sessionUpdate":"tool_call_update","toolCallId":"command-1","status":"completed"' ;;
+    finished)
+      printf 'command effect\n' >> effects
+      update '"sessionUpdate":"tool_call_update","toolCallId":"command-1","status":"completed","rawOutput":{"exit_code":0}' ;;
+  esac
+}
+gate() {
+  : > "$1-entered"
+  tries=120
+  while [ "$tries" -gt 0 ]; do
+    [ -e "$1-release" ] && return
+    sleep 0.025
+    tries=$((tries - 1))
+  done
+  exit 14
+}
+
+prompt=0
+failed=no
+while IFS= read -r line; do
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  printf '%s\n' "$method" >> methods.log
+  case "$method" in
+    initialize)
+      response '"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"close":{}}}' ;;
+    session/new) response '"sessionId":"'"$sid"'",'"$modes" ;;
+    session/set_mode)
+      response ''
+      update '"sessionUpdate":"current_mode_update","currentModeId":"default"' ;;
+    session/close)
+      case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
+      if [ -e hold-reload ]; then gate reload; fi
+      response '' ;;
+    session/load)
+      case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
+      update '"sessionUpdate":"tool_call_update","toolCallId":"command-1","status":"completed","rawOutput":{"exit_code":0}'
+      response "$modes" ;;
+    session/prompt)
+      case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
+      printf '%s\n' "$line" >> prompts
+      prompt=$((prompt + 1))
+      if [ "$prompt" -eq 1 ] && [ -e previous-command ]; then
+        tool unconfirmed
+        response '"stopReason":"end_turn"'
+        continue
+      fi
+      if [ "$failed" = yes ]; then
+        if [ -e hold-continuation ] && [ ! -e continuation-entered ]; then gate continuation; fi
+        if [ -e expire-again ]; then
+          mv next-login "$login"
+          answer "$expiry"
+        else
+          answer 'work completed'
+        fi
+      else
+        if [ -e interrupt-first ]; then
+          IFS= read -r cancel
+          case "$cancel" in *'"method":"session/cancel"'*) ;; *) exit 13 ;; esac
+          : > received-cancel
+        fi
+        if [ -e complete-command ]; then tool finished; fi
+        if [ -e unconfirmed-command ]; then tool unconfirmed; fi
+        if [ -e open-tool ]; then tool open; fi
+        if [ -e newer-login ]; then mv newer-login "$login"; fi
+        if [ -e quoted-answer ]; then
+          answer "The logged failure was $expiry"
+        elif [ -e unrelated-failure ]; then
+          answer 'Reached the token limit'
+          response '"stopReason":"max_tokens"'
+          continue
+        else
+          answer "$expiry"
+          failed=yes
+        fi
+      fi
+      response '"stopReason":"end_turn"' ;;
+  esac
+done
+"#;
+
+fn login(path: &std::path::Path, expiry: &str) {
+    let fixture = json!({"token":{"access_token":"synthetic","expiry":expiry}});
+    crate::write_private_file(path, &serde_json::to_vec(&fixture).unwrap()).unwrap();
+}
+
+fn start(switches: &[&str], newer_expiry: Option<&str>) -> Harness {
+    let h = harness_with(PEER);
+    login(
+        &h.home()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token"),
+        "2097-01-01T00:00:00Z",
+    );
+    if let Some(expiry) = newer_expiry {
+        login(&h.root.join("newer-login"), expiry);
+    }
+    if switches.contains(&"expire-again") {
+        login(&h.root.join("next-login"), "2100-01-01T00:00:00Z");
+    }
+    h.start_with(ID, switches);
+    h
+}
+
+fn prompts(h: &Harness) -> Vec<Value> {
+    fs::read_to_string(h.root.join("prompts"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn events(h: &Harness) -> Vec<Value> {
+    fs::read_to_string(crate::session_dir(&h.context, ID).join("activity.journal.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["event"].clone())
+        .collect()
+}
+
+fn record(h: &Harness) -> SessionRecord {
+    load_session_record(&h.context, ID).unwrap()
+}
+
+fn wait_for_admission(h: &Harness, expected: Readiness) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if readiness(&h.context, &record(h)) == expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "admission did not reach {expected:?}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn prompt_frames_after_turn(h: &Harness) -> Vec<Value> {
+    h.wait_file("prompts");
+    h.wait_phase(ID, "waiting");
+    wait_for_admission(h, Readiness::Idle);
+    let frames = prompts(h);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while terminal_events(h)
+        .iter()
+        .filter(|(kind, _)| kind != "turn_started")
+        .count()
+        < frames.len()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the last terminal event was not projected"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    frames
+}
+
+fn terminal_events(h: &Harness) -> Vec<(String, Option<String>)> {
+    events(h)
+        .into_iter()
+        .filter_map(|e| {
+            let kind = e["kind"].as_str()?;
+            matches!(kind, "turn_started" | "turn_failed" | "turn_completed").then(|| {
+                (
+                    kind.to_owned(),
+                    e["failure_reason"].as_str().map(str::to_owned),
+                )
+            })
+        })
+        .collect()
+}
+
+fn bridge_entered_reload(h: &Harness) {
+    // On the baseline the failed turn reaches idle immediately. Break there
+    // so the regression fails on the missing close request, without a timeout.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if h.root.join("reload-entered").exists() {
+            break;
+        }
+        if h.turn_state(ID)["last_turn"]["provider_failure_kind"] == EXPIRED
+            && readiness(&h.context, &record(h)) == Readiness::Idle
+        {
+            assert!(
+                h.root.join("reload-entered").exists(),
+                "the bridge never entered reload"
+            );
+        }
+        assert!(
+            Instant::now() < deadline,
+            "neither reload nor expiry was observed"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn expired_prompt_resumes_from_history_with_one_new_request() {
+    let h = start(&["complete-command"], Some("2099-01-01T00:00:00Z"));
+    let before = record(&h);
+    let frames = prompt_frames_after_turn(&h);
+    assert_eq!(frames.len(), 2, "one history-based continuation");
+    assert_ne!(frames[0]["id"], frames[1]["id"]);
+    assert_eq!(
+        frames[0]["params"]["sessionId"],
+        frames[1]["params"]["sessionId"]
+    );
+    assert_eq!(frames[0]["params"]["prompt"][0]["text"], "synthetic prompt");
+    let continuation = frames[1]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(continuation.contains("history") && continuation.contains("Do not repeat"));
+    assert!(!continuation.contains("synthetic prompt"));
+    assert_eq!(launch_id(&record(&h)), launch_id(&before));
+    assert_eq!(
+        fs::read_to_string(h.root.join("effects")).unwrap(),
+        "command effect\n"
+    );
+    assert!(methods(&h).ends_with(&[
+        "session/close".into(),
+        "session/load".into(),
+        "session/set_mode".into(),
+        "session/prompt".into()
+    ]));
+    assert_eq!(
+        terminal_events(&h),
+        [
+            ("turn_started".into(), None),
+            ("turn_failed".into(), Some(EXPIRED.into())),
+            ("turn_started".into(), None),
+            ("turn_completed".into(), None),
+        ]
+    );
+}
+
+#[test]
+fn no_newer_usable_login_keeps_the_failed_turn() {
+    for expiry in [
+        None,
+        Some("2096-01-01T00:00:00Z"),
+        Some("2000-01-01T00:00:00Z"),
+    ] {
+        let h = start(&[], expiry);
+        assert_eq!(prompt_frames_after_turn(&h).len(), 1);
+        assert!(!methods(&h).iter().any(|method| method == "session/close"));
+        assert_eq!(
+            h.turn_state(ID)["last_turn"]["provider_failure_kind"],
+            EXPIRED
+        );
+    }
+}
+
+#[test]
+fn a_second_expiry_ends_the_continuation_chain() {
+    let h = start(&["expire-again"], Some("2099-01-01T00:00:00Z"));
+    assert_eq!(
+        prompt_frames_after_turn(&h).len(),
+        2,
+        "one continuation despite a third login"
+    );
+    assert_eq!(
+        methods(&h)
+            .iter()
+            .filter(|method| *method == "session/close")
+            .count(),
+        1
+    );
+    assert_eq!(
+        terminal_events(&h)
+            .iter()
+            .filter(|(_, reason)| reason.as_deref() == Some(EXPIRED))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn open_tool_keeps_input_closed_without_reloading() {
+    let h = start(&["open-tool"], Some("2099-01-01T00:00:00Z"));
+    h.wait_file("prompts");
+    wait_for_admission(&h, Readiness::Unobservable);
+    assert_eq!(prompts(&h).len(), 1);
+    assert!(!methods(&h).iter().any(|method| method == "session/close"));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut state = h.turn_state(ID);
+    while state["last_turn"].is_null() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+        state = h.turn_state(ID);
+    }
+    assert_eq!(state["last_turn"]["provider_failure_kind"], EXPIRED);
+}
+
+#[test]
+fn completed_tool_without_exit_status_defers_reload_to_the_next_send() {
+    for switch in ["unconfirmed-command", "previous-command"] {
+        let h = start(&[switch], Some("2099-01-01T00:00:00Z"));
+        let initial = prompt_frames_after_turn(&h).len();
+        if switch == "previous-command" {
+            let prior = h.turn_state(ID);
+            let result = send_tests::send(&h, ID, "first expiry", &[]);
+            assert_eq!(result.unwrap_err().code(), "agy-no-provider-work");
+            h.wait_next_result(ID, &prior);
+        }
+        let before = prompt_frames_after_turn(&h).len();
+        assert_eq!(before, initial + usize::from(switch == "previous-command"));
+        assert_eq!(
+            h.turn_state(ID)["last_turn"]["provider_failure_kind"],
+            EXPIRED
+        );
+        assert!(!methods(&h).iter().any(|method| method == "session/close"));
+        send_tests::send(&h, ID, "next guarded send", &[]).unwrap();
+        assert_eq!(prompt_frames_after_turn(&h).len(), before + 1);
+        assert_eq!(
+            methods(&h)
+                .iter()
+                .filter(|method| *method == "session/close")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn guarded_send_and_wake_defer_through_reload_and_continuation() {
+    let h = start(
+        &["hold-reload", "hold-continuation"],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    bridge_entered_reload(&h);
+    let candidate = wake_tests::queue_wake(&h, ID);
+    let key = ["--idempotency-key", "blocked-during-recovery"];
+    for (gate, prompt_count) in [("reload", 1), ("continuation", 2)] {
+        h.wait_file(&format!("{gate}-entered"));
+        let err = send_tests::send(&h, ID, "competing prompt", &key).unwrap_err();
+        assert_eq!(err.code(), "send-session-not-idle");
+        assert_eq!(err.details().unwrap()["submitted"], false);
+        assert_eq!(
+            // Each gate exercises admission even within the previous
+            // deferral's normal retry interval.
+            wake::attempt(&h.context, &h.tmux.0, &record(&h), &candidate, 0),
+            wake::Outcome::Deferred
+        );
+        assert_eq!(prompts(&h).len(), prompt_count);
+        h.touch(&format!("{gate}-release"));
+    }
+    assert_eq!(prompt_frames_after_turn(&h).len(), 2);
+    let queued = crate::coordination::pending_notifications(&h.context).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].generation, candidate.generation);
+    assert_eq!(
+        wake_tests::wake(&h, ID, &queued[0]),
+        wake::Outcome::Submitted
+    );
+    assert_eq!(prompt_frames_after_turn(&h).len(), 3);
+    assert_eq!(
+        wake_tests::wake(&h, ID, &candidate),
+        wake::Outcome::Deferred
+    );
+    send_tests::send(&h, ID, "competing prompt", &key).unwrap();
+    assert_eq!(prompt_frames_after_turn(&h).len(), 4);
+}
+
+#[test]
+fn interrupt_accepted_before_expiry_suppresses_recovery() {
+    let h = start(&["interrupt-first"], Some("2099-01-01T00:00:00Z"));
+    h.wait_file("prompts");
+    assert_eq!(
+        control::interrupt(&h.context, &record(&h)),
+        Ok(Outcome::Failed)
+    );
+    assert_eq!(prompt_frames_after_turn(&h).len(), 1);
+    assert_eq!(
+        h.turn_state(ID)["last_turn"]["provider_failure_kind"],
+        EXPIRED
+    );
+    assert!(!methods(&h).iter().any(|method| method == "session/close"));
+    assert!(h.root.join("received-cancel").exists());
+}
+
+#[test]
+fn interrupt_during_reload_finishes_setup_without_sending_a_prompt() {
+    let h = start(&["hold-reload"], Some("2099-01-01T00:00:00Z"));
+    bridge_entered_reload(&h);
+    assert_eq!(
+        control::interrupt(&h.context, &record(&h)),
+        Ok(Outcome::Interrupted)
+    );
+    h.touch("reload-release");
+    assert_eq!(prompt_frames_after_turn(&h).len(), 1);
+    assert!(methods(&h).ends_with(&[
+        "session/close".into(),
+        "session/load".into(),
+        "session/set_mode".into()
+    ]));
+    assert_eq!(
+        h.turn_state(ID)["last_turn"]["provider_failure_kind"],
+        EXPIRED
+    );
+}
+
+#[test]
+fn quotes_and_unrelated_failures_do_not_trigger_recovery() {
+    for (switch, outcome) in [
+        ("quoted-answer", "completed"),
+        ("unrelated-failure", "failed"),
+    ] {
+        let h = start(&[switch], Some("2099-01-01T00:00:00Z"));
+        assert_eq!(prompt_frames_after_turn(&h).len(), 1);
+        assert_eq!(h.turn_state(ID)["last_turn"]["outcome"], outcome);
+        assert_ne!(
+            h.turn_state(ID)["last_turn"]["provider_failure_kind"],
+            EXPIRED
+        );
+        assert!(!methods(&h).iter().any(|method| method == "session/close"));
+    }
+}
