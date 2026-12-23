@@ -96,6 +96,15 @@ pub(super) fn notes(context: &CliContext, failures: &mut Vec<String>) -> Vec<Not
     notes
 }
 
+/// Remove the notes that are too old and return their number. A host without a
+/// periodic run has no other run that does this.
+pub(crate) fn remove_expired(context: &CliContext) -> usize {
+    notes(context, &mut Vec::new())
+        .iter()
+        .filter_map(|note| note.settle(false))
+        .count()
+}
+
 impl Note {
     /// Remove the note after a run that stored everything, or when the provider
     /// has probably removed the transcripts. The second case is a failure.

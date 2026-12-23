@@ -8,7 +8,8 @@
   continues in any case. It is off unless `reconcile_minutes` is above 0.
 - The lifecycle journal has the outcome in an `archive-reconcile` row.
 - A delete leaves a private note with the names of the conversations, so a later
-  run still knows which role and session own the transcripts.
+  run still knows which role and session own the transcripts. A note is removed
+  after 30 days, also while the periodic run is off.
 
 ### Why / context
 

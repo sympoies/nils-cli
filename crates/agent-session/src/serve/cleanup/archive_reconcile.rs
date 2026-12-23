@@ -1,5 +1,6 @@
 //! Starts `archive reconcile` at an interval. A child process keeps large
 //! transcripts out of the daemon, and its failure cannot stop the daemon.
+//! Without an interval the daemon only removes the old notes of deleted sessions.
 
 use std::path::Path;
 use std::process::Output;
@@ -8,6 +9,9 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::CliContext;
+use crate::cli::archive::deleted;
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub(super) fn start(context: &CliContext, tmux_bin: &Path) {
     // The executable of an in-process test is the test binary.
@@ -15,12 +19,18 @@ pub(super) fn start(context: &CliContext, tmux_bin: &Path) {
         return;
     }
     let minutes = agent_memory::ArchiveConfig::from_env().reconcile_minutes;
-    if minutes == 0 {
-        return;
-    }
     let (context, tmux) = (context.clone(), tmux_bin.to_owned());
     // A thread of its own does not delay the end of the daemon.
     std::thread::spawn(move || {
+        if minutes == 0 {
+            return repeat(DAY, || {
+                let count = deleted::remove_expired(&context);
+                if count > 0 {
+                    eprintln!("warning: archive-delete-note-expired: count={count}");
+                }
+                true
+            });
+        }
         repeat(Duration::from_secs(u64::from(minutes) * 60), || {
             eprintln!("{}", summary(run(&context, &tmux)));
             true

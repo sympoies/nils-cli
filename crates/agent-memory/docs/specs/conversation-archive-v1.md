@@ -465,6 +465,14 @@ of every session on the list. It has no dry run. Its rows can be removed only
 [afterwards](#batches). So do not set the interval, and do not run
 `archive reconcile`, on a host before its import is approved and done.
 
+A delete of a session on the list leaves a private note, also while the interval
+is `0`: the role, the session id and the names of its conversations, but no
+message text. Without it, a later import could not find the role. The first
+reconcile run that stores everything removes the note. A note that is older than
+30 days is removed in any case: by the next reconcile run, or, while the interval
+is `0`, by `agent-session serve` at start and once a day. Turns that were not
+stored by then have no role any more.
+
 ## Capture rules
 
 - **Claude:** `UserPromptSubmit.prompt` writes a `human` row; `Stop.last_assistant_message`

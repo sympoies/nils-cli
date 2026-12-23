@@ -375,7 +375,9 @@ because it also stores the old turns of the session.
   the names of the conversations, but no message text. With it, a later import or
   reconcile run still finds the owner of the transcripts. The
   first run that stores everything removes the note. After 30 days a run removes
-  it in any case and reports a failure.
+  it in any case and reports a failure. While `reconcile_minutes` is 0,
+  `agent-session serve` removes such old notes at start and once a day, and its
+  log has `archive-delete-note-expired` with their number.
 - A queued account switch and a delete by cleanup have no run of their own. The
   periodic run stores their turns.
 
