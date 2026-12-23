@@ -20,7 +20,7 @@ use super::daemon_teardown::{Daemon, TmuxGroups};
 const PATIENCE: Duration = Duration::from_secs(30);
 
 impl Host {
-    fn reconcile(&self, args: &[&str]) -> Value {
+    pub(super) fn reconcile(&self, args: &[&str]) -> Value {
         let mut full = vec!["reconcile"];
         full.extend_from_slice(args);
         succeeded(&self.run_with(&full, &[]))
@@ -46,7 +46,7 @@ impl Host {
     }
 
     /// Write a Claude transcript from `(type, text or tool, second)` lines.
-    fn transcript(&self, id: &str, lines: &[(&str, &str)]) {
+    pub(super) fn transcript(&self, id: &str, lines: &[(&str, &str)]) {
         let mut content = String::new();
         let mut turn = 0;
         for (index, (kind, value)) in lines.iter().enumerate() {
@@ -88,7 +88,7 @@ impl Host {
         fs::write(spool.join(format!("{id}.json")), row.to_string()).unwrap();
     }
 
-    fn spooled(&self) -> usize {
+    pub(super) fn spooled(&self) -> usize {
         tree(&self.path("archive.spool")).len()
     }
 
@@ -102,7 +102,7 @@ impl Host {
     }
 
     /// The real hook of the managed session `id`.
-    fn hook(&self, id: &str, event: &Value, archive_only: bool, envs: &[(&str, &str)]) {
+    pub(super) fn hook(&self, id: &str, event: &Value, archive_only: bool, envs: &[(&str, &str)]) {
         let options = self
             .options()
             .with_env("AGENT_SESSION_ID", id)
@@ -135,7 +135,7 @@ fn short_host() -> String {
     name.strip_suffix(".jsonl").unwrap().to_owned()
 }
 
-fn eventually(what: &str, done: impl Fn() -> bool) {
+pub(super) fn eventually(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !done() {
         assert!(Instant::now() < deadline, "timed out: {what}");
@@ -143,7 +143,7 @@ fn eventually(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-fn answer(text: &str, incomplete: bool) -> (String, bool) {
+pub(super) fn answer(text: &str, incomplete: bool) -> (String, bool) {
     (text.into(), incomplete)
 }
 
@@ -276,12 +276,12 @@ fn an_unreadable_spool_file_stays_and_is_reported() {
 #[test]
 fn an_unfinished_turn_waits_for_a_live_session_and_is_stored_for_a_stopped_one() {
     let host = Host::new();
-    host.record("claude-one", "claude", None, "prov-a");
+    host.record("claude-one", "claude", Some("aide"), "prov-a");
     let turn = [("ask", "question"), ("say", "so far"), ("tool", "Read")];
     host.transcript("prov-a", &turn);
     host.live(&["claude-one"]);
     host.reconcile(&[]);
-    assert_eq!(host.texts(), [text("_unassigned", "human", "question")]);
+    assert_eq!(host.texts(), [text("aide", "human", "question")]);
 
     host.live(&[]);
     host.reconcile(&[]);
@@ -306,7 +306,7 @@ fn an_unfinished_turn_waits_for_a_live_session_and_is_stored_for_a_stopped_one()
 #[test]
 fn a_codex_turn_that_never_ended_keeps_its_last_text() {
     let host = Host::new();
-    host.record("codex-one", "codex", None, "prov-codex-1");
+    host.record("codex-one", "codex", Some("aide"), "prov-codex-1");
     let path = host.codex("prov-codex-1");
     let event = |payload: Value| json!({"timestamp": "2026-12-02T09:00:00.000Z", "type": "event_msg", "payload": payload});
     let lines = [
@@ -328,7 +328,7 @@ fn a_codex_turn_that_never_ended_keeps_its_last_text() {
 #[test]
 fn the_last_answer_of_a_working_session_is_held_back() {
     let host = Host::new();
-    host.record("claude-one", "claude", None, "prov-a");
+    host.record("claude-one", "claude", Some("aide"), "prov-a");
     host.transcript(
         "prov-a",
         &[("ask", "question"), ("say", "maybe more follows")],
@@ -361,7 +361,7 @@ fn the_last_answer_of_a_working_session_is_held_back() {
 #[test]
 fn a_different_live_answer_stays_the_record_of_the_turn() {
     let host = Host::new();
-    host.record("claude-one", "claude", None, "prov-a");
+    host.record("claude-one", "claude", Some("aide"), "prov-a");
     host.transcript("prov-a", &[("ask", "question"), ("say", "transcript text")]);
     let stop = json!({"hook_event_name": "Stop", "session_id": "prov-a", "prompt_id": "p-1",
         "last_assistant_message": "live text"});
@@ -441,7 +441,7 @@ fn a_killed_run_leaves_whole_rows_and_the_next_run_completes() {
     assert_eq!(host.rows().len(), 16);
 }
 
-fn serve(host: &Host, minutes: &str) -> (Daemon, String) {
+pub(super) fn serve(host: &Host, minutes: &str) -> (Daemon, String) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
@@ -504,7 +504,7 @@ fn an_interval_of_zero_turns_the_periodic_run_off() {
 #[test]
 fn a_human_row_has_the_key_of_live_capture() {
     let host = Host::new();
-    host.record("claude-one", "claude", None, "prov-a");
+    host.record("claude-one", "claude", Some("aide"), "prov-a");
     host.transcript("prov-a", &[("ask", "question")]);
     host.reconcile(&[]);
     assert_eq!(
