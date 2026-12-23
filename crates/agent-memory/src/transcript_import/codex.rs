@@ -45,19 +45,22 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                 // The first thread is that of the file. The metadata of another
                 // one starts the history that a fork copied. Codex gives those
                 // lines the time of the fork, so they are left to the
-                // transcript of the other thread. Invalid metadata also clears
-                // the thread.
+                // transcript of the other thread. A migrated fork lost that
+                // other metadata, so every fork starts with a copy. Invalid
+                // metadata also clears the thread.
                 flush(&mut turn, build, &mut rows);
                 let id = payload["id"].as_str().unwrap_or_default();
+                let fork = own.is_empty() && payload["forked_from_id"].is_string();
                 if own.is_empty() {
                     own = id.to_string();
                 }
                 provider.clear();
-                if id == own {
+                if id == own && !fork {
                     provider.push_str(id);
                 }
             }
-            // A fork writes its settings after the copied history.
+            // A fork writes its settings after the copied history, or first if
+            // it copied none.
             (Some("event_msg"), Some("thread_settings_applied"))
                 if provider.is_empty() && payload["thread_id"].as_str() == Some(own.as_str()) =>
             {
@@ -83,32 +86,24 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                         .map(str::to_string);
                 }
             }
-            (Some("event_msg"), Some("user_message")) => {
-                let (Some(turn), Some(text)) = (turn.as_ref(), payload["message"].as_str()) else {
+            (Some("event_msg"), Some("user_message" | "agent_message" | "item_completed")) => {
+                let (Some(turn), Some(message)) = (turn.as_mut(), message(payload)) else {
                     continue;
                 };
-                if turn.provider.is_empty() {
-                    continue;
-                }
-                rows.extend(build.build(Draft {
-                    cls: "human",
-                    ts,
-                    turn_id: &turn.id,
-                    provider_session_id: &turn.provider,
-                    provider_msg_id: None,
-                    text,
-                    model: None,
-                    effort: None,
-                    stop_reason: None,
-                }));
-            }
-            (Some("event_msg"), Some("agent_message")) => {
-                // Commentary-phase messages are intermediate output.
-                if payload["phase"].as_str() != Some("final_answer") {
-                    continue;
-                }
-                if let (Some(turn), Some(text)) = (turn.as_mut(), payload["message"].as_str()) {
-                    turn.final_text = Some((text.to_string(), ts.to_string()));
+                match message {
+                    Message::Prompt(_) if turn.provider.is_empty() => {}
+                    Message::Prompt(text) => rows.extend(build.build(Draft {
+                        cls: "human",
+                        ts,
+                        turn_id: &turn.id,
+                        provider_session_id: &turn.provider,
+                        provider_msg_id: None,
+                        text: &text,
+                        model: None,
+                        effort: None,
+                        stop_reason: None,
+                    })),
+                    Message::Answer(text) => turn.final_text = Some((text, ts.to_string())),
                 }
             }
             (Some("event_msg"), Some("task_complete")) => {
@@ -126,6 +121,38 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
     }
     flush(&mut turn, build, &mut rows);
     rows
+}
+
+enum Message {
+    Prompt(String),
+    Answer(String),
+}
+
+/// A prompt or final answer. A legacy rollout has `user_message` and
+/// `agent_message`; a paginated one has the same as completed items.
+fn message(payload: &Value) -> Option<Message> {
+    // Commentary-phase messages are intermediate output.
+    let is_final = |message: &Value| message["phase"].as_str() == Some("final_answer");
+    let legacy = || payload["message"].as_str().map(str::to_string);
+    let item = &payload["item"];
+    match (payload["type"].as_str()?, item["type"].as_str()) {
+        ("user_message", _) => legacy().map(Message::Prompt),
+        ("agent_message", _) if is_final(payload) => legacy().map(Message::Answer),
+        ("item_completed", Some("UserMessage")) => Some(Message::Prompt(item_text(item, "text"))),
+        ("item_completed", Some("AgentMessage")) if is_final(item) => {
+            Some(Message::Answer(item_text(item, "Text")))
+        }
+        _ => None,
+    }
+}
+
+/// The text parts of an item, joined as Codex does for the prompt of its hook.
+fn item_text(item: &Value, kind: &str) -> String {
+    let parts = item["content"].as_array().into_iter().flatten();
+    parts
+        .filter(|part| part["type"].as_str() == Some(kind))
+        .filter_map(|part| part["text"].as_str())
+        .collect()
 }
 
 /// A turn whose thread is not certain is counted once and never guessed.

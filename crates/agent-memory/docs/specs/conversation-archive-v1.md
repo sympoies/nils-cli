@@ -149,9 +149,15 @@ answer is keyed to that turn. A prompt that is an agent-session notice is a
 `notice` row, as in live capture.
 
 A human row takes the `promptId` of its own row, or, for a `queued_command`
-attachment, of the turn that runs, also when an excluded row started it. A
-Codex `user_message` event is a human row for the turn whose `task_started`
-precedes it. Each Codex notify `input-messages` element is its own human row.
+attachment, of the turn that runs, also when an excluded row started it. Each
+Codex notify `input-messages` element is its own human row.
+
+A Codex prompt is a human row for the turn whose `task_started` precedes it. A
+legacy rollout has it as a `user_message` event. A paginated rollout has an
+`item_completed` event with a `UserMessage` item, and the text is that of its
+`text` parts, joined without a separator as in the prompt of the hook. The final
+answer is the `agent_message` or the `AgentMessage` item with the phase
+`final_answer`, or else the `last_agent_message` of `task_complete`.
 
 The `final` row of a turn is the last assistant `text` block that follows the
 turn's last human row and precedes the next turn's, never thinking or tool use.
@@ -177,11 +183,12 @@ agrees.
   `uuid` and, for the last one, a new time. This is pinned to `fork_session` of
   the public Agent SDK 0.2.204.
 - **Codex:** copied turns are skipped and counted. Codex gives the copied lines
-  the time of the fork, so only the rollout of the original thread has their
-  real time. The copy starts at a `session_meta` of another thread. It ends at
-  a `thread_settings_applied` event with the `thread_id` of the fork. In a
-  rollout without that event, all turns after the other `session_meta` are
-  skipped and counted. This is pinned to the source of Codex 0.177.3.
+  the time of the fork, so their line times are wrong. The copy starts at a
+  first `session_meta` with `forked_from_id`, or at a `session_meta` of another
+  thread. It ends at a `thread_settings_applied` event with the `thread_id` of
+  the fork, which a fork without a copy writes first. In a rollout without that
+  event, all turns from the start of the copy are skipped and counted. This is
+  pinned to the source of Codex 0.177.3.
 
 ### Fixture findings
 
