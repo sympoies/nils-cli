@@ -675,10 +675,12 @@ already empty, so somebody at the terminal may have submitted the prompt.
 keyed guarded send reports it when the last admission check before its first
 Enter refuses, for example with `send-provider-event-pending` because a provider
 hook is waiting. Its claim then reads back as `not_submitted`. The key stays
-consumed; the caller may deliver the same prompt under a new key. Without this
-proof, or once an Enter may have reached tmux, the field is absent and the claim
-reads back as `unknown`. One race remains: a person can press Enter between the
-cleanup's last read and its delete keys.
+consumed; the caller may deliver the same prompt under a new key. If that check
+refuses without this proof, or once an Enter may have reached tmux, the field is
+absent and the claim reads back as `unknown`. An earlier refusal after the paste,
+for example `send-session-not-idle`, has no `not_sent` for a plain send, and its
+claim can still read back as `not_submitted`. One race remains: a person can
+press Enter between the cleanup's last read and its delete keys.
 
 During the existing paste-settlement interval, cleanup records whether an
 exact-paste observation preceded the conflict. Without that observation, a
