@@ -7,6 +7,9 @@ environment variables, and exit behavior discoverable from root `--help`.
 Help text should answer concrete operator questions without becoming a product
 overview.
 
+For what belongs in a command, in `--help` or in a document, see
+[agent-runtime-kit `core/policies/commands-and-documents.md`](https://github.com/sympoies/agent-runtime-kit/blob/main/core/policies/commands-and-documents.md).
+
 ## Root Command Shape
 
 Root help should include:
