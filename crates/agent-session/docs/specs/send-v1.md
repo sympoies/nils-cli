@@ -677,9 +677,11 @@ Enter refuses, for example with `send-provider-event-pending` because a provider
 hook is waiting, or with `send-session-not-idle`. A keyed claim then reads back
 as `not_submitted`. The key stays consumed; the caller may deliver the same
 prompt under a new key. Without this proof, or once an Enter may have reached
-tmux, the field is absent. The claim then reads back as `unknown`, except that
-after a refusal before the last check it can still read back as `not_submitted`;
-only `not_sent` permits a new delivery. One race remains: a person can press
+tmux, the field is absent. The claim then reads back as `unknown`, also when the
+cleanup found the composer already empty. One exception: when a check before the
+last one refuses and the cleanup leaves text in the composer or cannot read it,
+the claim reads back as `not_submitted`, so that `attempt recover` can use it.
+Only `not_sent` permits a new delivery. One race remains: a person can press
 Enter between the cleanup's last read and its delete keys.
 
 During the existing paste-settlement interval, cleanup records whether an

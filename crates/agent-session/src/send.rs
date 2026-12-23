@@ -986,10 +986,11 @@ fn guarded(
                 observed_paste,
                 owned_placeholder.as_deref(),
             );
-            let proven = first_enter
-                && args.keys == [SpecialKey::Enter]
-                && send_guard::placeholder::mark_cleared_before_enter(&mut error);
-            if enter_refused && !proven {
+            let before_enter = first_enter && args.keys == [SpecialKey::Enter];
+            let proven =
+                before_enter && send_guard::placeholder::mark_cleared_before_enter(&mut error);
+            let paste_gone = before_enter && send_guard::placeholder::paste_was_gone(&error);
+            if (enter_refused && !proven) || paste_gone {
                 // Somebody at the terminal may have submitted the prompt.
                 delivery.dispatch();
             }

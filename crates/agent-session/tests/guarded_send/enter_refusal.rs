@@ -169,14 +169,12 @@ fn enter_from_the_terminal_leaves_the_outcome_unknown() {
 }
 
 #[test]
-fn enter_from_the_terminal_before_the_idle_check_is_not_reported_as_not_sent() {
+fn enter_from_the_terminal_before_the_idle_check_leaves_the_outcome_unknown() {
     let fixture = Fixture::new("claude");
     let output = send_with_terminal_enter(&fixture, "terminal-idle", &["--require-idle"], "1");
+    assert_unproven(&fixture, &output, "terminal-idle");
     let value = fixture.refused(&output, "send-provider-event-pending");
-    let details = &value["error"]["details"];
-    assert_eq!(details["guard"], "idle", "{value}");
-    assert_eq!(details["paste_removed"], false, "{value}");
-    assert!(details.get("not_sent").is_none(), "{value}");
+    assert_eq!(value["error"]["details"]["guard"], "idle", "{value}");
 }
 
 #[test]

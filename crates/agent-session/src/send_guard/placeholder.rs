@@ -311,6 +311,13 @@ pub(crate) fn mark_cleared_before_enter(error: &mut CliError) -> bool {
     false
 }
 
+/// Return whether the cleanup had no paste to remove.
+pub(crate) fn paste_was_gone(error: &CliError) -> bool {
+    error
+        .details()
+        .is_some_and(|details| details["cleared"] == true && details["paste_removed"] == false)
+}
+
 struct Navigation<'a> {
     context: &'a CliContext,
     record: &'a SessionRecord,
