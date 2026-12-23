@@ -24,7 +24,7 @@ fn claude_single_row_input(pane: &str) -> Option<String> {
     claude_input_rows(pane, false)
 }
 
-fn claude_wrapped_input(pane: &str) -> Option<String> {
+pub(crate) fn claude_wrapped_input(pane: &str) -> Option<String> {
     claude_input_rows(pane, true)
 }
 

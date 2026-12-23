@@ -3,7 +3,8 @@ use super::*;
 use crate::send::attempt::{fenced_enter, terminal_fence};
 use crate::send_guard::{Admission, GuardArgs};
 use crate::send_submit::{
-    Unobserved, claude_composer_has_dialog, claude_joined_input, exact_composer_observation,
+    Unobserved, claude_composer_has_dialog, claude_joined_input, claude_wrapped_input,
+    exact_composer_observation,
 };
 
 mod native;
@@ -196,15 +197,23 @@ fn claude(
     let Some(before) = crate::send_guard::capture_joined(tmux, &target, timeout) else {
         return Ok(Decision::Return(Box::new(original)));
     };
-    let Some(text) = composer_input(&before) else {
+    let Some(rendered) = composer_input(&before) else {
         return Ok(Decision::Return(Box::new(original)));
     };
     let matches_claim = |text: &str| claim.matches(text, false) || claim.matches(text, true);
-    if !text.is_empty() && !matches_claim(&text) {
+    // Claude can draw a word wrap that survives tmux -J. Prefer literal
+    // newlines, then try the shared single-line reading against the claim.
+    let text = if rendered.is_empty() || matches_claim(&rendered) {
+        rendered.clone()
+    } else if rendered.contains('\n')
+        && let Some(wrapped) = claude_wrapped_input(&before).filter(|input| matches_claim(input))
+    {
+        wrapped
+    } else {
         original.status = 409;
         original.receipt.code = Some("composer-not-empty".into());
         return Ok(Decision::Return(Box::new(original)));
-    }
+    };
     let Some(evidence) = evidence::Claude::load(context, receipt)
         .filter(|evidence| evidence.matches(&record, receipt, claim))
     else {
@@ -291,13 +300,17 @@ fn claude(
     let _ingress = activity::pending::hold(context, &record.id, ingress);
     let physical = crate::send_guard::capture_styled(tmux, &target, timeout);
     let joined = crate::send_guard::capture_joined(tmux, &target, timeout);
+    // Check the same visible rows again and require the wrapped reading
+    // to still match the payload proven by the claim and stranded digest.
     if physical.is_none()
-        || joined.as_deref().and_then(composer_input).as_deref() != Some(text.as_str())
+        || joined.as_deref().and_then(composer_input).as_deref() != Some(rendered.as_str())
+        || (rendered != text
+            && joined.as_deref().and_then(claude_wrapped_input).as_deref() != Some(text.as_str()))
         || !matches!(
             crate::send_guard::verify_claude_before_enter(
                 joined.as_deref(),
                 physical.as_deref(),
-                &text,
+                &rendered,
                 false,
                 &mut None,
                 |_| false

@@ -27,6 +27,10 @@ case "$1:$*" in
             /^❯ / {{ editing=1; row=$0; next }}
             /^─/ && editing {{
                 if (row == "❯ ") row = row "\033[2mTry a suggestion\033[22m"
+                # Claude draws this break even in the joined capture.
+                if (sub(/^❯ Inspect the pending changes and /, "  ", row)) {{
+                    print "❯ Inspect the pending changes and    "
+                }}
                 if (!joined && row == "  third line") {{
                     print "  third"
                     row = "  line"
@@ -308,9 +312,7 @@ async fn settle_consumption_survives_restart_even_when_the_enter_is_lost() {
     assert_eq!(attempt.input_calls(), (enters + 1, pastes));
 }
 
-#[tokio::test]
-async fn settle_owned_multiline_paste_uses_exact_logical_rows() {
-    const TEXT: &str = "first line\n  second line\nthird line";
+async fn stranded_composer(text: &str) -> Attempt {
     let attempt = Attempt::new();
     attempt.append(&attempt.row("baseline", CONVERSATION, json!("a previous turn")));
     let stuck = attempt.root.path().join("stuck");
@@ -321,7 +323,7 @@ async fn settle_owned_multiline_paste_uses_exact_logical_rows() {
             URI,
             Some(TOKEN),
             json!({
-                "text":TEXT, "expected_session_incarnation":attempt.launch, "request_id":"attempt-1"
+                "text":text, "expected_session_incarnation":attempt.launch, "request_id":"attempt-1"
             }),
         ),
     )
@@ -332,10 +334,14 @@ async fn settle_owned_multiline_paste_uses_exact_logical_rows() {
     );
     assert_eq!(
         fs::read_to_string(attempt.root.path().join("composer")).unwrap(),
-        TEXT
+        text
     );
     fs::remove_file(stuck).unwrap();
     model_fenced_enter(&attempt);
+    attempt
+}
+
+async fn assert_recovers_once(attempt: Attempt) {
     let (enters, pastes) = attempt.input_calls();
     let hook = acknowledge_recovery(&attempt);
     let (status, response) = settle(
@@ -348,6 +354,40 @@ async fn settle_owned_multiline_paste_uses_exact_logical_rows() {
     assert_eq!(status, StatusCode::OK, "{response}");
     hook.await.unwrap();
     assert_eq!(attempt.input_calls(), (enters + 1, pastes));
+    assert_eq!(response["data"]["receipt"]["outcome"], "submitted");
+}
+
+#[tokio::test]
+async fn settle_owned_multiline_paste_uses_exact_logical_rows() {
+    let attempt = stranded_composer("first line\n  second line\nthird line").await;
+    assert_recovers_once(attempt).await;
+}
+
+const DRAWN_WRAP: &str = "Inspect the pending changes and report every issue before merging.";
+
+#[tokio::test]
+async fn settle_owned_drawn_wrap_recovers_once() {
+    assert_recovers_once(stranded_composer(DRAWN_WRAP).await).await;
+}
+
+#[tokio::test]
+async fn settle_edited_drawn_wrap_preserves_the_draft() {
+    let attempt = stranded_composer(DRAWN_WRAP).await;
+    let composer = attempt.root.path().join("composer");
+    let edited = DRAWN_WRAP.replace("every issue", "every  issue");
+    fs::write(&composer, &edited).unwrap();
+    let calls = attempt.input_calls();
+    let (status, response) = settle(
+        attempt.state.clone(),
+        "attempt-1",
+        &attempt.launch,
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{response}");
+    assert_eq!(response["error"]["code"], "composer-not-empty");
+    assert_eq!(attempt.input_calls(), calls);
+    assert_eq!(fs::read_to_string(composer).unwrap(), edited);
 }
 
 #[tokio::test]
