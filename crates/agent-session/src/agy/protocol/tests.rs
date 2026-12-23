@@ -508,6 +508,12 @@ async fn oversized_unidentified_response_fails_closed_without_its_contents() {
         "result":{"text":"private".repeat(FRAME_LIMIT / 6)}})
     );
     let error = provider_frame(&mut line.as_bytes()).await.err().unwrap();
+    let record = refusal_record(&error);
+    assert!(!record.contains("private"));
+    assert_eq!(
+        frame_refusal(record.as_bytes()).unwrap().message(),
+        error.message()
+    );
     assert_eq!(
         error.message(),
         format!(
@@ -543,5 +549,36 @@ async fn wrong_acp_version_still_fails_identity_verification() {
             "agy ACP wrong protocol version ({} bytes, limit {FRAME_LIMIT} bytes)",
             line.len()
         )
+    );
+}
+
+#[tokio::test]
+async fn unterminated_oversized_lines_fail_while_the_writer_stays_open() {
+    for (prefix, count) in [("", 2 * FRAME_LIMIT), ("{\"content\":\"", 9 * FRAME_LIMIT)] {
+        let line = format!("{prefix}{}", "x".repeat(count));
+        let (_writer, held_open) = tokio::io::duplex(64);
+        let mut reader = FrameReader::new(BufReader::new(line.as_bytes().chain(held_open)));
+        let result = futures_util::FutureExt::now_or_never(reader.receive(None));
+        assert!(
+            result.is_some(),
+            "oversized input still waiting for LF: {count} bytes"
+        );
+        let error = result.unwrap().err().unwrap();
+        assert!(error.message().contains("oversized frame"));
+    }
+}
+
+#[test]
+fn startup_reports_the_frame_reason_and_size_without_provider_text() {
+    let provider = crate::agy::wake_tests::PROVIDER.replace(
+        r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+        "private-invalid",
+    );
+    let harness = crate::agy::turn_tests::harness_with(&provider);
+    let error = harness.start_idle_outcome("agy-frame").unwrap_err();
+    assert_eq!(error.code(), "agy-acp-invalid-frame");
+    assert_eq!(
+        error.message(),
+        format!("agy ACP invalid JSON (16 bytes, limit {FRAME_LIMIT} bytes)")
     );
 }

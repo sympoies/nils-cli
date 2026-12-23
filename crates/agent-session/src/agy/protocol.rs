@@ -16,6 +16,9 @@ const ACP_VERSION: u64 = 1;
 // agy 1.6.2 sent a 139,447-byte edit completion for a 66,000-byte file.
 // This cap includes the terminating LF and applies only to provider stdout.
 const FRAME_LIMIT: usize = 1024 * 1024;
+// Even an unterminated string that takes almost no space after shortening
+// must stop consuming provider output. Allow several large copies per line.
+const WIRE_LIMIT: usize = 8 * FRAME_LIMIT;
 
 mod login;
 pub(super) use login::{Login, expired as login_expired};
@@ -48,14 +51,6 @@ pub(super) fn not_logged_in() -> CliError {
     CliError::data(
         "agy-not-logged-in",
         "agy is not logged in; sign in with agy on this host, then start the session again",
-        None,
-    )
-}
-
-pub(super) fn identity_unverified() -> CliError {
-    CliError::data(
-        "agy-acp-identity-unverified",
-        "agy ACP protocol version could not be verified",
         None,
     )
 }
@@ -131,11 +126,7 @@ async fn initialize(
     )
     .await?;
     if initialize["protocolVersion"].as_u64() != Some(ACP_VERSION) {
-        return Err(CliError::data(
-            identity_unverified().code(),
-            format!("agy ACP wrong protocol version ({size} bytes, limit {FRAME_LIMIT} bytes)"),
-            None,
-        ));
+        return Err(FrameProblem::AcpVersion.error(size));
     }
     Ok(initialize)
 }
@@ -537,16 +528,18 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
         }
         loop {
             let available = self.output.fill_buf().await.map_err(|_| invalid_frame())?;
+            let available = &available[..available.len().min(WIRE_LIMIT + 1 - self.size)];
             let end = available.iter().position(|&byte| byte == b'\n');
             let chunk = &available[..end.map_or(available.len(), |i| i + 1)];
             if chunk.is_empty() && self.bytes.is_empty() {
                 return Err(provider_unavailable());
             }
-            let size = self.size.saturating_add(chunk.len());
-            if chunk.is_empty() || chunk.contains(&0) {
-                // A bare NUL can never be JSON. Do not wait for an LF on
-                // a corrupt stream from a provider that is still running.
-                return Err(frame_error("invalid JSON", size));
+            let size = self.size + chunk.len();
+            if size > WIRE_LIMIT {
+                return Err(FrameProblem::Oversized.error(size));
+            }
+            if chunk.is_empty() {
+                return Err(FrameProblem::InvalidJson.error(size));
             }
             if self.size <= FRAME_LIMIT && size > FRAME_LIMIT {
                 let prefix = std::mem::take(&mut self.bytes);
@@ -554,6 +547,9 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
             }
             if size > FRAME_LIMIT {
                 self.shortener.push(&mut self.bytes, chunk);
+                if self.bytes.len() > FRAME_LIMIT {
+                    return Err(FrameProblem::Oversized.error(size));
+                }
             } else {
                 self.bytes.extend_from_slice(chunk);
             }
@@ -566,18 +562,16 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
         }
         let size = self.size;
         let oversized = size > FRAME_LIMIT;
-        if self.bytes.len() > FRAME_LIMIT {
-            return Err(frame_error("oversized frame", size));
-        }
-        let invalid = if oversized {
-            "oversized frame"
-        } else {
-            "invalid JSON"
-        };
-        let mut message: Value =
-            serde_json::from_slice(&self.bytes).map_err(|_| frame_error(invalid, size))?;
+        let mut message: Value = serde_json::from_slice(&self.bytes).map_err(|_| {
+            if oversized {
+                FrameProblem::Oversized
+            } else {
+                FrameProblem::InvalidJson
+            }
+            .error(size)
+        })?;
         if message["jsonrpc"] != "2.0" {
-            return Err(frame_error("wrong JSON-RPC version", size));
+            return Err(FrameProblem::JsonRpcVersion.error(size));
         }
         if oversized {
             let update = &message["params"]["update"];
@@ -599,11 +593,11 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
                     message["params"] = Value::Null;
                     "cancelled permission request"
                 }
-                _ => return Err(frame_error("oversized frame", size)),
+                _ => return Err(FrameProblem::Oversized.error(size)),
             };
             println!(
                 "{}: {action}",
-                frame_error("oversized frame", size).message()
+                FrameProblem::Oversized.error(size).message()
             );
         }
         self.bytes.clear();
@@ -617,12 +611,56 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
     }
 }
 
-fn frame_error(reason: &str, size: usize) -> CliError {
-    CliError::data(
-        "agy-acp-invalid-frame",
-        format!("agy ACP {reason} ({size} bytes, limit {FRAME_LIMIT} bytes)"),
-        None,
-    )
+#[derive(serde::Deserialize, Serialize)]
+enum FrameProblem {
+    Oversized,
+    InvalidJson,
+    JsonRpcVersion,
+    AcpVersion,
+}
+
+#[derive(serde::Deserialize, Serialize)]
+struct FrameFailure {
+    problem: FrameProblem,
+    bytes: usize,
+}
+
+impl FrameProblem {
+    fn error(self, size: usize) -> CliError {
+        let reason = match self {
+            Self::Oversized => "oversized frame",
+            Self::InvalidJson => "invalid JSON",
+            Self::JsonRpcVersion => "wrong JSON-RPC version",
+            Self::AcpVersion => "wrong protocol version",
+        };
+        let code = if matches!(self, Self::AcpVersion) {
+            "agy-acp-identity-unverified"
+        } else {
+            "agy-acp-invalid-frame"
+        };
+        CliError::data(
+            code,
+            format!("agy ACP {reason} ({size} bytes, limit {FRAME_LIMIT} bytes)"),
+            Some(json!(FrameFailure {
+                problem: self,
+                bytes: size
+            })),
+        )
+    }
+}
+
+// Across the bridge/start boundary carry only a known reason and a count.
+// Never forward an arbitrary error message or provider-supplied string.
+pub(super) fn refusal_record(error: &CliError) -> String {
+    error
+        .details()
+        .and_then(|details| serde_json::from_value::<FrameFailure>(details.clone()).ok())
+        .map_or_else(|| error.code().to_owned(), |frame| json!(frame).to_string())
+}
+
+pub(super) fn frame_refusal(record: &[u8]) -> Option<CliError> {
+    let frame: FrameFailure = serde_json::from_slice(record).ok()?;
+    Some(frame.problem.error(frame.bytes))
 }
 
 /// Only after overflow, elide long JSON strings while retaining the closing
@@ -638,7 +676,6 @@ impl Shortener {
     fn push(&mut self, bytes: &mut Vec<u8>, chunk: &[u8]) {
         for &byte in chunk {
             if bytes.len() > FRAME_LIMIT {
-                // Drain the rest of this line, but never parse a prefix.
                 return;
             }
             if let Some(start) = self.start {
