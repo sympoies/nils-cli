@@ -403,7 +403,12 @@ Resolution order is environment variable, then config file, then default.
   `AGENT_SESSION_ARCHIVE_RECONCILE_MINUTES`.
 
 `reconcile_minutes` is the time between two reconcile runs of
-`agent-session serve`. The default is 15, and `0` turns them off.
+`agent-session serve`. The default is `0`, which turns them off.
+
+A reconcile run, periodic or manual, has no date limit and stores the old turns
+of every session on the list. It has no dry run, and nothing marks its rows as
+one batch that could be removed. So do not set the interval, and do not run
+`archive reconcile`, on a host before its import is approved and done.
 
 ## Capture rules
 

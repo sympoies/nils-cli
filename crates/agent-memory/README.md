@@ -15,7 +15,8 @@ A hook has 150 ms to save its rows. On a busy host it can miss that limit, and
 the row is then not stored. In a test at a load of about 45, 5 of 264 tests of
 the live hooks failed because a row was missing. This is a test result and not
 the rate in normal use. `agent-session archive reconcile` restores a missed
-prompt or answer from the transcript. It does not restore a missed mail row, and
+prompt or answer from the transcript. The daemon runs it only when
+`reconcile_minutes` is set. It does not restore a missed mail row, and
 neither does `agent-session archive import`. Consider this before you turn on
 `mail_in` or `mail_out`.
 

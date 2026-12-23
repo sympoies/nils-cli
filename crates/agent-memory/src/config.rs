@@ -21,7 +21,8 @@ pub struct ArchiveConfig {
 const ENV_PREFIX: &str = "AGENT_SESSION_ARCHIVE_";
 
 impl ArchiveConfig {
-    /// The defaults for `dir`: no role, `user` and `final` on, the rest off.
+    /// The defaults for `dir`: no role and no periodic reconcile run, `user` and
+    /// `final` on, the rest off.
     pub fn with_dir(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
@@ -31,7 +32,7 @@ impl ArchiveConfig {
             mail_in: false,
             mail_out: false,
             notice: false,
-            reconcile_minutes: 15,
+            reconcile_minutes: 0,
         }
     }
 

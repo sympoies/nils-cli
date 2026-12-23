@@ -266,13 +266,14 @@ the session records name. It never changes a provider file.
 `archive reconcile` stores what live capture could not store. It first moves
 all spooled rows into the archive, and then adds missing turns from the
 transcripts by the same rules as import. It has no date limit, so the first run
-also adds older turns of every session on the host.
+also adds older turns of every session on the host. Do not run it on a host
+before the `archive import` of that host is approved and done.
 
-- `agent-session serve` runs it at start and then every 15 minutes. Set
+- The periodic run is off by default. Set
   [`reconcile_minutes`](../agent-memory/docs/specs/conversation-archive-v1.md#switches)
-  to change the interval, or to `0` to turn it off. The daemon log has one line
-  for each run, with counts and codes only. Without `serve`, schedule the
-  command yourself.
+  to `15`, for example, and `agent-session serve` runs it at start and then every
+  15 minutes. The daemon log has one line for each run, with counts and codes
+  only. Without `serve`, schedule the command yourself.
 - The last turn of a running session is added when it has its answer. If the
   session stopped before that, the last text is stored with `incomplete: true`.
 - `--session` reads only the transcripts of one session. `--changed` skips
