@@ -9,6 +9,8 @@ use crate::observe::{self, Severity};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+pub(super) mod archive;
+
 const CODEX_CAPTURE_FAILED: &str = "codex-resume-identity-capture-failed";
 
 pub(super) fn evaluate(

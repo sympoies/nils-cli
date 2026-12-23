@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 
-#[path = "history_part_redaction.rs"]
-mod redaction;
-use redaction::{appears_path_or_url, owner_text, owner_value, redact_text, redact_value};
+use agent_memory::redaction::{
+    appears_path_or_url, owner_text, owner_value, redact_text, redact_value,
+};
 
 const MAX_PART_SUMMARY_CHARS: usize = 2_048;
 const MAX_QUESTION_CHARS: usize = 4_096;

@@ -755,6 +755,7 @@ pub fn supported_event(product: Product, event: &str) -> bool {
                 | "SubagentStart"
                 | "SubagentStop"
                 | "Stop"
+                | "Interrupt"
                 | "StopFailure"
                 | "Notification"
                 | "Elicitation"

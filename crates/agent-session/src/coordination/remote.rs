@@ -1213,6 +1213,8 @@ where
         refusal_details: None,
     };
     let outcome = projection(&item.identity());
+    let id = item.envelope.message_id.clone();
+    let body = item.envelope.body.clone();
     locked.registry.remote_outbox.push(item);
     let bytes = locked.encode()?;
     let budget = MAX_JOURNAL_BYTES - JOURNAL_HEADROOM_BYTES;
@@ -1233,6 +1235,12 @@ where
     locked.write(&bytes)?;
     if super::mailbox::record_reply(&mut registry_guard.registry, reply_to.as_deref(), now) {
         registry_guard.save()?;
+    }
+    drop(locked);
+    drop(registry_guard);
+    drop(_source_lock);
+    if let Origin::Session(sender) = origin {
+        crate::conversation::archive::mail(context, &sender.session_id, &id, None, &body);
     }
     Ok(outcome)
 }

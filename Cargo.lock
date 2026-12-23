@@ -2160,11 +2160,15 @@ version = "1.47.14"
 dependencies = [
  "jiff 1.1.1",
  "libc",
+ "nils-common",
  "pretty_assertions",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "toml",
+ "url",
 ]
 
 [[package]]
@@ -2233,6 +2237,7 @@ dependencies = [
  "jiff 1.1.1",
  "libc",
  "nils-agent-hook",
+ "nils-agent-memory",
  "nils-build-info",
  "nils-common",
  "nils-provider-resume",

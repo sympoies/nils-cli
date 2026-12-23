@@ -22,11 +22,7 @@ struct Final {
     stop_reason: Option<String>,
 }
 
-pub(super) fn parse(
-    files: &[&str],
-    build: &mut RowBuilder<'_>,
-    unattributed: &mut usize,
-) -> Vec<Row> {
+pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut usize) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
     let mut turn: Option<Turn> = None;
@@ -153,7 +149,7 @@ pub(super) fn parse(
     rows
 }
 
-fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder<'_>, rows: &mut Vec<Row>) {
+fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Vec<Row>) {
     let Some(Turn {
         id,
         final_text: Some(done),

@@ -1,18 +1,20 @@
 use super::credential_key;
 
-pub(super) fn redact(value: &str) -> String {
-    let value =
-        preserve_marked_assignments(value, |value| redact_assignments(&redact_userinfo(value)));
+pub(super) fn redact(value: &str, replacements: &mut usize) -> String {
+    let value = preserve_marked_assignments(value, |value| {
+        let value = redact_userinfo(value, replacements);
+        redact_assignments(&value, replacements)
+    });
     preserve_marked_assignments(&value, |value| {
-        nils_common::redact::redact_text(value)
-            .value
-            .replace("[REDACTED]", "[redacted]")
+        let masked = nils_common::redact::redact_text(value);
+        *replacements += masked.replacements;
+        masked.value.replace("[REDACTED]", "[redacted]")
     })
 }
 
 // Reprocessing already-masked assignments must retain their markers, quotes,
 // and Authorization schemes. Use the shared matcher's assignment boundaries.
-fn preserve_marked_assignments(value: &str, mask: impl Fn(&str) -> String) -> String {
+fn preserve_marked_assignments(value: &str, mut mask: impl FnMut(&str) -> String) -> String {
     const MARKER: &str = "[redacted]";
     let mut output = String::with_capacity(value.len());
     let mut copied = 0;
@@ -101,7 +103,7 @@ fn credential_name(value: &str) -> bool {
         )
 }
 
-fn redact_assignments(value: &str) -> String {
+fn redact_assignments(value: &str, replacements: &mut usize) -> String {
     let mut output = String::with_capacity(value.len());
     let mut copied = 0;
     let mut scan = 0;
@@ -170,6 +172,7 @@ fn redact_assignments(value: &str) -> String {
         if let Some(quote) = wrapper {
             output.push(quote);
         }
+        *replacements += usize::from(raw.trim_matches(['\'', '"']) != "[redacted]");
         output.push_str("[redacted]");
         if let Some(quote) = wrapper {
             output.push(quote);
@@ -229,7 +232,7 @@ fn value_end(value: &str, outer_quote: Option<char>, authorization: bool) -> usi
     value.len()
 }
 
-fn redact_userinfo(value: &str) -> String {
+fn redact_userinfo(value: &str, replacements: &mut usize) -> String {
     let mut output = String::with_capacity(value.len());
     for segment in value.split_inclusive(char::is_whitespace) {
         let whitespace = segment.find(char::is_whitespace).unwrap_or(segment.len());
@@ -245,9 +248,10 @@ fn redact_userinfo(value: &str) -> String {
                 })
                 && !userinfo.contains('\\')
                 && !host.is_empty())
-            .then_some((user, host))
+            .then_some((user, secret, host))
         });
-        if let Some((user, host)) = userinfo {
+        if let Some((user, secret, host)) = userinfo {
+            *replacements += usize::from(secret != "[redacted]");
             output.push_str(&word[..word.len() - candidate.len()]);
             output.push_str(user);
             output.push_str(":[redacted]@");

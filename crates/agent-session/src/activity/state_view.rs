@@ -21,6 +21,40 @@ pub(crate) fn controller_state_for_record(
     read_state(context, record, false)
 }
 
+/// Archive intake can run even when activity admission fails. Check both
+/// sources of provider identity without requiring a healthy activity journal.
+pub(crate) fn archive_provider_matches(
+    context: &CliContext,
+    record: &SessionRecord,
+    agent: AgentKind,
+    observed: Option<&str>,
+) -> bool {
+    let Some(runtime) = &record.runtime else {
+        return false;
+    };
+    if let Some(resume) = &record.provider_resume {
+        return resume.provider == agent.as_str() && Some(resume.session_id.as_str()) == observed;
+    }
+    if agent == AgentKind::Codex
+        && let Some(id) = observed
+        && crate::codex_app_server::system_ephemeral_raw_session_is_registered(context, record, id)
+            .unwrap_or(true)
+    {
+        return false;
+    }
+    let path = session_dir(context, &record.id).join(ACTIVITY_FILE);
+    if let Ok(document) = read_document(&path)
+        && activity_matches_runtime(&document, record)
+        && let Some(expected) = document.provider_session_id
+    {
+        return observed.is_some_and(|id| {
+            projected_provider_identifier(&runtime.launch_id, agent, "session", id)
+                .is_ok_and(|actual| actual == expected)
+        });
+    }
+    true
+}
+
 /// Queued terminal admission requires activity bound to the exact Claude conversation.
 pub(crate) fn bound_claude_state(
     context: &CliContext,
