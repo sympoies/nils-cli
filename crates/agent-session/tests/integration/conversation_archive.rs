@@ -780,6 +780,8 @@ fn hooks_with_list(session: &Session, table: &str, turn: &str) {
     // An empty variable counts as not set, so the file decides.
     let envs = [
         ("AGENT_SESSION_ARCHIVE_ROLES", ""),
+        // With mail on, only the role keeps a hook from writing a turn file.
+        ("AGENT_SESSION_ARCHIVE_MAIL_IN", "1"),
         ("XDG_CONFIG_HOME", config.to_str().unwrap()),
     ];
     for event in [
