@@ -13,7 +13,12 @@ use super::turn::Turns;
 use super::usage::Capture;
 
 const ACP_VERSION: u64 = 1;
-const FRAME_LIMIT: u64 = 64 * 1024;
+// agy 1.6.2 sent a 139,447-byte edit completion for a 66,000-byte file.
+// This cap includes the terminating LF and applies only to provider stdout.
+const FRAME_LIMIT: usize = 1024 * 1024;
+// Even an unterminated string that takes almost no space after shortening
+// must stop consuming provider output. Allow several large copies per line.
+const WIRE_LIMIT: usize = 8 * FRAME_LIMIT;
 
 mod login;
 pub(super) use login::{Login, expired as login_expired};
@@ -37,7 +42,7 @@ pub(super) fn prompt_unavailable() -> CliError {
 pub(super) fn invalid_frame() -> CliError {
     CliError::data(
         "agy-acp-invalid-frame",
-        "agy ACP returned invalid or oversized control evidence",
+        "agy ACP returned invalid control evidence",
         None,
     )
 }
@@ -46,14 +51,6 @@ pub(super) fn not_logged_in() -> CliError {
     CliError::data(
         "agy-not-logged-in",
         "agy is not logged in; sign in with agy on this host, then start the session again",
-        None,
-    )
-}
-
-pub(super) fn identity_unverified() -> CliError {
-    CliError::data(
-        "agy-acp-identity-unverified",
-        "agy ACP protocol version could not be verified",
         None,
     )
 }
@@ -118,7 +115,7 @@ async fn initialize(
     policy: &Policy,
     capture: &Capture,
 ) -> Result<Value, CliError> {
-    let initialize = request(
+    let (initialize, size) = request(
         input,
         output,
         policy,
@@ -129,7 +126,7 @@ async fn initialize(
     )
     .await?;
     if initialize["protocolVersion"].as_u64() != Some(ACP_VERSION) {
-        return Err(identity_unverified());
+        return Err(FrameProblem::AcpVersion.error(size));
     }
     Ok(initialize)
 }
@@ -143,7 +140,7 @@ pub(super) async fn handshake(
     capture: &Capture,
 ) -> Result<Session, CliError> {
     initialize(input, output, policy, capture).await?;
-    let session = request(
+    let (session, _) = request(
         input,
         output,
         policy,
@@ -215,7 +212,7 @@ async fn load(
             .is_some_and(|id| id.as_str() != Some(conversation))
     };
     let loaded = loop {
-        let mut message = provider_frame(output).await?;
+        let mut message = provider_frame(output).await?.message;
         if message.get("method").is_some() {
             if other(&message["params"]) {
                 return Err(super::resume::conversation_mismatch());
@@ -348,7 +345,7 @@ async fn select_mode(
         let mut acknowledged = false;
         let mut confirmed = initial == Some(mode);
         while !(acknowledged && confirmed) {
-            let message = provider_frame(output).await?;
+            let message = provider_frame(output).await?.message;
             if message.get("method").is_some() {
                 let current = current_mode(&message, conversation)?;
                 if current.is_some_and(|current| current != mode)
@@ -431,10 +428,12 @@ async fn request(
     id: u64,
     method: &str,
     params: Value,
-) -> Result<Value, CliError> {
+) -> Result<(Value, usize), CliError> {
     write_request(input, id, method, params).await?;
     loop {
-        let mut message = provider_frame(output).await?;
+        let ReceivedFrame {
+            mut message, size, ..
+        } = provider_frame(output).await?;
         if message.get("method").is_some() {
             handle_provider_message(input, &message, Some(policy), capture).await?;
         } else if message["id"].as_u64() == Some(id) && message.get("error").is_none() {
@@ -442,6 +441,7 @@ async fn request(
                 .as_object_mut()
                 .and_then(|message| message.remove("result"))
                 .filter(Value::is_object)
+                .map(|result| (result, size))
                 .ok_or_else(invalid_frame);
         } else if message["id"].as_u64() == Some(id) && authentication_required(&message["error"]) {
             return Err(not_logged_in());
@@ -482,7 +482,7 @@ async fn set_model_option(
     )
     .await?;
     loop {
-        let mut message = provider_frame(output).await?;
+        let mut message = provider_frame(output).await?.message;
         if message.get("method").is_some() {
             handle_provider_message(input, &message, Some(policy), capture).await?;
         } else if message["id"].as_u64() == Some(3) {
@@ -507,6 +507,8 @@ pub(super) struct FrameReader<R> {
     output: R,
     bytes: Vec<u8>,
     received_turn: Option<u64>,
+    size: usize,
+    shortener: Shortener,
 }
 
 impl<R: AsyncBufRead + Unpin> FrameReader<R> {
@@ -515,36 +517,191 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
             output,
             bytes: Vec::new(),
             received_turn: None,
+            size: 0,
+            shortener: Shortener::default(),
         }
     }
 
     async fn receive(&mut self, turn: Option<u64>) -> Result<ReceivedFrame, CliError> {
-        if self.bytes.is_empty() {
+        if self.size == 0 {
             self.received_turn = turn;
         }
-        let remaining = FRAME_LIMIT + 1 - self.bytes.len() as u64;
-        (&mut self.output)
-            .take(remaining)
-            .read_until(b'\n', &mut self.bytes)
-            .await
-            .map_err(|_| invalid_frame())?;
-        if self.bytes.is_empty() {
-            return Err(provider_unavailable());
+        loop {
+            let available = self.output.fill_buf().await.map_err(|_| invalid_frame())?;
+            let available = &available[..available.len().min(WIRE_LIMIT + 1 - self.size)];
+            let end = available.iter().position(|&byte| byte == b'\n');
+            let chunk = &available[..end.map_or(available.len(), |i| i + 1)];
+            if chunk.is_empty() && self.bytes.is_empty() {
+                return Err(provider_unavailable());
+            }
+            let size = self.size + chunk.len();
+            if size > WIRE_LIMIT {
+                return Err(FrameProblem::Oversized.error(size));
+            }
+            if chunk.is_empty() {
+                return Err(FrameProblem::InvalidJson.error(size));
+            }
+            if self.size <= FRAME_LIMIT && size > FRAME_LIMIT {
+                let prefix = std::mem::take(&mut self.bytes);
+                self.shortener.push(&mut self.bytes, &prefix);
+            }
+            if size > FRAME_LIMIT {
+                self.shortener.push(&mut self.bytes, chunk);
+                if self.bytes.len() > FRAME_LIMIT {
+                    return Err(FrameProblem::Oversized.error(size));
+                }
+            } else {
+                self.bytes.extend_from_slice(chunk);
+            }
+            self.size = size;
+            let consumed = chunk.len();
+            self.output.consume(consumed);
+            if end.is_some() {
+                break;
+            }
         }
-        if self.bytes.len() as u64 > FRAME_LIMIT || self.bytes.last() != Some(&b'\n') {
-            return Err(invalid_frame());
+        let size = self.size;
+        let oversized = size > FRAME_LIMIT;
+        let mut message: Value = serde_json::from_slice(&self.bytes).map_err(|_| {
+            if oversized {
+                FrameProblem::Oversized
+            } else {
+                FrameProblem::InvalidJson
+            }
+            .error(size)
+        })?;
+        if message["jsonrpc"] != "2.0" {
+            return Err(FrameProblem::JsonRpcVersion.error(size));
         }
-        let message = serde_json::from_slice(&self.bytes).map_err(|_| invalid_frame())?;
-        check_provider_frame(&message)?;
+        if oversized {
+            let update = &message["params"]["update"];
+            let action = match (message["method"].as_str(), message.get("id")) {
+                (Some("session/update"), None)
+                    if matches!(
+                        update["sessionUpdate"].as_str(),
+                        Some("tool_call" | "tool_call_update")
+                    ) && update["toolCallId"].is_string()
+                        && message["params"]["sessionId"].is_string() =>
+                {
+                    "shortened tool update"
+                }
+                (Some("session/request_permission"), Some(id))
+                    if id.is_string() || id.is_i64() || id.is_u64() =>
+                {
+                    // Keep only the routing information. With no call or
+                    // options the existing refusal path cancels and fences.
+                    message["params"] = Value::Null;
+                    "cancelled permission request"
+                }
+                _ => return Err(FrameProblem::Oversized.error(size)),
+            };
+            println!(
+                "{}: {action}",
+                FrameProblem::Oversized.error(size).message()
+            );
+        }
         self.bytes.clear();
+        self.size = 0;
+        self.shortener = Shortener::default();
         Ok(ReceivedFrame {
             message,
             turn: self.received_turn,
+            size,
         })
     }
 }
 
+#[derive(serde::Deserialize, Serialize)]
+enum FrameProblem {
+    Oversized,
+    InvalidJson,
+    JsonRpcVersion,
+    AcpVersion,
+}
+
+#[derive(serde::Deserialize, Serialize)]
+struct FrameFailure {
+    problem: FrameProblem,
+    bytes: usize,
+}
+
+impl FrameProblem {
+    fn error(self, size: usize) -> CliError {
+        let reason = match self {
+            Self::Oversized => "oversized frame",
+            Self::InvalidJson => "invalid JSON",
+            Self::JsonRpcVersion => "wrong JSON-RPC version",
+            Self::AcpVersion => "wrong protocol version",
+        };
+        let code = if matches!(self, Self::AcpVersion) {
+            "agy-acp-identity-unverified"
+        } else {
+            "agy-acp-invalid-frame"
+        };
+        CliError::data(
+            code,
+            format!("agy ACP {reason} ({size} bytes, limit {FRAME_LIMIT} bytes)"),
+            Some(json!(FrameFailure {
+                problem: self,
+                bytes: size
+            })),
+        )
+    }
+}
+
+// Across the bridge/start boundary carry only a known reason and a count.
+// Never forward an arbitrary error message or provider-supplied string.
+pub(super) fn refusal_record(error: &CliError) -> String {
+    error
+        .details()
+        .and_then(|details| serde_json::from_value::<FrameFailure>(details.clone()).ok())
+        .map_or_else(|| error.code().to_owned(), |frame| json!(frame).to_string())
+}
+
+pub(super) fn frame_refusal(record: &[u8]) -> Option<CliError> {
+    let frame: FrameFailure = serde_json::from_slice(record).ok()?;
+    Some(frame.problem.error(frame.bytes))
+}
+
+/// Only after overflow, elide long JSON strings while retaining the closing
+/// tool status and ID even when they follow the output. Never use a prefix
+/// as a string value. The reduced envelope must still parse and fit.
+#[derive(Default)]
+struct Shortener {
+    start: Option<usize>,
+    escaped: bool,
+}
+
+impl Shortener {
+    fn push(&mut self, bytes: &mut Vec<u8>, chunk: &[u8]) {
+        for &byte in chunk {
+            if bytes.len() > FRAME_LIMIT {
+                return;
+            }
+            if let Some(start) = self.start {
+                let elide = bytes.len() - start > 8 * 1024;
+                if !self.escaped && byte == b'"' {
+                    self.start = None;
+                    if elide {
+                        bytes.truncate(start);
+                        bytes.extend_from_slice(b"null");
+                        continue;
+                    }
+                }
+                self.escaped = !self.escaped && byte == b'\\';
+                if elide {
+                    continue;
+                }
+            } else if byte == b'"' {
+                self.start = Some(bytes.len());
+            }
+            bytes.push(byte);
+        }
+    }
+}
+
 struct ReceivedFrame {
+    size: usize,
     message: Value,
     turn: Option<u64>,
 }
@@ -690,24 +847,10 @@ pub(super) async fn drain(
     }
 }
 
-async fn provider_frame(output: &mut (impl AsyncBufRead + Unpin)) -> Result<Value, CliError> {
-    let message: Value = read_frame(output, FRAME_LIMIT).await.map_err(|error| {
-        if error.kind() == io::ErrorKind::UnexpectedEof {
-            provider_unavailable()
-        } else {
-            invalid_frame()
-        }
-    })?;
-    check_provider_frame(&message)?;
-    Ok(message)
-}
-
-fn check_provider_frame(message: &Value) -> Result<(), CliError> {
-    if message["jsonrpc"] == "2.0" {
-        Ok(())
-    } else {
-        Err(invalid_frame())
-    }
+async fn provider_frame(
+    output: &mut (impl AsyncBufRead + Unpin),
+) -> Result<ReceivedFrame, CliError> {
+    FrameReader::new(output).receive(None).await
 }
 
 /// `setup` is the policy while the session is still being negotiated: a
