@@ -44,6 +44,7 @@ const METADATA_UPDATES: [&str; 5] = [
 pub(super) enum View {
     Idle,
     Active,
+    Reserved,
     /// Evidence was missing or unattributable. No turn is admitted.
     Closed,
 }
@@ -157,6 +158,15 @@ impl Tracker {
         if self.closed || self.active.is_some() {
             return None;
         }
+        // A shell reservation competes with even a send already in the
+        // control channel. Claim the shared idle state under the same lock.
+        {
+            let mut view = self.view.lock().ok()?;
+            if *view != View::Idle {
+                return None;
+            }
+            *view = View::Active;
+        }
         let request = self.next_request;
         self.next_request += 1;
         self.active = Some(Active {
@@ -168,7 +178,6 @@ impl Tracker {
             send: None,
             last_progress: Instant::now(),
         });
-        self.publish();
         let observation = self.observation(
             TurnEventKind::TurnStarted,
             AgyTurn {

@@ -5890,7 +5890,7 @@ fn session_view_from_parts(
         {
             vec![codex_app_server::MANAGED_ACCOUNT_HANDOFF_CAPABILITY]
         } else {
-            Vec::new()
+            agy::shell::capabilities(record, &status)
         },
         agent_profile: session_agent_profile(record).map(str::to_string),
         profile_resume_context,

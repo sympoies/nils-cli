@@ -1,6 +1,6 @@
 //! The agy 1.6.0 JSONL history surface. Only managed conversation bindings
 //! select a file. File offsets distinguish rows even when step indices repeat.
-mod shell;
+pub(crate) mod shell;
 
 use super::*;
 use history_images::{ImageReadError, open_beneath_root};

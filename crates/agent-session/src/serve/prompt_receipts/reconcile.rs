@@ -24,6 +24,9 @@ impl AgyBaseline {
     /// Read before dispatch; `None` leaves any unknown outcome unreconcilable.
     pub(super) fn capture(context: &CliContext, receipt: &Receipt) -> Option<Self> {
         let claimed = store::claim_payload(context, receipt)?;
+        if claimed.fingerprint.starts_with("shell:") {
+            return None;
+        }
         let record = load_session_record(context, &receipt.session_id).ok()?;
         crate::agy::is_ours(&record).then_some(())?;
         let (conversation, matches_before) =

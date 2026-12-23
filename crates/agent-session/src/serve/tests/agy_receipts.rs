@@ -39,7 +39,16 @@ impl Keyed {
         )
         .unwrap();
         fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-        let state = state(&harness.context.state_dir, Some(TOKEN), wrapper);
+        let mut state = state(&harness.context.state_dir, Some(TOKEN), wrapper);
+        let dir = state.context.state_dir.clone();
+        Arc::get_mut(&mut state).unwrap().history_catalog = Arc::new(
+            provider_history::HistoryCatalog::new(
+                Vec::new(),
+                provider_history::archive_root(&dir),
+                provider_history::star_root(&dir),
+            )
+            .with_session_state_dir(dir),
+        );
         let record = load_session_record(&state.context, ID).unwrap();
         let launch = record.runtime.as_ref().unwrap().launch_id.clone();
         let provider = record.provider_resume.as_ref().unwrap().session_id.clone();
@@ -229,4 +238,397 @@ fn unkeyed_and_unsupported_requests_are_refused_before_the_bridge() {
     });
     assert_eq!(keyed.prompts(), 0);
     assert_eq!(keyed.tmux_writes(), 0);
+}
+
+impl Keyed {
+    async fn shell(&self, text: &str) -> (StatusCode, Value) {
+        self.shell_key(text, REQUEST).await
+    }
+
+    async fn shell_key(&self, text: &str, key: &str) -> (StatusCode, Value) {
+        call(
+            router(self.state.clone()),
+            post_json(
+                &format!("/sessions/{ID}/shell/v1"),
+                Some(TOKEN),
+                json!({"text": text, "expected_session_incarnation": self.launch,
+                "request_id": key}),
+            ),
+        )
+        .await
+    }
+
+    async fn history(&self, query: &str) -> Value {
+        let record = load_session_record(&self.state.context, ID).unwrap();
+        let history = provider_history::stable_history_id(
+            "agy",
+            None,
+            &record.provider_resume.unwrap().session_id,
+        );
+        let (status, body) = call(
+            router(self.state.clone()),
+            get_auth(
+                &format!("/history/sessions/{history}/messages?{query}"),
+                Some(TOKEN),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["data"].clone()
+    }
+}
+
+#[test]
+fn agy_shell_idle_has_one_receipt_and_distinct_history_without_transcript() {
+    let keyed = Keyed::new();
+    block_on(async {
+        let text = "! echo hello";
+        let (status, body) = keyed.shell(text).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["submitted"], false);
+        let receipt = &body["data"]["receipt"];
+        assert_eq!(receipt["outcome"], "command_dispatched");
+        assert_eq!(&keyed.lookup().await, receipt);
+        assert_eq!(&keyed.shell(text).await.1["data"]["receipt"], receipt);
+        for result in [
+            keyed.shell("! echo changed").await,
+            keyed.submit(text, &keyed.launch).await,
+        ] {
+            assert_eq!(result.0, StatusCode::CONFLICT);
+            assert_eq!(result.1["error"]["code"], "request-id-conflict");
+        }
+        let page = keyed.history("direction=latest").await;
+        let rows = page["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0]["shell_command"],
+            json!({"phase":"input","command":"echo hello"})
+        );
+        assert_eq!(
+            rows[1]["shell_command"],
+            json!({"phase":"output","stdout":"hello\n","stderr":"","truncated":false})
+        );
+        assert_eq!(keyed.prompts(), 0);
+        assert_eq!(keyed.tmux_writes(), 0);
+    });
+}
+
+#[test]
+fn agy_shell_waits_for_active_turn_then_executes_once_across_retries() {
+    let keyed = Keyed::new();
+    block_on(async {
+        let body = json!({"text": TEXT, "expected_session_incarnation":keyed.launch,
+            "request_id":"turn"});
+        assert_eq!(
+            call(
+                router(keyed.state.clone()),
+                post_json(&format!("/sessions/{ID}/prompt/v2"), Some(TOKEN), body)
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        keyed.user_turn(TEXT);
+        let text = "! echo hello | tee -a counter";
+        let path = keyed.harness.root.join("counter");
+        let (status, body) = keyed.shell(text).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["data"]["receipt"]["outcome"], "pending");
+        assert_eq!(keyed.shell(text).await.0, StatusCode::ACCEPTED);
+        let page = keyed.history("parts=v1").await;
+        assert_eq!(page["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(page["messages"][1]["shell_command"]["phase"], "input");
+        assert_eq!(page["messages"][1]["parts"], json!([]));
+        assert!(!path.exists());
+        keyed.harness.touch("finish");
+        let receipt = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let receipt = keyed.lookup().await;
+                if receipt["outcome"] == "command_dispatched" {
+                    break receipt;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(keyed.shell(text).await.1["data"]["receipt"], receipt);
+        assert_eq!(fs::read_to_string(path).unwrap(), "hello\n");
+        let latest = keyed.history("direction=latest&limit=1").await;
+        assert_eq!(latest["messages"][0]["shell_command"]["stdout"], "hello\n");
+        let older = keyed
+            .history(&format!(
+                "direction=older&limit=1&cursor={}",
+                latest["older_cursor"].as_str().unwrap()
+            ))
+            .await;
+        assert_eq!(older["messages"][0]["id"], page["messages"][1]["id"]);
+        assert_eq!(keyed.prompts(), 1);
+        assert_eq!(keyed.tmux_writes(), 0);
+    });
+}
+
+#[test]
+fn agy_shell_refuses_unauthorized_malformed_and_stale_requests_without_fallback() {
+    let keyed = Keyed::new();
+    block_on(async {
+        let uri = format!("/sessions/{ID}/shell/v1");
+        let text = "! touch unexpected";
+        let body =
+            json!({"text":text, "expected_session_incarnation":keyed.launch, "request_id":REQUEST});
+        assert_eq!(
+            call(
+                router(keyed.state.clone()),
+                post_json(&uri, None, body.clone())
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+        let mut missing = body.clone();
+        missing.as_object_mut().unwrap().remove("request_id");
+        let mut extra = body;
+        extra["cwd"] = json!(".");
+        for body in [missing, extra] {
+            assert_eq!(
+                call(
+                    router(keyed.state.clone()),
+                    post_json(&uri, Some(TOKEN), body)
+                )
+                .await
+                .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let stale =
+            json!({"text":text, "expected_session_incarnation":"other", "request_id":REQUEST});
+        let (_, response) = call(
+            router(keyed.state.clone()),
+            post_json(&uri, Some(TOKEN), stale),
+        )
+        .await;
+        assert_eq!(response["error"]["code"], "session-incarnation-conflict");
+        assert_eq!(
+            response["error"]["details"]["receipt"]["outcome"],
+            "refused"
+        );
+        let (status, response) = keyed.shell("touch unexpected").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(response["error"]["code"], "invalid-shell-command");
+        assert!(!keyed.harness.root.join("unexpected").exists());
+        assert_eq!(keyed.prompts(), 0);
+        assert_eq!(keyed.tmux_writes(), 0);
+    });
+}
+
+#[test]
+fn agy_shell_capability_requires_running_managed_session() {
+    let keyed = Keyed::new();
+    let context = &keyed.state.context;
+    let record = load_session_record(context, ID).unwrap();
+    let capabilities = |status: &str| {
+        crate::session_view(
+            context,
+            &record,
+            Some(status.into()),
+            Some(&keyed.state.tmux_bin),
+        )
+        .capabilities
+    };
+    assert!(capabilities("running").contains(&"agy_shell_v1"));
+    assert!(!capabilities("stopped").contains(&"agy_shell_v1"));
+    let mut unpublished = record;
+    unpublished
+        .runtime
+        .as_mut()
+        .unwrap()
+        .extra
+        .remove("agy_shell_v1");
+    assert!(
+        !crate::session_view(
+            context,
+            &unpublished,
+            Some("running".into()),
+            Some(&keyed.state.tmux_bin)
+        )
+        .capabilities
+        .contains(&"agy_shell_v1")
+    );
+}
+
+#[test]
+fn agy_shell_raced_posts_and_lost_result_never_replay_or_match_user_text() {
+    let keyed = Keyed::new();
+    block_on(async {
+        let text = "! echo once >> counter; echo error >&2; exit 7";
+        let (left, right) = tokio::join!(keyed.shell(text), keyed.shell(text));
+        assert!(left.0 == StatusCode::OK || right.0 == StatusCode::OK);
+        let path = keyed.harness.root.join("counter");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "once\n");
+        let page = keyed.history("").await;
+        assert_eq!(page["messages"][1]["shell_command"]["stderr"], "error\n");
+        let dir = crate::session_dir(&keyed.state.context, ID);
+        let result = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == "result"))
+            .unwrap();
+        fs::remove_file(result).unwrap();
+        keyed.user_turn(text);
+        assert_eq!(keyed.lookup().await["outcome"], "unknown");
+        assert_eq!(
+            keyed.shell(text).await.1["error"]["details"]["receipt"]["outcome"],
+            "unknown"
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), "once\n");
+        assert_eq!(keyed.prompts(), 0);
+    });
+}
+
+#[test]
+fn agy_shell_queued_replacement_refuses_even_with_missing_generation_evidence() {
+    let keyed = Keyed::new();
+    block_on(async {
+        let body =
+            json!({"text":TEXT,"expected_session_incarnation":keyed.launch,"request_id":"turn"});
+        assert_eq!(
+            call(
+                router(keyed.state.clone()),
+                post_json(&format!("/sessions/{ID}/prompt/v2"), Some(TOKEN), body)
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let text = "! touch unexpected";
+        assert_eq!(keyed.shell(text).await.0, StatusCode::ACCEPTED);
+        let context = &keyed.state.context;
+        let original = load_session_record(context, ID).unwrap();
+        let mut replacement = original.clone();
+        let runtime = replacement.runtime.as_mut().unwrap();
+        runtime.launch_id = "replacement".into();
+        runtime.generation = 0;
+        crate::write_session_record(context, &replacement).unwrap();
+        keyed.harness.touch("finish");
+        let receipt = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let receipt = keyed.lookup().await;
+                if receipt["outcome"] == "refused" {
+                    break receipt;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await;
+        crate::write_session_record(context, &original).unwrap();
+        assert_eq!(receipt.unwrap()["code"], "session-incarnation-conflict");
+        assert!(!keyed.harness.root.join("unexpected").exists());
+        assert_eq!(keyed.prompts(), 1);
+    });
+}
+
+#[test]
+fn agy_shell_reservation_excludes_prompts_and_clears_inherited_environment() {
+    let keyed = Keyed::new();
+    block_on(async {
+        let command = r#"! printf '%s' "${AGENT_HOME-unset}"; touch started; while [ ! -f release ]; do sleep 0.05; done"#;
+        let check = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !keyed.harness.root.join("started").exists() {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let body = json!({"text":TEXT,"expected_session_incarnation":keyed.launch,"request_id":"competing"});
+            let (_, reply) = call(
+                router(keyed.state.clone()),
+                post_json(&format!("/sessions/{ID}/prompt/v2"), Some(TOKEN), body),
+            )
+            .await;
+            keyed.harness.touch("release");
+            assert_eq!(reply["error"]["details"]["receipt"]["outcome"], "refused");
+        };
+        let ((status, _), ()) = tokio::join!(keyed.shell(command), check);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            keyed.history("").await["messages"][1]["shell_command"]["stdout"],
+            "unset"
+        );
+        assert_eq!(keyed.prompts(), 0);
+        assert_eq!(keyed.tmux_writes(), 0);
+    });
+}
+
+#[test]
+fn agy_shell_bridge_loss_is_a_durable_refusal() {
+    let keyed = Keyed::new();
+    block_on(async {
+        let context = &keyed.state.context;
+        let original = load_session_record(context, ID).unwrap();
+        let mut unavailable = original.clone();
+        unavailable.runtime.as_mut().unwrap().extra.insert(
+            "agy_acp_socket".into(),
+            json!(keyed.harness.root.join("absent")),
+        );
+        crate::write_session_record(context, &unavailable).unwrap();
+        let text = "! touch unexpected";
+        let (status, body) = keyed.shell(text).await;
+        crate::write_session_record(context, &original).unwrap();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "agy-shell-unavailable");
+        assert_eq!(keyed.lookup().await["outcome"], "refused");
+        assert_eq!(keyed.shell(text).await.1, body);
+        assert!(!keyed.harness.root.join("unexpected").exists());
+        assert_eq!(keyed.prompts(), 0);
+    });
+}
+
+#[test]
+fn agy_shell_rejects_stopped_wrong_provider_and_replaced_directory() {
+    let keyed = Keyed::new();
+    block_on(async {
+        let context = &keyed.state.context;
+        let original = load_session_record(context, ID).unwrap();
+        let mut wrong = original.clone();
+        wrong.agent = "claude".into();
+        crate::write_session_record(context, &wrong).unwrap();
+        let text = "! touch unexpected";
+        let wrong_response = keyed.shell_key(text, "provider").await.1;
+        crate::write_session_record(context, &original).unwrap();
+        assert_eq!(wrong_response["error"]["code"], "agy-shell-unsupported");
+        let dir = &keyed.harness.root;
+        let previous = dir.with_extension("previous");
+        fs::rename(dir, &previous).unwrap();
+        fs::create_dir(dir).unwrap();
+        fs::create_dir(dir.join(".git")).unwrap();
+        let replacement = keyed.shell_key(text, "directory").await.1;
+        assert!(!dir.join("unexpected").exists());
+        fs::rename(dir, dir.with_extension("replacement")).unwrap();
+        fs::rename(previous, dir).unwrap();
+        assert_eq!(
+            replacement["error"]["details"]["receipt"]["outcome"],
+            "refused"
+        );
+        assert_eq!(keyed.prompts(), 0);
+        assert_eq!(keyed.tmux_writes(), 0);
+        let tmux = dir.join("stopped-tmux");
+        fs::write(
+            &tmux,
+            "#!/bin/sh\necho 'no server running on fixture socket' >&2\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+        let stopped = state(&context.state_dir, Some(TOKEN), tmux);
+        let body =
+            json!({"text":text,"expected_session_incarnation":keyed.launch,"request_id":"stopped"});
+        let (_, response) = call(
+            router(stopped),
+            post_json(&format!("/sessions/{ID}/shell/v1"), Some(TOKEN), body),
+        )
+        .await;
+        assert_eq!(response["error"]["code"], "session-not-running");
+        assert!(!dir.join("unexpected").exists());
+    });
 }
