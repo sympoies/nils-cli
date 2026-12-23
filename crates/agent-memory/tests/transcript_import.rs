@@ -755,3 +755,98 @@ fn a_transcript_that_starts_with_a_command_keeps_its_answer() {
     );
     assert_eq!(parsed.rows[0].id, key("claude", "s1", "p1", "final"));
 }
+
+/// A fork of a legacy Codex thread: its own header, the copied parent with the
+/// parent's header, the marker of the fork, and then its new turn. Codex gives
+/// the copied lines the time of the fork.
+fn codex_fork(with_marker: bool) -> String {
+    let event = |payload: Value| serde_json::json!({"timestamp":"2026-12-06T08:00:00.000Z","type":"event_msg","payload":payload});
+    let header = |id: &str| serde_json::json!({"timestamp":"2026-12-06T08:00:00.000Z","type":"session_meta","payload":{"id":id}});
+    let settings = |id: &str| {
+        event(
+            serde_json::json!({"type":"thread_settings_applied","thread_id":id,"thread_settings":{}}),
+        )
+    };
+    let turn = |id: &str| {
+        [
+            event(serde_json::json!({"type":"task_started","turn_id":id})),
+            serde_json::json!({"type":"turn_context","payload":{"turn_id":id,"model":"gpt-test"}}),
+            event(serde_json::json!({"type":"user_message","message":format!("{id} question")})),
+            event(
+                serde_json::json!({"type":"task_complete","turn_id":id,"last_agent_message":format!("{id} answer")}),
+            ),
+        ]
+    };
+    let mut lines = vec![
+        header("prov-fork"),
+        header("prov-parent"),
+        settings("prov-parent"),
+    ];
+    lines.extend(turn("copied"));
+    if with_marker {
+        lines.push(settings("prov-fork"));
+    }
+    lines.extend(turn("own"));
+    let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
+    lines.join("\n")
+}
+
+/// The stored `(session_id, provider_session_id, text)` of a fork, and the
+/// number of turns that were counted instead.
+fn import_codex_fork(with_marker: bool, parent: Option<&str>) -> (Vec<[String; 3]>, usize) {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("rollout-fork.jsonl");
+    fs::write(&file, codex_fork(with_marker)).unwrap();
+    let archive = TempDir::new().unwrap();
+    let mut options = options(&archive, false);
+    let mut owners = Owners::default();
+    owners.claim(Harness::Codex, "prov-fork", &owner());
+    if let Some(session_id) = parent {
+        let mut parent = owner();
+        parent.session_id = session_id.into();
+        owners.claim(Harness::Codex, "prov-parent", &parent);
+    }
+    options.owners = owners;
+    let source = Source {
+        harness: Harness::Codex,
+        owner: Some(owner()),
+        conversation: "prov-fork".into(),
+        files: vec![file],
+    };
+    let report = import(&[source], &options).unwrap();
+    let stored = fs::read_to_string(archive.path().join("builder/2026-12.host-a.jsonl"));
+    let rows = stored
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            let row: Row = serde_json::from_str(line).unwrap();
+            [row.session_id, row.provider_session_id.unwrap(), row.text]
+        })
+        .collect();
+    (rows, report.unattributed)
+}
+
+#[test]
+fn a_codex_fork_with_an_unknown_parent_keeps_only_its_own_turns() {
+    let own = |text: &str| ["sess-1".into(), "prov-fork".into(), text.into()];
+    assert_eq!(
+        import_codex_fork(true, None),
+        (vec![own("own question"), own("own answer")], 1)
+    );
+}
+
+#[test]
+fn a_codex_fork_with_a_known_parent_keeps_only_its_own_turns() {
+    let own = |text: &str| ["sess-1".into(), "prov-fork".into(), text.into()];
+    assert_eq!(
+        import_codex_fork(true, Some("sess-parent")),
+        (vec![own("own question"), own("own answer")], 1)
+    );
+}
+
+#[test]
+fn a_codex_fork_that_does_not_mark_its_own_turns_stores_none() {
+    for parent in [None, Some("sess-parent")] {
+        assert_eq!(import_codex_fork(false, parent), (vec![], 2), "{parent:?}");
+    }
+}
