@@ -5,6 +5,8 @@ mod serve_fixture;
 mod activity_setup;
 #[path = "integration/admission.rs"]
 mod admission;
+#[path = "integration/archive_commands.rs"]
+mod archive_commands;
 #[path = "integration/attested_create.rs"]
 mod attested_create;
 #[path = "integration/board.rs"]

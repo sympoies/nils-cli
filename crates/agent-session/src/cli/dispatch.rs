@@ -34,6 +34,7 @@ pub(crate) fn parsed(cli: Cli, attested_create_token: Option<String>) -> i32 {
 fn run(context: &CliContext, command: Command, attested_create_token: Option<String>) -> i32 {
     match command {
         Command::AuthAlert(args) => cli::auth_alert::run(context, args),
+        Command::Archive(args) => cli::archive::run(context, args),
         Command::Drafts(args) => cli::drafts::run(context, args),
         Command::Start(args) => run_start(context, *args),
         Command::Run(args) => run_one_shot(context, args),

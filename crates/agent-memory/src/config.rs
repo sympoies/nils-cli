@@ -102,7 +102,7 @@ impl ArchiveConfig {
         sanitize_role(role) != UNASSIGNED && self.roles.iter().any(|listed| listed == role)
     }
 
-    fn source_enabled(&self, row: &Row) -> bool {
+    pub(crate) fn source_enabled(&self, row: &Row) -> bool {
         match (row.cls, row.speaker) {
             (Cls::Human, _) => self.user,
             (Cls::Final, _) => self.final_answer,
