@@ -5,6 +5,8 @@
 
 - A correlated agy executor expiry records the fixed agy_login_expired reason
   in the activity journal and the last-turn view.
+- The session board shows the same cause. Its own list of allowed causes dropped
+  the new value at first.
 
 ### Why / context
 
