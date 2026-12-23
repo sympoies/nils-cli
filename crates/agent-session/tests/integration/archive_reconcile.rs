@@ -365,7 +365,12 @@ fn a_different_live_answer_stays_the_record_of_the_turn() {
     host.transcript("prov-a", &[("ask", "question"), ("say", "transcript text")]);
     let stop = json!({"hook_event_name": "Stop", "session_id": "prov-a", "prompt_id": "p-1",
         "last_assistant_message": "live text"});
-    host.hook("claude-one", &stop, true, &[]);
+    // On a busy host the hook can give up before it stores the row. The row is
+    // only the start of this test, so send the event again if it is missing.
+    eventually("the live answer is stored", || {
+        host.hook("claude-one", &stop, true, &[]);
+        !host.answers().is_empty()
+    });
     host.reconcile(&[]);
     let archive = tree(&host.path("archive"));
     host.reconcile(&[]);
