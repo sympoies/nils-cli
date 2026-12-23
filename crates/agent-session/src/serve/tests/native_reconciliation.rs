@@ -704,20 +704,30 @@ async fn lost_native_acknowledgement_is_confirmed_only_by_its_own_client_id() {
     }
 }
 
-#[tokio::test]
-async fn settle_codex_unknown_and_confirmed_never_dispatch_again() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let (st, launch, _lease, provider) = native_fixture(tmp.path());
+async fn submit_codex_without_ack(st: &Arc<ServeState>, launch: &str, provider: &Provider) {
     provider.busy.store(false, Ordering::SeqCst);
     provider.acknowledge.store(false, Ordering::SeqCst);
     let uri = "/sessions/native-receipt/prompt/v2";
-    let mut body = keyed_body(&launch);
+    let mut body = keyed_body(launch);
     body["require_idle"] = json!(true);
+    // This fixture loses the acknowledgement only after receiving turn/start.
+    // Use the native fixture budget for setup alone, before any settle call.
+    let _budget =
+        crate::send::test_budget::Fixture::install(&st.context.state_dir, Duration::from_secs(15));
     let (_, first) = call(router(st.clone()), post_json(uri, Some(TOKEN), body)).await;
     assert_eq!(
         first["error"]["details"]["receipt"]["outcome"], "unknown",
         "{first}"
     );
+    assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn settle_codex_unknown_and_confirmed_never_dispatch_again() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (st, launch, _lease, provider) = native_fixture(tmp.path());
+    submit_codex_without_ack(&st, &launch, &provider).await;
+    let uri = "/sessions/native-receipt/prompt/v2";
     let settle_uri = format!("{uri}/attempt-1/settle?expected_session_incarnation={launch}");
     let (_, unknown) = call(
         router(st.clone()),
@@ -740,16 +750,8 @@ async fn settle_codex_unknown_and_confirmed_never_dispatch_again() {
 async fn settle_codex_idle_refusal_requires_readable_composer() {
     let tmp = tempfile::TempDir::new().unwrap();
     let (st, launch, _lease, provider) = native_fixture(tmp.path());
-    provider.busy.store(false, Ordering::SeqCst);
-    provider.acknowledge.store(false, Ordering::SeqCst);
+    submit_codex_without_ack(&st, &launch, &provider).await;
     let uri = "/sessions/native-receipt/prompt/v2";
-    let mut body = keyed_body(&launch);
-    body["require_idle"] = json!(true);
-    let (_, first) = call(router(st.clone()), post_json(uri, Some(TOKEN), body)).await;
-    assert_eq!(
-        first["error"]["details"]["receipt"]["outcome"], "unknown",
-        "{first}"
-    );
     make_idle(&st.context, "native-receipt", &launch);
     age_idle_dispatch(&st, "native-receipt", "native-dispatch");
     let settle_uri = format!("{uri}/attempt-1/settle?expected_session_incarnation={launch}");
