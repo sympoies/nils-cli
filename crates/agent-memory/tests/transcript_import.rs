@@ -938,3 +938,84 @@ fn a_paginated_codex_rollout_keeps_its_prompts_and_answers() {
     assert_eq!(rows[0].id, human_key("codex", "t1", "turn-1", prompt));
     assert_eq!(rows[1].id, key("codex", "t1", "turn-1", "final"));
 }
+
+/// Codex reverts a thread into a new rollout that refers to the old one. The
+/// new rollout of a reverted fork holds no copy, and it can lack the marker.
+#[test]
+fn a_reverted_codex_fork_keeps_its_new_turns() {
+    let mut lines = codex_fork(true);
+    lines[0]["payload"]["forked_from_id"] = "prov-parent".into();
+    lines[0]["payload"]["history_base"] =
+        serde_json::json!({"thread_id":"prov-fork","end_ordinal_exclusive":9});
+    lines.drain(1..lines.len() - 4);
+    let own = |text: &str| ["sess-1".into(), "prov-fork".into(), text.into()];
+    assert_eq!(
+        import_codex_fork(&lines, Some("sess-parent")),
+        (vec![own("own question"), own("own answer")], 0)
+    );
+}
+
+/// Every other persisted record of Codex 0.177.3 that carries text, in both
+/// history modes. None of them is a prompt or a final answer.
+#[test]
+fn other_codex_records_with_text_are_ignored() {
+    let line = |kind: &str, payload: Value| serde_json::json!({"timestamp":"2026-12-06T08:00:00.000Z","type":kind,"payload":payload});
+    let event = |payload: Value| line("event_msg", payload);
+    let item = |item: Value| {
+        event(
+            serde_json::json!({"type":"item_completed","thread_id":"t1","turn_id":"turn-1","item":item}),
+        )
+    };
+    let review = serde_json::json!({"findings":[],"overall_correctness":"IGNORED",
+        "overall_explanation":"IGNORED","overall_confidence_score":1.0});
+    let lines = [
+        line("session_meta", serde_json::json!({"id":"t1"})),
+        event(serde_json::json!({"type":"task_started","turn_id":"turn-1"})),
+        event(serde_json::json!({"type":"user_message","message":"question"})),
+        line(
+            "response_item",
+            serde_json::json!({"type":"message","role":"user",
+            "content":[{"type":"input_text","text":"IGNORED"}]}),
+        ),
+        line(
+            "response_item",
+            serde_json::json!({"type":"message","role":"assistant",
+            "phase":"final_answer","content":[{"type":"output_text","text":"IGNORED"}]}),
+        ),
+        line(
+            "inter_agent_communication",
+            serde_json::json!({"content":"IGNORED"}),
+        ),
+        line("compacted", serde_json::json!({"message":"IGNORED"})),
+        line(
+            "realtime_item",
+            serde_json::json!({"type":"transcript_segment","role":"user",
+            "text":"IGNORED"}),
+        ),
+        event(serde_json::json!({"type":"agent_message","message":"IGNORED"})),
+        event(
+            serde_json::json!({"type":"agent_message","phase":"partial_answer","message":"IGNORED"}),
+        ),
+        event(serde_json::json!({"type":"agent_reasoning","text":"IGNORED"})),
+        event(serde_json::json!({"type":"exited_review_mode","review_output":review.clone()})),
+        item(serde_json::json!({"type":"AgentMessage","id":"1",
+            "content":[{"type":"Text","text":"IGNORED"}]})),
+        item(serde_json::json!({"type":"HookPrompt","id":"2",
+            "fragments":[{"text":"IGNORED","hookRunId":"h"}]})),
+        item(serde_json::json!({"type":"Plan","id":"3","text":"IGNORED"})),
+        item(serde_json::json!({"type":"Reasoning","id":"4","summary_text":["IGNORED"]})),
+        item(
+            serde_json::json!({"type":"FunctionCallOutput","id":"5","name":"ask","output":"IGNORED"}),
+        ),
+        item(serde_json::json!({"type":"ExitedReviewMode","id":"6","review_output":review})),
+        event(
+            serde_json::json!({"type":"task_complete","turn_id":"turn-1",
+            "last_agent_message":"answer"}),
+        ),
+    ];
+    let rows = parse(Harness::Codex, &[&json_lines(&lines)], &owner());
+    assert_eq!(
+        summary(&rows),
+        vec![pair("human", "question"), pair("final", "answer")]
+    );
+}

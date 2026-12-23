@@ -700,3 +700,22 @@ fn close_month_keeps_the_original_when_verification_fails() {
     assert_eq!(fs::read_to_string(&old).unwrap(), "{\"id\":\"old\"}\n");
     assert!(!old.with_extension("jsonl.zst").exists());
 }
+
+/// A provider can move its prompts to a record that the reader does not know.
+/// The report must show that, not only store the answers.
+#[test]
+fn import_counts_answers_without_a_prompt() {
+    let host = Host::new();
+    host.record("codex-one", "codex", Some("builder"), "prov-codex-1");
+    let path = host.codex("prov-codex-1");
+    assert_eq!(host.import(&["--dry-run"])["answers_without_prompt"], 0);
+
+    let known = fs::read_to_string(&path).unwrap();
+    fs::write(&path, known.replace("user_message", "renamed_message")).unwrap();
+    let report = host.import(&[]);
+    assert_eq!(report["written"], 2);
+    assert_eq!(report["answers_without_prompt"], 2);
+
+    host.archived_roles("roles = [\"aide\"]");
+    assert_eq!(host.import(&[])["answers_without_prompt"], 0);
+}
