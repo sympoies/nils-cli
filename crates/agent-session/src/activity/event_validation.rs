@@ -1,61 +1,6 @@
 use super::*;
 use jiff::ZonedDateTime;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pretty_assertions::assert_eq;
-
-    #[test]
-    fn agy_login_expiry_reason_requires_correlated_provider_evidence() {
-        let event = json!({
-            "schema_version": TURN_EVENT_VERSION,
-            "event_id": "fixture-expiry",
-            "runtime_id": "fixture-runtime",
-            "provider": "agy",
-            "provider_session_id": "fixture-session",
-            "provider_turn_id": "fixture-turn",
-            "kind": "turn_failed",
-            "failure_reason": "agy_login_expired",
-            "confidence": "authoritative",
-            "source_kind": "provider_hook",
-            "agy_turn": { "restricted_denial_count": 0, "stop_reason": "end_turn" },
-        });
-        let validate = |event| {
-            let event = serde_json::from_value(event).unwrap();
-            validate_event(&event, EventAdmission::Generic)
-                .err()
-                .map(|error| error.code().to_string())
-        };
-        assert_eq!(validate(event.clone()), None);
-
-        for (field, value) in [
-            ("kind", json!("turn_completed")),
-            ("confidence", json!("observed")),
-            ("source_kind", json!("runtime")),
-            (
-                "agy_turn",
-                json!({"restricted_denial_count": 0, "stop_reason": "max_tokens"}),
-            ),
-        ] {
-            let mut invalid = event.clone();
-            invalid[field] = value;
-            assert_eq!(
-                validate(invalid).as_deref(),
-                Some("activity-failure-reason-invalid"),
-                "{field}"
-            );
-        }
-        let mut invalid = event;
-        invalid["provider"] = json!("codex");
-        invalid["agy_turn"] = Value::Null;
-        assert_eq!(
-            validate(invalid).as_deref(),
-            Some("activity-failure-reason-invalid")
-        );
-    }
-}
-
 pub(super) fn validate_event(event: &TurnEvent, admission: EventAdmission) -> Result<(), CliError> {
     agy_turn::validate(event)?;
     if let Some(reason) = event.completion_candidate_reason
@@ -238,4 +183,59 @@ pub(super) fn validate_event(event: &TurnEvent, admission: EventAdmission) -> Re
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn agy_login_expiry_reason_requires_correlated_provider_evidence() {
+        let event = json!({
+            "schema_version": TURN_EVENT_VERSION,
+            "event_id": "fixture-expiry",
+            "runtime_id": "fixture-runtime",
+            "provider": "agy",
+            "provider_session_id": "fixture-session",
+            "provider_turn_id": "fixture-turn",
+            "kind": "turn_failed",
+            "failure_reason": "agy_login_expired",
+            "confidence": "authoritative",
+            "source_kind": "provider_hook",
+            "agy_turn": { "restricted_denial_count": 0, "stop_reason": "end_turn" },
+        });
+        let validate = |event| {
+            let event = serde_json::from_value(event).unwrap();
+            validate_event(&event, EventAdmission::Generic)
+                .err()
+                .map(|error| error.code().to_string())
+        };
+        assert_eq!(validate(event.clone()), None);
+
+        for (field, value) in [
+            ("kind", json!("turn_completed")),
+            ("confidence", json!("observed")),
+            ("source_kind", json!("runtime")),
+            (
+                "agy_turn",
+                json!({"restricted_denial_count": 0, "stop_reason": "max_tokens"}),
+            ),
+        ] {
+            let mut invalid = event.clone();
+            invalid[field] = value;
+            assert_eq!(
+                validate(invalid).as_deref(),
+                Some("activity-failure-reason-invalid"),
+                "{field}"
+            );
+        }
+        let mut invalid = event;
+        invalid["provider"] = json!("codex");
+        invalid["agy_turn"] = Value::Null;
+        assert_eq!(
+            validate(invalid).as_deref(),
+            Some("activity-failure-reason-invalid")
+        );
+    }
 }
