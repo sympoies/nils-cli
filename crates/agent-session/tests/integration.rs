@@ -13,6 +13,8 @@ mod archive_commands;
 mod archive_reconcile;
 #[path = "integration/archive_roles.rs"]
 mod archive_roles;
+#[path = "integration/archive_unmarked_copies.rs"]
+mod archive_unmarked_copies;
 #[path = "integration/attested_create.rs"]
 mod attested_create;
 #[path = "integration/board.rs"]

@@ -1,0 +1,28 @@
+## 2026-12-23 - Gate the first archive import of old Claude Code transcripts
+<!-- devlog-id: 2026-12-23-issue-5126-archive-import-gate -->
+
+### Result
+
+- Import and reconcile store no turn that a fork of an older Claude Code version
+  could have copied without a mark. No turn of a version before 2.1.250 is
+  stored, because its transcripts show no difference.
+- Prompts and answers with the same text in two roles are held back. The result
+  counts them, and counts the skipped prompts of each version range by reason.
+- Import and reconcile read the rollouts of archived Codex threads, and count
+  compressed rollouts, which they do not read.
+
+### Why / context
+
+- A copied turn would be stored under the role of the fork. A missing old turn is
+  acceptable, a turn under the wrong role is not.
+- The periodic reconcile has no date limit. Until the counts of a dry run are
+  accepted, `reconcile_minutes = 0` keeps it from storing old turns.
+
+### Evidence
+
+- Synthetic sessions of real Claude Code versions from 2.0.50 to 2.1.354 were
+  forked with a local fake API, and the reader ran on these files.
+
+### Links
+
+- <https://github.com/sympoies/nils-cli/issues/5126>

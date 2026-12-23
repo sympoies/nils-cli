@@ -1,6 +1,7 @@
 //! Idempotent append of parsed rows into `<archive>/<role>/<YYYY-MM>.<host>.jsonl`.
 
 use super::discover::{Ownership, discover};
+use super::repeated::{Repeated, Texts};
 use super::unchanged::Unchanged;
 use super::{Harness, NoticeParser, Owner, Owners, Parsed, Root, Row, Source, parse_source};
 use super::{VersionCounts, VersionRange};
@@ -85,7 +86,7 @@ impl Report {
 /// a repeat only adds what is still missing.
 #[derive(Debug)]
 pub struct Incomplete {
-    pub report: Report,
+    pub report: Box<Report>,
     pub failures: Vec<String>,
 }
 
@@ -129,9 +130,12 @@ fn run(
     mut failures: Vec<String>,
 ) -> Result<Report, Incomplete> {
     let mut report = Report::default();
-    // (role, month) -> rows, and the sources they come from
-    let mut groups: BTreeMap<(String, String), (Vec<Row>, HashSet<usize>)> = BTreeMap::new();
+    // (role, month) -> rows, and the source of each
+    let mut groups: BTreeMap<(String, String), Vec<(Row, usize)>> = BTreeMap::new();
     let mut held = HeldRows::default();
+    let texts = options.held_texts.as_deref().map(Texts::load);
+    let mut texts = texts.unwrap_or_default();
+    let mut versions = HashMap::new();
     let mut unchanged = options
         .unchanged
         .as_ref()
@@ -164,6 +168,15 @@ fn run(
             }
         };
         report.unattributed += parsed.unattributed;
+        let owner = source.owner.as_ref();
+        if let Some(found) = parsed.versions
+            && owner.is_some_and(|owner| options.config.archives(&owner.role))
+        {
+            let counts = report.claude.entry(found.oldest).or_default();
+            counts.transcripts += 1;
+            counts.skipped += found.skipped;
+            versions.insert(index, found.oldest);
+        }
         if source.harness == Harness::Claude {
             held.add(index, &parsed.rows);
         }
@@ -177,6 +190,7 @@ fn run(
         if source.owner.is_none() {
             let before = report.unowned_rows.values().sum::<usize>();
             for row in wanted {
+                texts.add(&row, None);
                 let key = (row.harness, row.ts[..7].to_string());
                 *report.unowned_rows.entry(key).or_default() += 1;
             }
@@ -202,15 +216,15 @@ fn run(
                     continue;
                 }
             }
-            if !options.config.archives(&row.role) {
+            let archived = options.config.archives(&row.role);
+            texts.add(&row, Some((&row.role, archived)));
+            if !archived {
                 continue;
             }
             let answer = row.cls == Cls::Final;
             report.answers_without_prompt += usize::from(answer && !prompted.contains(&turn(&row)));
             let key = (row.role.clone(), row.ts[..7].to_string());
-            let (rows, from) = groups.entry(key).or_default();
-            rows.push(row);
-            from.insert(index);
+            groups.entry(key).or_default().push((row, index));
         }
     }
     if let Some(unchanged) = &mut unchanged {
@@ -218,13 +232,39 @@ fn run(
         let sources = held.shared.iter();
         sources.for_each(|index| unchanged.failed(*index));
     }
-    for ((role, month), (mut rows, from)) in groups {
-        let found = rows.len();
-        rows.retain(|row| !held.by_two_conversations(row));
-        report.unattributed += found - rows.len();
-        if rows.is_empty() {
+    for ((role, month), mut found) in groups {
+        found.retain(|(row, index)| {
+            let mut unused = VersionCounts::default();
+            let version = versions.get(index);
+            let counts = version.and_then(|version| report.claude.get_mut(version));
+            let counts = counts.unwrap_or(&mut unused);
+            let prompt = usize::from(row.cls != Cls::Final);
+            if held.by_two_conversations(row) {
+                report.unattributed += 1;
+                counts.skipped.in_two_transcripts += prompt;
+                return false;
+            }
+            match texts.repeated(row) {
+                Some(Repeated::SameTime) => {
+                    report.same_text_same_time += 1;
+                    counts.skipped.same_text_same_time += prompt;
+                    false
+                }
+                Some(Repeated::OtherTime) if !options.repeated_text => {
+                    report.same_text_other_time += 1;
+                    counts.skipped.same_text_other_time += prompt;
+                    false
+                }
+                _ => {
+                    counts.prompts += prompt;
+                    true
+                }
+            }
+        });
+        if found.is_empty() {
             continue;
         }
+        let (rows, from): (Vec<Row>, HashSet<usize>) = found.into_iter().unzip();
         let outcome = match append_batch(&options.config.dir, &rows, options.dry_run, IMPORT_WAIT) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -247,12 +287,18 @@ fn run(
             }
         }
     }
+    if let Some(path) = &options.held_texts
+        && let Err(error) = texts.save(path)
+    {
+        failures.push(format!("the list of repeated texts: {error}"));
+    }
     if let Some(Err(error)) = unchanged.map(Unchanged::save) {
         failures.push(format!("the list of unchanged transcripts: {error}"));
     }
     if failures.is_empty() {
         Ok(report)
     } else {
+        let report = Box::new(report);
         Err(Incomplete { report, failures })
     }
 }

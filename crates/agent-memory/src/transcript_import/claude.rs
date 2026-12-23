@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
+use super::claude_versions::{SkippedPrompts, VersionRange, Versions};
 use super::{Draft, Row, RowBuilder, known_stop_reason};
 use crate::Cls;
 
@@ -49,6 +50,15 @@ impl Turn {
     }
 }
 
+/// What a user row asks for.
+#[derive(Clone, Copy, PartialEq)]
+enum Input {
+    Prompt,
+    Command,
+    /// Something else that runs a turn, such as a shell command.
+    Other,
+}
+
 struct Final {
     provider: String,
     text: String,
@@ -59,7 +69,29 @@ struct Final {
     stop_reason: Option<String>,
 }
 
-pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut usize) -> Vec<Row> {
+impl Rows {
+    /// Drops the rows of this file so far, and counts the prompts.
+    fn drop_copies(&mut self) -> usize {
+        let copies = self.all.drain(self.file_start..);
+        copies.filter(|row| row.cls != Cls::Final).count()
+    }
+
+    /// The same, but only the prompts of one turn.
+    fn drop_prompts(&mut self, turn_id: &str) -> usize {
+        let (before, mut index) = (self.all.len(), 0);
+        self.all.retain(|row| {
+            index += 1;
+            index <= self.file_start || row.turn_id != turn_id || row.cls == Cls::Final
+        });
+        before - self.all.len()
+    }
+}
+
+pub(super) fn parse(
+    files: &[&str],
+    build: &mut RowBuilder,
+    unattributed: &mut usize,
+) -> (Vec<Row>, Versions) {
     let mut rows = Rows::default();
     let mut seen = HashSet::new();
     let mut turn: Option<Turn> = None;
@@ -68,6 +100,10 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
     // The `promptId` of the last input of this file that has an answer.
     let mut answered: Option<String> = None;
     let mut prompted: Option<String> = None;
+    // The last input, while it has no answer.
+    let mut waiting: Option<(String, Input)> = None;
+    let mut skipped = SkippedPrompts::default();
+    let mut oldest = VersionRange::Unknown;
 
     let lines = files.iter().flat_map(|file| {
         let lines = file.lines().enumerate();
@@ -76,7 +112,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
     for (first, line) in lines {
         if first {
             (rows.file_start, answered, prompted) = (rows.all.len(), None, None);
-            commands = 0;
+            (commands, waiting) = (0, None);
             if let Some(turn) = turn.as_mut() {
                 turn.earlier_file = true;
             }
@@ -100,23 +136,62 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
         // A fork starts with the history that it copied, so all rows of the
         // file before a copied one are copies too. So are all rows before a
         // prompt or command that repeats the `promptId` of an answered one.
-        let copied = is_marked_copy(&row);
-        let command = is_command(&row);
-        let input = prompt.is_some() || command;
-        let repeats = input && answered.is_some() && answered == prompt_id(&row);
+        let version = VersionRange::of(&row);
+        oldest = oldest.min(version);
+        let marked = is_marked_copy(&row);
+        // Such a version marks nothing, so any of its rows can be a copy.
+        let copied = marked || is_message(&row) && version == VersionRange::Before2_1_250;
+        let input = match &prompt {
+            Some(_) => Some(Input::Prompt),
+            None if is_command(&row) => Some(Input::Command),
+            None => {
+                (version.leaves_prompts_unmarked() && is_other_input(&row)).then_some(Input::Other)
+            }
+        };
+        let command = input == Some(Input::Command);
+        let id = prompt_id(&row);
+        let repeats = input.is_some() && answered.is_some() && answered == id;
+        let reason = if marked {
+            &mut skipped.marked_copy
+        } else if copied {
+            &mut skipped.old_version
+        } else if input == Some(Input::Other) {
+            &mut skipped.answered_prompt_id_other_input
+        } else {
+            &mut skipped.answered_prompt_id
+        };
         if copied || repeats {
             flush(&mut turn, build, &mut rows);
-            let copies = rows.all.drain(rows.file_start..);
-            *unattributed += copies.filter(|row| row.cls != Cls::Final).count();
-            *unattributed += std::mem::take(&mut commands);
+            let prompts = rows.drop_copies();
+            *reason += prompts;
+            *unattributed += prompts + std::mem::take(&mut commands);
         }
-        if input {
-            prompted = prompt_id(&row);
+        // Two inputs with one `promptId` and no answer between them: the first
+        // one is a copy. The second can be the first own one.
+        let mut shared = false;
+        if let (Some(input), Some(id), false) = (input, &id, copied) {
+            if let Some((_, before)) = waiting.take_if(|(before, _)| before == id)
+                && version.leaves_prompts_unmarked()
+            {
+                flush(&mut turn, build, &mut rows);
+                shared = before == Input::Prompt && input == Input::Prompt;
+                let prompts = rows.drop_prompts(id) + usize::from(shared);
+                skipped.shared_prompt_id += prompts;
+                *unattributed += prompts;
+            }
+            waiting = Some((id.clone(), input));
+        }
+        if input.is_some() {
+            prompted = id;
         } else if row["type"] == "assistant" && has_text(&row) {
             answered = prompted.clone();
+            waiting = None;
         }
         if copied {
-            *unattributed += usize::from(input || queued_text(&row).is_some());
+            waiting = None;
+            let prompt = prompt.is_some() || queued_text(&row).is_some();
+            *reason += usize::from(prompt);
+            *unattributed += usize::from(prompt || command);
             continue;
         }
         commands += usize::from(command);
@@ -146,6 +221,10 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                     *unattributed += 1;
                     continue;
                 };
+                if shared {
+                    turn = Some(Turn::new(key));
+                    continue;
+                }
                 rows.all.extend(build.build(Draft {
                     cls: "human",
                     ts,
@@ -232,7 +311,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
     if build.keeps_last(turn.as_ref().is_some_and(|turn| turn.open)) {
         flush(&mut turn, build, &mut rows);
     }
-    rows.all
+    (rows.all, Versions { oldest, skipped })
 }
 
 fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Rows) {
@@ -297,6 +376,34 @@ fn is_command(row: &Value) -> bool {
         && row["message"]["content"]
             .as_str()
             .is_some_and(|text| text.starts_with("<command-"))
+}
+
+/// A row that can hold a prompt or an answer.
+fn is_message(row: &Value) -> bool {
+    ["user", "assistant", "attachment"]
+        .iter()
+        .any(|kind| row["type"] == *kind)
+}
+
+/// Input that is neither a prompt nor a slash command, but runs a turn. The
+/// output of a command and the note about an interrupt belong to an input.
+fn is_other_input(row: &Value) -> bool {
+    const PART_OF_A_TURN: [&str; 4] = [
+        INTERRUPT_MARKER,
+        "<bash-std",
+        "<local-command-",
+        "<system-reminder",
+    ];
+    let content = &row["message"]["content"];
+    let text = content.as_str().or_else(|| content[0]["text"].as_str());
+    row["type"] == "user"
+        && row["isMeta"].as_bool() != Some(true)
+        && row["isCompactSummary"].as_bool() != Some(true)
+        && row["isVisibleInTranscriptOnly"].as_bool() != Some(true)
+        && text.is_some_and(|text| {
+            let text = text.trim_start();
+            !text.is_empty() && !PART_OF_A_TURN.iter().any(|part| text.starts_with(part))
+        })
 }
 
 /// The text of a prompt that a human wrote.

@@ -246,15 +246,20 @@ the session records name. It never changes a provider file.
   causes a few of them; many can mean that a provider changed its transcript
   format.
 - `unattributed` counts copied rows whose original session is unknown, and those
-  that a fork copied. Some forks of older Claude Code versions have no mark:
-  - 2.1.150 to 2.1.200 (May to July 2026): the copied rows are counted for both
-    transcripts and stored for none. If the parent transcript is gone, the copy
-    cannot be recognized. Its turns are stored as turns of the fork, and the
-    result does not show it.
-  - 2.1.250 to 2.1.333 (August to November 2026): a copied prompt without any answer before the first
-    own prompt is stored as a prompt of the fork. The
+  that a fork copied.
+- `claude` has the counts for each range of Claude Code versions, because older
+  versions do not mark the rows that a fork copies. A transcript belongs to the
+  range of its oldest row. Only sessions of archived roles count:
+  - `prompts` counts the prompts that are written or already in the archive.
+  - `skipped_prompts` counts the others by reason, in the whole transcript and
+    also before `--since`. The
     [spec](../agent-memory/docs/specs/conversation-archive-v1.md#copied-rows-after-a-resume-or-fork)
-    lists all cases.
+    explains each reason. No turn of a version before 2.1.250 is stored.
+- `same_text_same_time` and `same_text_other_time` count prompts and answers
+  that are not stored, because a session of another role has the same text. They
+  can be an unknown kind of copy, or a coincidence such as "yes". Read the counts
+  of a dry run first. `--include-repeated-text` then also stores those with
+  another time. Those with the same time have no option.
 - Codex rollouts are read from `sessions/` and, for archived threads, from
   `archived_sessions/`. A rollout that exists only as a compressed `*.jsonl.zst`
   file is not read. `compressed_rollouts` counts these files on the host, and
@@ -282,6 +287,11 @@ before the `archive import` of that host is approved and done.
   `unchanged` counts. The daemon uses it. It always reads two transcripts that
   hold the same rows without a mark, so that these rows stay unstored.
   `--session` does not read the other transcript and stores such rows.
+- A text of two roles stays held back in every run, once a run without
+  `--session` has read both conversations.
+- To check the counts of `archive import --dry-run` before old turns are stored,
+  set `reconcile_minutes = 0` before `roles` is set for the first time. The first
+  periodic run otherwise stores them.
 - Only one run is active on a host. Another one exits 1 with
   `archive-reconcile-busy`. It is safe to stop a run: the next one completes it.
 - `spool` counts the rows that were stored and those that were kept, because

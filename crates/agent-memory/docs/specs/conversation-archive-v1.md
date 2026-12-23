@@ -205,19 +205,32 @@ agrees.
   both marks, 2.1.330 and 2.1.333 write only `requestSessionId`, and 2.1.250,
   2.1.300 and 2.1.310 write none but repeat the `promptId`.
 
-  Two cases without a mark are not recognized:
-  - 2.1.250 to 2.1.333: a copied prompt without any answer before the first own
-    prompt cannot be told from two prompts of one turn. It is stored as a prompt
-    of the fork.
-  - 2.1.250 to 2.1.310: if the first own input is neither a prompt nor a slash
-    command, for example a shell command (`!`), the last copied prompt is stored
-    as a prompt of the fork.
+  Three more rules apply to versions that leave prompts without a mark. In a
+  normal session every input has a `promptId` of its own.
+  - 2.1.250 to 2.1.335: when two inputs share a `promptId` with no answer between
+    them, the first one is a copy. If both are prompts, the second one is not
+    stored either, because it can be a copy too. Its answer is stored.
+  - 2.1.250 to 2.1.335: any other input that runs a turn, such as a shell command
+    (`!`) or a task notification, counts like a slash command when it repeats an
+    answered `promptId`.
+  - before 2.1.250: nothing in the file shows a copy. No row of these versions is
+    stored, and neither is any row before one of them in the same file. Turns
+    that a later version added to the file are stored.
 
-  The forks of 2.1.150 and 2.1.200 (May to July 2026) do neither. A row whose
-  `uuid` is in the transcripts of two conversations, with nothing that shows
-  which one is the copy, is skipped and counted for both. If the transcript of
-  the parent is gone, nothing shows the copy, and its turns are stored as turns
-  of the fork.
+  A row without a version follows the first two rules.
+
+  A row whose `uuid` is in the transcripts of two conversations, with nothing
+  that shows which one is the copy, is skipped and counted for both.
+- **Same text in two roles:** a prompt or final answer is held back and counted
+  when a conversation of another role has the same trimmed text. This applies to
+  every harness.
+  - With the same `ts`, the other conversation can be of any role or of no known
+    session. There is no option to store such a row.
+  - With another `ts`, both roles must be archived. `archive import
+    --include-repeated-text` stores these rows.
+
+  Reconcile remembers a fingerprint of each such text in its state directory,
+  because a run can read only one of the two conversations.
 - **Codex:** copied turns are skipped and counted. Codex gives the copied lines
   the time of the fork, so their line times are wrong. The copy starts at a
   first `session_meta` with `forked_from_id` and no `history_base`, or at a

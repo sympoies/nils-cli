@@ -55,7 +55,7 @@ impl VersionRange {
 }
 
 /// Prompts that were not stored, by the reason. Each prompt counts once.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct SkippedPrompts {
     /// The row, or one after it, says that a fork copied it.
     pub marked_copy: usize,
@@ -73,6 +73,19 @@ pub struct SkippedPrompts {
     pub same_text_same_time: usize,
     /// Another role has the same text at another time.
     pub same_text_other_time: usize,
+}
+
+impl std::ops::AddAssign for SkippedPrompts {
+    fn add_assign(&mut self, other: Self) {
+        self.marked_copy += other.marked_copy;
+        self.answered_prompt_id += other.answered_prompt_id;
+        self.answered_prompt_id_other_input += other.answered_prompt_id_other_input;
+        self.shared_prompt_id += other.shared_prompt_id;
+        self.old_version += other.old_version;
+        self.in_two_transcripts += other.in_two_transcripts;
+        self.same_text_same_time += other.same_text_same_time;
+        self.same_text_other_time += other.same_text_other_time;
+    }
 }
 
 /// The transcripts whose oldest row has one version range.

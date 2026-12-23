@@ -34,11 +34,13 @@ impl Texts {
         }
     }
 
-    /// `archived` means that the row can be stored. Any other row can only
-    /// show that a row with the same time is a copy of it.
-    pub(super) fn add(&mut self, row: &Row, role: &str, archived: bool) {
-        let Some(keys) = keys(row) else { return };
-        let [at_time, any_time] = keys;
+    /// `owner` is the role of the row and whether it is archived. A row that
+    /// is not stored can only show that one with the same time is a copy.
+    pub(super) fn add(&mut self, row: &Row, owner: Option<(&str, bool)>) {
+        let Some([at_time, any_time]) = keys(row) else {
+            return;
+        };
+        let (role, archived) = owner.unwrap_or_default();
         for key in [Some(at_time), archived.then_some(any_time)] {
             let Some(key) = key else { continue };
             let seen = self.roles.entry(key);

@@ -87,6 +87,7 @@ pub fn parse(harness: Harness, files: &[&str], owner: &Owner) -> Vec<Row> {
 pub struct Parsed {
     pub rows: Vec<Row>,
     pub unattributed: usize,
+    pub(crate) versions: Option<claude_versions::Versions>,
 }
 
 pub fn parse_counted(harness: Harness, files: &[&str], owner: &Owner) -> Parsed {
@@ -113,8 +114,13 @@ pub(crate) fn parse_source(
         last_turn: owner.last_turn,
     };
     let mut unattributed = 0;
+    let mut versions = None;
     let mut rows = match harness {
-        Harness::Claude => claude::parse(files, &mut build, &mut unattributed),
+        Harness::Claude => {
+            let (rows, found) = claude::parse(files, &mut build, &mut unattributed);
+            versions = Some(found);
+            rows
+        }
         Harness::Codex => codex::parse(files, &mut build, &mut unattributed),
         Harness::Agy => agy::parse(files, conversation, &mut build),
     };
@@ -129,7 +135,11 @@ pub(crate) fn parse_source(
             ids.insert(row.id.clone())
         }
     });
-    Parsed { rows, unattributed }
+    Parsed {
+        rows,
+        unattributed,
+        versions,
+    }
 }
 
 /// Fields common to every row a reader emits.

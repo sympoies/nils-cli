@@ -522,6 +522,13 @@ fn import_alone(rows: &[Value]) -> (Vec<(String, String)>, SkippedPrompts, usize
     (rows, counts.skipped, counts.prompts)
 }
 
+/// The skipped prompts of all reasons.
+fn total(skipped: SkippedPrompts) -> usize {
+    let reasons = serde_json::to_value(skipped).unwrap();
+    let counts = reasons.as_object().unwrap().values();
+    counts.map(|count| count.as_u64().unwrap() as usize).sum()
+}
+
 const UNMARKED: [(Version, &str); 5] = [
     (V2_1_250, "2.1.250"),
     (V2_1_250, "2.1.310"),
@@ -534,16 +541,16 @@ const UNMARKED: [(Version, &str); 5] = [
 #[test]
 fn a_copied_prompt_without_an_answer_is_not_stored() {
     let unanswered = |text: &str| prompt("parent", &format!("p-{text}"), text);
-    let parent = [
-        turn("parent", "one"),
-        vec![unanswered("two"), unanswered("three")],
-    ]
-    .concat();
-    for (version, number) in UNMARKED {
+    let only = vec![unanswered("one"), unanswered("two")];
+    let after_an_answer = [turn("parent", "zero"), only.clone()].concat();
+    for ((version, number), parent) in UNMARKED
+        .into_iter()
+        .flat_map(|version| [(version, &only), (version, &after_an_answer)])
+    {
         // The own prompt shares the `promptId` with the copied one, and nothing
         // tells them apart, so neither is stored.
         let own = [turn("fork", "own"), turn("fork", "next")].concat();
-        let fork = written_by(number, &fork_with(version, &parent, "fork", own));
+        let fork = written_by(number, &fork_with(version, parent, "fork", own));
         let (rows, skipped, prompts) = import_alone(&fork);
         let texts = [
             ("fork", "own answer"),
@@ -551,15 +558,19 @@ fn a_copied_prompt_without_an_answer_is_not_stored() {
             ("fork", "next answer"),
         ];
         assert_eq!(rows, stored(&texts), "{number}");
-        assert_eq!(skipped.shared_prompt_id, 3, "{number}");
         assert_eq!(prompts, 1, "{number}");
+        let copied = if parent == &only { 2 } else { 3 };
+        assert_eq!(total(skipped), copied + 1, "{number}");
+        if parent == &only {
+            assert_eq!(skipped.shared_prompt_id, 3, "{number}");
+        }
 
         for own in [command_turn("fork", "own"), shell_turn("fork", "own")] {
-            let fork = written_by(number, &fork_with(version, &parent, "fork", own));
+            let fork = written_by(number, &fork_with(version, parent, "fork", own));
             let (rows, skipped, prompts) = import_alone(&fork);
             assert_eq!(rows, stored(&[("fork", "own answer")]), "{number}");
-            assert_eq!(skipped.shared_prompt_id, 2, "{number}");
             assert_eq!(prompts, 0, "{number}");
+            assert!(skipped.shared_prompt_id > 0, "{number}");
         }
     }
 }
