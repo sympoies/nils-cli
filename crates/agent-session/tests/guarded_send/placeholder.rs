@@ -7,12 +7,7 @@ const PLACEHOLDER: &str = "[Pasted text #1]";
 fn plain_owned_placeholder_submission_tolerates_transport_latency() {
     let fixture = Fixture::new("claude");
     fs::write(fixture.root().join("collapse-paste"), "").unwrap();
-    let model = fixture.root().join("tmux-model");
-    let script = fs::read_to_string(&model).unwrap().replace(
-        "args = sys.argv[1:]",
-        "time.sleep(0.08)\nargs = sys.argv[1:]",
-    );
-    fs::write(model, script).unwrap();
+    fs::write(fixture.root().join("tmux-latency-ms"), "80").unwrap();
     let output = fixture.send_text(Some(&"x".repeat(801)), &[]);
     assert_eq!(output.code, 0, "{}", output.stdout_text());
     assert_eq!(

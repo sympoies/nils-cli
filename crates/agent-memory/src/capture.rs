@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::key::{dedup_id, human_component, text_key};
-use crate::row::{Cls, Row, Source, Speaker};
+use crate::row::{Cls, Row, Source, Speaker, UNASSIGNED};
 
 /// Session facts the payload does not carry.
 #[derive(Clone, Debug, Default)]
@@ -147,11 +147,7 @@ impl Builder<'_> {
             id: dedup_id(self.harness, key_session, &component, cls),
             ts: self.ts.clone(),
             turn_id,
-            role: self
-                .ctx
-                .role
-                .clone()
-                .unwrap_or_else(|| "_unassigned".into()),
+            role: self.ctx.role.clone().unwrap_or_else(|| UNASSIGNED.into()),
             session_id: self.ctx.session_id.clone(),
             provider_session_id: self.provider_session_id.map(str::to_string),
             provider_msg_id: None,

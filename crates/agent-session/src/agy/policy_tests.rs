@@ -345,3 +345,93 @@ fn setup_write_denial_digests_only_the_input() {
     assert!(!row.to_string().contains("/synthetic/file"));
     assert!(!row.to_string().contains("private text"));
 }
+
+/// agy 1.6.2 adds `NotificationTimeoutSeconds` to a command it expects to run
+/// for long, such as `make test`.
+#[test]
+fn a_long_running_command_with_a_notification_timeout_is_approved() {
+    let (h, outcome) = ask_with("make test", |request, _| {
+        let input = &mut request["params"]["toolCall"]["rawInput"];
+        input["NotificationTimeoutSeconds"] = json!(600);
+        input["WaitMsBeforeAsync"] = json!(10000);
+        input["toolSummary"] = json!("Run test suite");
+        let copy = input.clone();
+        request["params"]["toolCall"]["args"] = copy;
+    });
+    let rows = audit(&h, "agy-approve");
+    assert_eq!(
+        outcome,
+        json!({"outcome": "selected", "optionId": "allow"}),
+        "{rows:?}"
+    );
+    assert_eq!(rows[0]["reason"], "autonomous-execute");
+}
+
+#[test]
+fn a_mistyped_notification_timeout_and_a_daemon_flag_stay_refused() {
+    for (key, value) in [
+        ("NotificationTimeoutSeconds", json!("600")),
+        ("NotificationTimeoutSeconds", json!(-1)),
+        ("NotificationTimeoutSeconds", json!(1.5)),
+        ("IsDaemon", json!(false)),
+    ] {
+        let (h, outcome) = ask_with("make test", |request, _| {
+            request["params"]["toolCall"]["rawInput"][key] = value.clone();
+        });
+        assert_eq!(outcome["optionId"], "reject", "{key} {value}");
+        let row = audit(&h, "agy-approve").remove(0);
+        assert_eq!(row["reason"], "unexpected-input", "{key} {value}");
+        assert_eq!(row["refused_field"], key, "{key} {value}");
+    }
+}
+
+/// `list` and `glance` show the last denial, and only its time, kind, reason
+/// and refused field name.
+#[test]
+fn the_last_denial_is_listed_without_request_content() {
+    let (h, _) = ask_with("make synthetic-canary", |request, _| {
+        request["params"]["toolCall"]["rawInput"]["Unknown"] = json!("synthetic-canary");
+    });
+    let id = "agy-approve";
+    let row = audit(&h, id).remove(0);
+    let expected = json!({
+        "at": crate::coordination::timestamp(row["at_epoch"].as_i64().unwrap()),
+        "kind": "execute",
+        "reason": "unexpected-input",
+        "refused_field": "Unknown",
+    });
+    let path = h
+        .context
+        .state_dir
+        .join(format!("agy-approvals/{id}.jsonl"));
+    let mut approved = row;
+    approved["decision"] = json!("approve");
+    approved["reason"] = json!("autonomous-execute");
+    approved["refused_field"] = Value::Null;
+    let mut rows = fs::read_to_string(&path).unwrap();
+    rows.push_str(&format!("{approved}\n"));
+    fs::write(&path, rows).unwrap();
+
+    let views = crate::session_views::list_sessions(&h.context, Some(&h.tmux.0)).unwrap();
+    let listed = serde_json::to_value(&views[0]).unwrap();
+    assert_eq!(listed["last_denial"], expected, "a later approval keeps it");
+    let glance = crate::glance_session(
+        &h.context,
+        crate::cli::GlanceArgs {
+            id: id.into(),
+            tail: 40,
+            tmux_bin: Some(h.tmux.0.clone()),
+            format: crate::OutputFormat::Json,
+        },
+    )
+    .unwrap();
+    let text = crate::glance::render_glance_text(&glance);
+    let line = format!(
+        "last denial: {} execute unexpected-input (field Unknown)\n",
+        expected["at"].as_str().unwrap()
+    );
+    assert!(text.contains(&line), "{text}");
+    let glance = serde_json::to_value(&glance).unwrap();
+    assert_eq!(glance["last_denial"], expected);
+    assert!(!format!("{listed}{glance}").contains("synthetic-canary"));
+}

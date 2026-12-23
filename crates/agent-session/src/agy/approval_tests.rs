@@ -86,3 +86,43 @@ fn execute_refuses_symlinked_cwd_and_unverified_tmpdir() {
         );
     }
 }
+
+/// The field name comes from the provider, so only a short identifier is kept.
+#[test]
+fn the_audit_names_the_refused_field_within_a_limit_and_never_its_value() {
+    use serde_json::{Value, json};
+
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = crate::CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let policy = super::approval::Policy::load(&context, "fixture", directory.path()).unwrap();
+    let longest = "x".repeat(64);
+    let too_long = "x".repeat(65);
+    let cases = [
+        ("Some_Field2", "Some_Field2"),
+        (&longest, &longest),
+        (&too_long, "invalid-name"),
+        ("", "invalid-name"),
+        ("make test", "invalid-name"),
+        ("/private/path", "invalid-name"),
+        ("caf\u{e9}", "invalid-name"),
+        ("line\nbreak", "invalid-name"),
+    ];
+    for (name, _) in cases {
+        let mut request: Value =
+            serde_json::from_str(&super::wake_tests::permission_request("pwd")).unwrap();
+        request["params"]["toolCall"]["rawInput"][name] = json!("synthetic-value");
+        let conversation = request["params"]["sessionId"].as_str().unwrap();
+        assert_eq!(policy.decide(&request, conversation), None, "{name:?}");
+    }
+    let audit =
+        std::fs::read_to_string(context.state_dir.join("agy-approvals/fixture.jsonl")).unwrap();
+    assert!(!audit.contains("synthetic-value"));
+    let recorded: Vec<Value> = audit
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["refused_field"].clone())
+        .collect();
+    assert_eq!(recorded, cases.map(|(_, recorded)| json!(recorded)));
+}

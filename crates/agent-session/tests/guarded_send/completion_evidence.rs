@@ -5,22 +5,8 @@ use pretty_assertions::assert_eq;
 fn stopped_fixture() -> Fixture {
     let fixture = Fixture::new("claude");
     // Capture/identity observations in these cases need only a single ASCII
-    // composer row. Keep Python startup out of the production capture budget.
-    fs::rename(
-        fixture.root().join("tmux"),
-        fixture.root().join("tmux-default"),
-    )
-    .unwrap();
-    fs::write(
-        fixture.root().join("tmux"),
-        include_str!("completion-tmux.sh"),
-    )
-    .unwrap();
-    fs::set_permissions(
-        fixture.root().join("tmux"),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    // composer row.
+    fixture.wrap_tmux(include_str!("completion-tmux.sh"));
     let state_dir = fixture.root().join("state");
     let options = CmdOptions::new().with_env_remove_prefix("AGENT_SESSION_");
     for kind in ["turn_started", "progress", "stop_observed"] {
