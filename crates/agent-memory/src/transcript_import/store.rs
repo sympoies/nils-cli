@@ -55,6 +55,8 @@ pub struct Report {
     /// turns have none, such as those of a command. Many can mean that the
     /// provider has a new record for prompts.
     pub answers_without_prompt: usize,
+    /// Codex rollouts that exist only as a compressed file, which is not read.
+    pub compressed_rollouts: usize,
     /// Transcripts that were not read, because nothing had changed.
     pub unchanged: usize,
 }
@@ -94,8 +96,14 @@ pub fn import_roots(
     options: &ImportOptions,
     mut failures: Vec<String>,
 ) -> Result<Report, Incomplete> {
-    let sources = discover(roots, &options.owners, &mut failures);
-    run(&sources, options, failures)
+    let (sources, compressed) = discover(roots, &options.owners, &mut failures);
+    let mut result = run(&sources, options, failures);
+    let report = match &mut result {
+        Ok(report) => report,
+        Err(incomplete) => &mut incomplete.report,
+    };
+    report.compressed_rollouts = compressed;
+    result
 }
 
 /// Import every source. Transcripts are only read. Rows whose `id` is already

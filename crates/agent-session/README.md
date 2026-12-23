@@ -255,9 +255,10 @@ the session records name. It never changes a provider file.
     own prompt is stored as a prompt of the fork. The
     [spec](../agent-memory/docs/specs/conversation-archive-v1.md#copied-rows-after-a-resume-or-fork)
     lists all cases.
-- Two kinds of Codex rollouts are not read, and the result does not count them:
-  archived threads in `archived_sessions/` and compressed `*.jsonl.zst` files.
-  [#5126](https://github.com/sympoies/nils-cli/issues/5126) tracks both.
+- Codex rollouts are read from `sessions/` and, for archived threads, from
+  `archived_sessions/`. A rollout that exists only as a compressed `*.jsonl.zst`
+  file is not read. `compressed_rollouts` counts these files on the host, and
+  [#5126](https://github.com/sympoies/nils-cli/issues/5126) tracks them.
 - A repeat writes only what is missing, so the command is safe during live
   capture. If a session record, a transcript or a month cannot be read or
   written, the rest is still imported and the command exits 1 with
