@@ -984,7 +984,7 @@ pub(crate) fn begin_queued_switch_repair(
     };
     // The roster may have changed since the CLI queued this repair. Use the
     // daemon's precheck before consuming the intent or publishing a binding.
-    crate::session_account::codex_switch_precheck(&record, expected_launch_id, &account)?;
+    crate::session_account::codex_switch_precheck(context, &record, expected_launch_id, &account)?;
     crate::auth_incident::failover::pre_apply_codex(context, &record)?;
     let revision =
         publish_switch_binding_locked(context, &mut record, expected_launch_id, &account)?;
@@ -1657,7 +1657,12 @@ pub(crate) fn recover_next_after_restart(
                 .as_ref()
                 .map(|runtime| runtime.launch_id.as_str())
                 .ok_or_else(|| invalid_binding_error(record))?;
-            crate::session_account::codex_switch_precheck(record, launch_id, &next.account)?;
+            crate::session_account::codex_switch_precheck(
+                context,
+                record,
+                launch_id,
+                &next.account,
+            )?;
             crate::auth_incident::failover::pre_apply_codex(context, record)?;
             let DecodedBinding::Valid(mut binding) = decode_binding(record) else {
                 unreachable!("failed binding checked above");
@@ -3648,6 +3653,7 @@ esac
             let (context, record) = persist_record(&tmp, binding.clone());
             // The HTTP route, busy opt-in queue included, runs this precheck too.
             let error = crate::session_account::codex_switch_precheck(
+                &context,
                 &record,
                 "runtime-binding-fixture",
                 "acct1",

@@ -115,3 +115,42 @@ async fn list_runtime_exit_recovery_tracks_daemon_resume_readiness() {
         "list must not launch a provider"
     );
 }
+
+#[tokio::test]
+async fn resume_reports_a_switched_conversation_that_it_did_not_open() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cwd = tmp.path().join("repo");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let tmux = resume_tmux(tmp.path(), &tmp.path().join("tmux.log"));
+    let claude = fake_agent(tmp.path(), "claude");
+    let _claude_bin = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_BIN", claude.to_str().unwrap());
+    seed_resumable_session(
+        tmp.path(),
+        "switched",
+        "claude",
+        "hs-claude-switched",
+        &cwd,
+        &["--resume", "resume-session-id"],
+    );
+    let st = state(tmp.path(), Some(TOKEN), tmux);
+    let record = load_session_record(&st.context, "switched").unwrap();
+    crate::conversation::retain_observation(&st.context, &record, "switched-to").unwrap();
+
+    let (status, body) = call(
+        router(st),
+        post_json("/sessions/switched/resume", Some(TOKEN), json!({})),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "body={body}");
+    let session = &body["data"]["session"];
+    assert_eq!(
+        session["provider_resume"]["session_id"],
+        "resume-session-id"
+    );
+    assert_eq!(
+        session["conversation_not_opened"]["observed_provider_session_id"],
+        "switched-to"
+    );
+}

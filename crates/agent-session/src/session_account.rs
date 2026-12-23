@@ -164,7 +164,7 @@ pub(crate) fn switch_unjournaled(
         result.read_nicknames(&record);
         return Ok(result);
     }
-    let launch_id = codex_switch_precheck(&record, &expected, account)?;
+    let launch_id = codex_switch_precheck(context, &record, &expected, account)?;
     let view = codex_queue_switch(context, &record.id, &launch_id, account, true)?;
     let mut result = session_account(&record, Some(launch_id));
     result.codex_account = Some(view);
@@ -231,6 +231,7 @@ fn claude_switch_locked(
             Some(json!({ "id": id })),
         ));
     }
+    crate::conversation::unfollowed::ensure_followed(context, &record, tmux_bin)?;
     let stored = record.clone();
     crate::claude_account::queue_next(&mut record, account)?;
     let mut auth_recheck = None;
@@ -413,9 +414,10 @@ pub(crate) fn resume_after_switch_stop(
 }
 
 /// Checks every Codex switch passes before any binding or queued intent is
-/// written: support, the exact runtime incarnation, and a broker-listed
-/// account. Returns the runtime launch id.
+/// written: support, the exact runtime incarnation, a followed conversation,
+/// and a broker-listed account. Returns the runtime launch id.
 pub(crate) fn codex_switch_precheck(
+    context: &CliContext,
     record: &SessionRecord,
     expected_session_incarnation: &str,
     account: &str,
@@ -438,6 +440,11 @@ pub(crate) fn codex_switch_precheck(
             None,
         ));
     }
+    crate::conversation::unfollowed::ensure_followed(
+        context,
+        record,
+        &crate::resolve_tmux_bin(None),
+    )?;
     // Like Claude, refuse an account the broker does not list before any
     // binding or queued intent is written. Re-selecting the account bound to
     // this runtime stays allowed so it can still cancel a queued switch; a

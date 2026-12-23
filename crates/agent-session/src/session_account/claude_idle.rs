@@ -25,6 +25,10 @@ pub(super) fn blocking_reason(
 }
 
 fn turn_blocking_reason(context: &CliContext, record: &SessionRecord) -> Option<&'static str> {
+    // A restart would open the bound conversation, not the one shown.
+    if crate::conversation::unfollowed::is_unfollowed(context, record) {
+        return Some("conversation_switch_unfollowed");
+    }
     let phase = crate::activity::state_for_view(context, record)
         .filter(|state| !crate::activity::state_view::claude_quiet::is_resolved(state))
         .map(|state| state.phase);
@@ -119,6 +123,7 @@ pub(super) fn restart_locked(
     let now = jiff::Timestamp::now().to_string();
     let result = crate::validate_resume_metadata(record)
         .map(|_| ())
+        .and_then(|()| crate::restart::ensure_relaunchable(context, record, tmux))
         .and_then(|()| {
             crate::auto_resume::cancel_for_account_switch_locked(context, &record.id, &now)
         })

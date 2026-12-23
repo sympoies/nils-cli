@@ -1,0 +1,252 @@
+//! A provider switch to another conversation that this session did not follow.
+//!
+//! The binding still names the previous conversation, so a relaunch would open
+//! the wrong one. The switch is shown in the session view, and an operation
+//! that relaunches the provider refuses while it lasts.
+use super::*;
+use crate::session_model::provider_session_matches;
+
+#[derive(Debug, Serialize)]
+pub(crate) struct UnfollowedSwitch {
+    reason: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed_provider_session_id: Option<String>,
+    /// The other live managed session that owns the observed conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_session_id: Option<String>,
+}
+
+/// The conversation facts of a session view.
+#[derive(Debug, Serialize)]
+pub(crate) struct ConversationView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_continuity: Option<crate::provider_continuity::ProviderContinuity>,
+    /// The provider shows another conversation than the bound one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conversation_switch: Option<UnfollowedSwitch>,
+    /// Present on a resume result that opened the bound conversation although
+    /// the stopped provider had shown another one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) conversation_not_opened: Option<UnfollowedSwitch>,
+}
+
+pub(crate) fn view(
+    context: &CliContext,
+    record: &SessionRecord,
+    status: &str,
+    tmux: &Path,
+) -> ConversationView {
+    ConversationView {
+        provider_continuity: crate::provider_continuity::projection(record, status),
+        conversation_switch: projection(context, record, tmux),
+        conversation_not_opened: None,
+    }
+}
+
+impl UnfollowedSwitch {
+    fn next_action(&self) -> &'static str {
+        match self.reason {
+            "conversation-live-elsewhere" | "conversation-owner-unknown" => {
+                "resume the previous conversation in the provider, or stop the session that owns the current one and run `rebind`"
+            }
+            "conversation-identity-hidden" => {
+                "resume the previous conversation in the provider, or update agent-hook and resume the current one again"
+            }
+            _ => {
+                "resume the previous conversation in the provider, or run `rebind` while the session is idle to follow the current one"
+            }
+        }
+    }
+}
+
+/// What a resume says when it opened `bound` instead of the conversation that
+/// the stopped provider showed.
+pub(crate) fn not_opened_text(switch: &UnfollowedSwitch, bound: &str) -> String {
+    format!(
+        "warning: opened the bound conversation {bound}; the conversation the provider showed before it stopped was not opened: {}\n",
+        switch
+            .observed_provider_session_id
+            .as_deref()
+            .unwrap_or("identity unknown")
+    )
+}
+
+fn observed(context: &CliContext, record: &SessionRecord) -> Option<LiveConversation> {
+    record.provider_resume.as_ref()?;
+    live(context, record)
+        .ok()
+        .flatten()
+        .filter(|observed| !provider_session_matches(record, &observed.session_id))
+}
+
+pub(crate) fn is_unfollowed(context: &CliContext, record: &SessionRecord) -> bool {
+    observed(context, record).is_some()
+}
+
+pub(crate) fn projection(
+    context: &CliContext,
+    record: &SessionRecord,
+    tmux: &Path,
+) -> Option<UnfollowedSwitch> {
+    let session_id = observed(context, record)?.session_id;
+    if !valid_id(&session_id) {
+        return Some(UnfollowedSwitch {
+            reason: "conversation-identity-hidden",
+            observed_provider_session_id: None,
+            owner_session_id: None,
+        });
+    }
+    let (reason, owner_session_id) = match live_owner(context, record, &session_id, tmux) {
+        Ok(None) => ("conversation-rebind-required", None),
+        Ok(Some(owner)) => ("conversation-live-elsewhere", Some(owner)),
+        Err(_) => ("conversation-owner-unknown", None),
+    };
+    Some(UnfollowedSwitch {
+        reason,
+        observed_provider_session_id: Some(session_id),
+        owner_session_id,
+    })
+}
+
+/// Refuse an operation that would relaunch the previous conversation.
+pub(crate) fn ensure_followed(
+    context: &CliContext,
+    record: &SessionRecord,
+    tmux: &Path,
+) -> Result<(), CliError> {
+    let Some(switch) = projection(context, record, tmux) else {
+        return Ok(());
+    };
+    Err(CliError::runtime(
+        "conversation-switch-unfollowed",
+        format!(
+            "the provider shows another conversation than the one bound to this session; {}",
+            switch.next_action()
+        ),
+        Some(json!({"id": record.id, "conversation_switch": switch})),
+    ))
+}
+
+/// Another managed session that is not proven stopped and is bound to
+/// `session_id`.
+pub(super) fn live_owner(
+    context: &CliContext,
+    record: &SessionRecord,
+    session_id: &str,
+    tmux: &Path,
+) -> Result<Option<String>, CliError> {
+    let agent = provider(record)?;
+    let others = crate::start_resume::other_records(context, agent, session_id, &record.id)?;
+    Ok(others
+        .into_iter()
+        .find(|other| crate::session_status(context, tmux, other) != "stopped")
+        .map(|other| other.id))
+}
+
+/// Keep what the hook reported when its conversation cannot be bound. The id
+/// may be the runtime-scoped digest that an older `agent-hook` sends.
+pub(super) fn retain(
+    context: &CliContext,
+    record: &SessionRecord,
+    session_id: &str,
+) -> Result<(), CliError> {
+    if !observable_id(session_id) {
+        return Err(error(
+            "conversation-identity-invalid",
+            "provider conversation identity is invalid",
+            record,
+        ));
+    }
+    write_observation(context, record, session_id)
+}
+
+/// The provider is on the bound conversation again.
+pub(crate) fn settle(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
+    match &record.provider_resume {
+        Some(resume) if is_unfollowed(context, record) => {
+            write_observation(context, record, &resume.session_id)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Refuse an event of another conversation than the bound one. A prompt also
+/// shows or settles a switch.
+pub(crate) fn admit_event(
+    context: &CliContext,
+    record: &SessionRecord,
+    event: &activity::TurnEvent,
+    mismatch: bool,
+) -> Result<(), CliError> {
+    if event.kind == activity::TurnEventKind::TurnStarted {
+        observe_prompt(
+            context,
+            record,
+            event.provider_session_id.as_deref(),
+            mismatch,
+        );
+    }
+    if mismatch {
+        return Err(CliError::data(
+            "provider-session-id-mismatch",
+            "activity event does not belong to the provider session bound to this runtime",
+            Some(json!({ "id": record.id })),
+        ));
+    }
+    Ok(())
+}
+
+/// A primary prompt proves which conversation the provider shows. Claude
+/// reports a switch in its own hook; for Codex the prompt is the evidence.
+/// Best effort: the observation must not decide whether the event is admitted.
+fn observe_prompt(
+    context: &CliContext,
+    record: &SessionRecord,
+    session_id: Option<&str>,
+    mismatch: bool,
+) {
+    let Some(session_id) = session_id else {
+        return;
+    };
+    let _ = if !mismatch {
+        settle(context, record)
+    } else if record.agent == "codex" && !is_unfollowed(context, record) && hook_is_in_pane(record)
+    {
+        retain(context, record, session_id)
+    } else {
+        Ok(())
+    };
+}
+
+/// Whether the Codex process in the managed pane runs this hook. A `codex`
+/// started by a tool call inherits the managed identity but runs elsewhere.
+fn hook_is_in_pane(record: &SessionRecord) -> bool {
+    // SAFETY: getsid(0) only reads this process's own session id.
+    let session = unsafe { libc::getsid(0) };
+    crate::persisted_tmux_runtime_identity(record)
+        .is_ok_and(|identity| identity.is_some_and(|pane| launched_from(session, pane.pane_pid)))
+}
+
+/// Whether the hook in terminal session `hook` was started from session
+/// `pane`. Codex starts each hook as the leader of a new session, so the
+/// parent of that leader tells which Codex process it is.
+pub(crate) fn launched_from(hook: libc::pid_t, pane: libc::pid_t) -> bool {
+    // SAFETY: getsid only reads the session id of a process.
+    hook == pane || parent_pid(hook).is_some_and(|parent| unsafe { libc::getsid(parent) } == pane)
+}
+
+fn parent_pid(pid: libc::pid_t) -> Option<libc::pid_t> {
+    #[cfg(target_os = "macos")]
+    {
+        let info = crate::delete_recovery::macos_orphans::process_info(pid).ok()??;
+        info.pbi_ppid.try_into().ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // The name can hold spaces and parentheses; the state and the parent
+        // follow it.
+        let (_, fields) = stat.rsplit_once(") ")?;
+        fields.split_whitespace().nth(1)?.parse().ok()
+    }
+}

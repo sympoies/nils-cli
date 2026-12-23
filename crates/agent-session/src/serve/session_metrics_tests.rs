@@ -367,13 +367,19 @@ async fn assert_resume_metrics(provider: &str) {
             ("startup", "runtime", conversation.as_str(), false),
             ("compact", "runtime", conversation.as_str(), false),
             ("resume", "old-runtime", conversation.as_str(), false),
-            ("resume", "runtime", "different-conversation", false),
             ("resume", "runtime", conversation.as_str(), true),
         ] {
             let _ = send_hook(source, runtime, id, subagent);
             let (_, body) = request(app.clone(), uri, Some(TOKEN)).await;
             assert_eq!(body["data"]["metrics"]["resume"]["outcome"], "pending");
         }
+        // The provider shows another conversation, so the pending resume of the
+        // bound one has no known outcome until the provider is back on it.
+        assert!(send_hook("resume", "runtime", "different-conversation", false).unwrap());
+        let (_, body) = request(app.clone(), uri, Some(TOKEN)).await;
+        let timing = &body["data"]["metrics"]["resume"];
+        assert_eq!(timing["outcome"], "unknown");
+        assert_eq!(timing["unknown_reason"], "identity_changed");
         let projected = crate::activity::projected_provider_identifier(
             "runtime",
             crate::AgentKind::Claude,

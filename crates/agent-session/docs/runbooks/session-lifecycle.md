@@ -409,14 +409,18 @@ TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
 - Codex also requires a live proxy advertising conversation-rebind support. An
   older already-running proxy is refused before terminal input: stop and resume
   the same managed session through the upgraded installation first.
-- Claude requires a runtime-bound clear hook receipt and an idle snapshot, and
-  the matching `agent-hook` binary on the launch and resume PATH.
+- Claude requires a runtime-bound clear or resume hook receipt and an idle
+  snapshot, and the matching `agent-hook` binary on the launch and resume PATH.
+- A conversation that another live managed session is bound to is refused with
+  `conversation-live-elsewhere`. Stop that session first, or resume the previous
+  conversation in the provider.
 - Rebinding older proxy process state or selecting among ambiguous unobserved
   threads is unsafe; neither is inferred from transcript order.
 
 Raw provider IDs remain private lifecycle metadata; activity events continue to
-use projected identities. Native primary clears are also observed
-automatically; auxiliary threads and compaction do not rebind the managed
+use projected identities. Native primary clears and a Claude `/resume` are also
+observed automatically; a `claude --resume` inside a tool call is not, because
+its process runs outside the managed pane's terminal session. Auxiliary threads and compaction do not rebind the managed
 conversation. The next provider turn and a later `resume` use the new ID. The
 [turn-state contract](../turn-state-contract.md#conversation-transitions)
 defines the observation and recovery rules.
@@ -543,6 +547,13 @@ agent-session restart <id> --force --stop-timeout 30 --ready-timeout 60
   notification submission already in progress refuses the restart before
   anything is typed. For Claude Code, a footer showing running background
   tasks or monitors also returns `restart-session-not-idle` before `/exit`.
+- A session whose provider shows another conversation than the bound one is
+  refused with `conversation-switch-unfollowed`, also with `--force`. The error
+  names the reason and the next action.
+- A restart also refuses before anything is typed while the relaunch could not
+  open the bound conversation, because another managed session is bound to it
+  and is not proven stopped (`resume-source-live`, `resume-source-unknown`).
+  An account switch keeps its queued intent with the same code.
 - Before the exit command, the restart fences the incarnation: new
   notification attempts and `send` input (`session-restarting`) are refused
   until the old runtime is stopped. A second restart of the session while

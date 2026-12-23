@@ -5,9 +5,37 @@ Part of [Serve API v1](serve-api-v1.md). Its scope and shared rules also apply h
 ## Health and session projections
 
 Running session snapshots may include identifier-only `provider_continuity`
-for daemon-owned clear, restart, and resume operations and for an in-TUI Claude clear. Its schema, bounded
+for daemon-owned clear, restart, and resume operations and for an in-TUI Claude clear or resume. Its schema, bounded
 chain, persistence, and relay ownership rules are defined by
 [Owned provider lifecycle continuity](coordination-federation-v1.md#owned-provider-lifecycle-continuity).
+
+A session whose provider shows another conversation than the bound one carries
+`conversation_switch`. The field is absent while the two agree. It holds:
+
+- `reason`:
+  - `conversation-live-elsewhere`: another managed session that is not stopped
+    is bound to that conversation.
+  - `conversation-owner-unknown`: the other session records could not be read.
+  - `conversation-identity-hidden`: the hook sent only a digest of the
+    conversation identity, as an older `agent-hook` does.
+  - `conversation-rebind-required`: the switch was seen but not bound;
+    `agent-session rebind` can follow it.
+- `observed_provider_session_id`: the conversation the provider shows, when its
+  identity is known.
+- `owner_session_id`: the other session, only with `conversation-live-elsewhere`.
+
+While the field is present, `restart` (also with `--force`) and an account
+switch refuse with `conversation-switch-unfollowed` before anything is typed,
+stopped, or written, because the relaunch would open the bound conversation.
+The error details repeat the field. An already queued Claude switch stays queued
+with the blocking reason `conversation_switch_unfollowed`. The error message
+names the ways out: resume the previous conversation in the provider, or make
+the current one followable and use `rebind`.
+
+A `resume` of a stopped session is not refused. It opens the bound conversation.
+If the stopped provider had shown another one, the resume result of the CLI and
+of `POST /sessions/{id}/resume` carries `conversation_not_opened` with the same
+fields as `conversation_switch`, and the CLI text output has a warning.
 
 `GET /healthz` additively reports the distinguishable health states a console
 needs. `data.status` keeps its historical meaning — this handler answered — so an

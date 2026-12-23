@@ -1186,7 +1186,9 @@ fn test_session(tmp: &tempfile::TempDir) -> (CliContext, crate::CreatedRecord) {
 mod claude_approval;
 mod claude_completion;
 mod claude_permission;
+mod claude_resume_switch;
 mod codex_phase;
+mod codex_unfollowed_switch;
 mod completion_review;
 mod completion_uncertainty;
 mod local_turn_settle;
