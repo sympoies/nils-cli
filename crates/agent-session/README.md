@@ -214,8 +214,10 @@ another. See the
 ### Conversation archive
 
 Live capture writes the prompts and final answers of managed sessions to the
-[conversation archive](../agent-memory/README.md). Two commands maintain it on
-the host that runs them:
+[conversation archive](../agent-memory/README.md). It stores only sessions whose
+role is on the [list of roles](../agent-memory/docs/specs/conversation-archive-v1.md#roles),
+which is empty by default. Two commands maintain the archive on the host that
+runs them:
 
 ```bash
 agent-session archive import --since 2026-12-01 --dry-run
@@ -229,10 +231,10 @@ the session records name. It never changes a provider file.
 
 - The role and the session id come from the session record that owns the
   conversation, including one that a clear replaced. For a deleted session they
-  come from the history entry that names the exact conversation. A session
-  without a role uses `_unassigned`. A transcript with no owner is counted as
-  unowned and skipped. So is one with owners in different roles or with several
-  history entries, which `conflicting_transcripts` also counts.
+  come from the history entry that names the exact conversation. A session whose
+  role is not on the list is skipped and not counted. A transcript with no owner
+  is counted as unowned and skipped. So is one with owners in different roles or
+  with several history entries, which `conflicting_transcripts` also counts.
 - `--since` is an inclusive UTC date. `--dry-run` counts rows and writes nothing.
 - The result counts rows as `written`, `skipped` (already in the archive) and
   `unowned` for each role, harness and month. `unowned_transcripts` counts

@@ -10,7 +10,7 @@ use std::{fmt, fs};
 
 #[derive(Clone)]
 pub struct ImportOptions {
-    /// The directory and the source switches. A disabled source is ignored.
+    /// The directory, the roles and the source switches. Other rows are ignored.
     pub config: ArchiveConfig,
     pub host: String,
     /// Only rows whose UTC date is on or after this `YYYY-MM-DD`.
@@ -107,7 +107,7 @@ fn run(
         report.unattributed += parsed.unattributed;
         let wanted = parsed.rows.into_iter().filter(|row| {
             let since = options.since.as_deref();
-            options.config.enabled(row) && since.is_none_or(|since| row.ts[..10] >= *since)
+            options.config.source_enabled(row) && since.is_none_or(|since| row.ts[..10] >= *since)
         });
         if source.owner.is_none() {
             let before = report.unowned_rows.values().sum::<usize>();
@@ -134,6 +134,9 @@ fn run(
                     continue;
                 }
                 Ownership::Unknown => {}
+            }
+            if !options.config.archives(&row.role) {
+                continue;
             }
             let key = (row.role.clone(), row.ts[..7].to_string());
             groups.entry(key).or_default().push(row);
