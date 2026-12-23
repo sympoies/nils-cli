@@ -118,7 +118,7 @@ impl Host {
         assert_eq!(output.code, 0, "{}", output.stderr_text());
     }
 
-    fn answers(&self) -> Vec<(String, bool)> {
+    pub(super) fn answers(&self) -> Vec<(String, bool)> {
         self.rows()
             .into_iter()
             .filter(|(_, row)| row["cls"] == "final")

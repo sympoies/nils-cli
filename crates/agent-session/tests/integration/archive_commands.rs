@@ -94,11 +94,11 @@ impl Host {
         record
     }
 
-    fn session_dir(&self, id: &str) -> PathBuf {
+    pub(super) fn session_dir(&self, id: &str) -> PathBuf {
         self.path("state/sessions").join(id)
     }
 
-    fn write_record(&self, record: &Value) {
+    pub(super) fn write_record(&self, record: &Value) {
         let dir = self.session_dir(record["id"].as_str().unwrap());
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("session.json"), record.to_string()).unwrap();
