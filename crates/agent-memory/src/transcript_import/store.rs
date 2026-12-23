@@ -2,10 +2,10 @@
 
 use super::discover::{Ownership, discover};
 use super::{NoticeParser, Owner, Owners, Parsed, Root, Row, Source, parse_source};
-use crate::ArchiveConfig;
 use crate::lock::IMPORT_WAIT;
 use crate::writer::append_batch;
-use std::collections::BTreeMap;
+use crate::{ArchiveConfig, Cls};
+use std::collections::{BTreeMap, HashSet};
 use std::{fmt, fs};
 
 #[derive(Clone)]
@@ -41,6 +41,10 @@ pub struct Report {
     /// Copied transcript rows whose origin session is not stated, or has no
     /// known or no single owner, and those that a fork copied.
     pub unattributed: usize,
+    /// Answers of the archived roles whose turn has no prompt. Some
+    /// turns have none, such as those of a command. Many can mean that the
+    /// provider has a new record for prompts.
+    pub answers_without_prompt: usize,
 }
 
 impl Report {
@@ -105,6 +109,9 @@ fn run(
             }
         };
         report.unattributed += parsed.unattributed;
+        let turn = |row: &Row| (row.provider_session_id.clone(), row.turn_id.clone());
+        let prompts = parsed.rows.iter().filter(|row| row.cls != Cls::Final);
+        let prompted: HashSet<_> = prompts.map(turn).collect();
         let wanted = parsed.rows.into_iter().filter(|row| {
             let since = options.since.as_deref();
             options.config.source_enabled(row) && since.is_none_or(|since| row.ts[..10] >= *since)
@@ -139,6 +146,8 @@ fn run(
             if !options.config.archives(&row.role) {
                 continue;
             }
+            let answer = row.cls == Cls::Final;
+            report.answers_without_prompt += usize::from(answer && !prompted.contains(&turn(&row)));
             let key = (row.role.clone(), row.ts[..7].to_string());
             groups.entry(key).or_default().push(row);
         }

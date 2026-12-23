@@ -46,21 +46,23 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                 // one starts the history that a fork copied. Codex gives those
                 // lines the time of the fork, so they are left to the
                 // transcript of the other thread. A migrated fork lost that
-                // other metadata, so every fork starts with a copy. Invalid
-                // metadata also clears the thread.
+                // other metadata, so a fork starts with a copy unless it
+                // refers to its history. Invalid metadata also clears the
+                // thread.
                 flush(&mut turn, build, &mut rows);
                 let id = payload["id"].as_str().unwrap_or_default();
-                let fork = own.is_empty() && payload["forked_from_id"].is_string();
+                let copy = own.is_empty()
+                    && payload["forked_from_id"].is_string()
+                    && payload["history_base"].is_null();
                 if own.is_empty() {
                     own = id.to_string();
                 }
                 provider.clear();
-                if id == own && !fork {
+                if id == own && !copy {
                     provider.push_str(id);
                 }
             }
-            // A fork writes its settings after the copied history, or first if
-            // it copied none.
+            // A fork writes its settings after the copied history.
             (Some("event_msg"), Some("thread_settings_applied"))
                 if provider.is_empty() && payload["thread_id"].as_str() == Some(own.as_str()) =>
             {

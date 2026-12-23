@@ -239,8 +239,13 @@ the session records name. It never changes a provider file.
 - The result counts rows as `written`, `skipped` (already in the archive) and
   `unowned` for each role, harness and month. `unowned_transcripts` counts
   files by conversation, and `unattributed` counts copied rows whose original
-  session is unknown, and those that a fork copied. The [source switches](../agent-memory/docs/specs/conversation-archive-v1.md#switches)
+  session is unknown, and those that a fork copied. `answers_without_prompt`
+  counts answers whose turn has no prompt. A command causes a few of them; many
+  can mean that a provider changed its transcript format. The [source switches](../agent-memory/docs/specs/conversation-archive-v1.md#switches)
   apply, and rows of a disabled source are not counted.
+- Two kinds of Codex rollouts are not read, and the result does not count them:
+  archived threads in `archived_sessions/` and compressed `*.jsonl.zst` files.
+  [#5126](https://github.com/sympoies/nils-cli/issues/5126) tracks both.
 - A repeat writes only what is missing, so the command is safe during live
   capture. If a session record, a transcript or a month cannot be read or
   written, the rest is still imported and the command exits 1 with

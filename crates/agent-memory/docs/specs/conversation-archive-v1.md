@@ -184,11 +184,12 @@ agrees.
   the public Agent SDK 0.2.204.
 - **Codex:** copied turns are skipped and counted. Codex gives the copied lines
   the time of the fork, so their line times are wrong. The copy starts at a
-  first `session_meta` with `forked_from_id`, or at a `session_meta` of another
-  thread. It ends at a `thread_settings_applied` event with the `thread_id` of
-  the fork, which a fork without a copy writes first. In a rollout without that
-  event, all turns from the start of the copy are skipped and counted. This is
-  pinned to the source of Codex 0.177.3.
+  first `session_meta` with `forked_from_id` and no `history_base`, or at a
+  `session_meta` of another thread. With `history_base` the fork refers to the
+  history and holds no copy. The copy ends at a `thread_settings_applied` event
+  with the `thread_id` of the fork. In a rollout without that event, all turns
+  from the start of the copy are skipped and counted. This is pinned to the
+  source of Codex 0.177.3.
 
 ### Fixture findings
 

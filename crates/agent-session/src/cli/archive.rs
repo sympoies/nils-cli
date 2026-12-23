@@ -274,6 +274,7 @@ fn view(report: &Report, args: &Import) -> Value {
         "unowned_transcripts": report.unowned,
         "conflicting_transcripts": report.conflicting,
         "unattributed": report.unattributed,
+        "answers_without_prompt": report.answers_without_prompt,
         "counts": owned.chain(unowned).collect::<Vec<_>>(),
     })
 }
@@ -298,8 +299,12 @@ fn import_text(value: &Value) -> String {
     }
     text.push_str(&line("total".into(), value));
     text.push_str(&format!(
-        "unowned transcripts {} (conflicting owners {}), unattributed rows {}\n",
-        value["unowned_transcripts"], value["conflicting_transcripts"], value["unattributed"]
+        "unowned transcripts {} (conflicting owners {}), unattributed rows {}, \
+         answers without a prompt {}\n",
+        value["unowned_transcripts"],
+        value["conflicting_transcripts"],
+        value["unattributed"],
+        value["answers_without_prompt"]
     ));
     text
 }
