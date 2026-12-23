@@ -3,7 +3,9 @@
 
 use std::fs;
 
-use agent_memory::transcript_import::{Harness, ImportOptions, Owner, Owners, Source, import};
+use agent_memory::transcript_import::{
+    Harness, ImportOptions, Owner, Owners, Report, SkippedPrompts, Source, VersionRange, import,
+};
 use agent_memory::{ArchiveConfig, Row};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
@@ -141,6 +143,15 @@ fn import_changed(
     home: &TempDir,
     transcripts: &[(&str, &str, &[Value])],
 ) -> (Vec<(String, String)>, usize) {
+    let (rows, report) = import_with(home, transcripts, |_| {});
+    (rows, report.unattributed)
+}
+
+fn import_with(
+    home: &TempDir,
+    transcripts: &[(&str, &str, &[Value])],
+    change: impl FnOnce(&mut ImportOptions),
+) -> (Vec<(String, String)>, Report) {
     let dir = home.path().join("transcripts");
     let archive = home.path().join("archive");
     fs::create_dir_all(&dir).unwrap();
@@ -168,8 +179,8 @@ fn import_changed(
             files: vec![file],
         });
     }
-    let roles = Some("[archive]\nroles = [\"builder\"]");
-    let options = ImportOptions {
+    let roles = Some("[archive]\nroles = [\"builder\", \"worker\"]");
+    let mut options = ImportOptions {
         config: ArchiveConfig::resolve(&|_| None, roles, archive.clone()),
         host: "host-a".into(),
         since: None,
@@ -179,17 +190,21 @@ fn import_changed(
         capture: "import",
         session: None,
         unchanged: Some(home.path().join("unchanged.json")),
+        repeated_text: false,
+        held_texts: Some(home.path().join("held-texts.json")),
     };
+    change(&mut options);
     let report = import(&sources, &options).unwrap();
-    let month = archive.join("builder/2026-12.host-a.jsonl");
-    let stored = fs::read_to_string(month).unwrap_or_default();
+    let month = |role| archive.join(format!("{role}/2026-12.host-a.jsonl"));
+    let stored = ["builder", "worker"].map(|role| fs::read_to_string(month(role)));
+    let stored = stored.map(Result::unwrap_or_default).concat();
     let rows = stored.lines().map(|line| {
         let row: Row = serde_json::from_str(line).unwrap();
         let conversation = row.provider_session_id.unwrap();
         assert_eq!(row.session_id, format!("session-{conversation}"));
         (conversation, row.text)
     });
-    (rows.collect(), report.unattributed)
+    (rows.collect(), report)
 }
 
 fn stored(rows: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -435,7 +450,8 @@ fn a_continued_session_keeps_all_its_turns() {
     assert_eq!(unattributed, 7);
 }
 
-/// Two prompts with one `promptId` show a copy only if an answer is between them.
+/// Since 2.1.336 a copied prompt has a mark, so two prompts of one turn are not
+/// a copy.
 #[test]
 fn prompts_that_share_a_turn_are_not_a_copy() {
     let rows = [
@@ -443,6 +459,7 @@ fn prompts_that_share_a_turn_are_not_a_copy() {
         user("two", "main", "p1", "two".into()),
         answer("main", "answer"),
     ];
+    let rows = written_by("2.1.336", &rows);
     let (rows, unattributed) = import_all(&[("main", "builder", &rows)]);
     let own = [("main", "one"), ("main", "two"), ("main", "answer")];
     assert_eq!((rows, unattributed), (stored(&own), 0));
@@ -470,4 +487,278 @@ fn a_fork_keeps_the_rows_of_an_earlier_file() {
         let own = ["earlier", "earlier answer", "two", "two answer"];
         assert_eq!(texts, own, "{version:?}");
     }
+}
+
+fn written_by(version: &str, rows: &[Value]) -> Vec<Value> {
+    let mut rows = rows.to_vec();
+    rows.iter_mut()
+        .for_each(|row| row["version"] = version.into());
+    rows
+}
+
+/// `!` runs a shell command. Claude then answers.
+fn shell_turn(session: &str, text: &str) -> Vec<Value> {
+    let id = format!("p-{text}");
+    let output = "<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>";
+    vec![
+        user(
+            &format!("{text} shell"),
+            session,
+            &id,
+            "<bash-input>ls</bash-input>".into(),
+        ),
+        user(&format!("{text} output"), session, &id, output.into()),
+        answer(session, &format!("{text} answer")),
+    ]
+}
+
+/// Imports one transcript, as if the parent of a fork was deleted. Returns its
+/// rows, and the skipped and the stored prompts of its version.
+fn import_alone(rows: &[Value]) -> (Vec<(String, String)>, SkippedPrompts, usize) {
+    let conversation = rows[0]["sessionId"].as_str().unwrap();
+    let transcripts = [(conversation, "builder", rows)];
+    let (rows, report) = import_with(&TempDir::new().unwrap(), &transcripts, |_| {});
+    let counts = report.claude.into_values().next().unwrap_or_default();
+    (rows, counts.skipped, counts.prompts)
+}
+
+const UNMARKED: [(Version, &str); 5] = [
+    (V2_1_250, "2.1.250"),
+    (V2_1_250, "2.1.310"),
+    (V2_1_330, "2.1.330"),
+    (V2_1_330, "2.1.333"),
+    // A row that states no version.
+    (V2_1_250, ""),
+];
+
+#[test]
+fn a_copied_prompt_without_an_answer_is_not_stored() {
+    let unanswered = |text: &str| prompt("parent", &format!("p-{text}"), text);
+    let parent = [
+        turn("parent", "one"),
+        vec![unanswered("two"), unanswered("three")],
+    ]
+    .concat();
+    for (version, number) in UNMARKED {
+        // The own prompt shares the `promptId` with the copied one, and nothing
+        // tells them apart, so neither is stored.
+        let own = [turn("fork", "own"), turn("fork", "next")].concat();
+        let fork = written_by(number, &fork_with(version, &parent, "fork", own));
+        let (rows, skipped, prompts) = import_alone(&fork);
+        let texts = [
+            ("fork", "own answer"),
+            ("fork", "next"),
+            ("fork", "next answer"),
+        ];
+        assert_eq!(rows, stored(&texts), "{number}");
+        assert_eq!(skipped.shared_prompt_id, 3, "{number}");
+        assert_eq!(prompts, 1, "{number}");
+
+        for own in [command_turn("fork", "own"), shell_turn("fork", "own")] {
+            let fork = written_by(number, &fork_with(version, &parent, "fork", own));
+            let (rows, skipped, prompts) = import_alone(&fork);
+            assert_eq!(rows, stored(&[("fork", "own answer")]), "{number}");
+            assert_eq!(skipped.shared_prompt_id, 2, "{number}");
+            assert_eq!(prompts, 0, "{number}");
+        }
+    }
+}
+
+#[test]
+fn a_fork_that_starts_with_another_input_stores_only_its_own_turns() {
+    let parent = [turn("parent", "one"), turn("parent", "two")].concat();
+    let mut notification = turn("fork", "own");
+    notification[0]["message"]["content"] = "<task-notification>done</task-notification>".into();
+    for (version, number) in UNMARKED {
+        for own in [shell_turn("fork", "own"), notification.clone()] {
+            let own = [own, turn("fork", "next")].concat();
+            let fork = written_by(number, &fork_with(version, &parent, "fork", own));
+            let (rows, skipped, prompts) = import_alone(&fork);
+            let texts = [
+                ("fork", "own answer"),
+                ("fork", "next"),
+                ("fork", "next answer"),
+            ];
+            assert_eq!(rows, stored(&texts), "{number}");
+            assert_eq!(prompts, 1, "{number}");
+            let expected = match version {
+                // The mark of the copied answers comes first.
+                V2_1_330 => SkippedPrompts {
+                    marked_copy: 2,
+                    ..Default::default()
+                },
+                _ => SkippedPrompts {
+                    answered_prompt_id: 1,
+                    answered_prompt_id_other_input: 1,
+                    ..Default::default()
+                },
+            };
+            assert_eq!(skipped, expected, "{number}");
+        }
+    }
+}
+
+/// Nothing in such a transcript shows whether a fork copied its turns.
+#[test]
+fn turns_of_a_version_without_any_sign_are_not_stored() {
+    let parent = [turn("parent", "one"), command_turn("parent", "two")].concat();
+    for number in ["1.0.128", "2.0.50", "2.1.150", "2.1.200", "2.1.249"] {
+        let old = written_by(number, &fork(V2_1_150, &parent, "fork", "own"));
+        let (rows, skipped, prompts) = import_alone(&old);
+        assert_eq!((rows, prompts), (stored(&[]), 0), "{number}");
+        assert_eq!(skipped.old_version, 2, "{number}");
+
+        // The turns that a later version added are its own.
+        let resumed = [old, written_by("2.1.354", &turn("fork", "resumed"))].concat();
+        let (rows, skipped, prompts) = import_alone(&resumed);
+        let own = [("fork", "resumed"), ("fork", "resumed answer")];
+        assert_eq!((rows, prompts), (stored(&own), 1), "{number}");
+        assert_eq!(skipped.old_version, 2, "{number}");
+    }
+}
+
+/// No rule may drop a turn of a session that is not a fork.
+#[test]
+fn a_session_of_a_version_with_signs_keeps_all_its_turns() {
+    let interrupted = |id: &str| {
+        let marker = "[Request interrupted by user]";
+        user(&format!("stop {id}"), "main", id, marker.into())
+    };
+    let mut notification = turn("main", "job");
+    notification[0]["message"]["content"] = "<task-notification>done</task-notification>".into();
+    let main = [
+        turn("main", "one"),
+        vec![interrupted("p-one")],
+        vec![prompt("main", "p-two", "two"), interrupted("p-two")],
+        shell_turn("main", "shell"),
+        command_turn("main", "hello"),
+        notification,
+        queued_turn("main", "tool"),
+        turn("main", "last"),
+    ]
+    .concat();
+    let own = [
+        "one",
+        "one answer",
+        "two",
+        "shell answer",
+        "hello answer",
+        "job answer",
+        "tool",
+        "tool queued",
+        "tool answer",
+        "last",
+        "last answer",
+    ];
+    for number in ["2.1.250", "2.1.310", "2.1.330", "2.1.336", "2.1.354", ""] {
+        let (rows, skipped, prompts) = import_alone(&written_by(number, &main));
+        assert_eq!(rows, stored(&own.map(|text| ("main", text))), "{number}");
+        assert_eq!(skipped, SkippedPrompts::default(), "{number}");
+        assert_eq!(prompts, 5, "{number}");
+    }
+}
+
+#[test]
+fn the_report_counts_the_transcripts_of_each_version() {
+    let old = written_by("2.1.200", &turn("old", "a"));
+    let middle = written_by("2.1.310", &turn("middle", "b"));
+    let marked = written_by("2.1.333", &turn("marked", "c"));
+    let new = written_by("2.1.354", &[turn("new", "d"), turn("new", "e")].concat());
+    let other = written_by("2.1.354", &turn("other", "f"));
+    let transcripts = [
+        ("old", "builder", &old[..]),
+        ("middle", "builder", &middle),
+        ("marked", "worker", &marked),
+        ("new", "builder", &new),
+        ("other", "other", &other),
+    ];
+    let dry = |options: &mut ImportOptions| options.dry_run = true;
+    let (rows, report) = import_with(&TempDir::new().unwrap(), &transcripts, dry);
+    assert_eq!(rows, stored(&[]));
+    let counts = report.claude.iter().map(|(range, counts)| {
+        assert_eq!(counts.transcripts, 1);
+        (range.label(), counts.prompts, counts.skipped.old_version)
+    });
+    assert_eq!(
+        counts.collect::<Vec<_>>(),
+        [
+            ("before 2.1.250", 0, 1),
+            ("2.1.250 to 2.1.329", 1, 0),
+            ("2.1.330 to 2.1.335", 1, 0),
+            ("2.1.336 and later", 2, 0),
+        ]
+    );
+    assert!(!report.claude.contains_key(&VersionRange::Unknown));
+}
+
+/// The rows of one text, with other ids than those of the origin.
+fn repeated(session: &str, text: &str, time: &str) -> Vec<Value> {
+    let mut rows = turn(session, text);
+    for row in &mut rows {
+        row["uuid"] = format!("{session} {}", row["uuid"]).into();
+        row["timestamp"] = time.into();
+        row["version"] = "2.1.354".into();
+    }
+    rows
+}
+
+const EARLY: &str = "2026-12-05T10:00:00.000Z";
+const LATE: &str = "2026-12-06T10:00:00.000Z";
+
+#[test]
+fn a_text_of_two_roles_is_held_back() {
+    let one = [repeated("one", "same", EARLY), repeated("one", "a", EARLY)].concat();
+    let again = |time| [repeated("two", "same", time), repeated("two", "b", time)].concat();
+    let own = [("one", "a"), ("one", "a answer")];
+    let own_too = [("two", "b"), ("two", "b answer")];
+    let held = [&own[..], &own_too].concat();
+    let allow = |options: &mut ImportOptions| options.repeated_text = true;
+    let run = |two: &[Value], role: &str, change: &dyn Fn(&mut ImportOptions)| {
+        let transcripts = [("one", "builder", &one[..]), ("two", role, two)];
+        let (rows, report) = import_with(&TempDir::new().unwrap(), &transcripts, change);
+        let counts = (report.same_text_same_time, report.same_text_other_time);
+        let claude = report.claude[&VersionRange::From2_1_336];
+        let skipped = claude.skipped;
+        // Half of the held rows are prompts.
+        assert_eq!(skipped.same_text_same_time * 2, counts.0);
+        assert_eq!(skipped.same_text_other_time * 2, counts.1);
+        (rows, counts)
+    };
+    assert_eq!(
+        run(&again(EARLY), "worker", &|_| {}),
+        (stored(&held), (4, 0))
+    );
+    assert_eq!(
+        run(&again(EARLY), "worker", &allow),
+        (stored(&held), (4, 0))
+    );
+    assert_eq!(
+        run(&again(LATE), "worker", &|_| {}),
+        (stored(&held), (0, 4))
+    );
+    let (rows, counts) = run(&again(LATE), "worker", &allow);
+    assert_eq!((rows.len(), counts), (8, (0, 0)));
+
+    // One role can say the same thing in two conversations.
+    let (rows, counts) = run(&again(EARLY), "builder", &|_| {});
+    assert_eq!((rows.len(), counts), (8, (0, 0)));
+
+    // The other role is not archived. The same time still shows a copy.
+    assert_eq!(run(&again(EARLY), "other", &|_| {}), (stored(&own), (2, 0)));
+    let (rows, counts) = run(&again(LATE), "other", &|_| {});
+    assert_eq!((rows.len(), counts), (4, (0, 0)));
+}
+
+#[test]
+fn a_text_stays_held_back_when_only_one_transcript_changed() {
+    let home = TempDir::new().unwrap();
+    let one = repeated("one", "same", EARLY);
+    let mut two = repeated("two", "same", LATE);
+    let run = |two: &[Value]| {
+        let transcripts = [("one", "builder", &one[..]), ("two", "worker", two)];
+        import_with(&home, &transcripts, |_| {}).0
+    };
+    assert_eq!(run(&two), stored(&[]));
+    two.extend(repeated("two", "b", LATE));
+    assert_eq!(run(&two), stored(&[("two", "b"), ("two", "b answer")]));
 }

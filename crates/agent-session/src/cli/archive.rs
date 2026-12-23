@@ -160,6 +160,8 @@ fn options(owners: Owners, capture: &'static str) -> ImportOptions {
         capture,
         session: None,
         unchanged: None,
+        repeated_text: false,
+        held_texts: None,
     }
 }
 

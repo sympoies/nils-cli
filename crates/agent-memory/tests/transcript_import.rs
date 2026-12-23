@@ -170,6 +170,8 @@ fn options(dir: &TempDir, dry_run: bool) -> ImportOptions {
         capture: "import",
         session: None,
         unchanged: None,
+        repeated_text: false,
+        held_texts: None,
     }
 }
 

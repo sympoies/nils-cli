@@ -3,6 +3,7 @@
 use super::discover::{Ownership, discover};
 use super::unchanged::Unchanged;
 use super::{Harness, NoticeParser, Owner, Owners, Parsed, Root, Row, Source, parse_source};
+use super::{VersionCounts, VersionRange};
 use crate::lock::IMPORT_WAIT;
 use crate::writer::append_batch;
 use crate::{ArchiveConfig, Cls};
@@ -29,6 +30,10 @@ pub struct ImportOptions {
     /// Skip a conversation that has not changed since the run that this file
     /// records.
     pub unchanged: Option<PathBuf>,
+    /// Also store a row when another role has the same text at another time.
+    pub repeated_text: bool,
+    /// Remembers the repeated texts that this and earlier runs held back.
+    pub held_texts: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -57,6 +62,12 @@ pub struct Report {
     pub answers_without_prompt: usize,
     /// Codex rollouts that exist only as a compressed file, which is not read.
     pub compressed_rollouts: usize,
+    /// The transcripts of archived roles, by the version that wrote them.
+    pub claude: BTreeMap<VersionRange, VersionCounts>,
+    /// Rows that were held back, because another role has the same text at the
+    /// same time, or at another time.
+    pub same_text_same_time: usize,
+    pub same_text_other_time: usize,
     /// Transcripts that were not read, because nothing had changed.
     pub unchanged: usize,
 }

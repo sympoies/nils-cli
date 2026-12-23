@@ -147,6 +147,8 @@ fn write_month(dir: &Path) -> Vec<u8> {
             capture,
             session: None,
             unchanged: None,
+            repeated_text: false,
+            held_texts: None,
         };
         assert_eq!(import(&[source], &options).unwrap().total_written(), 2);
     };
