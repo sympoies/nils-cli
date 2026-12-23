@@ -21,6 +21,10 @@ struct Session {
 }
 
 fn start(agent: &str) -> Session {
+    start_with(agent, &["--role", "aide"])
+}
+
+fn start_with(agent: &str, role: &[&str]) -> Session {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let state_dir = tmp.path().join("state");
     let cwd = tmp.path().join("repo");
@@ -28,25 +32,29 @@ fn start(agent: &str) -> Session {
     let (tmux_bin, tmux_log) = fake_tmux(tmp.path());
     let agent_bin = fake_agent(tmp.path(), agent);
     let state_arg = state_dir.to_string_lossy().to_string();
+    let cwd = cwd.to_string_lossy();
+    let (tmux_arg, agent_arg) = (tmux_bin.to_string_lossy(), agent_bin.to_string_lossy());
+    let base: &[&str] = &[
+        "--state-dir",
+        &state_arg,
+        "start",
+        "--agent",
+        agent,
+        "--cwd",
+        &cwd,
+        "--tmux-bin",
+        &tmux_arg,
+        "--agent-bin",
+        &agent_arg,
+        "--paste-delay-ms",
+        "0",
+        "--format",
+        "json",
+    ];
+    let args = [base, role].concat();
     let output = run(
         tmp.path(),
-        &[
-            "--state-dir",
-            &state_arg,
-            "start",
-            "--agent",
-            agent,
-            "--cwd",
-            &cwd.to_string_lossy(),
-            "--tmux-bin",
-            &tmux_bin.to_string_lossy(),
-            "--agent-bin",
-            &agent_bin.to_string_lossy(),
-            "--paste-delay-ms",
-            "0",
-            "--format",
-            "json",
-        ],
+        &args,
         &[(
             "AGENT_SESSION_FAKE_TMUX_LOG",
             tmux_log.to_string_lossy().as_ref(),
@@ -87,6 +95,7 @@ impl Session {
             ("AGENT_SESSION_RUNTIME_ID", self.runtime_id.as_str()),
             ("AGENT_SESSION_STATE_DIR", self.state_arg.as_str()),
             ("AGENT_SESSION_ARCHIVE_DIR", archive.as_str()),
+            ("AGENT_SESSION_ARCHIVE_ROLES", "aide"),
         ];
         let options = super::hermetic_provider_options(self.tmp.path())
             .with_env(
@@ -109,6 +118,7 @@ impl Session {
             ("AGENT_SESSION_RUNTIME_ID", self.runtime_id.as_str()),
             ("AGENT_SESSION_STATE_DIR", self.state_arg.as_str()),
             ("AGENT_SESSION_ARCHIVE_DIR", archive.as_str()),
+            ("AGENT_SESSION_ARCHIVE_ROLES", "aide"),
         ];
         run(
             self.tmp.path(),
@@ -130,6 +140,7 @@ impl Session {
             .with_env("AGENT_SESSION_RUNTIME_ID", &self.runtime_id)
             .with_env("AGENT_SESSION_STATE_DIR", &self.state_arg)
             .with_env("AGENT_SESSION_ARCHIVE_DIR", self.archive.to_str().unwrap())
+            .with_env("AGENT_SESSION_ARCHIVE_ROLES", "aide")
             .with_envs(envs)
             .with_stdin_str(&payload.to_string());
         run_resolved(
@@ -210,7 +221,7 @@ fn codex_hook_and_notify_for_one_turn_archive_one_prompt_and_one_final_answer() 
     assert_eq!(rows[1]["text"], "Two follow-ups are open.");
     assert_eq!(rows[1]["harness"], "codex");
     assert_eq!(rows[1]["stop_reason"], Value::Null);
-    assert_eq!(rows[0]["role"], "_unassigned");
+    assert_eq!(rows[0]["role"], "aide");
     assert_eq!(rows[0]["session_id"], session.id.as_str());
 }
 
@@ -318,7 +329,7 @@ fn stop_excludes_thinking_tools_and_commentary() {
 }
 
 fn hold_month_lock(session: &Session) -> (PathBuf, fs::File) {
-    let role = session.archive.join("_unassigned");
+    let role = session.archive.join("aide");
     fs::create_dir_all(&role).unwrap();
     let host = String::from_utf8(
         std::process::Command::new("hostname")
@@ -444,7 +455,7 @@ fn concurrent_hooks_write_private_utc_month_file_without_loss() {
         let host = row["host"].as_str().unwrap();
         let file = session
             .archive
-            .join("_unassigned")
+            .join("aide")
             .join(format!("{month}.{host}.jsonl"));
         assert_eq!(
             fs::metadata(file).unwrap().permissions().mode() & 0o777,
@@ -492,6 +503,12 @@ fn opted_in_mail_is_archived_on_send_and_body_read() {
             ),
         ],
     );
+    for id in ["sender", "receiver"] {
+        let path = state.join("sessions").join(id).join("session.json");
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["role"] = "aide".into();
+        fs::write(&path, record.to_string()).unwrap();
+    }
     let archive = tmp.path().join("archive");
     let body = tmp.path().join("body");
     fs::write(&body, "synthetic mail").unwrap();
@@ -506,6 +523,7 @@ fn opted_in_mail_is_archived_on_send_and_body_read() {
             &super::hermetic_provider_options(tmp.path())
                 .without_ambient_managed_session_env()
                 .with_env("AGENT_SESSION_ARCHIVE_DIR", archive.to_str().unwrap())
+                .with_env("AGENT_SESSION_ARCHIVE_ROLES", "aide")
                 .with_env("AGENT_SESSION_ARCHIVE_MAIL_IN", "1")
                 .with_env("AGENT_SESSION_ARCHIVE_MAIL_OUT", "1"),
         );
@@ -523,6 +541,7 @@ fn opted_in_mail_is_archived_on_send_and_body_read() {
         .with_env("AGENT_SESSION_RUNTIME_ID", "sender-incarnation")
         .with_env("AGENT_SESSION_STATE_DIR", state.to_str().unwrap())
         .with_env("AGENT_SESSION_ARCHIVE_DIR", archive.to_str().unwrap())
+        .with_env("AGENT_SESSION_ARCHIVE_ROLES", "aide")
         .with_env("AGENT_SESSION_ARCHIVE_MAIL_OUT", "1")
         .with_stdin_str(&event.to_string());
     let output = run_resolved(
@@ -738,4 +757,62 @@ fn a_spooled_row_does_not_replace_one_that_a_later_writer_saved_meanwhile() {
     assert!(has("second answer"), "{kept:?}");
     // The later writer gets its turn only if this one leaves a gap for it.
     assert!(later.exists() || has("last answer"), "{kept:?}");
+}
+
+/// The role of a session, the `[archive]` table and whether it is archived.
+const ROLES: [(&[&str], &str, bool); 5] = [
+    (
+        &["--role", "role-a"],
+        "roles = [\"role-c\", \"role-a\"]",
+        true,
+    ),
+    (&["--role", "role-b"], "roles = [\"role-a\"]", false),
+    (&[], "roles = [\"role-a\"]", false),
+    (&["--role", "role-a"], "roles = []", false),
+    (&["--role", "role-a"], "", false),
+];
+
+fn hooks_with_list(session: &Session, table: &str, turn: &str) {
+    let dir = session.tmp.path().join("roles/agent-session");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("archive.toml"), format!("[archive]\n{table}\n")).unwrap();
+    let config = session.tmp.path().join("roles");
+    // An empty variable counts as not set, so the file decides.
+    let envs = [
+        ("AGENT_SESSION_ARCHIVE_ROLES", ""),
+        ("XDG_CONFIG_HOME", config.to_str().unwrap()),
+    ];
+    for event in [
+        json!({"hook_event_name": "UserPromptSubmit", "session_id": session.provider_id,
+            "prompt_id": turn, "prompt": "question"}),
+        json!({"hook_event_name": "Stop", "session_id": session.provider_id,
+            "prompt_id": turn, "last_assistant_message": "answer"}),
+    ] {
+        let output = session.archive_hook("claude", &event, &envs);
+        assert_eq!(output.code, 0, "{}", output.stderr_text());
+    }
+}
+
+#[test]
+fn a_hook_stores_only_a_session_whose_role_is_on_the_list() {
+    for (role, table, archived) in ROLES {
+        let session = start_with("claude", role);
+        hooks_with_list(&session, table, "p-1");
+        let expected = if archived { 2 } else { 0 };
+        assert_eq!(session.rows().len(), expected, "{role:?} {table}");
+        assert_eq!(session.archive.exists(), archived, "{role:?} {table}");
+        assert_eq!(session.spooled(), 0, "{role:?} {table}");
+        assert_eq!(session.turn_file().exists(), archived, "{role:?} {table}");
+    }
+}
+
+#[test]
+fn a_role_that_leaves_the_list_keeps_its_rows_and_gets_no_new_ones() {
+    let session = start_with("claude", &["--role", "role-a"]);
+    hooks_with_list(&session, "roles = [\"role-a\"]", "p-1");
+    let stored = session.rows();
+    assert_eq!(stored.len(), 2);
+    hooks_with_list(&session, "roles = [\"role-b\"]", "p-2");
+    assert_eq!(session.rows(), stored);
+    assert_eq!(session.spooled(), 0);
 }
