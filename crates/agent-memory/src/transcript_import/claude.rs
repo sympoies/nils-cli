@@ -63,7 +63,9 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
     let mut rows = Rows::default();
     let mut seen = HashSet::new();
     let mut turn: Option<Turn> = None;
-    // The `promptId` of the last prompt of this file that has an answer.
+    // The commands of this file so far. They run a turn but are not stored.
+    let mut commands = 0;
+    // The `promptId` of the last input of this file that has an answer.
     let mut answered: Option<String> = None;
     let mut prompted: Option<String> = None;
 
@@ -74,6 +76,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
     for (first, line) in lines {
         if first {
             (rows.file_start, answered, prompted) = (rows.all.len(), None, None);
+            commands = 0;
             if let Some(turn) = turn.as_mut() {
                 turn.earlier_file = true;
             }
@@ -96,23 +99,27 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
         let prompt = prompt_text(&row);
         // A fork starts with the history that it copied, so all rows of the
         // file before a copied one are copies too. So are all rows before a
-        // prompt that repeats the `promptId` of an answered one.
+        // prompt or command that repeats the `promptId` of an answered one.
         let copied = is_marked_copy(&row);
-        let repeats = prompt.is_some() && answered.is_some() && answered == prompt_id(&row);
+        let command = is_command(&row);
+        let input = prompt.is_some() || command;
+        let repeats = input && answered.is_some() && answered == prompt_id(&row);
         if copied || repeats {
             flush(&mut turn, build, &mut rows);
             let copies = rows.all.drain(rows.file_start..);
             *unattributed += copies.filter(|row| row.cls != Cls::Final).count();
+            *unattributed += std::mem::take(&mut commands);
         }
-        if prompt.is_some() {
+        if input {
             prompted = prompt_id(&row);
         } else if row["type"] == "assistant" && has_text(&row) {
             answered = prompted.clone();
         }
         if copied {
-            *unattributed += usize::from(prompt.is_some() || queued_text(&row).is_some());
+            *unattributed += usize::from(input || queued_text(&row).is_some());
             continue;
         }
+        commands += usize::from(command);
         match row["type"].as_str() {
             Some("user") => {
                 // Injected input runs a turn of its own. Its answer must not
@@ -278,6 +285,15 @@ fn prompt_id(row: &Value) -> Option<String> {
 fn has_text(row: &Value) -> bool {
     let blocks = row["message"]["content"].as_array();
     blocks.is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "text"))
+}
+
+/// The input of a slash command. Its expansion follows in an `isMeta` row.
+fn is_command(row: &Value) -> bool {
+    row["type"] == "user"
+        && row["isMeta"].as_bool() != Some(true)
+        && row["message"]["content"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("<command-"))
 }
 
 /// The text of a prompt that a human wrote.

@@ -179,19 +179,26 @@ agrees.
   never from the id of the file. It gets the role and id of the known session
   that owns that conversation. If the row states no `sessionId`, or no known
   session owns it, the row is skipped and counted, not guessed.
-- **Claude forks:** copied turns are skipped and their prompts counted, because
-  a fork gives the rows it copies its own `sessionId`. The copy is the start of
-  the file. It includes every row before one of these, and the marked row too:
+- **Claude forks:** copied turns are skipped, and their prompts and slash
+  commands are counted, because a fork gives the rows it copies its own
+  `sessionId`. The copy is the start of the file. It includes every row before
+  one of these, and the marked row too:
   - a row with `forkedFrom` (`/branch`, and `fork_session` of the public Agent
     SDK 0.2.204),
   - a row whose `requestSessionId` is not its `sessionId`, or whose
     `turnPromptId` is not its `promptId` (`claude --fork-session`),
-  - a prompt that repeats the `promptId` of an earlier, answered prompt. This is
-    the first own prompt of a `claude --fork-session` that wrote no mark.
+  - a prompt or slash command that repeats the `promptId` of an earlier, answered
+    one. This is the first own input of a `claude --fork-session` that wrote no
+    mark.
 
   Pinned to forks of synthetic sessions. Claude Code 2.1.354 writes both marks,
   2.1.330 writes only `requestSessionId`, and 2.1.250, 2.1.300 and 2.1.310 write
   none but repeat the `promptId`.
+
+  Two cases without a mark are not recognized. A copied prompt without any answer
+  before the first own prompt cannot be told from two prompts of one turn. If the
+  first own input is neither a prompt nor a slash command, for example a shell
+  command (`!`), the last copied prompt is stored as a prompt of the fork.
 
   The forks of 2.1.150 and 2.1.200 (May to July 2026) do neither. A row whose
   `uuid` is in the transcripts of two conversations, with nothing that shows
