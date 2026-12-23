@@ -298,6 +298,12 @@ fn a_new_row_is_spooled_while_other_writers_hold_both_locks() {
         vec![Outcome::Spooled; 2]
     );
     drop(locks);
-    assert_eq!(archive.drain_spool(), 2);
+    // One call can leave a row, because it has a budget of 50 ms.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut drained = 0;
+    while drained < 2 && std::time::Instant::now() < deadline {
+        drained += archive.drain_spool();
+    }
+    assert_eq!(drained, 2);
     assert_eq!(fs::read_dir(spool).unwrap().count(), 0);
 }
