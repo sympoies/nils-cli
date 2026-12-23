@@ -41,6 +41,7 @@ pub(super) fn parse(files: &[&str], conversation: &str, build: &mut RowBuilder) 
                         model: None,
                         effort: None,
                         stop_reason: None,
+                        incomplete: false,
                     }));
                 }
                 turn = Some(Turn {
@@ -64,7 +65,7 @@ pub(super) fn parse(files: &[&str], conversation: &str, build: &mut RowBuilder) 
             _ => {}
         }
     }
-    if !turn.as_ref().is_some_and(|turn| turn.open) {
+    if build.keeps_last(turn.as_ref().is_some_and(|turn| turn.open)) {
         flush(&mut turn, conversation, build, &mut rows);
     }
     rows
@@ -74,7 +75,7 @@ fn flush(turn: &mut Option<Turn>, conversation: &str, build: &mut RowBuilder, ro
     let Some(Turn {
         id,
         final_text: Some((text, ts, model)),
-        ..
+        open,
     }) = turn.take()
     else {
         return;
@@ -89,6 +90,7 @@ fn flush(turn: &mut Option<Turn>, conversation: &str, build: &mut RowBuilder, ro
         model: model.as_deref(),
         effort: None,
         stop_reason: None,
+        incomplete: open,
     }));
 }
 

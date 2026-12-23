@@ -1,12 +1,12 @@
 //! The open and compressed files share one lock and one admission rule.
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::lock::{LIVE_WAIT, Lock};
+use crate::lock::{IMPORT_WAIT, LIVE_WAIT, Lock};
 use crate::{ArchiveConfig, Cls, Row, zstd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +16,14 @@ pub enum Outcome {
     Spooled,
     Disabled,
     Failed,
+}
+
+/// Rows of the spool after a complete drain.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Drained {
+    pub drained: usize,
+    /// Rows that were not stored, or that changed meanwhile.
+    pub kept: usize,
 }
 
 pub struct Archive {
@@ -78,7 +86,8 @@ impl Archive {
             }
         }
         if appended {
-            self.remove_receipts(stored.iter().map(|(id, receipt)| (*id, &receipt[..])));
+            let stored = stored.iter().map(|(id, receipt)| (*id, &receipt[..]));
+            self.remove_receipts(stored, LIVE_WAIT);
             self.drain_spool();
         }
         outcomes
@@ -124,7 +133,7 @@ impl Archive {
         };
         // Serialize replacement and removal without leaving lock files among
         // the spool rows. Preserve the winner when the same id fails twice.
-        if let Err(error) = lock.get_or_insert_with(|| spool_lock(dir)) {
+        if let Err(error) = lock.get_or_insert_with(|| spool_lock(dir, LIVE_WAIT)) {
             return Err(error.kind().into());
         }
         // The holder may have removed the row, and then the path is open to a
@@ -135,8 +144,7 @@ impl Archive {
         let previous = fs::read(&path)?;
         if let Ok(old) = serde_json::from_slice::<Row>(&previous)
             && old.id == row.id
-            && old.valid_target()
-            && old.role == crate::row::sanitize_role(&old.role)
+            && self.stores(&old)
             && self.config.enabled(&old)
             && (row.cls != Cls::Final
                 || row.text.is_empty()
@@ -151,9 +159,13 @@ impl Archive {
 
     /// Remove the receipts of stored rows, and count them. A concurrent writer
     /// can replace the same id with a later final answer, which stays.
-    fn remove_receipts<'a>(&self, receipts: impl Iterator<Item = (&'a str, &'a [u8])>) -> usize {
+    fn remove_receipts<'a>(
+        &self,
+        receipts: impl Iterator<Item = (&'a str, &'a [u8])>,
+        wait: Duration,
+    ) -> usize {
         let dir = self.spool_dir();
-        let Ok(_lock) = spool_lock(&dir) else {
+        let Ok(_lock) = spool_lock(&dir, wait) else {
             return 0;
         };
         receipts
@@ -187,8 +199,7 @@ impl Archive {
                 continue;
             };
             if !self.config.enabled(&row)
-                || !row.valid_target()
-                || row.role != crate::row::sanitize_role(&row.role)
+                || !self.stores(&row)
                 || path.file_stem() != Some(row.id.as_ref())
             {
                 continue;
@@ -201,10 +212,81 @@ impl Archive {
             )
             .is_ok()
             {
-                drained += self.remove_receipts([(row.id.as_str(), &bytes[..])].into_iter());
+                let receipt = (row.id.as_str(), &bytes[..]);
+                drained += self.remove_receipts([receipt].into_iter(), LIVE_WAIT);
             }
         }
         drained
+    }
+
+    /// Store every spooled row, without the limits of a hook: one lock, scan
+    /// and append for each month. A row that is replaced meanwhile stays in
+    /// the spool, and so does one that cannot be read or stored.
+    pub fn drain_whole_spool(&self, failures: &mut Vec<String>) -> Drained {
+        let dir = self.spool_dir();
+        let paths = match fs::read_dir(&dir).and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<io::Result<Vec<_>>>()
+        }) {
+            Ok(paths) => paths,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Drained::default(),
+            Err(error) => {
+                failures.push(format!("{}: {error}", dir.display()));
+                return Drained::default();
+            }
+        };
+        let mut months: BTreeMap<_, (Vec<Row>, Vec<Vec<u8>>)> = BTreeMap::new();
+        let mut found = 0;
+        for path in paths {
+            if !path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+            {
+                continue;
+            }
+            found += 1;
+            let row = fs::read(&path).and_then(|bytes| {
+                let row: Row = serde_json::from_slice(&bytes)?;
+                if self.stores(&row) && path.file_stem() == Some(row.id.as_ref()) {
+                    Ok((row, bytes))
+                } else {
+                    Err(io::Error::other("not a row of this archive"))
+                }
+            });
+            match row {
+                Ok((row, _)) if !self.config.enabled(&row) => {}
+                Ok((row, bytes)) => {
+                    let month = (row.role.clone(), row.ts[..7].to_owned(), row.host.clone());
+                    let (rows, receipts) = months.entry(month).or_default();
+                    rows.push(row);
+                    receipts.push(bytes);
+                }
+                // Another writer can store the row first.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => found -= 1,
+                Err(error) => failures.push(format!("{}: {error}", path.display())),
+            }
+        }
+        let mut drained = 0;
+        for ((role, month, _), (rows, receipts)) in months {
+            match append_batch(&self.config.dir, &rows, false, IMPORT_WAIT) {
+                Ok(_) => {
+                    let ids = rows.iter().map(|row| row.id.as_str());
+                    let receipts = receipts.iter().map(Vec::as_slice);
+                    drained += self.remove_receipts(ids.zip(receipts), IMPORT_WAIT);
+                }
+                Err(error) => failures.push(format!("{role}/{month}: {error}")),
+            }
+        }
+        Drained {
+            drained,
+            kept: found - drained,
+        }
+    }
+
+    /// A spooled row names its own target file, so check it like new input.
+    fn stores(&self, row: &Row) -> bool {
+        row.valid_target() && row.role == crate::row::sanitize_role(&row.role)
     }
 }
 
@@ -221,8 +303,8 @@ fn persist_new(
 }
 
 /// Shared by everything that replaces or removes a spooled row.
-fn spool_lock(dir: &Path) -> io::Result<Lock> {
-    Lock::on(File::open(dir)?, LIVE_WAIT)
+fn spool_lock(dir: &Path, wait: Duration) -> io::Result<Lock> {
+    Lock::on(File::open(dir)?, wait)
 }
 
 fn private_dir(path: &Path) -> io::Result<()> {
@@ -253,7 +335,7 @@ pub(crate) fn append_batch(
     };
     let closed = path(".jsonl.zst");
     let compressed = closed.try_exists()?;
-    let mut known = HashSet::new();
+    let mut known = Known::default();
     let mut target = None;
     if compressed {
         existing(&zstd::decompress(&closed)?[..], rows, &mut known)?;
@@ -282,10 +364,7 @@ pub(crate) fn append_batch(
     }
     let mut outcome = Vec::with_capacity(rows.len());
     for row in rows {
-        let fresh = known.insert((
-            row.id.clone(),
-            (row.cls == Cls::Final).then(|| row.text.clone()),
-        ));
+        let fresh = known.add(row);
         if fresh && !dry {
             let mut line = serde_json::to_vec(row)?;
             line.push(b'\n');
@@ -325,24 +404,64 @@ fn repair_tail(file: &File) -> io::Result<()> {
     file.set_len(0)
 }
 
-type Known = HashSet<(String, Option<String>)>;
+/// What a month holds for each id.
+#[derive(Default)]
+struct Known(HashSet<(String, Seen)>);
+
+#[derive(PartialEq, Eq, Hash)]
+enum Seen {
+    Row,
+    /// A `final` row with text from a turn that ended.
+    Answer,
+    Text(String),
+    Incomplete(String),
+}
+
+impl Known {
+    fn note(&mut self, id: &str, text: &str, incomplete: bool) -> bool {
+        if incomplete {
+            return self.insert(id, Seen::Incomplete(text.into()));
+        }
+        if !text.is_empty() {
+            self.insert(id, Seen::Answer);
+        }
+        self.insert(id, Seen::Text(text.into()))
+    }
+
+    fn insert(&mut self, id: &str, seen: Seen) -> bool {
+        self.0.insert((id.into(), seen))
+    }
+
+    /// Whether `row` adds something. A `final` row with other text can
+    /// supersede, and an incomplete one is of no use beside an answer.
+    fn add(&mut self, row: &Row) -> bool {
+        let incomplete = row.incomplete == Some(true);
+        if row.cls != Cls::Final {
+            self.insert(&row.id, Seen::Row)
+        } else if incomplete && self.0.contains(&(row.id.clone(), Seen::Answer)) {
+            false
+        } else {
+            self.note(&row.id, &row.text, incomplete)
+        }
+    }
+}
 
 fn existing(mut input: impl BufRead, rows: &[Row], known: &mut Known) -> io::Result<()> {
     let mut line = Vec::new();
     while input.read_until(b'\n', &mut line)? != 0 {
         // For a live turn, parse only lines containing a candidate id.
-        // A bulk import must not scan for every imported id on every line.
+        // A bulk append must not scan for every id on every line.
         if line.ends_with(b"\n")
-            && (rows[0].capture == "import" || {
+            && (rows.len() > 8 || {
                 let raw = String::from_utf8_lossy(&line);
                 rows.iter().any(|row| raw.contains(&row.id))
             })
             && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line)
             && let Some(id) = value["id"].as_str()
         {
-            known.insert((id.to_owned(), None));
+            known.insert(id, Seen::Row);
             if let Some(text) = value["text"].as_str() {
-                known.insert((id.to_owned(), Some(text.to_owned())));
+                known.note(id, text, value["incomplete"] == true);
             }
         }
         line.clear();

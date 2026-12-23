@@ -50,10 +50,11 @@ Optional fields:
   `data` key, a `data:` URI, or base64 content) is invalid.
 - `truncated`: `true` when `text` was cut at the 1 MiB per-row cap. The cut
   falls on a UTF-8 character boundary at or below 1,048,576 bytes.
-- `incomplete`: `true` on a `final` row whose turn never ended. The session
-  stopped while the turn ran, and `text` is the last text the agent wrote in
-  it. The field is absent on every other row. A turn that stopped before the
-  agent wrote any text has no `final` row.
+- `incomplete`: `true` on a `final` row whose turn never got an answer. The
+  turn was interrupted, or the session stopped while it ran. `text` is the last
+  text the agent wrote in it, even if that was commentary. The field is absent
+  on every other row. A turn that stopped before the agent wrote any text has
+  no `final` row. Only import and reconcile write this field.
 
 ### Classes
 
@@ -67,7 +68,8 @@ Optional fields:
 ### Never stored
 
 Thinking or reasoning, tool calls, tool results, intermediate or commentary
-output, and inline image data. `text` for a `final` row is exactly the
+output (except the last text of an `incomplete` turn), and inline image data.
+`text` for a `final` row is exactly the
 provider's final-answer string and nothing from the surrounding transcript.
 
 ### OpenTelemetry GenAI equivalents
@@ -161,8 +163,16 @@ answer is the `agent_message` or the `AgentMessage` item with the phase
 
 The `final` row of a turn is the last assistant `text` block that follows the
 turn's last human row and precedes the next turn's, never thinking or tool use.
-At the end of a transcript, text that a tool call follows is not an answer yet:
-the turn may still run, so no `final` row is written for it.
+Text that a tool call follows is not an answer. For the last turn of a
+transcript the state of the session decides:
+
+| Session | Last turn |
+| --- | --- |
+| runs and works on a turn | no `final` row, because more text can follow |
+| runs and is idle, or its state is unknown | a `final` row only for an answer |
+| no longer runs this conversation | an answer, or an `incomplete` row |
+
+A turn before the last one that has no answer gets an `incomplete` row.
 
 An agy human row is a `USER_INPUT` step with source `USER_EXPLICIT` and status
 `DONE`. Its text is the content of the `<USER_REQUEST>` block. The `final` row
@@ -247,7 +257,13 @@ Readers treat rows with the same `id` as one record:
 
 The writer skips an append when its `id` already exists in the file for the
 row's month with identical `text`. A `final` row with different text is
-appended so it can supersede. A reconciler follows the same rule. Because a
+appended so it can supersede. An `incomplete` row is skipped when the month has
+an answer for its `id`, and an answer is appended even if an `incomplete` row
+has the same text. A reconciler follows the same rule.
+
+When live capture and the transcript have different answers for one turn, both
+rows are kept once. The live row normally wins, because its `ts` is the time
+when the hook ran, which is after the transcript row was written. Because a
 row's month comes from `ts`, readers also collapse equal ids across files, so
 a copy that landed in an adjacent month never counts twice.
 
@@ -296,7 +312,8 @@ A failed write never fails or blocks the turn or the hook. The row is written
 as one file `<id>.json` (mode `0600`) in a spool directory beside the archive,
 `<archive dir>.spool/`. The next writer call, or the reconciler, drains the
 spool by appending each row and deleting its spool file; the `id` makes a retry
-idempotent.
+idempotent. The next writer call has little time and can leave rows of a large
+month in the spool. A reconcile run has no such limit.
 
 ### Readers
 
@@ -377,11 +394,16 @@ Resolution order is environment variable, then config file, then default.
 
 - Config file: `${XDG_CONFIG_HOME:-$HOME/.config}/agent-session/archive.toml`,
   an `[archive]` table with boolean keys named as in the table, the list
-  [`roles`](#roles) and an optional string `dir`.
+  [`roles`](#roles), an optional string `dir` and an optional integer
+  `reconcile_minutes`.
 - Environment: `AGENT_SESSION_ARCHIVE_<NAME>` with the upper-cased switch name
   (for example `AGENT_SESSION_ARCHIVE_MAIL_IN=1`), accepting `1`/`0` and
   `true`/`false`; `AGENT_SESSION_ARCHIVE_ROLES` for the roles, separated by
-  commas; and `AGENT_SESSION_ARCHIVE_DIR` for the directory.
+  commas; `AGENT_SESSION_ARCHIVE_DIR` for the directory; and
+  `AGENT_SESSION_ARCHIVE_RECONCILE_MINUTES`.
+
+`reconcile_minutes` is the time between two reconcile runs of
+`agent-session serve`. The default is 15, and `0` turns them off.
 
 ## Capture rules
 

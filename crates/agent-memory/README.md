@@ -22,7 +22,7 @@ append or replay removes the matching receipt and retries pending rows.
 `close::close_months` verifies compressed months before removing originals.
 Closing and accessing compressed months require `zstd`.
 
-`agent-session archive import` and `agent-session archive close-month` are the
-commands. See the [agent-session README](../agent-session/README.md#conversation-archive).
+`agent-session archive import`, `agent-session archive reconcile` and
+`agent-session archive close-month` are the commands. See the [agent-session README](../agent-session/README.md#conversation-archive).
 
 Run `cargo test -p nils-agent-memory` with `zstd` and `rg` on PATH.

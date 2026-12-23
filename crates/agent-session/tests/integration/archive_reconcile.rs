@@ -13,6 +13,7 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
 use super::archive_commands::{Host, hex, human_id, month_file, populated, succeeded, text, tree};
+use super::coordination::seed_activity_state;
 use super::daemon_teardown::{Daemon, TmuxGroups};
 
 /// Longer than any run here needs on a busy host.
@@ -333,16 +334,26 @@ fn the_last_answer_of_a_working_session_is_held_back() {
         &[("ask", "question"), ("say", "maybe more follows")],
     );
     host.live(&["claude-one"]);
+    let idle = || {
+        let none = Value::Null;
+        let state = host.path("state");
+        seed_activity_state(
+            &state,
+            "claude-one",
+            "claude-one-launch",
+            "waiting",
+            none.clone(),
+            none,
+        );
+    };
+    idle();
     let prompt = json!({"hook_event_name": "UserPromptSubmit", "session_id": "prov-a",
         "prompt_id": "p-1", "prompt": "question"});
     host.hook("claude-one", &prompt, false, &[]);
     host.reconcile(&[]);
     assert_eq!(host.answers(), []);
 
-    let stop = json!({"hook_event_name": "Stop", "session_id": "prov-a", "prompt_id": "p-1",
-        "last_assistant_message": "maybe more follows"});
-    let off = [("AGENT_SESSION_ARCHIVE_FINAL", "0")];
-    host.hook("claude-one", &stop, false, &off);
+    idle();
     host.reconcile(&[]);
     assert_eq!(host.answers(), [answer("maybe more follows", false)]);
 }

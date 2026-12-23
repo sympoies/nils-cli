@@ -145,7 +145,7 @@ fn import_all(transcripts: &[(&str, &str, &[Value])]) -> (Vec<(String, String)>,
             role: role.to_string(),
             session_id: format!("session-{conversation}"),
             host: "host-a".into(),
-            account: None,
+            ..Default::default()
         };
         owners.claim(Harness::Claude, conversation, &owner);
         sources.push(Source {
@@ -163,6 +163,9 @@ fn import_all(transcripts: &[(&str, &str, &[Value])]) -> (Vec<(String, String)>,
         dry_run: false,
         notice: |_| None,
         owners,
+        capture: "import",
+        session: None,
+        unchanged: None,
     };
     let report = import(&sources, &options).unwrap();
     let month = archive.path().join("builder/2026-12.host-a.jsonl");
@@ -412,7 +415,7 @@ fn a_fork_keeps_the_rows_of_an_earlier_file() {
         role: "builder".into(),
         session_id: "session-fork".into(),
         host: "host-a".into(),
-        account: None,
+        ..Default::default()
     };
     let earlier = text(&turn("fork", "earlier"));
     for version in MARKED {

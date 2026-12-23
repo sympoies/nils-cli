@@ -521,8 +521,16 @@ fn a_cleared_conversation_still_belongs_to_its_session() {
     let report = host.import(&[]);
     assert_eq!(
         (&report["written"], &report["unowned_transcripts"]),
-        (&json!(9), &json!(0))
+        (&json!(10), &json!(0))
     );
+    // The clear ended the last turn of that conversation without an answer.
+    let rows = host.rows();
+    let incomplete: Vec<_> = rows
+        .iter()
+        .filter(|(_, row)| row["incomplete"] == true)
+        .map(|(_, row)| &row["text"])
+        .collect();
+    assert_eq!(incomplete, ["PREAMBLE-OF-A-RUNNING-TURN"]);
     assert!(
         host.rows()
             .iter()

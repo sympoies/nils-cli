@@ -1,6 +1,8 @@
 //! Local retention runs on every serve role, independently of relay/board use.
 use super::*;
 
+mod archive_reconcile;
+
 const TMP_SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 pub(super) async fn bind_listener_and_start_delete_tombstone_cleanup(
@@ -25,6 +27,7 @@ pub(super) async fn bind_listener_and_start_delete_tombstone_cleanup(
         );
     });
     tokio::spawn(tmp_maintenance(context.clone(), tmux_bin.to_path_buf()));
+    archive_reconcile::start(context, tmux_bin);
     Ok(listener)
 }
 
