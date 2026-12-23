@@ -289,6 +289,13 @@ notice configuration, and does not force an active or indeterminate session.
 A runtime that is already stopped when its publication verifies has no pane
 to guard, so it is resumed at once through the same path rather than deferred.
 
+The restart also stays deferred, for a running or a stopped runtime, while it
+would not open the conversation that the provider showed last. The recorded
+reason is `conversation-switch-unfollowed`, `resume-source-live` or
+`resume-source-unknown`. The session stays quarantined. When the user has
+settled the conversation, the next idle tick restarts it. For a stopped
+runtime, `agent-session resume` is the way out.
+
 The optional `auth_recovery` board and glance field records the account
 nickname, generation, whether provider verification succeeded, and outcome
 (`re_verified`, `deferred_until_idle`, `restarted`, or `still_failing`). A

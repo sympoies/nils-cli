@@ -117,11 +117,15 @@ pub(crate) fn ensure_followed(
     let Some(switch) = projection(context, record, tmux) else {
         return Ok(());
     };
+    let next_action = if crate::session_status(context, tmux, record) == "stopped" {
+        "run `agent-session resume` first; it opens the bound conversation"
+    } else {
+        switch.next_action()
+    };
     Err(CliError::runtime(
         "conversation-switch-unfollowed",
         format!(
-            "the provider shows another conversation than the one bound to this session; {}",
-            switch.next_action()
+            "the provider shows another conversation than the one bound to this session; {next_action}"
         ),
         Some(json!({"id": record.id, "conversation_switch": switch})),
     ))

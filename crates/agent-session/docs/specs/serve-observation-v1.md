@@ -10,7 +10,9 @@ chain, persistence, and relay ownership rules are defined by
 [Owned provider lifecycle continuity](coordination-federation-v1.md#owned-provider-lifecycle-continuity).
 
 A session whose provider shows another conversation than the bound one carries
-`conversation_switch`. The field is absent while the two agree. It holds:
+`conversation_switch`. The field is absent while the two agree. While a switch
+is being followed, it can show `conversation-rebind-required` for a moment. It
+holds:
 
 - `reason`:
   - `conversation-live-elsewhere`: another managed session that is not stopped
@@ -30,7 +32,10 @@ stopped, or written, because the relaunch would open the bound conversation.
 The error details repeat the field. An already queued Claude switch stays queued
 with the blocking reason `conversation_switch_unfollowed`. The error message
 names the ways out: resume the previous conversation in the provider, or make
-the current one followable and use `rebind`.
+the current one followable and use `rebind`. For a stopped session it names
+`agent-session resume`. The automatic Claude
+[failover](auth-failover-v1.md) and
+[same-account recovery](claude-auth-recovery-v1.md) refuse in the same way.
 
 A `resume` of a stopped session is not refused. It opens the bound conversation.
 If the stopped provider had shown another one, the resume result of the CLI and

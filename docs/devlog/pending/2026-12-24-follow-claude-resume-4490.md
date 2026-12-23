@@ -8,6 +8,8 @@
 - A switch that cannot be followed appears in the session view as
   `conversation_switch`. `restart` and an account switch refuse with
   `conversation-switch-unfollowed` until it is settled.
+- The automatic Claude failover and same-account recovery refuse in the same
+  case, before they stop the provider. The incident keeps the reason.
 - A switch back to an earlier conversation drops the links that lead there, so
   the chain never enters a conversation twice.
 
@@ -31,6 +33,10 @@
   Codex runs its hooks in their own terminal session, so its switch was not
   shown. Both have a test that failed first.
 
+- The review found that a switch was lost when `agent-hook` stopped the helper
+  after two seconds, while the helper waited for the record lock. The switch is
+  now written before the session scan and the lock.
+
 ### Links
 
 - <https://github.com/sympoies/nils-cli/issues/4490>
@@ -39,3 +45,5 @@
 
 - Codex still has to rebind on `thread/resume` and on a prompt hook that names
   another thread.
+- Boot recovery opens the bound conversation without saying that the provider
+  showed another one (#5166).

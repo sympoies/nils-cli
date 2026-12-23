@@ -179,6 +179,17 @@ fn key(runtime: &str, event: &str) -> String {
         .collect()
 }
 
+/// Refuse an automatic relaunch that would open another conversation than the
+/// provider shows, or none. Nobody watches this path, so it must not start.
+fn ensure_relaunch_opens_shown(
+    context: &CliContext,
+    record: &SessionRecord,
+    tmux: &Path,
+) -> Result<(), CliError> {
+    crate::conversation::unfollowed::ensure_followed(context, record, tmux)?;
+    crate::restart::ensure_relaunchable(context, record, tmux)
+}
+
 fn same_runtime(incident: &AuthIncident, record: &SessionRecord) -> bool {
     record.runtime.as_ref().is_some_and(|runtime| {
         incident.runtime_incarnation == runtime.launch_id

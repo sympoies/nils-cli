@@ -9,7 +9,7 @@ struct Fixture {
     id: String,
     runtime_id: String,
     tmux: PathBuf,
-    _tmux_status: crate::tmux_probe_fixture::StatusGuard,
+    tmux_status: Option<crate::tmux_probe_fixture::StatusGuard>,
     _env: [EnvGuard; 2],
     _lock: GlobalStateLock,
     tmp: tempfile::TempDir,
@@ -56,31 +56,41 @@ fn fixture_reported_by(provider: Option<u32>) -> Fixture {
         id: record.id.clone(),
         context,
         tmux,
-        _tmux_status: status,
+        tmux_status: Some(status),
         _env: env,
         _lock: lock,
         tmp,
     }
 }
 
+fn send_start(context: &CliContext, id: &str, runtime_id: &str, source: &str, session_id: &str) {
+    let payload = serde_json::to_vec(&json!({
+        "hook_event_name": "SessionStart", "source": source, "session_id": session_id
+    }))
+    .unwrap();
+    ingest_provider_hook_input(
+        context,
+        AgentKind::Claude,
+        None,
+        ProviderHookInput {
+            id,
+            runtime_id,
+            payload: &payload,
+            attention_authority: None,
+        },
+    )
+    .unwrap();
+}
+
 impl Fixture {
     fn start(&self, source: &str, session_id: &str) {
-        let payload = serde_json::to_vec(&json!({
-            "hook_event_name": "SessionStart", "source": source, "session_id": session_id
-        }))
-        .unwrap();
-        ingest_provider_hook_input(
+        send_start(
             &self.context,
-            AgentKind::Claude,
-            None,
-            ProviderHookInput {
-                id: &self.id,
-                runtime_id: &self.runtime_id,
-                payload: &payload,
-                attention_authority: None,
-            },
-        )
-        .unwrap();
+            &self.id,
+            &self.runtime_id,
+            source,
+            session_id,
+        );
     }
 
     fn hashed(&self, session_id: &str) -> String {
@@ -127,7 +137,7 @@ impl Fixture {
         serde_json::to_value(view).unwrap()["conversation_switch"].clone()
     }
 
-    fn account_switch_code(&self) -> String {
+    fn refused_account_switch(&self) -> CliError {
         crate::session_account::claude_switch(
             &self.context,
             &self.id,
@@ -138,8 +148,10 @@ impl Fixture {
         )
         .err()
         .expect("the switch must be refused")
-        .code()
-        .to_string()
+    }
+
+    fn account_switch_code(&self) -> String {
+        self.refused_account_switch().code().to_string()
     }
 }
 
@@ -277,4 +289,46 @@ fn a_conversation_of_another_live_session_is_shown_as_a_conflict() {
     let unchanged = load_session_record(&session.context, "activity-other").unwrap();
     assert_eq!(unchanged.provider_resume.unwrap().session_id, "session-2");
     assert!(session.tmp.path().exists());
+}
+
+/// `agent-hook` stops a helper that runs longer than two seconds, so the
+/// switch must be on disk before the helper waits for the record lock.
+#[test]
+fn a_switch_is_shown_while_another_operation_holds_the_record_lock() {
+    let session = fixture();
+    let held = crate::acquire_session_record_lock(&session.context, &session.id).unwrap();
+    let hook = std::thread::spawn({
+        let (context, id) = (session.context.clone(), session.id.clone());
+        let runtime_id = session.runtime_id.clone();
+        move || send_start(&context, &id, &runtime_id, "resume", "session-2")
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session.switch_view() == Value::Null && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let view = session.switch_view();
+    let bound = session.conversation();
+    drop(held);
+    hook.join().unwrap();
+
+    assert_eq!(view["reason"], "conversation-rebind-required");
+    assert_eq!(view["observed_provider_session_id"], "session-2");
+    assert_eq!(bound, "session-1");
+    // With the lock free, the hook that was not stopped follows the switch.
+    assert_eq!(session.conversation(), "session-2");
+    assert_eq!(session.switch_view(), Value::Null);
+}
+
+#[test]
+fn a_refusal_on_a_stopped_session_names_the_resume_command() {
+    let mut session = fixture();
+    session.start("resume", &session.hashed("session-2"));
+    session.tmux_status = None;
+    session.tmux_status = Some(crate::tmux_probe_fixture::install_status(
+        &session.tmux,
+        crate::tmux_probe_fixture::Status::Stopped,
+    ));
+    let refused = session.refused_account_switch();
+    assert_eq!(refused.code(), "conversation-switch-unfollowed");
+    assert!(refused.message().contains("`agent-session resume`"));
 }

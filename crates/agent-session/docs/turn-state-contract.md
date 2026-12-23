@@ -256,7 +256,9 @@ A Claude `/resume` in the running provider also changes the conversation. The
 paired hook sends the conversation identity of `SessionStart` with `source:
 "resume"` on the same private helper input. The identity of a relaunch equals
 the binding and only reports readiness. Another identity rebinds the session,
-with these exceptions:
+with the exceptions below. The switch is recorded before the helper scans other
+sessions or waits for the record lock, so it stays visible when `agent-hook`
+stops a slow helper.
 
 - The hook comes from a Claude process outside the managed pane's terminal
   session, such as `claude --resume` in a tool call. It is ignored. Claude names

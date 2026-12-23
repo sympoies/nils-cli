@@ -43,26 +43,25 @@ pub(crate) fn observe_resume_hook(
     if crate::session_model::provider_session_matches(record, session_id) {
         return unfollowed::settle(context, record);
     }
-    match reported_by_managed_provider(record) {
-        Some(false) => Ok(()),
-        // Two sessions must not own one conversation. The retained observation
-        // shows the conflict; both running sessions stay as they are.
-        Some(true)
-            if valid_id(session_id)
-                && matches!(
-                    unfollowed::live_owner(
-                        context,
-                        record,
-                        session_id,
-                        &crate::resolve_tmux_bin(None)
-                    ),
-                    Ok(None)
-                ) =>
-        {
-            observe(context, record, session_id, Some(Kind::Clear))
-        }
-        _ => unfollowed::retain(context, record, session_id),
+    let managed = reported_by_managed_provider(record);
+    if managed == Some(false) {
+        return Ok(());
     }
+    // `agent-hook` stops this process after two seconds, and the scan and the
+    // record lock below can take longer. Show the switch before them.
+    unfollowed::retain(context, record, session_id)?;
+    // Two sessions must not own one conversation. The retained observation
+    // shows the conflict; both running sessions stay as they are.
+    if managed == Some(true)
+        && valid_id(session_id)
+        && matches!(
+            unfollowed::live_owner(context, record, session_id, &crate::resolve_tmux_bin(None)),
+            Ok(None)
+        )
+    {
+        return observe(context, record, session_id, Some(Kind::Clear));
+    }
+    Ok(())
 }
 
 /// Whether the Claude process that runs this hook is the one in the managed

@@ -488,6 +488,13 @@ pub(crate) fn tick(
                     }
                 }
             };
+            // After a committed stop only the resume is left.
+            if receipt.state != "stopped"
+                && let Err(cause) = super::ensure_relaunch_opens_shown(context, &record, tmux)
+            {
+                defer_until_idle(&mut receipt, &cause);
+                return Ok(());
+            }
             if receipt.state == "deferred_until_idle" {
                 receipt.state = "stopping".into();
                 receipt.last_reason = None;
