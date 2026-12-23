@@ -178,10 +178,26 @@ agrees.
 - **Claude:** a copied row keeps its original key, from its own `sessionId` and
   never from the id of the file. It gets the role and id of the known session
   that owns that conversation. If the row states no `sessionId`, or no known
-  session owns it, the row is skipped and counted, not guessed. So is a row
-  with `forkedFrom`: a fork gives the rows it copies its own `sessionId`, a new
-  `uuid` and, for the last one, a new time. This is pinned to `fork_session` of
-  the public Agent SDK 0.2.204.
+  session owns it, the row is skipped and counted, not guessed.
+- **Claude forks:** copied turns are skipped and their prompts counted, because
+  a fork gives the rows it copies its own `sessionId`. The copy is the start of
+  the file. It includes every row before one of these, and the marked row too:
+  - a row with `forkedFrom` (`/branch`, and `fork_session` of the public Agent
+    SDK 0.2.204),
+  - a row whose `requestSessionId` is not its `sessionId`, or whose
+    `turnPromptId` is not its `promptId` (`claude --fork-session`),
+  - a prompt that repeats the `promptId` of an earlier, answered prompt. This is
+    the first own prompt of a `claude --fork-session` that wrote no mark.
+
+  Pinned to forks of synthetic sessions. Claude Code 2.1.354 writes both marks,
+  2.1.330 writes only `requestSessionId`, and 2.1.250, 2.1.300 and 2.1.310 write
+  none but repeat the `promptId`.
+
+  The forks of 2.1.150 and 2.1.200 (May to July 2026) do neither. A row whose
+  `uuid` is in the transcripts of two conversations, with nothing that shows
+  which one is the copy, is skipped and counted for both. If the transcript of
+  the parent is gone, nothing shows the copy, and its turns are stored as turns
+  of the fork.
 - **Codex:** copied turns are skipped and counted. Codex gives the copied lines
   the time of the fork, so their line times are wrong. The copy starts at a
   first `session_meta` with `forked_from_id` and no `history_base`, or at a

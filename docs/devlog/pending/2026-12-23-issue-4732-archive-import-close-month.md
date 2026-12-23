@@ -17,6 +17,9 @@
 - A fork copies the history of its parent. Codex gives the copied lines the
   time of the fork, and Claude gives them the session id of the fork. The
   importer stores only the own turns of a fork and counts the copied ones.
+- `claude --fork-session` marks its copies differently in each version, and not
+  at all in the versions from May to July 2026. A row that two conversations
+  hold without a mark is counted and stored for neither.
 
 ### Evidence
 

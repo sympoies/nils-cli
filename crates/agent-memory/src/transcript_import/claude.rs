@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use super::{Draft, Row, RowBuilder, known_stop_reason};
+use crate::Cls;
 
 /// Leading markup of input that a task, peer, hook or local command produced.
 /// It shares the shapes of a prompt but is a notice, not a human row.
@@ -21,8 +22,17 @@ const MACHINE_PREFIXES: [&str; 7] = [
 /// Claude writes this `user` row when a turn is interrupted.
 const INTERRUPT_MARKER: &str = "[Request interrupted by user";
 
+/// The rows read so far. Those of the present file start at `file_start`.
+#[derive(Default)]
+struct Rows {
+    all: Vec<Row>,
+    file_start: usize,
+}
+
 struct Turn {
     id: String,
+    /// The turn started in an earlier file of the conversation.
+    earlier_file: bool,
     final_text: Option<Final>,
     /// A tool call follows the candidate, so the turn has not ended with it.
     open: bool,
@@ -32,6 +42,7 @@ impl Turn {
     fn new(id: &str) -> Self {
         Self {
             id: id.to_string(),
+            earlier_file: false,
             final_text: None,
             open: false,
         }
@@ -49,11 +60,24 @@ struct Final {
 }
 
 pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut usize) -> Vec<Row> {
-    let mut rows = Vec::new();
+    let mut rows = Rows::default();
     let mut seen = HashSet::new();
     let mut turn: Option<Turn> = None;
+    // The `promptId` of the last prompt of this file that has an answer.
+    let mut answered: Option<String> = None;
+    let mut prompted: Option<String> = None;
 
-    for line in files.iter().flat_map(|file| file.lines()) {
+    let lines = files.iter().flat_map(|file| {
+        let lines = file.lines().enumerate();
+        lines.map(|(index, line)| (index == 0, line))
+    });
+    for (first, line) in lines {
+        if first {
+            (rows.file_start, answered, prompted) = (rows.all.len(), None, None);
+            if let Some(turn) = turn.as_mut() {
+                turn.earlier_file = true;
+            }
+        }
         let Ok(row) = serde_json::from_str::<Value>(line) else {
             continue;
         };
@@ -69,6 +93,26 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
         }
         let uuid = row["uuid"].as_str();
         let ts = row["timestamp"].as_str().unwrap_or_default();
+        let prompt = prompt_text(&row);
+        // A fork starts with the history that it copied, so all rows of the
+        // file before a copied one are copies too. So are all rows before a
+        // prompt that repeats the `promptId` of an answered one.
+        let copied = is_marked_copy(&row);
+        let repeats = prompt.is_some() && answered.is_some() && answered == prompt_id(&row);
+        if copied || repeats {
+            flush(&mut turn, build, &mut rows);
+            let copies = rows.all.drain(rows.file_start..);
+            *unattributed += copies.filter(|row| row.cls != Cls::Final).count();
+        }
+        if prompt.is_some() {
+            prompted = prompt_id(&row);
+        } else if row["type"] == "assistant" && has_text(&row) {
+            answered = prompted.clone();
+        }
+        if copied {
+            *unattributed += usize::from(prompt.is_some() || queued_text(&row).is_some());
+            continue;
+        }
         match row["type"].as_str() {
             Some("user") => {
                 // Injected input runs a turn of its own. Its answer must not
@@ -82,17 +126,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                     flush(&mut turn, build, &mut rows);
                     turn = Some(Turn::new(id));
                 }
-                if row["isMeta"].as_bool() == Some(true)
-                    || row["isCompactSummary"].as_bool() == Some(true)
-                    // Rows with no origin are human prompts (spec); a stated
-                    // origin other than human is not.
-                    || row["origin"]["kind"].as_str().is_some_and(|k| k != "human")
-                    || row["promptSource"].as_str() == Some("system")
-                    || row["isVisibleInTranscriptOnly"].as_bool() == Some(true)
-                {
-                    continue;
-                }
-                let Some(text) = user_text(&row["message"]["content"]) else {
+                let Some(text) = prompt else {
                     continue;
                 };
                 // Only promptId is a valid turn component; without one the
@@ -105,7 +139,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                     *unattributed += 1;
                     continue;
                 };
-                rows.extend(build.build(Draft {
+                rows.all.extend(build.build(Draft {
                     cls: "human",
                     ts,
                     turn_id: key,
@@ -118,24 +152,8 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                 }));
                 turn = Some(Turn::new(key));
             }
-            Some("attachment") if row["attachment"]["type"].as_str() == Some("queued_command") => {
-                if row["isMeta"].as_bool() == Some(true)
-                    || row["isCompactSummary"].as_bool() == Some(true)
-                {
-                    continue;
-                }
-                let queued = &row["attachment"];
-                if queued["isMeta"].as_bool() == Some(true)
-                    || queued["commandMode"]
-                        .as_str()
-                        .is_some_and(|m| m != "prompt")
-                    || queued["origin"]["kind"]
-                        .as_str()
-                        .is_some_and(|k| k != "human")
-                {
-                    continue;
-                }
-                let Some(text) = user_text(&queued["prompt"]) else {
+            Some("attachment") => {
+                let Some(text) = queued_text(&row) else {
                     continue;
                 };
                 // A queued prompt inherits only the promptId of the nearest
@@ -149,7 +167,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                 // answer given before this prompt no longer counts.
                 turn.final_text = None;
                 turn.open = false;
-                rows.extend(build.build(Draft {
+                rows.all.extend(build.build(Draft {
                     cls: "human",
                     ts,
                     turn_id: &turn.id,
@@ -205,29 +223,94 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
     if !turn.as_ref().is_some_and(|turn| turn.open) {
         flush(&mut turn, build, &mut rows);
     }
-    rows
+    rows.all
 }
 
-fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Vec<Row>) {
+fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Rows) {
     let Some(Turn {
         id,
-        final_text: Some(done),
+        earlier_file,
+        final_text,
         ..
     }) = turn.take()
     else {
         return;
     };
-    rows.extend(build.build(Draft {
-        cls: "final",
-        ts: &done.ts,
-        turn_id: &id,
-        provider_session_id: &done.provider,
-        provider_msg_id: done.uuid.as_deref(),
-        text: &done.text,
-        model: done.model.as_deref(),
-        effort: done.effort.as_deref(),
-        stop_reason: done.stop_reason.as_deref(),
-    }));
+    let answer = final_text.and_then(|done| {
+        build.build(Draft {
+            cls: "final",
+            ts: &done.ts,
+            turn_id: &id,
+            provider_session_id: &done.provider,
+            provider_msg_id: done.uuid.as_deref(),
+            text: &done.text,
+            model: done.model.as_deref(),
+            effort: done.effort.as_deref(),
+            stop_reason: done.stop_reason.as_deref(),
+        })
+    });
+    rows.all.extend(answer);
+    if earlier_file {
+        // The rows so far belong to that turn, not to a copy in this file.
+        rows.file_start = rows.all.len();
+    }
+}
+
+/// Whether a fork copied this row and says so. `/branch` and the Agent SDK set
+/// `forkedFrom`. `claude --fork-session` does not: a copied answer states the
+/// session that ran it, and a copied prompt keeps its `turnPromptId` but gets
+/// another `promptId`. Versions before these marks are recognized only by the
+/// `promptId` of the first own turn, which the copied prompts have too.
+fn is_marked_copy(row: &Value) -> bool {
+    let differs = |mark: &str, own: &str| {
+        let (mark, own) = (row[mark].as_str(), row[own].as_str());
+        mark.is_some() && own.is_some() && mark != own
+    };
+    !row["forkedFrom"].is_null()
+        || differs("requestSessionId", "sessionId")
+        || differs("turnPromptId", "promptId")
+}
+
+fn prompt_id(row: &Value) -> Option<String> {
+    row["promptId"].as_str().map(str::to_string)
+}
+
+fn has_text(row: &Value) -> bool {
+    let blocks = row["message"]["content"].as_array();
+    blocks.is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "text"))
+}
+
+/// The text of a prompt that a human wrote.
+fn prompt_text(row: &Value) -> Option<String> {
+    if row["type"] != "user"
+        || row["isMeta"].as_bool() == Some(true)
+        || row["isCompactSummary"].as_bool() == Some(true)
+        // Rows with no origin are human prompts (spec); a stated
+        // origin other than human is not.
+        || row["origin"]["kind"].as_str().is_some_and(|k| k != "human")
+        || row["promptSource"].as_str() == Some("system")
+        || row["isVisibleInTranscriptOnly"].as_bool() == Some(true)
+    {
+        return None;
+    }
+    user_text(&row["message"]["content"])
+}
+
+/// The text of a prompt that a human wrote while a turn ran.
+fn queued_text(row: &Value) -> Option<String> {
+    let queued = &row["attachment"];
+    let stated = |value: &Value, own: &str| value.as_str().is_none_or(|value| value == own);
+    if row["type"] != "attachment"
+        || queued["type"] != "queued_command"
+        || row["isMeta"].as_bool() == Some(true)
+        || row["isCompactSummary"].as_bool() == Some(true)
+        || queued["isMeta"].as_bool() == Some(true)
+        || !stated(&queued["commandMode"], "prompt")
+        || !stated(&queued["origin"]["kind"], "human")
+    {
+        return None;
+    }
+    user_text(&queued["prompt"])
 }
 
 /// Plain string, or the text blocks of a block list. Any other block kind
@@ -260,9 +343,7 @@ fn effort(value: &Value) -> Option<String> {
 }
 
 /// The row's own non-empty `sessionId`; a row that does not state one is not
-/// attributed to any session. Neither is a row with `forkedFrom`: the fork that
-/// copied it put its own `sessionId` in it.
+/// attributed to any session.
 fn stated_session(row: &Value) -> Option<&str> {
-    let id = row["sessionId"].as_str().filter(|id| !id.is_empty());
-    id.filter(|_| row["forkedFrom"].is_null())
+    row["sessionId"].as_str().filter(|id| !id.is_empty())
 }

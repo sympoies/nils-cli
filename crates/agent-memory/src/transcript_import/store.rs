@@ -1,11 +1,11 @@
 //! Idempotent append of parsed rows into `<archive>/<role>/<YYYY-MM>.<host>.jsonl`.
 
 use super::discover::{Ownership, discover};
-use super::{NoticeParser, Owner, Owners, Parsed, Root, Row, Source, parse_source};
+use super::{Harness, NoticeParser, Owner, Owners, Parsed, Root, Row, Source, parse_source};
 use crate::lock::IMPORT_WAIT;
 use crate::writer::append_batch;
 use crate::{ArchiveConfig, Cls};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::{fmt, fs};
 
 #[derive(Clone)]
@@ -39,7 +39,8 @@ pub struct Report {
     /// Rows of those transcripts, keyed by `(harness, YYYY-MM)`.
     pub unowned_rows: BTreeMap<(String, String), usize>,
     /// Copied transcript rows whose origin session is not stated, or has no
-    /// known or no single owner, and those that a fork copied.
+    /// known or no single owner, and those that a fork copied. Also rows that
+    /// two conversations hold, when nothing shows which one copied them.
     pub unattributed: usize,
     /// Answers of the archived roles whose turn has no prompt. Some
     /// turns have none, such as those of a command. Many can mean that the
@@ -100,6 +101,7 @@ fn run(
     let mut report = Report::default();
     // (role, month) -> rows with their harness label
     let mut groups: BTreeMap<(String, String), Vec<Row>> = BTreeMap::new();
+    let mut held = HeldRows::default();
     for source in sources {
         let parsed = match read(source, options) {
             Ok(parsed) => parsed,
@@ -109,6 +111,9 @@ fn run(
             }
         };
         report.unattributed += parsed.unattributed;
+        if source.harness == Harness::Claude {
+            held.add(&parsed.rows);
+        }
         let turn = |row: &Row| (row.provider_session_id.clone(), row.turn_id.clone());
         let prompts = parsed.rows.iter().filter(|row| row.cls != Cls::Final);
         let prompted: HashSet<_> = prompts.map(turn).collect();
@@ -152,7 +157,13 @@ fn run(
             groups.entry(key).or_default().push(row);
         }
     }
-    for ((role, month), rows) in groups {
+    for ((role, month), mut rows) in groups {
+        let found = rows.len();
+        rows.retain(|row| !held.by_two_conversations(row));
+        report.unattributed += found - rows.len();
+        if rows.is_empty() {
+            continue;
+        }
         let outcome = match append_batch(&options.config.dir, &rows, options.dry_run, IMPORT_WAIT) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -176,6 +187,34 @@ fn run(
         Ok(report)
     } else {
         Err(Incomplete { report, failures })
+    }
+}
+
+/// The conversation that holds each Claude row, by the `uuid` of the row. `None`
+/// means that several do. A fork of an older Claude Code version repeats the
+/// rows of its parent under its own session id and marks nothing.
+#[derive(Default)]
+struct HeldRows(HashMap<String, Option<String>>);
+
+impl HeldRows {
+    fn add(&mut self, rows: &[Row]) {
+        for row in rows {
+            let (Some(uuid), session) = (&row.provider_msg_id, &row.provider_session_id) else {
+                continue;
+            };
+            let held = self
+                .0
+                .entry(uuid.clone())
+                .or_insert_with(|| session.clone());
+            if held != session {
+                *held = None;
+            }
+        }
+    }
+
+    fn by_two_conversations(&self, row: &Row) -> bool {
+        let uuid = row.provider_msg_id.as_ref();
+        uuid.is_some_and(|uuid| self.0.get(uuid) == Some(&None))
     }
 }
 

@@ -239,7 +239,11 @@ the session records name. It never changes a provider file.
 - The result counts rows as `written`, `skipped` (already in the archive) and
   `unowned` for each role, harness and month. `unowned_transcripts` counts
   files by conversation, and `unattributed` counts copied rows whose original
-  session is unknown, and those that a fork copied. `answers_without_prompt`
+  session is unknown, and those that a fork copied. A copy that a Claude Code
+  version from May to July 2026 (2.1.150 to 2.1.200) wrote has no mark. Its rows
+  are counted for both transcripts and stored for none. If the parent transcript
+  is gone, such a copy cannot be recognized: its turns are stored as turns of
+  the fork, and the result does not show it. `answers_without_prompt`
   counts answers whose turn has no prompt. A command causes a few of them; many
   can mean that a provider changed its transcript format. The [source switches](../agent-memory/docs/specs/conversation-archive-v1.md#switches)
   apply, and rows of a disabled source are not counted.
