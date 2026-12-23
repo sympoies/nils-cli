@@ -1,10 +1,8 @@
-//! v0.3 response shapes.
+//! Response shapes of the crew service.
 //!
-//! Everything here beyond what the crew owner confirmed is an assumption:
-//! the `hosts`/`alias`/`host_key` JSON field names, `inventory_pin` living at
-//! the top level of the hosts body, and the optional
-//! `X-Crew-Ssh-Inventory-Pin` header on the config response. Pilot changes
-//! stay in this file.
+//! The host list follows the service contract `crew.ssh-hosts.v1`. Only the
+//! fields the wrapper uses are read. The optional `X-Crew-Ssh-Inventory-Pin`
+//! header on the config response is still an assumption.
 
 use reqwest::header::{CONTENT_TYPE, HeaderMap};
 use serde::Deserialize;
@@ -19,15 +17,29 @@ const MAX_TOKEN_LEN: usize = 128;
 
 #[derive(Deserialize)]
 struct HostsWire {
-    inventory_pin: String,
+    sources: Sources,
     hosts: Vec<HostEntry>,
 }
 
 #[derive(Deserialize)]
+struct Sources {
+    inventory_pin: String,
+}
+
+#[derive(Deserialize)]
 pub(super) struct HostEntry {
-    pub alias: String,
+    pub name: String,
     pub from: String,
-    pub host_key: String,
+    pub host_key: KeyReference,
+}
+
+/// The host key crew vouches for: its type (`ssh-ed25519`) and its
+/// `SHA256:<base64>` fingerprint. Not a key.
+#[derive(Deserialize)]
+pub(crate) struct KeyReference {
+    #[serde(rename = "type")]
+    pub key_type: String,
+    pub fingerprint: String,
 }
 
 pub(super) struct Hosts {
@@ -44,7 +56,7 @@ pub(super) struct Config {
 pub(super) fn parse_hosts(reply: &Reply) -> Result<Hosts, Failure> {
     let wire: HostsWire = serde_json::from_slice(&reply.body).map_err(|_| CREW_INVALID)?;
     Ok(Hosts {
-        inventory_pin: provenance_token(&wire.inventory_pin)?,
+        inventory_pin: provenance_token(&wire.sources.inventory_pin)?,
         entries: wire.hosts,
     })
 }
@@ -140,12 +152,14 @@ mod tests {
 
     #[test]
     fn hosts_require_a_non_empty_inventory_pin() {
-        let good = r#"{"inventory_pin":"p","hosts":[]}"#;
+        let good = r#"{"sources":{"inventory_pin":"p"},"hosts":[]}"#;
         assert!(parse_hosts(&reply(good, &[])).is_ok());
         for bad in [
-            r#"{"inventory_pin":"","hosts":[]}"#,
+            r#"{"sources":{"inventory_pin":""},"hosts":[]}"#,
+            r#"{"sources":{},"hosts":[]}"#,
             r#"{"hosts":[]}"#,
-            r#"{"inventory_pin":"p"}"#,
+            r#"{"sources":{"inventory_pin":"p"}}"#,
+            r#"{"inventory_pin":"p","hosts":[]}"#,
             "[]",
         ] {
             assert!(parse_hosts(&reply(bad, &[])).is_err(), "{bad}");
