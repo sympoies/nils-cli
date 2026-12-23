@@ -387,7 +387,9 @@ authoritative Claude provider hook may also report `authentication_revoked`
 when a structured authentication failure carries a recognized revocation
 message. The adapter retains this fixed classification and discards raw error
 details, rendered provider errors, transcript paths, prompts, and assistant
-content. A raw Codex interactive notification carries no equivalent structured
+content. An authoritative agy provider hook may also report `agy_login_expired`
+when the turn ends with `end_turn`; the last-turn view and the session board both
+show it as `provider_failure_kind`. A raw Codex interactive notification carries no equivalent structured
 failure field. An agent-session-managed Codex
 app-server v2 runtime reuses the stable v1 `source_kind: "provider_hook"` wire
 value only after its live bound thread/turn reports terminal `failed` plus exact
@@ -443,6 +445,11 @@ from the matching response only.
   reason, shows that work was refused.
 - `cancelled` closes the turn with `last_turn.outcome: "interrupted"`; `refusal`,
   `max_tokens` and `max_turn_requests` close it as `failed`.
+- A recognized executor login-expiry message followed by its matching
+  `end_turn` closes the turn as failed. The authoritative agy provider-hook
+  event records `failure_reason: "agy_login_expired"` and the last-turn view
+  exposes the same value as `provider_failure_kind`. Activity retains the
+  fixed reason and the original stop reason.
 - A response with a tool call that has no terminal status, a response with an
   unknown stop reason or JSON-RPC error, an update for another session, a
   response for another request, and provider work or a permission request
