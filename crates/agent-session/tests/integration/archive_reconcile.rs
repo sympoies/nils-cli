@@ -496,6 +496,11 @@ fn the_daemon_reconciles_and_survives_a_failed_run() {
     eventually("the daemon writes the readable turns", || {
         host.rows().len() == 11
     });
+    // The run ends after this file. A test that ends first removes the folder
+    // under it.
+    eventually("the run ends", || {
+        Path::new(&host.path("state/archive-reconcile/unchanged.json")).exists()
+    });
     assert!(healthy(&health));
 }
 
