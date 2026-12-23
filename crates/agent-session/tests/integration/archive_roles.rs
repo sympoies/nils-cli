@@ -27,7 +27,7 @@ fn reconcile(host: &Host) {
 fn daemon(host: &Host) {
     let known = host.path("state/archive-reconcile/unchanged.json");
     let before = std::fs::read(&known).ok();
-    let (_daemon, _) = serve(host, "15");
+    let (_daemon, _) = serve(host, Some("15"));
     eventually("the first run ends", || {
         std::fs::read(&known).is_ok_and(|now| Some(now) != before)
     });

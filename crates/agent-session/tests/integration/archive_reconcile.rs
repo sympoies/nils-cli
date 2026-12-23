@@ -446,7 +446,8 @@ fn a_killed_run_leaves_whole_rows_and_the_next_run_completes() {
     assert_eq!(host.rows().len(), 16);
 }
 
-pub(super) fn serve(host: &Host, minutes: &str) -> (Daemon, String) {
+/// `minutes` is the interval of the periodic run, or `None` for the default.
+pub(super) fn serve(host: &Host, minutes: Option<&str>) -> (Daemon, String) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
@@ -460,10 +461,12 @@ pub(super) fn serve(host: &Host, minutes: &str) -> (Daemon, String) {
         |command| {
             command
                 .env("AGENT_SESSION_ARCHIVE_DIR", host.path("archive"))
-                .env("AGENT_SESSION_ARCHIVE_RECONCILE_MINUTES", minutes)
                 .args(["--bind", &addr.to_string(), "--token", "fixture-token"])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            if let Some(minutes) = minutes {
+                command.env("AGENT_SESSION_ARCHIVE_RECONCILE_MINUTES", minutes);
+            }
         },
     );
     let daemon = Daemon::spawn(&mut command, tmux);
@@ -489,21 +492,26 @@ fn the_daemon_reconciles_and_survives_a_failed_run() {
     let host = populated();
     let unreadable = host.codex("prov-codex-1");
     fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
-    let (_daemon, health) = serve(&host, "15");
+    let (_daemon, health) = serve(&host, Some("15"));
     eventually("the daemon writes the readable turns", || {
         host.rows().len() == 11
     });
     assert!(healthy(&health));
 }
 
+/// The first run stores all old turns, so it needs a decision by the operator.
+/// The list of roles alone does not start it.
 #[test]
-fn an_interval_of_zero_turns_the_periodic_run_off() {
+fn the_periodic_run_is_off_unless_an_interval_is_set() {
     let host = populated();
-    let (_daemon, _) = serve(&host, "0");
-    // A run would start right after the listener.
-    std::thread::sleep(Duration::from_secs(2));
-    assert!(!Path::new(&host.path("state/archive-reconcile")).exists());
-    assert_eq!(host.rows().len(), 0);
+    for minutes in [None, Some("0")] {
+        let (_daemon, _) = serve(&host, minutes);
+        // A run would start right after the listener.
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!Path::new(&host.path("state/archive-reconcile")).exists());
+        assert_eq!(host.rows().len(), 0, "{minutes:?}");
+    }
+    assert_eq!(host.reconcile(&[])["written"], 16);
 }
 
 #[test]
