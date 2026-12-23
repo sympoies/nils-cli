@@ -191,14 +191,17 @@ agrees.
     one. This is the first own input of a `claude --fork-session` that wrote no
     mark.
 
-  Pinned to forks of synthetic sessions. Claude Code 2.1.354 writes both marks,
-  2.1.330 writes only `requestSessionId`, and 2.1.250, 2.1.300 and 2.1.310 write
-  none but repeat the `promptId`.
+  Pinned to forks of synthetic sessions. Claude Code 2.1.336 and 2.1.354 write
+  both marks, 2.1.330 and 2.1.333 write only `requestSessionId`, and 2.1.250,
+  2.1.300 and 2.1.310 write none but repeat the `promptId`.
 
-  Two cases without a mark are not recognized. A copied prompt without any answer
-  before the first own prompt cannot be told from two prompts of one turn. If the
-  first own input is neither a prompt nor a slash command, for example a shell
-  command (`!`), the last copied prompt is stored as a prompt of the fork.
+  Two cases without a mark are not recognized:
+  - 2.1.250 to 2.1.333: a copied prompt without any answer before the first own
+    prompt cannot be told from two prompts of one turn. It is stored as a prompt
+    of the fork.
+  - 2.1.250 to 2.1.310: if the first own input is neither a prompt nor a slash
+    command, for example a shell command (`!`), the last copied prompt is stored
+    as a prompt of the fork.
 
   The forks of 2.1.150 and 2.1.200 (May to July 2026) do neither. A row whose
   `uuid` is in the transcripts of two conversations, with nothing that shows

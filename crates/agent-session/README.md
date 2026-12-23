@@ -238,19 +238,21 @@ the session records name. It never changes a provider file.
 - `--since` is an inclusive UTC date. `--dry-run` counts rows and writes nothing.
 - The result counts rows as `written`, `skipped` (already in the archive) and
   `unowned` for each role, harness and month. `unowned_transcripts` counts
-  files by conversation, and `unattributed` counts copied rows whose original
-  session is unknown, and those that a fork copied. A copy that a Claude Code
-  version from May to July 2026 (2.1.150 to 2.1.200) wrote has no mark. Its rows
-  are counted for both transcripts and stored for none. If the parent transcript
-  is gone, such a copy cannot be recognized: its turns are stored as turns of
-  the fork, and the result does not show it. In a fork of a version before
-  2.1.330, a copied prompt without any answer before the first own prompt is
-  stored as a prompt of the fork too. The
-  [spec](../agent-memory/docs/specs/conversation-archive-v1.md#copied-rows-after-a-resume-or-fork)
-  lists the cases. `answers_without_prompt`
-  counts answers whose turn has no prompt. A command causes a few of them; many
-  can mean that a provider changed its transcript format. The [source switches](../agent-memory/docs/specs/conversation-archive-v1.md#switches)
+  files by conversation. The [source switches](../agent-memory/docs/specs/conversation-archive-v1.md#switches)
   apply, and rows of a disabled source are not counted.
+- `answers_without_prompt` counts answers whose turn has no prompt. A command
+  causes a few of them; many can mean that a provider changed its transcript
+  format.
+- `unattributed` counts copied rows whose original session is unknown, and those
+  that a fork copied. Some forks of older Claude Code versions have no mark:
+  - 2.1.150 to 2.1.200 (May to July 2026): the copied rows are counted for both
+    transcripts and stored for none. If the parent transcript is gone, the copy
+    cannot be recognized. Its turns are stored as turns of the fork, and the
+    result does not show it.
+  - 2.1.250 to 2.1.333 (August to November 2026): a copied prompt without any answer before the first
+    own prompt is stored as a prompt of the fork. The
+    [spec](../agent-memory/docs/specs/conversation-archive-v1.md#copied-rows-after-a-resume-or-fork)
+    lists all cases.
 - Two kinds of Codex rollouts are not read, and the result does not count them:
   archived threads in `archived_sessions/` and compressed `*.jsonl.zst` files.
   [#5126](https://github.com/sympoies/nils-cli/issues/5126) tracks both.
