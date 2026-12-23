@@ -34,9 +34,9 @@
   and native-reconciliation tests pass. The other one,
   `idle_boundary_list_does_not_wait_on_a_slow_provider`, limits a list read to
   one second on purpose, so its limit stays.
-- Tests that keep the production cleanup limits can still exceed them on a
-  heavily loaded host. At a load of about 60 on 32 threads, two collapsed-paste
-  tests each did so once with the new model, and one of them once with the old.
+- Two collapsed-paste tests can still fail on a heavily loaded host. At a load
+  of about 60 on 32 threads, each failed once in 9 runs with the new model, and
+  one of them once in 8 runs with the old. The cause is not proven.
 - Side by side at 6 threads each, the median test went from 2.5 to 1.8 seconds
   and the suite from 142 to 112 seconds.
 
