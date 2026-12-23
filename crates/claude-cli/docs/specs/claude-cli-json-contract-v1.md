@@ -260,7 +260,9 @@ emits the `command` shown with these stable result fields:
 switch the default first. `auth use` reports an ambiguous target with
 `ambiguous-profile` and `auth current` without a recorded default with
 `matched: false`; both exit `2`. `auth remote export` prints the transport
-payload rather than an envelope.
+payload rather than an envelope, and refuses a terminal stdout with
+`tty-stdout-refused` and exit `64` instead of printing live access tokens into
+the operator's terminal; `--allow-tty` lifts that refusal.
 
 `auth current` and `diag rate-limits --all` agree on the current default: both
 read `CLAUDE_SECRET_DIR/current`. When that record is absent, the diagnostic
