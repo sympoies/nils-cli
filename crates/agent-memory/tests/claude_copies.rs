@@ -57,6 +57,19 @@ fn turn(session: &str, text: &str) -> Vec<Value> {
     ]
 }
 
+/// A slash command, which runs a turn but is not a prompt that is stored.
+fn command_turn(session: &str, text: &str) -> Vec<Value> {
+    let id = format!("p-{text}");
+    let mut command = prompt(session, &id, &format!("{text} command"));
+    command["message"]["content"] =
+        "<command-message>hello</command-message>\n<command-name>/hello</command-name>".into();
+    let expansion = json!([{"type":"text","text":"Say hello."}]);
+    let mut expansion = user(&format!("{text} expansion"), session, &id, expansion);
+    expansion["isMeta"] = true.into();
+    let answer = answer(session, &format!("{text} answer"));
+    vec![command, expansion, answer]
+}
+
 /// A turn with a tool call, during which a second prompt was queued.
 fn queued_turn(session: &str, text: &str) -> Vec<Value> {
     let id = format!("p-{text}");
@@ -77,7 +90,10 @@ fn queued_turn(session: &str, text: &str) -> Vec<Value> {
 
 /// `claude --resume <parent> --fork-session` with a first prompt.
 fn fork(version: Version, parent: &[Value], session: &str, text: &str) -> Vec<Value> {
-    let own = turn(session, text);
+    fork_with(version, parent, session, turn(session, text))
+}
+
+fn fork_with(version: Version, parent: &[Value], session: &str, own: Vec<Value>) -> Vec<Value> {
     let mut rows = parent.to_vec();
     for row in &mut rows {
         let ran_by = row["sessionId"].take();
@@ -222,6 +238,48 @@ fn a_fork_of_a_fork_stores_only_its_own_turns() {
 }
 
 #[test]
+fn a_fork_that_starts_with_a_command_stores_only_its_own_turns() {
+    let parent = turn("parent", "one");
+    for version in MARKED {
+        let own = command_turn("fork", "two");
+        let mut fork = fork_with(version, &parent, "fork", own);
+        fork.extend(turn("fork", "three"));
+        let (rows, unattributed) =
+            import_all(&[("parent", "builder", &parent), ("fork", "builder", &fork)]);
+        assert_eq!(
+            rows,
+            stored(&[
+                ("parent", "one"),
+                ("parent", "one answer"),
+                ("fork", "two answer"),
+                ("fork", "three"),
+                ("fork", "three answer"),
+            ]),
+            "{version:?}"
+        );
+        assert_eq!(unattributed, 1, "{version:?}");
+    }
+}
+
+#[test]
+fn a_fork_of_a_session_with_only_commands_stores_only_its_own_turns() {
+    let parent = [command_turn("parent", "one"), command_turn("parent", "two")].concat();
+    let typed = (turn("fork", "own"), vec!["own", "own answer"]);
+    let command = (command_turn("fork", "own"), vec!["own answer"]);
+    for version in MARKED {
+        for (own, texts) in [&typed, &command] {
+            let fork = fork_with(version, &parent, "fork", own.clone());
+            let (rows, unattributed) =
+                import_all(&[("parent", "builder", &parent), ("fork", "builder", &fork)]);
+            let mut expected = stored(&[("parent", "one answer"), ("parent", "two answer")]);
+            expected.extend(texts.iter().map(|text| ("fork".into(), text.to_string())));
+            assert_eq!(rows, expected, "{version:?}");
+            assert_eq!(unattributed, 2, "{version:?}");
+        }
+    }
+}
+
+#[test]
 fn a_fork_does_not_store_the_turns_of_a_parent_that_is_not_listed() {
     let parent = queued_turn("parent", "one");
     for version in [V2_1_150, V2_1_250, V2_1_330, V2_1_354] {
@@ -287,6 +345,7 @@ fn a_continued_session_keeps_all_its_turns() {
     let main = [
         turn("main", "one"),
         turn("main", "resumed"),
+        command_turn("main", "hello"),
         queued_turn("main", "tool"),
         vec![
             summary,
@@ -309,6 +368,7 @@ fn a_continued_session_keeps_all_its_turns() {
             ("main", "one answer"),
             ("main", "resumed"),
             ("main", "resumed answer"),
+            ("main", "hello answer"),
             ("main", "tool"),
             ("main", "tool queued"),
             ("main", "tool answer"),
@@ -324,7 +384,8 @@ fn a_continued_session_keeps_all_its_turns() {
     let fork = fork(V2_1_354, &main, "fork", "own");
     let (rows, unattributed) = import_all(&[("fork", "builder", &fork)]);
     assert_eq!(rows, stored(&[("fork", "own"), ("fork", "own answer")]));
-    assert_eq!(unattributed, 5);
+    // Five prompts and two commands.
+    assert_eq!(unattributed, 7);
 }
 
 /// Two prompts with one `promptId` show a copy only if an answer is between them.
