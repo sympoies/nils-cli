@@ -227,17 +227,34 @@ Access-only sends allow up to five additional seconds for this setup.
 
 After a correlated `agy_login_expired` failure, the bridge can reload once
 with a strictly newer access-only login that has more than 30 seconds
-remaining. It records the failed turn, then uses the same conversation and
-runtime for a fresh prompt asking agy to continue from recorded history
-and skip completed work. Setup replay stays outside the live turn. The
-bridge sends only the new prompt and applies the usual approval policy.
-A missing usable renewal or a second expiry ends automatic recovery.
+remaining. agy fails a request with about 300 s of the login remaining, and
+the renewal authority renews only inside that last 300 s, so the pulled
+renewal lands after the failure: the bridge waits up to 360 s for it, the
+renewal window plus one 60 s pull budget. Renewals observed after the
+failure reached the replica 34-52 s later, inside that budget. Once the
+newer login appears, the bridge records the failed turn, then uses the
+same conversation and runtime for a fresh prompt asking agy to continue
+from recorded history and skip completed work. Setup replay stays outside
+the live turn. The bridge sends only the new prompt and applies the usual
+approval policy. A second expiry ends automatic recovery.
 
-Input stays busy during reload and the continuation. A guarded send gets a
-pre-write busy refusal, and a mailbox wake stays queued until the next
-proven idle. An interrupt accepted for the original turn suppresses
-recovery. An interrupt during reload lets setup finish and suppresses the
-continuation prompt. Once sent, the continuation uses normal cancellation.
+The wait keeps the eligible failed turn unrecorded until it resolves, so
+the record never proves idle before the wait ends. Input stays busy during
+the wait, the reload and the continuation. A guarded send gets a pre-write
+busy refusal, and a mailbox wake stays queued until the next proven idle.
+An interrupt accepted for the original turn suppresses recovery. An
+interrupt during the wait ends it at once and sends no continuation. An
+interrupt during reload lets setup finish and suppresses the continuation
+prompt. Session stop and delete kill the runtime and are not delayed by
+the wait. Once sent, the continuation uses normal cancellation.
+
+A wait that ends without a newer usable login keeps the failed turn: the
+record carries `last_turn.continuation_refused: "no_newer_login"`, nothing
+continues automatically, and a later guarded send or mailbox wake works on
+a landed renewal through the ordinary idle path without a restart. A turn
+whose command lacks a correlated process exit is recorded immediately with
+`continuation_refused: "unconfirmed_command"`; waiting cannot produce the
+missing exit evidence.
 
 An outstanding ACP tool call keeps input admission closed even when the
 matched expiry is recorded. A command needs a correlated terminal tool

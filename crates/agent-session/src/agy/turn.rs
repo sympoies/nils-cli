@@ -17,7 +17,9 @@ use tokio::io::AsyncWrite;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::activity::TurnEventKind;
-use crate::activity::agy_turn::{AgyTurn, FailureCause, MAX_DENIALS, Observation};
+use crate::activity::agy_turn::{
+    AgyTurn, ContinuationRefusal, FailureCause, MAX_DENIALS, Observation,
+};
 use crate::{CliContext, CliError};
 
 use super::protocol;
@@ -96,6 +98,9 @@ pub(super) struct Tracker {
     active: Option<Active>,
     command_exits: CommandExits,
     recovering: bool,
+    /// The failed turn whose continuation still waits for a renewal. The
+    /// record of the failure is reported when the wait resolves.
+    pending: Option<Observation>,
     closed: bool,
     view: SharedView,
 }
@@ -113,6 +118,7 @@ impl Tracker {
             active: None,
             command_exits: CommandExits::default(),
             recovering: false,
+            pending: None,
             closed: false,
             view,
         };
@@ -205,6 +211,7 @@ impl Tracker {
             AgyTurn {
                 restricted_denial_count: 0,
                 stop_reason: None,
+                continuation_refused: None,
             },
         );
         Some((request, observation))
@@ -281,6 +288,7 @@ impl Tracker {
         let turn = AgyTurn {
             restricted_denial_count: active.denials,
             stop_reason: None,
+            continuation_refused: None,
         };
         self.confirm_send();
         Some(self.observation(TurnEventKind::Progress, turn))
@@ -370,6 +378,7 @@ impl Tracker {
         let turn = AgyTurn {
             restricted_denial_count: active.denials,
             stop_reason: None,
+            continuation_refused: None,
         };
         Some(self.observation(TurnEventKind::Progress, turn))
     }
@@ -414,16 +423,20 @@ impl Tracker {
         }
         // Reserve admission before projecting the failed turn. The recovery
         // path either opens the one continuation or releases this state.
-        self.recovering = expired
-            && !open_tools
-            && !active.continuation
-            && active.interrupt.is_none()
-            && self.command_exits.confirmed();
+        let eligible = expired && !open_tools && !active.continuation && active.interrupt.is_none();
+        // An eligible expiry with an unconfirmed command records why it does
+        // not continue: waiting cannot make the exit evidence appear.
+        let refusal = match (eligible, self.command_exits.confirmed()) {
+            (true, false) => Some(ContinuationRefusal::UnconfirmedCommand),
+            _ => None,
+        };
+        self.recovering = eligible && self.command_exits.confirmed();
         let mut observation = self.observation(
             kind,
             AgyTurn {
                 restricted_denial_count: denials,
                 stop_reason: Some(reason.to_string()),
+                continuation_refused: refusal,
             },
         );
         observation.failure = failure;
@@ -443,6 +456,12 @@ impl Tracker {
             }
         }
         self.publish();
+        if self.recovering {
+            // The bounded renewal wait owns the record now: the failure is
+            // reported when the wait resolves, with its refusal if any.
+            self.pending = Some(observation);
+            return None;
+        }
         Some(observation)
     }
 }
@@ -560,7 +579,17 @@ impl<'a> Turns<'a> {
                 .is_ok_and(|view| *view == View::Active)
     }
 
+    /// Report the failed turn the recovery deferred. The refusal records why
+    /// the bounded renewal wait ended without opening the continuation.
+    pub(super) fn record_deferred_failure(&mut self, refusal: Option<ContinuationRefusal>) {
+        if let Some(mut observation) = self.tracker.pending.take() {
+            observation.turn.continuation_refused = refusal;
+            self.report(Some(observation));
+        }
+    }
+
     pub(super) fn finish_recovery(&mut self) {
+        self.record_deferred_failure(None);
         self.tracker.recovering = false;
         self.tracker.publish();
     }
@@ -594,6 +623,9 @@ impl<'a> Turns<'a> {
     }
 
     pub(super) fn close(&mut self) {
+        // A deferred failure still owes its record: a closed session must
+        // not leave the turn open in the activity.
+        self.record_deferred_failure(None);
         self.tracker.close();
     }
 

@@ -109,6 +109,12 @@ while IFS= read -r line; do
         else
           answer "$expiry"
           failed=yes
+          if [ -e delayed-login ]; then
+            ( sleep 0.3; mv late-login "$login" ) &
+          fi
+          # The end_turn response is written right after this branch, so the
+          # marker tells a test its failure frame reached the bridge's pipe.
+          ( sleep 0.2; : > expiry-answer ) &
         fi
       fi
       response '"stopReason":"end_turn"' ;;
@@ -319,6 +325,11 @@ fn no_newer_usable_login_keeps_the_failed_turn() {
             h.turn_state(ID)["last_turn"]["provider_failure_kind"],
             EXPIRED
         );
+        // The failed turn records why nothing continued.
+        assert_eq!(
+            h.turn_state(ID)["last_turn"]["continuation_refused"],
+            "no_newer_login"
+        );
     }
 }
 
@@ -378,6 +389,11 @@ fn completed_tool_without_exit_status_defers_reload_to_the_next_send() {
         assert_eq!(
             h.turn_state(ID)["last_turn"]["provider_failure_kind"],
             EXPIRED
+        );
+        // The failed turn records why the worker was not replaced.
+        assert_eq!(
+            h.turn_state(ID)["last_turn"]["continuation_refused"],
+            "unconfirmed_command"
         );
         assert!(!methods(&h).iter().any(|method| method == "session/close"));
         send_tests::send(&h, ID, "next guarded send", &[]).unwrap();
@@ -469,6 +485,185 @@ fn interrupt_during_reload_finishes_setup_without_sending_a_prompt() {
     assert_eq!(
         h.turn_state(ID)["last_turn"]["provider_failure_kind"],
         EXPIRED
+    );
+}
+
+/// The late renewal can start a continuation only after it lands. On the
+/// baseline the failed turn reaches idle at once; break there so the
+/// regression fails on the missing continuation, without a timeout.
+fn wait_for_continuation_or_dead_end(h: &Harness) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let count =
+            fs::read_to_string(h.root.join("prompts")).map_or(0, |prompts| prompts.lines().count());
+        if count >= 2 {
+            return;
+        }
+        if h.turn_state(ID)["last_turn"]["provider_failure_kind"] == EXPIRED
+            && readiness(&h.context, &record(h)) == Readiness::Idle
+        {
+            assert_eq!(
+                count, 2,
+                "the bridge never continued after the late renewal"
+            );
+        }
+        assert!(
+            Instant::now() < deadline,
+            "neither a continuation nor a dead end was observed"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// The renewal authority can renew only inside the last 300 s of the login,
+/// which is exactly when a working session already failed. The pulled login
+/// therefore lands after the failure, and the bridge must still continue.
+#[test]
+fn a_login_renewed_after_the_failure_continues_once() {
+    let h = harness_with(PEER);
+    login(
+        &h.home()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token"),
+        "2097-01-01T00:00:00Z",
+    );
+    login(&h.root.join("late-login"), "2099-01-01T00:00:00Z");
+    h.start_with(ID, &["complete-command", "delayed-login"]);
+    wait_for_continuation_or_dead_end(&h);
+    let frames = prompt_frames_after_turn(&h);
+    assert_eq!(frames.len(), 2, "one continuation after the late renewal");
+    let continuation = frames[1]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(continuation.contains("history") && continuation.contains("Do not repeat"));
+    assert_eq!(
+        fs::read_to_string(h.root.join("effects")).unwrap(),
+        "command effect\n",
+        "the command ran exactly once"
+    );
+    assert!(methods(&h).ends_with(&[
+        "session/close".into(),
+        "session/load".into(),
+        "session/set_mode".into(),
+        "session/prompt".into()
+    ]));
+    assert_eq!(
+        terminal_events(&h),
+        [
+            ("turn_started".into(), None),
+            ("turn_failed".into(), Some(EXPIRED.into())),
+            ("turn_started".into(), None),
+            ("turn_completed".into(), None),
+        ]
+    );
+}
+
+/// The harness injects a short renewal wait so a failed login reaches the
+/// end of the wait quickly. These tests need the opposite: a wait long
+/// enough that reaching idle proves the wait ended early.
+fn wait_limit(
+    lock: &nils_test_support::GlobalStateLock,
+    millis: &str,
+) -> nils_test_support::EnvGuard {
+    nils_test_support::EnvGuard::set(lock, "NILS_AGENT_SESSION_TEST_AGY_RENEWAL_WAIT_MS", millis)
+}
+
+fn start_with_long_wait(
+    switches: &[&str],
+    wait_ms: &str,
+) -> (Harness, nils_test_support::EnvGuard) {
+    let h = harness_with(PEER);
+    login(
+        &h.home()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token"),
+        "2097-01-01T00:00:00Z",
+    );
+    let wait = wait_limit(&h.lock, wait_ms);
+    h.start_with(ID, switches);
+    (h, wait)
+}
+
+/// The peer marks that it wrote the expiry answer and its end_turn; the
+/// bridge parses the buffered frames and enters the renewal wait well within
+/// the grace, even on a loaded host. A control action after this marker
+/// lands inside the wait instead of racing a fixed sleep.
+fn failure_observed(h: &Harness) {
+    h.wait_file("expiry-answer");
+    std::thread::sleep(Duration::from_millis(500));
+}
+
+#[test]
+fn an_interrupt_during_the_wait_ends_it_without_continuing() {
+    let (h, _wait) = start_with_long_wait(&[], "20000");
+    h.wait_file("prompts");
+    failure_observed(&h);
+    // The wait consumes the interrupt at once and sends no continuation.
+    assert_eq!(
+        control::interrupt(&h.context, &record(&h)),
+        Ok(Outcome::Interrupted)
+    );
+    // Idle arrives far before the 20 s limit, so the interrupt ended the wait.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while readiness(&h.context, &record(&h)) != Readiness::Idle {
+        assert!(
+            Instant::now() < deadline,
+            "the interrupt did not end the renewal wait"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    // The flushed failed turn is projected asynchronously like any record.
+    wait_projected(&h, 2);
+    assert_eq!(prompts(&h).len(), 1);
+    assert!(!methods(&h).iter().any(|method| method == "session/close"));
+    assert_eq!(
+        h.turn_state(ID)["last_turn"]["provider_failure_kind"],
+        EXPIRED
+    );
+}
+
+#[test]
+fn a_queued_mailbox_wake_stays_queued_through_the_wait() {
+    let (h, _wait) = start_with_long_wait(&[], "5000");
+    h.wait_file("prompts");
+    failure_observed(&h);
+    let candidate = wake_tests::queue_wake(&h, ID);
+    // The recovering failure keeps input busy: the send is refused and the
+    // wake stays queued while the bridge waits for the renewal.
+    let err = send_tests::send(&h, ID, "competing prompt", &[]).unwrap_err();
+    assert_eq!(err.code(), "send-session-not-idle");
+    assert_eq!(
+        wake::attempt(&h.context, &h.tmux.0, &record(&h), &candidate, 0),
+        wake::Outcome::Deferred
+    );
+    assert_eq!(prompts(&h).len(), 1);
+    // The wait ends without a renewal; the failed turn stays recorded.
+    wait_for_admission(&h, Readiness::Idle);
+    wait_projected(&h, 2);
+    assert_eq!(
+        h.turn_state(ID)["last_turn"]["continuation_refused"],
+        "no_newer_login"
+    );
+    // The queued wake still runs on the same session, without a restart.
+    let queued = crate::coordination::pending_notifications(&h.context).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].generation, candidate.generation);
+    assert_eq!(
+        wake_tests::wake(&h, ID, &queued[0]),
+        wake::Outcome::Submitted
+    );
+    assert_eq!(prompt_frames_after_turn(&h).len(), 2);
+}
+
+#[test]
+fn deleting_during_the_wait_is_not_delayed() {
+    let (h, _wait) = start_with_long_wait(&[], "60000");
+    h.wait_file("prompts");
+    failure_observed(&h);
+    // The bridge waits for a renewal no fixture provides. A delete kills the
+    // runtime and must not wait on the renewal wait.
+    let started = Instant::now();
+    let deleted = crate::delete_session(&h.context, ID, h.tmux.0.clone()).unwrap();
+    assert!(deleted.deleted, "the delete did not remove the session");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the delete waited on the renewal wait"
     );
 }
 
