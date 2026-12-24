@@ -1,0 +1,55 @@
+{
+  "schema_version": "agy-cli.diag.rate-limits.v1",
+  "command": "diag rate-limits",
+  "mode": "all",
+  "ok": true,
+  "results": [
+    {
+      "provider": "agy",
+      "name": "active",
+      "target_file": "",
+      "status": "ok",
+      "ok": true,
+      "source": "agy",
+      "windows": [
+        {
+          "label": "Weekly",
+          "window_minutes": 10080,
+          "used_percent": 20,
+          "remaining_percent": 80,
+          "reset_at_epoch": 4102963200,
+          "model": "Gemini Models"
+        },
+        {
+          "label": "5h",
+          "window_minutes": 300,
+          "used_percent": 10,
+          "remaining_percent": 90,
+          "reset_at_epoch": 4102462800,
+          "model": "Gemini Models"
+        },
+        {
+          "label": "Weekly",
+          "window_minutes": 10080,
+          "used_percent": 40,
+          "remaining_percent": 60,
+          "reset_at_epoch": 4102966800,
+          "model": "Claude and GPT models"
+        },
+        {
+          "label": "5h",
+          "window_minutes": 300,
+          "used_percent": 30,
+          "remaining_percent": 70,
+          "reset_at_epoch": 4102466400,
+          "model": "Claude and GPT models"
+        }
+      ],
+      "raw_usage": {
+        "account": "user@example.invalid",
+        "token": "SECRET-MARKER",
+        "ai_credits": 0
+      }
+    }
+  ]
+}
