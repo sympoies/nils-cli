@@ -684,9 +684,12 @@ the claim reads back as `not_submitted`, so that `attempt recover` can use it.
 Only `not_sent` permits a new delivery. One race remains: a person can press
 Enter between the cleanup's last read and its delete keys.
 
-For structured Claude prompts, only a verified empty composer with zero Enter
-attempts permits a post-paste `refused` receipt. An observed suffix keeps the
-outcome `unknown` even if cleanup removed the whole pasted prefix.
+For structured Claude prompts, a post-paste `refused` receipt at send time needs
+zero Enter attempts, a cleanup that removed the paste and a verified empty
+composer. A composer that was already empty keeps the outcome `unknown`. An
+observed suffix keeps the outcome `unknown` even if cleanup removed the whole
+pasted prefix. A later [settlement](serve-prompt-v1.md#settle-an-unknown-receipt)
+judges non-delivery on its own evidence.
 
 During the existing paste-settlement interval, cleanup records whether an
 exact-paste observation preceded the conflict. Without that observation, a

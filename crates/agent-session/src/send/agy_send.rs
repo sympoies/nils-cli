@@ -46,6 +46,9 @@ pub(super) fn deliver(
     record.updated_at = ZonedDateTime::now().timestamp().to_string();
     write_session_record(context, &record)?;
     super::input_origin::record(context, &record, &text, super::input_origin::Kind::Send)?;
+    if let Some(key) = &args.guards.receipt_request_id {
+        crate::serve::prompt_receipts::evidence::capture_native(context, &record, key, None)?;
+    }
     let wait = admission
         .deadline
         .saturating_duration_since(Instant::now())

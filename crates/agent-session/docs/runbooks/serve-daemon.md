@@ -375,12 +375,15 @@ dispatch baseline. The history row then includes the receipt's `prompt_request`
 association.
 
 A stored `busy` refusal proves no delivery and stays refused under that key.
-After refreshing state, use a new attempt ID for the same outbox item. An
-unknown attempt retains its key: use lookup and observation, never a new key or
-unkeyed fallback. Typed `404 prompt-receipt-not-found` differs from an older
-server lacking the route, but neither proves an uncertain in-flight POST can
-be replayed. Receipts remain for the session lifetime and survive daemon
-restart and runtime replacement; explicit session deletion removes them. See
+After refreshing state, use a new attempt ID for the same outbox item.
+An unknown attempt retains its key. Use receipt lookup or
+`POST /sessions/SESSION_ID/prompt/v2/REQUEST_ID/settle?expected_session_incarnation=INCARNATION`
+with write authorization. A Claude recovery may submit the original owned
+composer once. A persisted `refused prompt-not-delivered` permits a new
+attempt. An unknown receipt or an absent key leaves an uncertain attempt open.
+
+Receipts remain for the session lifetime and survive daemon restart and runtime
+replacement. Explicit session deletion removes them. See
 the [v2 receipt contract](../specs/serve-api-v1.md) for full JSON shapes and
 storage/error semantics.
 
