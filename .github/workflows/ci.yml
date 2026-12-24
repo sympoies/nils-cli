@@ -203,17 +203,20 @@ jobs:
     # Backstop for a hang outside a test, such as a stuck build, install, or
     # audit step. A hung test is ended first by the `ci` nextest profile's
     # `slow-timeout`, which names it. The slowest of 186 successful full-lane
-    # runs on 2026-09-28..30 took 21 minutes (19 with a cold cache). Keep the
-    # test job limit below the merge queue's 150 minute check timeout, so a
-    # waiter sees the job fail instead of reaching its own timeout.
-    # On a merge group this job runs beside `full_validation`; its last step
-    # waits until 120 minutes after the job start for the final gate. A recovered hosted macOS
-    # runner retry then adds no Linux time, and an entry takes the longer of
-    # the two paths. In the v1.40.8 merge-group run 41797597406, the Linux
-    # `test` critical path took 28.5 minutes and the macOS partitions took
-    # 26.1 and 17.7 minutes. The limit leaves 10 minutes after that wait, and
-    # the queue timeout counts from enqueue, a minute before this job starts.
-    timeout-minutes: 130
+    # runs on 2026-09-28..30 took 21 minutes (19 with a cold cache).
+    # On a merge group this job runs beside `full_validation`, and its last step
+    # waits for the final gate, so an entry takes the longer of the two paths.
+    # Three limits must stay in this order:
+    #   210 min  the wait for the gate, from this job's start (last step below)
+    #   220 min  this job's timeout, so the wait ends first and can say why
+    #   240 min  the merge queue's status check timeout, a repository ruleset
+    #            setting; it counts from before this job starts
+    # The wait covers a busy macOS runner. With no hosted runner, one group
+    # needs about 33 minutes on the single self-hosted seat and the queue builds
+    # up to 4 groups, so the last one waits about 132 minutes, after about 15
+    # minutes to give up on a hosted runner. The rest is margin for a release
+    # candidate, which runs both partitions instrumented.
+    timeout-minutes: 220
     permissions:
       actions: read
       contents: read
@@ -407,10 +410,10 @@ jobs:
           script: |
             const { waitForValidatedCommit } = require('./.github/scripts/full-validation-gate.cjs');
             // The deadline counts from the job start, so short Linux work leaves the
-            // whole window: a final gate finishing within 120 minutes is accepted.
+            // whole window. See the time limits above this job's timeout.
             const commit = await waitForValidatedCommit({
               github, context, attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
-              deadlineMs: Number(process.env.JOB_STARTED_MS) + 120 * 60 * 1000,
+              deadlineMs: Number(process.env.JOB_STARTED_MS) + 210 * 60 * 1000,
             });
             core.info('Validated merge-group commit ' + commit);
 
