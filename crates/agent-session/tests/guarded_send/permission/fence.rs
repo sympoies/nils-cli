@@ -154,6 +154,53 @@ fn claude_permission_current_footer_refuses_a_row_that_only_mentions_it() {
     }
 }
 
+fn pending_file_dialog(question: &str, title: &str) -> Fixture {
+    let f = pending("2.1.354");
+    pane(
+        &f,
+        &format!(
+            "Edit file\n  fixture.txt\n  1 -old\n  1 +new\n\n{question}\n❯ 1. Yes\n  2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this\n     session (shift+tab)\n  3. No\n\ntab to amend · esc to cancel\n{title}"
+        ),
+    );
+    f
+}
+
+/// Claude Code 2.1.354 names the action and the file in these questions.
+fn file_dialog_admitted(question: &str) {
+    for title in ["", "─── session title ───\n"] {
+        admitted(&pending_file_dialog(question, title));
+    }
+}
+
+#[test]
+fn claude_permission_file_create_dialog_admits_guarded_dialog_key() {
+    file_dialog_admitted("Do you want to create my new fixture.txt?");
+}
+
+#[test]
+fn claude_permission_file_edit_dialog_admits_guarded_dialog_key() {
+    file_dialog_admitted("Do you want to make this edit to fixture.txt?");
+}
+
+#[test]
+fn claude_permission_file_overwrite_dialog_admits_guarded_dialog_key() {
+    file_dialog_admitted("Do you want to overwrite fixture.txt?");
+}
+
+#[test]
+fn claude_permission_file_dialog_refuses_a_row_that_only_contains_the_question() {
+    for question in [
+        "note: Do you want to overwrite fixture.txt?",
+        "Do you want to overwrite fixture.txt? Answer below",
+        "Do you want to overwrite fixture.txt? Are you sure?",
+        "Do you want to create ?",
+    ] {
+        let f = pending_file_dialog(question, "");
+        f.refused(&approve(&f), "permission-dialog-unobservable");
+        f.no_delivery();
+    }
+}
+
 #[test]
 fn claude_permission_in_fence_keeps_hook_only_even_with_visible_dialog() {
     let f = pending("2.1.317");
