@@ -77,6 +77,7 @@ start_idle_worker() {
 
 prompt=0
 failed=no
+closed=no
 worker=
 echo "$$" > front-pid
 while IFS= read -r line; do
@@ -91,17 +92,19 @@ while IFS= read -r line; do
       response '"sessionId":"'"$sid"'",'"$modes" ;;
     session/set_mode)
       response ''
-      update '"sessionUpdate":"current_mode_update","currentModeId":"default"' ;;
+      update '"sessionUpdate":"current_mode_update","currentModeId":"default"'
+      # The new worker is loaded, and the old one still runs.
+      if [ -e late-after-load ] && [ "$closed" = yes ]; then
+        ( sleep 0.1; late_call; sleep 0.1; kill -9 "$worker" ) &
+      fi ;;
     session/close)
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
       if [ -e hold-reload ]; then gate reload; fi
       if [ -e exit-on-close ]; then exit 15; fi
       if [ -e late-on-close ]; then late_call; fi
       if [ -n "$worker" ] && [ ! -e worker-lingers ]; then kill -9 "$worker"; worker=; fi
-      response ''
-      if [ -e late-after-close ]; then
-        ( sleep 0.5; late_call; sleep 0.2; kill -9 "$worker" ) &
-      fi ;;
+      closed=yes
+      response '' ;;
     session/load)
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
       start_idle_worker
@@ -854,6 +857,16 @@ fn renew_login(h: &Harness) {
     login(&h.home().join(file), "2099-01-01T00:00:00Z");
 }
 
+/// `agy-worker-unsettled` promises a safe retry. Any other refusal fails.
+fn send_until_settled(h: &Harness) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Err(error) = send_tests::send(h, ID, "next guarded send", &[]) {
+        assert_eq!(error.code(), "agy-worker-unsettled");
+        assert!(Instant::now() < deadline, "the old worker never settled");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 #[test]
 fn a_partial_late_frame_defers_the_send_that_replaces_the_worker() {
     let h = start(&["open-tool", "half-update"], Some("2099-01-01T00:00:00Z"));
@@ -863,12 +876,7 @@ fn a_partial_late_frame_defers_the_send_that_replaces_the_worker() {
     assert_eq!(error.details().unwrap()["dispatched"], false);
     wait_open_tool_expiry(&h);
     h.touch("half-release");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while let Err(error) = send_tests::send(&h, ID, "next guarded send", &[]) {
-        assert_eq!(error.code(), "agy-worker-unsettled");
-        assert!(Instant::now() < deadline, "the late frame never settled");
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    send_until_settled(&h);
     assert_one_prompt_on_a_replaced_worker(&h);
 }
 
@@ -881,14 +889,13 @@ fn a_call_reported_while_the_old_worker_exits_does_not_close_the_new_one() {
             "open-tool",
             "live-command",
             "worker-lingers",
-            "late-after-close",
+            "late-after-load",
         ],
         Some("2099-01-01T00:00:00Z"),
     );
     h.wait_file("command-ticks");
     wait_open_tool_expiry(&h);
-    let sent = send_tests::send(&h, ID, "next guarded send", &[]);
-    assert_eq!(sent.err().map(|error| error.code().to_owned()), None);
+    send_until_settled(&h);
     assert_one_prompt_on_a_replaced_worker(&h);
     wait_for_admission(&h, Readiness::Idle);
 }
@@ -909,18 +916,51 @@ fn a_front_without_a_worker_process_proves_no_exit() {
     kill_fixture(&h, "command-pid");
 }
 
+/// The bridge ends while it reloads for the new login. Neither a guarded send
+/// nor a queued wake may lose its key, so both work after the resume.
 #[test]
-fn a_failed_idle_reload_keeps_the_key() {
-    let h = start(&["exit-on-close"], None);
-    prompt_frames_after_turn(&h);
+fn a_failed_idle_reload_keeps_the_key_and_the_wake_for_the_resumed_session() {
+    let start = || {
+        let h = start(&["launch-completes", "exit-on-close"], None);
+        assert_eq!(prompt_frames_after_turn(&h).len(), 1);
+        h
+    };
+    let resume_stopped = |h: &Harness| {
+        assert_eq!(prompts(h).len(), 1, "nothing was written");
+        // The runtime is still exiting when the refusal arrives.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while crate::session_status(&h.context, &h.tmux.0, &record(h)) != "stopped" {
+            assert!(Instant::now() < deadline, "the runtime never exited");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        stop(h, ID);
+        fs::remove_file(h.root.join("exit-on-close")).unwrap();
+        resume(h, ID).unwrap();
+        wait_for_admission(h, Readiness::Idle);
+    };
+
+    let h = start();
     renew_login(&h);
     let key = ["--idempotency-key", "failed-reload"];
     let error = send_tests::send(&h, ID, "next guarded send", &key).unwrap_err();
     assert_eq!(error.code(), "agy-bridge-unavailable");
     assert_eq!(error.details().unwrap()["safe_to_retry"], true);
-    let error = send_tests::send(&h, ID, "next guarded send", &key).unwrap_err();
-    assert_ne!(error.code(), "send-idempotency-key-used");
-    assert_eq!(prompts(&h).len(), 1);
+    resume_stopped(&h);
+    send_tests::send(&h, ID, "next guarded send", &key).unwrap();
+    assert_eq!(prompts(&h).len(), 2);
+    drop(h);
+
+    let h = start();
+    let candidate = wake_tests::queue_wake(&h, ID);
+    renew_login(&h);
+    let deferred = wake::attempt(&h.context, &h.tmux.0, &record(&h), &candidate, 0);
+    assert_eq!(deferred, wake::Outcome::Deferred);
+    let queued = || crate::coordination::pending_notifications(&h.context).unwrap();
+    assert_eq!(queued()[0].generation, candidate.generation);
+    resume_stopped(&h);
+    let carried = queued().pop().expect("the wake is still queued");
+    assert_eq!(wake_tests::wake(&h, ID, &carried), wake::Outcome::Submitted);
+    assert_eq!(prompts(&h).len(), 2);
 }
 
 #[test]
