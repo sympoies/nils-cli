@@ -6,6 +6,7 @@ use crate::adapter::{hook_deadline, project_private_activity_hook};
 use crate::error::HookError;
 use crate::model::{Capability, DecisionAction, NormalizedRequest, Product};
 use crate::observe::{self, Severity};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -35,8 +36,8 @@ pub(super) fn evaluate(
 }
 
 /// Send the activity event. `None` when the helper admitted it, otherwise its
-/// typed cause, if any. A Codex prompt that names another thread than the bound
-/// one is sent again after the session followed the exact identity.
+/// typed cause, if any. A Codex prompt that names another primary thread than
+/// the bound one is sent again after the session followed the exact identity.
 pub(super) fn send_event(
     request: &NormalizedRequest,
     raw: &[u8],
@@ -59,9 +60,29 @@ pub(super) fn send_event(
     let cause = send_once()?;
     let followed = request.product == Product::Codex
         && matches!(&cause, Some(Some(code)) if code == "provider-session-id-mismatch")
+        && is_in_primary_codex_thread(raw)
         && project_private_activity_hook(request, raw, runtime_id)
             .is_some_and(|metadata| codex_identity_accepted(&send(request, &metadata)));
     if followed { send_once() } else { Ok(cause) }
+}
+
+/// Whether Codex can reopen the thread of this prompt. A prompt in a side chat
+/// runs the same hook, but the main conversation stays open next to it. Codex
+/// writes the session metadata before it runs the hook, and names no transcript
+/// for a temporary thread.
+fn is_in_primary_codex_thread(raw: &[u8]) -> bool {
+    let Ok(input) = serde_json::from_slice::<serde_json::Value>(raw) else {
+        return false;
+    };
+    match (
+        input["transcript_path"].as_str(),
+        input["session_id"].as_str(),
+    ) {
+        (Some(path), Some(thread_id)) => {
+            nils_provider_resume::codex_rollout_is_primary_thread(Path::new(path), thread_id)
+        }
+        _ => false,
+    }
 }
 
 fn codex_identity_accepted(result: &Result<Output, HookError>) -> bool {

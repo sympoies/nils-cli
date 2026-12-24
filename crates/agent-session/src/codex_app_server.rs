@@ -3021,8 +3021,8 @@ struct ProxyObserver {
     system_ephemeral_threads: BTreeSet<String>,
     system_ephemeral_thread_order: VecDeque<String>,
     pending_attention_requests: BTreeMap<String, String>,
-    /// The thread that the TUI shows when this session does not follow it.
-    unfollowed_thread: Option<String>,
+    /// Threads that the TUI opened and this session does not follow.
+    unfollowed_threads: BTreeSet<String>,
     reducer: Option<FailureReducer>,
 }
 
@@ -3036,7 +3036,7 @@ impl ProxyObserver {
             system_ephemeral_threads: BTreeSet::new(),
             system_ephemeral_thread_order: VecDeque::new(),
             pending_attention_requests: BTreeMap::new(),
-            unfollowed_thread: None,
+            unfollowed_threads: BTreeSet::new(),
             reducer: None,
         }
     }
@@ -3145,7 +3145,7 @@ impl ProxyObserver {
             system_ephemeral,
         ) {
             (Some(thread_id), Some(persisted_thread), false) if thread_id == persisted_thread => {
-                self.unfollowed_thread = None;
+                self.unfollowed_threads.remove(thread_id);
                 self.reducer = Some(FailureReducer::new(thread_id));
                 self.pending_attention_requests.clear();
                 self.queue_model_settings(context, record, thread_id, &value["result"]);
@@ -3330,8 +3330,8 @@ enum ProxyObservation {
         persisted_thread: Option<String>,
         binding_ack: Option<oneshot::Sender<Result<(), String>>>,
     },
-    /// The thread that the TUI shows and this session does not follow, if any.
-    Unfollowed(Option<String>),
+    /// A thread that the TUI opened and this session does not follow.
+    Unfollowed(String),
 }
 
 enum ServerProjection {
@@ -3386,7 +3386,7 @@ impl ProxyProjection {
                         (observer.observe_client(&worker_record, &value), None)
                     }
                     ProxyObservation::Unfollowed(thread_id) => {
-                        observer.unfollowed_thread = thread_id;
+                        observer.unfollowed_threads.insert(thread_id);
                         (Ok(()), None)
                     }
                     ProxyObservation::Server {

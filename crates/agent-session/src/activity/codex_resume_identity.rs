@@ -100,9 +100,9 @@ pub(super) fn provider_resume_from_user_prompt_hook(
     {
         return Ok(());
     }
-    // A prompt in another thread proves that the TUI switched. The hook sends
-    // the exact identity after its event was refused, and sends the event again
-    // when this receipt is accepted.
+    // A prompt in another primary thread proves that the TUI switched. The hook
+    // sends the exact identity of such a thread after its event was refused, and
+    // sends the event again when this receipt is accepted.
     if dispatched
         && runtime_matches
         && provider_session_requires_classification

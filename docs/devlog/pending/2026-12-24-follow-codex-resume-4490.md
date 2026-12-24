@@ -20,6 +20,10 @@
   response is therefore the evidence for the conflict.
 - In tmux mode only a hook sees the thread. The event carries a digest, so the
   hook sends the exact identity after the refusal and then repeats the event.
+- A prompt in a `/side` chat runs the same hook, but Codex cannot reopen that
+  thread. `agent-hook` reads the session metadata of the transcript and sends the
+  identity only for a primary thread. A check for a missing transcript is not
+  enough, because a saved side chat has one (`attached_thread`).
 
 ### Evidence
 

@@ -3,12 +3,13 @@ use super::*;
 use crate::conversation::Switch;
 
 impl ProxyObserver {
-    /// Whether the message belongs to a thread that the TUI shows but this
+    /// Whether the message belongs to a thread that the TUI opened but this
     /// session does not follow. It is no evidence for the bound thread.
     pub(super) fn shows_unfollowed(&self, value: &Value) -> bool {
-        self.unfollowed_thread.as_deref().is_some_and(|thread_id| {
-            value.pointer("/params/threadId").and_then(Value::as_str) == Some(thread_id)
-        })
+        value
+            .pointer("/params/threadId")
+            .and_then(Value::as_str)
+            .is_some_and(|thread_id| self.unfollowed_threads.contains(thread_id))
     }
 }
 
@@ -48,6 +49,7 @@ impl ProxyProjection {
             .and_then(Value::as_bool)
             == Some(true);
         let bound = thread_attached_path(&self.record).is_some_and(Path::is_file);
+        let mut unfollowed = auxiliary;
         if bound && !auxiliary {
             let context = self.context.clone();
             let record = self.record.clone();
@@ -71,9 +73,14 @@ impl ProxyProjection {
                 self.requires_thread_binding = false;
                 return Ok(());
             }
-            self.enqueue(ProxyObservation::Unfollowed(
-                resumed.filter(|_| switch == Switch::Unfollowed),
-            ));
+            unfollowed = switch == Switch::Unfollowed;
+        }
+        // After an error the TUI stays in the thread that it showed before.
+        if bound
+            && unfollowed
+            && let Some(thread_id) = resumed
+        {
+            self.enqueue(ProxyObservation::Unfollowed(thread_id));
         }
         self.enqueue(ProxyObservation::Server {
             value,

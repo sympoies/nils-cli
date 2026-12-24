@@ -50,7 +50,7 @@ impl UnfollowedSwitch {
                 "resume the previous conversation in the provider, or stop the session that owns the current one and run `rebind`"
             }
             "conversation-identity-hidden" => {
-                "resume the previous conversation in the provider, or update agent-hook and resume the current one again"
+                "resume the previous conversation in the provider, or leave the side chat and send a prompt in the main one; if neither applies, update agent-hook and resume the current one again"
             }
             _ => {
                 "resume the previous conversation in the provider, or run `rebind` while the session is idle to follow the current one"

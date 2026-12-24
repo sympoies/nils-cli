@@ -19,8 +19,8 @@ holds:
     is bound to that conversation.
   - `conversation-owner-unknown`: the other session records could not be read.
   - `conversation-identity-hidden`: the hook sent only a digest of the
-    conversation identity, as an older `agent-hook` does, or a Codex prompt hook
-    before its private receipt.
+    conversation identity. An older `agent-hook` does so, and a Codex prompt hook
+    does so before its private receipt or in a side chat.
   - `conversation-rebind-required`: the switch was seen but not bound;
     `agent-session rebind` can follow it.
 - `observed_provider_session_id`: the conversation the provider shows, when its

@@ -32,30 +32,55 @@ capability = { id = "agent-session.activity.v1", reason_code = "activity-recorde
 
 #[test]
 fn codex_dispatch_preserves_identity_through_normal_exit_and_resume() {
-    exercise_codex_resume(None, false);
+    exercise_codex_resume(None, None);
 }
 
 #[test]
 fn codex_prompt_in_another_thread_moves_the_session_to_it() {
-    exercise_codex_resume(None, true);
+    exercise_codex_resume(None, Some(OtherThread::Primary));
+}
+
+#[test]
+fn codex_prompt_in_a_temporary_side_chat_does_not_move_the_session() {
+    exercise_codex_resume(None, Some(OtherThread::TemporarySideChat));
+}
+
+#[test]
+fn codex_prompt_in_a_saved_side_chat_does_not_move_the_session() {
+    exercise_codex_resume(None, Some(OtherThread::SavedSideChat));
 }
 
 #[test]
 fn codex_dispatch_reports_resume_capture_timeout_after_activity_admission() {
-    exercise_codex_resume(Some("sleep 10"), false);
+    exercise_codex_resume(Some("sleep 10"), None);
 }
 
 #[test]
 fn codex_dispatch_reports_resume_write_failure_despite_fail_open_helper_exit() {
     exercise_codex_resume(
         Some(r#"mkdir "$AGENT_SESSION_STATE_DIR/sessions/$AGENT_SESSION_ID/resume.json""#),
-        false,
+        None,
     );
 }
 
-/// `switch`: the user moves to another thread before the provider exits.
-fn exercise_codex_resume(capture_fault: Option<&str>, switch: bool) {
-    let bound_thread = if switch { SWITCHED_THREAD } else { THREAD };
+/// The thread of the last prompt, when it is not the first one. Codex can
+/// reopen only a primary thread. A side chat runs next to the main thread.
+#[derive(Clone, Copy, PartialEq)]
+enum OtherThread {
+    Primary,
+    /// It has no transcript.
+    TemporarySideChat,
+    /// Its session metadata has `attached_thread`.
+    SavedSideChat,
+}
+
+/// `switch`: the user sends a prompt in this thread before the provider exits.
+fn exercise_codex_resume(capture_fault: Option<&str>, switch: Option<OtherThread>) {
+    let bound_thread = if switch == Some(OtherThread::Primary) {
+        SWITCHED_THREAD
+    } else {
+        THREAD
+    };
     let Some(agent_hook) = nils_test_support::bin::sibling_or_skip("agent-hook", "nils-agent-hook")
     else {
         return;
@@ -181,10 +206,14 @@ exit 1
     fs::create_dir_all(&histories).unwrap();
     for thread in [THREAD, SWITCHED_THREAD] {
         let timestamp = jiff::Timestamp::now().to_string();
-        let meta = json!({
+        let mut meta = json!({
             "timestamp": timestamp, "type": "session_meta",
             "payload": {"id": thread, "cwd": root, "timestamp": timestamp, "source": "cli"},
         });
+        if thread == SWITCHED_THREAD && switch == Some(OtherThread::SavedSideChat) {
+            meta["payload"]["forked_from_id"] = json!(THREAD);
+            meta["payload"]["attached_thread"] = json!(true);
+        }
         fs::write(
             histories.join(format!("rollout-{thread}.jsonl")),
             format!("{meta}\n"),
@@ -323,10 +352,12 @@ exec "$FIXTURE_REAL_HELPER" "$@"
                 .success()
         );
     };
-    if switch {
+    if let Some(other) = switch {
+        let transcript = histories.join(format!("rollout-{SWITCHED_THREAD}.jsonl"));
         let payload = json!({
             "hook_event_name": "UserPromptSubmit", "session_id": SWITCHED_THREAD,
             "turn_id": SWITCHED_TURN, "cwd": root, "prompt": "synthetic-turn-input",
+            "transcript_path": (other != OtherThread::TemporarySideChat).then_some(transcript),
         });
         fs::write(root.join("switched-prompt.json"), payload.to_string()).unwrap();
         type_line("prompt");
@@ -338,19 +369,28 @@ exec "$FIXTURE_REAL_HELPER" "$@"
             assert!(Instant::now() < deadline, "the hook did not finish");
             thread::sleep(Duration::from_millis(20));
         };
-        assert!(decision.contains("activity-recorded"), "{decision}");
         let switched = session_view();
         assert_eq!(
-            switched["provider_resume"]["session_id"], SWITCHED_THREAD,
+            switched["provider_resume"]["session_id"], bound_thread,
             "{switched}"
         );
-        assert!(switched["conversation_switch"].is_null());
-        // The prompt that showed the switch also started a turn there.
-        assert_eq!(switched["turn_state"]["phase"], "working");
-        let links = &switched["provider_continuity"]["links"];
-        assert_eq!(links[0]["kind"], "clear");
-        assert_eq!(links[0]["from_conversation"], THREAD);
-        assert_eq!(links[0]["to_conversation"], SWITCHED_THREAD);
+        if other == OtherThread::Primary {
+            assert!(decision.contains("activity-recorded"), "{decision}");
+            assert!(switched["conversation_switch"].is_null());
+            // The prompt that showed the switch also started a turn there.
+            assert_eq!(switched["turn_state"]["phase"], "working");
+            let links = &switched["provider_continuity"]["links"];
+            assert_eq!(links[0]["kind"], "clear");
+            assert_eq!(links[0]["from_conversation"], THREAD);
+            assert_eq!(links[0]["to_conversation"], SWITCHED_THREAD);
+        } else {
+            assert!(!decision.contains("activity-recorded"), "{decision}");
+            assert_eq!(
+                switched["conversation_switch"]["reason"],
+                "conversation-identity-hidden"
+            );
+            assert!(switched["provider_continuity"].is_null());
+        }
     }
     type_line("/exit");
     let deadline = Instant::now() + Duration::from_secs(5);

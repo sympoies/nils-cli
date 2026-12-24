@@ -217,9 +217,26 @@ async fn a_subagent_or_temporary_thread_never_becomes_the_conversation() {
         session.resume(1, thread).await;
         session.assert_bound(OLD);
         assert_eq!(session.view()["conversation_switch"], Value::Null);
-        session.turn(2, OLD).await;
+        // A prompt that the user types there is no evidence for the bound
+        // thread.
+        session.turn(2, OTHER).await;
+        session.turn(3, OLD).await;
         session.assert_healthy().await;
     }
+}
+
+/// The TUI goes on in the thread that it showed before the failed `/resume`.
+#[tokio::test]
+async fn a_failed_resume_keeps_the_unfollowed_thread() {
+    let mut session = fixture();
+    session.add_owner();
+    session.resume(1, json!({"id": OTHER})).await;
+
+    session.refused_resume(2, "third-thread").await;
+
+    session.assert_conflict_shown();
+    session.turn(3, OTHER).await;
+    session.assert_healthy().await;
 }
 
 #[tokio::test]
