@@ -143,21 +143,16 @@ impl OldWorker {
     }
 
     fn settle(&self) -> bool {
-        let exited: Vec<_> = self.0.iter().filter(|tree| !live(&tree.root)).collect();
-        if exited.is_empty() {
-            // A front without children runs no worker process.
-            return self.0.is_empty();
+        // Nothing tells the worker from another child of the front. Only the
+        // exit of all of them proves that the worker ended.
+        if self.0.iter().any(|tree| live(&tree.root)) {
+            return false;
         }
-        let left: Vec<_> = exited
-            .iter()
-            .filter(|tree| tree.below.iter().any(live))
-            .collect();
-        match left.as_slice() {
-            [] => return true,
-            [worker] => end(&worker.below),
-            // Two children of the front left processes. Neither is proved to
-            // be the worker, because the front can have helpers.
-            _ => {}
+        if !self.0.iter().flat_map(|tree| &tree.below).any(live) {
+            return true;
+        }
+        if let [worker] = self.0.as_slice() {
+            end(&worker.below);
         }
         false
     }

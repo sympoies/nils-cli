@@ -22,7 +22,7 @@
 
 - Six new tests failed on the unfixed code with send-idle-unobservable or its
   wake and tracker equivalents. The test for late work during a reload failed
-  with a second, automatic prompt. All 207 agy tests pass after the fix with
+  with a second, automatic prompt. All 212 agy tests pass after the fix with
   retries off.
 
 ### Links

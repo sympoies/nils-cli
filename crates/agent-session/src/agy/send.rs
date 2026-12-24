@@ -25,7 +25,7 @@ const TEXT_LIMIT: usize = 32 * 1024;
 
 /// The reload limit, plus time to list the old worker's processes and to see
 /// them end.
-const REPLACE_LIMIT: Duration = Duration::from_secs(10);
+const READY_LIMIT: Duration = Duration::from_secs(10);
 
 pub(crate) fn text_fits(text: &str) -> bool {
     serde_json::to_string(text).is_ok_and(|encoded| encoded.len() <= TEXT_LIMIT)
@@ -129,19 +129,19 @@ async fn readiness_async(context: &CliContext, record: &SessionRecord) -> Option
     }
 }
 
-/// Replace a worker whose login expired. Every refusal wrote no prompt.
-pub(crate) fn replace_worker(
+/// Let the bridge reload for a changed login. Every refusal wrote no prompt.
+pub(crate) fn ready_worker(
     context: &CliContext,
     record: &SessionRecord,
 ) -> Result<(), SendRefusal> {
     runtime()?.block_on(async {
-        tokio::time::timeout(REPLACE_LIMIT, replace_worker_async(context, record))
+        tokio::time::timeout(READY_LIMIT, ready_worker_async(context, record))
             .await
             .unwrap_or(Err(SendRefusal::WorkerUnsettled))
     })
 }
 
-async fn replace_worker_async(
+async fn ready_worker_async(
     context: &CliContext,
     record: &SessionRecord,
 ) -> Result<(), SendRefusal> {
@@ -150,7 +150,7 @@ async fn replace_worker_async(
         binding,
         conversation_id,
     } = connect(context, record).await.map_err(unreachable)?;
-    let request = Request::ReplaceWorker {
+    let request = Request::ReadyWorker {
         binding,
         conversation_id,
     };

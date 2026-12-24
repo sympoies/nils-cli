@@ -516,7 +516,8 @@ impl Tracker {
 /// A request from control to the bridge loop, which alone writes to the child.
 pub(super) enum Command {
     Interrupt(Reply),
-    ReplaceWorker(oneshot::Sender<Result<(), SendRefusal>>),
+    /// Get the worker ready before a send claims its key.
+    ReadyWorker(oneshot::Sender<Result<(), SendRefusal>>),
     Send {
         text: String,
         reply: SendReply,

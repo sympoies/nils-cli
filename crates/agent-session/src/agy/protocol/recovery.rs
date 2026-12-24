@@ -81,7 +81,7 @@ fn cancel_recovery(command: Command) -> bool {
             let _ = reply.send(Err(SendRefusal::Busy));
             false
         }
-        Command::ReplaceWorker(reply) => {
+        Command::ReadyWorker(reply) => {
             let _ = reply.send(Err(SendRefusal::Busy));
             false
         }
