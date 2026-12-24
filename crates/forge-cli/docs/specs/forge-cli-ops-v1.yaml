@@ -188,9 +188,17 @@ global_flags:
   - name: --repo
     type: string  # provider-specific repository path
     default: derived-from-same-authority-remote
+  - name: --store-root
+    type: path
+    default: FORGE_CLI_LOCAL_STORE
+    validation: "used only by --provider local; with neither the flag nor a non-empty environment value, fail with local_store_unconfigured (UNAVAILABLE)"
   - name: --dry-run
     type: bool
     default: false
+  - name: --caller-site
+    type: string
+    default: FORGE_CALLER_SITE
+    validation: "1-64 bytes of [a-z0-9._:-]; an empty environment value counts as unset; otherwise fail with caller_site_invalid (DATA) before any provider call"
 
 provider_resolution:
   forced_provider_only: "an existing remote must expose a valid authority classified as that provider; mismatched or unclassified remotes fail closed; the provider default applies only when no remote URL exists"

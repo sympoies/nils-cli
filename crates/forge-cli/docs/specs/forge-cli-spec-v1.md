@@ -331,6 +331,11 @@ Global flags (every subcommand):
   `error.kind=repo_invalid`. Repository-independent commands such as `auth
   status` and personal `activity` commands do not reject an otherwise
   irrelevant repository shape.
+- `--store-root <path>` — root directory of the file-backed store used by
+  `--provider local`. It overrides `FORGE_CLI_LOCAL_STORE`. A local command
+  with neither set returns `UNAVAILABLE 69` with
+  `error.code=local_store_unconfigured`. The flag does not affect GitHub or
+  GitLab. See the [local provider contract](local-provider-contract-v1.md).
 - `--dry-run` — render the backend command that *would* run plus all
   validation checks, but do not invoke it. Output envelope carries the
   exact argv under `data.plan` for atomic commands or `data.actions[].plan`
@@ -341,6 +346,11 @@ Global flags (every subcommand):
   change can be shown, and emit `written=false` with the write and comment
   calls under `data.actions[].plan`; they never invoke those calls in dry-run
   mode.
+- `--caller-site <label>` — caller label recorded in identity audit records:
+  1-64 bytes of `[a-z0-9._:-]`. It overrides `FORGE_CALLER_SITE`, where an
+  empty value counts as unset. Any other value returns `DATA 65` with
+  `error.code=caller_site_invalid` before any provider call. See the
+  [identity audit contract](../../../nils-common/docs/specs/forge-identity-policy-v1.md#diagnostics-and-audit).
 
 Every backend subprocess is bound to the resolved authority for that call.
 `forge-cli` removes ambient `GH_HOST` and `GITLAB_HOST` from the child
