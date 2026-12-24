@@ -272,7 +272,7 @@ if [ "$1" = "list-sessions" ]; then
     while IFS="$(printf '\t')" read -r name session_id pane_id pane_pid; do
       target="$name"
       if ! target_was_killed; then
-        printf '%s\t%s\n' "$session_id" "$name"
+        printf '%s %s\n' "$session_id" "$name"
       fi
     done < "$AGENT_SESSION_FAKE_TMUX_LOG.identities"
   fi
