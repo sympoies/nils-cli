@@ -225,25 +225,117 @@ before sending the prompt. A changed expiry triggers `session/close` and
 new worker reads the renewed login. The bridge drains history and verifies
 the configured model and default mode before writing the prompt once.
 Access-only sends allow up to five additional seconds for this setup.
+The check and the reload run before the send claims its idempotency key, so a
+refusal here leaves the key free.
 
-After a correlated `agy_login_expired` failure, the bridge can reload once
-with a strictly newer access-only login that has more than 30 seconds
-remaining. It records the failed turn, then uses the same conversation and
-runtime for a fresh prompt asking agy to continue from recorded history
-and skip completed work. Setup replay stays outside the live turn. The
-bridge sends only the new prompt and applies the usual approval policy.
-A missing usable renewal or a second expiry ends automatic recovery.
+After a correlated `agy_login_expired` failure, the bridge records the
+failed turn at once. It can then reload once with a strictly newer
+access-only login that has more than 30 seconds remaining. agy fails a
+request with about 300 s of the login remaining, and the renewal authority
+renews only inside that last 300 s, so the pulled renewal lands after the
+failure: the bridge waits up to 360 s for it, the renewal window plus one 60
+s pull budget. Renewals observed after the failure reached the replica 34-52
+s later, inside that budget.
 
-Input stays busy during reload and the continuation. A guarded send gets a
-pre-write busy refusal, and a mailbox wake stays queued until the next
-proven idle. An interrupt accepted for the original turn suppresses
-recovery. An interrupt during reload lets setup finish and suppresses the
-continuation prompt. Once sent, the continuation uses normal cancellation.
+Once the newer login appears, the bridge uses the same conversation and
+runtime for a fresh prompt asking agy to continue from recorded history and
+skip completed work. Setup replay stays outside the live turn. The bridge
+sends only the new prompt and applies the usual approval policy. A second
+expiry ends automatic recovery.
 
-An outstanding ACP tool call keeps input admission closed even when the
-matched expiry is recorded. A command needs a correlated terminal tool
-update with an integer `rawOutput.exit_code` to establish process exit.
-The bridge tracks unconfirmed commands across turns on the current worker.
+The failed turn is on record before the wait starts, so it is kept when the
+provider exits or the session stops during the wait. The record does not
+open input: input stays busy during the wait, the reload and the
+continuation. A guarded send gets a pre-write busy refusal, and a mailbox
+wake stays queued until the next proven idle.
+
+An interrupt accepted for the original turn suppresses recovery. An
+interrupt during the wait ends it at once and sends no continuation. An
+interrupt during reload lets setup finish and suppresses the continuation
+prompt. Session stop and delete kill the runtime and are not delayed by the
+wait. Once sent, the continuation uses normal cancellation.
+
+A wait that ends without a newer usable login adds
+`last_turn.continuation_refused: "no_newer_login"` to that record. It
+changes nothing else, and it is not written once another turn has started.
+If the write fails, only the reason is missing and input still opens.
+Nothing continues automatically, and a later guarded send or mailbox wake
+works on a landed renewal through the ordinary idle path without a restart.
+
+A turn whose command lacks a correlated process exit is recorded immediately
+with `continuation_refused: "unconfirmed_command"`; waiting cannot produce
+the missing exit evidence.
+
+A matched expiry with an outstanding ACP tool call never continues
+automatically and never replays a prompt. The bridge records the failed turn
+and then needs a new worker. A tool update that arrives after a matched
+expiry, also while a recovery is pending, leads to the same state. The state
+is not idle: shell reservations and interrupts are refused as unavailable.
+
+The bridge reads provider output during the renewal wait. A late tool update
+or the end of the front process's output ends the wait at once. Other late
+output of the failed worker is ignored. A worker that exits while the front
+process keeps running gives no such signal, so the wait then runs to its limit.
+
+If the late update arrives before the response to `session/close`, the reload
+finishes but the continuation is not sent. The next send then needs no other
+login, only the proof below that the old worker has ended. Tool updates after
+that response are replayed history. The same holds for the reload of an idle
+bridge after a matched expiry: the send first waits for that proof.
+
+The next guarded send or mailbox wake asks the bridge to replace the worker
+before it claims its idempotency key:
+
+- With a strictly newer login that has more than 30 seconds remaining, the
+  bridge reloads as above and becomes idle. The send then claims its key and
+  writes its prompt once. An unchanged login
+  does not qualify, because agy rejects a login minutes before its recorded
+  expiry.
+- Without one the sender gets `agy-login-expired`. Nothing is written, and the
+  key stays free, so the same send or wake works once the login arrives.
+- If the old worker is not proved to have ended, or a late frame is only
+  partly received, the sender gets `agy-worker-unsettled` before any write.
+  The message was not sent and its key stays free, so a retry is safe
+  (`safe_to_retry: true`). The next send or wake checks again, and the state clears
+  when the old worker has exited and its commands have ended. If it persists,
+  a verified stop and a managed resume clear it.
+
+A command that the failed worker had started does not survive the
+replacement. Work it had already done stays done. Before `session/close` the
+bridge records the processes below each direct child of the agy front process
+with their start times. If there is one direct child, it is the worker. After
+it has exited, the bridge kills only the processes whose descent from it is
+proved: two process lists agree on every parent, and the start time matches
+again at the kill. This includes background processes that the worker still
+owned. Nothing is selected by name or command line.
+
+Nothing tells the worker from another direct child of the front process.
+With more than one, the bridge kills nothing, and the worker counts as ended
+only when all of them and the processes below them have exited. The send is
+refused if that is not the case after one second, or if a descent is not
+proved. A helper that keeps running beside the worker therefore keeps input
+refused. The send is also refused if the front process has no direct child:
+then no exit could prove that the worker ended.
+
+One live agy 1.6.4 session on Linux had the worker as its only direct child;
+macOS is unmeasured. A process that had detached from the worker before the
+record was made is not tracked, and neither is one that the worker starts
+between the record and its exit. Whether agy itself ends such a command is
+unmeasured.
+
+Tool calls that the old worker first reports before its end is proved also
+count as old ones. Updates for old tool calls are ignored after the
+replacement. They neither close input nor confirm the new prompt. A
+`tool_call` that starts a call under an old ID counts for the new worker. A
+stray response, a permission request outside a turn, a tool update without
+a call ID, or an update for another session still closes input for good. So
+does an open tool call or late work after any other terminal response. A session without an
+access-only login has no replaceable worker, so it also closes.
+
+Automatic continuation has a further condition. A command needs a
+correlated terminal tool update with an integer `rawOutput.exit_code` to
+establish process exit. The bridge tracks unconfirmed commands across turns
+on the current worker.
 Missing exit evidence or exhausted tracking capacity suppresses automatic
 replacement. After an otherwise idle turn, a later guarded send or mailbox
 wake can still replace the worker through the ordinary idle path. How
