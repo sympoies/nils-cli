@@ -3,8 +3,8 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `6ff16d08aeaa15e21b85211f622085b4c3cfe29224d3cf85b97d6449af979c8b`
-- Third-party crates (`source != null`): 481
+- Cargo.lock SHA256: `6636a66edf1ecd886093eded7fe9a7532d3bbaab96e560fcebc9da12e263056b`
+- Third-party crates (`source != null`): 483
 - Workspace crates (`source == null`, excluded below): 44
 
 ## Notes
@@ -17,7 +17,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 
 | License Expression | Crate Count |
 | --- | ---: |
-| MIT OR Apache-2.0 | 224 |
+| MIT OR Apache-2.0 | 226 |
 | MIT | 99 |
 | Apache-2.0 OR MIT | 41 |
 | Zlib OR Apache-2.0 OR MIT | 21 |
@@ -249,7 +249,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | kqueue-sys | 1.1.2 | MIT | crates.io |
 | kurbo | 0.13.1 | Apache-2.0 OR MIT | crates.io |
 | lazy_static | 1.5.0 | MIT OR Apache-2.0 | crates.io |
-| libc | 0.2.191 | MIT OR Apache-2.0 | crates.io |
+| libc | 0.2.192 | MIT OR Apache-2.0 | crates.io |
 | libgit2-sys | 0.19.0+2.0.0 | MIT OR Apache-2.0 | crates.io |
 | libm | 0.2.16 | MIT | crates.io |
 | libz-sys | 1.1.33 | MIT OR Apache-2.0 | crates.io |
@@ -268,10 +268,10 @@ This file documents third-party Rust crate licenses used by this workspace.
 | mime_guess | 2.0.5 | MIT | crates.io |
 | minijinja | 3.1.0 | Apache-2.0 | crates.io |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | crates.io |
-| mio | 1.2.1 | MIT | crates.io |
+| mio | 1.2.6 | MIT | crates.io |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 | crates.io |
 | nix | 0.31.3 | MIT | crates.io |
-| notify | 9.0.0 | CC0-1.0 | crates.io |
+| notify | 9.0.1 | CC0-1.0 | crates.io |
 | notify-types | 2.3.1 | MIT OR Apache-2.0 | crates.io |
 | nu-ansi-term | 0.50.3 | MIT | crates.io |
 | num | 0.4.3 | MIT OR Apache-2.0 | crates.io |
@@ -431,7 +431,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | tinystr | 0.8.3 | Unicode-3.0 | crates.io |
 | tinyvec | 1.11.0 | Zlib OR Apache-2.0 OR MIT | crates.io |
 | tinyvec_macros | 0.1.1 | MIT OR Apache-2.0 OR Zlib | crates.io |
-| tokio | 1.54.2 | MIT | crates.io |
+| tokio | 1.55.0 | MIT | crates.io |
 | tokio-macros | 2.7.0 | MIT | crates.io |
 | tokio-rustls | 0.26.4 | MIT OR Apache-2.0 | crates.io |
 | tokio-tungstenite | 0.29.0 | MIT | crates.io |
@@ -444,11 +444,11 @@ This file documents third-party Rust crate licenses used by this workspace.
 | tower-http | 0.6.11 | MIT | crates.io |
 | tower-layer | 0.3.3 | MIT | crates.io |
 | tower-service | 0.3.3 | MIT | crates.io |
-| tracing | 0.1.44 | MIT | crates.io |
-| tracing-attributes | 0.1.31 | MIT | crates.io |
+| tracing | 0.1.45 | MIT | crates.io |
+| tracing-attributes | 0.1.32 | MIT | crates.io |
 | tracing-core | 0.1.36 | MIT | crates.io |
 | tracing-log | 0.2.0 | MIT | crates.io |
-| tracing-subscriber | 0.3.23 | MIT | crates.io |
+| tracing-subscriber | 0.3.24 | MIT | crates.io |
 | try-lock | 0.2.5 | MIT | crates.io |
 | tungstenite | 0.29.0 | MIT OR Apache-2.0 | crates.io |
 | typed-arena | 2.0.2 | MIT | crates.io |
@@ -494,9 +494,11 @@ This file documents third-party Rust crate licenses used by this workspace.
 | windows-core | 0.62.2 | MIT OR Apache-2.0 | crates.io |
 | windows-implement | 0.60.2 | MIT OR Apache-2.0 | crates.io |
 | windows-interface | 0.59.3 | MIT OR Apache-2.0 | crates.io |
+| windows-link | 0.101.0 | MIT OR Apache-2.0 | crates.io |
 | windows-link | 0.2.1 | MIT OR Apache-2.0 | crates.io |
 | windows-result | 0.4.1 | MIT OR Apache-2.0 | crates.io |
 | windows-strings | 0.5.1 | MIT OR Apache-2.0 | crates.io |
+| windows-sys | 0.101.0 | MIT OR Apache-2.0 | crates.io |
 | windows-sys | 0.52.0 | MIT OR Apache-2.0 | crates.io |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 | crates.io |
 | windows-targets | 0.52.6 | MIT OR Apache-2.0 | crates.io |

@@ -3,8 +3,8 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `6ff16d08aeaa15e21b85211f622085b4c3cfe29224d3cf85b97d6449af979c8b`
-- Third-party crates (`source != null`): 481
+- Cargo.lock SHA256: `6636a66edf1ecd886093eded7fe9a7532d3bbaab96e560fcebc9da12e263056b`
+- Third-party crates (`source != null`): 483
 
 ## Notice Extraction Policy
 
@@ -1696,7 +1696,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### libc 0.2.191
+### libc 0.2.192
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -1865,7 +1865,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-MIT.md`
   - `LICENSE-ZLIB.md`
 
-### mio 1.2.1
+### mio 1.2.6
 
 - License: `MIT`
 - Source: `crates.io`
@@ -1890,7 +1890,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### notify 9.0.0
+### notify 9.0.1
 
 - License: `CC0-1.0`
 - Source: `crates.io`
@@ -3262,7 +3262,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-MIT.md`
   - `LICENSE-ZLIB.md`
 
-### tokio 1.54.2
+### tokio 1.55.0
 
 - License: `MIT`
 - Source: `crates.io`
@@ -3372,7 +3372,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### tracing 0.1.44
+### tracing 0.1.45
 
 - License: `MIT`
 - Source: `crates.io`
@@ -3380,7 +3380,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### tracing-attributes 0.1.31
+### tracing-attributes 0.1.32
 
 - License: `MIT`
 - Source: `crates.io`
@@ -3404,7 +3404,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### tracing-subscriber 0.3.23
+### tracing-subscriber 0.3.24
 
 - License: `MIT`
 - Source: `crates.io`
@@ -3805,6 +3805,15 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `license-mit`
   - `license-apache-2.0`
 
+### windows-link 0.101.0
+
+- License: `MIT OR Apache-2.0`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `license-mit`
+  - `license-apache-2.0`
+
 ### windows-link 0.2.1
 
 - License: `MIT OR Apache-2.0`
@@ -3824,6 +3833,15 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `license-apache-2.0`
 
 ### windows-strings 0.5.1
+
+- License: `MIT OR Apache-2.0`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `license-mit`
+  - `license-apache-2.0`
+
+### windows-sys 0.101.0
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
