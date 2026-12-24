@@ -4,8 +4,9 @@ use super::discover::{Ownership, discover};
 use super::repeated::{Repeated, Texts};
 use super::unchanged::Unchanged;
 use super::{Harness, NoticeParser, Owner, Owners, Parsed, Root, Row, Source, parse_source};
-use super::{VersionCounts, VersionRange};
+use super::{VersionCounts, VersionRange, WithoutRole};
 use crate::lock::IMPORT_WAIT;
+use crate::row::{UNASSIGNED, sanitize_role};
 use crate::writer::append_batch;
 use crate::{ArchiveConfig, Cls};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -51,8 +52,11 @@ pub struct Report {
     pub unowned: usize,
     /// Those of them that have several claims and no single owner.
     pub conflicting: usize,
-    /// Rows of those transcripts, keyed by `(harness, YYYY-MM)`.
+    /// Rows of those transcripts, keyed by `(harness, YYYY-MM)`, with the
+    /// prompts that the reader dropped because of their version.
     pub unowned_rows: BTreeMap<(String, String), usize>,
+    /// The conversations whose session has no role. Nothing of them is stored.
+    pub without_role: WithoutRole,
     /// Copied transcript rows whose origin session is not stated, or has no
     /// known or no single owner, and those that a fork copied. Also rows that
     /// two conversations hold, when nothing shows which one copied them.
@@ -149,10 +153,11 @@ fn run(
             owner.is_some_and(|owner| owner.session_id == *session)
         })
     };
-    let early = |row: &Row| {
+    let too_early = |ts: &str| {
         let since = options.since.as_deref();
-        since.is_some_and(|since| row.ts[..10] < *since)
+        since.is_some_and(|since| ts[..10] < *since)
     };
+    let early = |row: &Row| too_early(&row.ts);
     for (index, source) in sources.iter().enumerate() {
         if !selected(source) {
             continue;
@@ -176,6 +181,13 @@ fn run(
         };
         report.unattributed += parsed.unattributed;
         let owner = source.owner.as_ref();
+        let mut old_prompts = Vec::new();
+        if let Some(found) = &parsed.versions
+            && options.config.user
+        {
+            let prompts = found.old_prompts.iter();
+            old_prompts.extend(prompts.filter(|ts| !too_early(ts)).cloned());
+        }
         if let Some(found) = parsed.versions
             && owner.is_some_and(|owner| options.config.archives(&owner.role))
         {
@@ -194,6 +206,10 @@ fn run(
         let wanted = wanted.filter(|row| options.config.source_enabled(row));
         if source.owner.is_none() {
             let before = report.unowned_rows.values().sum::<usize>();
+            for ts in &old_prompts {
+                let key = (source.harness.name().to_string(), ts[..7].to_string());
+                *report.unowned_rows.entry(key).or_default() += 1;
+            }
             for row in wanted {
                 texts.add(&row, None);
                 if early(&row) {
@@ -209,12 +225,18 @@ fn run(
             }
             continue;
         }
+        if owner.is_some_and(|owner| sanitize_role(&owner.role) == UNASSIGNED) {
+            for ts in &old_prompts {
+                let without_role = &mut report.without_role;
+                without_role.add_old(source.harness, ts, &source.conversation);
+            }
+        }
         for mut row in wanted {
             row.capture = options.capture.into();
             let conversation = row.provider_session_id.as_deref().unwrap_or_default();
             match options.owners.of(source.harness, conversation) {
                 Ownership::Owned(owner) => {
-                    row.role = crate::row::sanitize_role(&owner.role);
+                    row.role = sanitize_role(&owner.role);
                     row.session_id = owner.session_id.clone();
                 }
                 // The transcript has an owner, so its own turns belong to it.
@@ -227,6 +249,9 @@ fn run(
             let archived = options.config.archives(&row.role);
             texts.add(&row, Some((&row.role, archived)));
             if !archived {
+                if row.role == UNASSIGNED && !early(&row) {
+                    report.without_role.add(&row);
+                }
                 continue;
             }
             let answer = row.cls == Cls::Final && !early(&row);

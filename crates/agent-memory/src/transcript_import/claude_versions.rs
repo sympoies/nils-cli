@@ -98,8 +98,10 @@ pub struct VersionCounts {
 }
 
 /// What the reader found in one transcript.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Versions {
     pub oldest: VersionRange,
     pub skipped: SkippedPrompts,
+    /// The time of each prompt that `skipped.old_version` counts.
+    pub old_prompts: Vec<String>,
 }

@@ -70,10 +70,12 @@ struct Final {
 }
 
 impl Rows {
-    /// Drops the rows of this file so far, and counts the prompts.
-    fn drop_copies(&mut self) -> usize {
+    /// Drops the rows of this file so far. The result has the time of each
+    /// prompt.
+    fn drop_copies(&mut self) -> Vec<String> {
         let copies = self.all.drain(self.file_start..);
-        copies.filter(|row| row.cls != Cls::Final).count()
+        let prompts = copies.filter(|row| row.cls != Cls::Final);
+        prompts.map(|row| row.ts).collect()
     }
 
     /// The same, but only the prompts of one turn.
@@ -104,6 +106,7 @@ pub(super) fn parse(
     let mut waiting: Option<(String, Input)> = None;
     let mut skipped = SkippedPrompts::default();
     let mut oldest = VersionRange::Unknown;
+    let mut old_prompts = Vec::new();
 
     let lines = files.iter().flat_map(|file| {
         let lines = file.lines().enumerate();
@@ -163,8 +166,11 @@ pub(super) fn parse(
         if copied || repeats {
             flush(&mut turn, build, &mut rows);
             let prompts = rows.drop_copies();
-            *reason += prompts;
-            *unattributed += prompts + std::mem::take(&mut commands);
+            *reason += prompts.len();
+            *unattributed += prompts.len() + std::mem::take(&mut commands);
+            if copied && !marked {
+                old_prompts.extend(prompts);
+            }
         }
         // Two inputs with one `promptId` and no answer between them: the first
         // one is a copy. The second can be the first own one.
@@ -192,6 +198,9 @@ pub(super) fn parse(
             let prompt = prompt.is_some() || queued_text(&row).is_some();
             *reason += usize::from(prompt);
             *unattributed += usize::from(prompt || command);
+            if prompt && !marked {
+                old_prompts.extend(super::normalize_ts(ts));
+            }
             continue;
         }
         commands += usize::from(command);
@@ -311,7 +320,12 @@ pub(super) fn parse(
     if build.keeps_last(turn.as_ref().is_some_and(|turn| turn.open)) {
         flush(&mut turn, build, &mut rows);
     }
-    (rows.all, Versions { oldest, skipped })
+    let versions = Versions {
+        oldest,
+        skipped,
+        old_prompts,
+    };
+    (rows.all, versions)
 }
 
 fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Rows) {

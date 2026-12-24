@@ -234,14 +234,23 @@ the session records name. It never changes a provider file.
 - The role and the session id come from the session record that owns the
   conversation, including one that a clear replaced. For a deleted session they
   come from the history entry that names the exact conversation. A session whose
-  role is not on the list is skipped and not counted. A transcript with no owner
-  is counted as unowned and skipped. So is one with owners in different roles or
+  role is not on the list is skipped and not counted. One without a role is
+  skipped too, and `without_role` counts it. A transcript with no owner is
+  counted as unowned and skipped. So is one with owners in different roles or
   with several history entries, which `conflicting_transcripts` also counts.
 - `--since` is an inclusive UTC date. `--dry-run` counts rows and writes nothing.
 - The result counts rows as `written`, `skipped` (already in the archive) and
-  `unowned` for each role, harness and month. `unowned_transcripts` counts
+  `unowned` for each role, harness and month. `unowned` includes the prompts of
+  Claude Code versions of which no row is stored. `unowned_transcripts` counts
   files by conversation. The [source switches](../agent-memory/docs/specs/conversation-archive-v1.md#switches)
   apply, and rows of a disabled source are not counted.
+- `without_role` counts the transcripts and prompts of sessions whose record or
+  history entry has no role, in total and in `counts` by harness and month.
+  Nothing of them is stored. Such a session can be one that should be in the
+  archive, so read this count before an import. `old_version_prompts` counts
+  prompts of Claude Code versions before 2.1.250, which would not be stored with
+  a role either. A transcript counts in each month in which it has a turn, and
+  once in the total.
 - `answers_without_prompt` counts answers whose turn has no prompt. A command
   causes a few of them; many can mean that a provider changed its transcript
   format.
@@ -295,7 +304,8 @@ before the `archive import` of that host is approved and done.
   session stopped before that, the last text is stored with `incomplete: true`.
 - `--session` reads only the transcripts of one session. `--changed` skips
   transcripts that have not changed since the last run with this option, which
-  `unchanged` counts. The daemon uses it. It always reads two transcripts that
+  `unchanged` counts. The other counts, such as `without_role`, are only about
+  the transcripts that the run reads. The daemon uses `--changed`. It always reads two transcripts that
   hold the same rows without a mark, so that these rows stay unstored.
   `--session` does not read the other transcript and stores such rows.
 - A text of two roles stays held back in every run, once a run without

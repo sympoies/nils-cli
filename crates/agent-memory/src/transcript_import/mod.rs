@@ -13,6 +13,7 @@ mod discover;
 mod repeated;
 mod store;
 mod unchanged;
+mod without_role;
 
 use std::path::PathBuf;
 
@@ -21,6 +22,7 @@ pub use agy::user_request;
 pub use claude_versions::{SkippedPrompts, VersionCounts, VersionRange};
 pub use discover::{Owners, Root};
 pub use store::{Counts, ImportOptions, Incomplete, Report, import, import_roots};
+pub use without_role::{WithoutRole, WithoutRoleMonth};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Harness {

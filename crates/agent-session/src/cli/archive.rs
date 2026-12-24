@@ -4,6 +4,7 @@
 
 mod last_turn;
 mod reconcile;
+mod without_role;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -317,6 +318,7 @@ fn view(report: &Report) -> Value {
         "unowned": report.unowned_rows.values().sum::<usize>(),
         "unowned_transcripts": report.unowned,
         "conflicting_transcripts": report.conflicting,
+        "without_role": without_role::view(&report.without_role),
         "unattributed": report.unattributed,
         "answers_without_prompt": report.answers_without_prompt,
         "compressed_rollouts": report.compressed_rollouts,
@@ -356,6 +358,7 @@ fn import_text(value: &Value) -> String {
         value["answers_without_prompt"],
         value["compressed_rollouts"]
     ));
+    text.push_str(&without_role::text(&value["without_role"]));
     text.push_str(&format!(
         "held back because another role has the same text: same time {}, other time {}\n",
         value["same_text_same_time"], value["same_text_other_time"]

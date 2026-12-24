@@ -386,6 +386,11 @@ roles = ["role-a", "role-b"]
 - Import and reconcile use the role that the session record or the history entry
   has now, for all turns of the session. A copied turn follows the session that
   ran it.
+- Import and reconcile count the transcripts and prompts of sessions that have no
+  role, by harness and month, because their missing role can be a mistake. They
+  include the prompts of Claude Code versions of which no row is stored. A
+  session with a role that is not on the list is not counted. The counts hold no
+  conversation text.
 - When a role leaves the list, its rows stay in the archive and new turns are
   not stored. Its rows in the spool wait there, as for a disabled source.
 - When a role joins the list, reconcile also adds the earlier turns of its

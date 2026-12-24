@@ -10,6 +10,8 @@
   counts them, and counts the skipped prompts of each version range by reason.
 - Import and reconcile read the rollouts of archived Codex threads, and count
   compressed rollouts, which they do not read.
+- Import and reconcile count the conversations of sessions without a role, which
+  they do not store.
 
 ### Why / context
 
