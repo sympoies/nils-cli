@@ -289,9 +289,19 @@ mismatched nickname is `claude-account-broker-invalid-response`.
   switch reissued while idle applies synchronously. A stopped session retains the intent for its next
   explicit resume. Queued intents expose a path-free `next.blocking_reason`: `turn_busy`,
   `turn_needs_input`, `turn_starting`, `turn_state_unavailable`, `session_stopped`,
-  `session_status_unknown`, or `self_restart_deferred`. A daemon preflight refusal records the broker's
+  `session_status_unknown`, `self_restart_deferred`, `input_unacknowledged`, or
+  `background_tasks_running`. A daemon preflight refusal records the broker's
   cause code there; a refused stop records its error code. The intent and revision remain queued for
   retry, and nothing relaunches until preflight and verified stop succeed.
+
+  A restart drops work that `waiting` does not show, so two reasons hold an idle switch:
+
+  - `input_unacknowledged`: agent-session delivered input to this runtime and no newer turn has started. It
+    holds for at most 15 seconds after the delivery, because some input never starts a turn. Text typed
+    directly in an attached terminal is not tracked.
+  - `background_tasks_running`: the last completed turn's final Stop reported background tasks
+    (`last_turn.background_tasks_present`). Claude handles a finished task in a later Stop, which clears it. A
+    failed turn, such as one that hit a usage limit, does not hold the switch.
 
   Repeated broker or stop refusals retry at most once every 30 seconds for an unchanged intent and
   runtime, with a warning only when the refusal reason changes. A new intent revision, changed turn-state

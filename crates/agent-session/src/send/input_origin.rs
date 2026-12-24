@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 
 const WINDOW: u64 = 300;
 const CAP: usize = 128;
+/// How long delivered input may stay unreported before it stops counting as
+/// pending. Claude normally reports a prompt within a second.
+const ACKNOWLEDGEMENT_WINDOW: u64 = 15;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -25,6 +28,9 @@ pub(crate) struct Entry {
     incarnation: String,
     hash: String,
     timestamp: u64,
+    /// The provider's latest turn when the input was delivered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn: Option<String>,
 }
 pub(crate) fn digest(text: &[u8]) -> String {
     Sha256::digest(text)
@@ -74,10 +80,22 @@ impl Store {
             .map_err(io::Error::other)?;
         Ok(result)
     }
+    #[cfg(test)]
     pub(crate) fn record(
         &self,
         session: &str,
         incarnation: &str,
+        bytes: &[u8],
+        kind: Kind,
+        now: u64,
+    ) -> io::Result<()> {
+        self.record_after(session, incarnation, None, bytes, kind, now)
+    }
+    fn record_after(
+        &self,
+        session: &str,
+        incarnation: &str,
+        turn: Option<String>,
         bytes: &[u8],
         kind: Kind,
         now: u64,
@@ -89,8 +107,18 @@ impl Store {
                 incarnation: incarnation.into(),
                 hash: digest(bytes),
                 timestamp: now,
+                turn,
             })
         })
+    }
+    fn latest(&self, session: &str, incarnation: &str) -> Option<Entry> {
+        let path = self
+            .root
+            .join(format!("{}.json", digest(session.as_bytes())));
+        let entries: Vec<Entry> = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        entries
+            .into_iter()
+            .rfind(|entry| entry.incarnation == incarnation)
     }
     pub(crate) fn consume_hash(
         &self,
@@ -164,15 +192,42 @@ pub(crate) fn record(
     let Some(runtime) = record.runtime.as_ref() else {
         return Ok(());
     };
+    let turn = crate::activity::state_for_view(context, record).and_then(|state| {
+        match state.current_turn {
+            Some(turn) => turn.provider_turn_id,
+            None => state.last_turn.and_then(|turn| turn.provider_turn_id),
+        }
+    });
     Store::new(&context.state_dir.join("input-origin"))
-        .record(
+        .record_after(
             &record.id,
             &runtime.launch_id,
+            turn,
             text.as_bytes(),
             kind,
             crate::coordination::now_epoch().max(0) as u64,
         )
         .map_err(|_| error())
+}
+/// Whether input delivered to this runtime has not started a turn yet, given
+/// the provider's latest turn. Input that never starts one, such as a local
+/// command, stops counting after `ACKNOWLEDGEMENT_WINDOW`.
+pub(crate) fn unacknowledged(
+    context: &crate::CliContext,
+    record: &crate::SessionRecord,
+    latest_turn: Option<&str>,
+    now: jiff::Timestamp,
+) -> bool {
+    let Some(runtime) = record.runtime.as_ref() else {
+        return false;
+    };
+    let now = u64::try_from(now.as_second()).unwrap_or_default();
+    Store::new(&context.state_dir.join("input-origin"))
+        .latest(&record.id, &runtime.launch_id)
+        .is_some_and(|entry| {
+            entry.turn.as_deref() == latest_turn
+                && now.saturating_sub(entry.timestamp) <= ACKNOWLEDGEMENT_WINDOW
+        })
 }
 pub(crate) fn run(context: &crate::CliContext, args: Args) -> i32 {
     let Command::Classify(args) = args.command;

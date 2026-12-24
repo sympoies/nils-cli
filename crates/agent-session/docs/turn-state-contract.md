@@ -586,6 +586,10 @@ Source kinds are `provider_hook`, `console_observation`,
 `terminal_heuristic`, and `runtime`. Last-turn outcomes are `completed`,
 `interrupted`, `failed`, `operator_reconciled`, and `unknown`.
 
+`last_turn.background_tasks_present: true` means the newest Claude Stop of that
+turn reported background tasks. A later Stop without them or a new runtime
+removes it. `idle_prompt` completes the turn while such tasks still run.
+
 `pending_count` is the only client-visible attention correlation summary. Only
 runtime-scoped projections of provider session/turn identifiers may be exposed.
 Provider request ids and the active runtime id remain protected in local
