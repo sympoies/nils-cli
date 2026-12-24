@@ -31,6 +31,13 @@ pub(super) struct Payload {
 }
 
 impl Payload {
+    pub(super) fn shell(text: &str) -> Self {
+        Self {
+            fingerprint: format!("shell:{}", digest(&text)),
+            boundary: None,
+        }
+    }
+
     pub(super) fn new(text: &str, require_idle: bool, boundary: Option<&str>) -> Self {
         let fingerprint = match boundary {
             Some(token) => digest(&("idle_boundary", text, require_idle, token)),
@@ -352,6 +359,18 @@ pub(super) fn finish_at(
     }
     let temporary = claim_path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let write = || -> io::Result<()> {
+        if result.receipt.outcome == super::Outcome::Refused
+            && result
+                .receipt
+                .composer_cleanup
+                .as_ref()
+                .is_some_and(|cleanup| !cleanup.restored())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "refused prompt has unresolved composer cleanup",
+            ));
+        }
         let mut file = OpenOptions::new()
             .create_new(true)
             .write(true)

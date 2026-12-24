@@ -102,7 +102,7 @@ Each crate is either a standalone CLI binary, a multi-binary crate, or a shared 
   sync, and literal search over `docs/devlog` or `docs/source/devlog`.
 - [crates/agent-runtime](crates/agent-runtime): Runtime-kit tooling binary (`agent-runtime`) for render, install, doctor,
   audit-drift, runtime state maintenance, skill listing, and PR/MR body rendering.
-- [crates/agent-memory](crates/agent-memory) provides transcript readers and a backfill importer for the conversation archive.
+- [crates/agent-memory](crates/agent-memory) owns the conversation archive writer, reader, monthly close and transcript importer.
 - [crates/agent-out](crates/agent-out): Canonical `$AGENT_HOME/out/` path generator and layout auditor for agent workflow artifacts.
 - [crates/agent-session](crates/agent-session): tmux-backed Codex, Claude Code,
   and Antigravity CLI session launcher with lifecycle controls, coordination,

@@ -22,6 +22,8 @@ mod auth_accounts;
 mod auth_generation;
 #[path = "integration/auth_profiles.rs"]
 mod auth_profiles;
+#[path = "integration/auth_remote_tty.rs"]
+mod auth_remote_tty;
 #[path = "integration/auth_reset_rate_limits.rs"]
 mod auth_reset_rate_limits;
 #[path = "integration/completion_contract.rs"]

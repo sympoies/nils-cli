@@ -7,10 +7,10 @@
 //! token material.
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use jiff::Timestamp;
+use serde::Deserialize;
 
 use crate::{CliError, SessionRecord, runtime_extra_string};
 
@@ -93,37 +93,38 @@ pub(super) fn home_in(
     if !is_real_dir || caller_home.and_then(|h| h.canonicalize().ok()) == Some(real) {
         return Err(unusable());
     }
-    let token = home.join(TOKEN_FILE);
-    let metadata = fs::symlink_metadata(&token).map_err(|_| unusable())?;
-    // SAFETY: geteuid has no preconditions.
-    let user = unsafe { libc::geteuid() };
-    if !metadata.is_file() || metadata.mode() & 0o077 != 0 || metadata.uid() != user {
-        return Err(unusable());
-    }
-    let value: Value = serde_json::from_slice(&fs::read(&token).map_err(|_| unusable())?)
-        .map_err(|_| unusable())?;
-    let token = &value["token"];
-    let has = |key: &str| token[key].as_str().is_some_and(|s| !s.is_empty());
-    let unexpired = token["expiry"]
-        .as_str()
-        .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-        .is_some_and(|expiry| expiry > jiff::Timestamp::now());
-    // A refresh token would let the isolated launch renew and diverge from
-    // the authority, so only an access-only login is admitted.
-    if !has("access_token")
-        || token.get("refresh_token").is_some_and(|v| !v.is_null())
-        || !unexpired
-    {
+    if !access_expiry(&home).is_some_and(|expiry| expiry > Timestamp::now()) {
         return Err(unusable());
     }
     Ok(home)
+}
+
+/// Retain only the expiry. Renewable logins remain provider-managed.
+pub(super) fn access_expiry(home: &Path) -> Option<Timestamp> {
+    #[derive(Deserialize)]
+    struct Login<'a> {
+        #[serde(borrow)]
+        token: Token<'a>,
+    }
+    #[derive(Deserialize)]
+    struct Token<'a> {
+        access_token: &'a str,
+        refresh_token: Option<serde::de::IgnoredAny>,
+        expiry: &'a str,
+    }
+    let bytes = crate::coordination::read_private_file(&home.join(TOKEN_FILE), 64 * 1024).ok()?;
+    let Login { token } = serde_json::from_slice(&bytes).ok()?;
+    if token.refresh_token.is_some() || token.access_token.is_empty() {
+        return None;
+    }
+    token.expiry.parse().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::os::unix::fs::PermissionsExt;
 
     fn install(root: &Path, name: &str, token: Value) -> PathBuf {

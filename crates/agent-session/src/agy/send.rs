@@ -48,6 +48,7 @@ impl Confirmation {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SendRefusal {
     Busy,
+    LoginExpired,
     TargetChanged,
     Unavailable,
     NoProviderWork,
@@ -90,7 +91,7 @@ pub(crate) fn readiness(context: &CliContext, record: &SessionRecord) -> Readine
     });
     match view {
         Some(View::Idle) => Readiness::Idle,
-        Some(View::Active) => Readiness::Busy,
+        Some(View::Active | View::Reserved) => Readiness::Busy,
         Some(View::Closed) | None => Readiness::Unobservable,
     }
 }

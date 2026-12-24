@@ -210,13 +210,45 @@ Requests outside the [approval policy](#approval-policy) receive a one-time
 rejection or cancellation.
 [ACP tool calls and permissions](https://agentclientprotocol.com/protocol/v1/tool-calls).
 
-agy owns its authentication. The integration never reads, copies or logs agy
-credentials or account state, including token files, account files and
-credential-bearing environment values. Take account identity only from a
-verified, read-only agy CLI authentication-status surface, projecting the
-minimum identity needed for the binding. The authentication-status surface
-remains unverified. If unavailable, leave account identity unknown and refuse
-operations that require verified account identity.
+agy owns authentication. For an access-only login, the launcher checks the
+owner-private login file and keeps only the expiry in memory. It never
+copies a credential into a session record or log. Login renewal remains
+external. The expiry does not establish account identity.
+
+Access-only launches additionally require `agy acp --process-per-session`.
+In agy 1.6.2 each worker keeps the login it loaded at startup. Before a
+guarded send or mailbox wake, an idle bridge checks the login again. An
+expired login or one with at most 30 seconds left yields `agy-login-expired`
+before sending the prompt. A changed expiry triggers `session/close` and
+`session/load` for the exact conversation on the same ACP connection. The
+new worker reads the renewed login. The bridge drains history and verifies
+the configured model and default mode before writing the prompt once.
+Access-only sends allow up to five additional seconds for this setup.
+
+After a correlated `agy_login_expired` failure, the bridge can reload once
+with a strictly newer access-only login that has more than 30 seconds
+remaining. It records the failed turn, then uses the same conversation and
+runtime for a fresh prompt asking agy to continue from recorded history
+and skip completed work. Setup replay stays outside the live turn. The
+bridge sends only the new prompt and applies the usual approval policy.
+A missing usable renewal or a second expiry ends automatic recovery.
+
+Input stays busy during reload and the continuation. A guarded send gets a
+pre-write busy refusal, and a mailbox wake stays queued until the next
+proven idle. An interrupt accepted for the original turn suppresses
+recovery. An interrupt during reload lets setup finish and suppresses the
+continuation prompt. Once sent, the continuation uses normal cancellation.
+
+An outstanding ACP tool call keeps input admission closed even when the
+matched expiry is recorded. A command needs a correlated terminal tool
+update with an integer `rawOutput.exit_code` to establish process exit.
+The bridge tracks unconfirmed commands across turns on the current worker.
+Missing exit evidence or exhausted tracking capacity suppresses automatic
+replacement. After an otherwise idle turn, a later guarded send or mailbox
+wake can still replace the worker through the ordinary idle path. How
+often agy omits an exit code for a foreground command is unmeasured. A
+turn with such a command is ineligible for automatic continuation.
+[ACP capability inventory, rows 5 and 10](agy-capability-inventory.md#inventory).
 
 Reuse [send](../../src/send.rs), the common part of
 [guarded admission](../../src/send_guard.rs), and the existing attempt receipts
@@ -244,8 +276,13 @@ A pre-write refusal leaves the claim reusable. A write without evidence keeps th
 consumed claim and reports `send-native-unconfirmed` on timeout or lost
 confirmation. When a correlated terminal response arrives without provider
 work the result is `agy-no-provider-work`. An echo of the user's text, an
-empty text chunk and a stop reason alone cannot confirm submission. The
-activity journal can still show a completed turn with zero denials.
+empty text chunk and a stop reason alone cannot confirm submission. agy
+1.6.2 can also emit an expired-login executor error as assistant text and
+then return `end_turn`. The bridge records a failed turn even if earlier
+work already confirmed submission. An error-only turn reports
+`agy-no-provider-work` and keeps the claim. The sender gets this result
+even when the bridge then continues the turn with a newer login, so inspect
+the recipient before sending the task again.
 
 Route wakes from [mailbox dispatch](../../src/serve/terminal_notification/mailbox_dispatch.rs)
 through the same guarded ACP send. Reuse recipient-incarnation checks,
@@ -305,26 +342,43 @@ outside the child environment.
 ### Command approval
 
 During the bound conversation's active turn the bridge approves an `execute`
-request by its single `allow_once` option when the request is understood.
-The [observed execute request](agy-capability-inventory.md) has a string
+request by its single `allow_once` option when the request is understood. The
+[observed execute request](agy-capability-inventory.md) has a string
 `CommandLine` and two metadata fields in `rawInput`. The bridge accepts
-optional `WaitMsBeforeAsync` (nonnegative integer milliseconds) and
-`toolSummary` (string). An optional `Cwd` must be an absolute path string
+optional `WaitMsBeforeAsync` (nonnegative integer milliseconds),
+`NotificationTimeoutSeconds` (nonnegative integer) and `toolSummary` (string).
+agy 1.6.2 adds `NotificationTimeoutSeconds` to a command it expects to run for
+long, such as a test suite. An optional `Cwd` must be an absolute path string
 that resolves inside the workspace or the session's private temporary
-directory. An `args` copy, if present, equals `rawInput`. A missing, empty,
-NUL-bearing or over-8-KiB `CommandLine`, unknown keys, wrong types and
-invalid directories are refused. Approved commands are provider work, not
-denials. Everything else is rejected and counted in
-`restricted_denial_count`.
+directory.
+
+agy 1.6.2 lists one more optional command field, `IsDaemon` (boolean), and
+sends it when it is asked for a background process. It stays refused
+([#5113](https://github.com/sympoies/nils-cli/issues/5113)).
+
+An `args` copy, if present, equals `rawInput`. A missing, empty, NUL-bearing or
+over-8-KiB `CommandLine`, unknown keys, wrong types and invalid directories are
+refused. Approved commands are provider work, not denials. Everything else is
+rejected and counted in `restricted_denial_count`.
 
 ### Audit record
 
 Every decision (approve or deny) appends one JSON line to a private file next
-to the bridge socket: timestamp, session id, decision, reason code, tool kind,
-and the SHA-256 of the command line. The command text itself is never
-recorded because it may carry arguments the operator did not intend to
-retain. The policy exists before the ACP handshake, so a permission request
-during session setup is rejected and recorded as reason `setup`.
+to the bridge socket: timestamp, session id, decision, reason code, refused
+field, tool kind, and the SHA-256 of the command line. When a request other
+than `edit`, `delete` or `move` is refused because of an input field,
+`refused_field` is the name of that field, never its value. A name that is not
+1 to 64 ASCII letters, digits or `_` is recorded as `invalid-name`. In every
+other row it is null. The command text itself is never recorded because it may
+carry arguments the operator did not intend to retain. The policy exists before
+the ACP handshake, so a permission request during session setup is rejected and
+recorded as reason `setup`.
+
+The last denial in this file is shown as `last_denial` in
+`agent-session list --format json` and `glance`, and as one line in the text
+form of `glance`. It has `at` (time), `reason` and, when known, `kind` (tool
+kind) and `refused_field`. It never holds command text, paths or file content.
+A later approval does not clear it.
 
 ### Write approvals
 
@@ -338,7 +392,9 @@ request's single `allow_once` option only when all of these hold:
 
 - `rawInput` has a string `Path`. For an `edit`, `write_file` also requires
   string `Content` and permits boolean `Overwrite`, while `edit_file` requires
-  both string `Target` and string `Replacement`. Other kinds use only `Path`.
+  either string `Target` and string `Replacement`, or a non-empty `Edits`
+  list whose items have exactly those two strings. Other kinds use only
+  `Path`.
   Extra keys are refused. An `args` copy, if present, equals `rawInput`.
 - Each `content` item is a diff with a string `path` and `newText`.
   Optional `oldText` is a string or null.
@@ -365,10 +421,13 @@ Observed with agy 1.5.32 in mode `plan`: the first turn writes its plan into
 agy's own state without a permission request. Once the plan is accepted, the
 `write_file` (`{Path, Content}`) and `edit_file` (`{Path, Target,
 Replacement}`) tools ask for kind `edit` with options `allow_once` and
-`reject_once`. agy offers no file delete or move tool; such work goes
-through `execute`. The resolution is checked when the request arrives.
-A link that a concurrent command creates afterwards is the same trust
-boundary as the `.agents/` snapshot below.
+`reject_once`. For several edits in one `edit_file` call, agy 1.6.2 in mode
+`default` sends `{Path, Edits: [{Target, Replacement}]}`, one location and one
+`content` diff per edit. One path outside the roots refuses the whole call. agy
+offers no file delete or move tool; such work goes through `execute`. The
+resolution is checked when the request arrives. A link that a concurrent
+command creates afterwards is the same trust boundary as the `.agents/`
+snapshot below.
 
 ### `.agents/` workspaces
 
@@ -401,6 +460,17 @@ operator rule is to restart the session after such a change; the bridge does
 not re-scan per prompt. Names are compared exactly, so a case variant on a
 case-insensitive filesystem is not recognised, and the temporary-directory
 root is lexical and trusts the session's private `TMPDIR`.
+
+## Owner shell execution
+
+A running managed session advertises `agy_shell_v1` in its session capabilities.
+[The dedicated shell route](serve-prompt-v1.md#managed-agy-shell-execution)
+requires an explicit keyed owner request. The daemon runs the command locally.
+The bridge verifies the launch, conversation, processes and workspace identity,
+then reserves its idle state on a private control connection. The same mutex
+admits a prompt or wake. Dropping the connection releases the reservation.
+A closed bridge stays closed. ACP processing continues during execution.
+No shell input enters ACP, the pane, model accounting or provider approvals.
 
 ## Activity, completion and interrupt
 

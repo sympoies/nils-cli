@@ -1173,6 +1173,7 @@ fn provider_not_ready_detail(detail: &str) -> Option<String> {
             | "notice-attachment-unobservable"
             | "notice-coordination-unobservable"
             | "agy-bridge-unavailable"
+            | "agy-login-expired"
             | "mailbox-notice-not-ready"
             | "send-identity-mismatch"
             | "send-identity-unobservable"

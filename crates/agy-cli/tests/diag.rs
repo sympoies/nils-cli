@@ -28,6 +28,7 @@ case "$1" in
   usage)
     token=$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" 2>/dev/null)
     printf '%s %s\n' "$HOME" "$token" >> "$FAKE_LOG"
+    sleep "${FAKE_DELAY:-0}"
     case "$token" in
       ""|*fail*) echo "Please sign in" >&2; exit 1 ;;
     esac
@@ -86,8 +87,14 @@ esac
     }
 
     fn diag(&self, email: &str) -> (i32, Value, String, String) {
+        self.diag_after("0", email)
+    }
+
+    /// `diag` with an agy that answers a usage read after `delay` seconds.
+    fn diag_after(&self, delay: &str, email: &str) -> (i32, Value, String, String) {
         let out = self
             .cmd(email)
+            .env("FAKE_DELAY", delay)
             .args(["diag", "rate-limits", "--all", "--format", "json"])
             .output()
             .unwrap();
@@ -193,6 +200,40 @@ fn one_failing_profile_does_not_hide_the_other() {
     assert_eq!(value["results"][1]["ok"], false);
     assert_eq!(value["results"][1]["error"]["code"], "logged-out");
     assert_eq!(value["results"][1]["windows"], Value::Null);
+}
+
+#[test]
+fn a_slow_provider_is_read_for_every_profile() {
+    let env = Env::new();
+    two_profiles(&env);
+    fs::write(env.token(), TOKEN_A).unwrap();
+    let (code, value, _, _) = env.diag_after("5", "a@example.invalid");
+    assert_eq!((code, &value["ok"]), (0, &Value::Bool(true)), "{value}");
+    assert_eq!(names(&value), ["alpha", "bravo"]);
+}
+
+/// More profiles than parallel reads: the reads that wait share the same limit.
+#[test]
+fn a_silent_provider_ends_within_the_limit_of_the_caller() {
+    let env = Env::new();
+    for n in 0..18 {
+        env.save(
+            &format!("profile-{n:02}"),
+            &format!("synthetic-token-{n}"),
+            &format!("p{n}@example.invalid"),
+        );
+    }
+    let started = std::time::Instant::now();
+    let (code, value, _, _) = env.diag_after("60", "p17@example.invalid");
+    // agent-session stops waiting for this command after 30 seconds.
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    assert_eq!(code, 1);
+    let results = value["results"].as_array().unwrap();
+    assert_eq!(results.len(), 18);
+    for result in results {
+        assert_eq!(result["error"]["code"], "upstream-timeout", "{result}");
+        assert_eq!(result["reason_code"], "timeout");
+    }
 }
 
 #[test]

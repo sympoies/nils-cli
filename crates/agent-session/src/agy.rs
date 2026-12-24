@@ -11,6 +11,8 @@ mod approval;
 mod approval_tests;
 mod config;
 mod control;
+mod last_denial;
+pub(crate) use last_denial::LastDenial;
 mod launch;
 mod launch_probe;
 #[cfg(test)]
@@ -31,6 +33,7 @@ mod send;
 #[cfg(test)]
 pub(crate) mod send_tests;
 mod settings;
+pub(crate) mod shell;
 #[cfg(test)]
 mod tests;
 mod turn;
@@ -69,6 +72,7 @@ const CREDITS_KEY: &str = "agy_acp_credits";
 const CREDITS_DISABLED: &str = "disabled";
 const PROCESS_KEY: &str = "agy_acp_processes";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+const RELOAD_TIMEOUT: Duration = Duration::from_secs(5);
 /// Deadline for the `agy models` listing probe that admits a configured model.
 const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 /// Output cap for the `agy models` listing probe.
@@ -157,22 +161,27 @@ fn installed_version(path: &Path, cwd: &Path, home: &Path) -> Result<String, Cli
     }
 }
 
-/// The launch runs `acp --stdio`; refuse an agy whose `acp` help does not
-/// list the flag. agy prints help on stderr.
+/// Check the flags needed by this login for both preview and launch.
+/// agy prints help on stderr.
 fn check_launch_flag(path: &Path, cwd: &Path, home: &Path) -> Result<(), CliError> {
     let mut command = child_command(path, cwd, home);
     command.args(["acp", "--help"]);
     let output =
         crate::run_output_with_timeout_and_strict_cap(command, Duration::from_secs(3), 64 * 1024)
             .map_err(|_| launch::flags_unverified())?;
-    let lists_flag = [&output.stdout, &output.stderr].iter().any(|stream| {
-        String::from_utf8_lossy(stream).lines().any(|line| {
-            line.split_whitespace()
-                .next()
-                .is_some_and(|word| word == launch::LAUNCH_FLAG)
+    let lists_flag = |flag| {
+        [&output.stdout, &output.stderr].iter().any(|stream| {
+            String::from_utf8_lossy(stream).lines().any(|line| {
+                line.split_whitespace()
+                    .next()
+                    .is_some_and(|word| word == flag)
+            })
         })
-    });
-    if lists_flag && output.status.success() {
+    };
+    if output.status.success()
+        && lists_flag(launch::LAUNCH_FLAG)
+        && (account::access_expiry(home).is_none() || lists_flag("--process-per-session"))
+    {
         Ok(())
     } else {
         Err(launch::flags_unverified())
@@ -362,7 +371,8 @@ pub(super) fn run_bridge(context: &CliContext, id: &str) -> i32 {
                         .map(|runtime| runtime.launch_id.as_str())
                 && let Ok(path) = refusal_path(context, &record)
             {
-                let _ = crate::write_private_file(&path, error.code().as_bytes());
+                let _ =
+                    crate::write_private_file(&path, protocol::refusal_record(&error).as_bytes());
             }
             crate::render_error("agy-acp-bridge", crate::OutputFormat::Text, error)
         }
@@ -447,7 +457,13 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
             crate::coordination::CAPABILITY_ENV,
             crate::coordination::capability_path(context, &record.id, &binding.launch_id),
         );
+    let model = crate::runtime_extra_string(&record, MODEL_KEY);
+    let login =
+        protocol::Login::at_launch(context, home, &record.cwd, model, bound(&record).is_some())?;
     provider.args(["acp", launch::LAUNCH_FLAG]);
+    if login.is_some() {
+        provider.arg("--process-per-session");
+    }
     let mut child = tokio::process::Command::from(provider)
         .current_dir(&record.cwd)
         .stdin(Stdio::piped())
@@ -475,8 +491,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         // Install the bound approval policy before ACP setup so setup
         // requests are rejected and audited too.
         let policy = approval::Policy::load(context, &record.id, workspace)?;
-        let model = crate::runtime_extra_string(&record, MODEL_KEY);
-        let session = tokio::time::timeout(START_TIMEOUT / 2, async {
+        let session = tokio::time::timeout(RELOAD_TIMEOUT, async {
             match resumed {
                 Some(id) => {
                     protocol::resume(
@@ -555,7 +570,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
             biased;
             result = protocol::drain(
                 &mut input, &mut frames, &status.conversation_id, session.mode,
-                &mut turns, prompt.as_deref(), &policy, &capture,
+                &mut turns, prompt.as_deref(), &policy, &capture, login,
             ) => result,
             _ = child.wait() => Err(protocol::provider_unavailable()),
             result = listener.serve(context, &record.id, &status, &control) => result,
@@ -607,13 +622,13 @@ fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliEr
         b"agy-acp-provider-unavailable" => Some(protocol::provider_unavailable()),
         b"agy-acp-invalid-frame" => Some(protocol::invalid_frame()),
         b"agy-not-logged-in" => Some(protocol::not_logged_in()),
-        b"agy-acp-identity-unverified" => Some(protocol::identity_unverified()),
+        b"agy-login-expired" => Some(protocol::login_expired()),
         b"agy-acp-permission-unverified" => Some(protocol::permission_unverified()),
         b"agy-initial-prompt-unavailable" => Some(protocol::prompt_unavailable()),
         b"agy-resume-unsupported" => Some(resume_unsupported()),
         b"agy-resume-conversation-mismatch" => Some(resume::conversation_mismatch()),
         b"agy-resume-writer-live" => Some(resume::writer_live()),
-        _ => None,
+        _ => protocol::frame_refusal(&code),
     }
 }
 
@@ -737,15 +752,39 @@ pub(super) fn refuse_send(
             "agy terminal commands are unsupported",
             None,
         )),
-        (Some(text), [SpecialKey::Enter]) => {
+        (Some(text), [] | [SpecialKey::Enter]) => {
             let eligible = !withheld
                 && crate::carries_literal_text(Some(text))
-                && guards.require_idle
-                && guards.require_empty_composer
                 && !guards.notice_envelope
                 && guards.expected_idle_ready_boundary.is_none();
             if !eligible {
-                Err(send_unsupported())
+                return if keys.is_empty() {
+                    ensure_terminal_writable(record)
+                } else {
+                    Err(send_unsupported())
+                };
+            }
+            let mut missing = Vec::new();
+            if keys.is_empty() {
+                missing.push("--key enter");
+            }
+            if !guards.require_idle {
+                missing.push("--require-idle");
+            }
+            if !guards.require_empty_composer {
+                missing.push("--require-empty-composer");
+            }
+            if !missing.is_empty() {
+                let code = if keys.is_empty() {
+                    "session-terminal-input-read-only"
+                } else {
+                    "agy-send-unsupported"
+                };
+                Err(CliError::data(
+                    code,
+                    format!("agy text send requires {}", missing.join(", ")),
+                    None,
+                ))
             } else if !send::text_fits(text) {
                 Err(send::input_too_large())
             } else {
@@ -758,20 +797,45 @@ pub(super) fn refuse_send(
 
 pub(crate) use send::{Readiness, SendRefusal, dispatch as dispatch_prompt, readiness, text_fits};
 
+/// An access-only session may need an idle reload. Refuse an expired login
+/// before claiming the key. The bridge checks again at the write fence.
+pub(super) fn reload_budget(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<Duration, CliError> {
+    let home =
+        crate::runtime_extra_string(record, HOME_KEY).ok_or_else(control::invalid_binding)?;
+    let login = protocol::Login::at_launch(
+        context,
+        Path::new(home),
+        &record.cwd,
+        None,
+        bound(record).is_some(),
+    )?;
+    Ok(if login.is_some() {
+        RELOAD_TIMEOUT
+    } else {
+        Duration::ZERO
+    })
+}
+
 #[derive(Debug, Default, Serialize)]
 pub(super) struct TerminalAccess {
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_input: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_denial: Option<LastDenial>,
 }
 
 impl TerminalAccess {
-    pub(super) fn for_record(record: &SessionRecord) -> Self {
+    pub(super) fn for_record(context: &CliContext, record: &SessionRecord) -> Self {
         if is_ours(record) {
             Self {
                 terminal: Some("attachable"),
                 terminal_input: Some("read_only"),
+                last_denial: LastDenial::for_record(context, record),
             }
         } else {
             Self::default()

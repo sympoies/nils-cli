@@ -2,17 +2,17 @@
 use super::{Fixture, Value, fs, json};
 use pretty_assertions::assert_eq;
 use reqwest::blocking::Client;
-use std::env;
 use std::io::Write;
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[path = "../common/serve_fixture.rs"]
 mod serve_fixture;
+
+#[path = "structured_wrapped.rs"]
+mod wrapped;
 
 const TOKEN: &str = "synthetic-structured-prompt-token";
 const TEXT: &str = "inspect the fixture";
@@ -96,10 +96,6 @@ fn submit_text(fixture: &Fixture, require_idle: bool, hook: bool, text: &str) ->
     let state = root.join("state");
     let endpoint = state.join("coordination/daemon-endpoint.json");
     let binary = nils_test_support::bin::resolve("agent-session");
-    let path = env::join_paths(
-        std::iter::once(root.join("bin")).chain(env::split_paths(serve_fixture::SYSTEM_PATH)),
-    )
-    .expect("compose the isolated fixture PATH");
     let mut server = Server(
         serve_fixture::command(root, &binary, &state, &root.join("tmux"), |cmd| {
             cmd.args([
@@ -110,8 +106,6 @@ fn submit_text(fixture: &Fixture, require_idle: bool, hook: bool, text: &str) ->
                 "--machine",
                 "fixture",
             ])
-            .env("PATH", path)
-            .env("PYTHONDONTWRITEBYTECODE", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null());
         })
@@ -162,28 +156,8 @@ fn submit_text(fixture: &Fixture, require_idle: bool, hook: bool, text: &str) ->
     })
 }
 
-fn fixture_python() -> &'static Path {
-    static PYTHON: OnceLock<PathBuf> = OnceLock::new();
-    PYTHON.get_or_init(|| {
-        // Resolve the actual interpreter before serve resets PATH. On macOS,
-        // the system Python launcher can spend the pane budget finding it.
-        let output = Command::new("python3")
-            .args(["-I", "-c", "import sys; print(sys.executable)"])
-            .output()
-            .expect("run python3 to resolve the fixture interpreter");
-        assert!(output.status.success(), "could not resolve fixture Python");
-        let executable = String::from_utf8(output.stdout).expect("read the Python executable path");
-        let path = PathBuf::from(executable.trim_end_matches(['\r', '\n']));
-        assert!(path.is_absolute(), "fixture Python path must be absolute");
-        path
-    })
-}
-
 fn fixture(flags: &[&str], rendering: Option<&str>) -> Fixture {
     let fixture = Fixture::new("claude");
-    let bin = fixture.root().join("bin");
-    fs::create_dir(&bin).unwrap();
-    symlink(fixture_python(), bin.join("python3")).expect("bind Python inside the fixture PATH");
     let path = fixture.root().join("state/sessions/guarded/session.json");
     let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     record.as_object_mut().unwrap().remove("provider_resume");

@@ -5,15 +5,6 @@ use std::fs;
 
 // Synthetic styled capture; a second NBSP is owner input, not layout.
 fn styled_claude(fixture: &Fixture, footer: &str, post_paste_footer: &str) {
-    let path = fixture.root().join("tmux-model");
-    let script = fs::read_to_string(&path).unwrap().replace(
-        "    suggestion = (root / 'suggestion')",
-        "    footer = (root / ('post-paste-footer' if (root / 'paste-completed').exists() else 'styled-footer')).read_text()\n    suggestion = (root / 'suggestion')",
-    ).replace(
-        "    live = (root / 'live-layout')",
-        "    if '-e' in args: top = '\\x1b[38;5;244m' + top + '\\x1b[39m'\n    live = (root / 'live-layout')",
-    ).replace("pad(shown)", "pad(shown).ljust(76)");
-    fs::write(path, script).unwrap();
     fs::write(fixture.root().join("bare-composer"), "").unwrap();
     fs::write(fixture.root().join("styled-footer"), footer).unwrap();
     fs::write(fixture.root().join("post-paste-footer"), post_paste_footer).unwrap();
@@ -37,17 +28,11 @@ fn extended_underline_composer_observes_the_exact_paste_and_preserves_drafts() {
         let fixture = Fixture::new("claude");
         styled_claude(&fixture, STYLED_STATUS, STYLED_STATUS);
         fs::write(fixture.root().join("composer"), draft).unwrap();
-        // Capture the current synthetic composer without starting the pane model
-        // inside the observation budget; other tmux operations keep the model.
-        let tmux = fixture.root().join("tmux");
-        fs::rename(&tmux, fixture.root().join("tmux-fast")).unwrap();
-        fs::write(
-            &tmux,
-            "#!/bin/sh\nroot=${0%/*}\nif [ \"$1\" = capture-pane ]; then\n    IFS= read -r composer < \"$root/composer\" || :\n    styled=false\n    for arg in \"$@\"; do [ \"$arg\" = -e ] && styled=true; done\n    if [ \"$styled\" = true ]; then\n        printf '\\033[4:3msynthetic transcript\\033[0m\\n\\033[38;5;244m────────────────────────────\\033[39m\\n❯ %-76s\\n────────────────────────────\\n  ' \"$composer\"\n        while IFS= read -r line || [ -n \"$line\" ]; do printf '%s\\n' \"$line\"; done < \"$root/styled-footer\"\n    else\n        printf 'synthetic transcript\\n────────────────────────────\\n❯ %s\\n────────────────────────────\\n  status\\n' \"$composer\"\n    fi\n    for arg in \"$@\"; do\n        if [ \"$arg\" = display-message ]; then\n            cursor=${#composer}\n            if [ -e \"$root/cursor\" ]; then IFS= read -r cursor < \"$root/cursor\" || :; fi\n            printf '%s 2\\n' \"$((cursor + 2))\"\n        fi\n    done\n    exit 0\nfi\nexec \"$root/tmux-fast\" \"$@\"\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
+        // The script adds transcript rows with an extended underline above the
+        // composer; other tmux operations keep the model.
+        fixture.wrap_tmux(
+            "#!/bin/sh\nroot=${0%/*}\nif [ \"$1\" = capture-pane ]; then\n    IFS= read -r composer < \"$root/composer\" || :\n    styled=false\n    for arg in \"$@\"; do [ \"$arg\" = -e ] && styled=true; done\n    if [ \"$styled\" = true ]; then\n        printf '\\033[4:3msynthetic transcript\\033[0m\\n\\033[38;5;244m────────────────────────────\\033[39m\\n❯ %-76s\\n────────────────────────────\\n  ' \"$composer\"\n        while IFS= read -r line || [ -n \"$line\" ]; do printf '%s\\n' \"$line\"; done < \"$root/styled-footer\"\n    else\n        printf 'synthetic transcript\\n────────────────────────────\\n❯ %s\\n────────────────────────────\\n  status\\n' \"$composer\"\n    fi\n    for arg in \"$@\"; do\n        if [ \"$arg\" = display-message ]; then\n            cursor=${#composer}\n            if [ -e \"$root/cursor\" ]; then IFS= read -r cursor < \"$root/cursor\" || :; fi\n            printf '%s 2\\n' \"$((cursor + 2))\"\n        fi\n    done\n    exit 0\nfi\nexec \"$root/tmux-model\" \"$@\"\n",
+        );
         let output = fixture.send_text(
             Some("read mailbox"),
             &["--require-idle", "--require-empty-composer"],
@@ -103,9 +88,7 @@ fn styled_composer_refusals_name_the_stage_and_observation_without_pane_text() {
             },
             unsupported,
         );
-        // Return the malformed styled capture directly, without starting the
-        // Python pane model inside the short observation deadline.
-        let tmux = fixture.root().join("tmux");
+        // Return the malformed styled capture directly.
         fs::write(
             fixture.root().join("styled-admission-capture"),
             format!(
@@ -114,17 +97,12 @@ fn styled_composer_refusals_name_the_stage_and_observation_without_pane_text() {
             ),
         )
         .unwrap();
-        fs::rename(&tmux, fixture.root().join("tmux-fast")).unwrap();
-        fs::write(
-            &tmux,
-            format!(
-                "#!/bin/sh\nroot=${{0%/*}}\nif [ \"$1\" = capture-pane ]; then\n    for arg in \"$@\"; do\n        if [ \"$arg\" = -e ]; then\n            if [ {} = false ] || [ -e \"$root/paste-completed\" ]; then\n                printf '\\033]52;;private-fixture-marker\\007'\n            else\n                cat \"$root/styled-admission-capture\"\n            fi\n            exit 0\n        fi\n    done\nfi\nexec \"$root/tmux-fast\" \"$@\"\n",
+        fixture.wrap_tmux(
+            &format!(
+                "#!/bin/sh\nroot=${{0%/*}}\nif [ \"$1\" = capture-pane ]; then\n    for arg in \"$@\"; do\n        if [ \"$arg\" = -e ]; then\n            if [ {} = false ] || [ -e \"$root/paste-completed\" ]; then\n                printf '\\033]52;;private-fixture-marker\\007'\n            else\n                cat \"$root/styled-admission-capture\"\n            fi\n            exit 0\n        fi\n    done\nfi\nexec \"$root/tmux-model\" \"$@\"\n",
                 after_paste
             ),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let output = fixture.send_text(Some("read mailbox"), &["--require-empty-composer"]);
         assert_eq!(output.code, 1, "{}", output.stderr_text());
         let value = output.stdout_json();

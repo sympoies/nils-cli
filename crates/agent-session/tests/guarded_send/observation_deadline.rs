@@ -11,13 +11,7 @@ fn retry_identity_preserves_deadline_and_mismatch_refusals() {
     ] {
         let fixture = Fixture::new("codex");
         fs::write(fixture.root().join("identity-mode"), mode).unwrap();
-        fs::rename(
-            fixture.root().join("tmux"),
-            fixture.root().join("tmux-original"),
-        )
-        .unwrap();
-        fs::write(
-            fixture.root().join("tmux"),
+        fixture.wrap_tmux(
             r#"#!/bin/sh
 root=${0%/*}
 if [ "$1" = capture-pane ] && [ -e "$root/paste-completed" ]; then
@@ -41,16 +35,9 @@ if [ "$1" = show-environment ] && [ -e "$root/retry-pending" ] &&
     printf '%s=replaced\n' "$4"
     exit 0
 fi
-exec "$root/tmux-original" "$@"
+exec "$root/tmux-model" "$@"
 "#,
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(
-            fixture.root().join("tmux"),
-            fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
+        );
         let output = fixture.send(&["--require-empty-composer"]);
         assert!(fixture.root().join("identity-attempted").exists());
         fixture.refused(&output, expected);

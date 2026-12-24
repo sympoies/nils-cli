@@ -8,7 +8,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -30,14 +29,23 @@ def process_running(pid):
 # stays available to the subprocess wait polling that must not be interrupted.
 REAL_SLEEP = time.sleep
 
+# A workload that the watchdog must stop runs this long if it is not stopped.
+# It only bounds a failing test: a passing one ends when the watchdog decides.
+STOP_LIMIT_SECONDS = 60
+NOT_STOPPED = f'the watchdog did not stop the workload within {STOP_LIMIT_SECONDS} s'
+
 
 class FakeGateCgroups:
-    """Temporary cgroup files whose scope-level counters a thread can advance.
+    """Temporary cgroup files whose scope-level counters advance before each sample.
+
+    The watchdog restarts its streak when one sample shows no new high event.
+    Counters that advance on their own thread miss samples on a busy host, so
+    the watchdog's own pause advances them instead (see run_inside).
 
     psi_full_us_per_second=0 keeps memory.pressure absent, modeling a kernel
     without PSI; a positive rate adds that many full-stall microseconds per
-    second of pump wall time, so the modeled fraction does not depend on the
-    pump's tick periodicity under host load. psi_switch_after_seconds with
+    second of wall time, so the modeled fraction does not depend on the
+    sampling interval under host load. psi_switch_after_seconds with
     psi_late_us_per_second switches the rate mid-run, modeling a late thrash
     after a progressing phase.
     """
@@ -54,8 +62,10 @@ class FakeGateCgroups:
         self.psi_full_us_per_second = psi_full_us_per_second
         self.psi_late_us_per_second = psi_late_us_per_second
         self.psi_switch_after_seconds = psi_switch_after_seconds
-        self._stop = threading.Event()
-        self._thread = None
+        self._started = None
+        self._until = None
+        self._after = None
+        self._previous = None
         self.write(self.scope, 0)
         self.write(self.slice, 0)
         if psi_full_us_per_second:
@@ -77,38 +87,42 @@ class FakeGateCgroups:
             f'full avg10=0.00 avg60=0.00 avg300=0.00 total={total}\n')
         os.replace(temporary, directory / 'memory.pressure')
 
-    def pump(self, until=None):
-        previous = time.monotonic()
-        started = previous
-        while not self._stop.is_set() and (until is None or time.monotonic() < until):
-            now = time.monotonic()
-            self.counter += 1
-            self.write(self.scope, self.counter)
-            rate = self.psi_full_us_per_second
-            if (self.psi_switch_after_seconds is not None
-                    and now >= started + self.psi_switch_after_seconds):
-                rate = self.psi_late_us_per_second
-            if rate:
-                self.psi_total += int(rate * (now - previous))
-                self.write_pressure(self.scope, self.psi_total)
-                self.write_pressure(self.slice, self.psi_total)
-            previous = now
-            time.sleep(.01)
+    def start(self, until=None, after=None):
+        """Advance until a time; `after` names a file that must exist first."""
+        self._started = self._previous = time.monotonic()
+        self._until = until
+        self._after = after
 
-    def start(self, until=None):
-        self._thread = threading.Thread(target=self.pump, args=(until,), daemon=True)
-        self._thread.start()
-
-    def stop(self):
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(2)
+    def advance(self):
+        now = time.monotonic()
+        if self._started is None or (self._until is not None and now >= self._until):
+            return
+        if self._after is not None and not self._after.exists():
+            self._previous = now
+            return
+        self.counter += 1
+        self.write(self.scope, self.counter)
+        rate = self.psi_full_us_per_second
+        if (self.psi_switch_after_seconds is not None
+                and now >= self._started + self.psi_switch_after_seconds):
+            rate = self.psi_late_us_per_second
+        if rate:
+            self.psi_total += int(rate * (now - self._previous))
+            self.write_pressure(self.scope, self.psi_total)
+            self.write_pressure(self.slice, self.psi_total)
+        self._previous = now
 
 
 class GateThrottleFailFast(unittest.TestCase):
     def run_inside(self, tree, env, command, poll=0.05):
         stderr = io.StringIO()
+
+        def pause(seconds):
+            REAL_SLEEP(seconds)
+            tree.advance()
+
         with patch.dict(os.environ, env, clear=True), \
+             patch.object(resources, 'poll_pause', side_effect=pause), \
              patch.object(resources.sys, 'platform', 'linux'), \
              patch.object(resources, 'SELF_CGROUP', tree.membership, create=True), \
              patch.object(resources, 'CGROUP_ROOT', tree.root / 'cgroup', create=True), \
@@ -153,7 +167,6 @@ class GateThrottleFailFast(unittest.TestCase):
         # 124 stop and its message are covered by the stall-fraction tests.
         tree = FakeGateCgroups(self.root)
         tree.start()
-        self.addCleanup(tree.stop)
         result, output = self.run_inside(tree, self.base_env(), self.workload(2))
         self.assertEqual(result, 0)
         self.assertNotIn('gate stopped', output)
@@ -169,7 +182,6 @@ class GateThrottleFailFast(unittest.TestCase):
     def test_brief_throttle_spike_below_the_limit_does_not_stop_the_build(self):
         tree = FakeGateCgroups(self.root)
         tree.start(until=time.monotonic() + .3)
-        self.addCleanup(tree.stop)
         # The spike ends well before the limit; the build must still finish on its own.
         result, output = self.run_inside(tree, self.base_env(
             NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS='1'), self.workload(2))
@@ -191,7 +203,6 @@ class GateThrottleFailFast(unittest.TestCase):
         # progressing over memory.high must finish, not die with exit 124.
         tree = FakeGateCgroups(self.root, psi_full_us_per_second=10_000)
         tree.start()
-        self.addCleanup(tree.stop)
         result, output = self.run_inside(tree, self.base_env(), self.workload(2))
         self.assertEqual(result, 0)
         self.assertNotIn('gate stopped', output)
@@ -200,10 +211,9 @@ class GateThrottleFailFast(unittest.TestCase):
         # 900000us of full stall per second is ~90%: the thrashing side of
         # the signal, which the sustained counter streak alone cannot prove.
         tree = FakeGateCgroups(self.root, psi_full_us_per_second=900_000)
-        tree.start()
-        self.addCleanup(tree.stop)
-        result, output = self.run_inside(tree, self.base_env(), self.workload(6))
-        self.assertEqual(result, 124)
+        tree.start(after=self.pid_file)
+        result, output = self.run_inside(tree, self.base_env(), self.workload(STOP_LIMIT_SECONDS))
+        self.assertEqual(result, 124, NOT_STOPPED)
         self.assertIn('stall fraction', output)
         self.assertIn('memory.high=12GiB', output)
         self.assertIn('NILS_CLI_GATE_MEMORY_HIGH_GIB', output)
@@ -220,10 +230,9 @@ class GateThrottleFailFast(unittest.TestCase):
         tree = FakeGateCgroups(self.root, psi_full_us_per_second=10_000,
                                psi_late_us_per_second=900_000,
                                psi_switch_after_seconds=4.0)
-        tree.start()
-        self.addCleanup(tree.stop)
-        result, output = self.run_inside(tree, self.base_env(), self.workload(12))
-        self.assertEqual(result, 124)
+        tree.start(after=self.pid_file)
+        result, output = self.run_inside(tree, self.base_env(), self.workload(STOP_LIMIT_SECONDS))
+        self.assertEqual(result, 124, NOT_STOPPED)
         self.assertIn('stall fraction', output)
         pid = self.workload_pid()
         self.assertFalse(process_running(pid), 'late-thrashing workload survives the stop')

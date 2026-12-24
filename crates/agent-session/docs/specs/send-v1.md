@@ -36,6 +36,11 @@ before paste, including a plain send or a send carrying only a runtime guard.
 A pre-existing paste placeholder refuses with `observation: "paste-placeholder"`;
 owner input is preserved. Text-only composer editing keeps its existing behavior.
 
+For [structured Claude text](serve-prompt-v1.md), the physical and joined
+captures can each reveal a conflicting edit, including after a blank line.
+A drawn wrap or blank line alone permits the first Enter after empty admission.
+Retry and cleanup still require ownership proof.
+
 After that empty admission, a lone `[Pasted text #N]` or
 `[Pasted text #N +L lines]` belongs only to the current send. Before Enter, the
 send verifies its runtime and the complete logical input: C-a reaches the start,
@@ -594,7 +599,8 @@ included in refusal output. Use `--format json` to consume `error.code` and
 | `send-idempotency-persist-failed` | The claim could not be durably written; no input follows. |
 | `send-invalid-idempotency-key` | The key is outside the documented length bound. |
 | `send-native-command-unsupported` | The native continuation profile cannot execute this slash command; no input follows. |
-| `agy-no-provider-work` | The ACP turn ended without agent work. The key stays consumed. Inspect the recipient before requesting another turn. |
+| `agy-login-expired` | Renew the access-only login before sending. The bridge wrote no prompt. |
+| `agy-no-provider-work` | The ACP turn ended without agent work, including an executor login error alone. The key stays consumed. Inspect the recipient before requesting another turn. |
 | `send-native-unconfirmed` | Native dispatch or subsequent exact-input confirmation is uncertain; the key is retained. |
 | `send-submit-stuck` | Text remains after at most two guarded Enter presses; the claim is retained. |
 | `send-submit-unconfirmed` | Pane observations cannot prove submission; the claim is retained. |
@@ -646,7 +652,8 @@ Observation refusals include the failed `guard` and `stage` (`admission`,
 `claimed` for the recheck right after the idempotency claim, or `submit`),
 `atomic: false`, and whether paste preceded the check. Existing
 session/runtime and I/O failure reasons still apply. A nonzero exit after
-claiming must never be treated as permission to resend the same delivery.
+claiming must never be treated as permission to resend the same delivery,
+except under a new key when the details report `not_sent: true` (see below).
 
 A failure while the guarded send checks or presses its Enter adds
 `pasted: true`, `cleared` and `remaining_input` to its details. This includes
@@ -659,6 +666,27 @@ empty input, or the preserved suffix after removing this send's prefix.
 `remaining_input`. `false` means restoration was not verified; the error message explicitly says
 whether the paste remains or the input is uncertain. `cleared` concerns the
 owned paste, so an identical copy typed by the user can remain as their draft.
+
+`paste_removed: true` means that this cleanup read the pasted text and deleted
+it. `cleared: true` with `paste_removed: false` means that the composer was
+already empty, so somebody at the terminal may have submitted the prompt.
+
+`not_sent: true` means that this send sent no Enter and removed its own paste. A
+guarded send of one prompt and Enter reports it when any check before its first
+Enter refuses, for example with `send-provider-event-pending` because a provider
+hook is waiting, or with `send-session-not-idle`. A keyed claim then reads back
+as `not_submitted`. The key stays consumed; the caller may deliver the same
+prompt under a new key. Without this proof, or once an Enter may have reached
+tmux, the field is absent. The claim then reads back as `unknown`, also when the
+cleanup found the composer already empty. One exception: when a check before the
+last one refuses and the cleanup leaves text in the composer or cannot read it,
+the claim reads back as `not_submitted`, so that `attempt recover` can use it.
+Only `not_sent` permits a new delivery. One race remains: a person can press
+Enter between the cleanup's last read and its delete keys.
+
+For structured Claude prompts, only a verified empty composer with zero Enter
+attempts permits a post-paste `refused` receipt. An observed suffix keeps the
+outcome `unknown` even if cleanup removed the whole pasted prefix.
 
 During the existing paste-settlement interval, cleanup records whether an
 exact-paste observation preceded the conflict. Without that observation, a

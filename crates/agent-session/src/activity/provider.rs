@@ -102,7 +102,9 @@ pub(super) fn normalize_provider_hook(
         (AgentKind::Claude, "PostToolUse" | "PostToolUseFailure" | "PermissionDenied", _) => {
             (TurnEventKind::Progress, None, Confidence::Observed)
         }
-        (AgentKind::Claude, "Stop", _) => (TurnEventKind::StopObserved, None, Confidence::Observed),
+        (AgentKind::Claude, "Stop" | "Interrupt", _) => {
+            (TurnEventKind::StopObserved, None, Confidence::Observed)
+        }
         (AgentKind::Claude, "StopFailure", _) => {
             (TurnEventKind::TurnFailed, None, Confidence::Authoritative)
         }

@@ -279,7 +279,7 @@ done
 touch permission-refused
 while [ ! -f overflow ]; do sleep 0.05; done
 # An overlong unterminated frame must fence the bridge without waiting for LF.
-dd if=/dev/zero bs=65536 count=2 2>/dev/null
+dd if=/dev/zero bs=65536 count=17 2>/dev/null | tr '\000' x
 exec cat
 "#,
     );

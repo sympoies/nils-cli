@@ -7,6 +7,8 @@ mod cases;
 mod claude_notice;
 #[path = "guarded_send/completion_evidence.rs"]
 mod completion_evidence;
+#[path = "guarded_send/enter_refusal.rs"]
+mod enter_refusal;
 #[path = "guarded_send/exit.rs"]
 mod exit;
 #[path = "guarded_send/history_command_bytes.rs"]
@@ -27,6 +29,8 @@ mod repair;
 mod structured_composer;
 #[path = "guarded_send/terminal_wrap.rs"]
 mod terminal_wrap;
+#[path = "guarded_send/tmux_model.rs"]
+mod tmux_model;
 use nils_test_support::cmd::{CmdOptions, run_resolved};
 use pretty_assertions::assert_eq;
 include!("guarded_send/fixture.rs");

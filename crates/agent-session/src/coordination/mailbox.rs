@@ -617,6 +617,9 @@ pub(crate) fn show(context: &CliContext, args: MessageShowArgs) -> Result<Value,
         message.state = "read".to_string();
         message.revision = message.revision.saturating_add(1);
     }
+    let sender = super::remote::sender_address(message)
+        .map(|a| a.session_id)
+        .unwrap_or_else(|| message.sender_session_id.clone());
     let result = MessageBodyView {
         metadata: related_metadata(
             message,
@@ -628,6 +631,14 @@ pub(crate) fn show(context: &CliContext, args: MessageShowArgs) -> Result<Value,
         },
     };
     locked.save()?;
+    drop(locked);
+    crate::conversation::archive::mail(
+        context,
+        &record.id,
+        &args.message,
+        Some(&sender),
+        &result.body.text,
+    );
     json_value(result)
 }
 
@@ -1256,6 +1267,7 @@ fn send_authenticated(
         .expect("message metadata serializes as an object")
         .insert("notification".to_string(), json_value(notification)?);
     record_reply(&mut locked.registry, message.reply_to.as_deref(), now);
+    let archived = (message.message_id.clone(), message.body.clone());
     locked.admit_message(message);
     super::mailbox_quota::admitted(
         &mut locked.registry,
@@ -1282,6 +1294,8 @@ fn send_authenticated(
         }
     });
     locked.save()?;
+    drop(locked);
+    crate::conversation::archive::mail(context, sender_session_id, &archived.0, None, &archived.1);
     Ok(outcome)
 }
 

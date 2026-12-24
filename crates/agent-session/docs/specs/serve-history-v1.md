@@ -152,10 +152,28 @@ conversation. The list shows the latest user request as the agy session's
 prompt preview, projected from the same rows as the messages route; assistant
 replies and every other row class stay out of the preview, and an incomplete
 trailing row never becomes it. The messages route shows
-user requests, assistant replies and tool names. Typed parts omit tool
-arguments and results. The final completed planner reply represents the end
+user requests, assistant replies and tool names. The final completed planner reply represents the end
 of the turn. Every page excludes incomplete lines. File offsets distinguish rows with repeated step indices.
 A replaced or truncated transcript invalidates its old cursors.
+
+With `parts=v1`, agy planner calls include bounded summaries of structured
+arguments. Missing input has an empty `input_summary`. The transcript has no
+native call ID, so the planner's History ID and call position identify each
+pair. Results follow calls in the same message, even at a page boundary.
+Consecutive `GENERIC` model steps immediately after the planner occupy
+one slot each in call order within the next 1 MiB. A gap or incomplete row
+ends matching. Running steps and successful steps without output leave
+their calls unknown. Error, canceled and invalid steps mark calls failed
+even without output, in which case the summary is empty. History reserves
+space for status and end times so results cannot displace visible calls.
+
+Failed steps use the same masked and owner summaries as other results.
+Their `content` may repeat the error message. History never emits the
+separate `error` field, thinking or raw rows.
+
+The agy 1.6.x planner transcript reports a model and no reasoning effort.
+History does not infer effort from a model suffix, thinking or token counts.
+Account identity remains separate from model metadata.
 
 Managed agy history also includes [shell command rows](history-row-classes-v1.md#managed-agy-shell-escape-rows)
 even before the first transcript exists. The private session ledger is bounded

@@ -111,6 +111,19 @@ for the gate](#time-limits). If the retry budget or deadline expires without
 a passing result, the queue can still eject the entry. Check the retry plan
 and runner availability before requeueing.
 
+Full validation on `main` and on a stable release tag (`vMAJOR.MINOR.PATCH`)
+gets one such retry. A failed test, another tag form or any other ref gets none.
+GitHub still reports the run as failed after a recovered retry. The release's
+`validation_gate` therefore reads the final `full_validation / gate` job of the
+same run attempt and commit, and builds start only if that job succeeded.
+
+After such a release has published, never use **Re-run failed jobs** and never
+re-run the cancelled partition. Both also restart every dependent job, including
+`build` and `release`, and replace the published archives and checksums. If a
+later job such as `publish_crates` failed, re-run only that job. Automation must
+follow the same rule: it must not rerun a run whose release is already published,
+even if the run conclusion is `failure`.
+
 ## Self-hosted macOS runner (opt-in)
 
 Hosted macOS capacity can block a merge group or release although no test
@@ -545,7 +558,7 @@ older run can overwrite a newer version. After resolving the problem, use
 | --- | --- |
 | Change detection | 60 minutes |
 | Linux CI validation (`ci.yml`) | 130 minutes |
-| Linux full validation (`full-validation.yml`) | 56 minutes |
+| Linux full validation (`full-validation.yml`) | 66 minutes |
 | Linux containment | 25 minutes |
 | Dependency policy | 15 minutes |
 | Full macOS test partition (two run in parallel) | 60 minutes |
@@ -568,13 +581,15 @@ critical path at 28.5 minutes; the macOS partitions took 26.1 and 17.7 minutes,
 and the required `test` job added about 2 minutes. Before the split, the single
 macOS job took about 60 minutes and set the entry's length.
 
-The Linux full-validation ceiling rounds up 55m30s to 56 minutes. That adds
-10 minutes of headroom to 23m47s of setup and build in the
-[v1.45.0 queue run](https://github.com/sympoies/nils-cli/actions/runs/45961417194)
-and 21m43s from nextest start through job completion in the
-[v1.44.0 validation run](https://github.com/sympoies/nils-cli/actions/runs/45809621111).
-The ceiling stays below the release PR's 60-minute check wait. If the merge
-queue timeout is set to 150 minutes, it also leaves room for runner delays.
+The Linux full-validation ceiling rounds up 65m14s to 66 minutes. That adds
+10 minutes of headroom to 18m58s from job start to nextest start in a
+[nightly run](https://github.com/sympoies/nils-cli/actions/runs/50809569270)
+and 36m16s from nextest start through job completion in the
+[v1.47.14 queue run](https://github.com/sympoies/nils-cli/actions/runs/51158762084).
+Both are the slowest of 34 passed jobs from 15 to 22 December 2026.
+The release PR's 60-minute check wait does not cover this job, because it never
+runs on a pull request. The ceiling stays below the 120-minute gate wait and the
+merge queue's 150-minute timeout.
 
 The nextest CI profile terminates an individual test after its configured
 10-minute slow-test bound; job limits also catch hung builds or tool installs.

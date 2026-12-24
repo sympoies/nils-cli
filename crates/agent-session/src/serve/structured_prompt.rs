@@ -8,6 +8,10 @@ mod interrupt;
 pub(super) fn routes() -> Router<Arc<ServeState>> {
     Router::new()
         .route("/sessions/{id}/prompt", post(structured_prompt_handler))
+        .route(
+            "/sessions/{id}/shell/v1",
+            post(prompt_receipts::agy_shell::submit),
+        )
         .route("/sessions/{id}/interrupt", post(interrupt::handler))
 }
 
@@ -299,7 +303,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
                 }
                 tokio::time::sleep(compaction::POLL_INTERVAL).await;
             }
-            Ok(Err(err)) => return envelope_err(err),
+            Ok(Err(err)) => return prompt_receipts::direct_failure(err),
             Err(_) => return join_err(),
         }
     };

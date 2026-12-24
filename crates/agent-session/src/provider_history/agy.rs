@@ -1,9 +1,11 @@
 //! The agy 1.6.0 JSONL history surface. Only managed conversation bindings
 //! select a file. File offsets distinguish rows even when step indices repeat.
-mod shell;
+pub(crate) mod shell;
 
 use super::*;
 use history_images::{ImageReadError, open_beneath_root};
+
+mod tools;
 
 const PROVIDER: &str = "agy";
 const CURSOR_VERSION: &str = "agy-v1";
@@ -11,7 +13,7 @@ const UNSUPPORTED_ROW: &str = "Unsupported agy transcript row";
 const APP_DATA_DIR: &str = ".gemini/antigravity-cli";
 const TRANSCRIPT: &str = ".system_generated/logs/transcript_full.jsonl";
 
-fn binding(record: &crate::SessionRecord) -> Option<(&str, &Path)> {
+pub(crate) fn binding(record: &crate::SessionRecord) -> Option<(&str, &Path)> {
     let resume = record.provider_resume.as_ref()?;
     // N3 publishes this binding only after the ACP handshake and uses the
     // persisted launch home with agy's default app-data directory.
@@ -29,11 +31,13 @@ fn binding(record: &crate::SessionRecord) -> Option<(&str, &Path)> {
         .then_some((id, home))
 }
 
+/// The directory that holds one directory per conversation.
+pub(crate) fn conversations_root(home: &Path) -> PathBuf {
+    home.join(APP_DATA_DIR).join("brain")
+}
+
 fn transcript_path(id: &str) -> PathBuf {
-    Path::new(APP_DATA_DIR)
-        .join("brain")
-        .join(id)
-        .join(TRANSCRIPT)
+    conversations_root(Path::new("")).join(id).join(TRANSCRIPT)
 }
 
 pub(super) fn catalog_session(
@@ -284,6 +288,9 @@ impl HistoryCatalog {
             limit,
             include_parts,
         )?;
+        if include_parts && let Some(snapshot) = snapshot.as_mut() {
+            tools::attach_results(snapshot, &mut page.messages, deadline)?;
+        }
         for value in [&mut page.next_cursor, &mut page.older_cursor]
             .into_iter()
             .flatten()
@@ -477,14 +484,15 @@ pub(super) fn project(
     };
     let content = &row["content"];
     // agy 1.6.0 emits tool-only planner steps before the final text.
-    // Never project arguments, thinking, or the GENERIC result rows.
+    // Keep the original ordinal even if an invalid name is skipped.
     let tools: Vec<_> = row["tool_calls"]
         .as_array()
         .into_iter()
         .filter(|_| role == "assistant")
         .flatten()
-        .filter_map(|call| call["name"].as_str())
-        .filter(|name| {
+        .enumerate()
+        .filter_map(|(index, call)| Some((index, call["name"].as_str()?, call.get("args"))))
+        .filter(|(_, name, _)| {
             !name.is_empty()
                 && name.len() <= 128
                 && name
@@ -498,7 +506,7 @@ pub(super) fn project(
     }
     let display_text = content.as_str().and_then(|text| {
         if role == "user" {
-            user_text(text)
+            agent_memory::transcript_import::user_request(text)
         } else {
             Some(text)
         }
@@ -506,7 +514,8 @@ pub(super) fn project(
     let summary;
     let (role, text) = match display_text.map(str::trim) {
         None | Some("") if !tools.is_empty() => {
-            summary = format!("Tool call: {}", tools.join(", "));
+            let names: Vec<_> = tools.iter().map(|(_, name, _)| *name).collect();
+            summary = format!("Tool call: {}", names.join(", "));
             (role, summary.as_str())
         }
         Some("") => return None,
@@ -515,10 +524,7 @@ pub(super) fn project(
         None => ("notice", UNSUPPORTED_ROW),
     };
     let text = truncate_chars(text, MAX_MESSAGE_CHARS);
-    let timestamp = row["created_at"]
-        .as_str()
-        .and_then(|value| value.parse::<jiff::Timestamp>().ok())
-        .map(|timestamp| timestamp.to_string());
+    let timestamp = timestamp(&row);
     let id = format!("{}-{offset}", session.id);
     use history_images::history_parts::HistoryPart;
     let parts = include_parts.then(|| {
@@ -537,17 +543,21 @@ pub(super) fn project(
                 presentation: None,
             });
         }
-        for (index, name) in tools.iter().enumerate() {
+        for (index, name, args) in tools {
+            let call_id = format!("{id}-tool-{index}");
             history_images::history_parts::push_tool_call(
                 name,
-                None,
-                &format!("{id}-tool-{index}"),
-                None,
+                args.filter(|value| value.is_object()),
+                &call_id,
+                Some(call_id.clone()),
                 timestamp.as_deref(),
                 &mut parts,
             );
         }
-        history_images::history_parts::bound_parts(parts)
+        // Reserve the longest serialized UTC end time and the growth from
+        // "unknown" to "completed" before results can arrive on a later read.
+        const STATUS_BYTES: usize = r#","ended_at":"-009999-12-31T23:59:59.999999999Z""#.len() + 2;
+        history_images::history_parts::bound_parts_with_call_reserve(parts, STATUS_BYTES)
     });
     Some(HistoryMessage {
         id,
@@ -561,38 +571,11 @@ pub(super) fn project(
     })
 }
 
-const USER_METADATA_BLOCKS: [(&str, &str); 2] = [
-    ("<ADDITIONAL_METADATA>", "</ADDITIONAL_METADATA>"),
-    ("<USER_SETTINGS_CHANGE>", "</USER_SETTINGS_CHANGE>"),
-];
-
-fn user_text(content: &str) -> Option<&str> {
-    const OPEN: &str = "<USER_REQUEST>";
-    const CLOSE: &str = "</USER_REQUEST>";
-
-    let body = after_user_metadata(content)?.strip_prefix(OPEN)?;
-    let (request, suffix) = body.split_once(CLOSE)?;
-    if !after_user_metadata(suffix)?.is_empty()
-        || request.contains(OPEN)
-        || USER_METADATA_BLOCKS
-            .iter()
-            .any(|(opening, closing)| request.contains(opening) || request.contains(closing))
-    {
-        return None;
-    }
-    Some(request)
-}
-
-fn after_user_metadata(content: &str) -> Option<&str> {
-    let mut remainder = content.trim_start();
-    // A request-looking string inside a metadata block is still metadata.
-    while let Some((body, closing)) = USER_METADATA_BLOCKS
-        .iter()
-        .find_map(|(opening, closing)| remainder.strip_prefix(opening).map(|body| (body, closing)))
-    {
-        remainder = body.split_once(closing)?.1.trim_start();
-    }
-    Some(remainder)
+fn timestamp(row: &Value) -> Option<String> {
+    row["created_at"]
+        .as_str()
+        .and_then(|value| value.parse::<jiff::Timestamp>().ok())
+        .map(|timestamp| timestamp.to_string())
 }
 
 #[cfg(test)]

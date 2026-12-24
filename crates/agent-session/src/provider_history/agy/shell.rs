@@ -201,3 +201,66 @@ pub(super) fn offset(cursor: &str) -> Option<u64> {
         parse_cursor(raw).map(|p| p.0)
     }
 }
+
+// Writers hold the session record lock. Publish a complete private snapshot
+// so readers never observe half an event or a partially rewritten ledger.
+pub(crate) fn record(
+    context: &crate::CliContext,
+    record: &crate::SessionRecord,
+    request: &str,
+    shell: ShellCommand,
+) -> Result<(), HistoryError> {
+    use std::io::Write;
+    let (conversation, home) = binding(record).ok_or(HistoryError::NotFound)?;
+    let dir = crate::session_dir(context, &record.id);
+    let mut ledger = Ledger::load(&dir, conversation)?;
+    let anchor = match open_transcript(home, &transcript_path(conversation)) {
+        Ok((mut file, len)) => {
+            let start = len.saturating_sub(MAX_LINE_BYTES as u64 + 1);
+            file.seek(SeekFrom::Start(start))
+                .map_err(|_| HistoryError::Io)?;
+            let mut tail = Vec::new();
+            file.take(len - start)
+                .read_to_end(&mut tail)
+                .map_err(|_| HistoryError::Io)?;
+            match tail.iter().rposition(|b| *b == b'\n') {
+                Some(i) => start + i as u64 + 1,
+                None if start == 0 => 0,
+                None => return Err(HistoryError::Io),
+            }
+        }
+        Err(HistoryError::NotFound) => 0,
+        Err(error) => return Err(error),
+    };
+    let event = Event {
+        launch: record
+            .runtime
+            .as_ref()
+            .ok_or(HistoryError::Io)?
+            .launch_id
+            .clone(),
+        request: request.to_owned(),
+        timestamp: jiff::Timestamp::now().to_string(),
+        anchor,
+        shell,
+    };
+    if ledger.0.last().is_some_and(|last| last.anchor > anchor) {
+        return Err(HistoryError::Io);
+    }
+    ledger.0.push(event);
+    let bytes = serde_json::to_vec(&ledger.0).map_err(|_| HistoryError::Io)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(HistoryError::Io);
+    }
+    let mut staged = tempfile::NamedTempFile::new_in(&dir).map_err(|_| HistoryError::Io)?;
+    staged
+        .write_all(&bytes)
+        .and_then(|_| staged.as_file().sync_all())
+        .map_err(|_| HistoryError::Io)?;
+    staged
+        .persist(path(&dir, conversation))
+        .map_err(|_| HistoryError::Io)?;
+    fs::File::open(dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|_| HistoryError::Io)
+}

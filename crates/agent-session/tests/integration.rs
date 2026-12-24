@@ -5,6 +5,8 @@ mod serve_fixture;
 mod activity_setup;
 #[path = "integration/admission.rs"]
 mod admission;
+#[path = "integration/archive_commands.rs"]
+mod archive_commands;
 #[path = "integration/attested_create.rs"]
 mod attested_create;
 #[path = "integration/board.rs"]
@@ -21,6 +23,8 @@ mod cli_launch_env;
 mod codex_notify;
 #[path = "integration/codex_resume_identity.rs"]
 mod codex_resume_identity;
+#[path = "integration/conversation_archive.rs"]
+mod conversation_archive;
 #[path = "integration/coordination.rs"]
 mod coordination;
 #[path = "integration/coordination_server.rs"]

@@ -351,6 +351,10 @@ mod tests {
 
     #[test]
     fn concurrent_writers_lose_no_record_and_never_exceed_the_bound() {
+        // The test checks record retention and the size bound, not lock speed:
+        // on a busy machine a writer can wait far longer than the production
+        // `LOCK_TIMEOUT` to take the audit lock (#5114).
+        const LOCK_WAIT: Duration = Duration::from_secs(30);
         let limits = Limits {
             max_active_bytes: 2048,
             kept_rotated: 200,
@@ -362,8 +366,15 @@ mod tests {
                 let path = path.clone();
                 std::thread::spawn(move || {
                     for i in 0..100 {
-                        append(&path, &line(t * 1000 + i), limits).unwrap();
+                        append_with_timeout(&path, &line(t * 1000 + i), limits, LOCK_WAIT).unwrap();
+                        // Rotation renames the active file away and recreates it
+                        // inside the critical section, so an unlocked size read can
+                        // catch the file mid-rotation (#5114). Re-taking the advisory
+                        // lock makes the observation atomic with respect to rotation,
+                        // so the bound assertion fires on every iteration.
+                        let lock = Lock::acquire(&path, LOCK_WAIT).unwrap();
                         let active = fs::metadata(path.join(ACTIVE_NAME)).unwrap().len();
+                        drop(lock);
                         assert!(active <= limits.max_active_bytes);
                     }
                 })
