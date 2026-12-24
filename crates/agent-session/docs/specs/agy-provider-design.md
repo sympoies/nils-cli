@@ -327,9 +327,9 @@ Tool calls that the old worker first reports before its end is proved also
 count as old ones. Updates for old tool calls are ignored after the
 replacement. They neither close input nor confirm the new prompt. A
 `tool_call` that starts a call under an old ID counts for the new worker. A
-stray response, a permission request outside a turn, or an update for
-another session still closes input for good. So does an open tool call or
-late work after any other terminal response. A session without an
+stray response, a permission request outside a turn, a tool update without
+a call ID, or an update for another session still closes input for good. So
+does an open tool call or late work after any other terminal response. A session without an
 access-only login has no replaceable worker, so it also closes.
 
 Automatic continuation has a further condition. A command needs a
