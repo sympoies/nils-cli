@@ -8,10 +8,8 @@
   process started through that link answers one tmux command from the state
   files beside it. The two Python models and the text edits that tests made to
   them are removed. Each edit is now a marker file.
-- The idle-boundary and native-reconciliation tests that do not measure time
-  install the test-only budget from #5049. Two native tests also end the
-  confirmation after the provider's acknowledgement instead of waiting it out.
-- No assertion and no production time limit changes.
+- No product assertion, time limit or test budget changes. Setup checks that
+  looked for text in the Python scripts are gone with the scripts.
 
 ### Why / context
 
