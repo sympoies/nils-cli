@@ -1,6 +1,6 @@
 //! Classify Claude composer evidence immediately before Enter.
 use super::*;
-use crate::{CliError, send_submit};
+use crate::{CliError, send_guard::IdentityRead, send_submit};
 
 pub(crate) fn capture_joined(tmux: &Path, target: &str, timeout: Duration) -> Option<String> {
     #[cfg(all(test, target_os = "linux"))]
@@ -138,7 +138,7 @@ impl crate::send_guard::Admission<'_> {
         } else {
             None
         };
-        self.identity_with(stage, true)?;
+        self.identity_with(stage, IdentityRead::Batch)?;
         self.idle(stage)?;
         let joined = capture_joined(
             self.tmux_bin,
@@ -158,7 +158,7 @@ impl crate::send_guard::Admission<'_> {
             return Err(error);
         }
         self.idle(stage)?;
-        self.identity_with(stage, true)?;
+        self.identity_with(stage, IdentityRead::Batch)?;
         Ok(verified)
     }
 }

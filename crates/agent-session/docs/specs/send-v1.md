@@ -769,6 +769,9 @@ does not establish origin. Launch prompts and launch notices are recorded as
 clear is recorded as `send`. A session without a runtime incarnation has no
 classifiable record.
 
+A consumed record stays in the store until it expires, because an account
+switch reads it as [delivery evidence](serve-accounts-v1.md).
+
 Records are written before delivery. A failed or uncertain delivery can leave
 an unconsumed record, and a text-only send can leave one while the text remains
 in the composer. A human submission byte-identical to any unconsumed record

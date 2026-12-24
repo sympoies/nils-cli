@@ -63,7 +63,56 @@ fn claude_event_matches_open_turn(document: &ActivityDocument, event: &TurnEvent
         })
 }
 
+const BACKGROUND_TASKS: &str = "background_tasks_present";
+
+impl LastTurn {
+    /// The turn's final Stop reported background tasks. `idle_prompt` still
+    /// completes such a turn while the tasks run.
+    pub(crate) fn has_background_tasks(&self) -> bool {
+        self.extra.contains_key(BACKGROUND_TASKS)
+    }
+
+    /// Background tasks end with the provider process that owns them.
+    pub(super) fn clear_background_tasks(&mut self) {
+        self.extra.remove(BACKGROUND_TASKS);
+    }
+}
+
+/// Keep the newest Stop's task evidence on the open turn. Claude can handle a
+/// finished task under the prompt `idle_prompt` already closed, so without an
+/// open turn the Stop updates the last one.
+fn record_background_tasks(document: &mut ActivityDocument, event: &TurnEvent) {
+    use agent_hook::stop_completion::CompletionCandidateReason::BackgroundTasksPresent;
+    let Some(reason) = event.completion_candidate_reason else {
+        return;
+    };
+    let state = &mut document.state;
+    let extra = match (state.current_turn.as_mut(), state.last_turn.as_mut()) {
+        (Some(current), _) => &mut current.extra,
+        (None, Some(last)) => &mut last.extra,
+        (None, None) => return,
+    };
+    if reason == BackgroundTasksPresent {
+        extra.insert(BACKGROUND_TASKS.into(), json!(true));
+    } else {
+        extra.remove(BACKGROUND_TASKS);
+    }
+}
+
+/// Task evidence for a turn that a later event opens again after `idle_prompt`
+/// closed it. No Stop reported the tasks as finished in between.
+pub(super) fn reopened_extra(document: &ActivityDocument, event: &TurnEvent) -> Map<String, Value> {
+    let running = document.state.last_turn.as_ref().is_some_and(|last| {
+        last.has_background_tasks() && last.provider_turn_id == event.provider_turn_id
+    });
+    running
+        .then(|| (BACKGROUND_TASKS.into(), json!(true)))
+        .into_iter()
+        .collect()
+}
+
 pub(super) fn observe_stop(document: &mut ActivityDocument, event: &TurnEvent, at: &str) {
+    record_background_tasks(document, event);
     // Stop ends same-turn permission UI even if another hook continues.
     if claude_event_matches_open_turn(document, event) {
         document
