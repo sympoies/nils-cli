@@ -408,13 +408,7 @@ async fn resumed_claude_wake_waits_for_a_late_paste() {
     let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
     let fixture = WakeFixture::new(AgentKind::Claude).await;
     bind_idle(&fixture);
-    let tmux = &fixture.state.tmux_bin;
-    let script = fs::read_to_string(tmux).unwrap().replace(
-        "    with (root / 'composer').open('a') as out: out.write((root / 'buffer').read_text())",
-        "    subprocess.Popen([sys.executable, '-c', \"import pathlib,sys,time; time.sleep(0.5); r=pathlib.Path(sys.argv[1]); t=(r/'buffer').read_text(); (r/'composer').write_text(t); (r/'cursor-x').write_text(str(2+len(t)))\", str(root)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
-    );
-    assert!(script.contains("time.sleep(0.5)"));
-    fs::write(tmux, script).unwrap();
+    fs::write(fixture.temp.path().join("late-paste"), "").unwrap();
 
     drain_coordination_notifications(fixture.state.clone()).await;
 
@@ -435,13 +429,7 @@ async fn resumed_claude_wake_capture_loss_is_recoverable_without_a_second_paste(
     let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
     let fixture = WakeFixture::new(AgentKind::Claude).await;
     bind_idle(&fixture);
-    let tmux = &fixture.state.tmux_bin;
-    let script = fs::read_to_string(tmux).unwrap().replace(
-        "    text = (root / 'composer').read_text()\n    if (root / 'unknown-layout-after-enter').exists()",
-        "    text = (root / 'composer').read_text()\n    if text and not (root / 'capture-lost-once').exists(): (root / 'capture-lost-once').touch(); sys.exit(1)\n    if (root / 'unknown-layout-after-enter').exists()",
-    );
-    assert!(script.contains("capture-lost-once"));
-    fs::write(tmux, script).unwrap();
+    fs::write(fixture.temp.path().join("lose-first-capture"), "").unwrap();
 
     drain_coordination_notifications(fixture.state.clone()).await;
 
@@ -464,13 +452,7 @@ async fn resumed_claude_wake_with_unobservable_composer_is_never_replayed() {
     let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
     let fixture = WakeFixture::new(AgentKind::Claude).await;
     bind_idle(&fixture);
-    let tmux = &fixture.state.tmux_bin;
-    let script = fs::read_to_string(tmux).unwrap().replace(
-        "    text = (root / 'composer').read_text()\n    if (root / 'unknown-layout-after-enter').exists()",
-        "    text = (root / 'composer').read_text()\n    if text and not (root / 'submissions').exists(): sys.exit(1)\n    if (root / 'unknown-layout-after-enter').exists()",
-    );
-    assert!(script.contains("if text and not (root / 'submissions').exists(): sys.exit(1)"));
-    fs::write(tmux, script).unwrap();
+    fs::write(fixture.temp.path().join("capture-unavailable-until-enter"), "").unwrap();
 
     let mut candidate = fixture.candidate.clone();
     candidate.prompt = candidate.text_wake_prompt();
@@ -503,16 +485,8 @@ async fn resumed_claude_wake_never_submits_after_runtime_identity_changes() {
     let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
     let fixture = WakeFixture::new(AgentKind::Claude).await;
     bind_idle(&fixture);
-    let tmux = &fixture.state.tmux_bin;
-    let script = fs::read_to_string(tmux).unwrap().replace(
-        "elif command == 'paste-buffer':",
-        "elif command == 'paste-buffer':\n    subprocess.Popen([sys.executable, '-c', \"import json,pathlib,sys,time; time.sleep(0.15); p=pathlib.Path(sys.argv[1])/'identities.json'; d=json.loads(p.read_text()); d['AGENT_SESSION_RUNTIME_ID']='replacement'; p.write_text(json.dumps(d))\", str(root)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
-    ).replace(
-        "    text = (root / 'composer').read_text()\n    if (root / 'unknown-layout-after-enter').exists()",
-        "    text = (root / 'composer').read_text()\n    if text and not (root / 'submissions').exists(): sys.exit(1)\n    if (root / 'unknown-layout-after-enter').exists()",
-    );
-    assert!(script.contains("AGENT_SESSION_RUNTIME_ID']='replacement'"));
-    fs::write(tmux, script).unwrap();
+    fs::write(fixture.temp.path().join("replace-runtime-after-paste"), "").unwrap();
+    fs::write(fixture.temp.path().join("capture-unavailable-until-enter"), "").unwrap();
 
     drain_coordination_notifications(fixture.state.clone()).await;
     let receipt = notification_fixture(fixture.temp.path());
@@ -529,16 +503,7 @@ async fn resumed_claude_wake_never_submits_a_changed_composer() {
     let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
     let fixture = WakeFixture::new(AgentKind::Claude).await;
     bind_idle(&fixture);
-    let tmux = &fixture.state.tmux_bin;
-    let script = fs::read_to_string(tmux).unwrap().replace("import subprocess", "import subprocess, time").replace(
-        "elif command == 'paste-buffer':",
-        "elif command == 'paste-buffer':\n    (root / 'paste-time').write_text(str(time.monotonic()))\n    subprocess.Popen([sys.executable, '-c', \"import pathlib,sys,time; time.sleep(0.15); (pathlib.Path(sys.argv[1])/'composer').write_text('owner draft')\", str(root)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
-    ).replace(
-        "    text = (root / 'composer').read_text()\n    if (root / 'unknown-layout-after-enter').exists()",
-        "    text = (root / 'composer').read_text()\n    if text and (root / 'paste-time').exists() and time.monotonic() - float((root / 'paste-time').read_text()) < 1.0: sys.exit(1)\n    if (root / 'unknown-layout-after-enter').exists()",
-    );
-    assert!(script.contains("write_text('owner draft')"));
-    fs::write(tmux, script).unwrap();
+    fs::write(fixture.temp.path().join("replace-draft-after-paste"), "").unwrap();
 
     drain_coordination_notifications(fixture.state.clone()).await;
     let receipt = notification_fixture(fixture.temp.path());
@@ -799,15 +764,8 @@ async fn native_readiness_recovering_before_paste_blocks_text_wake() {
     let (_socket_root, dir, _socket, _binding, _nonce) = bind_native_receiver(&fixture);
     let ready = dir.join("ready.json");
     fs::write(fixture.temp.path().join("saved-ready"), fs::read(&ready).unwrap()).unwrap();
-    fs::write(fixture.temp.path().join("ready-path"), ready.to_str().unwrap()).unwrap();
+    fs::write(fixture.temp.path().join("receiver-ready-on-load"), ready.to_str().unwrap()).unwrap();
     crate::write_private_file(&ready, br#"{"schema_version":"agent-session.claude-notice-ready.v1","state":"unavailable"}"#).unwrap();
-    let tmux = &fixture.state.tmux_bin;
-    let script = fs::read_to_string(tmux).unwrap().replace(
-        "    (root / 'buffer').write_bytes(pathlib.Path(args[-1]).read_bytes())",
-        "    (root / 'buffer').write_bytes(pathlib.Path(args[-1]).read_bytes())\n    pathlib.Path((root / 'ready-path').read_text()).write_bytes((root / 'saved-ready').read_bytes())",
-    );
-    assert!(script.contains("saved-ready"));
-    fs::write(tmux, script).unwrap();
     drain_coordination_notifications(fixture.state.clone()).await;
     fixture.assert_no_input("");
     let receipt = notification_fixture(fixture.temp.path());

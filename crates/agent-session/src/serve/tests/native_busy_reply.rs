@@ -97,11 +97,7 @@ async fn exercise_keyed_codex_reply_reaches_native_protocol_while_turn_is_workin
     let acknowledge = acknowledgement == "accepted";
     let launch = seed_codex_app_server_session(root, ID);
     let tmux = guard_tmux(root, ID);
-    let script = fs::read_to_string(&tmux).unwrap().replace(
-        "print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-        "print('› ' + text + '\\n\\n  status')",
-    );
-    fs::write(&tmux, script).unwrap();
+    fs::write(root.join("provider-layout"), "").unwrap();
     let st = state(root, Some(TOKEN), tmux);
     let record = load_session_record(&st.context, ID).unwrap();
     activity::activate_runtime(&st.context, &record).unwrap();
@@ -319,12 +315,7 @@ async fn keyed_claude_reply_uses_native_queue_without_waiting_for_idle() {
          ────────────────────────────\n❯ \u{a0}Press up to edit queued messages\n\
          ────────────────────────────\n  status"
     );
-    fs::write(tmp.path().join("native-queue-pane"), queue).unwrap();
-    let script = fs::read_to_string(&tmux).unwrap().replace(
-        "if args[0] == 'capture-pane':\n",
-        "if args[0] == 'capture-pane':\n    if (root / 'submitted').exists(): print((root / 'native-queue-pane').read_text()); sys.exit(0)\n",
-    );
-    fs::write(&tmux, script).unwrap();
+    fs::write(tmp.path().join("pane-after-submit"), queue).unwrap();
     let st = state(tmp.path(), Some(TOKEN), tmux);
     let record = load_session_record(&st.context, ID).unwrap();
     activity::activate_runtime(&st.context, &record).unwrap();
@@ -394,12 +385,7 @@ async fn busy_claude_reply(text: &str) -> (StatusCode, Value) {
          ────────────────────────────\n❯ \u{a0}Press up to edit queued messages\n\
          ────────────────────────────\n  status"
     );
-    fs::write(tmp.path().join("native-queue-pane"), queue).unwrap();
-    let script = fs::read_to_string(&tmux).unwrap().replace(
-        "if args[0] == 'capture-pane':\n",
-        "if args[0] == 'capture-pane':\n    if (root / 'submitted').exists(): print((root / 'native-queue-pane').read_text()); sys.exit(0)\n",
-    );
-    fs::write(&tmux, script).unwrap();
+    fs::write(tmp.path().join("pane-after-submit"), queue).unwrap();
     let st = state(tmp.path(), Some(TOKEN), tmux);
     let mut record = load_session_record(&st.context, ID).unwrap();
     record.provider_resume = Some(

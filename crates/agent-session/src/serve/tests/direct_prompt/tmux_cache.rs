@@ -15,7 +15,7 @@ fn set_up_inventory(fixture: &DirectFixture) -> PathBuf {
     });
     fs::write(record_path, serde_json::to_vec(&record).unwrap()).unwrap();
     let tmux = fixture.tmp.path().join("guard-tmux");
-    fs::rename(&tmux, fixture.tmp.path().join("guard-delivery")).unwrap();
+    fs::rename(&tmux, fixture.tmp.path().join("guard-tmux.delivery")).unwrap();
     fs::write(
         &tmux,
         r#"#!/bin/sh
@@ -53,7 +53,7 @@ case "$1" in
         esac
         ;;
 esac
-exec "$root/guard-delivery" "$@"
+exec "$root/guard-tmux.delivery" "$@"
 "#.replace("FIXTURE_ROOT", &shell_words::quote(&fixture.tmp.path().to_string_lossy())),
     )
     .unwrap();

@@ -268,11 +268,7 @@ fn append_notice(path: &Path, text: &str, client: &str) {
 
 fn codex_tmux(root: &Path, id: &str) -> PathBuf {
     let tmux = guard_tmux(root, id);
-    let script = fs::read_to_string(&tmux).unwrap().replace(
-        "print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-        "print('› ' + text + '\\n\\n  status')",
-    );
-    fs::write(&tmux, script).unwrap();
+    fs::write(root.join("provider-layout"), "").unwrap();
     tmux
 }
 
