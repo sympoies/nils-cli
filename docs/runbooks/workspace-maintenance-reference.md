@@ -713,8 +713,8 @@ exhausted`.
 
 The run summary shows the retry limit (three in a merge group, otherwise one)
 and reports `capacity, retries exhausted` if the last allowed wave also misses
-capacity. The merge queue's 150-minute check timeout still applies and bounds how
-many waves can finish; each unacquired wave can wait 15 to 40 minutes. After exhaustion, the maintainer can re-enqueue when
+capacity. The merge queue's [gate wait and check timeout](delivery-and-releases.md#time-limits)
+bound how many waves can finish; each unacquired wave can wait 15 to 40 minutes. After exhaustion, the maintainer can re-enqueue when
 capacity recovers. For the first natural recovery, compare the run summary
 and API jobs with the required `test` check or nightly report, and confirm the
 check stayed pending for the same queue entry and commit during retry.
