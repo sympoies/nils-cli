@@ -5,7 +5,10 @@ pub(crate) mod clear_card;
 mod native_clear;
 pub(crate) mod unfollowed;
 pub(crate) use clear::{ensure_input_available, input_fenced};
-pub(crate) use native_clear::{observe_clear_hook, observe_resume_hook};
+pub(crate) use native_clear::{
+    Switch, follow, observe_clear_hook, observe_codex_start, observe_refused_resume,
+    observe_resume_hook,
+};
 
 use std::{
     collections::BTreeMap,
@@ -172,9 +175,9 @@ pub(crate) fn binding_is_current(context: &CliContext, record: &SessionRecord) -
     })
 }
 
-/// Called only for a primary native thread/start response or a Claude
-/// SessionStart(clear|resume) of the managed provider.
+/// Called only for a conversation that the managed provider itself opened.
 /// Retain the observation before mutation so a failed persistence has a supported recovery path.
+#[cfg(test)]
 pub(crate) fn observe_native(
     context: &CliContext,
     expected: &SessionRecord,
@@ -302,7 +305,8 @@ fn persist_locked(
         })?;
     activity::with_conversation_rebind(context, &next, changed || recover, || {
         let result = (|| {
-            if agent == AgentKind::Codex {
+            // A Codex session in plain tmux mode has no thread marker.
+            if codex_app_server::app_server_owns_resume_binding(current) {
                 codex_app_server::replace_thread_binding(&next, session_id)?;
             }
             if changed {

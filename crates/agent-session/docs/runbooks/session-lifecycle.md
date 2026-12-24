@@ -418,8 +418,8 @@ TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
   threads is unsafe; neither is inferred from transcript order.
 
 Raw provider IDs remain private lifecycle metadata; activity events continue to
-use projected identities. Native primary clears and a Claude `/resume` are also
-observed automatically; a `claude --resume` inside a tool call is not, because
+use projected identities. Native primary clears and a `/resume` in Claude or Codex
+are also observed automatically, in Codex tmux mode with the next prompt; a `claude --resume` inside a tool call is not, because
 its process runs outside the managed pane's terminal session. Auxiliary threads and compaction do not rebind the managed
 conversation. The next provider turn and a later `resume` use the new ID. The
 [turn-state contract](../turn-state-contract.md#conversation-transitions)

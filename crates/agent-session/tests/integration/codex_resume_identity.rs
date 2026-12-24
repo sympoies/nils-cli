@@ -13,6 +13,8 @@ use super::hermetic_provider_options;
 
 const THREAD: &str = "9fb830b1-30d5-45b2-91ea-c9ac1946fa12";
 const TURN: &str = "71f0e080-d1c5-474a-9b18-721e4ec62cf6";
+const SWITCHED_THREAD: &str = "05d48212-4323-4453-88c7-2d1fad586f92";
+const SWITCHED_TURN: &str = "3c0f3a0e-6f0b-4a55-8d57-6cf0b7f4c0c1";
 const POLICY: &str = r#"schema_version = "agent-hook.policy.v1"
 bundle_id = "runtime-kit"
 version = "2026.07.20.1"
@@ -30,22 +32,30 @@ capability = { id = "agent-session.activity.v1", reason_code = "activity-recorde
 
 #[test]
 fn codex_dispatch_preserves_identity_through_normal_exit_and_resume() {
-    exercise_codex_resume(None);
+    exercise_codex_resume(None, false);
+}
+
+#[test]
+fn codex_prompt_in_another_thread_moves_the_session_to_it() {
+    exercise_codex_resume(None, true);
 }
 
 #[test]
 fn codex_dispatch_reports_resume_capture_timeout_after_activity_admission() {
-    exercise_codex_resume(Some("sleep 10"));
+    exercise_codex_resume(Some("sleep 10"), false);
 }
 
 #[test]
 fn codex_dispatch_reports_resume_write_failure_despite_fail_open_helper_exit() {
-    exercise_codex_resume(Some(
-        r#"mkdir "$AGENT_SESSION_STATE_DIR/sessions/$AGENT_SESSION_ID/resume.json""#,
-    ));
+    exercise_codex_resume(
+        Some(r#"mkdir "$AGENT_SESSION_STATE_DIR/sessions/$AGENT_SESSION_ID/resume.json""#),
+        false,
+    );
 }
 
-fn exercise_codex_resume(capture_fault: Option<&str>) {
+/// `switch`: the user moves to another thread before the provider exits.
+fn exercise_codex_resume(capture_fault: Option<&str>, switch: bool) {
+    let bound_thread = if switch { SWITCHED_THREAD } else { THREAD };
     let Some(agent_hook) = nils_test_support::bin::sibling_or_skip("agent-hook", "nils-agent-hook")
     else {
         return;
@@ -87,16 +97,33 @@ fn exercise_codex_resume(capture_fault: Option<&str>) {
 set -eu
 if [ "${{1:-}}" = resume ]; then
     test "$#" -eq 5
-    test "$2" = {THREAD}
+    test "$2" = {bound_thread}
     test "$3" = --cd
     test "$4" = "$PWD"
     test "$5" = --no-alt-screen
     printf '%s\n' "$2" > resumed-thread
 fi
 printf '› \033[2mAsk Codex to do anything\033[22m\n\n  100%% left\n'
-IFS= read -r line
-test "$line" = /exit
+while IFS= read -r line; do
+    case "$line" in
+        /exit) exit 0 ;;
+        # Codex runs every hook as the leader of a new terminal session.
+        prompt)
+            HOME={home} XDG_CONFIG_HOME={root} XDG_DATA_HOME={root} XDG_STATE_HOME={root} \
+                perl -MPOSIX=setsid -e 'setsid() >= 0 or die; exec @ARGV or die' \
+                {agent_hook} --config {config} dispatch --product codex --format json \
+                < switched-prompt.json > switched-prompt.part
+            mv switched-prompt.part switched-prompt.out
+            ;;
+        *) exit 1 ;;
+    esac
+done
+exit 1
 "#,
+            home = home.display(),
+            root = root.display(),
+            agent_hook = agent_hook.display(),
+            config = config.display(),
         ),
     );
     let options = hermetic_provider_options(root)
@@ -152,7 +179,7 @@ test "$line" = /exit
     // alone cannot identify the conversation that ran in this managed pane.
     let histories = codex_home.join("sessions");
     fs::create_dir_all(&histories).unwrap();
-    for thread in [THREAD, "05d48212-4323-4453-88c7-2d1fad586f92"] {
+    for thread in [THREAD, SWITCHED_THREAD] {
         let timestamp = jiff::Timestamp::now().to_string();
         let meta = json!({
             "timestamp": timestamp, "type": "session_meta",
@@ -287,13 +314,45 @@ exec "$FIXTURE_REAL_HELPER" "$@"
         }
     }
 
-    assert!(
-        Command::new(&tmux.wrapper)
-            .args(["send-keys", "-t", tmux_session, "/exit", "Enter"])
-            .status()
-            .unwrap()
-            .success()
-    );
+    let type_line = |line: &str| {
+        assert!(
+            Command::new(&tmux.wrapper)
+                .args(["send-keys", "-t", tmux_session, line, "Enter"])
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    if switch {
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit", "session_id": SWITCHED_THREAD,
+            "turn_id": SWITCHED_TURN, "cwd": root, "prompt": "synthetic-turn-input",
+        });
+        fs::write(root.join("switched-prompt.json"), payload.to_string()).unwrap();
+        type_line("prompt");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let decision = loop {
+            if let Ok(decision) = fs::read_to_string(root.join("switched-prompt.out")) {
+                break decision;
+            }
+            assert!(Instant::now() < deadline, "the hook did not finish");
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert!(decision.contains("activity-recorded"), "{decision}");
+        let switched = session_view();
+        assert_eq!(
+            switched["provider_resume"]["session_id"], SWITCHED_THREAD,
+            "{switched}"
+        );
+        assert!(switched["conversation_switch"].is_null());
+        // The prompt that showed the switch also started a turn there.
+        assert_eq!(switched["turn_state"]["phase"], "working");
+        let links = &switched["provider_continuity"]["links"];
+        assert_eq!(links[0]["kind"], "clear");
+        assert_eq!(links[0]["from_conversation"], THREAD);
+        assert_eq!(links[0]["to_conversation"], SWITCHED_THREAD);
+    }
+    type_line("/exit");
     let deadline = Instant::now() + Duration::from_secs(5);
     let stopped = loop {
         let view = session_view();
@@ -346,7 +405,7 @@ exec "$FIXTURE_REAL_HELPER" "$@"
         relaunched.stderr_text()
     );
     assert_eq!(stopped["resumable"], true);
-    assert_eq!(stopped["provider_resume"]["session_id"], THREAD);
+    assert_eq!(stopped["provider_resume"]["session_id"], bound_thread);
     assert_eq!(
         stopped["provider_resume"]["capture_method"],
         "codex-user-prompt-submit-hook",
@@ -355,11 +414,11 @@ exec "$FIXTURE_REAL_HELPER" "$@"
     assert_eq!(resumed["id"], id);
     assert_eq!(resumed["status"], "running");
     assert_ne!(resumed["session_incarnation"], incarnation);
-    assert_eq!(resumed["provider_resume"]["session_id"], THREAD);
+    assert_eq!(resumed["provider_resume"]["session_id"], bound_thread);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(thread) = fs::read_to_string(root.join("resumed-thread"))
-            && thread.trim() == THREAD
+            && thread.trim() == bound_thread
         {
             break;
         }
@@ -371,5 +430,5 @@ exec "$FIXTURE_REAL_HELPER" "$@"
     }
     let sidecar: Value =
         serde_json::from_slice(&fs::read(record_dir.join("resume.json")).unwrap()).unwrap();
-    assert_eq!(sidecar["provider_resume"]["session_id"], THREAD);
+    assert_eq!(sidecar["provider_resume"]["session_id"], bound_thread);
 }

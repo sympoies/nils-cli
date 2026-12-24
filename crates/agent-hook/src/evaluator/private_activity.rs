@@ -1,12 +1,12 @@
 use super::{
-    ExecutionBudget, RuleOutcome, resolve_activity_helper, run_bounded, run_session_activity,
-    simple, terminal_activity_failure_decision,
+    ExecutionBudget, RuleOutcome, activity_helper_error_code, resolve_activity_helper, run_bounded,
+    run_session_activity, run_with_budget, simple, terminal_activity_failure_decision,
 };
 use crate::adapter::{hook_deadline, project_private_activity_hook};
 use crate::error::HookError;
 use crate::model::{Capability, DecisionAction, NormalizedRequest, Product};
 use crate::observe::{self, Severity};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 pub(super) mod archive;
@@ -34,6 +34,61 @@ pub(super) fn evaluate(
     }
 }
 
+/// Send the activity event. `None` when the helper admitted it, otherwise its
+/// typed cause, if any. A Codex prompt that names another thread than the bound
+/// one is sent again after the session followed the exact identity.
+pub(super) fn send_event(
+    request: &NormalizedRequest,
+    raw: &[u8],
+    (session_id, runtime_id): (&str, &str),
+    event: &[u8],
+    execution_budget: &mut ExecutionBudget,
+) -> Result<Option<Option<String>>, HookError> {
+    let mut send_once = || {
+        let mut command = Command::new(resolve_activity_helper()?);
+        command
+            .args([
+                "activity", "event", "--format", "json", "--stdin", session_id,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let output = run_with_budget(command, event, execution_budget)?;
+        Ok((!output.status.success()).then(|| activity_helper_error_code(&output.stdout)))
+    };
+    let cause = send_once()?;
+    let followed = request.product == Product::Codex
+        && matches!(&cause, Some(Some(code)) if code == "provider-session-id-mismatch")
+        && project_private_activity_hook(request, raw, runtime_id)
+            .is_some_and(|metadata| codex_identity_accepted(&send(request, &metadata)));
+    if followed { send_once() } else { Ok(cause) }
+}
+
+fn codex_identity_accepted(result: &Result<Output, HookError>) -> bool {
+    result.as_ref().is_ok_and(|output| {
+        output.status.success() && output.stdout == b"codex-resume-identity-accepted\n"
+    })
+}
+
+fn send(request: &NormalizedRequest, metadata: &[u8]) -> Result<Output, HookError> {
+    resolve_activity_helper().and_then(|helper| {
+        let mut command = Command::new(helper);
+        command
+            .args(["activity", "hook", "--agent", request.product.as_str()])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null());
+        if request.product == Product::Codex {
+            command
+                .args(["--event", "CodexResumeIdentity"])
+                .stdout(Stdio::piped());
+            run_bounded(command, metadata, Duration::from_secs(2), 128, false)
+        } else {
+            command.stdout(Stdio::null());
+            run_bounded(command, metadata, hook_deadline(metadata), 0, false)
+        }
+    })
+}
+
 pub(super) fn deliver(
     request: &NormalizedRequest,
     raw: &[u8],
@@ -42,30 +97,10 @@ pub(super) fn deliver(
     let Some(metadata) = project_private_activity_hook(request, raw, runtime_id) else {
         return Ok(());
     };
-    let codex = request.product == Product::Codex;
-    let result = resolve_activity_helper().and_then(|helper| {
-        let mut command = Command::new(helper);
-        command
-            .args(["activity", "hook", "--agent", request.product.as_str()])
-            .stdin(Stdio::piped())
-            .stderr(Stdio::null());
-        if codex {
-            command
-                .args(["--event", "CodexResumeIdentity"])
-                .stdout(Stdio::piped());
-            run_bounded(command, &metadata, Duration::from_secs(2), 128, false)
-        } else {
-            command.stdout(Stdio::null());
-            run_bounded(command, &metadata, hook_deadline(&metadata), 0, false)
-        }
-    });
+    let result = send(request, &metadata);
     // A fail-open hook can exit zero after a failed write. Require its
     // fixed acknowledgment and never serialize child output into diagnostics.
-    if codex
-        && !result.is_ok_and(|output| {
-            output.status.success() && output.stdout == b"codex-resume-identity-accepted\n"
-        })
-    {
+    if request.product == Product::Codex && !codex_identity_accepted(&result) {
         observe::Record::new("activity", CODEX_CAPTURE_FAILED, Severity::Warn)
             .provider(request.product, &request.event)
             .recovery(observe::RECOVERY_HOOK_DOCTOR)

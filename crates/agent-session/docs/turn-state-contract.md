@@ -269,12 +269,25 @@ stops a slow helper.
   [session view](specs/serve-observation-v1.md#health-and-session-projections)
   shows the switch as `conversation_switch`.
 
-Codex does not rebind on `/resume`. A prompt hook from the Codex process in the
-managed pane that names another thread is refused, and the session view shows
-the switch until a prompt uses the bound thread again. Codex runs each hook in
-its own terminal session, so the parent of that session's leader tells which
-Codex process it is. The app-server proxy refuses such a prompt itself and shows
-the same field.
+A Codex `/resume`, `/new` or `/clear` rebinds the session as well:
+
+- Through the app-server proxy, the response to `thread/resume` for another
+  primary thread is handled like the response to `thread/start`: the binding, the
+  thread marker and the turn projection move before the TUI receives it. A
+  subagent or temporary thread never becomes the conversation. If the switch
+  cannot be bound, the TUI connection stays, and the messages of that thread are
+  no evidence for the bound one.
+- In tmux mode the first prompt is the evidence. Its event names another thread
+  and is refused. `agent-hook` then sends the exact identity on the private
+  receipt, and sends the event again when the receipt is accepted. Only the Codex
+  process in the managed pane can move the binding. Codex runs each hook in its
+  own terminal session, so the parent of that session's leader tells which Codex
+  process it is.
+
+The conflict rule for another live managed session is the same as for Claude.
+Codex itself refuses `thread/resume` for a thread that another process has open,
+shows it read-only and sends no prompt. The proxy then shows the managed session
+that owns the thread. In tmux mode no hook runs, so only the TUI shows it.
 
 Recovery never chooses a thread by transcript recency. Codex requires an
 unambiguous loaded primary identity and live provider `idle` status under the

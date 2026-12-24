@@ -35,6 +35,15 @@ pub(super) fn server_observation(value: &Value) -> ServerProjection {
         {
             result["thread"]["status"] = json!({"type":"idle"});
         }
+        // A subagent or temporary thread never becomes the session's
+        // conversation, also when the TUI opens it.
+        if value
+            .pointer("/result/thread/parentThreadId")
+            .is_some_and(|parent| !parent.is_null())
+            || value.pointer("/result/thread/ephemeral") == Some(&Value::Bool(true))
+        {
+            result["thread"]["auxiliary"] = json!(true);
+        }
         result.as_object_mut().expect("object").extend(
             project_model_settings(&value["result"])
                 .as_object()
@@ -179,4 +188,75 @@ pub(super) fn server_observation(value: &Value) -> ServerProjection {
         None if method == "account/rateLimits/updated" => ServerProjection::Irrelevant,
         None => ServerProjection::RejectedUnique,
     }
+}
+
+pub(super) fn client_observation(value: &Value) -> Option<Value> {
+    let observation = match value.get("method").and_then(Value::as_str)? {
+        "thread/start" => {
+            let id = value.get("id")?;
+            json_id_key(id)?;
+            let system_ephemeral = value.pointer("/params/ephemeral").and_then(Value::as_bool)
+                == Some(true)
+                && matches!(
+                    value
+                        .pointer("/params/threadSource")
+                        .and_then(Value::as_str),
+                    Some("system" | "thread_title")
+                );
+            json!({
+                "id": id,
+                "method": "thread/start",
+                "params": { "systemEphemeral": system_ephemeral }
+            })
+        }
+        "turn/start" => {
+            let thread_id = value.pointer("/params/threadId")?.as_str()?;
+            if !protocol_id_is_valid(thread_id) {
+                return None;
+            }
+            let mut observation =
+                json!({"method": "turn/start", "params": {"threadId": thread_id}});
+            if let Some(id) = value.get("id").filter(|id| json_id_key(id).is_some()) {
+                observation["id"] = id.clone();
+            }
+            let mut settings = project_model_settings(&value["params"]);
+            // Null overrides mean inherit on turn/start; rejected non-null
+            // labels remain an explicit unknown after a successful response.
+            for (source, projected) in [
+                ("model", "model"),
+                ("effort", "reasoning_effort"),
+                ("reasoning_effort", "reasoning_effort"),
+            ] {
+                if value["params"].get(source).is_some_and(Value::is_null) {
+                    settings.as_object_mut()?.remove(projected);
+                }
+            }
+            observation["params"]
+                .as_object_mut()?
+                .extend(settings.as_object()?.clone());
+            observation
+        }
+        _ => return None,
+    };
+    bounded_observation(observation)
+}
+
+pub(super) fn project_model_settings(value: &Value) -> Value {
+    let mut out = json!({});
+    if let Some(value) = value.get("model") {
+        out["model"] = json!(value.as_str().and_then(crate::session_model::model_label));
+    }
+    if let Some(value) = value
+        .get("reasoning_effort")
+        .or_else(|| value.get("reasoningEffort"))
+        .or_else(|| value.get("effort"))
+    {
+        out["reasoning_effort"] =
+            json!(value.as_str().and_then(crate::session_model::effort_label));
+    }
+    out
+}
+
+fn bounded_observation(value: Value) -> Option<Value> {
+    (serde_json::to_vec(&value).ok()?.len() <= MAX_PROXY_OBSERVATION_BYTES).then_some(value)
 }

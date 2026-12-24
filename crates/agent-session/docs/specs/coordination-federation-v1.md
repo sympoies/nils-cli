@@ -146,11 +146,18 @@ which keeps the runtime identity and binds a new provider conversation, appends
 the same `clear` link as `agent-session clear`. A Claude `/resume` typed in the
 provider UI does too: its `SessionStart` hook has `source` `resume` and names
 another conversation than the bound one. A `source` `resume` start that names
-the bound conversation is a relaunch and adds no link. Fresh records, provider
-imports, and adopted external conversations begin without links. Any other
-native provider observation of a new conversation, and an explicit `rebind`,
-does not mint continuity. A no-op resume adds nothing; a failed
-relaunch that restores the previous record also restores its prior chain.
+the bound conversation is a relaunch and adds no link.
+
+A Codex switch in the TUI adds the same link:
+
+- Through the app-server proxy, when the response to `thread/start` or
+  `thread/resume` names another primary thread.
+- In tmux mode, when a prompt hook from the managed pane names another thread.
+
+Fresh records, provider imports, and adopted external conversations begin
+without links. Any other native provider observation of a new conversation, and
+an explicit `rebind`, does not mint continuity. A no-op resume adds nothing; a
+failed relaunch that restores the previous record also restores its prior chain.
 
 `clear` means "same runtime, another conversation", from `/clear`, `/new`, or
 `/resume`; `restart` and `resume` preserve the conversation while replacing the
@@ -180,7 +187,7 @@ An unproven transition breaks retained continuity; a later owned operation can
 begin a new suffix but cannot bridge that gap.
 
 If another live managed session is bound to the conversation that a `/resume`
-opened, no link is added and neither binding changes. The session view shows
+opened, in Claude or Codex, no link is added and neither binding changes. The session view shows
 the conflict as `conversation_switch`; see
 [Serve observation v1](serve-observation-v1.md#health-and-session-projections).
 
