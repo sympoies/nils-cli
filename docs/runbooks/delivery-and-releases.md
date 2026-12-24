@@ -563,7 +563,7 @@ older run can overwrite a newer version. After resolving the problem, use
 | Linux full validation (`full-validation.yml`) | 66 minutes |
 | Linux containment | 25 minutes |
 | Dependency policy | 15 minutes |
-| Full macOS test partition (two run in parallel) | 60 minutes |
+| Full macOS test partition (two run in parallel) | 60 minutes; 90 for partition 1 in a merge group, which also runs Clippy |
 | Full macOS coverage merge and floor | 15 minutes |
 | Coverage report / nightly issue update | 10 minutes each |
 | Final full-validation gate | 5 minutes |

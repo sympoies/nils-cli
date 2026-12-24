@@ -63,9 +63,11 @@ out of scope for this governance inventory; flag it as a follow-up.
 | `build` | `Regenerate third-party artifacts` | `scripts/generate-third-party-artifacts.sh` | keep | Canonical artifact generation gate. |
 | `build` | `Package` | `scripts/workspace-bins.sh` + inline packaging shell | keep | Packaging owns workspace binary discovery through script entrypoint. |
 | `build` | `Audit release tarball third-party artifacts` | `scripts/ci/release-tarball-third-party-audit.sh` | keep | Canonical release artifact audit. |
-| `release` | publish GitHub release | `softprops/action-gh-release@v2` | keep | Standard release publication action. |
+| `release` | `Validate release notes` | `scripts/ci/validate-release-notes.sh` | keep | Requires `docs/releases/v<version>.md` with a nonempty `## Upgrade notes` section before publication. |
+| `release` | publish GitHub release | `softprops/action-gh-release@v3` | keep | Standard release publication action. |
 | `fold_release_devlog` | fold and admit the release devlog | `.github/workflows/devlog-fold.yml` | keep | After a successful release and if not cancelled, invokes the reusable workflow with the published release ID. |
 | `publish_crates` | publish crates.io packages when the interval allows | `scripts/release-crates-publish.py` | keep | After a successful release and if not cancelled; `continue-on-error`. `CRATES_IO_PUBLISH_INTERVAL_DAYS` sets the interval (default 7). |
+| `dispatch_homebrew_tap` | `Dispatch formula update` | workflow-local script | keep | After a successful release and if not cancelled, dispatches the `sympoies/homebrew-tap` formula update and finds the matching run. See [delivery and releases](../runbooks/delivery-and-releases.md). |
 | `build` | `Cache cargo` | `Swatinem/rust-cache` restore-only (`save-if: false`) | keep | Restores `shared-key: release-<target>`, which `.github/workflows/release-cache.yml` saves on `main`. A tag run can restore default-branch caches, but not caches saved on another tag. |
 
 ### `.github/workflows/release-cache.yml`
@@ -131,6 +133,7 @@ records the keep/delete decision plus the active caller evidence.
 | `scripts/ci/nils-cli-scoped-checks.sh` | keep | `scripts/ci/nils-cli-merge-plan-checks.py` invokes the scoped package gate |
 | `scripts/ci/nils-cli-verification.sh` | keep | `scripts/ci/nils-cli-checks-entrypoint.sh` and `scripts/ci/nils-cli-local-fast.sh` delegate verification here |
 | `scripts/ci/own-compat-audit.sh` | keep | `scripts/ci/nils-cli-verification.sh` full pass + `scripts/ci/nils-cli-local-fast.sh` + `scripts/ci/nils-cli-scoped-checks.sh` + `scripts/ci/prepare-release-bump.sh` (`--release`) + `scripts/ci/tests/own-compat-audit.test.sh` |
+| `scripts/ci/prune-corrupt-profraw.sh` | keep | `scripts/ci/nils-cli-verification.sh` instrumented partition run + `scripts/ci/tests/prune-corrupt-profraw.test.sh` |
 | `scripts/ci/publish-order-audit.sh` | keep | `docs/runbooks/workspace-maintenance-reference.md` full checks list + `nils-cli-verification.sh` step + `scripts/ci/tests/publish-order-audit.test.sh` |
 | `scripts/ci/release-tarball-third-party-audit.sh` | keep | `.github/workflows/release.yml` `build` job |
 | `scripts/ci/release-only-checks.sh` | keep | exact-base reduced PR lane in `.github/workflows/ci.yml` Linux `test` job + `scripts/ci/tests/release-workflow-contract.test.sh` |
@@ -143,6 +146,7 @@ records the keep/delete decision plus the active caller evidence.
 | `scripts/ci/test-env.sh` | keep | sourced by `scripts/ci/nils-cli-checks-entrypoint.sh`, `nils-cli-local-fast.sh`, `nils-cli-scoped-checks.sh` and `nils-cli-verification.sh` |
 | `scripts/ci/test-stale-audit.sh` | keep | `docs/runbooks/workspace-maintenance-reference.md` full checks list + `nils-cli-verification.sh` step |
 | `scripts/ci/third-party-artifacts-audit.sh` | keep | `docs/runbooks/workspace-maintenance-reference.md` full checks list + `nils-cli-verification.sh` step + dependabot bump skill |
+| `scripts/ci/validate-release-notes.sh` | keep | `.github/workflows/release.yml` `release` job + `.github/workflows/prepare-private-release.yml` + `scripts/ci/tests/release-workflow-contract.test.sh` |
 | `scripts/ci/verify-signed-commits.sh` | keep | `lefthook.yml` pre-push hook |
 | `scripts/ci/workspace-version-lockstep.sh` | keep | `docs/runbooks/workspace-maintenance-reference.md` full checks list + `nils-cli-verification.sh` step |
 
