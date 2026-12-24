@@ -22,7 +22,6 @@
   exactly once, at the failure moment.
 - agy renews only inside the last ~300 s before expiry, and observed renewals
   reached the replica 34-52 s after the failure (sympoies/nils-cli#5185).
-
 - A first version held the failed turn in bridge memory until the wait ended.
   A provider exit or a session stop during the wait then lost it, and the
   session stayed in phase working. The turn is now recorded before the wait.
