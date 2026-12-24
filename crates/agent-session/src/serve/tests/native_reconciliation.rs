@@ -174,12 +174,6 @@ impl Drop for Provider {
     }
 }
 
-/// Slow starts of the modeled tmux must not use up the readiness or send budget
-/// of a test about a later step.
-fn host_load_budget(root: &Path) -> crate::send::test_budget::Fixture {
-    crate::send::test_budget::Fixture::install(root, Duration::from_secs(120))
-}
-
 fn native_fixture(root: &Path) -> (Arc<ServeState>, String, fs::File, Provider) {
     let launch = seed_codex_app_server_session(root, "native-receipt");
     let context = CliContext {
@@ -405,13 +399,7 @@ async fn owner_commands_codex_context_and_admission_refuse_without_delivery() {
 #[tokio::test]
 async fn acknowledged_native_attempt_reconciles_without_another_dispatch() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let _budget = host_load_budget(tmp.path());
     let (st, launch, _lease, provider) = native_fixture(tmp.path());
-    // End the confirmation after the ack instead of waiting out the budget.
-    provider
-        .queue
-        .disconnect_after_ack
-        .store(true, Ordering::SeqCst);
     let uri = "/sessions/native-receipt/prompt/v2";
     let mut body = keyed_body(&launch);
     body["require_idle"] = json!(true);
@@ -607,13 +595,7 @@ async fn native_reconciliation_case(case: &str, delay: Option<NativeDelay>) {
 #[tokio::test]
 async fn duplicate_post_confirms_native_input_and_preserves_a_later_composer_draft() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let _budget = host_load_budget(tmp.path());
     let (st, launch, _lease, provider) = native_fixture(tmp.path());
-    // End the confirmation after the ack instead of waiting out the budget.
-    provider
-        .queue
-        .disconnect_after_ack
-        .store(true, Ordering::SeqCst);
     provider.busy.store(false, Ordering::SeqCst);
     let uri = "/sessions/native-receipt/prompt/v2";
     let mut body = keyed_body(&launch);
@@ -665,7 +647,6 @@ async fn lost_native_acknowledgement_is_confirmed_only_by_its_own_client_id() {
         (5, false, true),
     ] {
         let tmp = tempfile::TempDir::new().unwrap();
-        let _budget = host_load_budget(tmp.path());
         let (st, launch, _lease, provider) = native_fixture(tmp.path());
         provider.busy.store(false, Ordering::SeqCst);
         provider.acknowledge.store(false, Ordering::SeqCst);
