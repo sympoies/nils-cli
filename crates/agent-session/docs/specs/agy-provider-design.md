@@ -519,10 +519,10 @@ A permission request of kind `edit`, `delete` or `move` is approved with the
 request's single `allow_once` option only when all of these hold:
 
 - `rawInput` has a string `Path`. For an `edit`, `write_file` also requires
-  string `Content` and permits boolean `Overwrite`, while `edit_file` requires
-  either string `Target` and string `Replacement`, or a non-empty `Edits`
-  list whose items have exactly those two strings. Other kinds use only
-  `Path`.
+  string `Content` and permits boolean `Overwrite` and `Append`, while
+  `edit_file` requires either string `Target` and string `Replacement`, or a
+  non-empty `Edits` list whose items have exactly those two strings. Other
+  kinds use only `Path`.
   Extra keys are refused. An `args` copy, if present, equals `rawInput`.
 - Each `content` item is a diff with a string `path` and `newText`.
   Optional `oldText` is a string or null.
