@@ -198,11 +198,12 @@ rather than a person's message; see
 the target's current turn needs a separate worker so that the turn can finish.
 
 For agy the bridge starts the new conversation on the live ACP connection (a
-second `session/new` with a per-attempt request id, so a refused attempt's
-late answer is dropped instead of reaching the tracker), then the record,
-activity binding and history source follow it. A runtime without the
-`agy_clear_v1` capability refuses as `agy-clear-unsupported`: stop and resume
-the same managed session with the upgraded runtime first.
+second `session/new` with its own per-attempt request ids, and a failed
+attempt's late frames — answers and updates — are dropped before they reach
+the mode checks and the tracker), then the record, activity binding and
+history source follow it. A runtime without the `agy_clear_v1` capability
+refuses as `agy-clear-unsupported`: stop and resume the same managed session
+with the upgraded runtime first.
 
 Before sending terminal input, clear checks provider attention, the mailbox, and
 the exact composer. An eligible quiet Claude Stop can satisfy the activity
@@ -299,9 +300,17 @@ also recorded in the clear receipt's `idle_diagnostic` object.
 the confirmation deadline. The command does not send the prompt or repeat the
 native clear in that case. Inspect the provider and use `agent-session rebind`
 before deciding whether to send any further input. `rebind` covers Codex and
-Claude Code only; an unconfirmed agy clear leaves the record on the old
-conversation, and a retried agy clear is safe because a refused attempt's late
-answer is dropped rather than adopted.
+Claude Code only. The two agy refusal codes mark different states:
+`agy-clear-unavailable` means the bridge refused before switching, the
+recorded conversation is unchanged, and a refused attempt's late frames are
+dropped, so a retry is safe.
+
+`agy-clear-unconfirmed` means the bridge may have switched while the record
+still names the old conversation. A retried agy clear confirms only when the
+bridge had not switched; a persistent `conversation-state-changed` refusal
+means it had. The agy recovery step is to stop the managed session and then
+`agent-session resume` it, which loads the recorded conversation and abandons
+the unconfirmed one.
 
 ## Normalized turn event
 

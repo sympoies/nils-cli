@@ -556,10 +556,12 @@ interactive agy session; `start --agent agy --resume`, restart and
 automatic resume stay refused. In-place `clear` is admitted on runtimes
 that publish the `agy_clear_v1` capability: the bridge starts the new
 conversation with a second `session/new` on the live connection, each
-attempt under its own request id, and a refused attempt's late answer is
-dropped instead of reaching the tracker. Resume loads the conversation the
-prior launch published, and only after it proves that launch's bridge and
-provider stopped. Resume stays same-host, with exact IDs throughout.
+attempt under its own request-id block, and a failed attempt's late frames
+— its answers and the updates for the conversation it created — are
+dropped before the mode checks and the tracker. Resume loads the
+conversation the prior launch published, and only after it proves that
+launch's bridge and provider stopped. Resume stays same-host, with exact
+IDs throughout.
 
 The new bridge takes the
 [conversation lock](../../src/start_resume.rs) before it spawns the

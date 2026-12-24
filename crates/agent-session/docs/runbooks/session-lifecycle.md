@@ -401,9 +401,15 @@ agy starts a fresh conversation on the live ACP bridge connection (a second
 - `--timeout` bounds clear confirmation (default 15 seconds). A confirmation
   timeout is not success and must not be blindly retried: inspect the native
   prompt/dialog and use `rebind <id> --format json`. `rebind` covers Codex
-  and Claude Code; for agy an unconfirmed clear leaves the record on the old
-  conversation and a retried `clear` is safe (a refused attempt's late answer
-  is dropped, not adopted).
+  and Claude Code only.
+- The agy refusal codes mark different states: `agy-clear-unavailable` means
+  the bridge refused before switching, the record is unchanged and a refused
+  attempt's late frames are dropped, so a retry is safe;
+  `agy-clear-unconfirmed` means the bridge may have switched while the record
+  still names the old conversation. A retried `clear` confirms only when the
+  bridge had not switched; a persistent `conversation-state-changed` refusal
+  means it had. Recovery: stop the managed session, then `agent-session
+  resume` it, which loads the recorded conversation.
 
 ## Rebind a stale provider binding
 

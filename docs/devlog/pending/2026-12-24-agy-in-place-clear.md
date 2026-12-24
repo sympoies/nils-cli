@@ -23,7 +23,9 @@
 - Fake-provider fixtures in conversation::agy_clear_tests cover the rebind,
   busy refusal, capability refusal and initial-prompt dispatch; usage capture
   re-arms on the new conversation; review regressions cover a slow
-  session/new under a short --wait-idle and a refused attempt's late answer;
+  session/new under a short --wait-idle and a refused attempt's whole set of
+  late frames (its answer, its option answers and updates for the
+  conversation it created) dropped before a later prompt and a retried clear;
   local-fast entrypoint green
 
 ### Links

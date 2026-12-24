@@ -244,6 +244,7 @@ async fn conflicting_mode_is_refused_before_setup_ack() {
         "default",
         None,
         &capture,
+        &SETUP_EXCHANGE,
     )
     .await;
     assert_eq!(
@@ -355,6 +356,7 @@ async fn noop_set_mode_is_confirmed_by_ack_and_initial_state() {
         "fixture",
         None,
         &capture,
+        &SETUP_EXCHANGE,
     )
     .await;
     assert_eq!(applied.as_ref().err().map(CliError::code), None);
@@ -375,6 +377,7 @@ async fn noop_set_mode_is_confirmed_by_ack_and_initial_state() {
         "fixture",
         None,
         &capture,
+        &SETUP_EXCHANGE,
     )
     .await;
     assert_eq!(
