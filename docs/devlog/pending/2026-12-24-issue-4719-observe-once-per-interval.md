@@ -19,8 +19,8 @@
 
 ### Evidence
 
-- Before the change, 21 list requests within one interval read an unchanged
-  session six times. Now they read it once.
+- Before the change, at least 21 list requests within one interval read an
+  unchanged session six times. Now they read it once.
 - Tests also cover both intervals, a new turn, a busy record lock, ten due
   sessions in batches of four, and an outdated boundary at the send.
 
