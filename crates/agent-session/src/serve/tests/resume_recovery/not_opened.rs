@@ -169,6 +169,24 @@ impl Fixture {
         assert_eq!(json["conversation_switch"], Value::Null, "{shown:?}");
         view
     }
+
+    fn assert_attaches_to_owner(&self, command: &str) {
+        use clap::Parser;
+        let cli = crate::cli::Cli::try_parse_from(shell_words::split(command).unwrap()).unwrap();
+        let crate::cli::Command::Attach(mut args) = cli.command else {
+            panic!("{command}");
+        };
+        args.tmux_bin = Some(self.tmux.clone());
+        assert_eq!(
+            crate::terminal_attach::run_attach(&self.state.context, args),
+            0
+        );
+        let log = fs::read_to_string(self.tmp.path().join("tmux.log")).unwrap();
+        assert!(
+            log.ends_with("attach-session -t hs-claude-owner\n"),
+            "{log}"
+        );
+    }
 }
 
 #[test]
@@ -227,6 +245,9 @@ fn boot_recovery_names_the_conversation_that_it_did_not_open() {
             line.contains("not opened") && line.contains(&hint),
             "{line}"
         );
+        if matches!(shown, Shown::OtherOfLiveOwner) {
+            fixture.assert_attaches_to_owner(shown.expected()["open_command"].as_str().unwrap());
+        }
     }
 }
 
