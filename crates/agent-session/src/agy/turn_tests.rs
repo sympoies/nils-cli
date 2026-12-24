@@ -210,7 +210,7 @@ impl Harness {
     }
 
     /// Switches the scripted provider reads when it receives the prompt.
-    pub(super) fn start_with(&self, id: &str, switches: &[&str]) -> Value {
+    pub(crate) fn start_with(&self, id: &str, switches: &[&str]) -> Value {
         self.launch(id, switches, true)
     }
 

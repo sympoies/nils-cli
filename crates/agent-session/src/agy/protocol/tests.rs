@@ -90,15 +90,18 @@ async fn either_provider_mode_update_can_fence_a_ready_bridge() {
         let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
         let (_commands, receive) = mpsc::channel(1);
         let mut turns = Turns::new(
-            crate::agy::turn::Tracker::new("fixture-session", view),
+            crate::agy::turn::Tracker::new(Conversation::new("fixture-session"), view),
             receive,
             Box::new(|_| true),
         );
         let policy = Policy::deny_all();
         let error = drain(
+            &context,
             &mut provider_input,
             &mut frames,
-            "fixture-session",
+            &Conversation::new("fixture-session"),
+            "/example/workspace",
+            None,
             MODE,
             &mut turns,
             None,
@@ -130,14 +133,17 @@ async fn permission_outside_a_turn_is_rejected_and_audited() {
     )));
     let (_commands, receive) = mpsc::channel(1);
     let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
-    let tracker = crate::agy::turn::Tracker::new(conversation, view);
+    let tracker = crate::agy::turn::Tracker::new(Conversation::new(conversation), view);
     let mut turns = Turns::new(tracker, receive, Box::new(|_| true));
     let mut input = Vec::new();
     assert!(
         drain(
+            &context,
             &mut input,
             &mut frames,
-            conversation,
+            &Conversation::new(conversation),
+            "/example/workspace",
+            None,
             "default",
             &mut turns,
             None,
@@ -175,7 +181,7 @@ async fn idle_permission_queue_is_refused_queue_before_a_prompt() {
             FrameReader::new(BufReader::new(std::io::Cursor::new(payload.into_bytes())));
         let (commands, receive) = mpsc::channel(1);
         let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
-        let tracker = crate::agy::turn::Tracker::new(conversation, view);
+        let tracker = crate::agy::turn::Tracker::new(Conversation::new(conversation), view);
         let mut turns = Turns::new(tracker, receive, Box::new(|_| true));
         let mut input = Vec::new();
         let (reply, _result) = oneshot::channel();
@@ -189,9 +195,12 @@ async fn idle_permission_queue_is_refused_queue_before_a_prompt() {
                 .unwrap();
         }
         let _ = drain(
+            &context,
             &mut input,
             &mut frames,
-            conversation,
+            &Conversation::new(conversation),
+            "/example/workspace",
+            None,
             "default",
             &mut turns,
             initial.then_some("fixture"),
@@ -396,7 +405,7 @@ async fn finish_turn(result: Value) {
     let mut frames = FrameReader::new(BufReader::new(payload.as_bytes()));
     let (_commands, receive) = mpsc::channel(1);
     let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
-    let tracker = crate::agy::turn::Tracker::new("fixture", view);
+    let tracker = crate::agy::turn::Tracker::new(Conversation::new("fixture"), view);
     let mut turns = Turns::new(tracker, receive, Box::new(|_| true));
     let mut input = Vec::new();
     turns.prompt(&mut input, "fixture", "read").await.unwrap();
@@ -473,7 +482,7 @@ async fn an_oversized_permission_cannot_approve_an_otherwise_allowed_command() {
     let mut frames = FrameReader::new(BufReader::new(payload.as_bytes()));
     let (_commands, receive) = mpsc::channel(1);
     let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
-    let tracker = crate::agy::turn::Tracker::new(conversation, view);
+    let tracker = crate::agy::turn::Tracker::new(Conversation::new(conversation), view);
     let mut turns = Turns::new(tracker, receive, Box::new(|_| true));
     turns
         .prompt(&mut Vec::new(), conversation, "read")
@@ -481,9 +490,12 @@ async fn an_oversized_permission_cannot_approve_an_otherwise_allowed_command() {
         .unwrap();
     let mut input = Vec::new();
     let error = drain(
+        &context,
         &mut input,
         &mut frames,
-        conversation,
+        &Conversation::new(conversation),
+        "/example/workspace",
+        None,
         MODE,
         &mut turns,
         None,

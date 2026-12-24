@@ -12,9 +12,12 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{CliContext, CliError, SessionRecord, SessionTerminationFailure, TmuxProcessIdentity};
 
+use super::clear::{ClearRefusal, Conversation};
 use super::send::{Confirmation, SendRefusal};
 use super::turn::{Command, Outcome, Refusal, SharedView, View};
-use super::{CONTROL_TIMEOUT, INTERRUPT_TIMEOUT, PROCESS_KEY, protocol, runtime_socket};
+use super::{
+    CLEAR_TIMEOUT, CONTROL_TIMEOUT, INTERRUPT_TIMEOUT, PROCESS_KEY, protocol, runtime_socket,
+};
 
 pub(super) const CONTROL_LIMIT: u64 = 64 * 1024;
 /// The longest a send may wait for provider evidence.
@@ -102,24 +105,49 @@ pub(super) enum Request {
         /// How long to wait for provider evidence of the prompt.
         wait_ms: u64,
     },
+    /// Start a fresh conversation on the live connection (#4934).
+    Clear {
+        binding: Binding,
+        conversation_id: Option<String>,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Response {
-    Ready { status: BridgeStatus },
+    Ready {
+        status: BridgeStatus,
+    },
     InvalidBinding,
-    Interrupted { result: Outcome },
-    Refused { refusal: Refusal },
-    Readiness { view: View },
-    Sent { confirmation: Confirmation },
-    SendRefused { refusal: SendRefusal },
+    Interrupted {
+        result: Outcome,
+    },
+    Refused {
+        refusal: Refusal,
+    },
+    Readiness {
+        view: View,
+    },
+    Sent {
+        confirmation: Confirmation,
+    },
+    SendRefused {
+        refusal: SendRefusal,
+    },
+    Cleared {
+        conversation_id: String,
+        model: Option<String>,
+    },
+    ClearRefused {
+        refusal: ClearRefusal,
+    },
 }
 
 /// What the bridge loop shares with control connections.
 pub(super) struct Control {
     pub(super) view: SharedView,
     pub(super) commands: mpsc::Sender<Command>,
+    pub(super) conversation: Conversation,
 }
 
 pub(super) fn invalid_binding() -> CliError {
@@ -301,9 +329,14 @@ pub(super) fn publish(record: &mut SessionRecord, status: &BridgeStatus) -> Resu
     let value = serde_json::to_value(published).map_err(|_| invalid_binding())?;
     let runtime = record.runtime.as_mut().ok_or_else(invalid_binding)?;
     runtime.extra.insert(PROCESS_KEY.into(), value);
-    // Advertise only the incarnation that installed the reservation protocol.
+    // Advertise only the incarnation that installed each protocol: the shell
+    // reservation and the in-place clear (#4934).
     runtime.extra.insert(
         super::shell::CAPABILITY.into(),
+        serde_json::json!(status.binding.launch_id),
+    );
+    runtime.extra.insert(
+        super::clear::CAPABILITY.into(),
         serde_json::json!(status.binding.launch_id),
     );
     Ok(())
@@ -555,6 +588,10 @@ async fn answer_inner(
         binding,
         conversation_id,
         ..
+    }
+    | Request::Clear {
+        binding,
+        conversation_id,
     }) = &request;
     let valid = crate::load_session_record(context, id).is_ok_and(|current| {
         super::is_ours(&current)
@@ -562,7 +599,9 @@ async fn answer_inner(
             && *binding == status.binding
             && conversation(&current).is_ok_and(|current| {
                 conversation_id.as_deref() == current
-                    && current.is_none_or(|id| id == status.conversation_id)
+                    // The record binds the conversation until the CLI persists
+                    // a confirmed clear; the cell is what the bridge serves (#4934).
+                    && current.is_none_or(|id| id == control.conversation.get())
             })
             && processes_match(&current, &status.processes)
     });
@@ -577,7 +616,12 @@ async fn answer_inner(
             if (cwd.dev(), cwd.ino()) != (*device, *inode) {
                 return Err(invalid_binding());
             }
-            return super::shell::hold(&control.view, status, stream).await;
+            return super::shell::hold(
+                &control.view,
+                &current_status(status, &control.conversation),
+                stream,
+            )
+            .await;
         }
         (
             false,
@@ -589,8 +633,11 @@ async fn answer_inner(
         (false, Request::Send { .. }) => Response::SendRefused {
             refusal: SendRefusal::TargetChanged,
         },
+        (false, Request::Clear { .. }) => Response::ClearRefused {
+            refusal: ClearRefusal::TargetChanged,
+        },
         (true, Request::Inspect { .. }) => Response::Ready {
-            status: status.clone(),
+            status: current_status(status, &control.conversation),
         },
         (true, Request::Interrupt { .. }) => interrupt_active(control).await,
         (true, Request::Readiness { .. }) => control
@@ -604,6 +651,7 @@ async fn answer_inner(
             send_finished = Some(finished);
             send_prompt(control, text.clone(), *wait_ms, wait).await
         }
+        (true, Request::Clear { .. }) => dispatch_clear(control).await,
     };
     let result = tokio::time::timeout(
         CONTROL_TIMEOUT,
@@ -685,6 +733,41 @@ async fn send_prompt(
         // The bridge accepted the prompt, so a missing answer cannot be read
         // as a refusal that wrote nothing.
         Ok(Err(_)) | Err(_) => refused(SendRefusal::Unconfirmed),
+    }
+}
+
+/// The published status with the conversation the bridge serves now: a clear
+/// replaces it while the binding and processes stay (#4934).
+fn current_status(status: &BridgeStatus, conversation: &Conversation) -> BridgeStatus {
+    let mut current = status.clone();
+    current.conversation_id = conversation.get();
+    current
+}
+
+/// Hand the clear to the bridge loop, which alone writes to the child, and
+/// wait for the confirmed switch. The bridge re-checks admission there.
+async fn dispatch_clear(control: &Control) -> Response {
+    let refused = |refusal| Response::ClearRefused { refusal };
+    match control.view.lock().map(|view| *view) {
+        Ok(View::Idle) => {}
+        Ok(View::Active | View::Reserved) => return refused(ClearRefusal::Busy),
+        Ok(View::Closed) | Err(_) => return refused(ClearRefusal::Unavailable),
+    }
+    let (reply, wait) = oneshot::channel();
+    if let Err(error) = control.commands.try_send(Command::Clear { reply }) {
+        return refused(match error {
+            mpsc::error::TrySendError::Full(_) => ClearRefusal::Busy,
+            mpsc::error::TrySendError::Closed(_) => ClearRefusal::Unavailable,
+        });
+    }
+    match tokio::time::timeout(CLEAR_TIMEOUT, wait).await {
+        Ok(Ok(Ok(cleared))) => Response::Cleared {
+            conversation_id: cleared.conversation_id,
+            model: cleared.model,
+        },
+        Ok(Ok(Err(refusal))) => refused(refusal),
+        // The bridge may have switched before its answer was lost.
+        Ok(Err(_)) | Err(_) => refused(ClearRefusal::Unconfirmed),
     }
 }
 
@@ -781,7 +864,9 @@ async fn interrupt_async(context: &CliContext, record: &SessionRecord) -> Result
         | Response::InvalidBinding
         | Response::Readiness { .. }
         | Response::Sent { .. }
-        | Response::SendRefused { .. } => Err(Refusal::TargetChanged),
+        | Response::SendRefused { .. }
+        | Response::Cleared { .. }
+        | Response::ClearRefused { .. } => Err(Refusal::TargetChanged),
     }
 }
 

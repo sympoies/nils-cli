@@ -2,6 +2,7 @@ use tokio::io::{AsyncBufRead, AsyncWrite};
 
 use super::{Capture, FrameReader, Login, Policy};
 use crate::CliError;
+use crate::agy::clear::ClearRefusal;
 use crate::agy::send::SendRefusal;
 use crate::agy::turn::{Command, Outcome, Turns};
 
@@ -77,6 +78,11 @@ fn cancel_recovery(command: Command) -> bool {
         }
         Command::Send { reply, .. } => {
             let _ = reply.send(Err(SendRefusal::Busy));
+            false
+        }
+        // The reload owns the single writer; the clear retries from idle.
+        Command::Clear { reply } => {
+            let _ = reply.send(Err(ClearRefusal::Busy));
             false
         }
     }

@@ -5,10 +5,12 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::CliError;
+use crate::{CliContext, CliError};
 
 use super::CONTROL_TIMEOUT;
+use super::RELOAD_TIMEOUT;
 use super::approval::Policy;
+use super::clear::{ClearRefusal, Cleared, Conversation};
 use super::turn::Turns;
 use super::usage::Capture;
 
@@ -742,9 +744,12 @@ pub(super) async fn write_cancel(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn drain(
+    context: &CliContext,
     input: &mut (impl AsyncWrite + Unpin),
     frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
-    conversation: &str,
+    conversation: &Conversation,
+    cwd: &str,
+    model: Option<&str>,
     mode: &str,
     turns: &mut Turns<'_>,
     mut initial_prompt: Option<&str>,
@@ -752,6 +757,9 @@ pub(super) async fn drain(
     capture: &Capture,
     mut login: Option<Login<'_>>,
 ) -> Result<(), CliError> {
+    // Writer locks of conversations a clear created, held for the bridge's
+    // lifetime like the resumed conversation's lock at launch.
+    let mut conversation_locks: Vec<std::fs::File> = Vec::new();
     loop {
         let turn = turns.approval_turn();
         let event = if turn.is_none() {
@@ -769,11 +777,15 @@ pub(super) async fn drain(
                 Some(command) = turns.next_command() => Event::Command(command),
             }
         };
+        // Every surface reads the conversation the bridge serves now: a clear
+        // replaces it in place while the loop keeps running (#4934).
+        let current_conversation = conversation.get();
         match event {
             Event::Frame(frame) => {
                 let message = frame.message;
-                if current_mode(&message, conversation)?.is_some_and(|current| current != mode)
-                    || configured_mode(&message, conversation)?
+                if current_mode(&message, &current_conversation)?
+                    .is_some_and(|current| current != mode)
+                    || configured_mode(&message, &current_conversation)?
                         .is_some_and(|current| current != mode)
                 {
                     return Err(mode_unverified());
@@ -786,7 +798,7 @@ pub(super) async fn drain(
                     turns.close();
                     handle_provider_message(input, &message, None, capture).await?;
                 } else if let Some(option) = permission_request
-                    .then(|| policy.decide(&message, conversation))
+                    .then(|| policy.decide(&message, &current_conversation))
                     .flatten()
                 {
                     turns.permitted(&message);
@@ -804,7 +816,7 @@ pub(super) async fn drain(
                     recovery::resume(
                         input,
                         frames,
-                        conversation,
+                        &current_conversation,
                         turns,
                         policy,
                         capture,
@@ -815,7 +827,7 @@ pub(super) async fn drain(
             }
             Event::InitialPrompt => {
                 if let Some(text) = initial_prompt.take() {
-                    turns.prompt(input, conversation, text).await?;
+                    turns.prompt(input, &current_conversation, text).await?;
                 }
             }
             Event::Command(super::turn::Command::Send {
@@ -830,7 +842,7 @@ pub(super) async fn drain(
                         continue;
                     }
                     let result = login
-                        .prepare(input, frames, conversation, policy, capture)
+                        .prepare(input, frames, &current_conversation, policy, capture)
                         .await;
                     match result {
                         Ok(true) => turns.worker_reloaded(),
@@ -851,17 +863,161 @@ pub(super) async fn drain(
                     }
                 }
                 turns
-                    .send(input, conversation, &text, reply, finished)
+                    .send(input, &current_conversation, &text, reply, finished)
                     .await?;
             }
             Event::Command(super::turn::Command::Interrupt(reply)) => {
-                turns.interrupt(input, conversation, reply).await?;
+                turns.interrupt(input, &current_conversation, reply).await?;
+            }
+            Event::Command(super::turn::Command::Clear { reply }) => {
+                let result = run_clear(
+                    context,
+                    input,
+                    frames,
+                    turns,
+                    conversation,
+                    cwd,
+                    model,
+                    policy,
+                    capture,
+                    login.as_mut(),
+                    &mut conversation_locks,
+                )
+                .await;
+                let _ = reply.send(result);
             }
         }
         // A flood of immediately-ready reads must still give the control
         // socket and provider-exit branch a chance to run.
         tokio::task::yield_now().await;
     }
+}
+
+/// The clear's `session/new` request id. The bridge loop is sequential: the
+/// handshake ids and the prompt ids from 100 are never in flight while a
+/// clear consumes its own response before returning.
+const CLEAR_REQUEST: u64 = 50;
+
+/// The bridge half of a clear (#4934): every step must succeed before the
+/// switch, so any failure refuses the clear and the drain loop keeps serving
+/// the recorded conversation.
+#[allow(clippy::too_many_arguments)]
+async fn run_clear(
+    context: &CliContext,
+    input: &mut (impl AsyncWrite + Unpin),
+    frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
+    turns: &Turns<'_>,
+    conversation: &Conversation,
+    cwd: &str,
+    model: Option<&str>,
+    policy: &Policy,
+    capture: &Capture,
+    login: Option<&mut Login<'_>>,
+    locks: &mut Vec<std::fs::File>,
+) -> Result<Cleared, ClearRefusal> {
+    if !turns.idle() {
+        return Err(ClearRefusal::Busy);
+    }
+    // The access-only login refresh mirrors the guarded send: the fresh
+    // conversation must not inherit an expired worker credential.
+    if let Some(login) = login {
+        let current = conversation.get();
+        if let Err(error) = login
+            .prepare(input, frames, &current, policy, capture)
+            .await
+        {
+            return Err(refusal_for(&error));
+        }
+    }
+    let cleared = new_conversation(input, frames, cwd, model, policy, capture)
+        .await
+        .map_err(|error| refusal_for(&error))?;
+    // The fresh conversation has one writer like any resumed one: hold its
+    // lock for the bridge's lifetime, then switch every live surface at once.
+    let lock = super::resume::writer_lock(context, &cleared.conversation_id)
+        .map_err(|_| ClearRefusal::Unavailable)?;
+    conversation.set(&cleared.conversation_id);
+    capture.arm(&cleared.conversation_id);
+    locks.push(lock);
+    Ok(cleared)
+}
+
+fn refusal_for(error: &CliError) -> ClearRefusal {
+    if matches!(error.code(), "agy-login-expired" | "agy-not-logged-in") {
+        ClearRefusal::LoginExpired
+    } else {
+        ClearRefusal::Unavailable
+    }
+}
+
+/// Start a fresh conversation on the live connection (#4934). Frames until
+/// the response are handled without the tracker: the old conversation stays
+/// bound until the caller switches. A JSON-RPC error or an unusable id
+/// refuses the clear; only a provider exit ends the bridge, through the
+/// drain loop's own reads.
+async fn new_conversation(
+    input: &mut (impl AsyncWrite + Unpin),
+    frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
+    cwd: &str,
+    model: Option<&str>,
+    policy: &Policy,
+    capture: &Capture,
+) -> Result<Cleared, CliError> {
+    tokio::time::timeout(RELOAD_TIMEOUT, async {
+        // A frame the interrupted select left partial must complete before
+        // the option exchange reads the stream through a fresh reader.
+        if !frames.bytes.is_empty() {
+            let message = frames.receive(None).await?.message;
+            handle_provider_message(input, &message, Some(policy), capture).await?;
+        }
+        write_request(
+            input,
+            CLEAR_REQUEST,
+            "session/new",
+            json!({"cwd": cwd, "mcpServers": []}),
+        )
+        .await?;
+        let created = loop {
+            let mut message = frames.receive(None).await?.message;
+            if message.get("method").is_some() {
+                handle_provider_message(input, &message, Some(policy), capture).await?;
+            } else if message["id"].as_u64() == Some(CLEAR_REQUEST) {
+                if authentication_required(&message["error"]) {
+                    return Err(not_logged_in());
+                }
+                if message.get("error").is_some() {
+                    return Err(invalid_frame());
+                }
+                break message
+                    .as_object_mut()
+                    .and_then(|message| message.remove("result"))
+                    .filter(Value::is_object)
+                    .ok_or_else(invalid_frame)?;
+            } else {
+                return Err(invalid_frame());
+            }
+        };
+        let conversation = created["sessionId"]
+            .as_str()
+            .filter(|id| valid_conversation_id(id))
+            .ok_or_else(invalid_frame)?;
+        let session = apply_session_options(
+            input,
+            &mut frames.output,
+            policy,
+            &created,
+            conversation,
+            model,
+            capture,
+        )
+        .await?;
+        Ok(Cleared {
+            conversation_id: conversation.into(),
+            model: session.model,
+        })
+    })
+    .await
+    .map_err(|_| provider_unavailable())?
 }
 
 async fn provider_frame(
