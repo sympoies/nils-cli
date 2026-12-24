@@ -177,6 +177,9 @@ pub(crate) fn harness_with(provider: &str) -> Harness {
         EnvGuard::remove(&lock, "AGENT_SESSION_BIN"),
         EnvGuard::remove(&lock, "AGENT_RUNTIME_TRUSTED_CLI_ROOT"),
         EnvGuard::remove(&lock, "AGENT_SESSION_AGY_MODEL"),
+        // The renewal wait is minutes in production; tests inject a short
+        // limit so an expired login reaches the end of the wait quickly.
+        EnvGuard::set(&lock, "NILS_AGENT_SESSION_TEST_AGY_RENEWAL_WAIT_MS", "2500"),
     ];
     let context = CliContext {
         state_dir: root.join("state"),

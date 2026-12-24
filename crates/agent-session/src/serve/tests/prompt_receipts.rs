@@ -489,6 +489,7 @@ if args[0] == 'paste-buffer':
         with (root / 'composer').open('a') as out: out.write(' owner addition')
 if args[0] == 'send-keys':
     if args[-1] == 'BSpace':
+        if (root / 'retain-paste').exists(): sys.exit(1)
         count = int(args[args.index('-N') + 1])
         text = (root / 'composer').read_text()
         (root / 'composer').write_text(text[:-count]); sys.exit(0)
@@ -611,18 +612,48 @@ async fn stale_incarnation_receipt_remains_readable_after_runtime_replacement() 
 fn make_idle(context: &CliContext, id: &str, launch: &str) {
     let record = load_session_record(context, id).unwrap();
     activity::activate_runtime(context, &record).unwrap();
+    let conversation = record
+        .provider_resume
+        .as_ref()
+        .map(|resume| &resume.session_id);
     for (event_id, kind) in [
         ("idle-start", "turn_started"),
         ("idle-done", "turn_completed"),
     ] {
         let event = serde_json::from_value(json!({
             "schema_version":activity::TURN_EVENT_VERSION, "event_id":event_id,
-            "runtime_id":launch, "provider":"claude", "provider_turn_id":"idle-turn",
-            "kind":kind, "confidence":"authoritative"
+            "runtime_id":launch, "provider":record.agent, "provider_turn_id":"idle-turn",
+            "provider_session_id":conversation, "kind":kind, "confidence":"authoritative"
         }))
         .unwrap();
         activity::ingest_event(context, id, event).unwrap();
     }
+}
+
+fn age_idle(state: &ServeState, id: &str) {
+    let activity_path = session_dir(&state.context, id).join("activity.json");
+    let mut activity: Value = serde_json::from_slice(&fs::read(&activity_path).unwrap()).unwrap();
+    assert_eq!(activity["state"]["phase"], "waiting");
+    activity["state"]["phase_changed_at"] = json!("2000-01-01T00:00:00Z");
+    fs::write(activity_path, activity.to_string()).unwrap();
+}
+
+fn age_idle_dispatch(state: &ServeState, id: &str, extension: &str) {
+    const OLD_SECONDS: u64 = 946684800;
+    age_idle(state, id);
+    let dir = session_dir(&state.context, id);
+    let evidence_path = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == extension))
+        .unwrap();
+    let mut evidence: Value = serde_json::from_slice(&fs::read(&evidence_path).unwrap()).unwrap();
+    evidence["dispatched_at"] = json!(OLD_SECONDS);
+    fs::write(&evidence_path, evidence.to_string()).unwrap();
+    fs::File::open(evidence_path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(OLD_SECONDS))
+        .unwrap();
 }
 
 fn acknowledge_guarded_claude(
@@ -1043,4 +1074,53 @@ async fn exact_joined_multiline_pane_clear_needs_provider_proof() {
         response["error"]["details"]["receipt"]["outcome"],
         "unknown"
     );
+}
+
+#[tokio::test]
+async fn cleanup_receipt_retained_paste_replays_without_dispatch() {
+    for (idle, expected) in [
+        (false, StatusCode::INTERNAL_SERVER_ERROR),
+        (true, StatusCode::CONFLICT),
+    ] {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        let launch = seed_claude_prompt_session(root, "retained");
+        let st = state(root, Some(TOKEN), guard_tmux(root, "retained"));
+        make_idle(&st.context, "retained", &launch);
+        fs::write(root.join("stuck"), "").unwrap();
+        fs::write(root.join("retain-paste"), "").unwrap();
+        let mut body = keyed_body(&launch);
+        body["require_idle"] = json!(idle);
+        let uri = "/sessions/retained/prompt/v2";
+        let post = || post_json(uri, Some(TOKEN), body.clone());
+        let (status, first) = call(router(st.clone()), post()).await;
+        assert_eq!(status, expected, "{first}");
+        let receipt = &first["error"]["details"]["receipt"];
+        assert_eq!(receipt["outcome"], "unknown", "{first}");
+        assert_eq!(receipt["code"], "structured-prompt-outcome-unknown");
+        assert_eq!(
+            receipt["composer_cleanup"],
+            json!({"cleared":false,"remaining_input":"pasted_text"})
+        );
+        assert_eq!(
+            call(router(st.clone()), post()).await,
+            (status, first.clone())
+        );
+        let lookup = format!("{uri}/receipts/attempt-1?expected_session_incarnation={launch}");
+        let (status, read) = call(router(st), bearer_get(&lookup)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(&read["data"]["receipt"], receipt);
+        assert_eq!(
+            fs::read_to_string(root.join("composer")).unwrap(),
+            body["text"].as_str().unwrap()
+        );
+        assert_eq!(fs::read_to_string(root.join("enter-count")).unwrap(), "2");
+        assert_eq!(
+            fs::read_to_string(root.join("transport-calls"))
+                .unwrap()
+                .matches("\"paste-buffer\"")
+                .count(),
+            1
+        );
+    }
 }

@@ -7,7 +7,9 @@ import sys
 root = pathlib.Path(__file__).parent
 args = sys.argv[1:]
 # Match tmux's argv command splitter: a bare semicolon is not a key.
-assert not any(arg == ";" for arg in args), "unescaped tmux command separator"
+# Only the identity read sends several commands on purpose.
+batch = args[0] == "show-environment"
+assert batch or ";" not in args, "unescaped tmux command separator"
 with (root / "calls").open("a") as calls:
     calls.write(json.dumps(args) + "\n")
 command = args[0]
@@ -19,8 +21,8 @@ if command == "show-environment":
         "AGENT_SESSION_RUNTIME_ID": "picker-runtime",
         "AGENT_SESSION_STATE_DIR": str(root / "state"),
     }
-    key = args[-1]
-    print(key + "=" + values[key])
+    for key in (arg for arg in args if arg in values):
+        print(key + "=" + values[key])
 elif command == "capture-pane":
     live = json.loads((root / "live.json").read_text())
     print("model: " + live["model"] + "; effort: " + live["effort"])

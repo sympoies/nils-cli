@@ -703,3 +703,70 @@ async fn lost_native_acknowledgement_is_confirmed_only_by_its_own_client_id() {
         assert_eq!(provider.mutations.load(Ordering::SeqCst), 1, "kind {kind}");
     }
 }
+
+async fn submit_codex_without_ack(st: &Arc<ServeState>, launch: &str, provider: &Provider) {
+    provider.busy.store(false, Ordering::SeqCst);
+    provider.acknowledge.store(false, Ordering::SeqCst);
+    let uri = "/sessions/native-receipt/prompt/v2";
+    let mut body = keyed_body(launch);
+    body["require_idle"] = json!(true);
+    // This fixture loses the acknowledgement only after receiving turn/start.
+    // Use the native fixture budget for setup alone, before any settle call.
+    let _budget =
+        crate::send::test_budget::Fixture::install(&st.context.state_dir, Duration::from_secs(15));
+    let (_, first) = call(router(st.clone()), post_json(uri, Some(TOKEN), body)).await;
+    assert_eq!(
+        first["error"]["details"]["receipt"]["outcome"], "unknown",
+        "{first}"
+    );
+    assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn settle_codex_unknown_and_confirmed_never_dispatch_again() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (st, launch, _lease, provider) = native_fixture(tmp.path());
+    submit_codex_without_ack(&st, &launch, &provider).await;
+    let uri = "/sessions/native-receipt/prompt/v2";
+    let settle_uri = format!("{uri}/attempt-1/settle?expected_session_incarnation={launch}");
+    let (_, unknown) = call(
+        router(st.clone()),
+        post_json(&settle_uri, Some(TOKEN), json!({})),
+    )
+    .await;
+    assert_eq!(unknown["error"]["details"]["receipt"]["outcome"], "unknown");
+    assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+
+    provider.visible.store(true, Ordering::SeqCst);
+    provider.history_kind.store(5, Ordering::SeqCst);
+    let (status, confirmed) =
+        call(router(st), post_json(&settle_uri, Some(TOKEN), json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{confirmed}");
+    assert_eq!(confirmed["data"]["receipt"]["outcome"], "submitted");
+    assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn settle_codex_idle_refusal_requires_readable_composer() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (st, launch, _lease, provider) = native_fixture(tmp.path());
+    submit_codex_without_ack(&st, &launch, &provider).await;
+    let uri = "/sessions/native-receipt/prompt/v2";
+    make_idle(&st.context, "native-receipt", &launch);
+    age_idle_dispatch(&st, "native-receipt", "native-dispatch");
+    let settle_uri = format!("{uri}/attempt-1/settle?expected_session_incarnation={launch}");
+    let post = || post_json(&settle_uri, Some(TOKEN), json!({}));
+
+    let delayed_capture = tmp.path().join("capture-delay");
+    fs::write(&delayed_capture, "").unwrap();
+    let (_, unknown) = call(router(st.clone()), post()).await;
+    assert_eq!(unknown["error"]["details"]["receipt"]["outcome"], "unknown");
+
+    fs::remove_file(delayed_capture).unwrap();
+    let (status, refused) = call(router(st.clone()), post()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"]["code"], "prompt-not-delivered");
+    assert_eq!(refused["error"]["details"]["receipt"]["outcome"], "refused");
+    assert_eq!(call(router(st), post()).await.1, refused);
+    assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+}

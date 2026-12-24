@@ -18,6 +18,7 @@ mod launch;
 mod launch_probe;
 #[cfg(test)]
 mod model_tests;
+mod old_worker;
 #[cfg(test)]
 mod policy_tests;
 mod protocol;
@@ -574,6 +575,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         )
         .guard_settings(home.to_path_buf());
         let mut frames = protocol::FrameReader::new(output);
+        let login = login.map(|login| login.served_by(child_pid));
         let listener = control::Listener::bind(&socket)?;
         println!("{}", ready_line(session.mode));
         tokio::select! {
@@ -805,7 +807,9 @@ pub(super) fn refuse_send(
     }
 }
 
-pub(crate) use send::{Readiness, SendRefusal, dispatch as dispatch_prompt, readiness, text_fits};
+pub(crate) use send::{
+    Readiness, SendRefusal, dispatch as dispatch_prompt, readiness, ready_worker, text_fits,
+};
 
 /// An access-only session may need an idle reload. Refuse an expired login
 /// before claiming the key. The bridge checks again at the write fence.

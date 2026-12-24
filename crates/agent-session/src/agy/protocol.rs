@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -831,6 +832,156 @@ pub(super) async fn write_cancel(
     .map_err(|_| provider_unavailable())
 }
 
+/// Check, answer and track one provider frame. `turn` is the active one.
+#[allow(clippy::too_many_arguments)]
+async fn observe_frame(
+    input: &mut (impl AsyncWrite + Unpin),
+    frame: ReceivedFrame,
+    turn: Option<u64>,
+    conversation: &str,
+    mode: &str,
+    turns: &mut Turns<'_>,
+    policy: &Policy,
+    capture: &Capture,
+) -> Result<(), CliError> {
+    let message = frame.message;
+    if current_mode(&message, conversation)?.is_some_and(|current| current != mode)
+        || configured_mode(&message, conversation)?.is_some_and(|current| current != mode)
+    {
+        return Err(mode_unverified());
+    }
+    let method = message["method"].as_str();
+    let permission_request =
+        method == Some("session/request_permission") && message.get("id").is_some();
+    if permission_request && (frame.turn.is_none() || frame.turn != turn) {
+        policy.reject_outside_turn(&message);
+        turns.close();
+        handle_provider_message(input, &message, None, capture).await?;
+    } else if let Some(option) = permission_request
+        .then(|| policy.decide(&message, conversation))
+        .flatten()
+    {
+        turns.permitted(&message);
+        allow_once(input, &message["id"], option).await?;
+    } else {
+        if permission_request {
+            turns.denied();
+        }
+        if method.is_some() {
+            handle_provider_message(input, &message, None, capture).await?;
+        }
+    }
+    turns.observe(&message);
+    Ok(())
+}
+
+/// Give the next prompt a worker with the current login. An idle bridge
+/// reloads if its login changed. A worker that failed with open or late work
+/// is replaced. A refusal wrote no prompt, and an error ends the bridge.
+#[allow(clippy::too_many_arguments)]
+async fn ready_worker(
+    login: &mut Login<'_>,
+    input: &mut (impl AsyncWrite + Unpin),
+    frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
+    conversation: &str,
+    mode: &str,
+    turns: &mut Turns<'_>,
+    policy: &Policy,
+    capture: &Capture,
+) -> Result<Result<(), super::SendRefusal>, CliError> {
+    let mut result = Ok(());
+    if turns.idle() {
+        result = login
+            .prepare(input, frames, conversation, policy, capture)
+            .await
+            .map(|late| {
+                if let Some(late) = late {
+                    turns.worker_reloaded(late);
+                }
+            });
+    }
+    if result.is_ok() && turns.needs_worker() {
+        let replaced = login
+            .replace(input, frames, conversation, policy, capture)
+            .await;
+        result = match replaced {
+            Ok(late) => {
+                if !late.is_empty() {
+                    turns.worker_reloaded(late);
+                }
+                old_worker_ended(
+                    login,
+                    input,
+                    frames,
+                    conversation,
+                    mode,
+                    turns,
+                    policy,
+                    capture,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        if result.is_ok() {
+            if !turns.needs_worker() {
+                // Unattributable output closed the bridge meanwhile.
+                return Ok(Err(super::SendRefusal::Unavailable));
+            }
+            login.forget_old();
+            turns.worker_reloaded(BTreeSet::new());
+        }
+    }
+    match result {
+        Ok(()) => Ok(Ok(())),
+        Err(error) if error.code() == "agy-login-expired" => {
+            Ok(Err(super::SendRefusal::LoginExpired))
+        }
+        Err(error) if error.code() == "agy-worker-unsettled" => {
+            Ok(Err(super::SendRefusal::WorkerUnsettled))
+        }
+        Err(error) => {
+            turns.close();
+            Err(error)
+        }
+    }
+}
+
+/// Wait until the replaced worker has ended. The new worker has no prompt yet,
+/// so what the provider reports before that proof is late output of the old one.
+#[allow(clippy::too_many_arguments)]
+async fn old_worker_ended(
+    login: &Login<'_>,
+    input: &mut (impl AsyncWrite + Unpin),
+    frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
+    conversation: &str,
+    mode: &str,
+    turns: &mut Turns<'_>,
+    policy: &Policy,
+    capture: &Capture,
+) -> Result<(), CliError> {
+    let ended = login.old_ended();
+    tokio::pin!(ended);
+    loop {
+        tokio::select! {
+            biased;
+            frame = frames.receive(None) => {
+                observe_frame(input, frame?, None, conversation, mode, turns, policy, capture)
+                    .await?;
+            }
+            result = &mut ended => {
+                result?;
+                return if frames.bytes.is_empty() {
+                    Ok(())
+                } else {
+                    // The old worker's last update is still incomplete.
+                    Err(login::unsettled())
+                };
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn drain(
     context: &CliContext,
@@ -877,8 +1028,8 @@ pub(super) async fn drain(
         let current_conversation = conversation.get();
         match event {
             Event::Frame(frame) => {
-                let message = frame.message;
-                if clear_state.abandons(&message, &[current_conversation.as_str()]) {
+                let message = &frame.message;
+                if clear_state.abandons(message, &[current_conversation.as_str()]) {
                     // The provider answered a request of an abandoned
                     // attempt, or pushed an update for a conversation that
                     // attempt created and the bridge never took over: a
@@ -889,44 +1040,31 @@ pub(super) async fn drain(
                     // tracker stay as they are. The frames never reach the
                     // mode checks or the tracker below, which close
                     // admission on anything they cannot attribute.
-                    clear_state.handle_late_answer(&message, &[current_conversation.as_str()]);
+                    clear_state.handle_late_answer(message, &[current_conversation.as_str()]);
                     tokio::task::yield_now().await;
                     continue;
                 }
-                if current_mode(&message, &current_conversation)?
-                    .is_some_and(|current| current != mode)
-                    || configured_mode(&message, &current_conversation)?
-                        .is_some_and(|current| current != mode)
-                {
-                    return Err(mode_unverified());
-                }
-                let method = message["method"].as_str();
-                let permission_request =
-                    method == Some("session/request_permission") && message.get("id").is_some();
-                if permission_request && (frame.turn.is_none() || frame.turn != turn) {
-                    policy.reject_outside_turn(&message);
+                observe_frame(
+                    input,
+                    frame,
+                    turn,
+                    &current_conversation,
+                    mode,
+                    turns,
+                    policy,
+                    capture,
+                )
+                .await?;
+                if turns.needs_worker() && login.is_none() {
+                    // Without an access-only login no worker can be replaced.
                     turns.close();
-                    handle_provider_message(input, &message, None, capture).await?;
-                } else if let Some(option) = permission_request
-                    .then(|| policy.decide(&message, &current_conversation))
-                    .flatten()
-                {
-                    turns.permitted(&message);
-                    allow_once(input, &message["id"], option).await?;
-                } else {
-                    if permission_request {
-                        turns.denied();
-                    }
-                    if method.is_some() {
-                        handle_provider_message(input, &message, None, capture).await?;
-                    }
                 }
-                turns.observe(&message);
                 if turns.recovering() {
                     recovery::resume(
                         input,
                         frames,
                         &current_conversation,
+                        mode,
                         turns,
                         policy,
                         capture,
@@ -945,24 +1083,30 @@ pub(super) async fn drain(
                 reply,
                 finished,
             }) => {
-                if let Some(login) = login.as_mut()
-                    && turns.idle()
-                {
+                if let Some(login) = login.as_mut() {
                     if reply.is_closed() {
                         continue;
                     }
-                    let result = login
-                        .prepare(input, frames, &current_conversation, policy, capture)
-                        .await;
-                    match result {
-                        Ok(true) => turns.worker_reloaded(),
-                        Ok(false) => {}
+                    // Admission did this before the key was claimed. Only a
+                    // login that changed since then reloads here.
+                    let ready = ready_worker(
+                        login,
+                        input,
+                        frames,
+                        &current_conversation,
+                        mode,
+                        turns,
+                        policy,
+                        capture,
+                    )
+                    .await;
+                    match ready {
+                        Ok(Ok(())) => {}
+                        Ok(Err(refusal)) => {
+                            let _ = reply.send(Err(refusal));
+                            continue;
+                        }
                         Err(error) => {
-                            if error.code() == "agy-login-expired" {
-                                let _ = reply.send(Err(super::SendRefusal::LoginExpired));
-                                continue;
-                            }
-                            turns.close();
                             let _ = reply.send(Err(super::SendRefusal::Unavailable));
                             let _ = tokio::time::timeout(CONTROL_TIMEOUT, finished).await;
                             return Err(error);
@@ -975,6 +1119,27 @@ pub(super) async fn drain(
                 turns
                     .send(input, &current_conversation, &text, reply, finished)
                     .await?;
+            }
+            Event::Command(super::turn::Command::ReadyWorker(reply)) => {
+                // The listener ends with the bridge, which the sender reads
+                // as unavailable.
+                let ready = match login.as_mut() {
+                    Some(login) => {
+                        ready_worker(
+                            login,
+                            input,
+                            frames,
+                            &current_conversation,
+                            mode,
+                            turns,
+                            policy,
+                            capture,
+                        )
+                        .await?
+                    }
+                    None => Ok(()),
+                };
+                let _ = reply.send(ready);
             }
             Event::Command(super::turn::Command::Interrupt(reply)) => {
                 turns.interrupt(input, &current_conversation, reply).await?;

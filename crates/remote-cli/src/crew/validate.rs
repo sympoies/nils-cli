@@ -198,11 +198,11 @@ fn valid_pattern(pattern: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':')))
 }
 
-/// `host_key` is a trust reference the wrapper verifies itself: a
-/// `SHA256:<unpadded base64>` fingerprint of the host key (32 bytes, so 43
-/// base64 characters). Full public keys and other digests are unsupported.
-pub(super) fn validate_host_key(host_key: &str) -> Result<(), Failure> {
-    let ok = host_key.strip_prefix("SHA256:").is_some_and(|digest| {
+/// The fingerprint is a trust reference the wrapper verifies itself:
+/// `SHA256:<unpadded base64>` of the host key (32 bytes, so 43 base64
+/// characters). Full public keys and other digests are unsupported.
+pub(super) fn validate_host_key(fingerprint: &str) -> Result<(), Failure> {
+    let ok = fingerprint.strip_prefix("SHA256:").is_some_and(|digest| {
         digest.len() == 43
             && digest
                 .bytes()

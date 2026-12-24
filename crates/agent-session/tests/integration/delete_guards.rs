@@ -90,11 +90,16 @@ absent() {{ echo "can't find session: fixture" >&2; exit 1; }}
 case "$1" in
  capture-pane) cat {composer} ;;
  display-message) [ ! -f {composer} ] || [ ! -f {killed} ] || absent; printf '$91 %%91 {pid}\n' ;;
- show-environment) case "$4" in
- AGENT_SESSION_ID) echo 'AGENT_SESSION_ID=guarded-delete' ;;
- AGENT_SESSION_STATE_DIR) printf 'AGENT_SESSION_STATE_DIR=%s\n' {state} ;;
- AGENT_SESSION_RUNTIME_ID) printf 'AGENT_SESSION_RUNTIME_ID=%s\n' {runtime} ;;
- esac ;;
+ show-environment)
+   while [ "$#" -ge 4 ]; do
+     case "$4" in
+       AGENT_SESSION_ID) echo 'AGENT_SESSION_ID=guarded-delete' ;;
+       AGENT_SESSION_STATE_DIR) printf 'AGENT_SESSION_STATE_DIR=%s\n' {state} ;;
+       AGENT_SESSION_RUNTIME_ID) printf 'AGENT_SESSION_RUNTIME_ID=%s\n' {runtime} ;;
+     esac
+     shift 4
+     [ "$#" -eq 0 ] || shift
+   done ;;
  if-shell)
    : > {killed}
    if [ -f {composer} ]; then

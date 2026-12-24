@@ -470,6 +470,16 @@ from the matching response only.
   event records `failure_reason: "agy_login_expired"` and the last-turn view
   exposes the same value as `provider_failure_kind`. Activity retains the
   fixed reason and the original stop reason.
+- After an eligible agy expiry the bridge waits a bounded 360 s for a strictly
+  newer usable login. The failed turn is recorded before the wait, and input
+  stays busy although `phase` is `waiting`. `last_turn.continuation_refused`
+  says why nothing continued. `unconfirmed_command` comes with the failed
+  turn, without a wait, when the turn's command lacks a correlated process
+  exit. `no_newer_login` is added to the same record when the wait ends
+  without a newer login; `phase`, `revision` and the turn itself do not
+  change. When the wait finds the newer login, the bridge reloads once and
+  continues exactly once. See the
+  [agy provider design](specs/agy-provider-design.md).
 - A response with a tool call that has no terminal status, a response with an
   unknown stop reason or JSON-RPC error, an update for another session, a
   response for another request, and provider work or a permission request
@@ -605,6 +615,11 @@ panes are excluded; see [composer response observation](specs/stale-drafts-v1.md
 Source kinds are `provider_hook`, `console_observation`,
 `terminal_heuristic`, and `runtime`. Last-turn outcomes are `completed`,
 `interrupted`, `failed`, `operator_reconciled`, and `unknown`.
+
+`last_turn.background_tasks_present: true` means the newest Claude Stop of that
+turn reported background tasks. A later Stop without them or a new runtime
+removes it. `idle_prompt` completes the turn while such tasks still run, and an
+event that opens the same turn again keeps the value.
 
 `pending_count` is the only client-visible attention correlation summary. Only
 runtime-scoped projections of provider session/turn identifiers may be exposed.

@@ -6,7 +6,7 @@
 //! Anything it cannot attribute closes admission for the rest of the bridge:
 //! a response is never proof of idle by itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,7 +17,9 @@ use tokio::io::AsyncWrite;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::activity::TurnEventKind;
-use crate::activity::agy_turn::{AgyTurn, FailureCause, MAX_DENIALS, Observation};
+use crate::activity::agy_turn::{
+    AgyTurn, ContinuationRefusal, FailureCause, MAX_DENIALS, Observation,
+};
 use crate::{CliContext, CliError};
 
 use super::clear::{ClearRefusal, Cleared, Conversation};
@@ -30,7 +32,7 @@ use command_exits::CommandExits;
 /// Prompt request ids start above the handshake ids.
 pub(super) const FIRST_PROMPT_REQUEST: u64 = 100;
 /// Open tool calls tracked per turn. More means the evidence is not bounded.
-const OPEN_TOOL_LIMIT: usize = 64;
+pub(super) const OPEN_TOOL_LIMIT: usize = 64;
 /// Progress is projected at most this often, unless the denial count changes.
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(2);
 /// Updates that carry no work. Everything else counts as provider work.
@@ -49,6 +51,9 @@ pub(super) enum View {
     Idle,
     Active,
     Reserved,
+    /// A worker failed on its login while it still had tool work. Only a
+    /// replaced worker can take the next prompt. Idle is not proved.
+    NeedsWorker,
     /// Evidence was missing or unattributable. No turn is admitted.
     Closed,
 }
@@ -100,6 +105,14 @@ pub(super) struct Tracker {
     active: Option<Active>,
     command_exits: CommandExits,
     recovering: bool,
+    needs_worker: bool,
+    /// The last turn on this worker ended with a matched login expiry.
+    login_expired: bool,
+    /// Tool calls that a failed worker left open or reported late. Their
+    /// updates say nothing about the worker that replaced it.
+    old_tools: BTreeSet<String>,
+    /// The request of the last turn that ended.
+    ended_request: u64,
     closed: bool,
     view: SharedView,
 }
@@ -117,6 +130,10 @@ impl Tracker {
             active: None,
             command_exits: CommandExits::default(),
             recovering: false,
+            needs_worker: false,
+            login_expired: false,
+            old_tools: BTreeSet::new(),
+            ended_request: 0,
             closed: false,
             view,
         };
@@ -129,6 +146,8 @@ impl Tracker {
             View::Closed
         } else if self.active.is_some() || self.recovering {
             View::Active
+        } else if self.needs_worker {
+            View::NeedsWorker
         } else {
             View::Idle
         };
@@ -145,6 +164,12 @@ impl Tracker {
     pub(super) fn close(&mut self) {
         self.closed = true;
         self.recovering = false;
+        self.end_unproved();
+        self.publish();
+    }
+
+    /// End the active turn for waiters whose outcome cannot be proved.
+    fn end_unproved(&mut self) {
         if let Some(active) = self.active.take() {
             if let Some(reply) = active.interrupt {
                 let _ = reply.send(Err(Refusal::OutcomeUnknown));
@@ -153,7 +178,27 @@ impl Tracker {
                 let _ = reply.send(Err(SendRefusal::Unconfirmed));
             }
         }
+    }
+
+    /// The worker that failed on its login still had work. It can be replaced,
+    /// but neither idle nor a recovery is proved.
+    fn late_tools(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.recovering = false;
+        self.needs_worker = true;
+        self.old_tools.extend(ids);
+        if self.old_tools.len() > OPEN_TOOL_LIMIT {
+            self.close();
+        }
         self.publish();
+    }
+
+    fn worker_reloaded(&mut self) {
+        self.command_exits = CommandExits::default();
+        self.login_expired = false;
+        // An idle reload can race a shell reservation, so it leaves the view.
+        if std::mem::take(&mut self.needs_worker) {
+            self.publish();
+        }
     }
 
     fn observation(&mut self, kind: TurnEventKind, turn: AgyTurn) -> Observation {
@@ -209,6 +254,7 @@ impl Tracker {
             AgyTurn {
                 restricted_denial_count: 0,
                 stop_reason: None,
+                continuation_refused: None,
             },
         );
         Some((request, observation))
@@ -285,6 +331,7 @@ impl Tracker {
         let turn = AgyTurn {
             restricted_denial_count: active.denials,
             stop_reason: None,
+            continuation_refused: None,
         };
         self.confirm_send();
         Some(self.observation(TurnEventKind::Progress, turn))
@@ -315,16 +362,35 @@ impl Tracker {
         if METADATA_UPDATES.contains(&kind) {
             return None;
         }
+        let tool = matches!(kind, "tool_call" | "tool_call_update");
+        let id = text(update, "toolCallId").filter(|_| tool);
+        if tool && id.is_none() {
+            // Without an ID the work belongs to no known worker or turn.
+            self.close();
+            return None;
+        }
+        if let Some(id) = id {
+            if self.active.is_none() && self.login_expired {
+                self.late_tools([id.to_string()]);
+                return None;
+            }
+            if kind == "tool_call" {
+                // The new worker starts its own call under this ID.
+                self.old_tools.remove(id);
+            } else if self.old_tools.contains(id) {
+                return None;
+            }
+        }
+        if self.needs_worker || self.recovering {
+            // Other late output of the failed worker. Admission is shut.
+            return None;
+        }
         let Some(active) = self.active.as_mut() else {
             // Provider work after the terminal response.
             self.close();
             return None;
         };
-        if matches!(kind, "tool_call" | "tool_call_update") {
-            let Some(id) = text(update, "toolCallId") else {
-                self.close();
-                return None;
-            };
+        if let Some(id) = id {
             let execute = update["kind"] == "execute" || active.open_tools.get(id) == Some(&true);
             let terminal = matches!(text(update, "status"), Some("completed" | "failed"));
             self.command_exits.update(id, update, execute, terminal);
@@ -377,6 +443,7 @@ impl Tracker {
         let turn = AgyTurn {
             restricted_denial_count: active.denials,
             stop_reason: None,
+            continuation_refused: None,
         };
         Some(self.observation(TurnEventKind::Progress, turn))
     }
@@ -388,7 +455,8 @@ impl Tracker {
             return None;
         }
         let active = self.active.as_ref()?;
-        let open_tools = !active.open_tools.is_empty();
+        let open_ids: BTreeSet<_> = active.open_tools.keys().cloned().collect();
+        let open_tools = !open_ids.is_empty();
         let stop = message["result"]["stopReason"].as_str();
         let (kind, reason, outcome) = match (stop, message.get("error")) {
             (Some("end_turn"), None) if active.failure.is_some() => {
@@ -419,28 +487,40 @@ impl Tracker {
             self.close();
             return None;
         }
+        self.login_expired = expired;
+        if expired {
+            self.old_tools = open_ids;
+        }
         // Reserve admission before projecting the failed turn. The recovery
         // path either opens the one continuation or releases this state.
-        self.recovering = expired
-            && !open_tools
-            && !active.continuation
-            && active.interrupt.is_none()
-            && self.command_exits.confirmed();
+        let eligible = expired && !open_tools && !active.continuation && active.interrupt.is_none();
+        // An eligible expiry with an unconfirmed command records why it does
+        // not continue: waiting cannot make the exit evidence appear.
+        let refusal = match (eligible, self.command_exits.confirmed()) {
+            (true, false) => Some(ContinuationRefusal::UnconfirmedCommand),
+            _ => None,
+        };
+        self.recovering = eligible && self.command_exits.confirmed();
         let mut observation = self.observation(
             kind,
             AgyTurn {
                 restricted_denial_count: denials,
                 stop_reason: Some(reason.to_string()),
+                continuation_refused: refusal,
             },
         );
         observation.failure = failure;
         if open_tools {
             // The matched expiry identifies the failure without proving idle
-            // or settling an interrupt while the tool remains open.
-            self.close();
+            // or settling an interrupt while the tool remains open. A newer
+            // login can still replace the worker before the next prompt.
+            self.needs_worker = true;
+            self.end_unproved();
+            self.publish();
             return Some(observation);
         }
         if let Some(active) = self.active.take() {
+            self.ended_request = active.request;
             // A still-armed sender saw no provider work before the terminal response.
             if let Some(reply) = active.send {
                 let _ = reply.send(Err(SendRefusal::NoProviderWork));
@@ -457,6 +537,8 @@ impl Tracker {
 /// A request from control to the bridge loop, which alone writes to the child.
 pub(super) enum Command {
     Interrupt(Reply),
+    /// Get the worker ready before a send claims its key.
+    ReadyWorker(oneshot::Sender<Result<(), SendRefusal>>),
     Send {
         text: String,
         reply: SendReply,
@@ -468,7 +550,14 @@ pub(super) enum Command {
     },
 }
 
-pub(super) type Sink<'a> = Box<dyn FnMut(Observation) -> bool + 'a>;
+/// What the bridge loop reports to activity.
+pub(super) enum Report {
+    Turn(Observation),
+    /// The recorded failed turn of this request was not continued.
+    Refused(u64, ContinuationRefusal),
+}
+
+pub(super) type Sink<'a> = Box<dyn FnMut(Report) -> bool + 'a>;
 
 /// Observations waiting for activity. A full queue means projection is stuck.
 const PROJECTION_QUEUE: usize = 256;
@@ -487,9 +576,24 @@ pub(super) fn projector(
     conversation: Conversation,
     view: SharedView,
 ) -> Sink<'static> {
-    let (send, receive) = std::sync::mpsc::sync_channel::<Observation>(PROJECTION_QUEUE);
+    let (send, receive) = std::sync::mpsc::sync_channel::<Report>(PROJECTION_QUEUE);
     std::thread::spawn(move || {
-        for observation in receive {
+        for report in receive {
+            let observation = match report {
+                Report::Turn(observation) => observation,
+                Report::Refused(request, refusal) => {
+                    // The failed turn is already recorded. A missing reason
+                    // must not hold back later turns or close admission.
+                    let _ = crate::activity::agy_turn::note_refusal(
+                        &context,
+                        &id,
+                        &runtime_id,
+                        request,
+                        refusal,
+                    );
+                    continue;
+                }
+            };
             let deadline = Instant::now() + PROJECTION_DEADLINE;
             loop {
                 // The live conversation: a clear before an observation lands
@@ -514,7 +618,7 @@ pub(super) fn projector(
             }
         }
     });
-    Box::new(move |observation| send.try_send(observation).is_ok())
+    Box::new(move |report| send.try_send(report).is_ok())
 }
 
 /// The tracker plus what the bridge loop needs to drive it.
@@ -554,7 +658,7 @@ impl<'a> Turns<'a> {
 
     fn report(&mut self, observation: Option<Observation>) {
         // Activity that cannot record the turn leaves no way to prove idle.
-        if observation.is_some_and(|observation| !(self.sink)(observation)) {
+        if observation.is_some_and(|observation| !(self.sink)(Report::Turn(observation))) {
             self.tracker.close();
         }
     }
@@ -573,6 +677,12 @@ impl<'a> Turns<'a> {
                 .is_ok_and(|view| *view == View::Active)
     }
 
+    /// Add to the recorded failed turn why nothing continued. Input opens
+    /// even if the reason cannot be written.
+    pub(super) fn note_refusal(&mut self, refusal: ContinuationRefusal) {
+        let _ = (self.sink)(Report::Refused(self.tracker.ended_request, refusal));
+    }
+
     pub(super) fn finish_recovery(&mut self) {
         self.tracker.recovering = false;
         self.tracker.publish();
@@ -582,8 +692,24 @@ impl<'a> Turns<'a> {
         self.commands.try_recv().ok()
     }
 
-    pub(super) fn worker_reloaded(&mut self) {
-        self.tracker.command_exits = CommandExits::default();
+    /// A new worker is loaded. `late` tool calls of the old one shut admission
+    /// until that worker is proved to have ended.
+    pub(super) fn worker_reloaded(&mut self, late: BTreeSet<String>) {
+        if late.is_empty() {
+            self.tracker.worker_reloaded();
+        } else if self.tracker.login_expired {
+            self.tracker.late_tools(late);
+        } else {
+            // Late work after any other outcome is not attributable.
+            self.tracker.close();
+        }
+    }
+
+    pub(super) fn needs_worker(&self) -> bool {
+        self.tracker
+            .view
+            .lock()
+            .is_ok_and(|view| *view == View::NeedsWorker)
     }
 
     pub(super) fn approval_turn(&self) -> Option<u64> {
@@ -862,6 +988,186 @@ mod tests {
             json!({"content":{"type":"text","text":"late"}}),
         ));
         assert_eq!(*view.lock().unwrap(), View::Closed);
+    }
+
+    #[test]
+    fn late_tool_work_after_an_expiry_ends_the_recovery_without_closing() {
+        let (mut tracker, view) = fixture();
+        let (request, _) = tracker.begin().unwrap();
+        tracker.observe(&update("agent_message_chunk", json!({"content":{
+            "type":"text", "text":"agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
+        }})));
+        tracker.observe(&response(request, "end_turn")).unwrap();
+        assert!(tracker.recovering);
+        tracker.observe(&update(
+            "tool_call_update",
+            json!({"toolCallId":"t1","kind":"execute","status":"in_progress"}),
+        ));
+        // Something still ran, so nothing may continue automatically.
+        assert!(!tracker.recovering);
+        assert!(tracker.begin().is_none());
+        assert_eq!(*view.lock().unwrap(), View::NeedsWorker);
+    }
+
+    /// A turn that ended with an expired login while call `t1` was open.
+    fn expired_with_open_tool() -> (Tracker, SharedView) {
+        let (mut tracker, view) = fixture();
+        let (request, _) = tracker.begin().unwrap();
+        tracker.observe(&update(
+            "tool_call",
+            json!({"toolCallId":"t1","kind":"execute","status":"in_progress"}),
+        ));
+        tracker.observe(&update("agent_message_chunk", json!({"content":{
+            "type":"text", "text":"agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
+        }})));
+        let failed = tracker.observe(&response(request, "end_turn")).unwrap();
+        assert_eq!(failed.kind, TurnEventKind::TurnFailed);
+        assert_eq!(*view.lock().unwrap(), View::NeedsWorker);
+        assert!(tracker.begin().is_none());
+        (tracker, view)
+    }
+
+    #[test]
+    fn late_updates_of_a_replaced_worker_are_not_work_of_the_new_one() {
+        let (mut tracker, view) = expired_with_open_tool();
+        let late = |id: &str, status: &str| {
+            update(
+                "tool_call_update",
+                json!({"toolCallId":id,"kind":"execute","status":status}),
+            )
+        };
+        // Neither the end of the open call nor a new one proves idle.
+        tracker.observe(&late("t1", "completed"));
+        tracker.observe(&late("t2", "in_progress"));
+        assert_eq!(*view.lock().unwrap(), View::NeedsWorker);
+
+        tracker.worker_reloaded();
+        assert_eq!(*view.lock().unwrap(), View::Idle);
+        tracker.observe(&late("t1", "completed"));
+        assert_eq!(*view.lock().unwrap(), View::Idle);
+
+        let (request, _) = tracker.begin().unwrap();
+        let (reply, mut result) = oneshot::channel();
+        tracker.arm_send(reply);
+        tracker.observe(&late("t1", "in_progress"));
+        tracker.observe(&late("t2", "in_progress"));
+        tracker.observe(&response(request, "end_turn"));
+        assert_eq!(result.try_recv().unwrap(), Err(SendRefusal::NoProviderWork));
+        assert_eq!(*view.lock().unwrap(), View::Idle);
+
+        // A call that the new worker starts under an old ID is its own work.
+        let (request, _) = tracker.begin().unwrap();
+        tracker.observe(&update(
+            "tool_call",
+            json!({"toolCallId":"t1","status":"in_progress"}),
+        ));
+        tracker.observe(&response(request, "end_turn"));
+        assert_eq!(*view.lock().unwrap(), View::Closed);
+    }
+
+    #[test]
+    fn late_work_after_another_outcome_still_closes() {
+        // The same worker finished a later turn, so the expiry is settled.
+        let (mut tracker, view) = fixture();
+        for expired in [true, false] {
+            let (request, _) = tracker.begin().unwrap();
+            if expired {
+                tracker.observe(&update("agent_message_chunk", json!({"content":{
+                    "type":"text", "text":"agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
+                }})));
+            }
+            tracker.observe(&response(request, "end_turn")).unwrap();
+            tracker.recovering = false;
+            tracker.publish();
+        }
+        tracker.observe(&update(
+            "tool_call_update",
+            json!({"toolCallId":"t1","status":"completed"}),
+        ));
+        assert_eq!(*view.lock().unwrap(), View::Closed);
+    }
+
+    #[test]
+    fn late_text_during_a_recovery_neither_closes_nor_ends_it() {
+        let (mut tracker, view) = fixture();
+        let (request, _) = tracker.begin().unwrap();
+        tracker.observe(&update("agent_message_chunk", json!({"content":{
+            "type":"text", "text":"agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
+        }})));
+        tracker.observe(&response(request, "end_turn"));
+        tracker.observe(&update(
+            "agent_message_chunk",
+            json!({"content":{"type":"text","text":"late text"}}),
+        ));
+        assert!(tracker.recovering);
+        assert_eq!(*view.lock().unwrap(), View::Active);
+    }
+
+    #[test]
+    fn a_late_tool_update_without_an_id_closes_a_failed_worker() {
+        for open_tool in [false, true] {
+            let (mut tracker, view) = fixture();
+            let (request, _) = tracker.begin().unwrap();
+            if open_tool {
+                tracker.observe(&update("tool_call", json!({"toolCallId":"t1"})));
+            }
+            tracker.observe(&update("agent_message_chunk", json!({"content":{
+                "type":"text", "text":"agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
+            }})));
+            tracker.observe(&response(request, "end_turn")).unwrap();
+            assert_eq!(tracker.recovering, !open_tool);
+            tracker.observe(&update("tool_call", json!({"status":"in_progress"})));
+            assert_eq!(*view.lock().unwrap(), View::Closed, "open: {open_tool}");
+        }
+    }
+
+    #[test]
+    fn a_reason_that_cannot_be_reported_still_opens_input() {
+        let (mut tracker, view) = fixture();
+        let (request, _) = tracker.begin().unwrap();
+        tracker.observe(&update("agent_message_chunk", json!({"content":{
+            "type":"text", "text":"agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
+        }})));
+        tracker.observe(&response(request, "end_turn")).unwrap();
+        let (_commands, receive) = mpsc::channel(1);
+        let mut turns = Turns::new(tracker, receive, Box::new(|_| false));
+        turns.note_refusal(ContinuationRefusal::NoNewerLogin);
+        turns.finish_recovery();
+        assert_eq!(*view.lock().unwrap(), View::Idle);
+    }
+
+    #[test]
+    fn late_work_during_a_reload_after_another_outcome_closes() {
+        let (mut tracker, view) = fixture();
+        let (request, _) = tracker.begin().unwrap();
+        tracker.observe(&response(request, "end_turn")).unwrap();
+        let (_commands, receive) = mpsc::channel(1);
+        let mut turns = Turns::new(tracker, receive, Box::new(|_| true));
+        turns.worker_reloaded(BTreeSet::from(["t1".to_string()]));
+        assert_eq!(*view.lock().unwrap(), View::Closed);
+    }
+
+    #[test]
+    fn unattributable_evidence_still_closes_a_bridge_that_needs_a_worker() {
+        let cases: [fn(&mut Tracker); 3] = [
+            |tracker| {
+                tracker.observe(&response(FIRST_PROMPT_REQUEST, "end_turn"));
+            },
+            |tracker| {
+                tracker.observe(&json!({"jsonrpc":"2.0","method":"session/update",
+                    "params":{"sessionId":"other","update":{"sessionUpdate":"tool_call_update"}}}));
+            },
+            |tracker| {
+                tracker.denied();
+            },
+        ];
+        for case in cases {
+            let (mut tracker, view) = expired_with_open_tool();
+            case(&mut tracker);
+            assert_eq!(*view.lock().unwrap(), View::Closed);
+            tracker.worker_reloaded();
+            assert_eq!(*view.lock().unwrap(), View::Closed);
+        }
     }
 
     #[test]

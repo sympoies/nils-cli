@@ -38,8 +38,8 @@ impl Command {
                     "pasted":false, "submitted":false})),
             ));
         }
-        // Mirrored contract: Salon packages/ui/src/terminalContextCommandGuard.ts.
-        // Changes to either provider list must also update that consumer guard.
+        // The daemon owns this denylist. Changes to either provider list must also
+        // update docs/specs/serve-prompt-v1.md.
         let commands: &[&str] = match record.agent.as_str() {
             "claude" => &[
                 "/clear",
