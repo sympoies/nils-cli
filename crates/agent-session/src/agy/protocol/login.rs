@@ -109,7 +109,8 @@ impl<'a> Login<'a> {
 
     /// Replace a worker whose login expired while it still had work. The new
     /// login must be strictly newer: agy rejects one before its recorded
-    /// expiry. A refusal leaves the caller's state for the next send.
+    /// expiry. A refusal leaves the caller's state for the next send. Calls
+    /// that the old worker reports while it is closed go to `late`.
     pub(super) async fn replace(
         &mut self,
         input: &mut (impl AsyncWrite + Unpin),
@@ -117,6 +118,7 @@ impl<'a> Login<'a> {
         conversation: &str,
         policy: &Policy,
         capture: &Capture,
+        late: &mut LateTools,
     ) -> Result<(), CliError> {
         // An earlier attempt can have loaded the new worker already.
         let newer = match self.old {
@@ -132,7 +134,8 @@ impl<'a> Login<'a> {
                 .front
                 .and_then(OldWorker::capture)
                 .ok_or_else(unsettled)?;
-            self.exchange(newer, input, frames, conversation, policy, capture)
+            *late = self
+                .exchange(newer, input, frames, conversation, policy, capture)
                 .await?;
             self.old = Some(Some(old));
         }

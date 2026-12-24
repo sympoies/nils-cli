@@ -225,6 +225,8 @@ before sending the prompt. A changed expiry triggers `session/close` and
 new worker reads the renewed login. The bridge drains history and verifies
 the configured model and default mode before writing the prompt once.
 Access-only sends allow up to five additional seconds for this setup.
+The check and the reload run before the send claims its idempotency key, so a
+refusal here leaves the key free.
 
 After a correlated `agy_login_expired` failure, the bridge can reload once
 with a strictly newer access-only login that has more than 30 seconds
@@ -271,7 +273,8 @@ process keeps running gives no such signal, so the wait then runs to its limit.
 If the late update arrives before the response to `session/close`, the reload
 finishes but the continuation is not sent. The next send then needs no other
 login, only the proof below that the old worker has ended. Tool updates after
-that response are replayed history.
+that response are replayed history. The same holds for the reload of an idle
+bridge after a matched expiry: the send first waits for that proof.
 
 The next guarded send or mailbox wake asks the bridge to replace the worker
 before it claims its idempotency key:
@@ -293,17 +296,21 @@ before it claims its idempotency key:
 A command that the failed worker had started does not survive the
 replacement. Work it had already done stays done. Before `session/close` the
 bridge records the processes below each direct child of the agy front process
-with their start times. After the new worker has loaded, the direct child
-that exited is the closed worker. The bridge then kills only the processes
-whose descent from it is proved: two process lists agree on every parent, and
-the start time matches again at the kill. This includes background processes
-that the worker still owned. Nothing is selected by name or command line.
+with their start times. If there is one direct child, it is the worker. After
+it has exited, the bridge kills only the processes whose descent from it is
+proved: two process lists agree on every parent, and the start time matches
+again at the kill. This includes background processes that the worker still
+owned. Nothing is selected by name or command line.
 
-The bridge kills nothing and refuses the send if no direct child has exited
-after one second, if two exited children left processes, or if a descent is
-not proved. Other direct children are left alone, because they can be helpers
-of the front process. A process that had detached from the worker before the
-record was made is not tracked. Whether agy itself ends such a command is
+Nothing tells the worker from another direct child of the front process. With
+more than one, the bridge kills nothing, and the worker counts as ended only
+when all of them and the processes below them have exited. The send is refused
+if that is not the case after one second, or if a descent is not proved. A
+helper that keeps running beside the worker therefore keeps input refused.
+One live agy 1.6.4 session on Linux had the worker as its only direct child;
+macOS is unmeasured. A process that had detached from the worker before the
+record was made is not tracked, and neither is one that the worker starts
+between the record and its exit. Whether agy itself ends such a command is
 unmeasured.
 
 Late updates for these old tool calls are ignored after the replacement. They

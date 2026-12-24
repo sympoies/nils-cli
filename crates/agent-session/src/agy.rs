@@ -798,7 +798,7 @@ pub(super) fn refuse_send(
 }
 
 pub(crate) use send::{
-    Readiness, SendRefusal, dispatch as dispatch_prompt, readiness, replace_worker, text_fits,
+    Readiness, SendRefusal, dispatch as dispatch_prompt, readiness, ready_worker, text_fits,
 };
 
 /// An access-only session may need an idle reload. Refuse an expired login

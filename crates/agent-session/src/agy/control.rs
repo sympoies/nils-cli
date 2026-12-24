@@ -95,8 +95,9 @@ pub(super) enum Request {
         binding: Binding,
         conversation_id: Option<String>,
     },
-    /// Replace a worker whose login expired, before a send claims its key.
-    ReplaceWorker {
+    /// Give the next send a worker with the current login, before the send
+    /// claims its key.
+    ReadyWorker {
         binding: Binding,
         conversation_id: Option<String>,
     },
@@ -551,7 +552,7 @@ async fn answer_inner(
         binding,
         conversation_id,
     }
-    | Request::ReplaceWorker {
+    | Request::ReadyWorker {
         binding,
         conversation_id,
     }
@@ -595,7 +596,7 @@ async fn answer_inner(
         (false, Request::Interrupt { .. }) => Response::Refused {
             refusal: Refusal::TargetChanged,
         },
-        (false, Request::Send { .. } | Request::ReplaceWorker { .. }) => Response::SendRefused {
+        (false, Request::Send { .. } | Request::ReadyWorker { .. }) => Response::SendRefused {
             refusal: SendRefusal::TargetChanged,
         },
         (true, Request::Inspect { .. }) => Response::Ready {
@@ -608,7 +609,7 @@ async fn answer_inner(
             .map_or(Response::Readiness { view: View::Closed }, |view| {
                 Response::Readiness { view: *view }
             }),
-        (true, Request::ReplaceWorker { .. }) => replace_worker(control).await,
+        (true, Request::ReadyWorker { .. }) => ready_worker(control).await,
         (true, Request::Send { text, wait_ms, .. }) => {
             let (finished, wait) = oneshot::channel();
             send_finished = Some(finished);
@@ -663,25 +664,23 @@ async fn interrupt_active(control: &Control) -> Response {
     }
 }
 
-/// Let the bridge loop replace the worker. No prompt is written either way.
-async fn replace_worker(control: &Control) -> Response {
+/// Let the bridge loop get the worker ready. No prompt is written either way.
+async fn ready_worker(control: &Control) -> Response {
     let refused = |refusal| Response::SendRefused { refusal };
-    let ready = Response::Readiness { view: View::Idle };
     match control.view.lock().map(|view| *view) {
-        Ok(View::NeedsWorker) => {}
-        Ok(View::Idle) => return ready,
+        Ok(View::Idle | View::NeedsWorker) => {}
         Ok(View::Active | View::Reserved) => return refused(SendRefusal::Busy),
         Ok(View::Closed) | Err(_) => return refused(SendRefusal::Unavailable),
     }
     let (reply, wait) = oneshot::channel();
-    if let Err(error) = control.commands.try_send(Command::ReplaceWorker(reply)) {
+    if let Err(error) = control.commands.try_send(Command::ReadyWorker(reply)) {
         return refused(match error {
             mpsc::error::TrySendError::Full(_) => SendRefusal::Busy,
             mpsc::error::TrySendError::Closed(_) => SendRefusal::Unavailable,
         });
     }
     match wait.await {
-        Ok(Ok(())) => ready,
+        Ok(Ok(())) => Response::Readiness { view: View::Idle },
         Ok(Err(refusal)) => refused(refusal),
         Err(_) => refused(SendRefusal::Unavailable),
     }

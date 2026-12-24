@@ -784,6 +784,56 @@ async fn observe_frame(
     Ok(())
 }
 
+/// Give the next prompt a worker with the current login. An idle bridge
+/// reloads if its login changed. A worker that failed with open or late work
+/// is replaced. A refusal wrote no prompt, and an error ends the bridge.
+async fn ready_worker(
+    login: &mut Login<'_>,
+    input: &mut (impl AsyncWrite + Unpin),
+    frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
+    conversation: &str,
+    turns: &mut Turns<'_>,
+    policy: &Policy,
+    capture: &Capture,
+) -> Result<Result<(), super::SendRefusal>, CliError> {
+    let mut result = Ok(());
+    if turns.idle() {
+        result = login
+            .prepare(input, frames, conversation, policy, capture)
+            .await
+            .map(|late| {
+                if let Some(late) = late {
+                    turns.worker_reloaded(late);
+                }
+            });
+    }
+    if result.is_ok() && turns.needs_worker() {
+        let mut late = BTreeSet::new();
+        result = login
+            .replace(input, frames, conversation, policy, capture, &mut late)
+            .await;
+        if !late.is_empty() {
+            turns.worker_reloaded(late);
+        }
+        if result.is_ok() {
+            turns.worker_reloaded(BTreeSet::new());
+        }
+    }
+    match result {
+        Ok(()) => Ok(Ok(())),
+        Err(error) if error.code() == "agy-login-expired" => {
+            Ok(Err(super::SendRefusal::LoginExpired))
+        }
+        Err(error) if error.code() == "agy-worker-unsettled" => {
+            Ok(Err(super::SendRefusal::WorkerUnsettled))
+        }
+        Err(error) => {
+            turns.close();
+            Err(error)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn drain(
     input: &mut (impl AsyncWrite + Unpin),
@@ -854,24 +904,22 @@ pub(super) async fn drain(
                 reply,
                 finished,
             }) => {
-                if let Some(login) = login.as_mut()
-                    && turns.idle()
-                {
+                if let Some(login) = login.as_mut() {
                     if reply.is_closed() {
                         continue;
                     }
-                    let result = login
-                        .prepare(input, frames, conversation, policy, capture)
-                        .await;
-                    match result {
-                        Ok(Some(late)) => turns.worker_reloaded(late),
-                        Ok(None) => {}
+                    // Admission did this before the key was claimed. Only a
+                    // login that changed since then reloads here.
+                    let ready =
+                        ready_worker(login, input, frames, conversation, turns, policy, capture)
+                            .await;
+                    match ready {
+                        Ok(Ok(())) => {}
+                        Ok(Err(refusal)) => {
+                            let _ = reply.send(Err(refusal));
+                            continue;
+                        }
                         Err(error) => {
-                            if error.code() == "agy-login-expired" {
-                                let _ = reply.send(Err(super::SendRefusal::LoginExpired));
-                                continue;
-                            }
-                            turns.close();
                             let _ = reply.send(Err(super::SendRefusal::Unavailable));
                             let _ = tokio::time::timeout(CONTROL_TIMEOUT, finished).await;
                             return Err(error);
@@ -885,32 +933,17 @@ pub(super) async fn drain(
                     .send(input, conversation, &text, reply, finished)
                     .await?;
             }
-            Event::Command(super::turn::Command::ReplaceWorker(reply)) => {
-                let result = match login.as_mut() {
-                    Some(login) if turns.needs_worker() => {
-                        login
-                            .replace(input, frames, conversation, policy, capture)
-                            .await
+            Event::Command(super::turn::Command::ReadyWorker(reply)) => {
+                // The listener ends with the bridge, which the sender reads
+                // as unavailable.
+                let ready = match login.as_mut() {
+                    Some(login) => {
+                        ready_worker(login, input, frames, conversation, turns, policy, capture)
+                            .await?
                     }
-                    _ => Ok(()),
+                    None => Ok(()),
                 };
-                let refusal = match result {
-                    Ok(()) => {
-                        turns.worker_reloaded(BTreeSet::new());
-                        None
-                    }
-                    Err(error) => match error.code() {
-                        "agy-login-expired" => Some(super::SendRefusal::LoginExpired),
-                        "agy-worker-unsettled" => Some(super::SendRefusal::WorkerUnsettled),
-                        _ => {
-                            // The listener ends with the bridge, which the
-                            // sender reads as unavailable.
-                            turns.close();
-                            return Err(error);
-                        }
-                    },
-                };
-                let _ = reply.send(refusal.map_or(Ok(()), Err));
+                let _ = reply.send(ready);
             }
             Event::Command(super::turn::Command::Interrupt(reply)) => {
                 turns.interrupt(input, conversation, reply).await?;

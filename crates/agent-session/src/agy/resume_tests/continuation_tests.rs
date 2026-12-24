@@ -36,6 +36,9 @@ tool() {
       update '"sessionUpdate":"tool_call_update","toolCallId":"command-1","status":"completed","rawOutput":{"exit_code":0}' ;;
   esac
 }
+late_call() {
+  update '"sessionUpdate":"tool_call_update","toolCallId":"late-1","kind":"execute","status":"in_progress"'
+}
 gate() {
   : > "$1-entered"
   tries=120
@@ -48,11 +51,18 @@ gate() {
 }
 
 # The worker owns the command, but killing the worker does not end it.
-# The helper belongs to the front process and stays with it.
+# The optional helper is another child of the front process.
 ticker='while :; do echo tick >> "$0"; sleep 0.05; done'
 start_worker() {
-  sh -c "$ticker" helper-ticks > /dev/null &
-  sh -c 'sh -c "$1" command-ticks & wait' worker "$ticker" > /dev/null &
+  if [ -e front-helper ]; then
+    sh -c "$ticker" helper-ticks > /dev/null &
+    echo "$!" > helper-pid
+  fi
+  if [ -e front-helper-parent ]; then
+    sh -c 'sh -c "$1" helper-ticks & echo "$!" > helper-child-pid; wait' helper "$ticker" > /dev/null &
+    echo "$!" > helper-pid
+  fi
+  sh -c 'sh -c "$1" command-ticks & echo "$!" > command-pid; wait' worker "$ticker" > /dev/null &
   worker=$!
   echo "$worker" > worker-pid
 }
@@ -74,6 +84,7 @@ while IFS= read -r line; do
     session/close)
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
       if [ -e hold-reload ]; then gate reload; fi
+      if [ -e late-on-close ]; then late_call; fi
       if [ -n "$worker" ] && [ ! -e worker-lingers ]; then kill -9 "$worker"; worker=; fi
       response '' ;;
     session/load)
@@ -95,6 +106,7 @@ while IFS= read -r line; do
         continue
       fi
       if [ "$failed" = yes ]; then
+        if [ -e late-on-close ]; then late_call; fi
         if [ -e hold-continuation ] && [ ! -e continuation-entered ]; then gate continuation; fi
         if [ -e expire-again ]; then
           mv next-login "$login"
@@ -613,6 +625,39 @@ fn late_tool_work_during_the_renewal_wait_ends_the_wait() {
     );
 }
 
+/// A worker found out during the wait gets the same proof, key and late-call
+/// rules as any other failed worker.
+#[test]
+fn an_unsettled_worker_after_the_renewal_wait_keeps_the_key_and_the_late_call() {
+    let (h, _wait) = late_update_during_a_long_wait(&[
+        "late-update",
+        "late-on-close",
+        "live-command",
+        "worker-lingers",
+        "front-helper",
+    ]);
+    h.wait_file("command-ticks");
+    wait_for_admission(&h, Readiness::NeedsWorker);
+    wait_projected(&h, 2);
+    renew_login(&h);
+    let key = ["--idempotency-key", "after-the-wait"];
+    let refused = || {
+        let error = send_tests::send(&h, ID, "next guarded send", &key).unwrap_err();
+        assert_eq!(error.code(), "agy-worker-unsettled");
+        assert_eq!(error.details().unwrap()["safe_to_retry"], true);
+        assert_eq!(prompts(&h).len(), 1);
+    };
+    refused();
+    for exited in ["helper-pid", "worker-pid"] {
+        kill_fixture(&h, exited);
+        refused();
+    }
+    kill_fixture(&h, "command-pid");
+    send_tests::send(&h, ID, "next guarded send", &key).unwrap();
+    assert_one_prompt_on_a_replaced_worker(&h);
+    wait_for_admission(&h, Readiness::Idle);
+}
+
 #[test]
 fn a_login_after_late_tool_work_does_not_continue_automatically() {
     let (h, _wait) = late_update_during_a_long_wait(&["late-update", "delayed-login"]);
@@ -648,9 +693,7 @@ fn a_worker_that_has_not_ended_keeps_input_refused_without_a_kill() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(ticks() > before, "an unproved process was killed");
 
-    let worker = fs::read_to_string(h.root.join("worker-pid")).unwrap();
-    // SAFETY: kill takes no pointers. The fixture's worker still runs.
-    unsafe { libc::kill(worker.trim().parse().unwrap(), libc::SIGKILL) };
+    kill_fixture(&h, "worker-pid");
     send_tests::send(&h, ID, "next guarded send", &[]).unwrap();
     let after = ticks();
     std::thread::sleep(Duration::from_millis(500));
@@ -660,6 +703,123 @@ fn a_worker_that_has_not_ended_keeps_input_refused_without_a_kill() {
     let methods = methods(&h);
     let closes = methods.iter().filter(|method| *method == "session/close");
     assert_eq!(closes.count(), 1);
+}
+
+fn kill_fixture(h: &Harness, pid_file: &str) {
+    let pid = fs::read_to_string(h.root.join(pid_file)).unwrap();
+    // SAFETY: kill takes no pointers. The fixture's process still runs.
+    unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
+}
+
+/// Nothing tells the worker from another child of the front process, so the
+/// exit of one of them proves nothing about the other.
+#[test]
+fn another_child_of_the_front_is_not_taken_for_the_worker() {
+    for helper in ["front-helper", "front-helper-parent"] {
+        let h = start(
+            &["open-tool", "live-command", "worker-lingers", helper],
+            Some("2099-01-01T00:00:00Z"),
+        );
+        h.wait_file("command-ticks");
+        h.wait_file("helper-ticks");
+        wait_open_tool_expiry(&h);
+        let size = |name: &str| fs::metadata(h.root.join(name)).unwrap().len();
+        let refused = |running: &[&str]| {
+            let error = send_tests::send(&h, ID, "next guarded send", &[]).unwrap_err();
+            assert_eq!(error.code(), "agy-worker-unsettled");
+            let before: Vec<_> = running.iter().map(|name| size(name)).collect();
+            std::thread::sleep(Duration::from_millis(500));
+            for (name, before) in running.iter().zip(before) {
+                assert!(
+                    size(name) > before,
+                    "{name}: an unproved process was killed"
+                );
+            }
+            assert_eq!(prompts(&h).len(), 1);
+        };
+        refused(&["command-ticks", "helper-ticks"]);
+        kill_fixture(&h, "helper-pid");
+        let running: &[&str] = match helper {
+            "front-helper" => &["command-ticks"],
+            _ => &["command-ticks", "helper-ticks"],
+        };
+        refused(running);
+        kill_fixture(&h, "worker-pid");
+        refused(running);
+        kill_fixture(&h, "command-pid");
+        if helper == "front-helper-parent" {
+            kill_fixture(&h, "helper-child-pid");
+        }
+        send_tests::send(&h, ID, "next guarded send", &[]).unwrap();
+        assert_one_prompt_on_a_replaced_worker(&h);
+    }
+}
+
+/// The old worker first reports a call while it is closed, and the update
+/// comes again during the new prompt.
+fn send_after_a_call_reported_at_the_close(switches: &[&str]) {
+    let h = start(switches, None);
+    wait_projected(&h, 2);
+    renew_login(&h);
+    let key = ["--idempotency-key", "late-at-close"];
+    send_tests::send(&h, ID, "next guarded send", &key).unwrap();
+    assert_eq!(
+        assert_one_prompt_on_a_replaced_worker(&h),
+        "next guarded send"
+    );
+    wait_for_admission(&h, Readiness::Idle);
+}
+
+#[test]
+fn a_call_reported_during_an_idle_reload_does_not_refuse_the_send() {
+    send_after_a_call_reported_at_the_close(&["late-on-close"]);
+}
+
+#[test]
+fn a_call_reported_while_the_worker_is_replaced_does_not_close_the_new_one() {
+    send_after_a_call_reported_at_the_close(&["late-on-close", "open-tool"]);
+}
+
+#[test]
+fn a_call_reported_during_an_idle_reload_keeps_a_queued_wake() {
+    let h = start(&["late-on-close"], None);
+    wait_projected(&h, 2);
+    let candidate = wake_tests::queue_wake(&h, ID);
+    renew_login(&h);
+    assert_eq!(
+        wake_tests::wake(&h, ID, &candidate),
+        wake::Outcome::Submitted
+    );
+    assert_one_prompt_on_a_replaced_worker(&h);
+}
+
+/// The first attempt loads the new worker but cannot prove the end of the old
+/// one. The key and the late call must both survive that refusal.
+#[test]
+fn an_unsettled_worker_keeps_the_key_and_the_late_call() {
+    for expiry in [&[][..], &["open-tool"]] {
+        let lingering = ["late-on-close", "live-command", "worker-lingers"];
+        let h = start(&[&lingering[..], expiry].concat(), None);
+        h.wait_file("command-ticks");
+        wait_projected(&h, 2);
+        renew_login(&h);
+        let key = ["--idempotency-key", "lingering"];
+        for _ in 0..2 {
+            let error = send_tests::send(&h, ID, "next guarded send", &key).unwrap_err();
+            assert_eq!(error.code(), "agy-worker-unsettled");
+            assert_eq!(error.details().unwrap()["safe_to_retry"], true);
+            assert_eq!(prompts(&h).len(), 1);
+        }
+        kill_fixture(&h, "worker-pid");
+        send_tests::send(&h, ID, "next guarded send", &key).unwrap();
+        assert_one_prompt_on_a_replaced_worker(&h);
+        wait_for_admission(&h, Readiness::Idle);
+    }
+}
+
+fn renew_login(h: &Harness) {
+    let file = ".gemini/antigravity-cli/antigravity-oauth-token";
+    login(&h.home().join(file), "2099-01-01T00:00:00Z");
 }
 
 #[test]
@@ -685,17 +845,12 @@ fn a_replaced_worker_leaves_no_running_command() {
     let h = start(&["open-tool", "live-command"], Some("2099-01-01T00:00:00Z"));
     h.wait_file("command-ticks");
     wait_open_tool_expiry(&h);
-    let ticks = |name: &str| fs::metadata(h.root.join(name)).unwrap().len();
+    let ticks = || fs::metadata(h.root.join("command-ticks")).unwrap().len();
     let sent = send_tests::send(&h, ID, "next guarded send", &[]);
     assert_eq!(sent.err().map(|error| error.code().to_owned()), None);
-    let (command, helper) = (ticks("command-ticks"), ticks("helper-ticks"));
+    let command = ticks();
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(
-        ticks("command-ticks"),
-        command,
-        "the old command still runs"
-    );
-    assert!(ticks("helper-ticks") > helper, "the front lost its helper");
+    assert_eq!(ticks(), command, "the old command still runs");
     assert_one_prompt_on_a_replaced_worker(&h);
 }
 
@@ -818,18 +973,20 @@ fn interrupt_during_reload_finishes_setup_without_sending_a_prompt() {
 /// baseline the failed turn reaches idle at once; break there so the
 /// regression fails on the missing continuation, without a timeout.
 fn wait_for_continuation_or_dead_end(h: &Harness) {
+    let count =
+        || fs::read_to_string(h.root.join("prompts")).map_or(0, |prompts| prompts.lines().count());
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let count =
-            fs::read_to_string(h.root.join("prompts")).map_or(0, |prompts| prompts.lines().count());
-        if count >= 2 {
+        if count() >= 2 {
             return;
         }
         if h.turn_state(ID)["last_turn"]["provider_failure_kind"] == EXPIRED
             && readiness(&h.context, &record(h)) == Readiness::Idle
         {
+            // The whole continuation can run between the reads above.
             assert_eq!(
-                count, 2,
+                count(),
+                2,
                 "the bridge never continued after the late renewal"
             );
         }
