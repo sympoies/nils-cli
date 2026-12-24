@@ -436,8 +436,10 @@ the contract below describes implemented behavior.
   They contain identifiers, a digest of the payload and fixed outcome metadata.
   For a boundary-fenced request the digest covers the operation, text, idle
   policy and exact boundary token. Only private claim storage retains the token
-  for fingerprint verification during reconciliation. Prompt text and provider
-  output are excluded. No automatic expiry or
+  for fingerprint verification during reconciliation. A Claude attempt's private
+  evidence also holds the positions of the prompt's spaces and newlines (see
+  [Settle an unknown receipt](#settle-an-unknown-receipt)). Prompt text and
+  provider output are excluded. No automatic expiry or
   pruning is performed: receipts survive daemon restart and runtime
   replacement for the session lifetime. Explicit session deletion removes
   them; archive also ends the managed session and deletes its receipts. Lookup
@@ -587,8 +589,21 @@ baseline permit one recovery Enter. The daemon consumes that opportunity before
 writing the key and waits for provider acknowledgement. Repeated calls and
 daemon restarts use the same claim. A foreign draft returns HTTP 409
 `composer-not-empty` with an unknown receipt and leaves the draft in place.
-Claude renders trailing ASCII spaces as pane padding. Settlement compares
-visible logical rows using the same padding convention as guarded submission.
+
+Claude renders trailing ASCII spaces as pane padding, and draws its own row
+breaks in a long or multi-line draft. A drawn break can stand for nothing, a
+space, a newline or a mix of them. Settlement first compares the visible rows
+as they are. Otherwise it rebuilds one reading from the recorded positions of
+the prompt's spaces and newlines, and accepts it only when it matches both the
+claim digest and the digest of the owned input. The attempt records keep those
+positions and digests, not the prompt text.
+
+This covers any number of drawn rows when the prompt has at most 4,096
+characters and the whole draft is visible. A draft of several rows stays
+unknown, with no key sent, when no positions were recorded: the prompt is
+longer, or the attempt predates them. A draft shown as a paste marker stays
+unknown too. `composer-not-empty` means that the visible draft does not read as
+the recorded prompt.
 
 An empty input channel can establish non-delivery after at least 30 seconds
 of verified continuous idle, with no delivery proof or queue sighting and

@@ -2,6 +2,9 @@
 use super::*;
 use crate::provider_prompt::receipt_transcript;
 
+/// The longest prompt whose layout the record keeps; `store::read` caps a file.
+const LAYOUT_CHARS: usize = 4096;
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Claude {
@@ -11,6 +14,52 @@ pub(super) struct Claude {
     pub(super) turn: activity::PromptTurnBaseline,
     stranded_attempt: String,
     pub(super) transcript: Option<receipt_transcript::Baseline>,
+    /// Where the prompt has spaces and newlines, with every other character
+    /// masked. Absent for longer prompts and records written without it.
+    pub(super) layout: Option<String>,
+}
+
+fn layout_of(text: &str) -> Option<String> {
+    (text.chars().count() <= LAYOUT_CHARS).then(|| {
+        text.chars()
+            .map(|c| if matches!(c, ' ' | '\n') { c } else { '.' })
+            .collect()
+    })
+}
+
+/// The one reading of drawn composer rows that the recorded layout allows.
+/// Claude replaces nothing, a space, a newline or a mix of them with its own
+/// row breaks, so each break takes the whitespace recorded at that position,
+/// less the indent the next row still shows. The caller must prove the result
+/// against a digest of the prompt: this alone is not ownership.
+pub(super) fn drawn_reading(layout: &str, rendered: &str) -> Option<String> {
+    let layout: Vec<char> = layout.chars().collect();
+    let rows: Vec<&str> = rendered
+        .split('\n')
+        .map(|row| row.trim_end_matches(' '))
+        .collect();
+    let mut reading = String::new();
+    let mut position = 0;
+    for (index, row) in rows.iter().enumerate() {
+        // A blank row belongs to the break before the next written row.
+        if row.is_empty() && index + 1 < rows.len() {
+            continue;
+        }
+        if index > 0 {
+            let hidden = layout
+                .get(position..)?
+                .iter()
+                .take_while(|mark| **mark != '.')
+                .count();
+            let shown = row.len() - row.trim_start_matches(' ').len();
+            let take = hidden.saturating_sub(shown);
+            reading.extend(&layout[position..position + take]);
+            position += take;
+        }
+        reading.push_str(row);
+        position += row.chars().count();
+    }
+    Some(reading)
 }
 
 pub(crate) fn capture_claude(
@@ -37,6 +86,7 @@ pub(crate) fn capture_claude(
         turn: activity::prompt_turn_baseline(context, record),
         stranded_attempt: stranded.attempt_id().to_owned(),
         transcript: receipt_transcript::Baseline::capture(record),
+        layout: layout_of(text),
     };
     let path = store::path(context, &receipt).with_extension("claude");
     if !store::persist_once(&path, &evidence)? {

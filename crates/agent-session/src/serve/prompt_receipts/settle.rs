@@ -3,8 +3,8 @@ use super::*;
 use crate::send::attempt::{fenced_enter, terminal_fence};
 use crate::send_guard::{Admission, GuardArgs};
 use crate::send_submit::{
-    Unobserved, claude_composer_has_dialog, claude_joined_input, claude_wrapped_input,
-    exact_composer_observation,
+    Unobserved, claude_composer_has_dialog, claude_rendered_input, exact_composer_observation,
+    has_claude_paste_placeholder,
 };
 
 mod native;
@@ -201,22 +201,36 @@ fn claude(
         return Ok(Decision::Return(Box::new(original)));
     };
     let matches_claim = |text: &str| claim.matches(text, false) || claim.matches(text, true);
-    // Claude can draw a word wrap that survives tmux -J. Prefer literal
-    // newlines, then try the shared single-line reading against the claim.
+    let evidence = evidence::Claude::load(context, receipt)
+        .filter(|evidence| evidence.matches(&record, receipt, claim));
+    // Claude draws its own row breaks, which survive tmux -J. Prefer the
+    // literal rows, then the one reading the recorded layout allows.
     let text = if rendered.is_empty() || matches_claim(&rendered) {
         rendered.clone()
-    } else if rendered.contains('\n')
-        && let Some(wrapped) = claude_wrapped_input(&before).filter(|input| matches_claim(input))
-    {
-        wrapped
     } else {
-        original.status = 409;
-        original.receipt.code = Some("composer-not-empty".into());
-        return Ok(Decision::Return(Box::new(original)));
+        let layout = evidence
+            .as_ref()
+            .and_then(|evidence| evidence.layout.as_deref());
+        match layout
+            .and_then(|layout| evidence::drawn_reading(layout, &rendered))
+            .filter(|reading| matches_claim(reading))
+        {
+            Some(reading) => reading,
+            // A paste marker hides the draft, and rows cannot be read without
+            // a layout: neither shows that the draft is someone else's.
+            None if has_claude_paste_placeholder(&before)
+                || (layout.is_none() && rendered.contains('\n')) =>
+            {
+                return Ok(Decision::Return(Box::new(original)));
+            }
+            None => {
+                original.status = 409;
+                original.receipt.code = Some("composer-not-empty".into());
+                return Ok(Decision::Return(Box::new(original)));
+            }
+        }
     };
-    let Some(evidence) = evidence::Claude::load(context, receipt)
-        .filter(|evidence| evidence.matches(&record, receipt, claim))
-    else {
+    let Some(evidence) = evidence else {
         return Ok(Decision::Return(Box::new(original)));
     };
     let observed = evidence
@@ -300,23 +314,21 @@ fn claude(
     let _ingress = activity::pending::hold(context, &record.id, ingress);
     let physical = crate::send_guard::capture_styled(tmux, &target, timeout);
     let joined = crate::send_guard::capture_joined(tmux, &target, timeout);
-    // Check the same visible rows again and require the wrapped reading
-    // to still match the payload proven by the claim and stranded digest.
+    // The same visible rows must still be there; they gave the reading that the
+    // claim and the stranded digest proved. A blank row cannot be verified on
+    // its own, so that proof carries it, and dialogs and conflicts still veto.
+    let blank = rendered.split('\n').any(|row| row.trim().is_empty());
     if physical.is_none()
         || joined.as_deref().and_then(composer_input).as_deref() != Some(rendered.as_str())
-        || (rendered != text
-            && joined.as_deref().and_then(claude_wrapped_input).as_deref() != Some(text.as_str()))
-        || !matches!(
-            crate::send_guard::verify_claude_before_enter(
-                joined.as_deref(),
-                physical.as_deref(),
-                &rendered,
-                false,
-                &mut None,
-                |_| false
-            ),
-            Ok(true)
+        || crate::send_guard::verify_claude_before_enter(
+            joined.as_deref(),
+            physical.as_deref(),
+            &rendered,
+            blank,
+            &mut None,
+            |_| false,
         )
+        .is_err()
     {
         return Ok(Decision::Return(Box::new(original)));
     }
@@ -355,7 +367,9 @@ fn claude(
 fn composer_input(joined: &str) -> Option<String> {
     match exact_composer_observation("claude", joined) {
         Ok(input) => Some(input),
-        Err(Unobserved::RegionNotSingleRow) => claude_joined_input(joined),
+        Err(Unobserved::RegionNotSingleRow) => {
+            claude_rendered_input(joined).map(|(input, _)| input)
+        }
         Err(_) => None,
     }
 }

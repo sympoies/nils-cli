@@ -6,6 +6,9 @@
 - The bearer-protected settle endpoint reconciles keyed receipts, can submit an
   exactly owned Claude composer with one recovery Enter, and records proven
   idle non-delivery. Native providers use read-only observations.
+- Claude's drawn row breaks are read back from the recorded positions of the
+  prompt's spaces and newlines, never from stored prompt text, and proven by
+  the original digests.
 
 ### Why / context
 
@@ -15,7 +18,8 @@
 ### Evidence
 
 - Synthetic HTTP fixtures cover lost Enter, restart, native dispatch counters,
-  stale incarnation, changed whitespace and foreign composer preservation.
+  stale incarnation, changed whitespace, drawn row breaks and foreign composer
+  preservation.
 
 ### Links
 

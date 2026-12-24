@@ -22,6 +22,8 @@ fn model_fenced_enter(attempt: &Attempt) {
             r#"#!/bin/sh
 case "$1:$*" in
     capture-pane:*)
+        # Rows Claude drew, shown while the draft is still in the composer.
+        if [ -f {drawn} ] && [ -s {composer} ]; then cat {drawn}; exit 0; fi
         case " $* " in (*" -J "*) joined=1;; (*) joined=0;; esac
         {path} "$@" | awk -v joined="$joined" '
             /^❯ / {{ editing=1; row=$0; next }}
@@ -58,6 +60,8 @@ exec {path} "$@"
 "#,
             dialog =
                 shell_words::quote(attempt.root.path().join("settle-dialog").to_str().unwrap()),
+            drawn = shell_words::quote(attempt.root.path().join("drawn").to_str().unwrap()),
+            composer = shell_words::quote(attempt.root.path().join("composer").to_str().unwrap()),
         ),
     );
 }
@@ -442,6 +446,201 @@ async fn settle_edited_drawn_wrap_preserves_the_draft() {
     assert_eq!(response["error"]["code"], "composer-not-empty");
     assert_eq!(attempt.input_calls(), calls);
     assert_eq!(fs::read_to_string(composer).unwrap(), edited);
+}
+
+/// Show these composer rows, the same in both captures, while the draft stays.
+fn draw(attempt: &Attempt, rows: &[impl AsRef<str>]) {
+    let rule = "────────────────────────────";
+    let rows: Vec<&str> = rows.iter().map(AsRef::as_ref).collect();
+    let pane = format!("{rule}\n{}\n{rule}\n", rows.join("\n"));
+    fs::write(attempt.root.path().join("drawn"), pane).unwrap();
+}
+
+async fn assert_drawn_rows_recover_once(text: &str, rows: &[impl AsRef<str>]) {
+    let attempt = stranded_composer(text).await;
+    draw(&attempt, rows);
+    assert_recovers_once(attempt).await;
+}
+
+/// Settlement leaves this drawn draft alone and answers with `code`.
+async fn assert_drawn_rows_get_no_keys(text: &str, rows: &[impl AsRef<str>], code: &str) {
+    let attempt = stranded_composer(text).await;
+    draw(&attempt, rows);
+    let calls = attempt.input_calls();
+    let (_, response) = settle(
+        attempt.state.clone(),
+        "attempt-1",
+        &attempt.launch,
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(response["error"]["code"], code, "{response}");
+    assert_eq!(
+        response["error"]["details"]["receipt"]["outcome"],
+        "unknown"
+    );
+    assert_eq!(attempt.input_calls(), calls);
+}
+
+/// One long Chinese draft whose rows hide every kind of break: none, a space,
+/// a newline, a blank line and a newline before an indented line.
+fn long_chinese_draft() -> (String, Vec<String>) {
+    const LINE: &str = "春夏秋冬東西南北天地日月山川河海";
+    const BREAKS: [&str; 10] = ["", "", " ", "", "\n", "", "\n\n", "\n    ", "", "\n\n  "];
+    let mut text = LINE.to_owned();
+    let mut rows = vec![format!("❯ {LINE}")];
+    for index in 0..44 {
+        let hidden = BREAKS[index % BREAKS.len()];
+        // Spaces after a newline indent the next row.
+        let indent = hidden.rsplit_once('\n').map_or("", |(_, indent)| indent);
+        if hidden.starts_with("\n\n") {
+            rows.push("  ".to_owned());
+        }
+        text.push_str(hidden);
+        text.push_str(LINE);
+        rows.push(format!("  {indent}{LINE}  "));
+    }
+    (text, rows)
+}
+
+#[tokio::test]
+async fn settle_owned_unspaced_drawn_wrap_recovers_once() {
+    let captures: Value = serde_json::from_str(include_str!(
+        "../../../../tests/guarded_send/wrapped-provider-captures.json"
+    ))
+    .unwrap();
+    let native = captures["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["case"] == "claude cjk")
+        .unwrap();
+    let rows: Vec<&str> = native["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row.as_str().unwrap())
+        .collect();
+    assert_drawn_rows_recover_once(native["text"].as_str().unwrap(), &rows).await;
+}
+
+#[tokio::test]
+async fn settle_owned_newline_and_drawn_wrap_recovers_once() {
+    assert_drawn_rows_recover_once(
+        &format!("Review summary\n{DRAWN_WRAP}"),
+        &[
+            "❯ Review summary",
+            "  Inspect the pending changes and    ",
+            "  report every issue before merging.    ",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn settle_owned_long_chinese_draft_recovers_once() {
+    let (text, rows) = long_chinese_draft();
+    assert_drawn_rows_recover_once(&text, &rows).await;
+}
+
+#[tokio::test]
+async fn settle_edited_long_chinese_draft_preserves_it() {
+    let (text, mut rows) = long_chinese_draft();
+    rows[20] = rows[20].replacen('夏', "冬", 1);
+    assert_drawn_rows_get_no_keys(&text, &rows, "composer-not-empty").await;
+}
+
+#[tokio::test]
+async fn settle_owned_blank_line_draft_recovers_once() {
+    assert_drawn_rows_recover_once("第一段。\n\n第二段。", &["❯ 第一段。", "  ", "  第二段。"])
+        .await;
+}
+
+#[tokio::test]
+async fn settle_drawn_draft_recorded_without_a_layout_stays_unknown() {
+    let attempt = stranded_composer("甲乙丙丁戊己庚辛").await;
+    let evidence = fs::read_dir(session_dir(&attempt.state.context, ID))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "claude"))
+        .unwrap();
+    // As an earlier daemon wrote it.
+    let mut record: Value = serde_json::from_slice(&fs::read(&evidence).unwrap()).unwrap();
+    assert!(record.as_object_mut().unwrap().remove("layout").is_some());
+    fs::write(&evidence, serde_json::to_vec(&record).unwrap()).unwrap();
+    draw(&attempt, &["❯ 甲乙丙丁", "  戊己庚辛"]);
+    let calls = attempt.input_calls();
+    for _ in 0..2 {
+        let (status, response) = settle(
+            attempt.state.clone(),
+            "attempt-1",
+            &attempt.launch,
+            Some(TOKEN),
+        )
+        .await;
+        assert_eq!(
+            response["error"]["code"], "structured-prompt-outcome-unknown",
+            "{status} {response}"
+        );
+    }
+    assert_eq!(attempt.input_calls(), calls);
+}
+
+#[tokio::test]
+async fn settle_drawn_draft_beyond_the_limit_stays_unknown() {
+    let text = "字".repeat(4097);
+    let mut rows: Vec<String> = text
+        .chars()
+        .collect::<Vec<_>>()
+        .chunks(38)
+        .map(|row| format!("  {}", row.iter().collect::<String>()))
+        .collect();
+    rows[0].replace_range(..2, "❯ ");
+    assert_drawn_rows_get_no_keys(&text, &rows, "structured-prompt-outcome-unknown").await;
+}
+
+#[tokio::test]
+async fn settle_paste_placeholder_is_not_called_a_foreign_draft() {
+    assert_drawn_rows_get_no_keys(
+        DRAWN_WRAP,
+        &["❯ [Pasted text #1 +12 lines]"],
+        "structured-prompt-outcome-unknown",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn settle_finishes_after_the_client_disconnects() {
+    let attempt = Attempt::new();
+    retained_paste(&attempt).await;
+    model_fenced_enter(&attempt);
+    let (enters, pastes) = attempt.input_calls();
+    let (state, launch) = (attempt.state.clone(), attempt.launch.clone());
+    let client =
+        tokio::spawn(async move { settle(state, "attempt-1", &launch, Some(TOKEN)).await });
+    // The recovery Enter is out and settlement still awaits its acknowledgement.
+    wait_for_file(&attempt.root.path().join("submitted")).await;
+    client.abort();
+    assert!(client.await.unwrap_err().is_cancelled());
+
+    acknowledge_recovery(&attempt).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while attempt.lookup(attempt.state.clone()).await["outcome"] != "submitted" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the detached settlement stores its result");
+    let (status, later) = settle(
+        attempt.state.clone(),
+        "attempt-1",
+        &attempt.launch,
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{later}");
+    assert_eq!(later["data"]["receipt"]["outcome"], "submitted");
+    assert_eq!(attempt.input_calls(), (enters + 1, pastes));
 }
 
 #[tokio::test]
