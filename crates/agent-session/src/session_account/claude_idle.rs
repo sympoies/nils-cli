@@ -142,6 +142,10 @@ pub(super) fn restart_locked(
             crate::claude_account::view_for_record(record),
         ));
     }
+    let unanswered = crate::send::input_origin::unanswered(context, record);
+    if crate::claude_account::set_next_unanswered_input(record, unanswered)? {
+        write_session_record(context, record)?;
+    }
     let stopping_at = jiff::Timestamp::now().to_string();
     let result = crate::validate_resume_metadata(record)
         .map(|_| ())

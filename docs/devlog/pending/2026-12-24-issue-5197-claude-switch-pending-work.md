@@ -7,7 +7,8 @@
   input_unacknowledged covers input agent-session just delivered that has not
   started a turn, for at most 15 seconds. background_tasks_running covers
   background tasks reported by the final Stop of a completed turn, recorded as
-  last_turn.background_tasks_present.
+  last_turn.background_tasks_present. If the 15 seconds end without a turn, the
+  switch applies and claude_account.unanswered_input lists the dropped input.
 
 ### Why / context
 

@@ -78,6 +78,14 @@ fn assert_applied(st: &ServeState, record: &SessionRecord, root: &Path) {
     assert_eq!(launches(root), 1);
 }
 
+/// Apply the queued switch at a time when the wait for input is over.
+fn apply_after_the_wait(st: &ServeState, record: &SessionRecord) {
+    let later = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(60))
+        .unwrap();
+    apply_queued_at(&st.context, &record.id, &st.tmux_bin, later).unwrap();
+}
+
 fn request(st: &ServeState, record: &SessionRecord) {
     crate::session_account::switch(&st.context, &record.id, "beta", None, &st.tmux_bin).unwrap();
 }
@@ -97,6 +105,7 @@ async fn claude_switch_waits_until_a_delivered_prompt_is_answered() {
     finish_turn(&st, &record, "turn-2", false);
     apply_queued(&st.context, &record.id, &st.tmux_bin).unwrap();
     assert_applied(&st, &record, tmp.path());
+    assert_eq!(view(&st, &record).get("unanswered_input"), None);
 }
 
 #[tokio::test]
@@ -108,11 +117,44 @@ async fn claude_switch_stops_waiting_for_input_that_never_starts_a_turn() {
     deliver_prompt(&st, &record);
     request(&st, &record);
     assert_waits(&st, &record, tmp.path(), "input_unacknowledged");
-    let later = jiff::Timestamp::now()
-        .checked_add(jiff::SignedDuration::from_secs(60))
-        .unwrap();
-    apply_queued_at(&st.context, &record.id, &st.tmux_bin, later).unwrap();
+    apply_after_the_wait(&st, &record);
     assert_applied(&st, &record, tmp.path());
+    let view = view(&st, &record);
+    let reported = view["unanswered_input"].as_array().unwrap();
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0]["kind"], "send");
+    let delivered_at = reported[0]["delivered_at"].as_str().unwrap();
+    assert!(delivered_at.parse::<jiff::Timestamp>().is_ok());
+}
+
+#[tokio::test]
+async fn claude_switch_does_not_report_input_delivered_during_a_turn() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, record, _probe) = idle_account_fixture(&lock, tmp.path());
+    ingest(&st, &record, "turn-1", "turn_started", json!({}));
+    // Claude handles this input in the open turn, without a newer one.
+    deliver_prompt(&st, &record);
+    stop(&st, &record, "turn-1", false);
+    ingest(&st, &record, "turn-1", "turn_completed", json!({}));
+    request(&st, &record);
+    apply_after_the_wait(&st, &record);
+    assert_applied(&st, &record, tmp.path());
+    assert_eq!(view(&st, &record).get("unanswered_input"), None);
+}
+
+#[tokio::test]
+async fn a_new_account_choice_keeps_the_report_of_a_failed_switch() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (_st, _broker, mut record, _probe) = idle_account_fixture(&lock, tmp.path());
+    let reported = json!([{"kind": "send", "delivered_at": "2026-12-24T00:00:00Z"}]);
+    crate::claude_account::queue_next(&mut record, "beta").unwrap();
+    record.extra.get_mut("claude_account_next").unwrap()["unanswered_input"] = reported.clone();
+    crate::claude_account::queue_next(&mut record, "gamma").unwrap();
+    let next = &record.extra["claude_account_next"];
+    assert_eq!(next["account"], "gamma");
+    assert_eq!(next["unanswered_input"], reported);
 }
 
 #[tokio::test]
@@ -164,4 +206,42 @@ async fn a_replaced_runtime_forgets_background_tasks() {
         last_turn(&st, &record).get("background_tasks_present"),
         None
     );
+}
+
+#[tokio::test]
+async fn claude_switch_waits_for_a_prompt_a_hook_classified_before_its_turn_started() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, record, _probe) = idle_account_fixture(&lock, tmp.path());
+    finish_turn(&st, &record, "turn-1", false);
+    deliver_prompt(&st, &record);
+    let store = crate::send::input_origin::Store::new(&st.context.state_dir.join("input-origin"));
+    let runtime = &record.runtime.as_ref().unwrap().launch_id;
+    let now = crate::coordination::now_epoch() as u64;
+    let classified = store.consume(&record.id, runtime, b"one more thing", now);
+    assert!(classified.unwrap().is_some());
+    request(&st, &record);
+    assert_waits(&st, &record, tmp.path(), "input_unacknowledged");
+}
+
+#[tokio::test]
+async fn claude_switch_waits_for_background_tasks_of_a_reopened_turn() {
+    let lock = GlobalStateLock::new();
+    let attention = json!({"attention_id": "ask", "attention_kind": "approval"});
+    let progress = vec![("progress", json!({}))];
+    let asked = vec![
+        ("attention_requested", attention.clone()),
+        ("attention_cleared", attention),
+    ];
+    for events in [progress, asked] {
+        let (tmp, _runtime) = short_runtime_tempdir(&lock);
+        let (st, _broker, record, _probe) = idle_account_fixture(&lock, tmp.path());
+        finish_turn(&st, &record, "turn-1", true);
+        for (kind, extra) in events {
+            ingest(&st, &record, "turn-1", kind, extra);
+        }
+        ingest(&st, &record, "turn-1", "turn_completed", json!({}));
+        request(&st, &record);
+        assert_waits(&st, &record, tmp.path(), "background_tasks_running");
+    }
 }

@@ -31,6 +31,34 @@ pub(crate) struct Entry {
     /// The provider's latest turn when the input was delivered.
     #[serde(skip_serializing_if = "Option::is_none")]
     turn: Option<String>,
+    /// No turn was open at delivery, so only a newer turn can answer the input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    idle: bool,
+    /// Set once a hook classified the input. The entry stays as delivery
+    /// evidence until it expires.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    classified_at: Option<u64>,
+}
+/// Delivered input that no turn had answered when an account switch stopped the
+/// runtime. It never contains the text.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct UnansweredInput {
+    kind: Kind,
+    delivered_at: String,
+}
+impl Entry {
+    fn new(incarnation: &str, bytes: &[u8], kind: Kind, now: u64) -> Self {
+        Self {
+            kind,
+            injection_id: uuid::Uuid::new_v4().to_string(),
+            incarnation: incarnation.into(),
+            hash: digest(bytes),
+            timestamp: now,
+            turn: None,
+            idle: false,
+            classified_at: None,
+        }
+    }
 }
 pub(crate) fn digest(text: &[u8]) -> String {
     Sha256::digest(text)
@@ -89,36 +117,29 @@ impl Store {
         kind: Kind,
         now: u64,
     ) -> io::Result<()> {
-        self.record_after(session, incarnation, None, bytes, kind, now)
+        self.push(session, Entry::new(incarnation, bytes, kind, now))
     }
-    fn record_after(
+    fn push(&self, session: &str, entry: Entry) -> io::Result<()> {
+        self.update(session, entry.timestamp, |entries| entries.push(entry))
+    }
+    /// Input delivered to this incarnation since `latest_turn` was the newest.
+    fn since_turn(
         &self,
         session: &str,
         incarnation: &str,
-        turn: Option<String>,
-        bytes: &[u8],
-        kind: Kind,
-        now: u64,
-    ) -> io::Result<()> {
-        self.update(session, now, |entries| {
-            entries.push(Entry {
-                kind,
-                injection_id: uuid::Uuid::new_v4().to_string(),
-                incarnation: incarnation.into(),
-                hash: digest(bytes),
-                timestamp: now,
-                turn,
-            })
-        })
-    }
-    fn latest(&self, session: &str, incarnation: &str) -> Option<Entry> {
+        latest_turn: Option<&str>,
+    ) -> Vec<Entry> {
         let path = self
             .root
             .join(format!("{}.json", digest(session.as_bytes())));
-        let entries: Vec<Entry> = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        let mut entries: Vec<Entry> = fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        entries.retain(|entry| {
+            entry.incarnation == incarnation && entry.turn.as_deref() == latest_turn
+        });
         entries
-            .into_iter()
-            .rfind(|entry| entry.incarnation == incarnation)
     }
     pub(crate) fn consume_hash(
         &self,
@@ -128,10 +149,13 @@ impl Store {
         now: u64,
     ) -> io::Result<Option<Entry>> {
         self.update(session, now, |entries| {
-            entries
-                .iter()
-                .position(|entry| entry.incarnation == incarnation && entry.hash == hash)
-                .map(|index| entries.remove(index))
+            let entry = entries.iter_mut().find(|entry| {
+                entry.classified_at.is_none()
+                    && entry.incarnation == incarnation
+                    && entry.hash == hash
+            })?;
+            entry.classified_at = Some(now);
+            Some(entry.clone())
         })
     }
     #[cfg(test)]
@@ -192,21 +216,17 @@ pub(crate) fn record(
     let Some(runtime) = record.runtime.as_ref() else {
         return Ok(());
     };
-    let turn = crate::activity::state_for_view(context, record).and_then(|state| {
-        match state.current_turn {
+    let now = crate::coordination::now_epoch().max(0) as u64;
+    let mut entry = Entry::new(&runtime.launch_id, text.as_bytes(), kind, now);
+    if let Some(state) = crate::activity::state_for_view(context, record) {
+        entry.idle = state.current_turn.is_none();
+        entry.turn = match state.current_turn {
             Some(turn) => turn.provider_turn_id,
             None => state.last_turn.and_then(|turn| turn.provider_turn_id),
-        }
-    });
+        };
+    }
     Store::new(&context.state_dir.join("input-origin"))
-        .record_after(
-            &record.id,
-            &runtime.launch_id,
-            turn,
-            text.as_bytes(),
-            kind,
-            crate::coordination::now_epoch().max(0) as u64,
-        )
+        .push(&record.id, entry)
         .map_err(|_| error())
 }
 /// Whether input delivered to this runtime has not started a turn yet, given
@@ -223,11 +243,33 @@ pub(crate) fn unacknowledged(
     };
     let now = u64::try_from(now.as_second()).unwrap_or_default();
     Store::new(&context.state_dir.join("input-origin"))
-        .latest(&record.id, &runtime.launch_id)
-        .is_some_and(|entry| {
-            entry.turn.as_deref() == latest_turn
-                && now.saturating_sub(entry.timestamp) <= ACKNOWLEDGEMENT_WINDOW
+        .since_turn(&record.id, &runtime.launch_id, latest_turn)
+        .iter()
+        .any(|entry| now.saturating_sub(entry.timestamp) <= ACKNOWLEDGEMENT_WINDOW)
+}
+/// Input that reached an idle runtime and never started a turn.
+pub(crate) fn unanswered(
+    context: &crate::CliContext,
+    record: &crate::SessionRecord,
+) -> Vec<UnansweredInput> {
+    let Some(runtime) = record.runtime.as_ref() else {
+        return Vec::new();
+    };
+    let latest_turn = crate::activity::state_for_view(context, record)
+        .and_then(|state| state.last_turn)
+        .and_then(|turn| turn.provider_turn_id);
+    Store::new(&context.state_dir.join("input-origin"))
+        .since_turn(&record.id, &runtime.launch_id, latest_turn.as_deref())
+        .into_iter()
+        .filter(|entry| entry.idle)
+        .filter_map(|entry| {
+            let delivered_at = jiff::Timestamp::from_second(entry.timestamp.try_into().ok()?);
+            Some(UnansweredInput {
+                kind: entry.kind,
+                delivered_at: delivered_at.ok()?.to_string(),
+            })
         })
+        .collect()
 }
 pub(crate) fn run(context: &crate::CliContext, args: Args) -> i32 {
     let Command::Classify(args) = args.command;

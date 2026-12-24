@@ -588,7 +588,8 @@ Source kinds are `provider_hook`, `console_observation`,
 
 `last_turn.background_tasks_present: true` means the newest Claude Stop of that
 turn reported background tasks. A later Stop without them or a new runtime
-removes it. `idle_prompt` completes the turn while such tasks still run.
+removes it. `idle_prompt` completes the turn while such tasks still run, and an
+event that opens the same turn again keeps the value.
 
 `pending_count` is the only client-visible attention correlation summary. Only
 runtime-scoped projections of provider session/turn identifiers may be exposed.

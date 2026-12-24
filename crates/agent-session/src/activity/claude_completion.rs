@@ -99,6 +99,18 @@ fn record_background_tasks(document: &mut ActivityDocument, event: &TurnEvent) {
     }
 }
 
+/// Task evidence for a turn that a later event opens again after `idle_prompt`
+/// closed it. No Stop reported the tasks as finished in between.
+pub(super) fn reopened_extra(document: &ActivityDocument, event: &TurnEvent) -> Map<String, Value> {
+    let running = document.state.last_turn.as_ref().is_some_and(|last| {
+        last.has_background_tasks() && last.provider_turn_id == event.provider_turn_id
+    });
+    running
+        .then(|| (BACKGROUND_TASKS.into(), json!(true)))
+        .into_iter()
+        .collect()
+}
+
 pub(super) fn observe_stop(document: &mut ActivityDocument, event: &TurnEvent, at: &str) {
     record_background_tasks(document, event);
     // Stop ends same-turn permission UI even if another hook continues.
