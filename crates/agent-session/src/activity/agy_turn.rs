@@ -23,6 +23,25 @@ impl FailureCause {
     }
 }
 
+/// Why a matched expiry did not open the one continuation.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ContinuationRefusal {
+    /// The bounded wait ended without a strictly newer usable login.
+    NoNewerLogin,
+    /// A command on the worker lacks a correlated process exit.
+    UnconfirmedCommand,
+}
+
+impl ContinuationRefusal {
+    fn value(self) -> &'static str {
+        match self {
+            Self::NoNewerLogin => "no_newer_login",
+            Self::UnconfirmedCommand => "unconfirmed_command",
+        }
+    }
+}
+
 const STOP_REASONS: [&str; 5] = [
     "end_turn",
     "cancelled",
@@ -38,6 +57,9 @@ pub(crate) struct AgyTurn {
     /// Set on the terminal event only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) stop_reason: Option<String>,
+    /// Set on the failed turn when automatic continuation did not happen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) continuation_refused: Option<ContinuationRefusal>,
 }
 
 pub(super) fn validate(event: &TurnEvent) -> Result<(), CliError> {
@@ -52,6 +74,10 @@ pub(super) fn validate(event: &TurnEvent) -> Result<(), CliError> {
         && turn.restricted_denial_count <= MAX_DENIALS
         && match turn.stop_reason.as_deref() {
             Some(reason) => terminal && STOP_REASONS.contains(&reason),
+            None => true,
+        }
+        && match turn.continuation_refused {
+            Some(_) => matches!(event.kind, TurnEventKind::TurnFailed),
             None => true,
         };
     if valid {
@@ -94,6 +120,10 @@ pub(super) fn finish(document: &mut ActivityDocument, event: &TurnEvent) {
         if reason == "cancelled" {
             last.outcome = "interrupted".to_string();
         }
+    }
+    if let Some(refusal) = turn.continuation_refused {
+        last.extra
+            .insert("continuation_refused".into(), json!(refusal.value()));
     }
 }
 

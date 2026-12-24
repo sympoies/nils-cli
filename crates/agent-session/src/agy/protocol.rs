@@ -741,6 +741,49 @@ pub(super) async fn write_cancel(
     .map_err(|_| provider_unavailable())
 }
 
+/// Check, answer and track one provider frame. `turn` is the active one.
+#[allow(clippy::too_many_arguments)]
+async fn observe_frame(
+    input: &mut (impl AsyncWrite + Unpin),
+    frame: ReceivedFrame,
+    turn: Option<u64>,
+    conversation: &str,
+    mode: &str,
+    turns: &mut Turns<'_>,
+    policy: &Policy,
+    capture: &Capture,
+) -> Result<(), CliError> {
+    let message = frame.message;
+    if current_mode(&message, conversation)?.is_some_and(|current| current != mode)
+        || configured_mode(&message, conversation)?.is_some_and(|current| current != mode)
+    {
+        return Err(mode_unverified());
+    }
+    let method = message["method"].as_str();
+    let permission_request =
+        method == Some("session/request_permission") && message.get("id").is_some();
+    if permission_request && (frame.turn.is_none() || frame.turn != turn) {
+        policy.reject_outside_turn(&message);
+        turns.close();
+        handle_provider_message(input, &message, None, capture).await?;
+    } else if let Some(option) = permission_request
+        .then(|| policy.decide(&message, conversation))
+        .flatten()
+    {
+        turns.permitted(&message);
+        allow_once(input, &message["id"], option).await?;
+    } else {
+        if permission_request {
+            turns.denied();
+        }
+        if method.is_some() {
+            handle_provider_message(input, &message, None, capture).await?;
+        }
+    }
+    turns.observe(&message);
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn drain(
     input: &mut (impl AsyncWrite + Unpin),
@@ -772,35 +815,17 @@ pub(super) async fn drain(
         };
         match event {
             Event::Frame(frame) => {
-                let message = frame.message;
-                if current_mode(&message, conversation)?.is_some_and(|current| current != mode)
-                    || configured_mode(&message, conversation)?
-                        .is_some_and(|current| current != mode)
-                {
-                    return Err(mode_unverified());
-                }
-                let method = message["method"].as_str();
-                let permission_request =
-                    method == Some("session/request_permission") && message.get("id").is_some();
-                if permission_request && (frame.turn.is_none() || frame.turn != turn) {
-                    policy.reject_outside_turn(&message);
-                    turns.close();
-                    handle_provider_message(input, &message, None, capture).await?;
-                } else if let Some(option) = permission_request
-                    .then(|| policy.decide(&message, conversation))
-                    .flatten()
-                {
-                    turns.permitted(&message);
-                    allow_once(input, &message["id"], option).await?;
-                } else {
-                    if permission_request {
-                        turns.denied();
-                    }
-                    if method.is_some() {
-                        handle_provider_message(input, &message, None, capture).await?;
-                    }
-                }
-                turns.observe(&message);
+                observe_frame(
+                    input,
+                    frame,
+                    turn,
+                    conversation,
+                    mode,
+                    turns,
+                    policy,
+                    capture,
+                )
+                .await?;
                 if turns.needs_worker() && login.is_none() {
                     // Without an access-only login no worker can be replaced.
                     turns.close();
@@ -810,6 +835,7 @@ pub(super) async fn drain(
                         input,
                         frames,
                         conversation,
+                        mode,
                         turns,
                         policy,
                         capture,

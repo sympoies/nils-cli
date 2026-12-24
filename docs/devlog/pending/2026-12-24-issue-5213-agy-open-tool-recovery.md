@@ -17,13 +17,16 @@
   one key per generation, so a refusal after the claim would block that wake
   even after the renewal. Commands left by the closed worker are ended only
   with proved descent; otherwise the send is refused with agy-worker-unsettled.
+- The renewal wait added for sympoies/nils-cli#5185 now reads provider output.
+  A late tool update ends it at once instead of after up to 360 s.
 
 ### Evidence
 
 - Six new tests failed on the unfixed code with send-idle-unobservable or its
   wake and tracker equivalents. The test for late work during a reload failed
-  with a second, automatic prompt. All 207 agy tests pass after the fix with
-  retries off.
+  with a second, automatic prompt, and the test for late work during the
+  renewal wait failed because input stayed busy. All agy tests pass after the
+  fix with retries off.
 
 ### Links
 
