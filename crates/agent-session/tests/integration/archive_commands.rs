@@ -105,7 +105,13 @@ impl Host {
     }
 
     /// The history entry that `archive` keeps after it deletes a session.
-    fn deleted(&self, id: &str, role: Option<&str>, provider: &str, profile: Option<&str>) {
+    pub(super) fn deleted(
+        &self,
+        id: &str,
+        role: Option<&str>,
+        provider: &str,
+        profile: Option<&str>,
+    ) {
         const TIME: &str = "2026-12-01T00:00:00Z";
         let dir = self.path("state/history/archives");
         fs::create_dir_all(&dir).unwrap();
