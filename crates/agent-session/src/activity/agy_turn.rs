@@ -127,6 +127,46 @@ pub(super) fn finish(document: &mut ActivityDocument, event: &TurnEvent) {
     }
 }
 
+/// How long a refusal reason waits for the activity lock.
+const REFUSAL_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Add why nothing continued to the recorded failed turn of `request`. No
+/// turn changed, so this is not an event. Returns false and writes nothing
+/// when that turn is no longer the last one or another turn has started.
+pub(crate) fn note_refusal(
+    context: &CliContext,
+    id: &str,
+    runtime_id: &str,
+    request: u64,
+    refusal: ContinuationRefusal,
+) -> Result<bool, CliError> {
+    let turn = normalize_provider_identifier(
+        runtime_id,
+        AgentKind::Agy,
+        "turn",
+        &format!("agy-{request}"),
+    )?;
+    let dir = session_dir(context, id);
+    let _lock = acquire_lock_with_timeout(&dir, REFUSAL_LOCK_TIMEOUT)?;
+    let path = dir.join(ACTIVITY_FILE);
+    let mut document = read_document(&path)?;
+    if document.runtime_id != runtime_id || document.state.current_turn.is_some() {
+        return Ok(false);
+    }
+    let Some(last) = document
+        .state
+        .last_turn
+        .as_mut()
+        .filter(|last| last.provider_turn_id.as_deref() == Some(turn.as_str()))
+    else {
+        return Ok(false);
+    };
+    last.extra
+        .insert("continuation_refused".into(), json!(refusal.value()));
+    write_document(&path, &mut document)?;
+    Ok(true)
+}
+
 /// One bridge observation, correlated by prompt request and bridge sequence.
 #[derive(Clone)]
 pub(crate) struct Observation {

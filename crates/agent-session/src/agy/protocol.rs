@@ -787,11 +787,13 @@ async fn observe_frame(
 /// Give the next prompt a worker with the current login. An idle bridge
 /// reloads if its login changed. A worker that failed with open or late work
 /// is replaced. A refusal wrote no prompt, and an error ends the bridge.
+#[allow(clippy::too_many_arguments)]
 async fn ready_worker(
     login: &mut Login<'_>,
     input: &mut (impl AsyncWrite + Unpin),
     frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
     conversation: &str,
+    mode: &str,
     turns: &mut Turns<'_>,
     policy: &Policy,
     capture: &Capture,
@@ -808,14 +810,34 @@ async fn ready_worker(
             });
     }
     if result.is_ok() && turns.needs_worker() {
-        let mut late = BTreeSet::new();
-        result = login
-            .replace(input, frames, conversation, policy, capture, &mut late)
+        let replaced = login
+            .replace(input, frames, conversation, policy, capture)
             .await;
-        if !late.is_empty() {
-            turns.worker_reloaded(late);
-        }
+        result = match replaced {
+            Ok(late) => {
+                if !late.is_empty() {
+                    turns.worker_reloaded(late);
+                }
+                old_worker_ended(
+                    login,
+                    input,
+                    frames,
+                    conversation,
+                    mode,
+                    turns,
+                    policy,
+                    capture,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
         if result.is_ok() {
+            if !turns.needs_worker() {
+                // Unattributable output closed the bridge meanwhile.
+                return Ok(Err(super::SendRefusal::Unavailable));
+            }
+            login.forget_old();
             turns.worker_reloaded(BTreeSet::new());
         }
     }
@@ -830,6 +852,41 @@ async fn ready_worker(
         Err(error) => {
             turns.close();
             Err(error)
+        }
+    }
+}
+
+/// Wait until the replaced worker has ended. The new worker has no prompt yet,
+/// so what the provider reports before that proof is late output of the old one.
+#[allow(clippy::too_many_arguments)]
+async fn old_worker_ended(
+    login: &Login<'_>,
+    input: &mut (impl AsyncWrite + Unpin),
+    frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
+    conversation: &str,
+    mode: &str,
+    turns: &mut Turns<'_>,
+    policy: &Policy,
+    capture: &Capture,
+) -> Result<(), CliError> {
+    let ended = login.old_ended();
+    tokio::pin!(ended);
+    loop {
+        tokio::select! {
+            biased;
+            frame = frames.receive(None) => {
+                observe_frame(input, frame?, None, conversation, mode, turns, policy, capture)
+                    .await?;
+            }
+            result = &mut ended => {
+                result?;
+                return if frames.bytes.is_empty() {
+                    Ok(())
+                } else {
+                    // The old worker's last update is still incomplete.
+                    Err(login::unsettled())
+                };
+            }
         }
     }
 }
@@ -910,9 +967,17 @@ pub(super) async fn drain(
                     }
                     // Admission did this before the key was claimed. Only a
                     // login that changed since then reloads here.
-                    let ready =
-                        ready_worker(login, input, frames, conversation, turns, policy, capture)
-                            .await;
+                    let ready = ready_worker(
+                        login,
+                        input,
+                        frames,
+                        conversation,
+                        mode,
+                        turns,
+                        policy,
+                        capture,
+                    )
+                    .await;
                     match ready {
                         Ok(Ok(())) => {}
                         Ok(Err(refusal)) => {
@@ -938,8 +1003,17 @@ pub(super) async fn drain(
                 // as unavailable.
                 let ready = match login.as_mut() {
                     Some(login) => {
-                        ready_worker(login, input, frames, conversation, turns, policy, capture)
-                            .await?
+                        ready_worker(
+                            login,
+                            input,
+                            frames,
+                            conversation,
+                            mode,
+                            turns,
+                            policy,
+                            capture,
+                        )
+                        .await?
                     }
                     None => Ok(()),
                 };

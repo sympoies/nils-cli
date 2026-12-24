@@ -31,7 +31,7 @@ pub(in crate::agy) struct Login<'a> {
 /// Tool calls that a worker still reported while it was being closed.
 pub(super) type LateTools = BTreeSet<String>;
 
-fn unsettled() -> CliError {
+pub(super) fn unsettled() -> CliError {
     CliError::unavailable(
         "agy-worker-unsettled",
         "the replaced agy worker is not proved to have ended",
@@ -107,10 +107,11 @@ impl<'a> Login<'a> {
             .map(Some)
     }
 
-    /// Replace a worker whose login expired while it still had work. The new
-    /// login must be strictly newer: agy rejects one before its recorded
-    /// expiry. A refusal leaves the caller's state for the next send. Calls
-    /// that the old worker reports while it is closed go to `late`.
+    /// Load the worker that replaces one whose login expired while it still
+    /// had work. The new login must be strictly newer: agy rejects one before
+    /// its recorded expiry. A refusal leaves the caller's state for the next
+    /// send. Returns the calls that the old worker reported while it was
+    /// closed. `old_ended` must still prove its end.
     pub(super) async fn replace(
         &mut self,
         input: &mut (impl AsyncWrite + Unpin),
@@ -118,8 +119,7 @@ impl<'a> Login<'a> {
         conversation: &str,
         policy: &Policy,
         capture: &Capture,
-        late: &mut LateTools,
-    ) -> Result<(), CliError> {
+    ) -> Result<LateTools, CliError> {
         // An earlier attempt can have loaded the new worker already.
         let newer = match self.old {
             Some(_) => None,
@@ -129,23 +129,31 @@ impl<'a> Login<'a> {
         if !frames.bytes.is_empty() {
             return Err(unsettled());
         }
-        if let Some(newer) = newer {
-            let old = self
-                .front
-                .and_then(OldWorker::capture)
-                .ok_or_else(unsettled)?;
-            *late = self
-                .exchange(newer, input, frames, conversation, policy, capture)
-                .await?;
-            self.old = Some(Some(old));
-        }
+        let Some(newer) = newer else {
+            return Ok(LateTools::new());
+        };
+        let old = self
+            .front
+            .and_then(OldWorker::capture)
+            .ok_or_else(unsettled)?;
+        let late = self
+            .exchange(newer, input, frames, conversation, policy, capture)
+            .await?;
+        self.old = Some(Some(old));
+        Ok(late)
+    }
+
+    /// Wait for the proof that the replaced worker has ended.
+    pub(super) async fn old_ended(&self) -> Result<(), CliError> {
         match &self.old {
-            None => {}
-            Some(Some(old)) if old.settled().await => {}
-            Some(_) => return Err(unsettled()),
+            None => Ok(()),
+            Some(Some(old)) if old.settled().await => Ok(()),
+            Some(_) => Err(unsettled()),
         }
+    }
+
+    pub(super) fn forget_old(&mut self) {
         self.old = None;
-        Ok(())
     }
 
     /// Replace a worker that reported no open work. Late tool calls show that

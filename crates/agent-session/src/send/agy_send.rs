@@ -43,23 +43,16 @@ pub(super) fn deliver(
         // Reload while the key is still free. A mailbox wake has only one
         // key, so a refusal after its claim would block it for good.
         let started = Instant::now();
-        let idle = agy::readiness(context, &record) == agy::Readiness::Idle;
-        match agy::ready_worker(context, &record) {
-            Ok(()) => {}
-            // An idle bridge that does not answer here gives its reason to
-            // the dispatch.
-            Err(SendRefusal::Unavailable) if idle => {}
-            Err(refusal) => {
-                let code = match refusal {
-                    SendRefusal::LoginExpired => "agy-login-expired",
-                    SendRefusal::WorkerUnsettled => "agy-worker-unsettled",
-                    SendRefusal::Busy => "send-session-not-idle",
-                    SendRefusal::TargetChanged => "send-identity-mismatch",
-                    _ => "agy-bridge-unavailable",
-                };
-                return Err(refused_before_claim(&record, code));
-            }
-        }
+        agy::ready_worker(context, &record).map_err(|refusal| {
+            let code = match refusal {
+                SendRefusal::LoginExpired => "agy-login-expired",
+                SendRefusal::WorkerUnsettled => "agy-worker-unsettled",
+                SendRefusal::Busy => "send-session-not-idle",
+                SendRefusal::TargetChanged => "send-identity-mismatch",
+                _ => "agy-bridge-unavailable",
+            };
+            refused_before_claim(&record, code)
+        })?;
         admission.deadline += started.elapsed();
     }
     let mut delivery = admission.claim_key()?;

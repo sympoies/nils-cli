@@ -1,9 +1,10 @@
 use super::*;
+use crate::activity::agy_turn::{ContinuationRefusal, note_refusal};
 use crate::agy::send::{Readiness, readiness};
-use crate::agy::turn::Outcome;
+use crate::agy::turn::{FIRST_PROMPT_REQUEST, Outcome};
 use crate::agy::{send_tests, wake, wake_tests};
 use crate::load_session_record;
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 
 const EXPIRED: &str = "agy_login_expired";
 
@@ -67,9 +68,17 @@ start_worker() {
   echo "$worker" > worker-pid
 }
 
+# Every session has a worker below the front process.
+start_idle_worker() {
+  if [ -e live-command ] || [ -e no-worker ]; then return; fi
+  sleep 600 > /dev/null &
+  worker=$!
+}
+
 prompt=0
 failed=no
 worker=
+echo "$$" > front-pid
 while IFS= read -r line; do
   method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -77,18 +86,25 @@ while IFS= read -r line; do
   case "$method" in
     initialize)
       response '"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"close":{}}}' ;;
-    session/new) response '"sessionId":"'"$sid"'",'"$modes" ;;
+    session/new)
+      start_idle_worker
+      response '"sessionId":"'"$sid"'",'"$modes" ;;
     session/set_mode)
       response ''
       update '"sessionUpdate":"current_mode_update","currentModeId":"default"' ;;
     session/close)
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
       if [ -e hold-reload ]; then gate reload; fi
+      if [ -e exit-on-close ]; then exit 15; fi
       if [ -e late-on-close ]; then late_call; fi
       if [ -n "$worker" ] && [ ! -e worker-lingers ]; then kill -9 "$worker"; worker=; fi
-      response '' ;;
+      response ''
+      if [ -e late-after-close ]; then
+        ( sleep 0.5; late_call; sleep 0.2; kill -9 "$worker" ) &
+      fi ;;
     session/load)
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
+      start_idle_worker
       update '"sessionUpdate":"tool_call_update","toolCallId":"command-1","status":"completed","rawOutput":{"exit_code":0}'
       response "$modes" ;;
     session/prompt)
@@ -123,6 +139,9 @@ while IFS= read -r line; do
         if [ -e complete-command ]; then tool finished; fi
         if [ -e unconfirmed-command ]; then tool unconfirmed; fi
         if [ -e live-command ]; then start_worker; fi
+        if [ -e no-worker ]; then
+          ( sh -c "$ticker" command-ticks > /dev/null & echo "$!" > command-pid )
+        fi
         if [ -e open-tool ]; then tool open; fi
         if [ -e newer-login ]; then mv newer-login "$login"; fi
         if [ -e quoted-answer ]; then
@@ -213,6 +232,16 @@ fn wait_for_admission(h: &Harness, expected: Readiness) {
             Instant::now() < deadline,
             "admission did not reach {expected:?}"
         );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// The failed turn is on record before the recovery ends.
+fn wait_recovery_ended(h: &Harness) {
+    wait_projected(h, 2);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while readiness(&h.context, &record(h)) == Readiness::Busy {
+        assert!(Instant::now() < deadline, "the recovery never ended");
         std::thread::sleep(Duration::from_millis(25));
     }
 }
@@ -365,10 +394,7 @@ fn no_newer_usable_login_keeps_the_failed_turn() {
             EXPIRED
         );
         // The failed turn records why nothing continued.
-        assert_eq!(
-            h.turn_state(ID)["last_turn"]["continuation_refused"],
-            "no_newer_login"
-        );
+        wait_refusal(&h, "no_newer_login");
     }
 }
 
@@ -379,10 +405,7 @@ fn no_newer_usable_login_keeps_the_failed_turn() {
 fn a_login_landing_after_the_wait_ends_reloads_on_the_next_send() {
     let h = start(&[], None);
     assert_eq!(prompt_frames_after_turn(&h).len(), 1);
-    assert_eq!(
-        h.turn_state(ID)["last_turn"]["continuation_refused"],
-        "no_newer_login"
-    );
+    wait_refusal(&h, "no_newer_login");
     // The renewal lands after the wait ended and the session reached idle.
     login(
         &h.home()
@@ -569,12 +592,7 @@ fn late_tool_work_during_a_recovery_stops_the_continuation() {
     // The newer login is already there, so the reload starts at once and
     // meets the late update.
     let h = start(&["late-update"], Some("2099-01-01T00:00:00Z"));
-    wait_projected(&h, 2);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while readiness(&h.context, &record(&h)) == Readiness::Busy {
-        assert!(Instant::now() < deadline, "the recovery never ended");
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    wait_recovery_ended(&h);
     assert_eq!(prompts(&h).len(), 1, "nothing continues automatically");
     assert_ne!(readiness(&h.context, &record(&h)), Readiness::Idle);
     // The recovery already loaded the new worker, so the send needs no other.
@@ -656,6 +674,20 @@ fn an_unsettled_worker_after_the_renewal_wait_keeps_the_key_and_the_late_call() 
     send_tests::send(&h, ID, "next guarded send", &key).unwrap();
     assert_one_prompt_on_a_replaced_worker(&h);
     wait_for_admission(&h, Readiness::Idle);
+}
+
+#[test]
+fn a_login_during_a_partial_late_frame_waits_for_its_end() {
+    let (h, _wait) = start_with_long_wait(&["half-update"], "60000");
+    failure_observed(&h);
+    renew_login(&h);
+    // Two polls of the login file later the bridge still waits.
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(readiness(&h.context, &record(&h)), Readiness::Busy);
+    assert!(!methods(&h).iter().any(|method| method == "session/close"));
+    h.touch("half-release");
+    wait_for_admission(&h, Readiness::NeedsWorker);
+    assert_eq!(prompts(&h).len(), 1, "nothing continues automatically");
 }
 
 #[test]
@@ -759,7 +791,7 @@ fn another_child_of_the_front_is_not_taken_for_the_worker() {
 /// comes again during the new prompt.
 fn send_after_a_call_reported_at_the_close(switches: &[&str]) {
     let h = start(switches, None);
-    wait_projected(&h, 2);
+    wait_recovery_ended(&h);
     renew_login(&h);
     let key = ["--idempotency-key", "late-at-close"];
     send_tests::send(&h, ID, "next guarded send", &key).unwrap();
@@ -783,7 +815,7 @@ fn a_call_reported_while_the_worker_is_replaced_does_not_close_the_new_one() {
 #[test]
 fn a_call_reported_during_an_idle_reload_keeps_a_queued_wake() {
     let h = start(&["late-on-close"], None);
-    wait_projected(&h, 2);
+    wait_recovery_ended(&h);
     let candidate = wake_tests::queue_wake(&h, ID);
     renew_login(&h);
     assert_eq!(
@@ -801,7 +833,7 @@ fn an_unsettled_worker_keeps_the_key_and_the_late_call() {
         let lingering = ["late-on-close", "live-command", "worker-lingers"];
         let h = start(&[&lingering[..], expiry].concat(), None);
         h.wait_file("command-ticks");
-        wait_projected(&h, 2);
+        wait_recovery_ended(&h);
         renew_login(&h);
         let key = ["--idempotency-key", "lingering"];
         for _ in 0..2 {
@@ -838,6 +870,57 @@ fn a_partial_late_frame_defers_the_send_that_replaces_the_worker() {
         std::thread::sleep(Duration::from_millis(25));
     }
     assert_one_prompt_on_a_replaced_worker(&h);
+}
+
+/// The new worker is loaded, but the bridge still waits for the exit of the
+/// old one. What it reports in that time is its own work.
+#[test]
+fn a_call_reported_while_the_old_worker_exits_does_not_close_the_new_one() {
+    let h = start(
+        &[
+            "open-tool",
+            "live-command",
+            "worker-lingers",
+            "late-after-close",
+        ],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    h.wait_file("command-ticks");
+    wait_open_tool_expiry(&h);
+    let sent = send_tests::send(&h, ID, "next guarded send", &[]);
+    assert_eq!(sent.err().map(|error| error.code().to_owned()), None);
+    assert_one_prompt_on_a_replaced_worker(&h);
+    wait_for_admission(&h, Readiness::Idle);
+}
+
+/// Without a child of the front process nothing shows which worker ended.
+#[test]
+fn a_front_without_a_worker_process_proves_no_exit() {
+    let h = start(&["open-tool", "no-worker"], Some("2099-01-01T00:00:00Z"));
+    h.wait_file("command-ticks");
+    wait_open_tool_expiry(&h);
+    let key = ["--idempotency-key", "no-worker"];
+    for _ in 0..2 {
+        let error = send_tests::send(&h, ID, "next guarded send", &key).unwrap_err();
+        assert_eq!(error.code(), "agy-worker-unsettled");
+        assert_eq!(error.details().unwrap()["safe_to_retry"], true);
+    }
+    assert_eq!(prompts(&h).len(), 1);
+    kill_fixture(&h, "command-pid");
+}
+
+#[test]
+fn a_failed_idle_reload_keeps_the_key() {
+    let h = start(&["exit-on-close"], None);
+    prompt_frames_after_turn(&h);
+    renew_login(&h);
+    let key = ["--idempotency-key", "failed-reload"];
+    let error = send_tests::send(&h, ID, "next guarded send", &key).unwrap_err();
+    assert_eq!(error.code(), "agy-bridge-unavailable");
+    assert_eq!(error.details().unwrap()["safe_to_retry"], true);
+    let error = send_tests::send(&h, ID, "next guarded send", &key).unwrap_err();
+    assert_ne!(error.code(), "send-idempotency-key-used");
+    assert_eq!(prompts(&h).len(), 1);
 }
 
 #[test]
@@ -1072,6 +1155,101 @@ fn failure_observed(h: &Harness) {
     std::thread::sleep(Duration::from_millis(500));
 }
 
+/// The reason is added to the record after the wait, without an event.
+fn wait_refusal(h: &Harness, reason: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.turn_state(ID)["last_turn"]["continuation_refused"] != reason {
+        assert!(
+            Instant::now() < deadline,
+            "{reason} was not added to the failed turn"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn failed_turn() -> [(String, Option<String>); 2] {
+    [
+        ("turn_started".into(), None),
+        ("turn_failed".into(), Some(EXPIRED.into())),
+    ]
+}
+
+#[test]
+fn the_failed_turn_survives_a_provider_exit_during_the_wait() {
+    let (h, _wait) = start_with_long_wait(&[], "60000");
+    failure_observed(&h);
+    assert_eq!(readiness(&h.context, &record(&h)), Readiness::Busy);
+    kill_fixture(&h, "front-pid");
+    wait_for_admission(&h, Readiness::Unobservable);
+    assert_eq!(terminal_events(&h), failed_turn());
+    let state = h.turn_state(ID);
+    assert_eq!(state["last_turn"]["provider_failure_kind"], EXPIRED);
+    assert_eq!(state["current_turn"], Value::Null);
+}
+
+#[test]
+fn the_failed_turn_survives_a_stop_during_the_wait() {
+    let (h, _wait) = start_with_long_wait(&[], "60000");
+    failure_observed(&h);
+    assert_eq!(readiness(&h.context, &record(&h)), Readiness::Busy);
+    {
+        let _lock = crate::acquire_session_record_lock(&h.context, ID).unwrap();
+        crate::stop_session_runtime_locked(&h.context, &mut record(&h), &h.tmux.0).unwrap();
+    }
+    wait_for_admission(&h, Readiness::Unobservable);
+    assert_eq!(terminal_events(&h), failed_turn());
+    let state = h.turn_state(ID);
+    assert_eq!(state["last_turn"]["provider_failure_kind"], EXPIRED);
+    assert_eq!(state["current_turn"], Value::Null);
+}
+
+#[test]
+fn an_empty_wait_adds_only_its_reason_to_the_recorded_failure() {
+    let (h, _wait) = start_with_long_wait(&[], "3000");
+    failure_observed(&h);
+    let before = h.turn_state(ID);
+    assert_eq!(readiness(&h.context, &record(&h)), Readiness::Busy);
+    assert_eq!(before["last_turn"]["provider_failure_kind"], EXPIRED);
+    wait_refusal(&h, "no_newer_login");
+    wait_for_admission(&h, Readiness::Idle);
+    let mut after = h.turn_state(ID);
+    after["last_turn"]
+        .as_object_mut()
+        .unwrap()
+        .remove("continuation_refused");
+    assert_eq!(after, before);
+    assert_eq!(terminal_events(&h), failed_turn());
+}
+
+/// The reason is written after input may have opened, so it must not touch a
+/// turn that started since then.
+#[test]
+fn a_late_reason_changes_nothing_once_a_newer_turn_exists() {
+    let path = |h: &Harness| crate::session_dir(&h.context, ID).join("activity.json");
+    let note = |h: &Harness, runtime: &str| {
+        let refusal = ContinuationRefusal::NoNewerLogin;
+        let before = fs::read(path(h)).unwrap();
+        let written = note_refusal(&h.context, ID, runtime, FIRST_PROMPT_REQUEST, refusal);
+        assert!(!written.unwrap());
+        assert_eq!(fs::read(path(h)).unwrap(), before);
+    };
+    let h = start(&["hold-continuation"], Some("2099-01-01T00:00:00Z"));
+    h.wait_file("continuation-entered");
+    wait_projected(&h, 3);
+    let runtime = launch_id(&record(&h)).to_owned();
+    // The failed turn is still the last one, but the next one is running.
+    note(&h, &runtime);
+    h.touch("continuation-release");
+    prompt_frames_after_turn(&h);
+    note(&h, &runtime);
+    drop(h);
+
+    let h = start(&[], None);
+    prompt_frames_after_turn(&h);
+    wait_refusal(&h, "no_newer_login");
+    note(&h, "another-runtime");
+}
+
 #[test]
 fn an_interrupt_during_the_wait_ends_it_without_continuing() {
     let (h, _wait) = start_with_long_wait(&[], "20000");
@@ -1091,7 +1269,7 @@ fn an_interrupt_during_the_wait_ends_it_without_continuing() {
         );
         std::thread::sleep(Duration::from_millis(25));
     }
-    // The flushed failed turn is projected asynchronously like any record.
+    // The failed turn is projected asynchronously like any record.
     wait_projected(&h, 2);
     assert_eq!(prompts(&h).len(), 1);
     assert!(!methods(&h).iter().any(|method| method == "session/close"));
@@ -1106,6 +1284,8 @@ fn a_queued_mailbox_wake_stays_queued_through_the_wait() {
     let (h, _wait) = start_with_long_wait(&[], "5000");
     h.wait_file("prompts");
     failure_observed(&h);
+    // The recorded failure does not open input for the wake.
+    wait_projected(&h, 2);
     let candidate = wake_tests::queue_wake(&h, ID);
     // The recovering failure keeps input busy: the send is refused and the
     // wake stays queued while the bridge waits for the renewal.
@@ -1118,11 +1298,7 @@ fn a_queued_mailbox_wake_stays_queued_through_the_wait() {
     assert_eq!(prompts(&h).len(), 1);
     // The wait ends without a renewal; the failed turn stays recorded.
     wait_for_admission(&h, Readiness::Idle);
-    wait_projected(&h, 2);
-    assert_eq!(
-        h.turn_state(ID)["last_turn"]["continuation_refused"],
-        "no_newer_login"
-    );
+    wait_refusal(&h, "no_newer_login");
     // The queued wake still runs on the same session, without a restart.
     let queued = crate::coordination::pending_notifications(&h.context).unwrap();
     assert_eq!(queued.len(), 1);

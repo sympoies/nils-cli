@@ -100,7 +100,7 @@ pub(super) async fn resume(
         }
     };
     let Some(expiry) = expiry else {
-        turns.record_deferred_failure(Some(ContinuationRefusal::NoNewerLogin));
+        turns.note_refusal(ContinuationRefusal::NoNewerLogin);
         turns.finish_recovery();
         return Ok(());
     };
@@ -110,9 +110,6 @@ pub(super) async fn resume(
     }
 
     let mut interrupted = false;
-    // Report the failed turn before the worker is replaced, so its record
-    // never waits on the reload.
-    turns.record_deferred_failure(None);
     let late = {
         let setup = login.reload(expiry, input, frames, conversation, policy, capture);
         tokio::pin!(setup);

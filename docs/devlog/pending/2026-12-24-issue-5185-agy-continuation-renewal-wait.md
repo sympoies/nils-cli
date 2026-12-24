@@ -3,13 +3,14 @@
 
 ### Result
 
-- An eligible expiry now holds its failed-turn record and waits up to 360 s
+- An eligible expiry now records its failed turn and then waits up to 360 s
   (the 300 s renewal window plus a 60 s pull budget, polled every 250 ms) for a
   newer usable login, then reloads once and sends exactly one continuation
   prompt.
 - The failure record now says why continuation did not happen:
-  last_turn.continuation_refused is no_newer_login when the wait ends empty,
-  and unconfirmed_command when a command lacks a correlated process exit.
+  last_turn.continuation_refused is unconfirmed_command when a command lacks a
+  correlated process exit, and no_newer_login is added when the wait ends
+  empty.
 - During the wait input stays busy, a queued mailbox wake stays queued, an
   interrupt ends the wait at once without continuing, and session stop and
   delete are not delayed.
@@ -21,6 +22,10 @@
   exactly once, at the failure moment.
 - agy renews only inside the last ~300 s before expiry, and observed renewals
   reached the replica 34-52 s after the failure (sympoies/nils-cli#5185).
+
+- A first version held the failed turn in bridge memory until the wait ended.
+  A provider exit or a session stop during the wait then lost it, and the
+  session stayed in phase working. The turn is now recorded before the wait.
 
 ### Evidence
 

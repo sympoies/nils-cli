@@ -111,7 +111,8 @@ fn kill(process: &TmuxProcessIdentity) {
 }
 
 impl OldWorker {
-    /// Record the worker's processes while it still runs.
+    /// Record the worker's processes while it still runs. Without a direct
+    /// child of the front nothing could prove its end, so there is no record.
     pub(super) fn capture(front: libc::pid_t) -> Option<Self> {
         (0..CAPTURE_ATTEMPTS).find_map(|_| {
             let snapshot = Snapshot::below(&[front])?;
@@ -125,7 +126,8 @@ impl OldWorker {
                         below: snapshot.descendants(root.pid)?,
                     })
                 })
-                .collect::<Option<_>>()
+                .collect::<Option<Vec<_>>>()
+                .filter(|trees| !trees.is_empty())
                 .map(Self)
         })
     }

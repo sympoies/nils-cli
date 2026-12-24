@@ -107,9 +107,8 @@ pub(super) struct Tracker {
     /// Tool calls that a failed worker left open or reported late. Their
     /// updates say nothing about the worker that replaced it.
     old_tools: BTreeSet<String>,
-    /// The failed turn whose continuation still waits for a renewal. The
-    /// record of the failure is reported when the wait resolves.
-    pending: Option<Observation>,
+    /// The request of the last turn that ended.
+    ended_request: u64,
     closed: bool,
     view: SharedView,
 }
@@ -130,7 +129,7 @@ impl Tracker {
             needs_worker: false,
             login_expired: false,
             old_tools: BTreeSet::new(),
-            pending: None,
+            ended_request: 0,
             closed: false,
             view,
         };
@@ -513,6 +512,7 @@ impl Tracker {
             return Some(observation);
         }
         if let Some(active) = self.active.take() {
+            self.ended_request = active.request;
             // A still-armed sender saw no provider work before the terminal response.
             if let Some(reply) = active.send {
                 let _ = reply.send(Err(SendRefusal::NoProviderWork));
@@ -522,12 +522,6 @@ impl Tracker {
             }
         }
         self.publish();
-        if self.recovering {
-            // The bounded renewal wait owns the record now: the failure is
-            // reported when the wait resolves, with its refusal if any.
-            self.pending = Some(observation);
-            return None;
-        }
         Some(observation)
     }
 }
@@ -544,7 +538,14 @@ pub(super) enum Command {
     },
 }
 
-pub(super) type Sink<'a> = Box<dyn FnMut(Observation) -> bool + 'a>;
+/// What the bridge loop reports to activity.
+pub(super) enum Report {
+    Turn(Observation),
+    /// The recorded failed turn of this request was not continued.
+    Refused(u64, ContinuationRefusal),
+}
+
+pub(super) type Sink<'a> = Box<dyn FnMut(Report) -> bool + 'a>;
 
 /// Observations waiting for activity. A full queue means projection is stuck.
 const PROJECTION_QUEUE: usize = 256;
@@ -563,9 +564,24 @@ pub(super) fn projector(
     conversation: String,
     view: SharedView,
 ) -> Sink<'static> {
-    let (send, receive) = std::sync::mpsc::sync_channel::<Observation>(PROJECTION_QUEUE);
+    let (send, receive) = std::sync::mpsc::sync_channel::<Report>(PROJECTION_QUEUE);
     std::thread::spawn(move || {
-        for observation in receive {
+        for report in receive {
+            let observation = match report {
+                Report::Turn(observation) => observation,
+                Report::Refused(request, refusal) => {
+                    // The failed turn is already recorded. A missing reason
+                    // must not hold back later turns or close admission.
+                    let _ = crate::activity::agy_turn::note_refusal(
+                        &context,
+                        &id,
+                        &runtime_id,
+                        request,
+                        refusal,
+                    );
+                    continue;
+                }
+            };
             let deadline = Instant::now() + PROJECTION_DEADLINE;
             loop {
                 let reported = crate::activity::agy_turn::ingest(
@@ -588,7 +604,7 @@ pub(super) fn projector(
             }
         }
     });
-    Box::new(move |observation| send.try_send(observation).is_ok())
+    Box::new(move |report| send.try_send(report).is_ok())
 }
 
 /// The tracker plus what the bridge loop needs to drive it.
@@ -628,7 +644,7 @@ impl<'a> Turns<'a> {
 
     fn report(&mut self, observation: Option<Observation>) {
         // Activity that cannot record the turn leaves no way to prove idle.
-        if observation.is_some_and(|observation| !(self.sink)(observation)) {
+        if observation.is_some_and(|observation| !(self.sink)(Report::Turn(observation))) {
             self.tracker.close();
         }
     }
@@ -647,17 +663,13 @@ impl<'a> Turns<'a> {
                 .is_ok_and(|view| *view == View::Active)
     }
 
-    /// Report the failed turn the recovery deferred. The refusal records why
-    /// the bounded renewal wait ended without opening the continuation.
-    pub(super) fn record_deferred_failure(&mut self, refusal: Option<ContinuationRefusal>) {
-        if let Some(mut observation) = self.tracker.pending.take() {
-            observation.turn.continuation_refused = refusal;
-            self.report(Some(observation));
-        }
+    /// Add to the recorded failed turn why nothing continued. Input opens
+    /// even if the reason cannot be written.
+    pub(super) fn note_refusal(&mut self, refusal: ContinuationRefusal) {
+        let _ = (self.sink)(Report::Refused(self.tracker.ended_request, refusal));
     }
 
     pub(super) fn finish_recovery(&mut self) {
-        self.record_deferred_failure(None);
         self.tracker.recovering = false;
         self.tracker.publish();
     }
@@ -707,9 +719,6 @@ impl<'a> Turns<'a> {
     }
 
     pub(super) fn close(&mut self) {
-        // A deferred failure still owes its record: a closed session must
-        // not leave the turn open in the activity.
-        self.record_deferred_failure(None);
         self.tracker.close();
     }
 
@@ -943,7 +952,7 @@ mod tests {
         tracker.observe(&update("agent_message_chunk", json!({"content":{
             "type":"text", "text":"agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
         }})));
-        tracker.observe(&response(request, "end_turn"));
+        tracker.observe(&response(request, "end_turn")).unwrap();
         assert!(tracker.recovering);
         tracker.observe(&update(
             "tool_call_update",
@@ -1022,7 +1031,7 @@ mod tests {
                     "type":"text", "text":"agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
                 }})));
             }
-            tracker.observe(&response(request, "end_turn"));
+            tracker.observe(&response(request, "end_turn")).unwrap();
             tracker.recovering = false;
             tracker.publish();
         }
@@ -1047,6 +1056,21 @@ mod tests {
         ));
         assert!(tracker.recovering);
         assert_eq!(*view.lock().unwrap(), View::Active);
+    }
+
+    #[test]
+    fn a_reason_that_cannot_be_reported_still_opens_input() {
+        let (mut tracker, view) = fixture();
+        let (request, _) = tracker.begin().unwrap();
+        tracker.observe(&update("agent_message_chunk", json!({"content":{
+            "type":"text", "text":"agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
+        }})));
+        tracker.observe(&response(request, "end_turn")).unwrap();
+        let (_commands, receive) = mpsc::channel(1);
+        let mut turns = Turns::new(tracker, receive, Box::new(|_| false));
+        turns.note_refusal(ContinuationRefusal::NoNewerLogin);
+        turns.finish_recovery();
+        assert_eq!(*view.lock().unwrap(), View::Idle);
     }
 
     #[test]
