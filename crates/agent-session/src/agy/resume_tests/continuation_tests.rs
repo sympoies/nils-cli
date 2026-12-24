@@ -1186,13 +1186,11 @@ fn start_with_long_wait(
     (h, wait)
 }
 
-/// The peer marks that it wrote the expiry answer and its end_turn; the
-/// bridge parses the buffered frames and enters the renewal wait well within
-/// the grace, even on a loaded host. A control action after this marker
-/// lands inside the wait instead of racing a fixed sleep.
+/// The bridge records the failed turn and enters the renewal wait in one step,
+/// so a control action after that record lands inside the wait.
 fn failure_observed(h: &Harness) {
     h.wait_file("expiry-answer");
-    std::thread::sleep(Duration::from_millis(500));
+    wait_projected(h, 2);
 }
 
 /// The reason is added to the record after the wait, without an event.
