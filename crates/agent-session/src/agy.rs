@@ -17,6 +17,7 @@ mod launch;
 mod launch_probe;
 #[cfg(test)]
 mod model_tests;
+mod old_worker;
 #[cfg(test)]
 mod policy_tests;
 mod protocol;
@@ -371,7 +372,8 @@ pub(super) fn run_bridge(context: &CliContext, id: &str) -> i32 {
                         .map(|runtime| runtime.launch_id.as_str())
                 && let Ok(path) = refusal_path(context, &record)
             {
-                let _ = crate::write_private_file(&path, error.code().as_bytes());
+                let _ =
+                    crate::write_private_file(&path, protocol::refusal_record(&error).as_bytes());
             }
             crate::render_error("agy-acp-bridge", crate::OutputFormat::Text, error)
         }
@@ -563,6 +565,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         )
         .guard_settings(home.to_path_buf());
         let mut frames = protocol::FrameReader::new(output);
+        let login = login.map(|login| login.served_by(child_pid));
         let listener = control::Listener::bind(&socket)?;
         println!("{}", ready_line(session.mode));
         tokio::select! {
@@ -622,13 +625,12 @@ fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliEr
         b"agy-acp-invalid-frame" => Some(protocol::invalid_frame()),
         b"agy-not-logged-in" => Some(protocol::not_logged_in()),
         b"agy-login-expired" => Some(protocol::login_expired()),
-        b"agy-acp-identity-unverified" => Some(protocol::identity_unverified()),
         b"agy-acp-permission-unverified" => Some(protocol::permission_unverified()),
         b"agy-initial-prompt-unavailable" => Some(protocol::prompt_unavailable()),
         b"agy-resume-unsupported" => Some(resume_unsupported()),
         b"agy-resume-conversation-mismatch" => Some(resume::conversation_mismatch()),
         b"agy-resume-writer-live" => Some(resume::writer_live()),
-        _ => None,
+        _ => protocol::frame_refusal(&code),
     }
 }
 
@@ -795,7 +797,9 @@ pub(super) fn refuse_send(
     }
 }
 
-pub(crate) use send::{Readiness, SendRefusal, dispatch as dispatch_prompt, readiness, text_fits};
+pub(crate) use send::{
+    Readiness, SendRefusal, dispatch as dispatch_prompt, readiness, ready_worker, text_fits,
+};
 
 /// An access-only session may need an idle reload. Refuse an expired login
 /// before claiming the key. The bridge checks again at the write fence.

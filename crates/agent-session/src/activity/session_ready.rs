@@ -70,6 +70,9 @@ fn settle_starting_inner(
     {
         last.clear_authentication_failure();
     }
+    if let Some(last) = document.state.last_turn.as_mut() {
+        last.clear_background_tasks();
+    }
     document.state.phase = TurnPhase::Waiting;
     document.state.phase_changed_at = now();
     document.state.revision = document.state.revision.saturating_add(1);

@@ -29,6 +29,12 @@ fn queue_fixture(root: &Path) -> (Arc<ServeState>, String, fs::File, Provider) {
     )
 }
 
+/// Slow starts of the modeled tmux must not use up the readiness or send budget
+/// of a test about a later step.
+fn host_load_budget(root: &Path) -> crate::send::test_budget::Fixture {
+    crate::send::test_budget::Fixture::install(root, Duration::from_secs(120))
+}
+
 async fn list(app: &Router) -> Vec<Value> {
     let (status, response) = call(app.clone(), bearer_get("/sessions")).await;
     assert_eq!(status, StatusCode::OK, "{response}");

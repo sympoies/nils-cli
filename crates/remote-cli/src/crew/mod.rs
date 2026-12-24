@@ -24,6 +24,7 @@ pub use env::CrewEnv;
 pub(crate) use env::scrub;
 use keyscan::HostKey;
 use validate::Settings;
+use wire::KeyReference;
 
 pub(crate) const ENV_INVALID: Failure = Failure::new(
     exit::USAGE,
@@ -93,8 +94,7 @@ pub struct Route {
     pub from: String,
     pub inventory_pin: String,
     pub config_revision: String,
-    /// SHA256 fingerprint trust reference (`SHA256:<base64>`).
-    pub host_key: String,
+    pub(crate) host_key: KeyReference,
     /// Validated crew config. Never part of any output.
     pub(crate) config: String,
     pub(crate) settings: Settings,
@@ -125,21 +125,21 @@ pub fn resolve(target: &str, env: &CrewEnv) -> Result<Route, Failure> {
     let hosts = wire::parse_hosts(&client.fetch_hosts()?)?;
 
     // Only entries for our own `from` can be targeted, and the ssh
-    // destination is the entry's alias, never the caller's raw argument.
+    // destination is the entry's name, never the caller's raw argument.
     let mut matches = hosts
         .entries
         .into_iter()
-        .filter(|entry| entry.from == env.from && entry.alias == target);
+        .filter(|entry| entry.from == env.from && entry.name == target);
     let entry = matches.next().ok_or(NO_ROUTE)?;
     if matches.next().is_some() {
         return Err(AMBIGUOUS_ROUTE);
     }
     // The alias is the ssh destination: refuse one ssh would parse
     // differently before it is matched against any config or scanned.
-    if !validate::plain_alias(&entry.alias) {
+    if !validate::plain_alias(&entry.name) || !validate::plain_name(&entry.host_key.key_type) {
         return Err(CREW_INVALID);
     }
-    validate::validate_host_key(&entry.host_key)?;
+    validate::validate_host_key(&entry.host_key.fingerprint)?;
 
     let config = wire::parse_config(client.fetch_config(&env.from)?)?;
     if config
@@ -148,10 +148,10 @@ pub fn resolve(target: &str, env: &CrewEnv) -> Result<Route, Failure> {
     {
         return Err(INVENTORY_MISMATCH);
     }
-    let settings = validate::validate_config(&config.text, &entry.alias)?;
+    let settings = validate::validate_config(&config.text, &entry.name)?;
 
     Ok(Route {
-        alias: entry.alias,
+        alias: entry.name,
         from: entry.from,
         inventory_pin: hosts.inventory_pin,
         config_revision: config.revision,
@@ -169,6 +169,7 @@ struct ResolveData<'a> {
     inventory_pin: &'a str,
     config_revision: &'a str,
     host_key: &'a str,
+    host_key_type: &'a str,
 }
 
 pub fn resolve_command(target: &str, format: OutputFormat) -> io::Result<i32> {
@@ -184,7 +185,8 @@ pub fn resolve_command(target: &str, format: OutputFormat) -> io::Result<i32> {
                         from: &route.from,
                         inventory_pin: &route.inventory_pin,
                         config_revision: &route.config_revision,
-                        host_key: &route.host_key,
+                        host_key: &route.host_key.fingerprint,
+                        host_key_type: &route.host_key.key_type,
                     },
                 ))?;
             } else {
@@ -193,7 +195,8 @@ pub fn resolve_command(target: &str, format: OutputFormat) -> io::Result<i32> {
                 writeln!(stdout, "from: {}", route.from)?;
                 writeln!(stdout, "inventory_pin: {}", route.inventory_pin)?;
                 writeln!(stdout, "config_revision: {}", route.config_revision)?;
-                writeln!(stdout, "host_key: {}", route.host_key)?;
+                writeln!(stdout, "host_key: {}", route.host_key.fingerprint)?;
+                writeln!(stdout, "host_key_type: {}", route.host_key.key_type)?;
             }
             Ok(exit::SUCCESS)
         }

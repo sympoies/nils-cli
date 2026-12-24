@@ -13,7 +13,7 @@ const UNSUPPORTED_ROW: &str = "Unsupported agy transcript row";
 const APP_DATA_DIR: &str = ".gemini/antigravity-cli";
 const TRANSCRIPT: &str = ".system_generated/logs/transcript_full.jsonl";
 
-fn binding(record: &crate::SessionRecord) -> Option<(&str, &Path)> {
+pub(crate) fn binding(record: &crate::SessionRecord) -> Option<(&str, &Path)> {
     let resume = record.provider_resume.as_ref()?;
     // N3 publishes this binding only after the ACP handshake and uses the
     // persisted launch home with agy's default app-data directory.
@@ -31,11 +31,13 @@ fn binding(record: &crate::SessionRecord) -> Option<(&str, &Path)> {
         .then_some((id, home))
 }
 
+/// The directory that holds one directory per conversation.
+pub(crate) fn conversations_root(home: &Path) -> PathBuf {
+    home.join(APP_DATA_DIR).join("brain")
+}
+
 fn transcript_path(id: &str) -> PathBuf {
-    Path::new(APP_DATA_DIR)
-        .join("brain")
-        .join(id)
-        .join(TRANSCRIPT)
+    conversations_root(Path::new("")).join(id).join(TRANSCRIPT)
 }
 
 pub(super) fn catalog_session(
@@ -113,6 +115,51 @@ pub(crate) fn matching_user_turns(
         if message.is_some_and(|m| m.role == "user" && is_match(&m.text)) {
             count += 1;
         }
+    }
+}
+
+/// Check that a known, complete agy transcript has not changed since native
+/// dispatch. Receipt settlement requires more than an unchanged count of
+/// projected text, because projection can omit or shorten provider rows.
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct DispatchTranscript {
+    device: u64,
+    inode: u64,
+    bytes: u64,
+    changed: (i64, i64),
+}
+
+impl DispatchTranscript {
+    pub(crate) fn capture(record: &crate::SessionRecord) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+
+        let (id, home) = binding(record)?;
+        let (mut file, bytes) = open_transcript(home, &transcript_path(id)).ok()?;
+        let metadata = file.metadata().ok()?;
+        if bytes != metadata.len() {
+            return None;
+        }
+        if bytes > 0 {
+            let mut tail = [0];
+            file.seek(SeekFrom::End(-1)).ok()?;
+            file.read_exact(&mut tail).ok()?;
+            if tail
+                != *b"
+" || file.metadata().ok()?.len() != bytes
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            bytes,
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+
+    pub(crate) fn is_current(&self, record: &crate::SessionRecord) -> bool {
+        Self::capture(record).as_ref() == Some(self)
     }
 }
 
@@ -504,7 +551,7 @@ pub(super) fn project(
     }
     let display_text = content.as_str().and_then(|text| {
         if role == "user" {
-            user_text(text)
+            agent_memory::transcript_import::user_request(text)
         } else {
             Some(text)
         }
@@ -574,40 +621,6 @@ fn timestamp(row: &Value) -> Option<String> {
         .as_str()
         .and_then(|value| value.parse::<jiff::Timestamp>().ok())
         .map(|timestamp| timestamp.to_string())
-}
-
-const USER_METADATA_BLOCKS: [(&str, &str); 2] = [
-    ("<ADDITIONAL_METADATA>", "</ADDITIONAL_METADATA>"),
-    ("<USER_SETTINGS_CHANGE>", "</USER_SETTINGS_CHANGE>"),
-];
-
-fn user_text(content: &str) -> Option<&str> {
-    const OPEN: &str = "<USER_REQUEST>";
-    const CLOSE: &str = "</USER_REQUEST>";
-
-    let body = after_user_metadata(content)?.strip_prefix(OPEN)?;
-    let (request, suffix) = body.split_once(CLOSE)?;
-    if !after_user_metadata(suffix)?.is_empty()
-        || request.contains(OPEN)
-        || USER_METADATA_BLOCKS
-            .iter()
-            .any(|(opening, closing)| request.contains(opening) || request.contains(closing))
-    {
-        return None;
-    }
-    Some(request)
-}
-
-fn after_user_metadata(content: &str) -> Option<&str> {
-    let mut remainder = content.trim_start();
-    // A request-looking string inside a metadata block is still metadata.
-    while let Some((body, closing)) = USER_METADATA_BLOCKS
-        .iter()
-        .find_map(|(opening, closing)| remainder.strip_prefix(opening).map(|body| (body, closing)))
-    {
-        remainder = body.split_once(closing)?.1.trim_start();
-    }
-    Some(remainder)
 }
 
 #[cfg(test)]

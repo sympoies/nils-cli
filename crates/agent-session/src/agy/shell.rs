@@ -73,7 +73,7 @@ pub(super) async fn hold(
                 Some(Reservation(view))
             }
             View::Active | View::Reserved => None,
-            View::Closed => return Err(control::unavailable()),
+            View::NeedsWorker | View::Closed => return Err(control::unavailable()),
         }
     };
     let response = if reservation.is_some() {

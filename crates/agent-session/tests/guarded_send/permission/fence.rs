@@ -4,6 +4,22 @@ use pretty_assertions::assert_eq;
 
 const DIALOG: &str = "Bash command\n  fixture-operation\n\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No\nEsc to cancel · Tab to amend\n";
 
+/// Claude Code 2.1.354 spells the footer lower case and leads with the amend
+/// hint, so the cancel phrase is no longer the leading text of the row.
+const FOOTER_2_1_354: &str = "tab to amend · esc to cancel";
+
+fn pending_with_footer(version: &str, footer: &str, titled: bool) -> Fixture {
+    let mut screen = format!(
+        "Bash command\n  fixture-operation\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\n{footer}\n"
+    );
+    if titled {
+        screen.push_str("──────────── session title ────────────\n");
+    }
+    let f = pending(version);
+    pane(&f, &screen);
+    f
+}
+
 fn pending(version: &str) -> Fixture {
     let f = Fixture::new("claude");
     set_version(&f, version);
@@ -86,6 +102,103 @@ fn claude_permission_titled_pane_admits_guarded_dialog_key() {
     let f = pending("2.1.325");
     pane(&f, &format!("{DIALOG}─── session title ─────────\n"));
     admitted(&f);
+}
+
+#[test]
+fn claude_permission_current_footer_admits_guarded_dialog_key() {
+    for titled in [false, true] {
+        admitted(&pending_with_footer("2.1.354", FOOTER_2_1_354, titled));
+    }
+}
+
+#[test]
+fn claude_permission_bare_footer_on_a_yes_and_row_admits_guarded_dialog_key() {
+    // Claude Code 2.1.354 drops the amend hint while a `Yes, and ...` row is
+    // selected, so the same dialog ends with the bare cancel phrase.
+    for title in ["", "─── session title ───\n"] {
+        let f = pending("2.1.354");
+        pane(
+            &f,
+            &format!(
+                "Bash command\n  fixture-operation\n\nDo you want to proceed?\n  1. Yes\n❯ 2. Yes, and don’t ask again for: fixture-operation\n  3. No\n\nesc to cancel\n{title}"
+            ),
+        );
+        admitted(&f);
+    }
+}
+
+#[test]
+fn claude_permission_countdown_dialog_admits_guarded_dialog_key() {
+    // Claude Code 2.1.354 can draw a warning and a countdown above the question.
+    let f = pending("2.1.354");
+    pane(
+        &f,
+        "Bash command\n  fixture-operation\n\nThis command removes fixture files\nClaude Code will automatically block this request in 0:45 (fixture text)\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\ntab to amend · esc to cancel\n──── session title ─\n",
+    );
+    admitted(&f);
+}
+
+#[test]
+fn claude_permission_current_footer_refuses_a_row_that_only_mentions_it() {
+    // The admission reads the footer row, so a sentence that merely contains
+    // the phrase is not a dialog footer.
+    for footer in [
+        "the prompt says esc to cancel to leave",
+        "note: tab to amend · esc to cancel now",
+        "esc to cancel now",
+        "note: tab to amend · esc to cancel",
+    ] {
+        let f = pending_with_footer("2.1.354", footer, false);
+        f.refused(&approve(&f), "permission-dialog-unobservable");
+        f.no_delivery();
+    }
+}
+
+fn pending_file_dialog(question: &str, title: &str) -> Fixture {
+    let f = pending("2.1.354");
+    pane(
+        &f,
+        &format!(
+            "Edit file\n  fixture.txt\n  1 -old\n  1 +new\n\n{question}\n❯ 1. Yes\n  2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this\n     session (shift+tab)\n  3. No\n\ntab to amend · esc to cancel\n{title}"
+        ),
+    );
+    f
+}
+
+/// Claude Code 2.1.354 names the action and the file in these questions.
+fn file_dialog_admitted(question: &str) {
+    for title in ["", "─── session title ───\n"] {
+        admitted(&pending_file_dialog(question, title));
+    }
+}
+
+#[test]
+fn claude_permission_file_create_dialog_admits_guarded_dialog_key() {
+    file_dialog_admitted("Do you want to create my new fixture.txt?");
+}
+
+#[test]
+fn claude_permission_file_edit_dialog_admits_guarded_dialog_key() {
+    file_dialog_admitted("Do you want to make this edit to fixture.txt?");
+}
+
+#[test]
+fn claude_permission_file_overwrite_dialog_admits_guarded_dialog_key() {
+    file_dialog_admitted("Do you want to overwrite fixture.txt?");
+}
+
+#[test]
+fn claude_permission_file_dialog_refuses_a_row_that_only_contains_the_question() {
+    for question in [
+        "note: Do you want to overwrite fixture.txt?",
+        "Do you want to overwrite fixture.txt? Answer below",
+        "Do you want to overwrite fixture.txt? Are you sure?",
+        "Do you want to create ?",
+    ] {
+        let f = pending_file_dialog(question, "");
+        f.refused(&approve(&f), "permission-dialog-unobservable");
+        f.no_delivery();
+    }
 }
 
 #[test]

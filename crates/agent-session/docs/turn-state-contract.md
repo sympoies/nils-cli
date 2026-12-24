@@ -387,7 +387,9 @@ authoritative Claude provider hook may also report `authentication_revoked`
 when a structured authentication failure carries a recognized revocation
 message. The adapter retains this fixed classification and discards raw error
 details, rendered provider errors, transcript paths, prompts, and assistant
-content. A raw Codex interactive notification carries no equivalent structured
+content. An authoritative agy provider hook may also report `agy_login_expired`
+when the turn ends with `end_turn`; the last-turn view and the session board both
+show it as `provider_failure_kind`. A raw Codex interactive notification carries no equivalent structured
 failure field. An agent-session-managed Codex
 app-server v2 runtime reuses the stable v1 `source_kind: "provider_hook"` wire
 value only after its live bound thread/turn reports terminal `failed` plus exact
@@ -443,6 +445,21 @@ from the matching response only.
   reason, shows that work was refused.
 - `cancelled` closes the turn with `last_turn.outcome: "interrupted"`; `refusal`,
   `max_tokens` and `max_turn_requests` close it as `failed`.
+- A recognized executor login-expiry message followed by its matching
+  `end_turn` closes the turn as failed. The authoritative agy provider-hook
+  event records `failure_reason: "agy_login_expired"` and the last-turn view
+  exposes the same value as `provider_failure_kind`. Activity retains the
+  fixed reason and the original stop reason.
+- After an eligible agy expiry the bridge waits a bounded 360 s for a strictly
+  newer usable login. The failed turn is recorded before the wait, and input
+  stays busy although `phase` is `waiting`. `last_turn.continuation_refused`
+  says why nothing continued. `unconfirmed_command` comes with the failed
+  turn, without a wait, when the turn's command lacks a correlated process
+  exit. `no_newer_login` is added to the same record when the wait ends
+  without a newer login; `phase`, `revision` and the turn itself do not
+  change. When the wait finds the newer login, the bridge reloads once and
+  continues exactly once. See the
+  [agy provider design](specs/agy-provider-design.md).
 - A response with a tool call that has no terminal status, a response with an
   unknown stop reason or JSON-RPC error, an update for another session, a
   response for another request, and provider work or a permission request
@@ -578,6 +595,11 @@ panes are excluded; see [composer response observation](specs/stale-drafts-v1.md
 Source kinds are `provider_hook`, `console_observation`,
 `terminal_heuristic`, and `runtime`. Last-turn outcomes are `completed`,
 `interrupted`, `failed`, `operator_reconciled`, and `unknown`.
+
+`last_turn.background_tasks_present: true` means the newest Claude Stop of that
+turn reported background tasks. A later Stop without them or a new runtime
+removes it. `idle_prompt` completes the turn while such tasks still run, and an
+event that opens the same turn again keeps the value.
 
 `pending_count` is the only client-visible attention correlation summary. Only
 runtime-scoped projections of provider session/turn identifiers may be exposed.

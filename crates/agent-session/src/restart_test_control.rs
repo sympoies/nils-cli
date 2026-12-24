@@ -272,6 +272,20 @@ pub(crate) fn tmux_environment_value(
     crate::tmux_environment_value(tmux, session, name, timeout)
 }
 
+/// `tmux_environment_value` for a batched read; `None` outside a fixture.
+pub(crate) fn leading_identity_values(
+    tmux: &Path,
+    names: [&str; 3],
+    timeout: Duration,
+) -> Option<std::io::Result<Vec<String>>> {
+    if stalled(tmux, "stall", timeout) {
+        return Some(Err(std::io::ErrorKind::TimedOut.into()));
+    }
+    let [id, state_dir, runtime] = names.map(|name| environment(tmux, name));
+    let values = [id?, state_dir?, runtime?];
+    Some(Ok(values.into_iter().map_while(|value| value).collect()))
+}
+
 /// The synthetic composer is already stored as fixture bytes. Reading it in
 /// process avoids racing a one-second shell capture against the stress load.
 pub(crate) fn capture(tmux: &Path) -> Option<Option<String>> {

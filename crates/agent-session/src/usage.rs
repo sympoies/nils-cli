@@ -23,6 +23,7 @@ use serde_json::{Map, Number, Value, json};
 use tokio::sync::watch;
 
 mod agy;
+mod limit_resets;
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -276,6 +277,8 @@ struct Entry {
     backoff_until: Option<i64>,
     /// The saved profile the live login matches; only agy sets it.
     current: bool,
+    /// Claude limit-reset status; `None` when the diag result has no block.
+    limit_resets: Option<limit_resets::LimitResets>,
 }
 
 impl Entry {
@@ -295,6 +298,7 @@ impl Entry {
             reset_credits_not_queried: false,
             backoff_until: None,
             current: false,
+            limit_resets: None,
         }
     }
 
@@ -361,6 +365,9 @@ impl Entry {
         }
         if self.current {
             value["current"] = json!(true);
+        }
+        if let Some(resets) = &self.limit_resets {
+            resets.write_to(&mut value);
         }
         value
     }
@@ -770,7 +777,8 @@ fn refresh_codex(usage_only: bool) -> Refresh {
 
 // --- Claude ----------------------------------------------------------------------
 
-fn claude_diag_entry(result: &Value, now: i64) -> Option<Entry> {
+/// `read_started` is when the helper was started, `now` when it finished.
+fn claude_diag_entry(result: &Value, read_started: i64, now: i64) -> Option<Entry> {
     let account = result.get("name").and_then(Value::as_str)?;
     if !valid_nickname(account) {
         return None;
@@ -796,6 +804,7 @@ fn claude_diag_entry(result: &Value, now: i64) -> Option<Entry> {
 
     let mut entry = Entry::new(Provider::Claude, true);
     entry.account = Some(account.to_string());
+    entry.limit_resets = limit_resets::LimitResets::from_diag(result, read_started);
     let source = result.get("source").and_then(Value::as_str);
     entry.updated_at = (source == Some("network")).then_some(now);
     entry.stale = entry.updated_at.is_none();
@@ -836,7 +845,7 @@ fn claude_diag_entry(result: &Value, now: i64) -> Option<Entry> {
     Some(entry)
 }
 
-fn parse_claude(output: &HelperOutput, now: i64) -> Refresh {
+fn parse_claude(output: &HelperOutput, read_started: i64, now: i64) -> Refresh {
     let Ok(value) = serde_json::from_slice::<Value>(&output.stdout) else {
         return Refresh::Failed(ProviderUsageReason::ServiceUnavailable);
     };
@@ -854,7 +863,7 @@ fn parse_claude(output: &HelperOutput, now: i64) -> Refresh {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|result| claude_diag_entry(result, now))
+        .filter_map(|result| claude_diag_entry(result, read_started, now))
         .take(MAX_ACCOUNTS)
         .collect();
     if entries.is_empty() {
@@ -868,6 +877,7 @@ fn parse_claude(output: &HelperOutput, now: i64) -> Refresh {
 }
 
 fn refresh_claude() -> Refresh {
+    let read_started = now_epoch();
     match run_helper(
         "claude-cli",
         CLAUDE_DIAG_ARGS,
@@ -875,7 +885,7 @@ fn refresh_claude() -> Refresh {
         HELPER_TIMEOUT,
         HELPER_OUTPUT_LIMIT,
     ) {
-        Ok(output) => parse_claude(&output, now_epoch()),
+        Ok(output) => parse_claude(&output, read_started, now_epoch()),
         Err(error) => Refresh::Failed(helper_failure(error)),
     }
 }
@@ -1044,7 +1054,10 @@ impl Slot {
         let mut state = self.lock();
         let now = Instant::now();
         match refresh {
-            Refresh::Completed(entries) => {
+            Refresh::Completed(mut entries) => {
+                if let Some(last) = &state.last {
+                    limit_resets::keep_last_good(&last.entries, &mut entries, now_epoch());
+                }
                 state.last = Some(Snapshot {
                     entries,
                     good: true,
@@ -1099,6 +1112,9 @@ impl Slot {
                 if !fresh && last.good && entry.ok && !entry.stale {
                     entry.stale = true;
                     entry.note = Some(note);
+                }
+                if !fresh && let Some(resets) = &mut entry.limit_resets {
+                    resets.stale = true;
                 }
                 entry
             })

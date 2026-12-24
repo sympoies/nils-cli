@@ -376,9 +376,17 @@ fn run_prompt_segment(args: PromptSegmentArgs) -> i32 {
 /// forced file storage; macOS is unverified until its live check.
 pub(crate) const FILE_TOKEN_STORAGE_ENV: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 
+const DEADLINE: Duration = Duration::from_secs(3);
+const TIMEOUT: (&str, &str, i32) = ("upstream-timeout", "agy exceeded the deadline", 1);
+
+/// The limit for all usage reads of one command. A read asks the provider over
+/// the network, which takes longer on a busy host. Callers such as
+/// `agent-session` stop waiting for the command after 30 seconds.
+pub(crate) const USAGE_DEADLINE: Duration = Duration::from_secs(20);
+
 type ResultValue = Result<Value, (&'static str, &'static str, i32)>;
 pub(crate) fn invoke(args: &[&str]) -> Result<Output, (&'static str, &'static str, i32)> {
-    invoke_within(args, Duration::from_secs(3))
+    invoke_within(args, DEADLINE)
 }
 
 pub(crate) fn invoke_within(
@@ -394,6 +402,9 @@ pub(crate) fn invoke_in(
     deadline: Duration,
     home: Option<&std::path::Path>,
 ) -> Result<Output, (&'static str, &'static str, i32)> {
+    if deadline.is_zero() {
+        return Err(TIMEOUT); // Do not start agy only to stop it at once.
+    }
     let bin = std::env::var_os("AGY_CLI_BIN")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "agy".into());
@@ -410,7 +421,7 @@ pub(crate) fn invoke_in(
             ("not-installed", "agy is not installed", 69)
         }
         ProcessOutputError::Io(_) => ("provider-failed", "could not start agy", 1),
-        ProcessOutputError::Timeout => ("upstream-timeout", "agy exceeded the deadline", 1),
+        ProcessOutputError::Timeout => TIMEOUT,
         ProcessOutputError::OutputLimit => {
             ("output-too-large", "agy output exceeded the limit", 65)
         }
@@ -419,9 +430,10 @@ pub(crate) fn invoke_in(
 
 fn checked(
     args: &[&str],
+    deadline: Duration,
     home: Option<&std::path::Path>,
 ) -> Result<Output, (&'static str, &'static str, i32)> {
-    let output = invoke_in(args, Duration::from_secs(3), home)?;
+    let output = invoke_in(args, deadline, home)?;
     if output.status.success() {
         return Ok(output);
     }
@@ -461,7 +473,7 @@ fn auth() -> ResultValue {
     if version.is_empty() || version.lines().count() != 1 {
         return Err(("invalid-output", "agy returned an invalid version", 65));
     }
-    let usage = invoke(&["usage", "--json"])?;
+    let usage = invoke_within(&["usage", "--json"], USAGE_DEADLINE)?;
     if !usage.status.success() {
         if !combined_text(&usage).contains("Please sign in") {
             return Err(("provider-failed", "agy command failed", 1));
@@ -505,7 +517,7 @@ pub(crate) fn parse_signed_in(text: &str) -> Option<(String, String)> {
     })
 }
 fn models() -> ResultValue {
-    let output = checked(&["models"], None)?;
+    let output = checked(&["models"], DEADLINE, None)?;
     let text = std::str::from_utf8(&output.stdout)
         .map_err(|_| ("invalid-output", "agy returned invalid model text", 65))?;
     let mut models = Vec::new();
@@ -528,12 +540,12 @@ fn models() -> ResultValue {
     Ok(json!({"models": models, "unparsed_lines": raw}))
 }
 pub(crate) fn usage() -> ResultValue {
-    usage_with(None)
+    usage_with(None, USAGE_DEADLINE)
 }
 
 /// Reads usage for the login under `home`, or the caller's HOME when `None`.
-pub(crate) fn usage_with(home: Option<&std::path::Path>) -> ResultValue {
-    let mut raw = parse_usage(&checked(&["usage", "--json"], home)?)?;
+pub(crate) fn usage_with(home: Option<&std::path::Path>, deadline: Duration) -> ResultValue {
+    let mut raw = parse_usage(&checked(&["usage", "--json"], deadline, home)?)?;
     let mut windows = Vec::new();
     let mut unknown = 0_u64;
     // The agy 1.5.22 fixtures supply both percentages in structured windows.

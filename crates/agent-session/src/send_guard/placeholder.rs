@@ -58,7 +58,8 @@ impl Admission<'_> {
         observed: bool,
         label: Option<&str>,
     ) -> CliError {
-        let mut result = self.clear_pasted(text, observed);
+        let mut removed = false;
+        let mut result = self.clear_pasted(text, observed, &mut removed);
         if self.record.agent == "claude"
             && self.args.require_empty_composer
             && (label.is_some()
@@ -88,10 +89,15 @@ impl Admission<'_> {
                 };
                 if navigation.clear(&label) {
                     result = (Some(String::new()), true);
+                    removed = true;
                 }
             }
         }
-        self.report_cleared_input(error, text, observed, result)
+        let mut error = self.report_cleared_input(error, text, observed, result);
+        if let Some(details) = error.details_mut() {
+            details["paste_removed"] = json!(removed);
+        }
+        error
     }
 }
 
@@ -298,14 +304,25 @@ pub(crate) fn submit_after_empty(
     Err(error)
 }
 
-pub(crate) fn mark_cleared_before_enter(error: &mut CliError) {
+/// Return whether the cleanup proves that the prompt was never submitted.
+pub(crate) fn mark_cleared_before_enter(error: &mut CliError) -> bool {
     if let Some(details) = error.details_mut()
+        && details["paste_removed"] == true
         && details["cleared"] == true
         && details["remaining_input"] == "empty"
     {
         details["enter_presses"] = json!(0);
         details["not_sent"] = json!(true);
+        return true;
     }
+    false
+}
+
+/// Return whether the cleanup had no paste to remove.
+pub(crate) fn paste_was_gone(error: &CliError) -> bool {
+    error
+        .details()
+        .is_some_and(|details| details["cleared"] == true && details["paste_removed"] == false)
 }
 
 struct Navigation<'a> {

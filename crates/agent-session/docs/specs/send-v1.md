@@ -600,6 +600,7 @@ included in refusal output. Use `--format json` to consume `error.code` and
 | `send-invalid-idempotency-key` | The key is outside the documented length bound. |
 | `send-native-command-unsupported` | The native continuation profile cannot execute this slash command; no input follows. |
 | `agy-login-expired` | Renew the access-only login before sending. The bridge wrote no prompt. |
+| `agy-worker-unsettled` | The worker whose login expired is not proved to have ended with its commands. The refusal precedes the claim (`safe_to_retry: true`): no prompt was written and the key stays free. The state clears when the old worker has exited and its commands have ended; the next send checks this. If it persists, stop and resume the session. |
 | `agy-no-provider-work` | The ACP turn ended without agent work, including an executor login error alone. The key stays consumed. Inspect the recipient before requesting another turn. |
 | `send-native-unconfirmed` | Native dispatch or subsequent exact-input confirmation is uncertain; the key is retained. |
 | `send-submit-stuck` | Text remains after at most two guarded Enter presses; the claim is retained. |
@@ -652,7 +653,8 @@ Observation refusals include the failed `guard` and `stage` (`admission`,
 `claimed` for the recheck right after the idempotency claim, or `submit`),
 `atomic: false`, and whether paste preceded the check. Existing
 session/runtime and I/O failure reasons still apply. A nonzero exit after
-claiming must never be treated as permission to resend the same delivery.
+claiming must never be treated as permission to resend the same delivery,
+except under a new key when the details report `not_sent: true` (see below).
 
 A failure while the guarded send checks or presses its Enter adds
 `pasted: true`, `cleared` and `remaining_input` to its details. This includes
@@ -666,9 +668,29 @@ empty input, or the preserved suffix after removing this send's prefix.
 whether the paste remains or the input is uncertain. `cleared` concerns the
 owned paste, so an identical copy typed by the user can remain as their draft.
 
-For structured Claude prompts, only a verified empty composer with zero Enter
-attempts permits a post-paste `refused` receipt. An observed suffix keeps the
-outcome `unknown` even if cleanup removed the whole pasted prefix.
+`paste_removed: true` means that this cleanup read the pasted text and deleted
+it. `cleared: true` with `paste_removed: false` means that the composer was
+already empty, so somebody at the terminal may have submitted the prompt.
+
+`not_sent: true` means that this send sent no Enter and removed its own paste. A
+guarded send of one prompt and Enter reports it when any check before its first
+Enter refuses, for example with `send-provider-event-pending` because a provider
+hook is waiting, or with `send-session-not-idle`. A keyed claim then reads back
+as `not_submitted`. The key stays consumed; the caller may deliver the same
+prompt under a new key. Without this proof, or once an Enter may have reached
+tmux, the field is absent. The claim then reads back as `unknown`, also when the
+cleanup found the composer already empty. One exception: when a check before the
+last one refuses and the cleanup leaves text in the composer or cannot read it,
+the claim reads back as `not_submitted`, so that `attempt recover` can use it.
+Only `not_sent` permits a new delivery. One race remains: a person can press
+Enter between the cleanup's last read and its delete keys.
+
+For structured Claude prompts, a post-paste `refused` receipt at send time needs
+zero Enter attempts, a cleanup that removed the paste and a verified empty
+composer. A composer that was already empty keeps the outcome `unknown`. An
+observed suffix keeps the outcome `unknown` even if cleanup removed the whole
+pasted prefix. A later [settlement](serve-prompt-v1.md#settle-an-unknown-receipt)
+judges non-delivery on its own evidence.
 
 During the existing paste-settlement interval, cleanup records whether an
 exact-paste observation preceded the conflict. Without that observation, a
@@ -749,6 +771,9 @@ does not establish origin. Launch prompts and launch notices are recorded as
 `send` and `notice`, respectively. The initial prompt after a conversation
 clear is recorded as `send`. A session without a runtime incarnation has no
 classifiable record.
+
+A consumed record stays in the store until it expires, because an account
+switch reads it as [delivery evidence](serve-accounts-v1.md).
 
 Records are written before delivery. A failed or uncertain delivery can leave
 an unconsumed record, and a text-only send can leave one while the text remains

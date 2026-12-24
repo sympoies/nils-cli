@@ -1013,7 +1013,6 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use serde_json::json;
-    use std::os::unix::fs::PermissionsExt;
 
     pub(super) fn record() -> SessionRecord {
         serde_json::from_value(json!({
@@ -1440,7 +1439,7 @@ mod tests {
             "#!/bin/sh\nprintf '⎿  OAuth token revoked · Please run /login\\n❯\\n'\n",
         )
         .unwrap();
-        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+        nils_test_support::make_executable_and_warm(&tmux);
         sample(&context, &record, &tmux, &mut PanePoll::default()).unwrap();
         let mut refused = read(&context, &record).unwrap();
         assert_eq!(
@@ -1637,7 +1636,7 @@ mod tests {
         crate::write_session_record(&context, &record).unwrap();
         let tmux = tmp.path().join("fake-tmux");
         fs::write(&tmux, "#!/bin/sh\nprintf 'private-terminal-canary\\n⎿  OAuth token revoked · Please run /login\\n❯\\n'\n").unwrap();
-        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+        nils_test_support::make_executable_and_warm(&tmux);
         for _ in 0..3 {
             sample(&context, &record, &tmux, &mut PanePoll::default()).unwrap();
         }
@@ -1663,12 +1662,14 @@ mod tests {
             "persistent screen must stay deduped after recovery"
         );
         fs::write(&tmux, "#!/bin/sh\nprintf '❯\\n'\n").unwrap();
+        nils_test_support::make_executable_and_warm(&tmux);
         sample(&context, &record, &tmux, &mut PanePoll::default()).unwrap();
         fs::write(
             &tmux,
             "#!/bin/sh\nprintf '⎿  OAuth token revoked · Please run /login\\n❯\\n'\n",
         )
         .unwrap();
+        nils_test_support::make_executable_and_warm(&tmux);
         sample(&context, &record, &tmux, &mut PanePoll::default()).unwrap();
         assert_eq!(
             read(&context, &record).unwrap().incidents.len(),

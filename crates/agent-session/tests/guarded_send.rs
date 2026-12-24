@@ -7,6 +7,8 @@ mod cases;
 mod claude_notice;
 #[path = "guarded_send/completion_evidence.rs"]
 mod completion_evidence;
+#[path = "guarded_send/enter_refusal.rs"]
+mod enter_refusal;
 #[path = "guarded_send/exit.rs"]
 mod exit;
 #[path = "guarded_send/history_command_bytes.rs"]
@@ -40,6 +42,8 @@ fn run_fixture(root: &Path, args: &[&str]) -> CmdOutput {
         &CmdOptions::new()
             .with_cwd(root)
             .with_env_remove_prefix("AGENT_SESSION_")
+            // The tmux model tells the stages apart by this locale.
+            .with_env("LC_ALL", "C.UTF-8")
             .with_env_remove("TMUX")
             .with_env_remove("TMUX_TMPDIR"),
     )

@@ -6,6 +6,14 @@ mod native_clear;
 pub(crate) use clear::{ensure_input_available, input_fenced};
 pub(crate) use native_clear::observe_clear_hook;
 
+/// Provider conversations this session ran before its current one, from its
+/// continuity links and its clear receipts.
+pub(crate) fn earlier_conversations(context: &CliContext, record: &SessionRecord) -> Vec<String> {
+    let mut earlier = crate::provider_continuity::earlier_conversations(record);
+    earlier.extend(clear::cleared_conversations(context, record));
+    earlier
+}
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -984,11 +992,15 @@ printf '%s\n' "$@" >> {calls}
 case "$1" in
   capture-pane) printf '%s\n' '────────────────────' '❯ ' '────────────────────' ;;
   show-environment)
-    case "$4" in
-      AGENT_SESSION_ID) printf '%s\n' AGENT_SESSION_ID={id} ;;
-      AGENT_SESSION_STATE_DIR) printf '%s\n' AGENT_SESSION_STATE_DIR={state_dir} ;;
-      AGENT_SESSION_RUNTIME_ID) printf '%s\n' AGENT_SESSION_RUNTIME_ID={runtime_id} ;;
-    esac ;;
+    while [ "$#" -ge 4 ]; do
+      case "$4" in
+        AGENT_SESSION_ID) printf '%s\n' AGENT_SESSION_ID={id} ;;
+        AGENT_SESSION_STATE_DIR) printf '%s\n' AGENT_SESSION_STATE_DIR={state_dir} ;;
+        AGENT_SESSION_RUNTIME_ID) printf '%s\n' AGENT_SESSION_RUNTIME_ID={runtime_id} ;;
+      esac
+      shift 4
+      [ "$#" -eq 0 ] || shift
+    done ;;
 esac
 "#,
                 calls = shell_words::quote(&tmp.path().join("tmux.calls").to_string_lossy()),

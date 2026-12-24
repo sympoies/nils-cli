@@ -224,12 +224,14 @@ the contract below describes implemented behavior.
   A Claude prompt that failed before it was pasted is `refused` with the
   original error code, never `unknown`. It was not sent and may be retried. A
   text paste on either route can also be `refused` if Enter was withheld and
-  cleanup verified the empty composer. This requires explicit evidence of zero
-  Enter attempts, `cleared: true` and `remaining_input: "empty"`. Removing the
-  paste while preserving an owner suffix leaves the outcome `unknown`. An
-  exact retained paste reports `remaining_input: "pasted_text"`. Missing or
-  conflicting evidence leaves delivery `unknown`, even after successful
-  cleanup following Enter.
+  cleanup removed that paste and verified the empty composer. This requires
+  explicit evidence of zero Enter attempts, `cleared: true` and
+  `remaining_input: "empty"`. A composer that was already empty leaves delivery
+  `unknown`, because somebody at the terminal may have submitted the prompt.
+  Removing the paste while preserving an owner suffix also leaves the outcome
+  `unknown`. An exact retained paste reports `remaining_input: "pasted_text"`.
+  Missing or conflicting evidence leaves delivery `unknown`, even after
+  successful cleanup following Enter.
 
   Repeated POST and receipt GET retain the cleanup observation while the
   outcome is `unknown`. An exact transcript match can upgrade the outcome
@@ -347,12 +349,12 @@ the contract below describes implemented behavior.
   the command guarded. A namespaced `/ns/cmd` name is therefore ordinary text
   too, since no supported provider command has that shape.
 
-  The context-command denylist mirrors Salon's
-  `packages/ui/src/terminalContextCommandGuard.ts`: Claude refuses `/clear`,
+  The daemon owns the context-command denylist: Claude refuses `/clear`,
   `/new`, `/reset`, `/resume`, `/branch`, `/teleport`, `/tp`; Codex refuses
   `/new`, `/clear`, `/resume`, `/fork`. An argument does not bypass an exact
   command refusal; bare prefixes that can complete to a listed command also
-  refuse. Changes to these lists must update both mirrors. Refusal returns
+  refuse. Salon removed its own terminal guard in
+  [salon#936](https://github.com/sympoies/salon/pull/936). Refusal returns
   `409 send-context-command-unsupported` with a terminal `refused` receipt and
   directs the owner to the managed session lifecycle.
 
@@ -434,12 +436,15 @@ the contract below describes implemented behavior.
   They contain identifiers, a digest of the payload and fixed outcome metadata.
   For a boundary-fenced request the digest covers the operation, text, idle
   policy and exact boundary token. Only private claim storage retains the token
-  for fingerprint verification during reconciliation. Prompt text and provider
-  output are excluded. No automatic expiry or
-  pruning is performed: receipts survive daemon restart and runtime
-  replacement for the session lifetime. Explicit session deletion removes
-  them; archive also ends the managed session and deletes its receipts. Lookup
-  can read a historical incarnation even after replacement.
+  for fingerprint verification during reconciliation. A Claude attempt's private
+  evidence also holds the positions of the prompt's spaces and newlines (see
+  [Settle an unknown receipt](#settle-an-unknown-receipt)). Prompt text and
+  provider output are excluded.
+
+  No automatic expiry or pruning is performed: receipts survive daemon restart
+  and runtime replacement for the session lifetime. Explicit session deletion
+  removes them; archive also ends the managed session and deletes its receipts.
+  Lookup can read a historical incarnation even after replacement.
 
   For an already resumed Codex runtime whose terminal path reports local
   JSON-RPC `-32001` busy, the error alone does not prove rejection before
@@ -569,6 +574,50 @@ dispatch fence leaves an uncertain claim consumed.
 | `agy-shell-spawn-failed` | The local shell could not start. |
 
 Refusals default to HTTP 409 unless marked otherwise.
+
+## Settle an unknown receipt
+
+Call `POST /sessions/{id}/prompt/v2/{request_id}/settle?expected_session_incarnation=launch-id`
+with write authorization and the original request ID. The daemon resolves the
+canonical session ID and checks the active incarnation under the session
+lock before acting on the claim. A stale incarnation returns HTTP 409
+`session-incarnation-conflict`. Receipt GET still reads historical attempts.
+
+Settlement first reconciles the durable claim. It returns existing submitted,
+command-dispatched, refused or pending outcomes. For an unknown Claude attempt,
+an exact observation of the original owned composer and an unchanged turn
+baseline permit one recovery Enter. The daemon consumes that opportunity before
+writing the key and waits for provider acknowledgement. Repeated calls and
+daemon restarts use the same claim. A foreign draft returns HTTP 409
+`composer-not-empty` with an unknown receipt and leaves the draft in place.
+
+Claude renders trailing ASCII spaces as pane padding, and draws its own row
+breaks in a long or multi-line draft. Those breaks cannot be told apart from
+breaks a person typed, so settlement sends a key only when the visible rows
+read literally as the prompt.
+
+For any other draft it rebuilds a reading from the recorded positions of the
+prompt's spaces and newlines. A draft whose reading matches both the claim
+digest and the digest of the owned input may be the prompt's own wrap: no key
+is sent, the receipt stays unknown, and such a draft is not recovered
+([#5220](https://github.com/sympoies/nils-cli/issues/5220)). The attempt
+records keep those positions and digests, not the prompt text.
+
+Positions are recorded for prompts of up to 4,096 characters. A draft of
+several rows without them, and a draft shown as a paste marker, stay unknown
+too. `composer-not-empty` means that the visible draft does not read as the
+recorded prompt.
+
+An empty input channel can establish non-delivery after at least 30 seconds
+of verified continuous idle, with no delivery proof or queue sighting and
+complete provider observations. Claude shell input and output rows count as
+activity when assessing non-delivery. The daemon records a refused receipt with
+HTTP 409 `prompt-not-delivered`. Missing or contradictory observations keep the
+outcome unknown. This can resolve an attempt that stayed unknown at send time
+because Enter was pressed or cleanup found the composer already empty. The
+settled receipt carries no `composer_cleanup`. Codex and agy only reconcile or
+assess non-delivery. Settlement performs no new paste, provider prompt dispatch
+or owner command.
 
 ## Idle-ready boundary
 
