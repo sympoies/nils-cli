@@ -66,7 +66,7 @@ pub(super) fn state_with_dependencies(
         tmux_bin,
         attach_brokers: AttachBrokerRegistry::default(),
         provider_prompt_discovery: Arc::new(ProviderPromptDiscoveryRegistry::default()),
-        reply_observer: Default::default(),
+        reply_observer: Arc::new(prompt_receipts::reply_delivery::ListObserver::unpaced()),
         activity_broker,
         codex_controls: Arc::new(StdMutex::new(HashMap::new())),
         account_switches: AccountSwitchRegistry::default(),

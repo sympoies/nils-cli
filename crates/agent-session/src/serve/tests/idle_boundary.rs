@@ -2,6 +2,9 @@ use super::*;
 use pretty_assertions::{assert_eq, assert_ne};
 use std::time::{Duration, Instant};
 
+#[path = "idle_boundary/pace.rs"]
+mod pace;
+
 const ID: &str = "native-receipt";
 const PROMPT: &str = "/sessions/native-receipt/prompt/v2";
 const CAPABILITY: &str = "agent-session.reply-delivery.idle-boundary.v1";
