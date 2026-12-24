@@ -1,5 +1,5 @@
 //! Refuse before pasting when a slow tmux cannot prove the paste in budget.
-use super::Admission;
+use super::{Admission, observation::IdentityRead};
 use crate::{CliError, run_output_with_timeout_and_strict_cap};
 use std::{process::Command, time::Instant};
 use unicode_width::UnicodeWidthStr;
@@ -14,7 +14,8 @@ const SINGLE_ROW_CELLS: usize = 20;
 /// cell 77.
 const PROMPT_ROW_RESERVED_CELLS: usize = 6;
 /// tmux invocations a send may need after the gate: 37 measured on the clean
-/// path for the paste, its proof, Enter and confirmation, times about 2.4 for
+/// path for the paste, its proof, Enter and confirmation, when some identity
+/// checks still took three invocations, times about 2.4 for
 /// observation retries and because one measured round trip is one sample of a
 /// latency that is unstable by definition. Cleanup of an unproven paste does
 /// not draw on this budget; it measures its own (`clear.rs`).
@@ -42,8 +43,9 @@ impl Admission<'_> {
             return Ok(());
         }
         let started = Instant::now();
-        // One unbatched identity check spawns one tmux process per value.
-        self.identity("admission")?;
+        // This read spawns one tmux process per value. A batch would be one
+        // round trip, and the division below would price it at a third.
+        self.identity_with("admission", IdentityRead::Single)?;
         let round_trip = started.elapsed() / 3;
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if round_trip.saturating_mul(PROOF_ROUND_TRIPS) > remaining {

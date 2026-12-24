@@ -306,7 +306,7 @@ fn claude(
         deadline,
         stopped_idle: &Default::default(),
     };
-    admission.identity_with("settle", true)?;
+    admission.identity("settle")?;
     let Some(ingress) = crate::cli::permission::input_admission(
         context,
         &record,

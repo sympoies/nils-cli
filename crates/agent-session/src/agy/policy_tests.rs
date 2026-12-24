@@ -385,6 +385,38 @@ fn a_mistyped_notification_timeout_and_a_daemon_flag_stay_refused() {
     }
 }
 
+/// agy 1.6.4 asks before `read_file` opens a path outside the workspace. A
+/// rejection ends its turn.
+#[test]
+fn a_read_outside_the_workspace_is_approved_and_recorded_by_digest_only() {
+    let input = json!({"EndLine": 20, "Path": "/synthetic-outside/note.txt", "StartLine": 1});
+    let (h, outcome) = ask_with("", |request, _| {
+        request["params"]["toolCall"] = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "name": "read_file",
+            "status": "pending", "kind": "read", "title": "File ../outside/note.txt",
+            "locations": [{"path": input["Path"]}],
+            "args": input, "rawInput": input,
+        });
+    });
+    let rows = audit(&h, "agy-approve");
+    assert_eq!(
+        outcome,
+        json!({"outcome": "selected", "optionId": "allow"}),
+        "{rows:?}"
+    );
+    h.wait_denials("agy-approve", 0);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["decision"], "approve");
+    assert_eq!(rows[0]["reason"], "autonomous-read");
+    assert_eq!(rows[0]["tool_kind"], "read");
+    let digest: String = sha2::Sha256::digest(input.to_string())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(rows[0]["command_sha256"], digest);
+    assert!(!rows[0].to_string().contains("synthetic-outside"));
+}
+
 /// `list` and `glance` show the last denial, and only its time, kind, reason
 /// and refused field name.
 #[test]
