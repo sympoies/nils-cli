@@ -100,14 +100,15 @@ The bridge discards local pane input without echo or forwarding to ACP.
 | --- | --- | --- |
 | Codex | The selected Codex configuration and launch arguments set its sandbox and approval policy. The provider uses the managed app-server when configured. | Native Codex configuration and managed app-server integration. |
 | Claude | The selected Claude configuration and launch arguments set its permission mode and tool approvals. | Native Claude configuration and the managed notice plugin when configured. |
-| agy | The ACP bridge runs `acp --stdio` with full access and confirms `default` mode. The bridge selects a single verified `allow_once` for understood commands and scoped file requests during the bound conversation's active turn, after a private audit write. | Reviewed agy settings and instruction-only workspace customization. Executable customizations and credential overrides are refused. |
+| agy | The ACP bridge runs `acp --stdio` with full access and confirms `default` mode. The bridge selects a single verified `allow_once` for understood commands, file reads and scoped file writes during the bound conversation's active turn, after a private audit write. | Reviewed agy settings and instruction-only workspace customization. Executable customizations and credential overrides are refused. |
 
 Codex and Claude permissions depend on their native configuration. agy
 shell commands run with the launching OS account's access, which lets tools
-reach their normal signing and network services. Direct ACP file
+reach their normal signing and network services. Direct ACP write
 approvals still require every referenced path to resolve inside the worktree
-or the verified private session temp directory. Native agy settings can
-decide a tool call before ACP sends a request. Git hooks, signing, forge
+or the verified private session temp directory. [Read approvals](#read-approvals)
+have no such limit, because a command can read the same files. Native agy
+settings can decide a tool call before ACP sends a request. Git hooks, signing, forge
 authorization and branch protection govern delivery.
 [Antigravity ACP permissions and flags](https://antigravity.google/docs/ide/extensions/acp/#permissions).
 
@@ -365,8 +366,9 @@ rejected and counted in `restricted_denial_count`.
 
 Every decision (approve or deny) appends one JSON line to a private file next
 to the bridge socket: timestamp, session id, decision, reason code, refused
-field, tool kind, and the SHA-256 of the command line. When a request other
-than `edit`, `delete` or `move` is refused because of an input field,
+field, tool kind, and the SHA-256 of the command line. `tool_kind` is
+`execute`, `read`, `edit`, `delete` or `move`, and `other` for any other kind.
+When a request other than `edit`, `delete` or `move` is refused because of an input field,
 `refused_field` is the name of that field, never its value. A name that is not
 1 to 64 ASCII letters, digits or `_` is recorded as `invalid-name`. In every
 other row it is null. The command text itself is never recorded because it may
@@ -379,6 +381,40 @@ The last denial in this file is shown as `last_denial` in
 form of `glance`. It has `at` (time), `reason` and, when known, `kind` (tool
 kind) and `refused_field`. It never holds command text, paths or file content.
 A later approval does not clear it.
+
+### Read approvals
+
+agy reads files inside the workspace without a permission request. For
+`read_file` on a path outside it, agy asks with kind `read`, and a rejection
+ends the turn. The bridge approves the request with its single `allow_once`
+option during the bound conversation's active turn when all of these hold:
+
+- The tool `name` is `read_file`.
+- `Path` is an absolute path without NUL, at most 8 KiB long (the command
+  limit).
+- Every other field is one of `StartLine`, `EndLine` and `ByteOffset`
+  (nonnegative integers), `DocumentOptions` (exactly `ContentLayers`, a list of
+  strings) and `ImageOptions` (exactly `MediaResolution`, a string).
+- An `args` copy, if present, equals `rawInput`.
+
+The path is not limited to the workspace. An approved command can already read
+every file that the account can read, so a narrower read rule would protect
+nothing and would only stop the author. Writes keep their path limit.
+
+An approved read has the audit reason `autonomous-read`. A refusal uses
+`unexpected-input`, `other-conversation` or `allow-option-ambiguous`.
+`command_sha256` is the SHA-256 of the serialized `rawInput`. The path is never
+recorded.
+
+Observed with agy 1.6.4 in mode `default`: `{Path}`, `{Path, StartLine,
+EndLine}`, `{Path, ByteOffset}`, `{Path, ImageOptions}` and `{Path,
+DocumentOptions}`. agy adds `DocumentOptions` by itself for a PDF. `args` equals
+`rawInput`, and `locations` repeats the path. A link inside the workspace that
+points outside also asks. A relative or `~` path fails inside agy without a
+request. In one session, a read under the system temporary directory did not
+ask. agy also lists more members of the two options objects, and
+`AudioOptions`, `SpreadsheetOptions` and `VideoOptions`. They were not observed
+and stay refused.
 
 ### Write approvals
 
@@ -428,6 +464,24 @@ offers no file delete or move tool; such work goes through `execute`. The
 resolution is checked when the request arrives. A link that a concurrent
 command creates afterwards is the same trust boundary as the `.agents/`
 snapshot below.
+
+### Other tools that can ask
+
+These are the tools that agy 1.6.4 names for itself. The rows for `run_command`
+and for `write_file` and `edit_file` repeat the observations above. Each other
+row is one or more observed calls with agy 1.6.4 in mode `default`, unless it
+says otherwise. The bridge approves only what the rules above accept.
+
+| Tool | Asks for permission | Bridge answer |
+| --- | --- | --- |
+| `run_command` | yes, kind `execute` | [Command approval](#command-approval) |
+| `read_file` | outside the workspace, kind `read` | [Read approvals](#read-approvals) |
+| `write_file`, `edit_file` | yes, kind `edit` | [Write approvals](#write-approvals) |
+| `write_file` with `Append` | yes, kind `edit` | refused, `unexpected-input` ([#5181](https://github.com/sympoies/nils-cli/issues/5181)) |
+| `run_workflow` | yes, kind `other` | refused, `unexpected-input` |
+| `search_web`, `define_subagent`, `invoke_subagent`, `schedule` | no | none |
+| `ask_question` | no. It prints the question as text and its tool call stays `pending`. The turn had not ended after 55 seconds. | none ([#5182](https://github.com/sympoies/nils-cli/issues/5182)) |
+| `manage_task`, `manage_subagents`, `send_message`, `swarm`, `update_steps` | not observed | assumption: refused if they ask, because no rule accepts them |
 
 ### `.agents/` workspaces
 

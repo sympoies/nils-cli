@@ -67,8 +67,8 @@ jobs:
     # nextest start to job completion (run 51158762084) + 10m headroom =
     # 65m14s, rounded up. Both are the slowest of 34 passed jobs from 15 to 22
     # December 2026. The release PR's 60-minute check wait does not cover this
-    # job, which never runs on a pull request. The ceiling stays below the
-    # 120-minute gate wait in ci.yml and the merge queue's 150-minute timeout.
+    # job, which never runs on a pull request. The ceiling stays below the gate
+    # wait in ci.yml.
     timeout-minutes: 66
     permissions:
       contents: read

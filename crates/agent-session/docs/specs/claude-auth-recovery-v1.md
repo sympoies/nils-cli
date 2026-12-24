@@ -223,7 +223,8 @@ and where present `next_action`, `credential_materialized`, `runtime_adoption`,
   read. Clients show it with `waiting_for_credential_sync`.
 - `blocking_reason`: present only with `restart_deferred`; one of the existing
   idle-gate values `turn_busy`, `turn_needs_input`, `turn_starting`,
-  `turn_state_unavailable`, `session_status_unknown`, or `composer_not_empty`.
+  `turn_state_unavailable`, `input_unacknowledged`, `background_tasks_running`,
+  `session_status_unknown`, or `composer_not_empty`.
 - `runtime_incarnation`: present only on success; the incarnation that is
   current after the recheck (the replacement for `restarted`).
 
