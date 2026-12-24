@@ -101,7 +101,8 @@ Keep the context denylist unchanged: Claude `/clear`, `/new`, `/reset`,
 `/resume`, `/branch`, `/teleport`, `/tp`; Codex `/new`, `/clear`, `/resume`,
 `/fork`. Arguments cannot bypass an exact denial; bare prefixes that can
 complete to denied commands still get HTTP 409
-`send-context-command-unsupported`. Keep the consumer terminal-guard mirror.
+`send-context-command-unsupported`. The daemon alone owns this denylist; Salon
+removed its terminal guard in [salon#936](https://github.com/sympoies/salon/pull/936).
 Text intent cannot bypass it because command-shaped text never reaches a
 provider.
 
@@ -187,7 +188,7 @@ approved deployment interval accommodates installed clients:
    lookup available for retained evidence; do not fabricate or replay attempts.
 
 Agreement is required from the owner prompt API maintainer, web console consumer
-owner, and Salon composer/outbox and terminal-guard consumer owner. The steward
+owner, and Salon composer/outbox consumer owner. The steward
 and lead route those decisions and designated review; record agreement and
 review, plus owner sign-off on the explicit command action, before opening an
 implementation issue. This design PR performs no migration.
@@ -204,7 +205,7 @@ Paths below are relative to `crates/agent-session`, except consumer modules.
 | Capability and bounded protocol path | `src/serve.rs` health projection and routing plus focused child helpers: advertise capability, retain old forms only for the approved overlap, and remove them separately. Baselined files cannot grow; new logic belongs in new modules. Keep internal structured prompt/notification functions. |
 | HTTP fixtures | New focused module under `src/serve/tests/`; migrate request bodies in `auth_quarantine.rs`, `owner_command_ui.rs`, `prompt_receipts.rs`, `native_busy_reply.rs`, `native_reconciliation.rs`, `codex_prompt_outcomes.rs`, Claude acknowledgement submodules and other prompt callers found by inventory. Baselined test files must not grow. |
 | Canonical docs | `docs/specs/serve-prompt-v1.md`, `serve-api-v1.md`, `serve-observation-v1.md`, `serve-terminal-v1.md`, `native-busy-replies.md`, and `docs/runbooks/serve-daemon.md`: document capability, bounded overlap and later sole contract. |
-| Consumer owners | Web console/Salon request type, HTTP client/proxy, composer action, outbox schema/migration/retry, refusal rendering and tests. Preserve the separate terminal context guard. Consumer owners confirm exact file inventory before implementation. |
+| Consumer owners | Web console/Salon request type, HTTP client/proxy, composer action, outbox schema/migration/retry, refusal rendering and tests. Consumer owners confirm exact file inventory before implementation. |
 
 ## Synthetic HTTP test plan
 
