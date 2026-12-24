@@ -61,11 +61,15 @@ fn fixture(
             r#"#!/bin/sh
 case "$1" in
 show-environment)
-  case "$4" in
-  AGENT_SESSION_ID) echo 'AGENT_SESSION_ID=binding-fixture' ;;
-  AGENT_SESSION_STATE_DIR) printf 'AGENT_SESSION_STATE_DIR=%s\n' {state} ;;
-  AGENT_SESSION_RUNTIME_ID) echo 'AGENT_SESSION_RUNTIME_ID=runtime-binding-fixture' ;;
-  esac ;;
+  while [ "$#" -ge 4 ]; do
+    case "$4" in
+    AGENT_SESSION_ID) echo 'AGENT_SESSION_ID=binding-fixture' ;;
+    AGENT_SESSION_STATE_DIR) printf 'AGENT_SESSION_STATE_DIR=%s\n' {state} ;;
+    AGENT_SESSION_RUNTIME_ID) echo 'AGENT_SESSION_RUNTIME_ID=runtime-binding-fixture' ;;
+    esac
+    shift 4
+    [ "$#" -eq 0 ] || shift
+  done ;;
 capture-pane) printf '\n› \n\n  fixture-model · 100%% left\n' ;;
 load-buffer) cat "$4" >> {input} ;;
 esac

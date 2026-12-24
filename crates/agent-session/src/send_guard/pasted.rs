@@ -1,5 +1,8 @@
 //! Prove a complete wrapped paste before Enter, including hidden separators.
-use super::{Admission, multiline, observation};
+use super::{
+    Admission, multiline,
+    observation::{self, IdentityRead},
+};
 use crate::{run_status_with_timeout, send_submit};
 use std::{
     process::Command,
@@ -182,7 +185,7 @@ impl Admission<'_> {
             (&["Right"][..], 1, Some(end)),
         ]);
         for (keys, count, endpoint) in navigation {
-            self.identity_with(stage, true).ok()?;
+            self.identity_with(stage, IdentityRead::Batch).ok()?;
             let mut command = Command::new(self.tmux_bin);
             command.args(["send-keys", "-t", &target, "-N", &count.to_string()]);
             command.args(keys);
@@ -220,7 +223,7 @@ impl Admission<'_> {
                 thread::sleep(Duration::from_millis(50).min(self.timeout(stage).ok()?));
             }
         }
-        self.identity_with(stage, true).ok()?;
+        self.identity_with(stage, IdentityRead::Batch).ok()?;
         Some(input)
     }
 }

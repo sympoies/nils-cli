@@ -334,15 +334,19 @@ fn heartbeat_is_stale(
     threshold: u64,
 ) -> bool {
     let now = now_epoch();
-    if broker_epoch <= 0
-        || broker_epoch > now
-        || now.saturating_sub(broker_epoch) < threshold as i64
+    // A normal start registers epoch 0 and its beats reach only the file, so
+    // that file decides alone and its absence proves nothing.
+    let file_only = broker_epoch == 0;
+    if !file_only
+        && (broker_epoch < 0
+            || broker_epoch > now
+            || now.saturating_sub(broker_epoch) < threshold as i64)
     {
         return false;
     }
     let heartbeat = super::heartbeat_path(&context.state_dir, id);
     match fs::symlink_metadata(heartbeat) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => !file_only,
         Err(_) => false,
         Ok(_) => nils_common::coordination_projection::heartbeat_age_seconds(
             &context.state_dir,

@@ -43,7 +43,8 @@ pub(super) fn admit(
     may_restart: bool,
     last_published_at: &Option<String>,
 ) -> Result<(), CliError> {
-    match super::claude_idle::blocking_reason(context, record, tmux, may_restart) {
+    let now = jiff::Timestamp::now();
+    match super::claude_idle::blocking_reason(context, record, tmux, may_restart, now) {
         Some(reason) => Err(recheck::adoption_required(
             &record.id,
             "restart_deferred",
@@ -51,9 +52,12 @@ pub(super) fn admit(
             Some(match reason {
                 // The session's own runtime is busy running this recheck.
                 "self_restart_deferred" => "turn_busy",
-                "turn_busy" | "turn_needs_input" | "turn_starting" | "turn_state_unavailable" => {
-                    reason
-                }
+                "turn_busy"
+                | "turn_needs_input"
+                | "turn_starting"
+                | "turn_state_unavailable"
+                | "input_unacknowledged"
+                | "background_tasks_running" => reason,
                 _ => "session_status_unknown",
             }),
         )),
