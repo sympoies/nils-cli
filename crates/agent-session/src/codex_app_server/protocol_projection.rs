@@ -35,11 +35,11 @@ pub(super) fn server_observation(value: &Value) -> ServerProjection {
         {
             result["thread"]["status"] = json!({"type":"idle"});
         }
-        // A subagent or temporary thread never becomes the session's
-        // conversation, also when the TUI opens it.
-        if value
-            .pointer("/result/thread/parentThreadId")
-            .is_some_and(|parent| !parent.is_null())
+        // A subagent thread, a temporary one or a saved side chat never becomes
+        // the session's conversation, also when the TUI opens it.
+        if ["parentThreadId", "attachedToThreadId"]
+            .iter()
+            .any(|parent| !value["result"]["thread"][parent].is_null())
             || value.pointer("/result/thread/ephemeral") == Some(&Value::Bool(true))
         {
             result["thread"]["auxiliary"] = json!(true);

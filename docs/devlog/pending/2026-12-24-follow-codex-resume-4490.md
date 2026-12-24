@@ -24,6 +24,9 @@
   thread. `agent-hook` reads the session metadata of the transcript and sends the
   identity only for a primary thread. A check for a missing transcript is not
   enough, because a saved side chat has one (`attached_thread`).
+- In app-server mode the TUI opens a `/side` chat with `thread/fork`, not with
+  `thread/resume`. The proxy tracks both, and the response shows a side chat
+  (`ephemeral` or `attachedToThreadId`).
 
 ### Evidence
 

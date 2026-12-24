@@ -5,29 +5,48 @@ use crate::conversation::Switch;
 impl ProxyObserver {
     /// Whether the message belongs to a thread that the TUI opened but this
     /// session does not follow. It is no evidence for the bound thread.
-    pub(super) fn shows_unfollowed(&self, value: &Value) -> bool {
-        value
+    pub(super) fn shows_unfollowed(&mut self, record: &SessionRecord, value: &Value) -> bool {
+        let Some(thread_id) = value
             .pointer("/params/threadId")
             .and_then(Value::as_str)
-            .is_some_and(|thread_id| self.unfollowed_threads.contains(thread_id))
+            .filter(|thread_id| self.unfollowed_threads.contains(*thread_id))
+        else {
+            return false;
+        };
+        let bound = thread_attached_path(record)
+            .and_then(|path| fs::read_to_string(path).ok())
+            .is_some_and(|bound| bound == projected_thread_binding(thread_id));
+        if bound {
+            // `rebind` moved the session to it, so the projection follows.
+            self.unfollowed_threads.remove(thread_id);
+            self.reducer = Some(FailureReducer::new(thread_id));
+            self.pending_attention_requests.clear();
+        }
+        !bound
     }
 }
 
 impl ProxyProjection {
+    /// Track a request that opens an existing thread, or a `thread/fork`, which
+    /// also opens a side chat and names no thread to resume.
     pub(super) fn track_resume(&mut self, value: &Value) {
-        if value.get("method").and_then(Value::as_str) == Some("thread/resume")
+        let method = value.get("method").and_then(Value::as_str);
+        if matches!(method, Some("thread/resume" | "thread/fork"))
             && let Some(key) = value.get("id").and_then(json_id_key)
             && let Some(thread_id) = value.pointer("/params/threadId").and_then(Value::as_str)
             && protocol_id_is_valid(thread_id)
             && self.pending_thread_resumes.len() < MAX_REDUCER_PENDING_TURNS
         {
-            self.pending_thread_resumes
-                .insert(key, thread_id.to_string());
+            self.pending_thread_resumes.insert(
+                key,
+                (method == Some("thread/resume")).then(|| thread_id.into()),
+            );
         }
     }
 
-    /// The thread of the tracked request that this response answers.
-    pub(super) fn answered_resume(&mut self, value: &Value) -> Option<String> {
+    /// The tracked request that this response answers, with the thread to
+    /// resume.
+    pub(super) fn answered_resume(&mut self, value: &Value) -> Option<Option<String>> {
         self.pending_thread_resumes
             .remove(&value.get("id").and_then(json_id_key)?)
     }
@@ -38,7 +57,7 @@ impl ProxyProjection {
     pub(super) async fn observe_resume_response(
         &mut self,
         value: Value,
-        requested: String,
+        requested: Option<String>,
     ) -> Result<(), String> {
         let resumed = value
             .pointer("/result/thread/id")
@@ -50,7 +69,10 @@ impl ProxyProjection {
             == Some(true);
         let bound = thread_attached_path(&self.record).is_some_and(Path::is_file);
         let mut unfollowed = auxiliary;
-        if bound && !auxiliary {
+        if bound
+            && !auxiliary
+            && let Some(requested) = requested
+        {
             let context = self.context.clone();
             let record = self.record.clone();
             let thread_id = resumed.clone();

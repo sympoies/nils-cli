@@ -3360,7 +3360,7 @@ struct ProxyProjection {
     fail_close_task: SharedFailCloseTask,
     pending_thread_starts: BTreeSet<String>,
     pending_system_ephemeral_thread_starts: BTreeSet<String>,
-    pending_thread_resumes: BTreeMap<String, String>,
+    pending_thread_resumes: BTreeMap<String, Option<String>>,
     requires_thread_binding: bool,
     context: CliContext,
     record: SessionRecord,
@@ -3378,7 +3378,7 @@ impl ProxyProjection {
             while let Some(observation) = receiver.recv().await {
                 let (result, binding_ack) = match observation {
                     ProxyObservation::Client(value) | ProxyObservation::Server { value, .. }
-                        if observer.shows_unfollowed(&value) =>
+                        if observer.shows_unfollowed(&worker_record, &value) =>
                     {
                         (Ok(()), None)
                     }

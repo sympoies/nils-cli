@@ -274,9 +274,10 @@ A Codex `/resume`, `/new` or `/clear` rebinds the session as well:
 - Through the app-server proxy, the response to `thread/resume` for another
   primary thread is handled like the response to `thread/start`: the binding, the
   thread marker and the turn projection move before the TUI receives it. A
-  subagent or temporary thread never becomes the conversation. The TUI
-  connection stays when the TUI opens such a thread or the switch cannot be
-  bound, and the messages of that thread are no evidence for the bound one.
+  subagent thread, a temporary thread or a side chat never becomes the
+  conversation. The TUI connection stays when the TUI opens such a thread or the
+  switch cannot be bound, and the messages of that thread are no evidence for the
+  bound one. After `rebind` to it, they are.
 - In tmux mode the first prompt is the evidence. Its event names another thread
   and is refused. If the session metadata in the transcript shows a primary
   thread, `agent-hook` then sends the exact identity on the private receipt, and
