@@ -1243,7 +1243,7 @@ fn the_failed_turn_survives_a_stop_during_the_wait() {
 
 #[test]
 fn an_empty_wait_adds_only_its_reason_to_the_recorded_failure() {
-    let (h, _wait) = start_with_long_wait(&[], "3000");
+    let (h, _wait) = start_with_long_wait(&[], "8000");
     failure_observed(&h);
     let before = h.turn_state(ID);
     assert_eq!(readiness(&h.context, &record(&h)), Readiness::Busy);
@@ -1319,7 +1319,7 @@ fn an_interrupt_during_the_wait_ends_it_without_continuing() {
 
 #[test]
 fn a_queued_mailbox_wake_stays_queued_through_the_wait() {
-    let (h, _wait) = start_with_long_wait(&[], "5000");
+    let (h, _wait) = start_with_long_wait(&[], "8000");
     h.wait_file("prompts");
     failure_observed(&h);
     // The recorded failure does not open input for the wake.
