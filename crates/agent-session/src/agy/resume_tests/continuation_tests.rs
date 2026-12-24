@@ -333,6 +333,54 @@ fn no_newer_usable_login_keeps_the_failed_turn() {
     }
 }
 
+/// The renewal can land only after the bounded wait has already ended. The
+/// failed turn stays recorded, nothing continues automatically, and the next
+/// guarded send reloads the landed renewal on the same session — no restart.
+#[test]
+fn a_login_landing_after_the_wait_ends_reloads_on_the_next_send() {
+    let h = start(&[], None);
+    assert_eq!(prompt_frames_after_turn(&h).len(), 1);
+    assert_eq!(
+        h.turn_state(ID)["last_turn"]["continuation_refused"],
+        "no_newer_login"
+    );
+    // The renewal lands after the wait ended and the session reached idle.
+    login(
+        &h.home()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token"),
+        "2099-01-01T00:00:00Z",
+    );
+    let key = ["--idempotency-key", "after-the-wait"];
+    send_tests::send(&h, ID, "next task", &key).unwrap();
+    let frames = prompt_frames_after_turn(&h);
+    assert_eq!(frames.len(), 2, "the next message, not a continuation");
+    assert_eq!(frames[1]["params"]["prompt"][0]["text"], "next task");
+    assert_eq!(h.turn_state(ID)["last_turn"]["outcome"], "completed");
+    assert!(methods(&h).ends_with(&[
+        "session/close".into(),
+        "session/load".into(),
+        "session/set_mode".into(),
+        "session/prompt".into()
+    ]));
+    // The session was not restarted: exactly one session/new.
+    assert_eq!(
+        methods(&h)
+            .iter()
+            .filter(|method| *method == "session/new")
+            .count(),
+        1
+    );
+    assert_eq!(
+        terminal_events(&h),
+        [
+            ("turn_started".into(), None),
+            ("turn_failed".into(), Some(EXPIRED.into())),
+            ("turn_started".into(), None),
+            ("turn_completed".into(), None),
+        ]
+    );
+}
+
 #[test]
 fn a_second_expiry_ends_the_continuation_chain() {
     let h = start(&["expire-again"], Some("2099-01-01T00:00:00Z"));
