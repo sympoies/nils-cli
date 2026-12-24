@@ -17,7 +17,7 @@ const MAX_OBSERVATIONS: usize = 4;
 
 #[derive(Default)]
 pub(in crate::serve) struct ListObserver {
-    pub(in crate::serve) running: AtomicBool,
+    running: AtomicBool,
     next_session: AtomicUsize,
 }
 

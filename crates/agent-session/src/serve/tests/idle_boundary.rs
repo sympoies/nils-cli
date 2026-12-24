@@ -340,7 +340,8 @@ async fn observe_claude(
     let app = router(state.clone());
     let deadline = Instant::now() + Duration::from_secs(5);
     // A list read starts no batch while the previous one is still finishing.
-    while state.reply_observer.running.load(Ordering::Acquire) && Instant::now() < deadline {
+    // A batch keeps its own handle to the observer until it has finished.
+    while Arc::strong_count(&state.reply_observer) > 1 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     let _ = list(&app).await;
