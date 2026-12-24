@@ -205,7 +205,7 @@ Paths below are relative to `crates/agent-session`, except consumer modules.
 | Capability and bounded protocol path | `src/serve.rs` health projection and routing plus focused child helpers: advertise capability, retain old forms only for the approved overlap, and remove them separately. Baselined files cannot grow; new logic belongs in new modules. Keep internal structured prompt/notification functions. |
 | HTTP fixtures | New focused module under `src/serve/tests/`; migrate request bodies in `auth_quarantine.rs`, `owner_command_ui.rs`, `prompt_receipts.rs`, `native_busy_reply.rs`, `native_reconciliation.rs`, `codex_prompt_outcomes.rs`, Claude acknowledgement submodules and other prompt callers found by inventory. Baselined test files must not grow. |
 | Canonical docs | `docs/specs/serve-prompt-v1.md`, `serve-api-v1.md`, `serve-observation-v1.md`, `serve-terminal-v1.md`, `native-busy-replies.md`, and `docs/runbooks/serve-daemon.md`: document capability, bounded overlap and later sole contract. |
-| Consumer owners | Web console/Salon request type, HTTP client/proxy, composer action, outbox schema/migration/retry, refusal rendering and tests. Preserve the separate terminal context guard. Consumer owners confirm exact file inventory before implementation. |
+| Consumer owners | Web console/Salon request type, HTTP client/proxy, composer action, outbox schema/migration/retry, refusal rendering and tests. Consumer owners confirm exact file inventory before implementation. |
 
 ## Synthetic HTTP test plan
 
