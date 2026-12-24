@@ -545,17 +545,18 @@ Every rejection counts in `restricted_denial_count`. The audit row keeps the
 and paths are never recorded. Execute approvals keep the
 [command approval](#command-approval) rules.
 
-Observed with agy 1.5.32 in mode `plan`: the first turn writes its plan into
-agy's own state without a permission request. Once the plan is accepted, the
-`write_file` (`{Path, Content}`) and `edit_file` (`{Path, Target,
-Replacement}`) tools ask for kind `edit` with options `allow_once` and
-`reject_once`. For several edits in one `edit_file` call, agy 1.6.2 in mode
-`default` sends `{Path, Edits: [{Target, Replacement}]}`, one location and one
-`content` diff per edit. One path outside the roots refuses the whole call. agy
-offers no file delete or move tool; such work goes through `execute`. The
-resolution is checked when the request arrives. A link that a concurrent
-command creates afterwards is the same trust boundary as the `.agents/`
-snapshot below.
+Observed with agy 1.5.32 in mode `plan`: the first turn writes its plan
+into agy's own state without a permission request. Once the plan is
+accepted, the `write_file` (`{Path, Content}`) and `edit_file` (`{Path,
+Target, Replacement}`) tools ask for kind `edit` with options `allow_once`
+and `reject_once`. For several edits in one `edit_file` call, agy 1.6.2 in
+mode `default` sends `{Path, Edits: [{Target, Replacement}]}`, one
+location and one `content` diff per edit. To append with `write_file`, agy
+1.6.4 adds a boolean `Append` to `{Path, Content}` (#5181). One path
+outside the roots refuses the whole call. agy offers no file delete or
+move tool; such work goes through `execute`. The resolution is checked
+when the request arrives. A link that a concurrent command creates
+afterwards is the same trust boundary as the `.agents/` snapshot below.
 
 ### Other tools that can ask
 
@@ -569,7 +570,6 @@ says otherwise. The bridge approves only what the rules above accept.
 | `run_command` | yes, kind `execute` | [Command approval](#command-approval) |
 | `read_file` | outside the workspace, kind `read` | [Read approvals](#read-approvals) |
 | `write_file`, `edit_file` | yes, kind `edit` | [Write approvals](#write-approvals) |
-| `write_file` with `Append` | yes, kind `edit` | refused, `unexpected-input` ([#5181](https://github.com/sympoies/nils-cli/issues/5181)) |
 | `run_workflow` | yes, kind `other` | refused, `unexpected-input` |
 | `search_web`, `define_subagent`, `invoke_subagent`, `schedule` | no | none |
 | `ask_question` | no. It prints the question as text and its tool call stays `pending`. The turn had not ended after 55 seconds. | none ([#5182](https://github.com/sympoies/nils-cli/issues/5182)) |
