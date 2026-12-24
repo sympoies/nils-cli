@@ -128,6 +128,17 @@ fn claude_permission_bare_footer_on_a_yes_and_row_admits_guarded_dialog_key() {
 }
 
 #[test]
+fn claude_permission_countdown_dialog_admits_guarded_dialog_key() {
+    // Claude Code 2.1.354 can draw a warning and a countdown above the question.
+    let f = pending("2.1.354");
+    pane(
+        &f,
+        "Bash command\n  fixture-operation\n\nThis command removes fixture files\nClaude Code will automatically block this request in 0:45 (fixture text)\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\ntab to amend · esc to cancel\n──── session title ─\n",
+    );
+    admitted(&f);
+}
+
+#[test]
 fn claude_permission_current_footer_refuses_a_row_that_only_mentions_it() {
     // The admission reads the footer row, so a sentence that merely contains
     // the phrase is not a dialog footer.

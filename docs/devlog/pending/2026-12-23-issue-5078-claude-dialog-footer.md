@@ -22,7 +22,7 @@
 
 ### Evidence
 
-- cargo test -p nils-agent-session --test guarded_send claude_permission: 18
+- cargo test -p nils-agent-session --test guarded_send claude_permission: 19
   passed. Each acceptance fixture was recorded red before its fix (exit 101,
   `permission-dialog-unobservable`) and passes titled and untitled; the
   pre-existing `Esc to cancel` fixtures and every refusal fixture are
