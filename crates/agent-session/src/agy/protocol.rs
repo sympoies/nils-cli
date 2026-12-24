@@ -170,6 +170,8 @@ pub(super) async fn handshake(
         model,
         capture,
         &SETUP_EXCHANGE,
+        None,
+        conversation,
     )
     .await
 }
@@ -248,14 +250,19 @@ async fn load(
         model,
         capture,
         &SETUP_EXCHANGE,
+        None,
+        conversation,
     )
     .await
 }
 
 /// Apply the configured model and the `default` mode to a new or loaded
 /// conversation. agy does not persist the mode, so a load applies it again.
-/// [`OptionExchange`] carries the request ids the exchange uses and, for a
-/// clear attempt, the abandoned frames its reads drop (#4934).
+/// [`OptionExchange`] carries the request ids the exchange uses. A clear
+/// attempt also passes its [`ClearState`] and the conversation the bridge
+/// serves until the attempt switches (#4934): the option loops drop the
+/// abandoned frames those record, through the same late-answer handling the
+/// wait and drain loops use.
 #[allow(clippy::too_many_arguments)]
 async fn apply_session_options(
     input: &mut (impl AsyncWrite + Unpin),
@@ -265,7 +272,9 @@ async fn apply_session_options(
     conversation: &str,
     model: Option<&str>,
     capture: &Capture,
-    exchange: &OptionExchange<'_>,
+    exchange: &OptionExchange,
+    mut state: Option<&mut ClearState>,
+    served: &str,
 ) -> Result<Session, CliError> {
     if let Some(model) = model {
         let initial = select_option(session, "model").ok_or_else(model_unverified)?;
@@ -278,6 +287,8 @@ async fn apply_session_options(
                 model,
                 capture,
                 exchange,
+                state.as_deref_mut(),
+                served,
             )
             .await?;
             if !echo_confirms_family(&applied, initial, model) {
@@ -299,6 +310,8 @@ async fn apply_session_options(
             initial,
             capture,
             exchange,
+            state,
+            served,
         )
         .await?
     {
@@ -370,7 +383,9 @@ async fn select_mode(
     mode: &str,
     initial: Option<&str>,
     capture: &Capture,
-    exchange: &OptionExchange<'_>,
+    exchange: &OptionExchange,
+    mut state: Option<&mut ClearState>,
+    served: &str,
 ) -> Result<bool, CliError> {
     let id = exchange.mode_id;
     write_request(
@@ -388,13 +403,13 @@ async fn select_mode(
         let mut confirmed = initial == Some(mode);
         while !(acknowledged && confirmed) {
             let message = provider_frame(output).await?.message;
-            if exchange
-                .abandoned
-                .is_some_and(|abandoned| abandoned.abandons(&message))
+            if let Some(state) = state.as_deref_mut()
+                && state.abandons(&message, &[served, conversation])
             {
                 // An abandoned attempt's late frames never answer this
-                // exchange and never name this session; drop them before
-                // the mode checks below.
+                // exchange and never name this session; record what such
+                // an answer names and drop it before the mode checks below.
+                state.handle_late_answer(&message, &[served, conversation]);
                 continue;
             }
             if message.get("method").is_some() {
@@ -518,6 +533,7 @@ fn authentication_required(error: &Value) -> bool {
 /// non-error result confirms the set without requiring an echo of the concrete
 /// id, because agy 1.5.30 echoes the id's family instead (#4757). Unlike
 /// [`request`], this keeps the error frame instead of treating it as invalid.
+#[allow(clippy::too_many_arguments)]
 async fn set_model_option(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
@@ -525,7 +541,9 @@ async fn set_model_option(
     conversation: &str,
     model: &str,
     capture: &Capture,
-    exchange: &OptionExchange<'_>,
+    exchange: &OptionExchange,
+    mut state: Option<&mut ClearState>,
+    served: &str,
 ) -> Result<Value, CliError> {
     let id = exchange.model_id;
     write_request(
@@ -544,13 +562,13 @@ async fn set_model_option(
         .fetch_or(MODEL_OPTION_PENDING, Ordering::Relaxed);
     loop {
         let mut message = provider_frame(output).await?.message;
-        if exchange
-            .abandoned
-            .is_some_and(|abandoned| abandoned.abandons(&message))
+        if let Some(state) = state.as_deref_mut()
+            && state.abandons(&message, &[served, conversation])
         {
             // An abandoned attempt's late frames never answer this exchange
-            // and never name this session; drop them before the frame
-            // checks below.
+            // and never name this session; record what such an answer names
+            // and drop it before the frame checks below.
+            state.handle_late_answer(&message, &[served, conversation]);
             continue;
         }
         if message.get("method").is_some() {
@@ -860,39 +878,18 @@ pub(super) async fn drain(
         match event {
             Event::Frame(frame) => {
                 let message = frame.message;
-                if clear_state.abandons(&message) {
+                if clear_state.abandons(&message, &[current_conversation.as_str()]) {
                     // The provider answered a request of an abandoned
                     // attempt, or pushed an update for a conversation that
                     // attempt created and the bridge never took over: a
-                    // refused clear's late frames. A session/new answer also
-                    // names the conversation its attempt created; remember
-                    // it so the conversation's later updates are dropped
-                    // too. The recorded conversation and the tracker stay as
-                    // they are. The frames never reach the mode checks or
-                    // the tracker below, which close admission on anything
-                    // they cannot attribute.
-                    if message.get("method").is_none() {
-                        // A later attempt may have been handed the same
-                        // conversation id: a live conversation's frames are
-                        // current, never abandoned.
-                        if let Some(created) = message["result"]["sessionId"].as_str()
-                            && created != current_conversation
-                        {
-                            clear_state.abandon_conversation(created);
-                        }
-                        if let Some(id) = message["id"].as_u64()
-                            && id >= CLEAR_REQUEST
-                        {
-                            if (id - CLEAR_REQUEST).is_multiple_of(CLEAR_REQUEST_SPAN) {
-                                // The answer of a block's session/new
-                                // request: the attempt wrote no option
-                                // requests, so its whole block is quiet.
-                                clear_state.retire_block(id);
-                            } else {
-                                clear_state.stale_request_ids.retain(|stale| *stale != id);
-                            }
-                        }
-                    }
+                    // refused clear's late frames. The shared handler
+                    // records what a late answer names — the conversation,
+                    // so its later updates are dropped too, and the freed
+                    // request block. The recorded conversation and the
+                    // tracker stay as they are. The frames never reach the
+                    // mode checks or the tracker below, which close
+                    // admission on anything they cannot attribute.
+                    clear_state.handle_late_answer(&message, &[current_conversation.as_str()]);
                     tokio::task::yield_now().await;
                     continue;
                 }
@@ -1027,11 +1024,18 @@ const CLEAR_REQUEST_SPAN: u64 = 3;
 /// records its ids and, once it learned one, the conversation it created as
 /// abandoned. [`ClearState::abandons`] tells the drain loop and a running
 /// attempt which frames belong to an abandoned attempt, so they are dropped
-/// before the mode checks and the tracker.
+/// before the mode checks and the tracker; every loop that drops them shares
+/// [`ClearState::handle_late_answer`], so a late answer recorded by one loop
+/// is never re-read as current by another.
 #[derive(Default)]
 struct ClearState {
     stale_request_ids: Vec<u64>,
     abandoned_conversations: Vec<String>,
+    /// Failed attempts whose `session/new` request is still unanswered:
+    /// until such an answer arrives, the conversation it names is unknown,
+    /// so updates naming any conversation other than the served one are
+    /// dropped as well (#4934).
+    unanswered_session_news: u32,
 }
 
 impl ClearState {
@@ -1056,21 +1060,66 @@ impl ClearState {
     }
 
     /// True when the frame belongs to an abandoned attempt: a response to a
-    /// request the attempt issued, or any frame naming a conversation the
-    /// attempt created and the bridge never took over.
-    fn abandons(&self, message: &Value) -> bool {
+    /// request the attempt issued, any frame naming a conversation the
+    /// attempt created and the bridge never took over, or — while an
+    /// abandoned `session/new` is still unanswered — any update naming a
+    /// conversation other than the live ones, whose ids the attempt has not
+    /// revealed yet.
+    fn abandons(&self, message: &Value, live: &[&str]) -> bool {
         if message.get("method").is_some() {
-            return message["params"]["sessionId"]
-                .as_str()
-                .is_some_and(|session| {
+            return match message["params"]["sessionId"].as_str() {
+                Some(session) => {
                     self.abandoned_conversations
                         .iter()
                         .any(|abandoned| abandoned == session)
-                });
+                        || (self.unanswered_session_news > 0 && !live.contains(&session))
+                }
+                None => false,
+            };
         }
         message["id"]
             .as_u64()
             .is_some_and(|id| self.stale_request_ids.contains(&id))
+    }
+
+    /// An abandoned attempt's `session/new` request is still unanswered:
+    /// until its late answer arrives, [`ClearState::abandons`] drops updates
+    /// naming any conversation other than the served one.
+    fn note_unanswered_session_new(&mut self) {
+        self.unanswered_session_news = self.unanswered_session_news.saturating_add(1);
+    }
+
+    /// Record what a late answer of an abandoned attempt names, so the
+    /// conversation's later updates are dropped too, the attempt's outstanding
+    /// `session/new` count settles, and the answered request's id block is
+    /// freed for a later attempt. Every loop that drops an abandoned
+    /// attempt's frames shares this handler (#4934).
+    fn handle_late_answer(&mut self, message: &Value, live: &[&str]) {
+        if message.get("method").is_some() {
+            // An update names a conversation already recorded, or none the
+            // attempt could have created; there is nothing to learn.
+            return;
+        }
+        if let Some(created) = message["result"]["sessionId"].as_str()
+            && !live.contains(&created)
+        {
+            // A later attempt may have been handed the same conversation id:
+            // a live conversation's frames are current, never abandoned.
+            self.abandon_conversation(created);
+        }
+        if let Some(id) = message["id"].as_u64()
+            && id >= CLEAR_REQUEST
+        {
+            if (id - CLEAR_REQUEST).is_multiple_of(CLEAR_REQUEST_SPAN) {
+                // The answer of a block's session/new request: the attempt
+                // wrote no option requests, so its whole block is quiet and
+                // the conversation it owes the bridge has arrived.
+                self.unanswered_session_news = self.unanswered_session_news.saturating_sub(1);
+                self.retire_block(id);
+            } else {
+                self.stale_request_ids.retain(|stale| *stale != id);
+            }
+        }
     }
 
     /// Record a failed attempt: the ids of the requests it wrote but did
@@ -1118,12 +1167,12 @@ impl ClearState {
     }
 }
 
-/// The request ids one option exchange uses and, for a clear attempt, the
-/// abandoned-attempt record its frames are filtered against (#4934).
-struct OptionExchange<'a> {
+/// The request ids one option exchange uses (#4934). A clear attempt keeps
+/// the exchange outside the future its bound drops, so the pending bits
+/// survive a timeout and name exactly the requests to abandon.
+struct OptionExchange {
     model_id: u64,
     mode_id: u64,
-    abandoned: Option<&'a ClearState>,
     /// Bits of the option requests written but not yet answered: a failed
     /// attempt abandons exactly these ids, so no answered or unsent id is
     /// held and every block retires once its late answers arrive. The
@@ -1147,10 +1196,9 @@ const SETUP_MODE_OPTION_ID: u64 = 5;
 /// abandoned, so its frames are never filtered. A `static` because the
 /// pending bits need interior mutability; the setup path never reads
 /// them, and one connection runs at most one setup exchange.
-static SETUP_EXCHANGE: OptionExchange<'static> = OptionExchange {
+static SETUP_EXCHANGE: OptionExchange = OptionExchange {
     model_id: SETUP_MODEL_OPTION_ID,
     mode_id: SETUP_MODE_OPTION_ID,
-    abandoned: None,
     pending: AtomicU8::new(0),
 };
 
@@ -1192,6 +1240,10 @@ async fn run_clear(
     let Some(request_ids) = state.take_attempt() else {
         return Err(ClearRefusal::Unavailable);
     };
+    // The conversation the bridge serves until this attempt switches: an
+    // abandoned attempt's updates naming any other conversation are dropped
+    // while its session/new answer is outstanding (#4934).
+    let served = conversation.get();
     let cleared = match new_conversation(
         input,
         frames,
@@ -1200,6 +1252,7 @@ async fn run_clear(
         policy,
         capture,
         request_ids,
+        served.as_str(),
         state,
     )
     .await
@@ -1243,7 +1296,8 @@ fn refusal_for(error: &CliError) -> ClearRefusal {
 /// drain loop's own reads. A failed attempt records its request ids and the
 /// conversation it created as abandoned, so its late frames — the answers
 /// and the updates alike — are dropped instead of reaching the mode checks
-/// or the tracker.
+/// or the tracker. `served` is the conversation the bridge serves until
+/// this attempt switches.
 #[allow(clippy::too_many_arguments)]
 async fn new_conversation(
     input: &mut (impl AsyncWrite + Unpin),
@@ -1253,6 +1307,7 @@ async fn new_conversation(
     policy: &Policy,
     capture: &Capture,
     request_ids: [u64; 3],
+    served: &str,
     state: &mut ClearState,
 ) -> Result<Cleared, CliError> {
     // The conversation this attempt created, learned before its options are
@@ -1267,7 +1322,14 @@ async fn new_conversation(
     // requests of an attempt whose session/new answer never arrived).
     let mut waiting = false;
     let mut exchanging = false;
-    let mut pending_options = 0u8;
+    // The exchange outlives the timed future: when the bound expires the
+    // future is dropped mid-exchange, and its pending bits are the only
+    // record of the option requests written but unanswered (#4934).
+    let exchange = OptionExchange {
+        model_id: request_ids[1],
+        mode_id: request_ids[2],
+        pending: AtomicU8::new(0),
+    };
     let outcome = tokio::time::timeout(RELOAD_TIMEOUT, async {
         // A frame the interrupted select left partial must complete before
         // the option exchange reads the stream through a fresh reader.
@@ -1285,11 +1347,13 @@ async fn new_conversation(
         waiting = true;
         let result = loop {
             let mut message = frames.receive(None).await?.message;
-            if state.abandons(&message) {
+            if state.abandons(&message, &[served]) {
                 // A refused earlier attempt answers late, or pushes an
                 // update for a conversation the bridge never took over;
-                // drop the frame and keep waiting for this attempt's own
-                // exchange.
+                // record what a late answer names — the conversation and
+                // the freed request block — and drop the frame, keeping
+                // this attempt's wait for its own exchange.
+                state.handle_late_answer(&message, &[served]);
                 continue;
             }
             if message.get("method").is_some() {
@@ -1323,15 +1387,9 @@ async fn new_conversation(
         // current, not abandoned.
         state.revive(conversation);
         created = Some(conversation.to_string());
-        let exchange = OptionExchange {
-            model_id: request_ids[1],
-            mode_id: request_ids[2],
-            abandoned: Some(state),
-            pending: AtomicU8::new(0),
-        };
         // The option requests may be answered late even when this fails.
         exchanging = true;
-        let session = match apply_session_options(
+        let session = apply_session_options(
             input,
             &mut frames.output,
             policy,
@@ -1340,17 +1398,10 @@ async fn new_conversation(
             model,
             capture,
             &exchange,
+            Some(&mut *state),
+            served,
         )
-        .await
-        {
-            Ok(session) => session,
-            Err(error) => {
-                // Carry the exchange's written-but-unanswered bits out:
-                // the exchange is gone when the failure is recorded.
-                pending_options = exchange.pending.load(Ordering::Relaxed);
-                return Err(error);
-            }
-        };
+        .await?;
         Ok(Cleared {
             conversation_id: conversation.into(),
             model: session.model,
@@ -1365,16 +1416,21 @@ async fn new_conversation(
         if waiting {
             // Only the session/new request was written; the option requests
             // were never sent, so nothing else of this attempt can arrive.
+            // Until its late answer lands, updates naming any conversation
+            // other than the served one belong to no live attempt.
+            state.note_unanswered_session_new();
             state.abandon(&[request_ids[0]], None);
         } else if exchanging {
             // The session/new answer arrived; the option requests the
             // exchange wrote but did not get answered may still be answered
-            // late, together with updates for the conversation.
+            // late, together with updates for the conversation. The exchange
+            // outlived the failed future, so its pending bits are read here.
+            let pending = exchange.pending.load(Ordering::Relaxed);
             let mut option_ids = Vec::with_capacity(2);
-            if pending_options & MODEL_OPTION_PENDING != 0 {
+            if pending & MODEL_OPTION_PENDING != 0 {
                 option_ids.push(request_ids[1]);
             }
-            if pending_options & MODE_OPTION_PENDING != 0 {
+            if pending & MODE_OPTION_PENDING != 0 {
                 option_ids.push(request_ids[2]);
             }
             state.abandon(&option_ids, created.as_deref());
