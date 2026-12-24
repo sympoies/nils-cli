@@ -239,10 +239,55 @@ proven idle. An interrupt accepted for the original turn suppresses
 recovery. An interrupt during reload lets setup finish and suppresses the
 continuation prompt. Once sent, the continuation uses normal cancellation.
 
-An outstanding ACP tool call keeps input admission closed even when the
-matched expiry is recorded. A command needs a correlated terminal tool
-update with an integer `rawOutput.exit_code` to establish process exit.
-The bridge tracks unconfirmed commands across turns on the current worker.
+A matched expiry with an outstanding ACP tool call never continues
+automatically and never replays a prompt. The bridge records the failed turn
+and then needs a new worker. A tool update that arrives after a matched
+expiry, also while a recovery is pending, leads to the same state. This state
+is not idle: shell reservations and interrupts are refused as unavailable.
+The next guarded send or mailbox wake asks the bridge to replace the worker
+before it claims its idempotency key:
+
+- With a strictly newer login that has more than 30 seconds remaining, the
+  bridge reloads as above and becomes idle. The send then claims its key and
+  writes its prompt once. An unchanged login
+  does not qualify, because agy rejects a login minutes before its recorded
+  expiry.
+- Without one the sender gets `agy-login-expired`. Nothing is written, and the
+  key stays free, so the same send or wake works once the login arrives.
+- If the old worker is not proved to have ended, or a late frame is only
+  partly received, the sender gets `agy-worker-unsettled` before any write.
+  The message was not sent and its key stays free, so a retry is safe
+  (`safe_to_retry: true`). The next send or wake checks again, and the state clears
+  when the old worker has exited and its commands have ended. If it persists,
+  a verified stop and a managed resume clear it.
+
+A command that the failed worker had started does not survive the
+replacement. Work it had already done stays done. Before `session/close` the
+bridge records the processes below each direct child of the agy front process
+with their start times. After the new worker has loaded, the direct child
+that exited is the closed worker. The bridge then kills only the processes
+whose descent from it is proved: two process lists agree on every parent, and
+the start time matches again at the kill. This includes background processes
+that the worker still owned. Nothing is selected by name or command line.
+The bridge kills nothing and refuses the send if no direct child has exited
+after one second, if two exited children left processes, or if a descent is
+not proved. Other direct children are left alone, because they can be helpers
+of the front process. A process that had detached from the worker before the
+record was made is not tracked. Whether agy itself ends such a command is
+unmeasured.
+
+Late updates for these old tool calls are ignored after the replacement. They
+neither close input nor confirm the new prompt. A `tool_call` that starts a
+call under an old ID counts for the new worker. A stray response, a
+permission request outside a turn, or an update for another session still
+closes input for good. So does an open tool call or late work after any other
+terminal response. A session without an access-only login has no replaceable
+worker, so it also closes.
+
+Automatic continuation has a further condition. A command needs a
+correlated terminal tool update with an integer `rawOutput.exit_code` to
+establish process exit. The bridge tracks unconfirmed commands across turns
+on the current worker.
 Missing exit evidence or exhausted tracking capacity suppresses automatic
 replacement. After an otherwise idle turn, a later guarded send or mailbox
 wake can still replace the worker through the ordinary idle path. How

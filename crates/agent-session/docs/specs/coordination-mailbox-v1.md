@@ -522,7 +522,8 @@ contains only `state`, `reason` and nullable `detail` for a matching
 notification. Suppressed mail has no wake. A blocked operation reports
 `recipient-coordination-not-quiescent` and a condition such as
 `active-operation`. A pre-write bridge refusal reports `provider-not-ready`
-with `agy-bridge-unavailable` or `agy-login-expired`. After external login
+with `agy-bridge-unavailable`, `agy-login-expired` or
+`agy-worker-unsettled`. After external login
 renewal the queued generation can wake the same conversation.
 
 A terminal response with no agent work, including an executor login error alone,

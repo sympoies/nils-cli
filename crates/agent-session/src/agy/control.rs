@@ -95,6 +95,11 @@ pub(super) enum Request {
         binding: Binding,
         conversation_id: Option<String>,
     },
+    /// Replace a worker whose login expired, before a send claims its key.
+    ReplaceWorker {
+        binding: Binding,
+        conversation_id: Option<String>,
+    },
     Send {
         binding: Binding,
         conversation_id: Option<String>,
@@ -245,7 +250,7 @@ pub(super) fn check_process_group(
 
 /// Read the birth identity as well as the numeric PID so a replacement
 /// process cannot satisfy the binding or prevent verified teardown.
-fn process_identity(
+pub(super) fn process_identity(
     pid: libc::pid_t,
 ) -> Result<Option<TmuxProcessIdentity>, SessionTerminationFailure> {
     #[cfg(target_os = "linux")]
@@ -546,6 +551,10 @@ async fn answer_inner(
         binding,
         conversation_id,
     }
+    | Request::ReplaceWorker {
+        binding,
+        conversation_id,
+    }
     | Request::ReserveShell {
         binding,
         conversation_id,
@@ -586,7 +595,7 @@ async fn answer_inner(
         (false, Request::Interrupt { .. }) => Response::Refused {
             refusal: Refusal::TargetChanged,
         },
-        (false, Request::Send { .. }) => Response::SendRefused {
+        (false, Request::Send { .. } | Request::ReplaceWorker { .. }) => Response::SendRefused {
             refusal: SendRefusal::TargetChanged,
         },
         (true, Request::Inspect { .. }) => Response::Ready {
@@ -599,6 +608,7 @@ async fn answer_inner(
             .map_or(Response::Readiness { view: View::Closed }, |view| {
                 Response::Readiness { view: *view }
             }),
+        (true, Request::ReplaceWorker { .. }) => replace_worker(control).await,
         (true, Request::Send { text, wait_ms, .. }) => {
             let (finished, wait) = oneshot::channel();
             send_finished = Some(finished);
@@ -626,7 +636,7 @@ async fn interrupt_active(control: &Control) -> Response {
             };
         }
         Ok(View::Active) => {}
-        Ok(View::Closed) | Err(_) => {
+        Ok(View::NeedsWorker | View::Closed) | Err(_) => {
             return Response::Refused {
                 refusal: Refusal::Unavailable,
             };
@@ -653,6 +663,30 @@ async fn interrupt_active(control: &Control) -> Response {
     }
 }
 
+/// Let the bridge loop replace the worker. No prompt is written either way.
+async fn replace_worker(control: &Control) -> Response {
+    let refused = |refusal| Response::SendRefused { refusal };
+    let ready = Response::Readiness { view: View::Idle };
+    match control.view.lock().map(|view| *view) {
+        Ok(View::NeedsWorker) => {}
+        Ok(View::Idle) => return ready,
+        Ok(View::Active | View::Reserved) => return refused(SendRefusal::Busy),
+        Ok(View::Closed) | Err(_) => return refused(SendRefusal::Unavailable),
+    }
+    let (reply, wait) = oneshot::channel();
+    if let Err(error) = control.commands.try_send(Command::ReplaceWorker(reply)) {
+        return refused(match error {
+            mpsc::error::TrySendError::Full(_) => SendRefusal::Busy,
+            mpsc::error::TrySendError::Closed(_) => SendRefusal::Unavailable,
+        });
+    }
+    match wait.await {
+        Ok(Ok(())) => ready,
+        Ok(Err(refusal)) => refused(refusal),
+        Err(_) => refused(SendRefusal::Unavailable),
+    }
+}
+
 /// Hand the prompt to the bridge loop, which alone writes to the child, and
 /// wait for provider evidence attributable to it.
 async fn send_prompt(
@@ -664,7 +698,9 @@ async fn send_prompt(
     let refused = |refusal| Response::SendRefused { refusal };
     match control.view.lock().map(|view| *view) {
         Ok(View::Idle) => {}
-        Ok(View::Active | View::Reserved) => return refused(SendRefusal::Busy),
+        Ok(View::Active | View::Reserved | View::NeedsWorker) => {
+            return refused(SendRefusal::Busy);
+        }
         Ok(View::Closed) | Err(_) => return refused(SendRefusal::Unavailable),
     }
     let (reply, wait) = oneshot::channel();

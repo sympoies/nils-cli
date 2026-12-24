@@ -800,6 +800,10 @@ pub(super) async fn drain(
                     }
                 }
                 turns.observe(&message);
+                if turns.needs_worker() && login.is_none() {
+                    // Without an access-only login no worker can be replaced.
+                    turns.close();
+                }
                 if turns.recovering() {
                     recovery::resume(
                         input,
@@ -853,6 +857,33 @@ pub(super) async fn drain(
                 turns
                     .send(input, conversation, &text, reply, finished)
                     .await?;
+            }
+            Event::Command(super::turn::Command::ReplaceWorker(reply)) => {
+                let result = match login.as_mut() {
+                    Some(login) if turns.needs_worker() => {
+                        login
+                            .replace(input, frames, conversation, policy, capture)
+                            .await
+                    }
+                    _ => Ok(()),
+                };
+                let refusal = match result {
+                    Ok(()) => {
+                        turns.worker_reloaded();
+                        None
+                    }
+                    Err(error) => match error.code() {
+                        "agy-login-expired" => Some(super::SendRefusal::LoginExpired),
+                        "agy-worker-unsettled" => Some(super::SendRefusal::WorkerUnsettled),
+                        _ => {
+                            // The listener ends with the bridge, which the
+                            // sender reads as unavailable.
+                            turns.close();
+                            return Err(error);
+                        }
+                    },
+                };
+                let _ = reply.send(refusal.map_or(Ok(()), Err));
             }
             Event::Command(super::turn::Command::Interrupt(reply)) => {
                 turns.interrupt(input, conversation, reply).await?;

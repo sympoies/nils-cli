@@ -47,8 +47,19 @@ gate() {
   exit 14
 }
 
+# The worker owns the command, but killing the worker does not end it.
+# The helper belongs to the front process and stays with it.
+ticker='while :; do echo tick >> "$0"; sleep 0.05; done'
+start_worker() {
+  sh -c "$ticker" helper-ticks > /dev/null &
+  sh -c 'sh -c "$1" command-ticks & wait' worker "$ticker" > /dev/null &
+  worker=$!
+  echo "$worker" > worker-pid
+}
+
 prompt=0
 failed=no
+worker=
 while IFS= read -r line; do
   method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -63,6 +74,7 @@ while IFS= read -r line; do
     session/close)
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
       if [ -e hold-reload ]; then gate reload; fi
+      if [ -n "$worker" ] && [ ! -e worker-lingers ]; then kill -9 "$worker"; worker=; fi
       response '' ;;
     session/load)
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
@@ -98,6 +110,7 @@ while IFS= read -r line; do
         fi
         if [ -e complete-command ]; then tool finished; fi
         if [ -e unconfirmed-command ]; then tool unconfirmed; fi
+        if [ -e live-command ]; then start_worker; fi
         if [ -e open-tool ]; then tool open; fi
         if [ -e newer-login ]; then mv newer-login "$login"; fi
         if [ -e quoted-answer ]; then
@@ -109,7 +122,21 @@ while IFS= read -r line; do
         else
           answer "$expiry"
           failed=yes
+          if [ -e late-update ]; then
+            response '"stopReason":"end_turn"'
+            tool open
+            continue
+          fi
         fi
+      fi
+      if [ "$prompt" -eq 1 ] && [ -e half-update ]; then
+        # The next frame of the old worker arrives in two parts.
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n{"jsonrpc":"2.0",' "$id"
+        (
+          while [ ! -e half-release ]; do sleep 0.025; done
+          printf '"method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"tool_call_update","toolCallId":"command-1","status":"completed"}}}\n' "$sid"
+        ) &
+        continue
       fi
       response '"stopReason":"end_turn"' ;;
   esac
@@ -347,19 +374,192 @@ fn a_second_expiry_ends_the_continuation_chain() {
 }
 
 #[test]
-fn open_tool_keeps_input_closed_without_reloading() {
+fn open_tool_expiry_does_not_reload_without_input() {
     let h = start(&["open-tool"], Some("2099-01-01T00:00:00Z"));
     h.wait_file("prompts");
-    wait_for_admission(&h, Readiness::Unobservable);
-    assert_eq!(prompts(&h).len(), 1);
-    assert!(!methods(&h).iter().any(|method| method == "session/close"));
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut state = h.turn_state(ID);
-    while state["last_turn"].is_null() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(25));
-        state = h.turn_state(ID);
+    wait_for_admission(&h, Readiness::NeedsWorker);
+    wait_open_tool_expiry(&h);
+}
+
+/// The failed turn is recorded, and nothing may treat the session as idle.
+fn wait_open_tool_expiry(h: &Harness) {
+    wait_projected(h, 2);
+    assert_eq!(
+        h.turn_state(ID)["last_turn"]["provider_failure_kind"],
+        EXPIRED
+    );
+    assert_ne!(readiness(&h.context, &record(h)), Readiness::Idle);
+    assert_eq!(prompts(h).len(), 1);
+    assert!(!methods(h).iter().any(|method| method == "session/close"));
+}
+
+fn assert_one_prompt_on_a_replaced_worker(h: &Harness) -> Value {
+    let frames = prompt_frames_after_turn(h);
+    assert_eq!(frames.len(), 2, "the launch and the new prompt only");
+    assert!(methods(h).ends_with(&[
+        "session/close".into(),
+        "session/load".into(),
+        "session/set_mode".into(),
+        "session/prompt".into()
+    ]));
+    frames[1]["params"]["prompt"][0]["text"].clone()
+}
+
+#[test]
+fn open_tool_expiry_takes_the_next_send_on_a_replaced_worker() {
+    let h = start(&["open-tool"], Some("2099-01-01T00:00:00Z"));
+    wait_open_tool_expiry(&h);
+    let sent = send_tests::send(&h, ID, "next guarded send", &[]);
+    assert_eq!(sent.err().map(|error| error.code().to_owned()), None);
+    assert_eq!(
+        assert_one_prompt_on_a_replaced_worker(&h),
+        "next guarded send"
+    );
+}
+
+#[test]
+fn open_tool_expiry_takes_a_queued_wake_once() {
+    let h = start(&["open-tool"], None);
+    wait_open_tool_expiry(&h);
+    let candidate = wake_tests::queue_wake(&h, ID);
+    // A refused wake keeps its only key for the login that arrives later.
+    assert_eq!(
+        wake::attempt(&h.context, &h.tmux.0, &record(&h), &candidate, 0),
+        wake::Outcome::Deferred
+    );
+    let queued = crate::coordination::pending_notifications(&h.context).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].generation, candidate.generation);
+    wait_open_tool_expiry(&h);
+    login(
+        &h.home()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token"),
+        "2099-01-01T00:00:00Z",
+    );
+    assert_eq!(
+        wake_tests::wake(&h, ID, &candidate),
+        wake::Outcome::Submitted
+    );
+    assert_one_prompt_on_a_replaced_worker(&h);
+    assert_eq!(
+        wake_tests::wake(&h, ID, &candidate),
+        wake::Outcome::Deferred
+    );
+    assert_eq!(prompts(&h).len(), 2);
+}
+
+#[test]
+fn open_tool_expiry_refuses_input_until_a_newer_login_arrives() {
+    let h = start(&["open-tool"], None);
+    let file = h
+        .home()
+        .join(".gemini/antigravity-cli/antigravity-oauth-token");
+    let key = ["--idempotency-key", "after-expiry"];
+    wait_open_tool_expiry(&h);
+    // agy rejects its login minutes before the recorded expiry, so the
+    // unchanged login still looks usable. An older one is no renewal either.
+    for expiry in [None, Some("2096-01-01T00:00:00Z")] {
+        if let Some(expiry) = expiry {
+            login(&file, expiry);
+        }
+        let error = send_tests::send(&h, ID, "waiting send", &key).unwrap_err();
+        assert_eq!(error.code(), "agy-login-expired");
+        assert_eq!(error.details().unwrap()["dispatched"], false);
+        assert_eq!(error.details().unwrap()["safe_to_retry"], true);
+        wait_open_tool_expiry(&h);
     }
-    assert_eq!(state["last_turn"]["provider_failure_kind"], EXPIRED);
+    login(&file, "2099-01-01T00:00:00Z");
+    send_tests::send(&h, ID, "waiting send", &key).unwrap();
+    assert_eq!(assert_one_prompt_on_a_replaced_worker(&h), "waiting send");
+}
+
+#[test]
+fn late_tool_work_after_an_expiry_takes_the_next_send_on_a_replaced_worker() {
+    let h = start(&["late-update"], None);
+    wait_projected(&h, 2);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while readiness(&h.context, &record(&h)) == Readiness::Idle {
+        assert!(Instant::now() < deadline, "the late update never arrived");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    wait_open_tool_expiry(&h);
+    login(
+        &h.home()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token"),
+        "2099-01-01T00:00:00Z",
+    );
+    let sent = send_tests::send(&h, ID, "next guarded send", &[]);
+    assert_eq!(sent.err().map(|error| error.code().to_owned()), None);
+    assert_one_prompt_on_a_replaced_worker(&h);
+}
+
+#[test]
+fn a_worker_that_has_not_ended_keeps_input_refused_without_a_kill() {
+    let h = start(
+        &["open-tool", "live-command", "worker-lingers"],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    h.wait_file("command-ticks");
+    wait_open_tool_expiry(&h);
+    let error = send_tests::send(&h, ID, "next guarded send", &[]).unwrap_err();
+    assert_eq!(error.code(), "agy-worker-unsettled");
+    assert_eq!(error.details().unwrap()["dispatched"], false);
+    assert_eq!(prompts(&h).len(), 1);
+    assert_ne!(readiness(&h.context, &record(&h)), Readiness::Idle);
+    let ticks = || fs::metadata(h.root.join("command-ticks")).unwrap().len();
+    let before = ticks();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(ticks() > before, "an unproved process was killed");
+
+    let worker = fs::read_to_string(h.root.join("worker-pid")).unwrap();
+    // SAFETY: kill takes no pointers. The fixture's worker still runs.
+    unsafe { libc::kill(worker.trim().parse().unwrap(), libc::SIGKILL) };
+    send_tests::send(&h, ID, "next guarded send", &[]).unwrap();
+    let after = ticks();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(ticks(), after, "the old command still runs");
+    // The second send finds the new worker already loaded.
+    assert_one_prompt_on_a_replaced_worker(&h);
+    let methods = methods(&h);
+    let closes = methods.iter().filter(|method| *method == "session/close");
+    assert_eq!(closes.count(), 1);
+}
+
+#[test]
+fn a_partial_late_frame_defers_the_send_that_replaces_the_worker() {
+    let h = start(&["open-tool", "half-update"], Some("2099-01-01T00:00:00Z"));
+    wait_open_tool_expiry(&h);
+    let error = send_tests::send(&h, ID, "next guarded send", &[]).unwrap_err();
+    assert_eq!(error.code(), "agy-worker-unsettled");
+    assert_eq!(error.details().unwrap()["dispatched"], false);
+    wait_open_tool_expiry(&h);
+    h.touch("half-release");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Err(error) = send_tests::send(&h, ID, "next guarded send", &[]) {
+        assert_eq!(error.code(), "agy-worker-unsettled");
+        assert!(Instant::now() < deadline, "the late frame never settled");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_one_prompt_on_a_replaced_worker(&h);
+}
+
+#[test]
+fn a_replaced_worker_leaves_no_running_command() {
+    let h = start(&["open-tool", "live-command"], Some("2099-01-01T00:00:00Z"));
+    h.wait_file("command-ticks");
+    wait_open_tool_expiry(&h);
+    let ticks = |name: &str| fs::metadata(h.root.join(name)).unwrap().len();
+    let sent = send_tests::send(&h, ID, "next guarded send", &[]);
+    assert_eq!(sent.err().map(|error| error.code().to_owned()), None);
+    let (command, helper) = (ticks("command-ticks"), ticks("helper-ticks"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        ticks("command-ticks"),
+        command,
+        "the old command still runs"
+    );
+    assert!(ticks("helper-ticks") > helper, "the front lost its helper");
+    assert_one_prompt_on_a_replaced_worker(&h);
 }
 
 #[test]

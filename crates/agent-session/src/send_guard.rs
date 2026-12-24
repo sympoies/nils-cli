@@ -550,7 +550,9 @@ impl Admission<'_> {
         if crate::agy::is_ours(self.record) {
             return match crate::agy::readiness(self.context, self.record) {
                 crate::agy::Readiness::Idle => Ok(()),
-                crate::agy::Readiness::Busy => {
+                // The send replaces the worker between admission and its claim.
+                crate::agy::Readiness::NeedsWorker if stage == "admission" => Ok(()),
+                crate::agy::Readiness::Busy | crate::agy::Readiness::NeedsWorker => {
                     Err(self.refusal("send-session-not-idle", "session is working", "idle", stage))
                 }
                 crate::agy::Readiness::Unobservable => Err(self.refusal(
