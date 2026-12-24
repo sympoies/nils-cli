@@ -799,9 +799,10 @@ This is a known-pattern text check, not a shell parser or proof of portability:
 it does not follow generated/dynamically assembled commands or indirect test
 module imports. Real macOS release validation remains required.
 
-`bash scripts/ci/nils-cli-checks-entrypoint.sh` includes the checks below. The
-`run` lines in `scripts/ci/nils-cli-verification.sh` are authoritative for the
-complete list and its order.
+`bash scripts/ci/nils-cli-checks-entrypoint.sh` includes the checks below. It
+first runs `test-shell-portability-audit.py` and `fixture-isolation-audit.py`
+itself, then `scripts/ci/nils-cli-verification.sh`, whose `run` lines give the
+rest of the list and its order.
 
 - `python3 scripts/ci/fixture-isolation-audit.py` and
   `python3 scripts/ci/tests/fixture-isolation-audit.test.py`
