@@ -37,6 +37,12 @@ tool() {
       update '"sessionUpdate":"tool_call_update","toolCallId":"command-1","status":"completed","rawOutput":{"exit_code":0}' ;;
   esac
 }
+# The marker tells a test that the failure reached the bridge's pipe. It must
+# not need another child of the front process, which would look like a worker.
+end_failed_turn() {
+  response '"stopReason":"end_turn"'
+  : > expiry-answer
+}
 late_call() {
   update '"sessionUpdate":"tool_call_update","toolCallId":"late-1","kind":"execute","status":"in_progress"'
 }
@@ -159,11 +165,8 @@ while IFS= read -r line; do
           if [ -e delayed-login ]; then
             ( sleep 0.3; mv late-login "$login" ) &
           fi
-          # The end_turn response is written right after this branch, so the
-          # marker tells a test its failure frame reached the bridge's pipe.
-          ( sleep 0.2; : > expiry-answer ) &
           if [ -e late-update ]; then
-            response '"stopReason":"end_turn"'
+            end_failed_turn
             tool open
             continue
           fi
@@ -172,13 +175,14 @@ while IFS= read -r line; do
       if [ "$prompt" -eq 1 ] && [ -e half-update ]; then
         # The next frame of the old worker arrives in two parts.
         printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n{"jsonrpc":"2.0",' "$id"
+        : > expiry-answer
         (
           while [ ! -e half-release ]; do sleep 0.025; done
           printf '"method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"tool_call_update","toolCallId":"command-1","status":"completed"}}}\n' "$sid"
         ) &
         continue
       fi
-      response '"stopReason":"end_turn"' ;;
+      if [ "$failed" = yes ]; then end_failed_turn; else response '"stopReason":"end_turn"'; fi ;;
   esac
 done
 "#;
@@ -857,16 +861,6 @@ fn renew_login(h: &Harness) {
     login(&h.home().join(file), "2099-01-01T00:00:00Z");
 }
 
-/// `agy-worker-unsettled` promises a safe retry. Any other refusal fails.
-fn send_until_settled(h: &Harness) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while let Err(error) = send_tests::send(h, ID, "next guarded send", &[]) {
-        assert_eq!(error.code(), "agy-worker-unsettled");
-        assert!(Instant::now() < deadline, "the old worker never settled");
-        std::thread::sleep(Duration::from_millis(25));
-    }
-}
-
 #[test]
 fn a_partial_late_frame_defers_the_send_that_replaces_the_worker() {
     let h = start(&["open-tool", "half-update"], Some("2099-01-01T00:00:00Z"));
@@ -876,7 +870,12 @@ fn a_partial_late_frame_defers_the_send_that_replaces_the_worker() {
     assert_eq!(error.details().unwrap()["dispatched"], false);
     wait_open_tool_expiry(&h);
     h.touch("half-release");
-    send_until_settled(&h);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Err(error) = send_tests::send(&h, ID, "next guarded send", &[]) {
+        assert_eq!(error.code(), "agy-worker-unsettled");
+        assert!(Instant::now() < deadline, "the late frame never settled");
+        std::thread::sleep(Duration::from_millis(25));
+    }
     assert_one_prompt_on_a_replaced_worker(&h);
 }
 
@@ -895,7 +894,8 @@ fn a_call_reported_while_the_old_worker_exits_does_not_close_the_new_one() {
     );
     h.wait_file("command-ticks");
     wait_open_tool_expiry(&h);
-    send_until_settled(&h);
+    let sent = send_tests::send(&h, ID, "next guarded send", &[]);
+    assert_eq!(sent.err().map(|error| error.code().to_owned()), None);
     assert_one_prompt_on_a_replaced_worker(&h);
     wait_for_admission(&h, Readiness::Idle);
 }

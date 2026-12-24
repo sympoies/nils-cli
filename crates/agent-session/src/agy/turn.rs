@@ -355,9 +355,14 @@ impl Tracker {
         if METADATA_UPDATES.contains(&kind) {
             return None;
         }
-        if matches!(kind, "tool_call" | "tool_call_update")
-            && let Some(id) = text(update, "toolCallId")
-        {
+        let tool = matches!(kind, "tool_call" | "tool_call_update");
+        let id = text(update, "toolCallId").filter(|_| tool);
+        if tool && id.is_none() {
+            // Without an ID the work belongs to no known worker or turn.
+            self.close();
+            return None;
+        }
+        if let Some(id) = id {
             if self.active.is_none() && self.login_expired {
                 self.late_tools([id.to_string()]);
                 return None;
@@ -378,11 +383,7 @@ impl Tracker {
             self.close();
             return None;
         };
-        if matches!(kind, "tool_call" | "tool_call_update") {
-            let Some(id) = text(update, "toolCallId") else {
-                self.close();
-                return None;
-            };
+        if let Some(id) = id {
             let execute = update["kind"] == "execute" || active.open_tools.get(id) == Some(&true);
             let terminal = matches!(text(update, "status"), Some("completed" | "failed"));
             self.command_exits.update(id, update, execute, terminal);
@@ -1056,6 +1057,24 @@ mod tests {
         ));
         assert!(tracker.recovering);
         assert_eq!(*view.lock().unwrap(), View::Active);
+    }
+
+    #[test]
+    fn a_late_tool_update_without_an_id_closes_a_failed_worker() {
+        for open_tool in [false, true] {
+            let (mut tracker, view) = fixture();
+            let (request, _) = tracker.begin().unwrap();
+            if open_tool {
+                tracker.observe(&update("tool_call", json!({"toolCallId":"t1"})));
+            }
+            tracker.observe(&update("agent_message_chunk", json!({"content":{
+                "type":"text", "text":"agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
+            }})));
+            tracker.observe(&response(request, "end_turn")).unwrap();
+            assert_eq!(tracker.recovering, !open_tool);
+            tracker.observe(&update("tool_call", json!({"status":"in_progress"})));
+            assert_eq!(*view.lock().unwrap(), View::Closed, "open: {open_tool}");
+        }
     }
 
     #[test]
