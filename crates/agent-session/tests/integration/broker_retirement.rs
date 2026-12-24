@@ -1,5 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::process::Command;
 
@@ -10,6 +11,27 @@ use crate::cli::{fake_agent, fake_tmux, run, write_resumable_session_record_with
 
 #[test]
 fn operator_retirement_then_resume_preserves_the_provider_conversation() {
+    // Capability recovery stamps the registry; its heartbeat file may be gone.
+    let epoch = jiff::Timestamp::now().as_second() - 1200;
+    retire_then_resume(|registry, _| registry["heartbeat_epoch"] = json!(epoch));
+}
+
+#[test]
+fn operator_retirement_recovers_a_normally_started_session() {
+    retire_then_resume(|registry, heartbeat| {
+        // The registration of a normal start; its beats reach only the file.
+        assert_eq!(registry["state"], "ready");
+        assert_eq!(registry["heartbeat_epoch"], 0);
+        let epoch = jiff::Timestamp::now().as_second() - 1200;
+        fs::create_dir_all(heartbeat.parent().unwrap()).unwrap();
+        fs::write(heartbeat, format!("prior-runtime:{epoch}\n")).unwrap();
+        fs::set_permissions(heartbeat, fs::Permissions::from_mode(0o600)).unwrap();
+    });
+}
+
+/// Retire and resume a stopped runtime whose broker the launch path registered.
+/// `age` receives that broker row and the session's heartbeat path.
+fn retire_then_resume(age: impl FnOnce(&mut Value, &Path)) {
     let tmp = tempfile::tempdir().unwrap();
     let state_dir = tmp.path().join("state");
     let cwd = tmp.path().join("repo");
@@ -60,41 +82,58 @@ fn operator_retirement_then_resume_preserves_the_provider_conversation() {
         host: None,
     };
     let persisted = agent_session::load_session_record(&context, "recoverable").unwrap();
-    let evidence = agent_session::coordination_runtime_evidence(&context, &persisted).unwrap();
-    let registry = state_dir.join("coordination/registry.json");
-    fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    let epoch = jiff::Timestamp::now().as_second() - 1200;
-    fs::write(&registry, serde_json::to_vec(&json!({"schema_version":"agent-session.coordination-registry.v1","brokers":{"recoverable":{"session_id":"recoverable","incarnation":"prior-runtime","generation":1,"state":"ready","capability_digest":"fixture","heartbeat_at":"2026-01-01T00:00:00Z","heartbeat_epoch":epoch,"runtime_identity":identity,"runtime_identity_digest":evidence.identity_digest}}})).unwrap()).unwrap();
-    fs::set_permissions(&registry, fs::Permissions::from_mode(0o600)).unwrap();
+    agent_session::coordination::provision(&context, &persisted).unwrap();
+    let registry_path = state_dir.join("coordination/registry.json");
+    let mut registry: Value = serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+    age(
+        &mut registry["brokers"]["recoverable"],
+        &nils_common::coordination_projection::heartbeat_path(&state_dir, "recoverable"),
+    );
+    fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
     let state_arg = state_dir.to_str().unwrap();
     let tmux_arg = tmux.to_str().unwrap();
     let envs = [
         ("AGENT_SESSION_FAKE_TMUX_LOG", tmux_log.to_str().unwrap()),
         ("AGENT_SESSION_FAKE_TMUX_HAS_SESSION", "0"),
     ];
-    let retired = run(
-        tmp.path(),
-        &[
-            "--state-dir",
-            state_arg,
-            "broker",
-            "retire-stopped",
-            "--session",
-            "recoverable",
-            "--incarnation",
-            "prior-runtime",
-            "--generation",
-            "1",
-            "--idempotency-key",
-            "resume-retirement",
-            "--tmux-bin",
-            tmux_arg,
-            "--apply",
-            "--format",
-            "json",
-        ],
-        &envs,
-    );
+    let retire = |mode: &str| {
+        run(
+            tmp.path(),
+            &[
+                "--state-dir",
+                state_arg,
+                "broker",
+                "retire-stopped",
+                "--session",
+                "recoverable",
+                "--incarnation",
+                "prior-runtime",
+                "--generation",
+                "1",
+                "--idempotency-key",
+                "resume-retirement",
+                "--tmux-bin",
+                tmux_arg,
+                mode,
+                "--format",
+                "json",
+            ],
+            &envs,
+        )
+    };
+    let preview = retire("--dry-run");
+    assert_eq!(preview.code, 0, "{}", preview.stdout_text());
+    let preview = preview.stdout_json()["data"].clone();
+    let failed: Vec<_> = preview["proofs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|proof| proof["passed"] != true)
+        .map(|proof| proof["step"].clone())
+        .collect();
+    assert_eq!(failed, Vec::<Value>::new());
+    assert_eq!(preview["eligible"], true);
+    let retired = retire("--apply");
     assert_eq!(retired.code, 0, "{}", retired.stdout_text());
     let resumed = run(
         tmp.path(),
