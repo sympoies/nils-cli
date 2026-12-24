@@ -101,7 +101,8 @@ Keep the context denylist unchanged: Claude `/clear`, `/new`, `/reset`,
 `/resume`, `/branch`, `/teleport`, `/tp`; Codex `/new`, `/clear`, `/resume`,
 `/fork`. Arguments cannot bypass an exact denial; bare prefixes that can
 complete to denied commands still get HTTP 409
-`send-context-command-unsupported`. Keep the consumer terminal-guard mirror.
+`send-context-command-unsupported`. The daemon alone owns this denylist; Salon
+removed its terminal guard in [salon#936](https://github.com/sympoies/salon/pull/936).
 Text intent cannot bypass it because command-shaped text never reaches a
 provider.
 
@@ -187,7 +188,7 @@ approved deployment interval accommodates installed clients:
    lookup available for retained evidence; do not fabricate or replay attempts.
 
 Agreement is required from the owner prompt API maintainer, web console consumer
-owner, and Salon composer/outbox and terminal-guard consumer owner. The steward
+owner, and Salon composer/outbox consumer owner. The steward
 and lead route those decisions and designated review; record agreement and
 review, plus owner sign-off on the explicit command action, before opening an
 implementation issue. This design PR performs no migration.
