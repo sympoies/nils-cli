@@ -439,11 +439,12 @@ the contract below describes implemented behavior.
   for fingerprint verification during reconciliation. A Claude attempt's private
   evidence also holds the positions of the prompt's spaces and newlines (see
   [Settle an unknown receipt](#settle-an-unknown-receipt)). Prompt text and
-  provider output are excluded. No automatic expiry or
-  pruning is performed: receipts survive daemon restart and runtime
-  replacement for the session lifetime. Explicit session deletion removes
-  them; archive also ends the managed session and deletes its receipts. Lookup
-  can read a historical incarnation even after replacement.
+  provider output are excluded.
+
+  No automatic expiry or pruning is performed: receipts survive daemon restart
+  and runtime replacement for the session lifetime. Explicit session deletion
+  removes them; archive also ends the managed session and deletes its receipts.
+  Lookup can read a historical incarnation even after replacement.
 
   For an already resumed Codex runtime whose terminal path reports local
   JSON-RPC `-32001` busy, the error alone does not prove rejection before
