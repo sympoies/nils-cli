@@ -1,7 +1,6 @@
 //! Durable observations tied to the claim and the original paste fence.
 use super::*;
 use crate::provider_prompt::receipt_transcript;
-use crate::send_submit::cleanup_cursor_cells as cells;
 
 /// The longest prompt whose layout the record keeps; `store::read` caps a file.
 const LAYOUT_CHARS: usize = 4096;
@@ -28,34 +27,21 @@ fn layout_of(text: &str) -> Option<String> {
     })
 }
 
-/// The cells of a pane that no row of a Claude draft uses: the prompt or
-/// indent before it and two after it.
-const ROW_MARGIN: usize = 4;
-
-/// The one reading of drawn composer rows that the recorded layout allows, and
-/// whether every row break in a pane this wide is accounted for. An unaccounted
-/// break may be one a person added or removed. The caller must prove the
-/// reading against a digest of the prompt: this alone is not ownership.
-pub(super) fn drawn_reading(
-    layout: &str,
-    rendered: &str,
-    columns: usize,
-) -> Option<(String, bool)> {
-    let width = columns.checked_sub(ROW_MARGIN)?;
+/// The prompt that drawn composer rows would come from, if every row break
+/// stood for the whitespace recorded at that place. Claude's own breaks and a
+/// person's look the same here, so this never admits a key: it only tells a
+/// wrapped draft that may be the prompt from someone else's.
+pub(super) fn drawn_reading(layout: &str, rendered: &str) -> Option<String> {
     let layout: Vec<char> = layout.chars().collect();
     let rows: Vec<&str> = rendered
         .split('\n')
         .map(|row| row.trim_end_matches(' '))
         .collect();
     let mut reading = String::new();
-    let mut explained = true;
     let mut position = 0;
-    let mut blank = 0;
-    let mut previous = None;
     for (index, row) in rows.iter().enumerate() {
         // A blank row belongs to the break before the next written row.
         if row.is_empty() && index + 1 < rows.len() {
-            blank += 1;
             continue;
         }
         if index > 0 {
@@ -64,53 +50,15 @@ pub(super) fn drawn_reading(
                 .iter()
                 .take_while(|mark| **mark != '.')
                 .count();
-            let gap = &layout[position..position + hidden];
-            let newlines = gap.iter().filter(|mark| **mark == '\n').count();
             let shown = row.len() - row.trim_start_matches(' ').len();
-            explained &= if newlines > 0 {
-                // Each blank row is one of these newlines, and a line that
-                // starts here shows its whole indent.
-                let indent = gap.iter().rev().take_while(|mark| **mark == ' ').count();
-                blank == newlines - usize::from(previous.is_some())
-                    && newlines + indent == hidden
-                    && shown == indent
-            } else {
-                // Claude drew this break itself, so what moved down did not
-                // fit. More than one space cannot be counted here, and one
-                // moves down only from a full row. A word that runs on over
-                // rows may start in the room left, so only its first character
-                // counts.
-                let word = row.trim_start_matches(' ').split(' ').next()?;
-                let whole = hidden > 0
-                    && layout.get(position + hidden + word.chars().count()) != Some(&'.');
-                blank == 0
-                    && hidden <= 1
-                    && previous
-                        .and_then(cells)
-                        .zip(unfitted(word, whole))
-                        .is_some_and(|(used, next)| {
-                            used + hidden + next > width && (shown == 0 || used >= width)
-                        })
-            };
             let take = hidden.saturating_sub(shown);
-            reading.extend(&gap[..take]);
+            reading.extend(&layout[position..position + take]);
             position += take;
         }
         reading.push_str(row);
         position += row.chars().count();
-        blank = 0;
-        previous = Some(*row);
     }
-    Some((reading, explained))
-}
-
-/// The cells of what a row break moved down: a whole word, else one character.
-fn unfitted(word: &str, whole: bool) -> Option<usize> {
-    if whole {
-        cells(word)
-    } else {
-        cells(word.get(..word.chars().next()?.len_utf8())?)
-    }
+    Some(reading)
 }
 
 pub(crate) fn capture_claude(

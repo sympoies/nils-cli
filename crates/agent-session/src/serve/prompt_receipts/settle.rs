@@ -3,8 +3,8 @@ use super::*;
 use crate::send::attempt::{fenced_enter, terminal_fence};
 use crate::send_guard::{Admission, GuardArgs};
 use crate::send_submit::{
-    Unobserved, claude_composer_columns, claude_composer_has_dialog, claude_rendered_input,
-    exact_composer_observation, has_claude_paste_placeholder,
+    Unobserved, claude_composer_has_dialog, claude_rendered_input, exact_composer_observation,
+    has_claude_paste_placeholder,
 };
 
 mod native;
@@ -200,42 +200,31 @@ fn claude(
     let Some(rendered) = composer_input(&before) else {
         return Ok(Decision::Return(Box::new(original)));
     };
-    // The width that drew these rows, from the same capture.
-    let columns = claude_composer_columns(&before);
     let matches_claim = |text: &str| claim.matches(text, false) || claim.matches(text, true);
     let evidence = evidence::Claude::load(context, receipt)
         .filter(|evidence| evidence.matches(&record, receipt, claim));
-    // Claude draws its own row breaks, which survive tmux -J. Prefer the
-    // literal rows, then the one reading the recorded layout allows.
-    let text = if rendered.is_empty() || matches_claim(&rendered) {
-        rendered.clone()
-    } else {
+    // Only rows that read literally as the prompt may get a key: Claude's own
+    // row breaks cannot be told apart from a person's.
+    if !rendered.is_empty() && !matches_claim(&rendered) {
         let layout = evidence
             .as_ref()
             .and_then(|evidence| evidence.layout.as_deref());
-        match layout
-            .zip(columns)
-            .and_then(|(layout, columns)| evidence::drawn_reading(layout, &rendered, columns))
-            .filter(|(reading, _)| matches_claim(reading))
-        {
-            Some((reading, true)) => reading,
-            // The words are the prompt's, but a person may have added or
-            // removed a row break.
-            Some((_, false)) => return Ok(Decision::Return(Box::new(original))),
-            // A paste marker hides the draft, and rows cannot be read without
-            // a layout and a width: neither shows someone else's draft.
-            None if has_claude_paste_placeholder(&before)
-                || ((layout.is_none() || columns.is_none()) && rendered.contains('\n')) =>
-            {
-                return Ok(Decision::Return(Box::new(original)));
-            }
-            None => {
-                original.status = 409;
-                original.receipt.code = Some("composer-not-empty".into());
-                return Ok(Decision::Return(Box::new(original)));
-            }
+        // A paste marker hides the draft, rows that rebuild to the prompt may
+        // be its own wrap, and several rows cannot be read without a layout.
+        // None of these shows someone else's draft.
+        let maybe_owned = has_claude_paste_placeholder(&before)
+            || match layout {
+                Some(layout) => evidence::drawn_reading(layout, &rendered)
+                    .is_some_and(|reading| matches_claim(&reading)),
+                None => rendered.contains('\n'),
+            };
+        if !maybe_owned {
+            original.status = 409;
+            original.receipt.code = Some("composer-not-empty".into());
         }
-    };
+        return Ok(Decision::Return(Box::new(original)));
+    }
+    let text = rendered;
     let Some(evidence) = evidence else {
         return Ok(Decision::Return(Box::new(original)));
     };
@@ -320,22 +309,21 @@ fn claude(
     let _ingress = activity::pending::hold(context, &record.id, ingress);
     let physical = crate::send_guard::capture_styled(tmux, &target, timeout);
     let joined = crate::send_guard::capture_joined(tmux, &target, timeout);
-    // The same visible rows must still be there; they gave the reading that the
-    // claim and the stranded digest proved. A blank row cannot be verified on
-    // its own, so that proof carries it, and dialogs and conflicts still veto.
-    let blank = rendered.split('\n').any(|row| row.trim().is_empty());
+    // The same literal rows must still be there, and the guard must be able to
+    // verify them; dialogs and conflicts veto.
     if physical.is_none()
-        || joined.as_deref().and_then(composer_input).as_deref() != Some(rendered.as_str())
-        || joined.as_deref().and_then(claude_composer_columns) != columns
-        || crate::send_guard::verify_claude_before_enter(
-            joined.as_deref(),
-            physical.as_deref(),
-            &rendered,
-            blank,
-            &mut None,
-            |_| false,
+        || joined.as_deref().and_then(composer_input).as_deref() != Some(text.as_str())
+        || !matches!(
+            crate::send_guard::verify_claude_before_enter(
+                joined.as_deref(),
+                physical.as_deref(),
+                &text,
+                false,
+                &mut None,
+                |_| false
+            ),
+            Ok(true)
         )
-        .is_err()
     {
         return Ok(Decision::Return(Box::new(original)));
     }

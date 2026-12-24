@@ -27,8 +27,6 @@ case "$1:$*" in
         case " $* " in (*" -J "*) joined=1;; (*) joined=0;; esac
         {path} "$@" | awk -v joined="$joined" '
             /^❯ / {{ editing=1; row=$0; next }}
-            # The pane must be wide enough for the rows below it.
-            /^─/ {{ $0 = "{rule}" }}
             /^─/ && editing {{
                 if (row == "❯ ") row = row "\033[2mTry a suggestion\033[22m"
                 # Claude draws this break even in the joined capture.
@@ -64,7 +62,6 @@ exec {path} "$@"
                 shell_words::quote(attempt.root.path().join("settle-dialog").to_str().unwrap()),
             drawn = shell_words::quote(attempt.root.path().join("drawn").to_str().unwrap()),
             composer = shell_words::quote(attempt.root.path().join("composer").to_str().unwrap()),
-            rule = "─".repeat(40),
         ),
     );
 }
@@ -427,8 +424,21 @@ async fn settle_owned_multiline_paste_uses_exact_logical_rows() {
 const DRAWN_WRAP: &str = "Inspect the pending changes and report every issue before merging.";
 
 #[tokio::test]
-async fn settle_owned_drawn_wrap_recovers_once() {
-    assert_recovers_once(stranded_composer(DRAWN_WRAP).await).await;
+async fn settle_owned_drawn_wrap_stays_unknown() {
+    let attempt = stranded_composer(DRAWN_WRAP).await;
+    let calls = attempt.input_calls();
+    let (_, response) = settle(
+        attempt.state.clone(),
+        "attempt-1",
+        &attempt.launch,
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(
+        response["error"]["code"], "structured-prompt-outcome-unknown",
+        "{response}"
+    );
+    assert_eq!(attempt.input_calls(), calls);
 }
 
 #[tokio::test]
@@ -460,10 +470,10 @@ fn draw(attempt: &Attempt, columns: usize, rows: &[impl AsRef<str>]) {
     fs::write(attempt.root.path().join("drawn"), pane).unwrap();
 }
 
-async fn assert_drawn_rows_recover_once(text: &str, columns: usize, rows: &[impl AsRef<str>]) {
-    let attempt = stranded_composer(text).await;
-    draw(&attempt, columns, rows);
-    assert_recovers_once(attempt).await;
+/// A wrapped draft whose words are the prompt's: a person may have broken a
+/// row, so settlement sends no key and does not call the draft someone else's.
+async fn assert_wrapped_draft_stays_unknown(text: &str, columns: usize, rows: &[impl AsRef<str>]) {
+    assert_drawn_rows_get_no_keys(text, columns, rows, "structured-prompt-outcome-unknown").await;
 }
 
 /// Settlement leaves this drawn draft alone and answers with `code`.
@@ -515,7 +525,7 @@ fn long_chinese_draft() -> (String, Vec<String>) {
 }
 
 #[tokio::test]
-async fn settle_owned_unspaced_drawn_wrap_recovers_once() {
+async fn settle_owned_unspaced_drawn_wrap_stays_unknown() {
     let captures: Value = serde_json::from_str(include_str!(
         "../../../../tests/guarded_send/wrapped-provider-captures.json"
     ))
@@ -532,11 +542,11 @@ async fn settle_owned_unspaced_drawn_wrap_recovers_once() {
         .iter()
         .map(|row| row.as_str().unwrap())
         .collect();
-    assert_drawn_rows_recover_once(native["text"].as_str().unwrap(), 80, &rows).await;
+    assert_wrapped_draft_stays_unknown(native["text"].as_str().unwrap(), 80, &rows).await;
 }
 
 #[tokio::test]
-async fn settle_owned_native_ascii_wrap_recovers_once() {
+async fn settle_owned_native_ascii_wrap_stays_unknown() {
     let native: Value = serde_json::from_str(include_str!(
         "../../../../tests/guarded_send/claude-ascii-wrap.json"
     ))
@@ -549,12 +559,12 @@ async fn settle_owned_native_ascii_wrap_recovers_once() {
         .collect();
     // A prompt's own final space cannot be told apart from pane padding.
     let text = native["text"].as_str().unwrap().trim_end();
-    assert_drawn_rows_recover_once(text, 80, &rows).await;
+    assert_wrapped_draft_stays_unknown(text, 80, &rows).await;
 }
 
 #[tokio::test]
-async fn settle_owned_newline_and_drawn_wrap_recovers_once() {
-    assert_drawn_rows_recover_once(
+async fn settle_owned_newline_and_drawn_wrap_stays_unknown() {
+    assert_wrapped_draft_stays_unknown(
         &format!("Review summary\n{DRAWN_WRAP}"),
         40,
         &[
@@ -567,9 +577,9 @@ async fn settle_owned_newline_and_drawn_wrap_recovers_once() {
 }
 
 #[tokio::test]
-async fn settle_owned_long_chinese_draft_recovers_once() {
+async fn settle_owned_long_chinese_draft_stays_unknown() {
     let (text, rows) = long_chinese_draft();
-    assert_drawn_rows_recover_once(&text, 40, &rows).await;
+    assert_wrapped_draft_stays_unknown(&text, 40, &rows).await;
 }
 
 #[tokio::test]
@@ -580,8 +590,8 @@ async fn settle_edited_long_chinese_draft_preserves_it() {
 }
 
 #[tokio::test]
-async fn settle_owned_blank_line_draft_recovers_once() {
-    assert_drawn_rows_recover_once(
+async fn settle_owned_blank_line_draft_stays_unknown() {
+    assert_wrapped_draft_stays_unknown(
         "第一段。\n\n第二段。",
         40,
         &["❯ 第一段。", "  ", "  第二段。"],
@@ -643,8 +653,7 @@ async fn settle_paste_placeholder_is_not_called_a_foreign_draft() {
     .await;
 }
 
-/// Rows with the prompt's words but a row break Claude need not have drawn: a
-/// person may have added or removed it, so the receipt stays unknown.
+/// Rows with the prompt's words but a row break the prompt does not have.
 async fn assert_rows_stay_unknown(cases: &[(&str, usize, &[&str])]) {
     for (text, columns, rows) in cases {
         assert_drawn_rows_get_no_keys(text, *columns, rows, "structured-prompt-outcome-unknown")
@@ -654,7 +663,13 @@ async fn assert_rows_stay_unknown(cases: &[(&str, usize, &[&str])]) {
 
 #[tokio::test]
 async fn settle_added_row_breaks_get_no_keys() {
+    let filled = "x".repeat(72);
     assert_rows_stay_unknown(&[
+        (
+            &format!("{filled} unsigned builds today."),
+            80,
+            &[&format!("❯ {filled} uns"), "  igned builds today."],
+        ),
         ("ok", 80, &["❯ ok", "  "]),
         ("ok", 80, &["❯ o", "  k"]),
         ("first\nsecond", 80, &["❯ first", "  ", "  second"]),
@@ -679,7 +694,7 @@ async fn settle_added_row_breaks_get_no_keys() {
     .await;
 }
 
-/// Edits at the edges of a row, and a pane that is not the width of its rows.
+/// Edits at the edges of a row, and rows drawn for a narrower pane.
 #[tokio::test]
 async fn settle_edited_row_edges_get_no_keys() {
     let wrapped: &[&str] = &[
@@ -717,8 +732,8 @@ async fn settle_edited_row_edges_get_no_keys() {
 }
 
 #[tokio::test]
-async fn settle_owned_word_longer_than_a_row_recovers_once() {
-    assert_drawn_rows_recover_once(
+async fn settle_owned_word_longer_than_a_row_stays_unknown() {
+    assert_wrapped_draft_stays_unknown(
         &format!("see {}", "x".repeat(100)),
         40,
         &[
@@ -728,6 +743,28 @@ async fn settle_owned_word_longer_than_a_row_recovers_once() {
         ],
     )
     .await;
+}
+
+/// A row the terminal wrapped joins wider than the pane. A newline typed after
+/// it, at a space or inside a word, gets no key.
+#[tokio::test]
+async fn settle_break_after_a_row_wider_than_the_pane_gets_no_keys() {
+    let row = "a".repeat(37);
+    let wide: &str = &format!("❯ {row}");
+    assert_rows_stay_unknown(&[
+        (&format!("{row} tail"), 40, &[wide, "  tail"]),
+        (&format!("{row}tail"), 40, &[wide, "  tail"]),
+    ])
+    .await;
+}
+
+/// The same wide row left as the prompt wrote it reads literally.
+#[tokio::test]
+async fn settle_untouched_line_wider_than_the_pane_recovers_once() {
+    let text = format!("{} tail", "a".repeat(37));
+    let attempt = stranded_composer(&text).await;
+    draw(&attempt, 40, &[format!("❯ {text}")]);
+    assert_recovers_once(attempt).await;
 }
 
 #[tokio::test]

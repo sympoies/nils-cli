@@ -6,10 +6,9 @@
 - The bearer-protected settle endpoint reconciles keyed receipts, can submit an
   exactly owned Claude composer with one recovery Enter, and records proven
   idle non-delivery. Native providers use read-only observations.
-- Claude's drawn row breaks are read back from the recorded positions of the
-  prompt's spaces and newlines, never from stored prompt text, and proven by
-  the original digests. A break the prompt and pane width do not explain sends
-  no key.
+- Enter goes only to rows that read literally as the prompt. A wrapped draft
+  whose rebuilt reading matches stays unknown with no key, because Claude's own
+  breaks cannot be told apart from typed ones.
 
 ### Why / context
 
@@ -19,9 +18,10 @@
 ### Evidence
 
 - Synthetic HTTP fixtures cover lost Enter, restart, native dispatch counters,
-  stale incarnation, changed whitespace, drawn row breaks and foreign composer
-  preservation.
+  stale incarnation, changed whitespace, added and removed row breaks and
+  foreign composer preservation.
 
 ### Links
 
 - <https://github.com/sympoies/nils-cli/issues/4696>
+- <https://github.com/sympoies/nils-cli/issues/5220>

@@ -592,27 +592,21 @@ daemon restarts use the same claim. A foreign draft returns HTTP 409
 `composer-not-empty` with an unknown receipt and leaves the draft in place.
 
 Claude renders trailing ASCII spaces as pane padding, and draws its own row
-breaks in a long or multi-line draft. A drawn break can stand for nothing, a
-space, or newlines and the next line's indent. Settlement first compares the
-visible rows as they are. Otherwise it rebuilds one reading from the recorded
-positions of the prompt's spaces and newlines, and accepts it only when it
-matches both the claim digest and the digest of the owned input. The attempt
+breaks in a long or multi-line draft. Those breaks cannot be told apart from
+breaks a person typed, so settlement sends a key only when the visible rows
+read literally as the prompt.
+
+For any other draft it rebuilds a reading from the recorded positions of the
+prompt's spaces and newlines. A draft whose reading matches both the claim
+digest and the digest of the owned input may be the prompt's own wrap: no key
+is sent, the receipt stays unknown, and such a draft is not recovered
+([#5220](https://github.com/sympoies/nils-cli/issues/5220)). The attempt
 records keep those positions and digests, not the prompt text.
 
-A blank row, or the start of a new line, is accepted only where the prompt has
-that newline. A row break without a recorded newline is accepted only where
-what moved down did not fit the pane width, with at most one space: the next
-word, or the next character inside a word that runs over rows. Any other break
-sends no key and leaves the receipt unknown. Some edits draw exactly like the
-prompt and cannot be told apart: a newline or space typed or removed exactly
-where a row wraps, and spaces that are padding at the end of a row.
-
-This covers any number of drawn rows when the prompt has at most 4,096
-characters and the whole draft is visible. A draft of several rows stays
-unknown, with no key sent, when no positions were recorded: the prompt is
-longer, or the attempt predates them. A draft shown as a paste marker stays
-unknown too. `composer-not-empty` means that the visible draft does not read as
-the recorded prompt.
+Positions are recorded for prompts of up to 4,096 characters. A draft of
+several rows without them, and a draft shown as a paste marker, stay unknown
+too. `composer-not-empty` means that the visible draft does not read as the
+recorded prompt.
 
 An empty input channel can establish non-delivery after at least 30 seconds
 of verified continuous idle, with no delivery proof or queue sighting and
