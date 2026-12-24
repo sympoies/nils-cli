@@ -23,8 +23,8 @@ jiff = { workspace = true }
 libc = { workspace = true }
 nils-build-info = { version = "1.47.15", path = "../nils-build-info" }
 nils-common = { version = "1.47.15", path = "../nils-common", package = "nils-common" }
-nils-provider-resume = { version = "1.47.15", path = "../nils-provider-resume", package = "nils-provider-resume" }
 regex = "1"
+nils-provider-resume = { version = "1.47.15", path = "../nils-provider-resume", package = "nils-provider-resume" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

@@ -86,7 +86,7 @@ fn a_switch_that_was_not_followed_refuses_a_restart_before_anything_is_typed() {
         assert!(
             message.contains("resume the previous conversation in the provider")
                 && message.contains("resume the current one again"),
-            "{message}"
+            "the refusal does not name both ways out"
         );
     }
 
