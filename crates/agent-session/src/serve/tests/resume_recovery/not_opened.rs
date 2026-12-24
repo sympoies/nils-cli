@@ -339,6 +339,8 @@ async fn a_maintenance_termination_names_the_conversation_that_it_did_not_open()
                 "process_session_members":
                     crate::process_session_members(Some(pid), pid).unwrap(),
                 "control_group": control_group,
+                // Proves the stop after the user manager removes the scope.
+                "cgroup_mount": crate::capture_linux_cgroup_mount_identity(),
                 "pid_namespace": crate::linux_process_pid_namespace(pid).unwrap(),
             });
         });
