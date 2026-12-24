@@ -234,6 +234,60 @@ async fn settle_padded_dim_hint_requires_observed_idle() {
 }
 
 #[tokio::test]
+async fn settle_unknown_slash_command_stays_unknown_after_long_idle() {
+    let attempt = Attempt::new();
+    attempt.append(&attempt.row("baseline", CONVERSATION, json!("a previous turn")));
+    let stuck = attempt.root.path().join("stuck");
+    fs::write(&stuck, "").unwrap();
+    fs::write(attempt.root.path().join("retain-paste"), "").unwrap();
+    let (_, first) = call(
+        router(attempt.state.clone()),
+        post_json(
+            URI,
+            Some(TOKEN),
+            json!({
+                "text":"/status", "expected_session_incarnation":attempt.launch,
+                "request_id":"attempt-1", "require_idle":true
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        first["error"]["details"]["receipt"]["outcome"], "unknown",
+        "{first}"
+    );
+    let composer = attempt.root.path().join("composer");
+    assert_eq!(fs::read_to_string(&composer).unwrap(), "/status");
+    fs::remove_file(stuck).unwrap();
+    model_fenced_enter(&attempt);
+    age_idle(&attempt.state, ID);
+    let calls = attempt.input_calls();
+
+    // The retained command, then the empty composer where a literal prompt
+    // would be recorded as not delivered.
+    for input in ["/status", ""] {
+        fs::write(&composer, input).unwrap();
+        let (_, response) = settle(
+            attempt.state.clone(),
+            "attempt-1",
+            &attempt.launch,
+            Some(TOKEN),
+        )
+        .await;
+        assert_eq!(
+            response["error"]["details"]["receipt"]["outcome"], "unknown",
+            "{input:?}: {response}"
+        );
+        assert_eq!(
+            attempt.lookup(attempt.state.clone()).await["outcome"],
+            "unknown"
+        );
+        assert_eq!(attempt.input_calls(), calls, "{input:?}");
+        assert_eq!(fs::read_to_string(&composer).unwrap(), input);
+    }
+}
+
+#[tokio::test]
 async fn settle_shell_escape_transcript_keeps_delivery_unknown() {
     let attempt = Attempt::new();
     attempt.append(&attempt.row("baseline", CONVERSATION, json!("a previous turn")));

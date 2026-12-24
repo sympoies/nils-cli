@@ -630,14 +630,18 @@ fn make_idle(context: &CliContext, id: &str, launch: &str) {
     }
 }
 
-fn age_idle_dispatch(state: &ServeState, id: &str, extension: &str) {
-    const OLD_SECONDS: u64 = 946684800;
-    let dir = session_dir(&state.context, id);
-    let activity_path = dir.join("activity.json");
+fn age_idle(state: &ServeState, id: &str) {
+    let activity_path = session_dir(&state.context, id).join("activity.json");
     let mut activity: Value = serde_json::from_slice(&fs::read(&activity_path).unwrap()).unwrap();
     assert_eq!(activity["state"]["phase"], "waiting");
     activity["state"]["phase_changed_at"] = json!("2000-01-01T00:00:00Z");
     fs::write(activity_path, activity.to_string()).unwrap();
+}
+
+fn age_idle_dispatch(state: &ServeState, id: &str, extension: &str) {
+    const OLD_SECONDS: u64 = 946684800;
+    age_idle(state, id);
+    let dir = session_dir(&state.context, id);
     let evidence_path = fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())

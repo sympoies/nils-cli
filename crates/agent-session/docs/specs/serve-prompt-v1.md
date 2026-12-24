@@ -595,8 +595,11 @@ of verified continuous idle, with no delivery proof or queue sighting and
 complete provider observations. Claude shell input and output rows count as
 activity when assessing non-delivery. The daemon records a refused receipt with
 HTTP 409 `prompt-not-delivered`. Missing or contradictory observations keep the
-outcome unknown. Codex and agy only reconcile or assess non-delivery. Settlement
-performs no new paste, provider prompt dispatch or owner command.
+outcome unknown. This can resolve an attempt that stayed unknown at send time
+because Enter was pressed or cleanup found the composer already empty. The
+settled receipt carries no `composer_cleanup`. Codex and agy only reconcile or
+assess non-delivery. Settlement performs no new paste, provider prompt dispatch
+or owner command.
 
 ## Idle-ready boundary
 
