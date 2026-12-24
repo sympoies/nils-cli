@@ -29,7 +29,7 @@ use command_exits::CommandExits;
 /// Prompt request ids start above the handshake ids.
 pub(super) const FIRST_PROMPT_REQUEST: u64 = 100;
 /// Open tool calls tracked per turn. More means the evidence is not bounded.
-const OPEN_TOOL_LIMIT: usize = 64;
+pub(super) const OPEN_TOOL_LIMIT: usize = 64;
 /// Progress is projected at most this often, unless the denial count changes.
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(2);
 /// Updates that carry no work. Everything else counts as provider work.
@@ -169,6 +169,18 @@ impl Tracker {
                 let _ = reply.send(Err(SendRefusal::Unconfirmed));
             }
         }
+    }
+
+    /// The worker that failed on its login still had work. It can be replaced,
+    /// but neither idle nor a recovery is proved.
+    fn late_tools(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.recovering = false;
+        self.needs_worker = true;
+        self.old_tools.extend(ids);
+        if self.old_tools.len() > OPEN_TOOL_LIMIT {
+            self.close();
+        }
+        self.publish();
     }
 
     fn worker_reloaded(&mut self) {
@@ -340,15 +352,7 @@ impl Tracker {
             && let Some(id) = text(update, "toolCallId")
         {
             if self.active.is_none() && self.login_expired {
-                // The worker that failed on its login still had work. It can
-                // be replaced, but neither idle nor a recovery is proved.
-                self.recovering = false;
-                self.needs_worker = true;
-                self.old_tools.insert(id.to_string());
-                if self.old_tools.len() > OPEN_TOOL_LIMIT {
-                    self.close();
-                }
-                self.publish();
+                self.late_tools([id.to_string()]);
                 return None;
             }
             if kind == "tool_call" {
@@ -632,8 +636,17 @@ impl<'a> Turns<'a> {
         self.commands.try_recv().ok()
     }
 
-    pub(super) fn worker_reloaded(&mut self) {
-        self.tracker.worker_reloaded();
+    /// A new worker is loaded. `late` tool calls of the old one shut admission
+    /// until that worker is proved to have ended.
+    pub(super) fn worker_reloaded(&mut self, late: BTreeSet<String>) {
+        if late.is_empty() {
+            self.tracker.worker_reloaded();
+        } else if self.tracker.login_expired {
+            self.tracker.late_tools(late);
+        } else {
+            // Late work after any other outcome is not attributable.
+            self.tracker.close();
+        }
     }
 
     pub(super) fn needs_worker(&self) -> bool {
@@ -984,6 +997,17 @@ mod tests {
             "tool_call_update",
             json!({"toolCallId":"t1","status":"completed"}),
         ));
+        assert_eq!(*view.lock().unwrap(), View::Closed);
+    }
+
+    #[test]
+    fn late_work_during_a_reload_after_another_outcome_closes() {
+        let (mut tracker, view) = fixture();
+        let (request, _) = tracker.begin().unwrap();
+        tracker.observe(&response(request, "end_turn")).unwrap();
+        let (_commands, receive) = mpsc::channel(1);
+        let mut turns = Turns::new(tracker, receive, Box::new(|_| true));
+        turns.worker_reloaded(BTreeSet::from(["t1".to_string()]));
         assert_eq!(*view.lock().unwrap(), View::Closed);
     }
 

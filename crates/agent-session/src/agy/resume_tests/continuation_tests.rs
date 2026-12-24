@@ -494,6 +494,30 @@ fn late_tool_work_after_an_expiry_takes_the_next_send_on_a_replaced_worker() {
 }
 
 #[test]
+fn late_tool_work_during_a_recovery_stops_the_continuation() {
+    // The newer login is already there, so the reload starts at once and
+    // meets the late update.
+    let h = start(&["late-update"], Some("2099-01-01T00:00:00Z"));
+    wait_projected(&h, 2);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while readiness(&h.context, &record(&h)) == Readiness::Busy {
+        assert!(Instant::now() < deadline, "the recovery never ended");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(prompts(&h).len(), 1, "nothing continues automatically");
+    assert_ne!(readiness(&h.context, &record(&h)), Readiness::Idle);
+    // The recovery already loaded the new worker, so the send needs no other.
+    send_tests::send(&h, ID, "next guarded send", &[]).unwrap();
+    assert_eq!(
+        assert_one_prompt_on_a_replaced_worker(&h),
+        "next guarded send"
+    );
+    let methods = methods(&h);
+    let closes = methods.iter().filter(|method| *method == "session/close");
+    assert_eq!(closes.count(), 1);
+}
+
+#[test]
 fn a_worker_that_has_not_ended_keeps_input_refused_without_a_kill() {
     let h = start(
         &["open-tool", "live-command", "worker-lingers"],

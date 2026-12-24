@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::os::fd::AsRawFd;
 
@@ -837,8 +838,8 @@ pub(super) async fn drain(
                         .prepare(input, frames, conversation, policy, capture)
                         .await;
                     match result {
-                        Ok(true) => turns.worker_reloaded(),
-                        Ok(false) => {}
+                        Ok(Some(late)) => turns.worker_reloaded(late),
+                        Ok(None) => {}
                         Err(error) => {
                             if error.code() == "agy-login-expired" {
                                 let _ = reply.send(Err(super::SendRefusal::LoginExpired));
@@ -869,7 +870,7 @@ pub(super) async fn drain(
                 };
                 let refusal = match result {
                     Ok(()) => {
-                        turns.worker_reloaded();
+                        turns.worker_reloaded(BTreeSet::new());
                         None
                     }
                     Err(error) => match error.code() {

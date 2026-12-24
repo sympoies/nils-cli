@@ -243,8 +243,14 @@ continuation prompt. Once sent, the continuation uses normal cancellation.
 A matched expiry with an outstanding ACP tool call never continues
 automatically and never replays a prompt. The bridge records the failed turn
 and then needs a new worker. A tool update that arrives after a matched
-expiry, also while a recovery is pending, leads to the same state. This state
+expiry, also while a recovery is pending, leads to the same state. The state
 is not idle: shell reservations and interrupts are refused as unavailable.
+
+If the late update arrives before the response to `session/close`, the reload
+finishes but the continuation is not sent. The next send then needs no other
+login, only the proof below that the old worker has ended. Tool updates after
+that response are replayed history.
+
 The next guarded send or mailbox wake asks the bridge to replace the worker
 before it claims its idempotency key:
 
@@ -270,6 +276,7 @@ that exited is the closed worker. The bridge then kills only the processes
 whose descent from it is proved: two process lists agree on every parent, and
 the start time matches again at the kill. This includes background processes
 that the worker still owned. Nothing is selected by name or command line.
+
 The bridge kills nothing and refuses the send if no direct child has exited
 after one second, if two exited children left processes, or if a descent is
 not proved. Other direct children are left alone, because they can be helpers

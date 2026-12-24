@@ -10,6 +10,9 @@
 
 ### Why / context
 
+- A reload used to drop tool updates that arrived while the old worker was
+  being closed, and then continued automatically. They now stop the
+  continuation, and the next send first needs proof that the worker ended.
 - The replacement runs before the delivery key is claimed. A mailbox wake has
   one key per generation, so a refusal after the claim would block that wake
   even after the renewal. Commands left by the closed worker are ended only
@@ -18,7 +21,8 @@
 ### Evidence
 
 - Six new tests failed on the unfixed code with send-idle-unobservable or its
-  wake and tracker equivalents. All 202 agy tests pass after the fix with
+  wake and tracker equivalents. The test for late work during a reload failed
+  with a second, automatic prompt. All 207 agy tests pass after the fix with
   retries off.
 
 ### Links

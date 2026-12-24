@@ -35,7 +35,7 @@ pub(super) async fn resume(
     }
 
     let mut interrupted = false;
-    {
+    let late = {
         let setup = login.reload(expiry, input, frames, conversation, policy, capture);
         tokio::pin!(setup);
         loop {
@@ -45,17 +45,19 @@ pub(super) async fn resume(
                 // suppresses the follow-up. No session/cancel goes to setup.
                 Some(command) = turns.next_command() => interrupted |= cancel_recovery(command),
                 result = &mut setup => {
-                    if let Err(error) = result {
-                        turns.close();
-                        return Err(error);
+                    match result {
+                        Ok(late) => break late,
+                        Err(error) => {
+                            turns.close();
+                            return Err(error);
+                        }
                     }
-                    break;
                 }
             }
         }
-    }
+    };
 
-    turns.worker_reloaded();
+    turns.worker_reloaded(late);
     if !interrupted {
         // Let the socket handle an interrupt that was ready alongside the
         // final setup response before the new prompt takes the active slot.
