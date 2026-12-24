@@ -342,6 +342,11 @@ on an existing stable tag. Invocation and rerun identity checks still apply.
 The release runs full validation itself, unless it verifies complete reusable
 evidence from a release-candidate merge group (the `verify_ci` job in
 [workspace-ci-entrypoint-inventory-v1](../specs/workspace-ci-entrypoint-inventory-v1.md)).
+The evidence is a completed merge-group run in which every full-validation job,
+including `gate`, succeeded with its marker, and every other job succeeded or
+was skipped. The one exception is a macOS partition attempt that no runner took
+and whose later retry passed. GitHub concludes such a run as a failure, so the
+jobs decide and the run conclusion does not.
 
 Every validation and build checkout
 pins the caller's immutable `github.sha`; the expected commit input is checked

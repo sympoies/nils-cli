@@ -395,7 +395,7 @@ fn admission_unlimited_and_read_only_occupancy() {
     let before = fs::read_dir(f.dir.path().join("state")).unwrap().count();
     assert_eq!(
         f.capacity(),
-        json!({"max_active_sessions":null,"active_sessions":0})
+        json!({"max_active_sessions":null,"active_sessions":0,"unknown_sessions":0})
     );
     assert_eq!(
         fs::read_dir(f.dir.path().join("state")).unwrap().count(),
@@ -407,7 +407,7 @@ fn admission_unlimited_and_read_only_occupancy() {
     }
     assert_eq!(
         f.capacity(),
-        json!({"max_active_sessions":null,"active_sessions":2})
+        json!({"max_active_sessions":null,"active_sessions":2,"unknown_sessions":0})
     );
 }
 #[test]
@@ -489,6 +489,21 @@ fn admission_failed_listing_counts_unknown_records() {
     assert_eq!(error["error"]["details"]["active_sessions"], 1);
     assert_eq!(error["error"]["details"]["unknown_sessions"], 1);
 
+    let diagnosed = f
+        .command()
+        .env("AGENT_SESSION_FAKE_TMUX_FAIL", "list-sessions")
+        .args(["diagnose", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(diagnosed.status.success(), "{diagnosed:?}");
+    let admission =
+        &serde_json::from_slice::<Value>(&diagnosed.stdout).unwrap()["data"]["admission"];
+    assert_eq!(admission["active_sessions"], 1);
+    assert_eq!(
+        admission["unknown_sessions"], 1,
+        "diagnose must report the slots counted only because liveness is unknown"
+    );
+
     let ambiguous = f.dir.path().join("ambiguous-tmux");
     fs::write(
         &ambiguous,
@@ -518,6 +533,80 @@ fn admission_failed_listing_counts_unknown_records() {
     let error = envelope(&output);
     assert_eq!(error["error"]["code"], "session-capacity-exceeded");
     assert_eq!(error["error"]["details"]["unknown_sessions"], 1);
+}
+
+#[test]
+fn admission_stopped_record_releases_capacity_when_tmux_rewrites_the_separator() {
+    // tmux rewrites a literal tab in expanded `-F` output to `_` for a client
+    // that is not in UTF-8 mode, which is every caller without `TMUX` set: the
+    // daemon and anything a service manager starts. One unparsable line made
+    // the whole listing unknown, so a record whose session is long gone kept
+    // occupying a slot and the same host refused a create only from outside
+    // tmux. The fake expands the requested format and then rewrites tabs, so it
+    // reproduces the fault for any separator and needs no real tmux.
+    let f = Fixture::new(Some(3));
+    let running = f.start("running").output().unwrap();
+    assert!(running.status.success(), "{running:?}");
+    let record = write_resumable_session_record_with_agent_bin(
+        &f.dir.path().join("state"),
+        "stopped",
+        "codex",
+        "hs-codex-stopped",
+        f.dir.path(),
+        &[],
+        Some(&f.provider),
+    );
+    let path = record.join("session.json");
+    let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    stored
+        .as_object_mut()
+        .unwrap()
+        .remove("tmux_runtime_never_launched");
+    fs::write(path, serde_json::to_vec(&stored).unwrap()).unwrap();
+
+    let real = f.dir.path().join("tmux-real");
+    fs::rename(&f.tmux, &real).unwrap();
+    let rewriting = f.dir.path().join("tmux-rewriting");
+    fs::write(
+        &rewriting,
+        format!(
+            r#"#!/bin/sh
+if [ "$1" != list-sessions ]; then
+  exec {} "$@"
+fi
+format=''
+previous=''
+for arg in "$@"; do
+  if [ "$previous" = -F ]; then format="$arg"; fi
+  previous="$arg"
+done
+if [ -f "$AGENT_SESSION_FAKE_TMUX_LOG.identities" ]; then
+  while IFS="$(printf '\t')" read -r name session_id pane_id pane_pid; do
+    printf '%s\n' "$format" |
+      sed -e "s|#{{session_id}}|$session_id|" -e "s|#{{session_name}}|$name|" |
+      tr '\t' '_'
+  done < "$AGENT_SESSION_FAKE_TMUX_LOG.identities"
+fi
+exit 0
+"#,
+            shell_words::quote(&real.to_string_lossy())
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&rewriting, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let output = f
+        .command()
+        .env("AGENT_SESSION_TMUX_BIN", &rewriting)
+        .args(["diagnose", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let admission = &serde_json::from_slice::<Value>(&output.stdout).unwrap()["data"]["admission"];
+    assert_eq!(
+        admission["active_sessions"], 1,
+        "only the running session may occupy a slot when the listing separator is rewritten"
+    );
 }
 
 #[test]

@@ -356,9 +356,10 @@ Mailbox producers emit current notice envelopes through supported routes. Two
 wake routes submit body-free plain text instead:
 
 - Claude terminal: when the writer gate is off, the provider version is
-  unsupported, no receiver is attached or the native runtime is unavailable, the
-  controller may paste one line that starts with `Unread mailbox messages; run`
-  and carries the exact inbox command. The
+  unsupported, no receiver is attached, the native runtime is unavailable or a
+  replacement tmux session has no startup hook evidence yet, the controller may
+  paste one line that starts with `Unread mailbox messages; run` and carries the
+  exact inbox command. The
   [mailbox contract](coordination-mailbox-v1.md) owns when it is sent.
 - Managed agy: the ACP prompt starts with the same line and adds the read steps.
 

@@ -301,7 +301,7 @@ fn diagnose_lists_current_failed_closes_without_creating_journals_or_locks() {
     fs::write(
         &tmux,
         "#!/bin/sh\n[ \"$1\" = list-sessions ] || exit 2\n\
-         printf '%s\\t%s\\n' '$1' current '$2' replaced '$3' no-journal '$4' cleared\n",
+         printf '%s %s\\n' '$1' current '$2' replaced '$3' no-journal '$4' cleared\n",
     )
     .expect("write synthetic tmux listing");
     fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).expect("tmux fixture mode");
