@@ -169,6 +169,7 @@ impl Builder<'_> {
             stop_reason: None,
             images: None,
             truncated: None,
+            incomplete: None,
         }
     }
 
@@ -213,6 +214,7 @@ pub(crate) fn imported(
     harness: &'static str,
     ts: String,
     draft: crate::transcript_import::Draft<'_>,
+    parse_notice: crate::transcript_import::NoticeParser,
 ) -> Option<Row> {
     let builder = Builder {
         ctx,
@@ -232,6 +234,11 @@ pub(crate) fn imported(
     };
     row.provider_msg_id = draft.provider_msg_id.map(str::to_owned);
     row.capture = "import".into();
+    if row.cls == Cls::Human
+        && let Some((id, body)) = parse_notice(&row.text)
+    {
+        notice(&mut row, id.as_deref(), &body);
+    }
     row.valid_target().then_some(())?;
     row.prepare();
     Some(row)

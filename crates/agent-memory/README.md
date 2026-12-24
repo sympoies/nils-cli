@@ -12,12 +12,17 @@ direction and notices are opt-in. See the [switches](docs/specs/conversation-arc
 for file settings and environment overrides.
 
 Use `capture` to map provider payloads to rows and `Archive::append` for
-live writes. `transcript_import::import` uses the same keys, redaction and
-locked appends. The importer reports I/O errors to its caller. Live writes
+live writes. `transcript_import::import_roots` finds the Claude, Codex and agy
+transcripts under the given provider directories and uses the same keys,
+switches, redaction and locked appends. It waits for a month that live capture
+holds, and it reports what it could not read or write. Live writes
 spool redacted rows beside the archive before scanning the month. A successful
 append or replay removes the matching receipt and retries pending rows.
 `read::select_records` resolves duplicates across files.
 `close::close_months` verifies compressed months before removing originals.
 Closing and accessing compressed months require `zstd`.
+
+`agent-session archive import` and `agent-session archive close-month` are the
+commands. See the [agent-session README](../agent-session/README.md#conversation-archive).
 
 Run `cargo test -p nils-agent-memory` with `zstd` and `rg` on PATH.

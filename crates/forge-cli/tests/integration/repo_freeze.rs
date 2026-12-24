@@ -168,6 +168,59 @@ fn repo_freeze_end_closes_the_single_active_freeze() {
 }
 
 #[test]
+fn repo_freeze_end_requires_an_issue_when_several_freezes_are_active() {
+    let two_freezes = r#"[{"number":42,"title":"Merge freeze: one","url":"https://github.com/acme/widgets/issues/42","author":{"login":"release-bot"},"createdAt":"2026-09-29T00:00:00Z"},{"number":43,"title":"Merge freeze: two","url":"https://github.com/acme/widgets/issues/43","author":{"login":"release-bot"},"createdAt":"2026-09-29T00:00:00Z"}]"#;
+    let stub = StubEnv::new();
+    let closed = stub.tempdir.path().join("issue-closed");
+    let body = freeze_stub(&stub, true, two_freezes);
+    let stub = stub.gh_stub(&body);
+
+    let out = run_forge_cli(
+        &stub,
+        &[
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "--format",
+            "json",
+            "repo",
+            "freeze",
+            "end",
+        ],
+    );
+
+    assert_eq!(out.code, 65, "stdout={}\nstderr={}", out.stdout, out.stderr);
+    let env = parse_envelope(&out.stdout);
+    assert_eq!(env["error"]["code"], "merge_freeze_ambiguous");
+    assert!(
+        !closed.exists(),
+        "an ambiguous end must not close any freeze issue"
+    );
+
+    let out = run_forge_cli(
+        &stub,
+        &[
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "--format",
+            "json",
+            "repo",
+            "freeze",
+            "end",
+            "--issue",
+            "43",
+        ],
+    );
+
+    assert_eq!(out.code, 0, "stdout={}\nstderr={}", out.stdout, out.stderr);
+    let args = std::fs::read_to_string(closed).expect("issue close args");
+    assert!(args.contains("issue close 43"), "{args}");
+}
+
+#[test]
 fn repo_freeze_end_without_an_active_freeze_fails() {
     let stub = StubEnv::new();
     let body = freeze_stub(&stub, true, "[]");

@@ -91,7 +91,8 @@ fn exhausted(name: &str) -> Checked<bool> {
     let home = isolated_home(&Login {
         payload: serde_json::to_vec(&access).expect("JSON value"),
     })?;
-    let usage = crate::usage_with(Some(home.path())).map_err(|_| "usage unavailable")?;
+    let usage = crate::usage_with(Some(home.path()), crate::USAGE_DEADLINE)
+        .map_err(|_| "usage unavailable")?;
     let windows = usage["windows"].as_array().ok_or("no usage windows")?;
     if windows.is_empty() || usage["unknown_windows"] != 0 {
         return Err("incomplete usage");

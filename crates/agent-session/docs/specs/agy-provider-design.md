@@ -224,7 +224,31 @@ before sending the prompt. A changed expiry triggers `session/close` and
 new worker reads the renewed login. The bridge drains history and verifies
 the configured model and default mode before writing the prompt once.
 Access-only sends allow up to five additional seconds for this setup.
-The bridge never replaces an active worker mid-turn or replays a prompt.
+
+After a correlated `agy_login_expired` failure, the bridge can reload once
+with a strictly newer access-only login that has more than 30 seconds
+remaining. It records the failed turn, then uses the same conversation and
+runtime for a fresh prompt asking agy to continue from recorded history
+and skip completed work. Setup replay stays outside the live turn. The
+bridge sends only the new prompt and applies the usual approval policy.
+A missing usable renewal or a second expiry ends automatic recovery.
+
+Input stays busy during reload and the continuation. A guarded send gets a
+pre-write busy refusal, and a mailbox wake stays queued until the next
+proven idle. An interrupt accepted for the original turn suppresses
+recovery. An interrupt during reload lets setup finish and suppresses the
+continuation prompt. Once sent, the continuation uses normal cancellation.
+
+An outstanding ACP tool call keeps input admission closed even when the
+matched expiry is recorded. A command needs a correlated terminal tool
+update with an integer `rawOutput.exit_code` to establish process exit.
+The bridge tracks unconfirmed commands across turns on the current worker.
+Missing exit evidence or exhausted tracking capacity suppresses automatic
+replacement. After an otherwise idle turn, a later guarded send or mailbox
+wake can still replace the worker through the ordinary idle path. How
+often agy omits an exit code for a foreground command is unmeasured. A
+turn with such a command is ineligible for automatic continuation.
+[ACP capability inventory, rows 5 and 10](agy-capability-inventory.md#inventory).
 
 Reuse [send](../../src/send.rs), the common part of
 [guarded admission](../../src/send_guard.rs), and the existing attempt receipts
@@ -256,7 +280,9 @@ empty text chunk and a stop reason alone cannot confirm submission. agy
 1.6.2 can also emit an expired-login executor error as assistant text and
 then return `end_turn`. The bridge records a failed turn even if earlier
 work already confirmed submission. An error-only turn reports
-`agy-no-provider-work` and keeps the claim.
+`agy-no-provider-work` and keeps the claim. The sender gets this result
+even when the bridge then continues the turn with a newer login, so inspect
+the recipient before sending the task again.
 
 Route wakes from [mailbox dispatch](../../src/serve/terminal_notification/mailbox_dispatch.rs)
 through the same guarded ACP send. Reuse recipient-incarnation checks,

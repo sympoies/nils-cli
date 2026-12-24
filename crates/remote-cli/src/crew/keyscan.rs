@@ -2,8 +2,8 @@
 //!
 //! Crew vouches for a host with a SHA256 fingerprint, not a key. The wrapper
 //! scans the destination with `ssh-keyscan`, hashes each scanned key's public
-//! blob, and trusts only a key whose fingerprint equals crew's. Nothing the
-//! scanner prints is trusted on its own: no match is a refusal.
+//! blob, and trusts only a key whose type and fingerprint equal crew's. Nothing
+//! the scanner prints is trusted on its own: no match is a refusal.
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
@@ -16,6 +16,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use sha2::{Digest, Sha256};
 
+use super::wire::KeyReference;
 use super::{HOST_KEY_MISMATCH, HOST_KEY_SCAN_FAILED};
 use crate::Failure;
 
@@ -25,7 +26,7 @@ const MAX_OUTPUT_BYTES: u64 = 64 * 1024;
 const KEY_TYPES: u32 = 3;
 const GRACE: Duration = Duration::from_secs(2);
 
-/// A scanned public key whose fingerprint matched crew's.
+/// A scanned public key whose type and fingerprint matched crew's.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct HostKey {
     pub algorithm: String,
@@ -36,15 +37,15 @@ pub(super) fn scan_and_verify(
     hostname: &str,
     port: u16,
     connect_timeout: u32,
-    fingerprint: &str,
+    expected: &KeyReference,
 ) -> Result<HostKey, Failure> {
     let output = scan(hostname, port, connect_timeout)?;
-    select_matching(&String::from_utf8_lossy(&output), fingerprint)
+    select_matching(&String::from_utf8_lossy(&output), expected)
 }
 
-/// Pick the scanned key with crew's fingerprint. No usable key at all is a
+/// Pick the scanned key with crew's type and fingerprint. No usable key at all is a
 /// failed scan; usable keys that all differ are a mismatch.
-fn select_matching(output: &str, fingerprint: &str) -> Result<HostKey, Failure> {
+fn select_matching(output: &str, expected: &KeyReference) -> Result<HostKey, Failure> {
     let mut scanned = false;
     for line in output.lines() {
         let mut fields = line.split_whitespace();
@@ -66,7 +67,9 @@ fn select_matching(output: &str, fingerprint: &str) -> Result<HostKey, Failure> 
         }
         scanned = true;
         let digest = STANDARD_NO_PAD.encode(Sha256::digest(&blob));
-        if fingerprint.strip_prefix("SHA256:") == Some(digest.as_str()) {
+        if expected.key_type == algorithm
+            && expected.fingerprint.strip_prefix("SHA256:") == Some(digest.as_str())
+        {
             return Ok(HostKey {
                 algorithm: algorithm.to_string(),
                 base64: encoded.to_string(),
@@ -142,11 +145,18 @@ mod tests {
     const FINGERPRINT: &str = "SHA256:N7FaXnvIuL2i1nzCtgsZ6sHV2qxP44QbQKzsGzx+rQ8";
     const OTHER: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIPatLeYnthNdXo4uy1IBPFHsFQGOurCIFiftWmnkV5XS";
 
+    fn expected(key_type: &str, fingerprint: &str) -> KeyReference {
+        KeyReference {
+            key_type: key_type.into(),
+            fingerprint: fingerprint.into(),
+        }
+    }
+
     #[test]
     fn only_the_key_with_crews_fingerprint_is_selected() {
         let output = format!("# banner\nh ssh-ed25519 {OTHER}\nh ssh-ed25519 {KEY}\n");
         assert_eq!(
-            select_matching(&output, FINGERPRINT),
+            select_matching(&output, &expected("ssh-ed25519", FINGERPRINT)),
             Ok(HostKey {
                 algorithm: "ssh-ed25519".into(),
                 base64: KEY.into()
@@ -157,7 +167,8 @@ mod tests {
     #[test]
     fn distinguishes_a_mismatch_from_a_scan_without_usable_keys() {
         let other = format!("h ssh-ed25519 {OTHER}\n");
-        assert_eq!(select_matching(&other, FINGERPRINT), Err(HOST_KEY_MISMATCH));
+        let expected = expected("ssh-ed25519", FINGERPRINT);
+        assert_eq!(select_matching(&other, &expected), Err(HOST_KEY_MISMATCH));
         for unusable in [
             "",
             "# only a comment\n",
@@ -169,7 +180,7 @@ mod tests {
             "h ssh-ed25519 AAAA\n",
         ] {
             assert_eq!(
-                select_matching(unusable, FINGERPRINT),
+                select_matching(unusable, &expected),
                 Err(HOST_KEY_SCAN_FAILED),
                 "{unusable:?}"
             );
@@ -180,6 +191,18 @@ mod tests {
     fn a_fingerprint_without_the_sha256_prefix_never_matches() {
         let output = format!("h ssh-ed25519 {KEY}\n");
         let bare = FINGERPRINT.strip_prefix("SHA256:").unwrap();
-        assert_eq!(select_matching(&output, bare), Err(HOST_KEY_MISMATCH));
+        assert_eq!(
+            select_matching(&output, &expected("ssh-ed25519", bare)),
+            Err(HOST_KEY_MISMATCH)
+        );
+    }
+
+    #[test]
+    fn the_right_fingerprint_with_another_type_never_matches() {
+        let output = format!("h ssh-ed25519 {KEY}\n");
+        assert_eq!(
+            select_matching(&output, &expected("ssh-rsa", FINGERPRINT)),
+            Err(HOST_KEY_MISMATCH)
+        );
     }
 }

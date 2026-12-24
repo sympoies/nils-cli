@@ -87,6 +87,15 @@ pub(crate) fn projection(record: &SessionRecord, status: &str) -> Option<Provide
     (status == "running").then(|| retained(record)).flatten()
 }
 
+/// The conversations that the retained links lead away from.
+pub(crate) fn earlier_conversations(record: &SessionRecord) -> Vec<String> {
+    retained(record)
+        .into_iter()
+        .flat_map(|proof| proof.links)
+        .map(|link| link.from_conversation)
+        .collect()
+}
+
 /// Call only at an owned lifecycle mutation or an observed same-runtime
 /// `clear` hook, under its record lock. Other observations and rebinds of a
 /// provider identity never call this function.

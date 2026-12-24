@@ -10,6 +10,14 @@ pub(crate) use native_clear::{
     observe_resume_hook,
 };
 
+/// Provider conversations this session ran before its current one, from its
+/// continuity links and its clear receipts.
+pub(crate) fn earlier_conversations(context: &CliContext, record: &SessionRecord) -> Vec<String> {
+    let mut earlier = crate::provider_continuity::earlier_conversations(record);
+    earlier.extend(clear::cleared_conversations(context, record));
+    earlier
+}
+
 use std::{
     collections::BTreeMap,
     fs,

@@ -6,12 +6,17 @@ use agent_memory::{Archive, ArchiveConfig, Cls, SessionContext, capture};
 use serde_json::Value;
 use std::io::Write;
 
+/// The host label of every row and month file this host writes.
+pub(crate) fn host() -> String {
+    crate::short_hostname().unwrap_or_else(|| "unknown".into())
+}
+
 fn session(record: &SessionRecord) -> SessionContext {
     let settings = ModelSettings::for_record(record);
     SessionContext {
         role: record.role.clone(),
         session_id: record.id.clone(),
-        host: crate::short_hostname().unwrap_or_else(|| "unknown".into()),
+        host: host(),
         account: match record.agent.as_str() {
             "claude" => crate::claude_account::applied_identity(record).map(|a| a.0),
             "codex" => crate::codex_account::selected_account(record),
