@@ -26,20 +26,21 @@
 
 ### Evidence
 
-- With 1.05 seconds added to each Python start and retries disabled, 118 of the
-  191 tests failed before this change. All 190 pass after it.
+- With 1.05 seconds added to each Python start and retries disabled, on macOS,
+  148 of the 263 tests in the affected modules fail on main and 4 with this
+  change. Of the 162 tests that used a replaced model, 145 fail on main and
+  none with this change.
 - A randomized comparison of the old and new models found no difference in
-  output, exit status, state files or file permissions over 18,782 commands.
-- With 250 ms added to each start of the new model, 34 of the 35 idle-boundary
-  and native-reconciliation tests pass. The other one,
-  `idle_boundary_list_does_not_wait_on_a_slow_provider`, limits a list read to
-  one second on purpose, so its limit stays.
-- Two collapsed-paste tests can still fail on a heavily loaded host. At a load
-  of about 60 on 32 threads, each failed once in 9 runs with the new model, and
-  one of them once in 8 runs with the old. The cause is not proven.
-- Side by side at 6 threads each, the median test went from 2.5 to 1.8 seconds
-  and the suite from 142 to 112 seconds.
+  output, exit status, state files or file permissions over 4,000 commands.
+- Six faults, put into the terminal model one at a time, each make at least one
+  test fail. So does a product change that lets cleanup delete the owner's text.
+- None of the 12 tests in #5184 used these models, so this change does not fix
+  them. With 1.05 seconds added to each start of their shell scripts, three of
+  them fail with the error from CI, with and without this change.
+- Two collapsed-paste tests can still fail on a heavily loaded host. The cause
+  is not proven.
 
 ### Links
 
 - Refs #4852
+- Refs #5184
