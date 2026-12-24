@@ -8,7 +8,8 @@
   idle non-delivery. Native providers use read-only observations.
 - Claude's drawn row breaks are read back from the recorded positions of the
   prompt's spaces and newlines, never from stored prompt text, and proven by
-  the original digests.
+  the original digests. A break the prompt and pane width do not explain sends
+  no key.
 
 ### Why / context
 

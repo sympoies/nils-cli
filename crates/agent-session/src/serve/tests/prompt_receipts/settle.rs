@@ -27,6 +27,8 @@ case "$1:$*" in
         case " $* " in (*" -J "*) joined=1;; (*) joined=0;; esac
         {path} "$@" | awk -v joined="$joined" '
             /^❯ / {{ editing=1; row=$0; next }}
+            # The pane must be wide enough for the rows below it.
+            /^─/ {{ $0 = "{rule}" }}
             /^─/ && editing {{
                 if (row == "❯ ") row = row "\033[2mTry a suggestion\033[22m"
                 # Claude draws this break even in the joined capture.
@@ -62,6 +64,7 @@ exec {path} "$@"
                 shell_words::quote(attempt.root.path().join("settle-dialog").to_str().unwrap()),
             drawn = shell_words::quote(attempt.root.path().join("drawn").to_str().unwrap()),
             composer = shell_words::quote(attempt.root.path().join("composer").to_str().unwrap()),
+            rule = "─".repeat(40),
         ),
     );
 }
@@ -448,24 +451,30 @@ async fn settle_edited_drawn_wrap_preserves_the_draft() {
     assert_eq!(fs::read_to_string(composer).unwrap(), edited);
 }
 
-/// Show these composer rows, the same in both captures, while the draft stays.
-fn draw(attempt: &Attempt, rows: &[impl AsRef<str>]) {
-    let rule = "────────────────────────────";
+/// Show these composer rows in a pane of this width, the same in both captures,
+/// while the draft stays.
+fn draw(attempt: &Attempt, columns: usize, rows: &[impl AsRef<str>]) {
+    let rule = "─".repeat(columns);
     let rows: Vec<&str> = rows.iter().map(AsRef::as_ref).collect();
     let pane = format!("{rule}\n{}\n{rule}\n", rows.join("\n"));
     fs::write(attempt.root.path().join("drawn"), pane).unwrap();
 }
 
-async fn assert_drawn_rows_recover_once(text: &str, rows: &[impl AsRef<str>]) {
+async fn assert_drawn_rows_recover_once(text: &str, columns: usize, rows: &[impl AsRef<str>]) {
     let attempt = stranded_composer(text).await;
-    draw(&attempt, rows);
+    draw(&attempt, columns, rows);
     assert_recovers_once(attempt).await;
 }
 
 /// Settlement leaves this drawn draft alone and answers with `code`.
-async fn assert_drawn_rows_get_no_keys(text: &str, rows: &[impl AsRef<str>], code: &str) {
+async fn assert_drawn_rows_get_no_keys(
+    text: &str,
+    columns: usize,
+    rows: &[impl AsRef<str>],
+    code: &str,
+) {
     let attempt = stranded_composer(text).await;
-    draw(&attempt, rows);
+    draw(&attempt, columns, rows);
     let calls = attempt.input_calls();
     let (_, response) = settle(
         attempt.state.clone(),
@@ -482,23 +491,25 @@ async fn assert_drawn_rows_get_no_keys(text: &str, rows: &[impl AsRef<str>], cod
     assert_eq!(attempt.input_calls(), calls);
 }
 
-/// One long Chinese draft whose rows hide every kind of break: none, a space,
-/// a newline, a blank line and a newline before an indented line.
+/// One long Chinese draft whose full rows, in a 40-column pane, hide every kind
+/// of break: none, a space, a newline, a blank line and a newline before an
+/// indented line.
 fn long_chinese_draft() -> (String, Vec<String>) {
-    const LINE: &str = "春夏秋冬東西南北天地日月山川河海";
+    const LINE: &str = "春夏秋冬東西南北天地日月山川河海星辰";
     const BREAKS: [&str; 10] = ["", "", " ", "", "\n", "", "\n\n", "\n    ", "", "\n\n  "];
     let mut text = LINE.to_owned();
     let mut rows = vec![format!("❯ {LINE}")];
     for index in 0..44 {
         let hidden = BREAKS[index % BREAKS.len()];
-        // Spaces after a newline indent the next row.
+        // Spaces after a newline indent the next row, which holds less.
         let indent = hidden.rsplit_once('\n').map_or("", |(_, indent)| indent);
+        let line: String = LINE.chars().take(18 - indent.len() / 2).collect();
         if hidden.starts_with("\n\n") {
             rows.push("  ".to_owned());
         }
         text.push_str(hidden);
-        text.push_str(LINE);
-        rows.push(format!("  {indent}{LINE}  "));
+        text.push_str(&line);
+        rows.push(format!("  {indent}{line}  "));
     }
     (text, rows)
 }
@@ -521,13 +532,31 @@ async fn settle_owned_unspaced_drawn_wrap_recovers_once() {
         .iter()
         .map(|row| row.as_str().unwrap())
         .collect();
-    assert_drawn_rows_recover_once(native["text"].as_str().unwrap(), &rows).await;
+    assert_drawn_rows_recover_once(native["text"].as_str().unwrap(), 80, &rows).await;
+}
+
+#[tokio::test]
+async fn settle_owned_native_ascii_wrap_recovers_once() {
+    let native: Value = serde_json::from_str(include_str!(
+        "../../../../tests/guarded_send/claude-ascii-wrap.json"
+    ))
+    .unwrap();
+    let rows: Vec<&str> = native["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row.as_str().unwrap())
+        .collect();
+    // A prompt's own final space cannot be told apart from pane padding.
+    let text = native["text"].as_str().unwrap().trim_end();
+    assert_drawn_rows_recover_once(text, 80, &rows).await;
 }
 
 #[tokio::test]
 async fn settle_owned_newline_and_drawn_wrap_recovers_once() {
     assert_drawn_rows_recover_once(
         &format!("Review summary\n{DRAWN_WRAP}"),
+        40,
         &[
             "❯ Review summary",
             "  Inspect the pending changes and    ",
@@ -540,20 +569,24 @@ async fn settle_owned_newline_and_drawn_wrap_recovers_once() {
 #[tokio::test]
 async fn settle_owned_long_chinese_draft_recovers_once() {
     let (text, rows) = long_chinese_draft();
-    assert_drawn_rows_recover_once(&text, &rows).await;
+    assert_drawn_rows_recover_once(&text, 40, &rows).await;
 }
 
 #[tokio::test]
 async fn settle_edited_long_chinese_draft_preserves_it() {
     let (text, mut rows) = long_chinese_draft();
     rows[20] = rows[20].replacen('夏', "冬", 1);
-    assert_drawn_rows_get_no_keys(&text, &rows, "composer-not-empty").await;
+    assert_drawn_rows_get_no_keys(&text, 40, &rows, "composer-not-empty").await;
 }
 
 #[tokio::test]
 async fn settle_owned_blank_line_draft_recovers_once() {
-    assert_drawn_rows_recover_once("第一段。\n\n第二段。", &["❯ 第一段。", "  ", "  第二段。"])
-        .await;
+    assert_drawn_rows_recover_once(
+        "第一段。\n\n第二段。",
+        40,
+        &["❯ 第一段。", "  ", "  第二段。"],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -568,7 +601,7 @@ async fn settle_drawn_draft_recorded_without_a_layout_stays_unknown() {
     let mut record: Value = serde_json::from_slice(&fs::read(&evidence).unwrap()).unwrap();
     assert!(record.as_object_mut().unwrap().remove("layout").is_some());
     fs::write(&evidence, serde_json::to_vec(&record).unwrap()).unwrap();
-    draw(&attempt, &["❯ 甲乙丙丁", "  戊己庚辛"]);
+    draw(&attempt, 12, &["❯ 甲乙丙丁", "  戊己庚辛"]);
     let calls = attempt.input_calls();
     for _ in 0..2 {
         let (status, response) = settle(
@@ -596,15 +629,103 @@ async fn settle_drawn_draft_beyond_the_limit_stays_unknown() {
         .map(|row| format!("  {}", row.iter().collect::<String>()))
         .collect();
     rows[0].replace_range(..2, "❯ ");
-    assert_drawn_rows_get_no_keys(&text, &rows, "structured-prompt-outcome-unknown").await;
+    assert_drawn_rows_get_no_keys(&text, 80, &rows, "structured-prompt-outcome-unknown").await;
 }
 
 #[tokio::test]
 async fn settle_paste_placeholder_is_not_called_a_foreign_draft() {
     assert_drawn_rows_get_no_keys(
         DRAWN_WRAP,
+        80,
         &["❯ [Pasted text #1 +12 lines]"],
         "structured-prompt-outcome-unknown",
+    )
+    .await;
+}
+
+/// Rows with the prompt's words but a row break Claude need not have drawn: a
+/// person may have added or removed it, so the receipt stays unknown.
+async fn assert_rows_stay_unknown(cases: &[(&str, usize, &[&str])]) {
+    for (text, columns, rows) in cases {
+        assert_drawn_rows_get_no_keys(text, *columns, rows, "structured-prompt-outcome-unknown")
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn settle_added_row_breaks_get_no_keys() {
+    assert_rows_stay_unknown(&[
+        ("ok", 80, &["❯ ok", "  "]),
+        ("ok", 80, &["❯ o", "  k"]),
+        ("first\nsecond", 80, &["❯ first", "  ", "  second"]),
+        (
+            DRAWN_WRAP,
+            80,
+            &[
+                "❯ Inspect the pending changes and",
+                "  ",
+                "  report every issue before merging.",
+            ],
+        ),
+        (
+            DRAWN_WRAP,
+            80,
+            &[
+                "❯ Inspect",
+                "  the pending changes and report every issue before merging.",
+            ],
+        ),
+    ])
+    .await;
+}
+
+/// Edits at the edges of a row, and a pane that is not the width of its rows.
+#[tokio::test]
+async fn settle_edited_row_edges_get_no_keys() {
+    let wrapped: &[&str] = &[
+        "❯ Inspect the pending changes and",
+        "  report every issue before merging.",
+    ];
+    let long = format!("see {}", "x".repeat(100));
+    let full = format!("  {}", "x".repeat(36));
+    let split: &[&str] = &["❯ see", &full, &full, &format!("  {}", "x".repeat(28))];
+    assert_rows_stay_unknown(&[
+        // A newline before a word that runs over rows.
+        (&long, 40, split),
+        // A removed blank line and a removed indent.
+        ("first\n\nsecond", 80, &["❯ first", "  second"]),
+        ("first\n  second", 80, &["❯ first", "  second"]),
+        // A space added at the start of a row that was not full.
+        (
+            DRAWN_WRAP,
+            40,
+            &[
+                "❯ Inspect the pending changes and",
+                "   report every issue before merging.",
+            ],
+        ),
+        // Two spaces at a wrap cannot be counted.
+        (
+            "Inspect the pending changes and  report every issue before merging.",
+            40,
+            wrapped,
+        ),
+        // The pane is wider than the one that drew these rows.
+        (DRAWN_WRAP, 80, wrapped),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn settle_owned_word_longer_than_a_row_recovers_once() {
+    assert_drawn_rows_recover_once(
+        &format!("see {}", "x".repeat(100)),
+        40,
+        &[
+            format!("❯ see {}", "x".repeat(32)),
+            format!("  {}", "x".repeat(36)),
+            format!("  {}", "x".repeat(32)),
+        ],
     )
     .await;
 }

@@ -593,11 +593,19 @@ daemon restarts use the same claim. A foreign draft returns HTTP 409
 
 Claude renders trailing ASCII spaces as pane padding, and draws its own row
 breaks in a long or multi-line draft. A drawn break can stand for nothing, a
-space, a newline or a mix of them. Settlement first compares the visible rows
-as they are. Otherwise it rebuilds one reading from the recorded positions of
-the prompt's spaces and newlines, and accepts it only when it matches both the
-claim digest and the digest of the owned input. The attempt records keep those
-positions and digests, not the prompt text.
+space, or newlines and the next line's indent. Settlement first compares the
+visible rows as they are. Otherwise it rebuilds one reading from the recorded
+positions of the prompt's spaces and newlines, and accepts it only when it
+matches both the claim digest and the digest of the owned input. The attempt
+records keep those positions and digests, not the prompt text.
+
+A blank row, or the start of a new line, is accepted only where the prompt has
+that newline. A row break without a recorded newline is accepted only where
+what moved down did not fit the pane width, with at most one space: the next
+word, or the next character inside a word that runs over rows. Any other break
+sends no key and leaves the receipt unknown. Some edits draw exactly like the
+prompt and cannot be told apart: a newline or space typed or removed exactly
+where a row wraps, and spaces that are padding at the end of a row.
 
 This covers any number of drawn rows when the prompt has at most 4,096
 characters and the whole draft is visible. A draft of several rows stays

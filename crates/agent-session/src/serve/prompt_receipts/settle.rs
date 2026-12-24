@@ -3,8 +3,8 @@ use super::*;
 use crate::send::attempt::{fenced_enter, terminal_fence};
 use crate::send_guard::{Admission, GuardArgs};
 use crate::send_submit::{
-    Unobserved, claude_composer_has_dialog, claude_rendered_input, exact_composer_observation,
-    has_claude_paste_placeholder,
+    Unobserved, claude_composer_columns, claude_composer_has_dialog, claude_rendered_input,
+    exact_composer_observation, has_claude_paste_placeholder,
 };
 
 mod native;
@@ -200,6 +200,8 @@ fn claude(
     let Some(rendered) = composer_input(&before) else {
         return Ok(Decision::Return(Box::new(original)));
     };
+    // The width that drew these rows, from the same capture.
+    let columns = claude_composer_columns(&before);
     let matches_claim = |text: &str| claim.matches(text, false) || claim.matches(text, true);
     let evidence = evidence::Claude::load(context, receipt)
         .filter(|evidence| evidence.matches(&record, receipt, claim));
@@ -212,14 +214,18 @@ fn claude(
             .as_ref()
             .and_then(|evidence| evidence.layout.as_deref());
         match layout
-            .and_then(|layout| evidence::drawn_reading(layout, &rendered))
-            .filter(|reading| matches_claim(reading))
+            .zip(columns)
+            .and_then(|(layout, columns)| evidence::drawn_reading(layout, &rendered, columns))
+            .filter(|(reading, _)| matches_claim(reading))
         {
-            Some(reading) => reading,
+            Some((reading, true)) => reading,
+            // The words are the prompt's, but a person may have added or
+            // removed a row break.
+            Some((_, false)) => return Ok(Decision::Return(Box::new(original))),
             // A paste marker hides the draft, and rows cannot be read without
-            // a layout: neither shows that the draft is someone else's.
+            // a layout and a width: neither shows someone else's draft.
             None if has_claude_paste_placeholder(&before)
-                || (layout.is_none() && rendered.contains('\n')) =>
+                || ((layout.is_none() || columns.is_none()) && rendered.contains('\n')) =>
             {
                 return Ok(Decision::Return(Box::new(original)));
             }
@@ -320,6 +326,7 @@ fn claude(
     let blank = rendered.split('\n').any(|row| row.trim().is_empty());
     if physical.is_none()
         || joined.as_deref().and_then(composer_input).as_deref() != Some(rendered.as_str())
+        || joined.as_deref().and_then(claude_composer_columns) != columns
         || crate::send_guard::verify_claude_before_enter(
             joined.as_deref(),
             physical.as_deref(),

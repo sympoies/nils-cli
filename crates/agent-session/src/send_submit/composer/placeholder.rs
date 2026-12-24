@@ -28,6 +28,15 @@ fn claude_wrapped_input(pane: &str) -> Option<String> {
     claude_input_rows(pane, true)
 }
 
+/// The pane width, which the rule closing the composer box spans.
+pub(crate) fn claude_composer_columns(pane: &str) -> Option<usize> {
+    let (plain, _) = styled_text(pane)?;
+    let lines: Vec<_> = plain.lines().collect();
+    let (_, footer) = claude_composer(&lines)?;
+    let rule = lines.get(lines.len().checked_sub(footer.len() + 1)?)?;
+    super::cleanup::cursor_cells(rule.trim_end())
+}
+
 /// A blank continuation cannot prove ownership for retry or cleanup.
 pub(crate) fn claude_joined_input(pane: &str) -> Option<String> {
     let (input, complete) = claude_rendered_input(pane)?;
