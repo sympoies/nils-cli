@@ -352,10 +352,22 @@ The Codex instruction and environment frames remain recognized as provider
 context, independently of notice formats. Envelopes, admitted daemon notice
 events, runtime commands and provider compaction metadata retain their rules.
 
-Mailbox producers emit only current notice envelopes through supported routes.
-When the writer gate is off or a route cannot deliver a notice, they send
-nothing; unread mail remains available to explicit inbox reads and a queued
-generation is not claimed by a disabled hook. There is no plain-text fallback.
+Mailbox producers emit current notice envelopes through supported routes. Two
+wake routes submit body-free plain text instead:
+
+- Claude terminal: when the writer gate is off, the provider version is
+  unsupported, no receiver is attached or the native runtime is unavailable, the
+  controller may paste one line that starts with `Unread mailbox messages; run`
+  and carries the exact inbox command. The
+  [mailbox contract](coordination-mailbox-v1.md) owns when it is sent.
+- Managed agy: the ACP prompt starts with the same line and adds the read steps.
+
+Neither form has a `row_class`. Both render as ordinary provider rows; do not
+match their text.
+
+Hook delivery has no plain-text form. With the writer gate off, a hook sends
+nothing and does not claim the queued generation. Unread mail always remains
+available to explicit inbox reads.
 
 ## Fixture pin and implementation acceptance
 

@@ -865,11 +865,15 @@ async fn resumed_state_drives_guarded_compaction_and_restart_admission() {
 case "$1" in
 has-session) exit 0 ;;
 show-environment)
-  case "$4" in
-  AGENT_SESSION_ID) echo 'AGENT_SESSION_ID=resume-guard' ;;
-  AGENT_SESSION_STATE_DIR) printf 'AGENT_SESSION_STATE_DIR=%s\n' {state} ;;
-  AGENT_SESSION_RUNTIME_ID) echo 'AGENT_SESSION_RUNTIME_ID=runtime-resume-guard' ;;
-  esac ;;
+  while [ "$#" -ge 4 ]; do
+    case "$4" in
+    AGENT_SESSION_ID) echo 'AGENT_SESSION_ID=resume-guard' ;;
+    AGENT_SESSION_STATE_DIR) printf 'AGENT_SESSION_STATE_DIR=%s\n' {state} ;;
+    AGENT_SESSION_RUNTIME_ID) echo 'AGENT_SESSION_RUNTIME_ID=runtime-resume-guard' ;;
+    esac
+    shift 4
+    [ "$#" -eq 0 ] || shift
+  done ;;
 capture-pane) printf '› \n\n  status\n'; case "$*" in *display-message*) printf '2 1\n';; esac ;;
 display-message) printf '2 1\n' ;;
 load-buffer) cat "$4" >> {input} ;;

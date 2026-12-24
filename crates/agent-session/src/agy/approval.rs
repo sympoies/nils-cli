@@ -1,7 +1,7 @@
-//! Audited approval of commands and worktree edits in managed agy turns.
+//! Audited approval of commands, reads and worktree edits in managed agy turns.
 //!
-//! The bridge approves an `execute` request whose input it understands and a
-//! write request confined to the workspace or verified session temp
+//! The bridge approves an `execute` or `read_file` request whose input it
+//! understands and a write request confined to the workspace or verified session temp
 //! (`write_approval`), only for the bound conversation during an active turn.
 //! Each decision goes in a private audit file. The audit never holds the
 //! command text or file contents, only a digest and the classified kind.
@@ -36,6 +36,40 @@ fn refused_field<'a>(input: &'a Map<String, Value>, policy: &Policy) -> Option<&
             }
         })
         .map(|(key, _)| key.as_str())
+}
+
+/// Returns the first `read_file` field that is unknown or has a refused value.
+/// The path is not confined: an approved command can read the same files.
+fn refused_read_field(input: &Map<String, Value>) -> Option<&str> {
+    input
+        .iter()
+        .find(|(key, value)| {
+            !match key.as_str() {
+                "Path" => value.as_str().is_some_and(|path| {
+                    Path::new(path).is_absolute()
+                        && path.len() <= MAX_COMMAND_BYTES
+                        && !path.contains('\0')
+                }),
+                "StartLine" | "EndLine" | "ByteOffset" => value.is_u64(),
+                // agy 1.6.4 adds the document options to a PDF read by itself.
+                "DocumentOptions" => only_member(value, "ContentLayers")
+                    .and_then(Value::as_array)
+                    .is_some_and(|layers| layers.iter().all(Value::is_string)),
+                "ImageOptions" => {
+                    only_member(value, "MediaResolution").is_some_and(Value::is_string)
+                }
+                _ => false,
+            }
+        })
+        .map(|(key, _)| key.as_str())
+}
+
+/// The value of `key` in an object that has no other member.
+fn only_member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    value
+        .as_object()
+        .filter(|object| object.len() == 1)?
+        .get(key)
 }
 
 /// The provider chooses the name, so keep only a short identifier.
@@ -120,11 +154,16 @@ impl Policy {
         let call = &params["toolCall"];
         let kind = call["kind"].as_str();
         let write = kind.is_some_and(|kind| write_approval::KINDS.contains(&kind));
+        let read = kind == Some("read");
         let other_conversation = params["sessionId"].as_str() != Some(conversation);
         let input = call["rawInput"].as_object();
-        let field = input
-            .filter(|_| !write)
-            .and_then(|input| refused_field(input, self));
+        let field = input.filter(|_| !write).and_then(|input| {
+            if read {
+                refused_read_field(input)
+            } else {
+                refused_field(input, self)
+            }
+        });
         let (verdict, reason) = if write {
             if other_conversation {
                 (false, "other-conversation")
@@ -138,13 +177,19 @@ impl Policy {
             (false, "unexpected-input")
         } else if other_conversation {
             (false, "other-conversation")
-        } else if call["kind"] != "execute" {
+        } else if !read && call["kind"] != "execute" {
             (false, "not-execute")
         } else if call
             .get("args")
             .is_some_and(|args| args != &call["rawInput"])
         {
             (false, "unexpected-input")
+        } else if read {
+            if call["name"] == "read_file" && call["rawInput"].get("Path").is_some() {
+                (true, "autonomous-read")
+            } else {
+                (false, "unexpected-input")
+            }
         } else {
             match call["rawInput"]["CommandLine"].as_str() {
                 None => (false, "no-command"),
@@ -183,7 +228,7 @@ impl Policy {
     fn record(&self, approved: bool, reason: &str, field: Option<&str>, call: &Value) -> bool {
         let kind = call["kind"].as_str();
         let input = kind
-            .filter(|kind| write_approval::KINDS.contains(kind))
+            .filter(|kind| *kind == "read" || write_approval::KINDS.contains(kind))
             .map(|_| call["rawInput"].to_string());
         let command = input
             .as_deref()
@@ -202,7 +247,7 @@ impl Policy {
             "reason": reason,
             "refused_field": field.map(recorded_field_name),
             "tool_kind": kind.map(|kind| {
-                if kind == "execute" || write_approval::KINDS.contains(&kind) {
+                if matches!(kind, "execute" | "read") || write_approval::KINDS.contains(&kind) {
                     kind
                 } else {
                     "other"

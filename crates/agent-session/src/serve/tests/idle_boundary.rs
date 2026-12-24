@@ -29,6 +29,12 @@ fn queue_fixture(root: &Path) -> (Arc<ServeState>, String, fs::File, Provider) {
     )
 }
 
+/// Slow starts of the modeled tmux must not use up the readiness or send budget
+/// of a test about a later step.
+fn host_load_budget(root: &Path) -> crate::send::test_budget::Fixture {
+    crate::send::test_budget::Fixture::install(root, Duration::from_secs(120))
+}
+
 async fn list(app: &Router) -> Vec<Value> {
     let (status, response) = call(app.clone(), bearer_get("/sessions")).await;
     assert_eq!(status, StatusCode::OK, "{response}");
@@ -96,6 +102,7 @@ fn assert_refused(result: &(StatusCode, Value), code: &str) -> Value {
 #[tokio::test]
 async fn idle_boundary_concurrent_requests_replay_and_conflict() {
     let temp = tempfile::TempDir::new().unwrap();
+    let _budget = host_load_budget(temp.path());
     let (state, launch, _lease, provider) = queue_fixture(temp.path());
     provider.busy.store(false, Ordering::SeqCst);
     provider
@@ -847,6 +854,7 @@ async fn idle_boundary_claude_multiline_refuses_c1_control_before_paste() {
 async fn idle_boundary_claude_multiline_uncertain_paste_stays_unknown() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
+    let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
     let app = router(state);
@@ -862,6 +870,14 @@ async fn idle_boundary_claude_multiline_uncertain_paste_stays_unknown() {
     );
     let (_, replay) = call(app, post_json(&uri, Some(TOKEN), body)).await;
     assert_eq!(response, replay);
+    // The outcome is only meaningful when the paste itself was tried, once.
+    let pastes = fs::read_to_string(root.join("transport-calls"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|call| call[0] == "if-shell")
+        .count();
+    assert_eq!(pastes, 1);
     assert!(!root.join("submitted").exists());
     assert!(!root.join("enter-count").exists());
 }

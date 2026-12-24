@@ -100,14 +100,15 @@ The bridge discards local pane input without echo or forwarding to ACP.
 | --- | --- | --- |
 | Codex | The selected Codex configuration and launch arguments set its sandbox and approval policy. The provider uses the managed app-server when configured. | Native Codex configuration and managed app-server integration. |
 | Claude | The selected Claude configuration and launch arguments set its permission mode and tool approvals. | Native Claude configuration and the managed notice plugin when configured. |
-| agy | The ACP bridge runs `acp --stdio` with full access and confirms `default` mode. The bridge selects a single verified `allow_once` for understood commands and scoped file requests during the bound conversation's active turn, after a private audit write. | Reviewed agy settings and instruction-only workspace customization. Executable customizations and credential overrides are refused. |
+| agy | The ACP bridge runs `acp --stdio` with full access and confirms `default` mode. The bridge selects a single verified `allow_once` for understood commands, file reads and scoped file writes during the bound conversation's active turn, after a private audit write. | Reviewed agy settings and instruction-only workspace customization. Executable customizations and credential overrides are refused. |
 
 Codex and Claude permissions depend on their native configuration. agy
 shell commands run with the launching OS account's access, which lets tools
-reach their normal signing and network services. Direct ACP file
+reach their normal signing and network services. Direct ACP write
 approvals still require every referenced path to resolve inside the worktree
-or the verified private session temp directory. Native agy settings can
-decide a tool call before ACP sends a request. Git hooks, signing, forge
+or the verified private session temp directory. [Read approvals](#read-approvals)
+have no such limit, because a command can read the same files. Native agy
+settings can decide a tool call before ACP sends a request. Git hooks, signing, forge
 authorization and branch protection govern delivery.
 [Antigravity ACP permissions and flags](https://antigravity.google/docs/ide/extensions/acp/#permissions).
 
@@ -224,7 +225,31 @@ before sending the prompt. A changed expiry triggers `session/close` and
 new worker reads the renewed login. The bridge drains history and verifies
 the configured model and default mode before writing the prompt once.
 Access-only sends allow up to five additional seconds for this setup.
-The bridge never replaces an active worker mid-turn or replays a prompt.
+
+After a correlated `agy_login_expired` failure, the bridge can reload once
+with a strictly newer access-only login that has more than 30 seconds
+remaining. It records the failed turn, then uses the same conversation and
+runtime for a fresh prompt asking agy to continue from recorded history
+and skip completed work. Setup replay stays outside the live turn. The
+bridge sends only the new prompt and applies the usual approval policy.
+A missing usable renewal or a second expiry ends automatic recovery.
+
+Input stays busy during reload and the continuation. A guarded send gets a
+pre-write busy refusal, and a mailbox wake stays queued until the next
+proven idle. An interrupt accepted for the original turn suppresses
+recovery. An interrupt during reload lets setup finish and suppresses the
+continuation prompt. Once sent, the continuation uses normal cancellation.
+
+An outstanding ACP tool call keeps input admission closed even when the
+matched expiry is recorded. A command needs a correlated terminal tool
+update with an integer `rawOutput.exit_code` to establish process exit.
+The bridge tracks unconfirmed commands across turns on the current worker.
+Missing exit evidence or exhausted tracking capacity suppresses automatic
+replacement. After an otherwise idle turn, a later guarded send or mailbox
+wake can still replace the worker through the ordinary idle path. How
+often agy omits an exit code for a foreground command is unmeasured. A
+turn with such a command is ineligible for automatic continuation.
+[ACP capability inventory, rows 5 and 10](agy-capability-inventory.md#inventory).
 
 Reuse [send](../../src/send.rs), the common part of
 [guarded admission](../../src/send_guard.rs), and the existing attempt receipts
@@ -256,7 +281,9 @@ empty text chunk and a stop reason alone cannot confirm submission. agy
 1.6.2 can also emit an expired-login executor error as assistant text and
 then return `end_turn`. The bridge records a failed turn even if earlier
 work already confirmed submission. An error-only turn reports
-`agy-no-provider-work` and keeps the claim.
+`agy-no-provider-work` and keeps the claim. The sender gets this result
+even when the bridge then continues the turn with a newer login, so inspect
+the recipient before sending the task again.
 
 Route wakes from [mailbox dispatch](../../src/serve/terminal_notification/mailbox_dispatch.rs)
 through the same guarded ACP send. Reuse recipient-incarnation checks,
@@ -339,8 +366,9 @@ rejected and counted in `restricted_denial_count`.
 
 Every decision (approve or deny) appends one JSON line to a private file next
 to the bridge socket: timestamp, session id, decision, reason code, refused
-field, tool kind, and the SHA-256 of the command line. When a request other
-than `edit`, `delete` or `move` is refused because of an input field,
+field, tool kind, and the SHA-256 of the command line. `tool_kind` is
+`execute`, `read`, `edit`, `delete` or `move`, and `other` for any other kind.
+When a request other than `edit`, `delete` or `move` is refused because of an input field,
 `refused_field` is the name of that field, never its value. A name that is not
 1 to 64 ASCII letters, digits or `_` is recorded as `invalid-name`. In every
 other row it is null. The command text itself is never recorded because it may
@@ -353,6 +381,40 @@ The last denial in this file is shown as `last_denial` in
 form of `glance`. It has `at` (time), `reason` and, when known, `kind` (tool
 kind) and `refused_field`. It never holds command text, paths or file content.
 A later approval does not clear it.
+
+### Read approvals
+
+agy reads files inside the workspace without a permission request. For
+`read_file` on a path outside it, agy asks with kind `read`, and a rejection
+ends the turn. The bridge approves the request with its single `allow_once`
+option during the bound conversation's active turn when all of these hold:
+
+- The tool `name` is `read_file`.
+- `Path` is an absolute path without NUL, at most 8 KiB long (the command
+  limit).
+- Every other field is one of `StartLine`, `EndLine` and `ByteOffset`
+  (nonnegative integers), `DocumentOptions` (exactly `ContentLayers`, a list of
+  strings) and `ImageOptions` (exactly `MediaResolution`, a string).
+- An `args` copy, if present, equals `rawInput`.
+
+The path is not limited to the workspace. An approved command can already read
+every file that the account can read, so a narrower read rule would protect
+nothing and would only stop the author. Writes keep their path limit.
+
+An approved read has the audit reason `autonomous-read`. A refusal uses
+`unexpected-input`, `other-conversation` or `allow-option-ambiguous`.
+`command_sha256` is the SHA-256 of the serialized `rawInput`. The path is never
+recorded.
+
+Observed with agy 1.6.4 in mode `default`: `{Path}`, `{Path, StartLine,
+EndLine}`, `{Path, ByteOffset}`, `{Path, ImageOptions}` and `{Path,
+DocumentOptions}`. agy adds `DocumentOptions` by itself for a PDF. `args` equals
+`rawInput`, and `locations` repeats the path. A link inside the workspace that
+points outside also asks. A relative or `~` path fails inside agy without a
+request. In one session, a read under the system temporary directory did not
+ask. agy also lists more members of the two options objects, and
+`AudioOptions`, `SpreadsheetOptions` and `VideoOptions`. They were not observed
+and stay refused.
 
 ### Write approvals
 
@@ -402,6 +464,24 @@ offers no file delete or move tool; such work goes through `execute`. The
 resolution is checked when the request arrives. A link that a concurrent
 command creates afterwards is the same trust boundary as the `.agents/`
 snapshot below.
+
+### Other tools that can ask
+
+These are the tools that agy 1.6.4 names for itself. The rows for `run_command`
+and for `write_file` and `edit_file` repeat the observations above. Each other
+row is one or more observed calls with agy 1.6.4 in mode `default`, unless it
+says otherwise. The bridge approves only what the rules above accept.
+
+| Tool | Asks for permission | Bridge answer |
+| --- | --- | --- |
+| `run_command` | yes, kind `execute` | [Command approval](#command-approval) |
+| `read_file` | outside the workspace, kind `read` | [Read approvals](#read-approvals) |
+| `write_file`, `edit_file` | yes, kind `edit` | [Write approvals](#write-approvals) |
+| `write_file` with `Append` | yes, kind `edit` | refused, `unexpected-input` ([#5181](https://github.com/sympoies/nils-cli/issues/5181)) |
+| `run_workflow` | yes, kind `other` | refused, `unexpected-input` |
+| `search_web`, `define_subagent`, `invoke_subagent`, `schedule` | no | none |
+| `ask_question` | no. It prints the question as text and its tool call stays `pending`. The turn had not ended after 55 seconds. | none ([#5182](https://github.com/sympoies/nils-cli/issues/5182)) |
+| `manage_task`, `manage_subagents`, `send_message`, `swarm`, `update_steps` | not observed | assumption: refused if they ask, because no rule accepts them |
 
 ### `.agents/` workspaces
 

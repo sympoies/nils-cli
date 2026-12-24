@@ -887,6 +887,10 @@ pub const RUNTIME_HANDLERS: &[(&str, &str)] = &[
     ("block-direct-pr-create", "block-direct-pr-create.py"),
     ("block-direct-python", "block-direct-python.py"),
     (
+        "block-privileged-containers",
+        "block-privileged-containers.py",
+    ),
+    (
         "block-project-memory-write",
         "block-project-memory-write.py",
     ),

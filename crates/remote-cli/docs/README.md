@@ -134,17 +134,17 @@ The operator, not the caller, supplies the service through the environment:
 | `REMOTE_CLI_CREW_FROM` | The caller's `from` selector, made of `A-Z a-z 0-9 . _ -`. It is never a CLI flag, so a caller cannot choose another one. |
 | `REMOTE_CLI_CREW_TOKEN_FILE` | File holding the bearer token sent to the service. The token and the file path never appear in output. |
 
-The command lists `GET /v1/ssh/hosts` and keeps the entries whose `from` equals
-the configured selector and whose `alias` equals the target; none or several
+The command lists `GET /v1/ssh/hosts` (`crew.ssh-hosts.v1`) and keeps the entries whose `from` equals
+the configured selector and whose `name` equals the target; none or several
 refuse. It then fetches `GET /v1/ssh/config?from=<selector>` and requires:
 
 - a `text/plain` body and an `X-Crew-Ssh-Revision` header, recorded as
   `config_revision`;
-- one non-empty `inventory_pin` in the host list. When the config response also
+- a non-empty `sources.inventory_pin` in the host list. When the config response also
   carries `X-Crew-Ssh-Inventory-Pin`, the two values must be equal;
-- a `host_key` of the form `SHA256:<unpadded base64>`. The wrapper verifies the
-  fingerprint itself when running with `--via crew`; `resolve` only checks its
-  form;
+- a `host_key` object with a `type`, for example `ssh-ed25519`, and a
+  `fingerprint` of the form `SHA256:<unpadded base64>`. The wrapper verifies
+  both itself when running with `--via crew`; `resolve` only checks their form;
 - config that uses only allowlisted directives, never sets
   `UserKnownHostsFile` or `GlobalKnownHostsFile` (the wrapper owns them), and
   never runs a local command or includes other files;
@@ -169,7 +169,8 @@ cached config. Output never contains the config text, the service URL, the
 token, or response bodies.
 
 JSON mode uses the schema `cli.remote-cli.crew-resolve.v1`; `data` holds
-`target`, `alias`, `from`, `inventory_pin`, `config_revision`, and `host_key`.
+`target`, `alias`, `from`, `inventory_pin`, `config_revision`, `host_key` (the
+fingerprint), and `host_key_type`. `alias` is the `name` of the host-list entry.
 Text mode prints the same values, one `name: value` per line.
 
 | Exit status | JSON error code | Meaning |
@@ -182,7 +183,7 @@ Text mode prints the same values, one `name: value` per line.
 | `65` | `crew-no-route` / `crew-ambiguous-route` | Zero or several host-list entries match the target. |
 | `65` | `crew-inventory-mismatch` | The two responses name different inventory pins. |
 | `65` | `crew-config-rejected` | The config failed validation above. |
-| `65` | `crew-host-key-unsupported` | `host_key` is not a `SHA256:` fingerprint. |
+| `65` | `crew-host-key-unsupported` | `host_key.fingerprint` is not a `SHA256:` fingerprint. |
 
 ## Crew execution (`--via crew`)
 
@@ -199,8 +200,8 @@ falls back to `~/.ssh/config`, plain `ssh` or a cached config.
 
 1. Resolve and validate the route and config (see above).
 2. Scan the effective `HostName` and `Port` with `ssh-keyscan`, hash each
-   scanned public key and keep only the key whose `SHA256:` fingerprint equals
-   crew's. The scanner's exit status is not trusted: ssh-keyscan can exit
+   scanned public key and keep only the key whose type and `SHA256:` fingerprint
+   equal crew's. The scanner's exit status is not trusted: ssh-keyscan can exit
    non-zero while still printing a valid key. No key at all is
    `crew-host-key-scan-failed`; keys that all differ are
    `crew-host-key-mismatch`. The scan is bounded by the config's

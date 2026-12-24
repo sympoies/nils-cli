@@ -73,7 +73,8 @@ setup or cleanup is needed.
 
 | Case | Expected evidence |
 | --- | --- |
-| Claude repaired | `auth_recheck_requires_runtime_adoption_after_credentials_are_republished` keeps the failed resident quarantined after publication, then exercises guarded same-account restart and fresh synthetic input. |
+| Claude republished | `auth_recheck_unchanged_valid_publication_requires_independent_provider_proof` refuses a recheck with `provider_verification_required` and keeps the failed resident quarantined after a valid publication. |
+| Claude guarded restart | `auth_recheck_guidance_preserves_drafts_and_restarts_the_same_account` refuses to restart over a draft, then restarts the same account and submits fresh synthetic input. A later authentication failure quarantines the new runtime again. |
 | Claude unrepaired | `auth_recheck_refuses_while_credentials_are_unrepaired` covers unchanged publication and missing synthetic credentials; receipts stay unchanged and admission returns `auth-quarantined`. |
 | Claude automatic recovery | `daemon_recheck_keeps_failed_resident_quarantined_after_publication` exercises the daemon tick; the remaining schedule cases cover exhaustion, carried quarantine, publication fences, account mismatch and preserving queued intent. |
 | Codex repaired | `queued_same_account_recheck_settles_after_confirmed_bind` starts with `apply_failed` and `blocked_no_credential`, queues the same account, runs daemon repair without a prompt, and admits input only after a confirmed bind settles quarantine. |

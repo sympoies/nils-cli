@@ -358,6 +358,9 @@ pub enum AuthRemoteCommand {
         /// Required: never print a refresh token
         #[arg(long)]
         access_only: bool,
+        /// Print the payload even though stdout is a terminal
+        #[arg(long)]
+        allow_tty: bool,
     },
 }
 

@@ -24,6 +24,7 @@ use serde_json::json;
 use crate::account_broker::{
     AccountInventory, AccountSummary, BROKER_TIMEOUT, BrokerClient, BrokerProtocol,
 };
+use crate::send::input_origin::UnansweredInput;
 use crate::{CliError, SessionRecord};
 
 pub(crate) const BROKER_SCHEMA_VERSION: &str = "agent-session.account-broker.v2";
@@ -59,6 +60,9 @@ struct DurableBinding {
     applied_runtime_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     config_dir: Option<String>,
+    /// Input the last switch dropped before a turn answered it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unanswered_input: Vec<UnansweredInput>,
     updated_at: String,
 }
 
@@ -74,6 +78,9 @@ struct DurableNextAccount {
     blocking_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failure_reason: Option<String>,
+    /// Input the last switch dropped before a turn answered it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unanswered_input: Vec<UnansweredInput>,
     schema_version: String,
     account: String,
     revision: u64,
@@ -102,6 +109,8 @@ pub(crate) struct ClaudeAccountView {
     applied_runtime_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     failure_reason: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unanswered_input: Vec<UnansweredInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next: Option<ClaudeNextAccountView>,
 }
@@ -188,6 +197,7 @@ pub(crate) fn view_for_record(record: &SessionRecord) -> Option<ClaudeAccountVie
         revision: 0,
         applied_runtime_id: None,
         failure_reason: None,
+        unanswered_input: Vec::new(),
         next: next_view,
     };
     match binding {
@@ -202,6 +212,7 @@ pub(crate) fn view_for_record(record: &SessionRecord) -> Option<ClaudeAccountVie
             view.selection_source = binding.selection_source;
             view.revision = binding.revision;
             view.applied_runtime_id = binding.applied_runtime_id;
+            view.unanswered_input = binding.unanswered_input;
         }
     }
     if let Some(next) = view.next.as_ref().filter(|next| next.state == "failed") {
@@ -312,6 +323,7 @@ pub(crate) fn bind_prepared_initial(
             state: "bound".to_string(),
             applied_runtime_id: Some(launch_id),
             config_dir: Some(config_dir.to_string_lossy().into_owned()),
+            unanswered_input: Vec::new(),
             updated_at: jiff::Timestamp::now().to_string(),
         },
     )?;
@@ -377,6 +389,7 @@ pub(crate) fn prepare_launch(record: &mut SessionRecord) -> Result<(), CliError>
             state: "bound".to_string(),
             applied_runtime_id: Some(launch_id),
             config_dir: Some(config_dir.to_string_lossy().into_owned()),
+            unanswered_input: next.map(|next| next.unanswered_input).unwrap_or_default(),
             updated_at: jiff::Timestamp::now().to_string(),
         },
     )?;
@@ -421,9 +434,11 @@ pub(crate) fn queue_next(record: &mut SessionRecord, account: &str) -> Result<()
             None,
         ));
     }
-    let prior_next_revision = match decode_next(record) {
-        Decoded::Valid(next) => next.revision,
-        Decoded::Absent | Decoded::Invalid => 0,
+    // A switch that failed after the stop already dropped its input, so the
+    // next choice keeps that report.
+    let (prior_next_revision, unanswered_input) = match decode_next(record) {
+        Decoded::Valid(next) => (next.revision, next.unanswered_input),
+        Decoded::Absent | Decoded::Invalid => (0, Vec::new()),
     };
     let revision = binding
         .as_ref()
@@ -434,6 +449,7 @@ pub(crate) fn queue_next(record: &mut SessionRecord, account: &str) -> Result<()
         retry_runtime_id: None,
         blocking_reason: None,
         failure_reason: None,
+        unanswered_input,
         schema_version: NEXT_SCHEMA_VERSION.to_string(),
         account: account.to_string(),
         revision,
@@ -465,6 +481,23 @@ pub(crate) fn set_next_blocking_reason(
     next.retry_runtime_id = None;
     next.blocking_reason = reason.map(str::to_string);
     next.updated_at = jiff::Timestamp::now().to_string();
+    let value = serde_json::to_value(next).map_err(|_| encode_error(record))?;
+    record.extra.insert(NEXT_KEY.to_string(), value);
+    Ok(true)
+}
+
+/// Replace the report of input that the pending restart will drop.
+pub(crate) fn set_next_unanswered_input(
+    record: &mut SessionRecord,
+    unanswered_input: Vec<UnansweredInput>,
+) -> Result<bool, CliError> {
+    let Decoded::Valid(mut next) = decode_next(record) else {
+        return Ok(false);
+    };
+    if next.unanswered_input == unanswered_input {
+        return Ok(false);
+    }
+    next.unanswered_input = unanswered_input;
     let value = serde_json::to_value(next).map_err(|_| encode_error(record))?;
     record.extra.insert(NEXT_KEY.to_string(), value);
     Ok(true)

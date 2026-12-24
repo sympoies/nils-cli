@@ -9,6 +9,7 @@ use nils_common::provider_runtime::remote::{self, AccessOnlyAdapter, RemoteSelec
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
+use std::io::{self, IsTerminal};
 use std::path::Path;
 
 use super::AUTH_SCHEMA_VERSION;
@@ -167,12 +168,31 @@ fn profile_payload(name: String) -> AuthResult<Value> {
 ///
 /// With `all`, every profile is printed in one payload together with the
 /// current default, so a replica needs a single SSH round trip.
-pub fn export(name: Option<&str>, current: bool, all: bool, access_only: bool) -> i32 {
+///
+/// The payload carries live access tokens and stdout is its only destination,
+/// so a terminal stdout is refused unless `allow_tty` says the operator means
+/// it: a mistyped redirect would otherwise print the tokens into the terminal
+/// and into whatever records it. The SSH transport always runs this command
+/// with a piped stdout, so `pull` never meets the refusal.
+pub fn export(
+    name: Option<&str>,
+    current: bool,
+    all: bool,
+    access_only: bool,
+    allow_tty: bool,
+) -> i32 {
     let result = (|| -> AuthResult<Value> {
         if !access_only {
             return Err(AuthError::usage(
                 "access-only-required",
                 "--access-only is required",
+            ));
+        }
+        if io::stdout().is_terminal() && !allow_tty {
+            return Err(AuthError::usage(
+                "tty-stdout-refused",
+                "refusing to print the credential payload to a terminal; \
+                 redirect stdout to a file or pipe it, or pass --allow-tty",
             ));
         }
         let name = match selector(name, current, all)? {

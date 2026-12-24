@@ -10,11 +10,12 @@ pub(super) fn blocking_reason(
     record: &SessionRecord,
     tmux: &Path,
     may_restart: bool,
+    now: jiff::Timestamp,
 ) -> Option<&'static str> {
     if !may_restart {
         return Some("self_restart_deferred");
     }
-    if let Some(reason) = turn_blocking_reason(context, record) {
+    if let Some(reason) = turn_blocking_reason(context, record, now) {
         return Some(reason);
     }
     match crate::session_status(context, tmux, record).as_str() {
@@ -24,18 +25,42 @@ pub(super) fn blocking_reason(
     }
 }
 
-fn turn_blocking_reason(context: &CliContext, record: &SessionRecord) -> Option<&'static str> {
-    let phase = crate::activity::state_for_view(context, record)
+fn turn_blocking_reason(
+    context: &CliContext,
+    record: &SessionRecord,
+    now: jiff::Timestamp,
+) -> Option<&'static str> {
+    use crate::activity::TurnPhase;
+    let Some(state) = crate::activity::state_for_view(context, record)
         .filter(|state| !crate::activity::state_view::claude_quiet::is_resolved(state))
-        .map(|state| state.phase);
-    match phase {
-        Some(crate::activity::TurnPhase::Waiting) => None,
-        Some(crate::activity::TurnPhase::Working) => Some("turn_busy"),
-        Some(crate::activity::TurnPhase::NeedsInput) => Some("turn_needs_input"),
-        Some(crate::activity::TurnPhase::Starting) => Some("turn_starting"),
-        Some(crate::activity::TurnPhase::Unknown | crate::activity::TurnPhase::Unresponsive)
-        | None => Some("turn_state_unavailable"),
+    else {
+        return Some("turn_state_unavailable");
+    };
+    match state.phase {
+        TurnPhase::Waiting => pending_work_reason(context, record, state.last_turn.as_ref(), now),
+        TurnPhase::Working => Some("turn_busy"),
+        TurnPhase::NeedsInput => Some("turn_needs_input"),
+        TurnPhase::Starting => Some("turn_starting"),
+        TurnPhase::Unknown | TurnPhase::Unresponsive => Some("turn_state_unavailable"),
     }
+}
+
+/// Work an idle phase does not show but a restart would drop: a prompt Claude
+/// has not reported yet, and background tasks that outlive a completed turn.
+/// After a failed turn the tasks do not hold the switch, because the current
+/// account may be unable to handle their result.
+fn pending_work_reason(
+    context: &CliContext,
+    record: &SessionRecord,
+    last: Option<&crate::activity::LastTurn>,
+    now: jiff::Timestamp,
+) -> Option<&'static str> {
+    let turn = last.and_then(|last| last.provider_turn_id.as_deref());
+    if crate::send::input_origin::unacknowledged(context, record, turn, now) {
+        return Some("input_unacknowledged");
+    }
+    last.is_some_and(|last| last.outcome == "completed" && last.has_background_tasks())
+        .then_some("background_tasks_running")
 }
 
 fn store_reason(
@@ -70,7 +95,7 @@ pub(crate) fn apply_queued_at(
     if record.agent != "claude" || !crate::claude_account::has_queued_next(&record) {
         return Ok(());
     }
-    if let Some(reason) = blocking_reason(context, &record, tmux, true) {
+    if let Some(reason) = blocking_reason(context, &record, tmux, true, now) {
         return store_reason(context, &mut record, Some(reason));
     }
     if crate::claude_account::next_retry_is_deferred(&record, now) {
@@ -78,7 +103,7 @@ pub(crate) fn apply_queued_at(
     }
     let prior_reason = crate::claude_account::queued_blocking_reason(&record);
     let attempt = crate::claude_account::preflight_next(&record)
-        .and_then(|()| restart_locked(context, &mut record, tmux).map(|_| ()));
+        .and_then(|()| restart_locked(context, &mut record, tmux, now).map(|_| ()));
     if let Err(error) = attempt {
         let reason = error
             .details()
@@ -103,10 +128,11 @@ pub(super) fn restart_locked(
     context: &CliContext,
     record: &mut SessionRecord,
     tmux: &Path,
+    now: jiff::Timestamp,
 ) -> Result<(Option<String>, Option<ClaudeAccountView>), CliError> {
     // Credential materialization can take long enough for a new provider
     // turn to start. Never stop based only on the preflight's idle snapshot.
-    if let Some(reason) = turn_blocking_reason(context, record) {
+    if let Some(reason) = turn_blocking_reason(context, record, now) {
         store_reason(context, record, Some(reason))?;
         return Ok((
             record
@@ -116,11 +142,15 @@ pub(super) fn restart_locked(
             crate::claude_account::view_for_record(record),
         ));
     }
-    let now = jiff::Timestamp::now().to_string();
+    let unanswered = crate::send::input_origin::unanswered(context, record);
+    if crate::claude_account::set_next_unanswered_input(record, unanswered)? {
+        write_session_record(context, record)?;
+    }
+    let stopping_at = jiff::Timestamp::now().to_string();
     let result = crate::validate_resume_metadata(record)
         .map(|_| ())
         .and_then(|()| {
-            crate::auto_resume::cancel_for_account_switch_locked(context, &record.id, &now)
+            crate::auto_resume::cancel_for_account_switch_locked(context, &record.id, &stopping_at)
         })
         .and_then(|()| crate::stop_session_runtime_locked(context, record, tmux));
     if let Err(error) = result {

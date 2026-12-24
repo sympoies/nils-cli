@@ -294,7 +294,13 @@ pub(crate) fn submit_after_empty(
     let details = error.0.details.get_or_insert_with(|| json!({}));
     details["pasted"] = json!(true);
     details["cleared"] = json!(false);
-    details["remaining_input"] = json!("unobservable");
+    details["remaining_input"] = if structured_text {
+        json!(crate::prompt_delivery::post_paste::remaining_input(
+            tmux, &target, text
+        ))
+    } else {
+        json!("unobservable")
+    };
     Err(error)
 }
 
@@ -305,6 +311,7 @@ pub(crate) fn mark_cleared_before_enter(error: &mut CliError) -> bool {
         && details["cleared"] == true
         && details["remaining_input"] == "empty"
     {
+        details["enter_presses"] = json!(0);
         details["not_sent"] = json!(true);
         return true;
     }

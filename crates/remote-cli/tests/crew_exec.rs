@@ -67,10 +67,14 @@ fn config_response(body: &str) -> HttpResponse {
 }
 
 fn hosts_response(alias: &str, fingerprint: &str) -> HttpResponse {
+    hosts_response_with_key(alias, "ssh-ed25519", fingerprint)
+}
+
+fn hosts_response_with_key(alias: &str, key_type: &str, fingerprint: &str) -> HttpResponse {
     HttpResponse::new(
         200,
         format!(
-            r#"{{"inventory_pin":"pin-1","hosts":[{{"alias":"{alias}","from":"agent-a","host_key":"{fingerprint}"}}]}}"#
+            r#"{{"sources":{{"inventory_pin":"pin-1"}},"hosts":[{{"name":"{alias}","from":"agent-a","host_key":{{"type":"{key_type}","fingerprint":"{fingerprint}"}}}}]}}"#
         ),
     )
 }
@@ -380,6 +384,19 @@ Host web-1
             "{code}: the scan was not bounded"
         );
     }
+}
+
+#[test]
+fn a_key_with_crews_fingerprint_but_another_type_never_starts_ssh() {
+    let fx = Fixture::new();
+    fx.server.add_route(
+        "GET",
+        "/v1/ssh/hosts",
+        hosts_response_with_key("web-1", "ssh-rsa", FINGERPRINT),
+    );
+    let output = fx.exec(&[], &["true"]);
+    assert!(fx.keyscan_started());
+    assert_refused(&fx, &output, 65, "crew-host-key-mismatch");
 }
 
 #[test]

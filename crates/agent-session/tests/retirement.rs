@@ -226,6 +226,66 @@ fn retirement_refuses_live_tmux_and_untrusted_or_future_heartbeat() {
 }
 
 #[test]
+fn retirement_of_a_started_broker_requires_an_aged_trusted_exact_heartbeat() {
+    let now = jiff::Timestamp::now().as_second();
+    let old = now - 1200;
+    for (case, heartbeat_body, mode) in [
+        ("fresh", Some(format!("prior-runtime:{now}\n")), 0o600),
+        (
+            "below-threshold",
+            Some(format!("prior-runtime:{}\n", now - 300)),
+            0o600,
+        ),
+        ("missing", None, 0o600),
+        ("malformed", Some("malformed\n".to_string()), 0o600),
+        ("untrusted", Some(format!("prior-runtime:{old}\n")), 0o644),
+        (
+            "future",
+            Some("prior-runtime:99999999999\n".to_string()),
+            0o600,
+        ),
+        (
+            "other-incarnation",
+            Some(format!("other-runtime:{old}\n")),
+            0o600,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (context, tmux, capability) = seed(dir.path(), i32::MAX, i32::MAX, 1200);
+        // Replace the seeded row with the registration a normal start writes.
+        let registry_path = dir.path().join("coordination/registry.json");
+        fs::remove_file(&registry_path).unwrap();
+        let record = agent_session::load_session_record(&context, "recoverable").unwrap();
+        agent_session::coordination::provision(&context, &record).unwrap();
+        let registry: Value = serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+        assert_eq!(registry["brokers"]["recoverable"]["heartbeat_epoch"], 0);
+        let heartbeat =
+            nils_common::coordination_projection::heartbeat_path(dir.path(), "recoverable");
+        match heartbeat_body {
+            Some(body) => {
+                fs::write(&heartbeat, body).unwrap();
+                fs::set_permissions(&heartbeat, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            None => fs::remove_file(&heartbeat).unwrap(),
+        }
+        let output = retire(&context, &tmux, &["--apply"]).stdout_json();
+        assert_eq!(
+            output["error"]["code"], "coordination-retirement-refused",
+            "{case}: {output}"
+        );
+        let failed: Vec<_> = output["error"]["details"]["preview"]["proofs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|proof| proof["passed"] != true)
+            .map(|proof| proof["step"].clone())
+            .collect();
+        assert_eq!(failed, vec![json!("heartbeat-stale")], "{case}");
+        assert!(capability.exists(), "{case}");
+    }
+}
+
+#[test]
 fn retirement_refuses_fresh_live_reused_and_replaced_identities_with_proof_items() {
     for (pid, group, age, failed_step) in [
         (i32::MAX, i32::MAX, 0, "heartbeat-stale"),

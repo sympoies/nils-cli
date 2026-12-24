@@ -224,10 +224,18 @@ the contract below describes implemented behavior.
   A Claude prompt that failed before it was pasted is `refused` with the
   original error code, never `unknown`. It was not sent and may be retried. A
   text paste on either route can also be `refused` if Enter was withheld and
-  cleanup removed that paste and verified the empty composer. A composer that
-  was already empty leaves delivery `unknown`, because somebody at the terminal
-  may have submitted the prompt. Once Enter could have reached Claude, cleanup
-  alone also leaves delivery `unknown`. The daemon logs one
+  cleanup removed that paste and verified the empty composer. This requires
+  explicit evidence of zero Enter attempts, `cleared: true` and
+  `remaining_input: "empty"`. A composer that was already empty leaves delivery
+  `unknown`, because somebody at the terminal may have submitted the prompt.
+  Removing the paste while preserving an owner suffix also leaves the outcome
+  `unknown`. An exact retained paste reports `remaining_input: "pasted_text"`.
+  Missing or conflicting evidence leaves delivery `unknown`, even after
+  successful cleanup following Enter.
+
+  Repeated POST and receipt GET retain the cleanup observation while the
+  outcome is `unknown`. An exact transcript match can upgrade the outcome
+  to `submitted` without another dispatch. The daemon logs one
   line per non-success keyed attempt with request id, status and error code
   (no prompt text).
 
@@ -341,12 +349,12 @@ the contract below describes implemented behavior.
   the command guarded. A namespaced `/ns/cmd` name is therefore ordinary text
   too, since no supported provider command has that shape.
 
-  The context-command denylist mirrors Salon's
-  `packages/ui/src/terminalContextCommandGuard.ts`: Claude refuses `/clear`,
+  The daemon owns the context-command denylist: Claude refuses `/clear`,
   `/new`, `/reset`, `/resume`, `/branch`, `/teleport`, `/tp`; Codex refuses
   `/new`, `/clear`, `/resume`, `/fork`. An argument does not bypass an exact
   command refusal; bare prefixes that can complete to a listed command also
-  refuse. Changes to these lists must update both mirrors. Refusal returns
+  refuse. Salon removed its own terminal guard in
+  [salon#936](https://github.com/sympoies/salon/pull/936). Refusal returns
   `409 send-context-command-unsupported` with a terminal `refused` receipt and
   directs the owner to the managed session lifecycle.
 

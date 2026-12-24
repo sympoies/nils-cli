@@ -684,6 +684,10 @@ the claim reads back as `not_submitted`, so that `attempt recover` can use it.
 Only `not_sent` permits a new delivery. One race remains: a person can press
 Enter between the cleanup's last read and its delete keys.
 
+For structured Claude prompts, only a verified empty composer with zero Enter
+attempts permits a post-paste `refused` receipt. An observed suffix keeps the
+outcome `unknown` even if cleanup removed the whole pasted prefix.
+
 During the existing paste-settlement interval, cleanup records whether an
 exact-paste observation preceded the conflict. Without that observation, a
 draft typed before the paste can share its prefix; mixed input is left intact
@@ -763,6 +767,9 @@ does not establish origin. Launch prompts and launch notices are recorded as
 `send` and `notice`, respectively. The initial prompt after a conversation
 clear is recorded as `send`. A session without a runtime incarnation has no
 classifiable record.
+
+A consumed record stays in the store until it expires, because an account
+switch reads it as [delivery evidence](serve-accounts-v1.md).
 
 Records are written before delivery. A failed or uncertain delivery can leave
 an unconsumed record, and a text-only send can leave one while the text remains

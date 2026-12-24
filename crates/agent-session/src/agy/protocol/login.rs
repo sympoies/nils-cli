@@ -52,8 +52,15 @@ impl<'a> Login<'a> {
         }
     }
 
-    /// agy 1.6.2 --process-per-session runs session/load in a new worker
-    /// after session/close. The ACP front process and its binding stay live.
+    fn usable_expiry(&self) -> Option<Timestamp> {
+        account::access_expiry(self.home).filter(|expiry| usable(*expiry))
+    }
+
+    pub(super) fn newer_expiry(&self) -> Option<Timestamp> {
+        self.usable_expiry().filter(|expiry| *expiry > self.loaded)
+    }
+
+    /// Check the binding before external input and report a worker replacement.
     pub(super) async fn prepare(
         &mut self,
         input: &mut (impl AsyncWrite + Unpin),
@@ -61,13 +68,27 @@ impl<'a> Login<'a> {
         conversation: &str,
         policy: &Policy,
         capture: &Capture,
-    ) -> Result<(), CliError> {
-        let current = account::access_expiry(self.home)
-            .filter(|t| usable(*t))
-            .ok_or_else(expired)?;
+    ) -> Result<bool, CliError> {
+        let current = self.usable_expiry().ok_or_else(expired)?;
         if current == self.loaded {
-            return Ok(());
+            return Ok(false);
         }
+        self.reload(current, input, frames, conversation, policy, capture)
+            .await?;
+        Ok(true)
+    }
+
+    /// agy 1.6.2 --process-per-session runs session/load in a new worker
+    /// after session/close. The ACP front process and its binding stay live.
+    pub(super) async fn reload(
+        &mut self,
+        current: Timestamp,
+        input: &mut (impl AsyncWrite + Unpin),
+        frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
+        conversation: &str,
+        policy: &Policy,
+        capture: &Capture,
+    ) -> Result<(), CliError> {
         // A new worker can discover workspace customizations added by
         // earlier turns. Repeat launch admission before closing the old one.
         config::verify(self.context, Path::new(self.cwd), self.home)?;
