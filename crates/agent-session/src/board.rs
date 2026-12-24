@@ -418,7 +418,12 @@ pub(crate) fn project_record(
         projected["native_notice"] = native_notice;
     }
     if let Some(receipt) = view.get("boot_recovery") {
-        projected["boot_recovery"] = receipt.clone();
+        let mut receipt = receipt.clone();
+        if let Some(receipt) = receipt.as_object_mut() {
+            // The board carries no provider conversation identity.
+            receipt.remove("conversation_not_opened");
+        }
+        projected["boot_recovery"] = receipt;
     }
     if let Some(exit) =
         crate::lifecycle::recovery::board_projection(view.get("runtime_exit"), session_id)
@@ -1010,6 +1015,17 @@ mod tests {
         view.as_object_mut().expect("view").remove("agent_profile");
         let record = project_record(&view, "host-a", Some(&home), true).expect("record");
         assert_eq!(record, spec_example("## Record"));
+    }
+
+    #[test]
+    fn a_recovery_receipt_does_not_carry_a_provider_conversation() {
+        let mut view = full_view();
+        view["boot_recovery"] = json!({
+            "state": "resumed",
+            "conversation_not_opened": {"observed_provider_session_id": "provider-secret"},
+        });
+        let record = project_record(&view, "host-a", None, true).expect("projected");
+        assert_eq!(record["boot_recovery"], json!({"state": "resumed"}));
     }
 
     #[test]

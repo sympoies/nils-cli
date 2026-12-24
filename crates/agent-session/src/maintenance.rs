@@ -193,6 +193,10 @@ pub(crate) struct MaintenanceActionResult {
     session_generation: Option<u64>,
     status: &'static str,
     cleanup_pending: bool,
+    /// The conversation that the previous runtime showed and a resume did not
+    /// open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conversation_not_opened: Option<crate::conversation::unfollowed::NotOpened>,
     #[serde(skip)]
     deleted_registry_fence: Option<SessionRegistryFence>,
 }
@@ -845,6 +849,7 @@ fn execute_inner(
                 session_generation: None,
                 status: "record_removed",
                 cleanup_pending: deleted.cleanup_pending,
+                conversation_not_opened: None,
                 deleted_registry_fence: Some(deleted_registry_fence),
             })
         }
@@ -860,6 +865,7 @@ fn execute_inner(
                 session_generation: resumed.session_generation,
                 status: "running",
                 cleanup_pending: false,
+                conversation_not_opened: resumed.session.conversation_view.conversation_not_opened,
                 deleted_registry_fence: None,
             })
         }
@@ -885,6 +891,7 @@ fn execute_inner(
                 session_generation: None,
                 status: "deleted",
                 cleanup_pending: deleted.cleanup_pending,
+                conversation_not_opened: None,
                 deleted_registry_fence: Some(deleted_registry_fence),
             })
         }
@@ -903,6 +910,7 @@ fn execute_inner(
                 session_generation: record.runtime.as_ref().map(|runtime| runtime.generation),
                 status: prepared_runtime_status,
                 cleanup_pending: false,
+                conversation_not_opened: None,
                 deleted_registry_fence: None,
             })
         }

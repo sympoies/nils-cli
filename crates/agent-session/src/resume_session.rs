@@ -48,8 +48,6 @@ pub(super) fn resume_session_with_kind(
     tmux_bin: &Path,
     kind: provider_continuity::Kind,
 ) -> Result<ResumeSessionOutcome, CliError> {
-    // The relaunch retires the observation, so read it first.
-    let not_opened = conversation::unfollowed::projection(context, &record, tmux_bin);
     resume_runtime(
         context,
         record,
@@ -65,7 +63,10 @@ pub(super) fn resume_session_with_kind(
                 Some("running".to_string()),
                 Some(tmux_bin),
             );
-            session.conversation_view.conversation_not_opened = not_opened.filter(|_| launched);
+            if !launched {
+                // This resume opened nothing.
+                session.conversation_view.conversation_not_opened = None;
+            }
             ResumeSessionOutcome {
                 session,
                 session_incarnation: record
@@ -246,6 +247,7 @@ pub(super) fn resume_runtime<T>(
         .flatten();
     record.updated_at = now.timestamp().to_string();
     provider_continuity::append(&previous_record, &mut record, kind);
+    conversation::unfollowed::keep_not_opened(context, &previous_record, &mut record);
     runtime_environment::write_launch_record(context, &mut record)?;
     drop(admission);
     activity::activate_runtime(context, &record)?;
@@ -395,16 +397,8 @@ pub(super) fn render_resumed_text(result: &SessionView) -> String {
         "resumed {} session {}\ntmux: {}\nattach: {}\n",
         result.agent, result.id, result.tmux_session, result.attach_command
     );
-    if let Some((switch, bound)) = result
-        .conversation_view
-        .conversation_not_opened
-        .as_ref()
-        .zip(result.provider_resume.as_ref())
-    {
-        text.push_str(&conversation::unfollowed::not_opened_text(
-            switch,
-            &bound.session_id,
-        ));
+    if let Some(warning) = conversation::unfollowed::not_opened_text(result) {
+        text.push_str(&format!("{warning}\n"));
     }
     if let Some(notice) = &result.native_notice {
         text.push_str(&notice.text());

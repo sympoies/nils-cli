@@ -5914,7 +5914,7 @@ fn session_view_from_parts(
         tmux_session: record.tmux_session.clone(),
         conversation_view: conversation::unfollowed::view(context, record, &status, tmux_bin),
         runtime_exit: lifecycle::recovery::projection(context, record, &status),
-        boot_recovery: runtime_environment::boot_recovery::projection(record),
+        boot_recovery: runtime_environment::boot_recovery::projection(context, record, tmux_bin),
         terminal_access: agy::TerminalAccess::for_record(context, record),
         status,
         resumable,

@@ -6,6 +6,7 @@ use pretty_assertions::assert_eq;
 const ID: &str = "switched";
 const BOUND: &str = "resume-session-id";
 const OTHER: &str = "11111111-1111-4111-8111-111111111111";
+const PRIOR_BOOT: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 /// What the provider showed before the session stopped.
 #[derive(Clone, Copy, Debug)]
@@ -167,6 +168,82 @@ impl Fixture {
         );
         assert_eq!(json["conversation_switch"], Value::Null, "{shown:?}");
         view
+    }
+}
+
+#[test]
+fn boot_recovery_names_the_conversation_that_it_did_not_open() {
+    let lock = GlobalStateLock::new();
+    let _enabled = EnvGuard::remove(&lock, "AGENT_SESSION_BOOT_RECOVERY");
+    let _included = EnvGuard::remove(&lock, "AGENT_SESSION_BOOT_RECOVERY_EXCLUDE");
+    for shown in Shown::ALL {
+        let fixture = Fixture::new(shown);
+        fixture.edit(ID, |record| {
+            record
+                .as_object_mut()
+                .unwrap()
+                .remove("tmux_runtime_never_launched");
+            record["delete_tmux_identity"] = json!({
+                "launch_id": record["runtime"]["launch_id"], "session_id": "$7", "pane_id": "%7",
+                "pane_pid": 2_000_000_000, "process_group_id": 2_000_000_000,
+                "macos_boot_id": PRIOR_BOOT,
+                "pid_namespace": {"device": 1, "inode": 1, "boot_id": PRIOR_BOOT},
+            });
+            record["boot_recovery"] = json!({
+                "shutdown_boot_id": PRIOR_BOOT,
+                "marked_at_epoch": jiff::Timestamp::now().as_second(),
+            });
+        });
+
+        let pending = crate::runtime_environment::boot_recovery::recover(
+            &fixture.state.context,
+            &fixture.tmux,
+            Some(vec![ID.into()]),
+        )
+        .unwrap();
+
+        assert_eq!(pending, Vec::<String>::new());
+        let view = fixture.assert_view(shown);
+        let mut receipt = json!({"state": "resumed"});
+        if !shown.expected().is_null() {
+            receipt["conversation_not_opened"] = shown.expected();
+        }
+        assert_eq!(
+            serde_json::to_value(&view).unwrap()["boot_recovery"],
+            receipt,
+            "{shown:?}"
+        );
+        let line = crate::lifecycle::recovery::list_line(&view);
+        let hint = match shown {
+            Shown::Bound => {
+                assert!(!line.contains("not opened"), "{line}");
+                continue;
+            }
+            Shown::Other => format!("type `/resume {OTHER}` in this session"),
+            Shown::OtherOfLiveOwner => "run `agent-session attach owner`".into(),
+            Shown::Digest => "identity unknown".into(),
+        };
+        assert!(
+            line.contains("not opened") && line.contains(&hint),
+            "{line}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_maintenance_retry_names_the_conversation_that_it_did_not_open() {
+    for shown in Shown::ALL {
+        let fixture = Fixture::new(shown);
+
+        let result = fixture.maintain("retry_resume").await;
+
+        assert_eq!(result["outcome"], "resumed", "{shown:?}");
+        assert_eq!(
+            result.get("conversation_not_opened").cloned(),
+            Some(shown.expected()).filter(|expected| !expected.is_null()),
+            "{shown:?}"
+        );
+        fixture.assert_view(shown);
     }
 }
 
