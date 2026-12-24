@@ -382,7 +382,10 @@ dashboard tiles (cheaper than a full attach).
 
 `clear <id> --expect-idle --format json` clears an idle interactive
 conversation in place: Codex uses native `/new` through its managed app-server
-TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
+TUI, Claude Code uses `/clear` plus the paired `agent-hook` clear receipt, and
+agy starts a fresh conversation on the live ACP bridge connection (a second
+`session/new`; runtimes without the `agy_clear_v1` capability refuse as
+`agy-clear-unsupported` until stop and resume with the upgraded runtime).
 
 - It preserves the managed session/runtime identity, records the new exact
   provider resume ID, and resets the turn snapshot.
@@ -397,7 +400,10 @@ TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
   [turn-state contract](../turn-state-contract.md#conversation-transitions).
 - `--timeout` bounds clear confirmation (default 15 seconds). A confirmation
   timeout is not success and must not be blindly retried: inspect the native
-  prompt/dialog and use `rebind <id> --format json`.
+  prompt/dialog and use `rebind <id> --format json`. `rebind` covers Codex
+  and Claude Code; for agy an unconfirmed clear leaves the record on the old
+  conversation and a retried `clear` is safe (a refused attempt's late answer
+  is dropped, not adopted).
 
 ## Rebind a stale provider binding
 
@@ -411,6 +417,8 @@ TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
   the same managed session through the upgraded installation first.
 - Claude requires a runtime-bound clear hook receipt and an idle snapshot, and
   the matching `agent-hook` binary on the launch and resume PATH.
+- agy has no rebind path: its in-place identity change happens only through
+  `clear` on the live bridge.
 - Rebinding older proxy process state or selecting among ambiguous unobserved
   threads is unsafe; neither is inferred from transcript order.
 

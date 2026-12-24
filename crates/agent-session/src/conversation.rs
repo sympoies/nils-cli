@@ -1091,11 +1091,11 @@ fn admit_agy_clear(
     attempt.submitted_clear()?;
     // Safe under the record lock: the bridge call takes no record lock, it
     // exchanges with the live ACP connection and switches the conversation
-    // the bridge serves before answering.
-    let wait = deadline.map_or(crate::agy::CLEAR_TIMEOUT, |deadline| {
-        deadline.saturating_duration_since(Instant::now())
-    });
-    crate::agy::clear::clear(context, current, wait)
+    // the bridge serves before answering. The idle wait bounds admission
+    // only; the bridge always gets the full confirmation bound, whatever
+    // remains of an --wait-idle deadline (turn-state contract: the idle wait
+    // is separate from the confirmation bound).
+    crate::agy::clear::clear(context, current, crate::agy::CLEAR_TIMEOUT)
 }
 
 /// Re-bind the record to the conversation the bridge now serves (#4934),

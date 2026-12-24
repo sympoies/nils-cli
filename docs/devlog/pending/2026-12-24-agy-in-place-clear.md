@@ -22,7 +22,9 @@
 
 - Fake-provider fixtures in conversation::agy_clear_tests cover the rebind,
   busy refusal, capability refusal and initial-prompt dispatch; usage capture
-  re-arms on the new conversation; local-fast entrypoint green
+  re-arms on the new conversation; review regressions cover a slow
+  session/new under a short --wait-idle and a refused attempt's late answer;
+  local-fast entrypoint green
 
 ### Links
 

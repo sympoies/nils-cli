@@ -188,14 +188,21 @@ runtime is omitted from the current projection.
 ## Conversation transitions
 
 `agent-session clear <id> --format json` requires a verified idle interactive
-Codex or Claude Code session. Use `--wait-idle <seconds>` to wait for idle
-instead of requiring it at invocation. Use `--initial-prompt-file <path>` to
-submit one prompt to the confirmed new conversation. Before pasting it, clear
-writes a `clear-cards` receipt (provider conversation id, byte length and
-SHA-256) so history and session previews show that one row as a notice rather
-than a person's message; see [history row classes](specs/history-row-classes-v1.md).
-A caller running in the target's current turn needs a separate worker so that
-the turn can finish.
+Codex, Claude Code or agy session. Use `--wait-idle <seconds>` to wait for
+idle instead of requiring it at invocation. Use `--initial-prompt-file <path>`
+to submit one prompt to the confirmed new conversation. Before pasting it,
+clear writes a `clear-cards` receipt (provider conversation id, byte length
+and SHA-256) so history and session previews show that one row as a notice
+rather than a person's message; see
+[history row classes](specs/history-row-classes-v1.md). A caller running in
+the target's current turn needs a separate worker so that the turn can finish.
+
+For agy the bridge starts the new conversation on the live ACP connection (a
+second `session/new` with a per-attempt request id, so a refused attempt's
+late answer is dropped instead of reaching the tracker), then the record,
+activity binding and history source follow it. A runtime without the
+`agy_clear_v1` capability refuses as `agy-clear-unsupported`: stop and resume
+the same managed session with the upgraded runtime first.
 
 Before sending terminal input, clear checks provider attention, the mailbox, and
 the exact composer. An eligible quiet Claude Stop can satisfy the activity
@@ -287,10 +294,14 @@ Its details include `last_refusal_code` and `state`; when no state is available,
 before a refusal was recorded. A Claude status probe without state adds
 `probe: "claude-agents"` and `outcome` (`timeout`, `unmatched`, ...). These are
 also recorded in the clear receipt's `idle_diagnostic` object.
+
 `conversation-clear-unconfirmed` means no new identity was verified before
 the confirmation deadline. The command does not send the prompt or repeat the
 native clear in that case. Inspect the provider and use `agent-session rebind`
-before deciding whether to send any further input.
+before deciding whether to send any further input. `rebind` covers Codex and
+Claude Code only; an unconfirmed agy clear leaves the record on the old
+conversation, and a retried agy clear is safe because a refused attempt's late
+answer is dropped rather than adopted.
 
 ## Normalized turn event
 

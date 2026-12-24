@@ -41,8 +41,9 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"session/new"'*)
       touch clear-seen
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
       printf '%s\n' "$SID2" > current-sid
-      printf '%s\n' '{"jsonrpc":"2.0","id":50,"result":{"sessionId":"'$SID2'","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":'$id',"result":{"sessionId":"'$SID2'","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}}}'
       ;;
     *'"method":"session/set_mode"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
@@ -63,6 +64,16 @@ while IFS= read -r line; do
   esac
 done
 "#;
+
+/// The same fixture with the first `session/new` answer delayed by
+/// `seconds`, so the review's timeout scenarios reproduce against the real
+/// bounds; later attempts answer immediately.
+fn slow_provider(seconds: &str) -> String {
+    CLEAR_PROVIDER.replace(
+        "      touch clear-seen\n",
+        &format!("      [ -f clear-seen ] || sleep {seconds}\n      touch clear-seen\n"),
+    )
+}
 
 fn clear(h: &Harness, id: &str, options: ClearOptions) -> Result<ResultView, CliError> {
     operation(
@@ -122,6 +133,61 @@ fn clear_rebinds_the_live_bridge_and_the_record() {
         (snapshot.conversation.as_str(), snapshot.used, snapshot.size),
         (SID2, 5, 100),
     );
+}
+
+#[test]
+fn wait_idle_leaves_the_full_confirmation_bound_for_the_bridge() {
+    // Review F1 regression: --wait-idle bounds admission only. A session/new
+    // that outlives the remaining idle wait must still be confirmed, never
+    // abandoned into an unconfirmed clear.
+    let provider = slow_provider("3");
+    let h = harness_with(&provider);
+    h.start_idle("agy-clear-slow-admit");
+    let result = clear(
+        &h,
+        "agy-clear-slow-admit",
+        ClearOptions {
+            wait_idle: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.new_provider_session_id, SID2);
+    let record = crate::load_session_record(&h.context, "agy-clear-slow-admit").unwrap();
+    assert_eq!(
+        record.provider_resume.as_ref().expect("binding").session_id,
+        SID2,
+    );
+}
+
+#[test]
+fn a_late_clear_answer_cannot_break_the_next_attempt() {
+    // Review F2 regression: the refused attempt's session/new answer arrives
+    // after the refusal. It must be dropped instead of closing the tracker or
+    // answering the next attempt, so the retry confirms the fresh binding.
+    let provider = slow_provider("6");
+    let h = harness_with(&provider);
+    h.start_idle("agy-clear-late");
+    let err = clear(&h, "agy-clear-late", ClearOptions::default()).unwrap_err();
+    assert_eq!(err.code(), "agy-clear-unavailable");
+    let result = clear(&h, "agy-clear-late", ClearOptions::default()).unwrap();
+    assert_eq!(result.new_provider_session_id, SID2);
+    let record = crate::load_session_record(&h.context, "agy-clear-late").unwrap();
+    assert_eq!(
+        record.provider_resume.as_ref().expect("binding").session_id,
+        SID2,
+    );
+    // The bridge stayed usable through the late answer: the next prompt is
+    // served by the fresh conversation.
+    h.touch("finish");
+    let confirmation = crate::agy::dispatch_prompt(
+        &h.context,
+        &record,
+        "synthetic prompt",
+        Duration::from_secs(10),
+    )
+    .expect("the bridge serves the prompt after the late answer");
+    assert_eq!(confirmation.as_str(), "provider_work");
 }
 
 #[test]

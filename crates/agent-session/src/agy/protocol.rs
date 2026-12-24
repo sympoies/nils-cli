@@ -760,6 +760,11 @@ pub(super) async fn drain(
     // Writer locks of conversations a clear created, held for the bridge's
     // lifetime like the resumed conversation's lock at launch.
     let mut conversation_locks: Vec<std::fs::File> = Vec::new();
+    // Each clear attempt takes its own session/new id and a refused attempt's
+    // id is recorded, so the late answer of one attempt can be dropped
+    // instead of closing the tracker or answering a later attempt (#4934).
+    let mut next_clear_id = CLEAR_REQUEST;
+    let mut stale_clear_ids: Vec<u64> = Vec::new();
     loop {
         let turn = turns.approval_turn();
         let event = if turn.is_none() {
@@ -783,6 +788,17 @@ pub(super) async fn drain(
         match event {
             Event::Frame(frame) => {
                 let message = frame.message;
+                if message.get("method").is_none()
+                    && let Some(id) = message["id"].as_u64()
+                    && stale_clear_ids.contains(&id)
+                {
+                    // The provider answered a session/new nobody adopts: a
+                    // refused clear's late response. Drop it; the recorded
+                    // conversation and the tracker stay as they are.
+                    stale_clear_ids.retain(|stale| *stale != id);
+                    tokio::task::yield_now().await;
+                    continue;
+                }
                 if current_mode(&message, &current_conversation)?
                     .is_some_and(|current| current != mode)
                     || configured_mode(&message, &current_conversation)?
@@ -882,6 +898,8 @@ pub(super) async fn drain(
                     capture,
                     login.as_mut(),
                     &mut conversation_locks,
+                    &mut next_clear_id,
+                    &mut stale_clear_ids,
                 )
                 .await;
                 let _ = reply.send(result);
@@ -893,9 +911,10 @@ pub(super) async fn drain(
     }
 }
 
-/// The clear's `session/new` request id. The bridge loop is sequential: the
-/// handshake ids and the prompt ids from 100 are never in flight while a
-/// clear consumes its own response before returning.
+/// The first clear `session/new` request id; every attempt takes the next
+/// one, so a late answer from a refused attempt can never answer a later
+/// attempt's request. The handshake ids and the prompt ids from 100 stay
+/// separate.
 const CLEAR_REQUEST: u64 = 50;
 
 /// The bridge half of a clear (#4934): every step must succeed before the
@@ -914,6 +933,8 @@ async fn run_clear(
     capture: &Capture,
     login: Option<&mut Login<'_>>,
     locks: &mut Vec<std::fs::File>,
+    next_clear_id: &mut u64,
+    stale_clear_ids: &mut Vec<u64>,
 ) -> Result<Cleared, ClearRefusal> {
     if !turns.idle() {
         return Err(ClearRefusal::Busy);
@@ -929,9 +950,29 @@ async fn run_clear(
             return Err(refusal_for(&error));
         }
     }
-    let cleared = new_conversation(input, frames, cwd, model, policy, capture)
-        .await
-        .map_err(|error| refusal_for(&error))?;
+    let request_id = *next_clear_id;
+    *next_clear_id += 1;
+    let cleared = match new_conversation(
+        input,
+        frames,
+        cwd,
+        model,
+        policy,
+        capture,
+        request_id,
+        stale_clear_ids,
+    )
+    .await
+    {
+        Ok(cleared) => cleared,
+        Err(error) => {
+            // The provider may still answer this attempt's session/new;
+            // remembering the id lets the drain loop and the next attempt
+            // drop the late answer instead of misattributing it.
+            stale_clear_ids.push(request_id);
+            return Err(refusal_for(&error));
+        }
+    };
     // The fresh conversation has one writer like any resumed one: hold its
     // lock for the bridge's lifetime, then switch every live surface at once.
     let lock = super::resume::writer_lock(context, &cleared.conversation_id)
@@ -955,6 +996,7 @@ fn refusal_for(error: &CliError) -> ClearRefusal {
 /// bound until the caller switches. A JSON-RPC error or an unusable id
 /// refuses the clear; only a provider exit ends the bridge, through the
 /// drain loop's own reads.
+#[allow(clippy::too_many_arguments)]
 async fn new_conversation(
     input: &mut (impl AsyncWrite + Unpin),
     frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
@@ -962,6 +1004,8 @@ async fn new_conversation(
     model: Option<&str>,
     policy: &Policy,
     capture: &Capture,
+    request_id: u64,
+    stale_clear_ids: &mut Vec<u64>,
 ) -> Result<Cleared, CliError> {
     tokio::time::timeout(RELOAD_TIMEOUT, async {
         // A frame the interrupted select left partial must complete before
@@ -972,7 +1016,7 @@ async fn new_conversation(
         }
         write_request(
             input,
-            CLEAR_REQUEST,
+            request_id,
             "session/new",
             json!({"cwd": cwd, "mcpServers": []}),
         )
@@ -981,7 +1025,7 @@ async fn new_conversation(
             let mut message = frames.receive(None).await?.message;
             if message.get("method").is_some() {
                 handle_provider_message(input, &message, Some(policy), capture).await?;
-            } else if message["id"].as_u64() == Some(CLEAR_REQUEST) {
+            } else if message["id"].as_u64() == Some(request_id) {
                 if authentication_required(&message["error"]) {
                     return Err(not_logged_in());
                 }
@@ -993,6 +1037,13 @@ async fn new_conversation(
                     .and_then(|message| message.remove("result"))
                     .filter(Value::is_object)
                     .ok_or_else(invalid_frame)?;
+            } else if message.get("id").is_some()
+                && let Some(id) = message["id"].as_u64()
+                && stale_clear_ids.contains(&id)
+            {
+                // A refused earlier attempt answers late; drop it and keep
+                // waiting for this attempt's own response.
+                stale_clear_ids.retain(|stale| *stale != id);
             } else {
                 return Err(invalid_frame());
             }
