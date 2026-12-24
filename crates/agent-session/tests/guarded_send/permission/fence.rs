@@ -112,12 +112,30 @@ fn claude_permission_current_footer_admits_guarded_dialog_key() {
 }
 
 #[test]
+fn claude_permission_bare_footer_on_a_yes_and_row_admits_guarded_dialog_key() {
+    // Claude Code 2.1.354 drops the amend hint while a `Yes, and ...` row is
+    // selected, so the same dialog ends with the bare cancel phrase.
+    for title in ["", "─── session title ───\n"] {
+        let f = pending("2.1.354");
+        pane(
+            &f,
+            &format!(
+                "Bash command\n  fixture-operation\n\nDo you want to proceed?\n  1. Yes\n❯ 2. Yes, and don’t ask again for: fixture-operation\n  3. No\n\nesc to cancel\n{title}"
+            ),
+        );
+        admitted(&f);
+    }
+}
+
+#[test]
 fn claude_permission_current_footer_refuses_a_row_that_only_mentions_it() {
     // The admission reads the footer row, so a sentence that merely contains
     // the phrase is not a dialog footer.
     for footer in [
         "the prompt says esc to cancel to leave",
         "note: tab to amend · esc to cancel now",
+        "esc to cancel now",
+        "note: tab to amend · esc to cancel",
     ] {
         let f = pending_with_footer("2.1.354", footer, false);
         f.refused(&approve(&f), "permission-dialog-unobservable");
