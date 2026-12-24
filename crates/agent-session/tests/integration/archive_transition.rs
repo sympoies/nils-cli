@@ -223,6 +223,7 @@ fn a_deleted_session_leaves_a_private_note_until_its_turns_are_stored() {
     drop(lock);
 
     // Another session's run leaves the note for the run that can use it.
+    host.record("other", "claude", Some("builder"), "prov-other");
     host.reconcile(&["--session", "other"]);
     assert_eq!(tree(&host.path(NOTES)).len(), 1);
     host.reconcile(&["--changed"]);
