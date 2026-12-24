@@ -201,25 +201,36 @@ fn macos_survivor_uses_the_executable_and_ignores_launch_text() {
     let bin = tmp.path().join("Cellar/scope-helper/1.2.3/bin");
     fs::create_dir_all(&bin).unwrap();
     let executable = bin.join("helper");
-    fs::copy("/bin/sleep", &executable).unwrap();
-    // macOS ends a copied system binary at launch unless it is signed again.
-    let signed = ProcessCommand::new("/usr/bin/codesign")
-        .args(["-f", "-s", "-"])
+    // macOS can end a copy of a system binary at launch, also when it is signed
+    // again, so the helper is compiled here.
+    let source = tmp.path().join("helper.c");
+    fs::write(
+        &source,
+        "#include <unistd.h>\nint main(void) { sleep(10); return 0; }\n",
+    )
+    .unwrap();
+    let compiled = ProcessCommand::new("/usr/bin/cc")
+        .arg(&source)
+        .arg("-o")
         .arg(&executable)
         .status()
         .unwrap();
-    assert!(signed.success(), "codesign failed: {signed}");
+    assert!(compiled.success(), "cc failed: {compiled}");
     let mut child = ProcessCommand::new(&executable)
         .arg0("private-launch-label")
-        .arg("10")
         .process_group(0)
         .spawn()
         .unwrap();
     let pid = child.id() as libc::pid_t;
     let description = describe_process_group(pid);
+    let ended = child.try_wait().unwrap();
     let _ = child.kill();
     child.wait().unwrap();
 
+    assert!(
+        ended.is_none(),
+        "the helper ended early: {ended:?}{description}"
+    );
     assert!(
         !description.contains("private-launch-label"),
         "{description}"

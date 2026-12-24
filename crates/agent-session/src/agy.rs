@@ -11,6 +11,8 @@ mod approval;
 mod approval_tests;
 mod config;
 mod control;
+mod last_denial;
+pub(crate) use last_denial::LastDenial;
 mod launch;
 mod launch_probe;
 #[cfg(test)]
@@ -369,7 +371,8 @@ pub(super) fn run_bridge(context: &CliContext, id: &str) -> i32 {
                         .map(|runtime| runtime.launch_id.as_str())
                 && let Ok(path) = refusal_path(context, &record)
             {
-                let _ = crate::write_private_file(&path, error.code().as_bytes());
+                let _ =
+                    crate::write_private_file(&path, protocol::refusal_record(&error).as_bytes());
             }
             crate::render_error("agy-acp-bridge", crate::OutputFormat::Text, error)
         }
@@ -620,13 +623,12 @@ fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliEr
         b"agy-acp-invalid-frame" => Some(protocol::invalid_frame()),
         b"agy-not-logged-in" => Some(protocol::not_logged_in()),
         b"agy-login-expired" => Some(protocol::login_expired()),
-        b"agy-acp-identity-unverified" => Some(protocol::identity_unverified()),
         b"agy-acp-permission-unverified" => Some(protocol::permission_unverified()),
         b"agy-initial-prompt-unavailable" => Some(protocol::prompt_unavailable()),
         b"agy-resume-unsupported" => Some(resume_unsupported()),
         b"agy-resume-conversation-mismatch" => Some(resume::conversation_mismatch()),
         b"agy-resume-writer-live" => Some(resume::writer_live()),
-        _ => None,
+        _ => protocol::frame_refusal(&code),
     }
 }
 
@@ -823,14 +825,17 @@ pub(super) struct TerminalAccess {
     terminal: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_input: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_denial: Option<LastDenial>,
 }
 
 impl TerminalAccess {
-    pub(super) fn for_record(record: &SessionRecord) -> Self {
+    pub(super) fn for_record(context: &CliContext, record: &SessionRecord) -> Self {
         if is_ours(record) {
             Self {
                 terminal: Some("attachable"),
                 terminal_input: Some("read_only"),
+                last_denial: LastDenial::for_record(context, record),
             }
         } else {
             Self::default()

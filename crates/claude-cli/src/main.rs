@@ -228,7 +228,8 @@ fn handle_auth_remote(args: &cli::AuthRemoteArgs) -> i32 {
             current,
             all,
             access_only,
-        }) => remote::export(name.as_deref(), *current, *all, *access_only),
+            allow_tty,
+        }) => remote::export(name.as_deref(), *current, *all, *access_only, *allow_tty),
         None => {
             let mut cmd = cli::Cli::command();
             if let Some(auth) = cmd.find_subcommand_mut("auth")

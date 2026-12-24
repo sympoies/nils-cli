@@ -1013,7 +1013,7 @@ _claude__cli() {
             return 0
             ;;
         claude__cli__auth__remote__export)
-            opts="-h --name --current --all --access-only --help"
+            opts="-h --name --current --all --access-only --allow-tty --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

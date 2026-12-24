@@ -46,6 +46,8 @@ pub(super) struct GlanceResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     turn_state: Option<activity::TurnState>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    last_denial: Option<agy::LastDenial>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     startup: Option<StartupProjection>,
     auto_resume: auto_resume::AutoResumeView,
     #[serde(flatten)]
@@ -121,19 +123,23 @@ fn collect(
             .as_ref()
             .map(|runtime| runtime.started_at.clone()),
         turn_state: activity::state_for_view(context, &record),
+        last_denial: agy::LastDenial::for_record(context, &record),
         startup: startup_projection_for_view(&record),
         auto_resume: auto_resume::view_for_record(context, &record),
         coordination: coordination::public_summary(context, &record.id),
     })
 }
 
-fn render_glance_text(result: &GlanceResult) -> String {
+pub(super) fn render_glance_text(result: &GlanceResult) -> String {
     let mut text = format!("{} {} [{}]\n", result.id, result.agent, result.status);
     if let Some(notice) = &result.native_notice {
         text.push_str(&notice.text());
     }
     if let Some(outcome) = &result.auth_recovery {
         text.push_str(&outcome.text());
+    }
+    if let Some(denial) = &result.last_denial {
+        text.push_str(&denial.text());
     }
     text.push_str(&result.tail);
     if !result.tail.is_empty() && !result.tail.ends_with('\n') {

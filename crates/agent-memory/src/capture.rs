@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::key::{dedup_id, human_component, text_key};
-use crate::row::{Cls, Row, Source, Speaker};
+use crate::row::{Cls, Row, Source, Speaker, UNASSIGNED};
 
 /// Session facts the payload does not carry.
 #[derive(Clone, Debug, Default)]
@@ -147,11 +147,7 @@ impl Builder<'_> {
             id: dedup_id(self.harness, key_session, &component, cls),
             ts: self.ts.clone(),
             turn_id,
-            role: self
-                .ctx
-                .role
-                .clone()
-                .unwrap_or_else(|| "_unassigned".into()),
+            role: self.ctx.role.clone().unwrap_or_else(|| UNASSIGNED.into()),
             session_id: self.ctx.session_id.clone(),
             provider_session_id: self.provider_session_id.map(str::to_string),
             provider_msg_id: None,
@@ -173,6 +169,7 @@ impl Builder<'_> {
             stop_reason: None,
             images: None,
             truncated: None,
+            incomplete: None,
         }
     }
 
@@ -217,6 +214,7 @@ pub(crate) fn imported(
     harness: &'static str,
     ts: String,
     draft: crate::transcript_import::Draft<'_>,
+    parse_notice: crate::transcript_import::NoticeParser,
 ) -> Option<Row> {
     let builder = Builder {
         ctx,
@@ -236,6 +234,11 @@ pub(crate) fn imported(
     };
     row.provider_msg_id = draft.provider_msg_id.map(str::to_owned);
     row.capture = "import".into();
+    if row.cls == Cls::Human
+        && let Some((id, body)) = parse_notice(&row.text)
+    {
+        notice(&mut row, id.as_deref(), &body);
+    }
     row.valid_target().then_some(())?;
     row.prepare();
     Some(row)

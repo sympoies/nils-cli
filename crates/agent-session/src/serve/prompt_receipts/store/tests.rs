@@ -211,6 +211,14 @@ async fn post_paste_guard_failure_is_unknown_even_when_not_submitted() {
             "send-native-unconfirmed",
             serde_json::json!({"stage":"submit","pasted":false,"submitted":null,"dispatched":true}),
         ),
+        (
+            "busy",
+            serde_json::json!({"pasted":true, "not_sent":true, "enter_presses":0}),
+        ),
+        (
+            "agent-blocked",
+            serde_json::json!({"pasted":true, "cleared":false, "remaining_input":"pasted_text"}),
+        ),
         ("tmux-command-failed", serde_json::Value::Null),
     ] {
         let response = crate::serve::envelope_err(CliError::runtime(
@@ -225,4 +233,90 @@ async fn post_paste_guard_failure_is_unknown_even_when_not_submitted() {
             Some("structured-prompt-outcome-unknown")
         );
     }
+}
+
+#[tokio::test]
+async fn cleanup_receipt_needs_zero_enter_and_an_empty_baseline() {
+    use super::super::{classify, terminal};
+    use serde_json::json;
+
+    let mut failures = Vec::new();
+    for not_sent in [false, true] {
+        for enters in [None, Some(0), Some(1)] {
+            for cleared in [false, true] {
+                for remaining in ["empty", "pasted_text", "different_text", "unobservable"] {
+                    let details = json!({"pasted":true, "not_sent":not_sent, "enter_presses":enters,
+                        "cleared":cleared, "remaining_input":remaining});
+                    let refused = not_sent && enters == Some(0) && cleared && remaining == "empty";
+                    let (_tmp, context, receipt) = fixture();
+                    let payload = fingerprint("private cleanup canary", true);
+                    let ClaimResult::New(owner) =
+                        claim(&context, receipt.clone(), &payload).unwrap()
+                    else {
+                        panic!("new claim")
+                    };
+                    let response = terminal::failure(CliError::runtime(
+                        "send-composer-mismatch",
+                        "mismatch",
+                        Some(details.clone()),
+                    ));
+                    let result = classify(response, receipt.clone()).await;
+                    finish(owner, &result).unwrap();
+                    let stored =
+                        fs::read_to_string(path(&context, &receipt).with_extension("result"))
+                            .unwrap();
+                    assert!(!stored.contains("private cleanup canary"));
+                    let raw: ResultRecord = serde_json::from_str(&stored).unwrap();
+                    let ClaimResult::Existing(replay) =
+                        claim(&context, receipt.clone(), &payload).unwrap()
+                    else {
+                        panic!("consumed claim")
+                    };
+                    assert_eq!(raw.receipt, result.receipt);
+                    assert_eq!(
+                        json!(raw.receipt.composer_cleanup),
+                        json!({"cleared": cleared, "remaining_input": remaining})
+                    );
+                    assert_eq!(replay.receipt, raw.receipt);
+                    assert_eq!(
+                        lookup(&context, &receipt).unwrap().unwrap().receipt,
+                        raw.receipt
+                    );
+                    let (outcome, code) = if refused {
+                        (Outcome::Refused, "send-composer-mismatch")
+                    } else {
+                        (Outcome::Unknown, "structured-prompt-outcome-unknown")
+                    };
+                    if raw.receipt.outcome != outcome
+                        || raw.receipt.code.as_deref() != Some(code)
+                        || raw.status != 409
+                    {
+                        failures.push(format!("{details} recorded as {:?}", raw.receipt.outcome));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn cleanup_receipt_store_rejects_a_contradictory_refusal() {
+    let (_temp, context, mut receipt) = fixture();
+    let payload = fingerprint("synthetic", true);
+    let ClaimResult::New(owner) = claim(&context, receipt.clone(), &payload).unwrap() else {
+        panic!("new claim")
+    };
+    receipt.outcome = Outcome::Refused;
+    receipt.composer_cleanup = serde_json::from_value(
+        serde_json::json!({"cleared":false, "remaining_input":"pasted_text"}),
+    )
+    .unwrap();
+    let result = ResultRecord::unknown(receipt.clone());
+    assert!(finish(owner, &result).is_err());
+    assert!(!path(&context, &receipt).with_extension("result").exists());
+    assert!(matches!(
+        claim(&context, receipt, &payload).unwrap(),
+        ClaimResult::Existing(_)
+    ));
 }

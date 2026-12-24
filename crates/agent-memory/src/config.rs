@@ -2,11 +2,13 @@
 
 use std::path::PathBuf;
 
-use crate::row::{Cls, Row, Speaker};
+use crate::row::{Cls, Row, Speaker, UNASSIGNED, sanitize_role};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchiveConfig {
     pub dir: PathBuf,
+    /// Only sessions with one of these roles are archived.
+    pub roles: Vec<String>,
     pub user: bool,
     pub final_answer: bool,
     pub mail_in: bool,
@@ -17,10 +19,11 @@ pub struct ArchiveConfig {
 const ENV_PREFIX: &str = "AGENT_SESSION_ARCHIVE_";
 
 impl ArchiveConfig {
-    /// The defaults for `dir`: `user` and `final` on, the rest off.
+    /// The defaults for `dir`: no role, `user` and `final` on, the rest off.
     pub fn with_dir(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
+            roles: Vec::new(),
             user: true,
             final_answer: true,
             mail_in: false,
@@ -47,6 +50,12 @@ impl ArchiveConfig {
             config.mail_in = flag("mail_in").unwrap_or(config.mail_in);
             config.mail_out = flag("mail_out").unwrap_or(config.mail_out);
             config.notice = flag("notice").unwrap_or(config.notice);
+            if let Some(roles) = table.get("roles").and_then(toml::Value::as_array) {
+                config.roles = roles
+                    .iter()
+                    .filter_map(|role| role.as_str().map(str::to_owned))
+                    .collect();
+            }
             if let Some(dir) = table.get("dir").and_then(toml::Value::as_str) {
                 config.dir = PathBuf::from(dir);
             }
@@ -57,6 +66,9 @@ impl ArchiveConfig {
         config.mail_in = flag("MAIL_IN").unwrap_or(config.mail_in);
         config.mail_out = flag("MAIL_OUT").unwrap_or(config.mail_out);
         config.notice = flag("NOTICE").unwrap_or(config.notice);
+        if let Some(roles) = env(&format!("{ENV_PREFIX}ROLES")) {
+            config.roles = roles.split(',').map(|role| role.trim().into()).collect();
+        }
         if let Some(dir) = env(&format!("{ENV_PREFIX}DIR")).filter(|v| !v.is_empty()) {
             config.dir = PathBuf::from(dir);
         }
@@ -78,8 +90,19 @@ impl ArchiveConfig {
         Self::resolve(&env, text.as_deref(), dir)
     }
 
-    /// Whether the source `row` belongs to is switched on.
+    /// Whether `row` may be stored: its role is on the list and its source is
+    /// switched on.
     pub fn enabled(&self, row: &Row) -> bool {
+        self.archives(&row.role) && self.source_enabled(row)
+    }
+
+    /// Whether sessions with `role` are archived. A role that cannot name a
+    /// directory is stored as `_unassigned`, so the list never admits it.
+    pub fn archives(&self, role: &str) -> bool {
+        sanitize_role(role) != UNASSIGNED && self.roles.iter().any(|listed| listed == role)
+    }
+
+    pub(crate) fn source_enabled(&self, row: &Row) -> bool {
         match (row.cls, row.speaker) {
             (Cls::Human, _) => self.user,
             (Cls::Final, _) => self.final_answer,

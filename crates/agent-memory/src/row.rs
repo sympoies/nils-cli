@@ -72,6 +72,9 @@ pub struct Row {
     pub images: Option<Vec<Image>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
+    /// The turn had not ended when its transcript was read for the last time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
 }
 
 const AGENT_KEYS: [&str; 4] = ["model", "effort", "account", "stop_reason"];
@@ -126,15 +129,14 @@ impl Row {
     }
 }
 
+/// The role of a row whose session has none.
+pub const UNASSIGNED: &str = "_unassigned";
+
 /// A role used as one path component: anything that could leave the archive
 /// directory becomes `_unassigned`.
 pub fn sanitize_role(role: &str) -> String {
     let bad = role.is_empty() || role == "." || role == ".." || role.contains(['/', '\\', '\0']);
-    if bad {
-        "_unassigned".into()
-    } else {
-        role.into()
-    }
+    if bad { UNASSIGNED.into() } else { role.into() }
 }
 
 /// UTC RFC 3339 with exactly three fractional digits and a `Z` suffix.
@@ -251,8 +253,10 @@ pub fn validate(row: &Value) -> Result<(), Vec<String>> {
     if let Some(images) = object.get("images") {
         errors.extend(image_errors(images));
     }
-    if object.get("truncated").is_some_and(|v| !v.is_boolean()) {
-        errors.push("`truncated` must be a boolean".into());
+    for key in ["truncated", "incomplete"] {
+        if object.get(key).is_some_and(|v| !v.is_boolean()) {
+            errors.push(format!("`{key}` must be a boolean"));
+        }
     }
     if errors.is_empty() {
         Ok(())

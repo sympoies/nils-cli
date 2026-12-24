@@ -80,6 +80,7 @@ fn codex_notice_cleanup_with_expired_budget_preserves_paste() {
         WRAPPED_NOTICE,
         true,
         Instant::now() - Duration::from_secs(1),
+        &mut false,
     );
     assert_eq!(receipt, (None, false));
 

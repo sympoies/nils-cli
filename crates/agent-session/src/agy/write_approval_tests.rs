@@ -321,3 +321,84 @@ fn only_the_owning_session_can_write_to_its_private_tmp() {
         assert_eq!(policy.decide(&request, conversation), expected, "{session}");
     }
 }
+
+/// The `edit_file` request agy 1.6.2 sends for several edits in one call:
+/// `Edits` replaces `Target` and `Replacement`, with one diff per edit.
+fn multi_edit_request(path: &str) -> Value {
+    let mut request = write_request(path);
+    let call = &mut request["params"]["toolCall"];
+    call["name"] = json!("edit_file");
+    call["rawInput"] = json!({ "Path": path, "Edits": [
+        { "Target": "alpha = 1", "Replacement": "alpha = 10" },
+        { "Target": "beta = 2", "Replacement": "" }
+    ]});
+    call["args"] = call["rawInput"].clone();
+    call["content"] = json!([
+        { "type": "diff", "path": path, "oldText": "alpha = 1", "newText": "alpha = 10" },
+        { "type": "diff", "path": path, "oldText": "beta = 2", "newText": "" }
+    ]);
+    request
+}
+
+#[test]
+fn a_multi_edit_call_in_the_workspace_is_approved() {
+    let (h, _, outcome) = ask(|root| multi_edit_request(&inside(root, "sample.txt")));
+    let rows = audit(&h);
+    assert_eq!(
+        outcome,
+        json!({"outcome": "selected", "optionId": "allow"}),
+        "{rows:?}"
+    );
+    assert_eq!(rows[0]["reason"], "workspace-write");
+}
+
+#[test]
+fn a_multi_edit_call_is_refused_whole_for_one_bad_path_or_unknown_shape() {
+    let workspace = nils_test_support::tempdir::ScopedTempDir::new();
+    let root = workspace.path();
+    let roots = [root.canonicalize().unwrap()];
+    std::os::unix::fs::symlink("/etc", root.join("escape")).unwrap();
+    let sample = inside(root, "sample.txt");
+    let check = |request: &Value| super::write_approval::check(&request["params"], &roots);
+
+    let escaped = multi_edit_request(&inside(root, "escape/sample.txt"));
+    assert_eq!(check(&escaped), Err("path-outside-workspace"), "symlink");
+    let cases: [(&str, &str, EditCall); 9] = [
+        ("one diff outside", "path-outside-workspace", |call| {
+            call["content"][1]["path"] = json!("/etc/hosts");
+        }),
+        ("one location outside", "path-outside-workspace", |call| {
+            let inside = call["locations"][0].clone();
+            call["locations"] = json!([inside, { "path": "/etc/hosts" }]);
+        }),
+        ("unknown key", "unexpected-input", |call| {
+            call["rawInput"]["ArtifactMetadata"] = json!({});
+        }),
+        ("unknown edit key", "unexpected-input", |call| {
+            call["rawInput"]["Edits"][1]["Path"] = json!("/etc/hosts");
+        }),
+        ("mistyped edit field", "unexpected-input", |call| {
+            call["rawInput"]["Edits"][1]["Target"] = json!(5);
+        }),
+        ("edit without replacement", "unexpected-input", |call| {
+            call["rawInput"]["Edits"][1] = json!({ "Target": "x" });
+        }),
+        ("edits not a list", "unexpected-input", |call| {
+            call["rawInput"]["Edits"] = json!({ "Target": "x", "Replacement": "y" });
+        }),
+        ("no edits", "unexpected-input", |call| {
+            call["rawInput"]["Edits"] = json!([]);
+        }),
+        ("both edit forms", "unexpected-input", |call| {
+            call["rawInput"]["Target"] = json!("x");
+            call["rawInput"]["Replacement"] = json!("y");
+        }),
+    ];
+    for (case, reason, edit) in cases {
+        let mut request = multi_edit_request(&sample);
+        let call = &mut request["params"]["toolCall"];
+        edit(call);
+        call["args"] = call["rawInput"].clone();
+        assert_eq!(check(&request), Err(reason), "{case}");
+    }
+}

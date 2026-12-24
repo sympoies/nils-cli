@@ -1,0 +1,12 @@
+{"type":"user","uuid":"i-1","sessionId":"prov-injected","promptId":"p-1","timestamp":"2026-12-05T10:00:00.000Z","message":{"role":"user","content":"typed question"}}
+{"type":"assistant","uuid":"i-2","sessionId":"prov-injected","timestamp":"2026-12-05T10:00:01.000Z","message":{"model":"claude-test-1","stop_reason":"end_turn","content":[{"type":"text","text":"typed answer"}]}}
+{"type":"user","uuid":"i-3","sessionId":"prov-injected","promptId":"p-1","timestamp":"2026-12-05T10:00:02.000Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}
+{"type":"user","uuid":"i-4","sessionId":"prov-injected","promptId":"p-2","timestamp":"2026-12-05T10:01:00.000Z","message":{"role":"user","content":"<!-- agent-notice:v1 kind=mailbox.wake source=agent-session id=note-1 -->\n\nNOTICE-BODY"}}
+{"type":"assistant","uuid":"i-5","sessionId":"prov-injected","timestamp":"2026-12-05T10:01:01.000Z","message":{"model":"claude-test-1","stop_reason":"end_turn","content":[{"type":"text","text":"answer to the notice"}]}}
+{"type":"user","uuid":"i-6","sessionId":"prov-injected","promptId":"p-3","promptSource":"system","timestamp":"2026-12-05T10:02:00.000Z","message":{"role":"user","content":"SYSTEM-PROMPT"}}
+{"type":"user","uuid":"i-7","sessionId":"prov-injected","promptId":"p-4","timestamp":"2026-12-05T10:03:00.000Z","message":{"role":"user","content":"question still running"}}
+{"type":"attachment","uuid":"i-8","sessionId":"prov-injected","timestamp":"2026-12-05T10:03:01.000Z","attachment":{"type":"queued_command","prompt":"<task-notification>TASK-BY-PREFIX</task-notification>"}}
+{"type":"attachment","uuid":"i-9","sessionId":"prov-injected","timestamp":"2026-12-05T10:03:02.000Z","attachment":{"type":"queued_command","commandMode":"task-notification","prompt":"TASK-BY-MODE"}}
+{"type":"attachment","uuid":"i-10","sessionId":"prov-injected","timestamp":"2026-12-05T10:03:03.000Z","attachment":{"type":"queued_command","origin":{"kind":"peer"},"prompt":"PEER-BY-ORIGIN"}}
+{"type":"attachment","uuid":"i-11","sessionId":"prov-injected","timestamp":"2026-12-05T10:03:04.000Z","attachment":{"type":"queued_command","isMeta":true,"prompt":"META-ATTACHMENT"}}
+{"type":"assistant","uuid":"i-12","sessionId":"prov-injected","timestamp":"2026-12-05T10:03:05.000Z","message":{"model":"claude-test-1","stop_reason":"tool_use","content":[{"type":"text","text":"PREAMBLE-OF-A-RUNNING-TURN"},{"type":"tool_use","id":"t9","name":"Read","input":{}}]}}

@@ -867,6 +867,8 @@ fn guarded(
     let mut observed_paste = false;
     let mut owned_placeholder = None;
     let mut first_enter = true;
+    // The prompt was verified in the composer when this admission refused.
+    let mut enter_refused = false;
     let command_ui = Cell::new(false);
     let unobserved_enter = Cell::new(false);
     // From here the pasted text sits in the input: a refusal must report it.
@@ -907,9 +909,12 @@ fn guarded(
                     }
                     true
                 };
-                first_enter = false;
-                delivery.dispatch();
-                admission.send_key(SpecialKey::Enter).map(|()| verified)
+                let sent = admission.send_key(SpecialKey::Enter, || {
+                    first_enter = false;
+                    delivery.dispatch();
+                });
+                enter_refused = sent.is_err() && first_enter;
+                sent.map(|()| verified)
             };
             if let Some(probe) = probe {
                 let mut observations = 0;
@@ -958,7 +963,7 @@ fn guarded(
                 admission.check(None, "submit")?;
                 prepare_guarded_input(context, &mut record, submits, &mut input_prepared)?;
                 delivery.dispatch();
-                admission.send_key(SpecialKey::Enter)?;
+                admission.send_key(SpecialKey::Enter, || {})?;
             }
             for key in &args.keys {
                 if *key == SpecialKey::Enter {
@@ -967,7 +972,7 @@ fn guarded(
                 admission.check(literal, "submit")?;
                 prepare_guarded_input(context, &mut record, submits, &mut input_prepared)?;
                 delivery.dispatch();
-                admission.send_key(*key)?;
+                admission.send_key(*key, || {})?;
             }
             Ok(None)
         }
@@ -981,11 +986,13 @@ fn guarded(
                 observed_paste,
                 owned_placeholder.as_deref(),
             );
-            if args.guards.claude_structured_prompt
-                && first_enter
-                && args.keys == [SpecialKey::Enter]
-            {
-                send_guard::placeholder::mark_cleared_before_enter(&mut error);
+            let before_enter = first_enter && args.keys == [SpecialKey::Enter];
+            let proven =
+                before_enter && send_guard::placeholder::mark_cleared_before_enter(&mut error);
+            let paste_gone = before_enter && send_guard::placeholder::paste_was_gone(&error);
+            if (enter_refused && !proven) || paste_gone {
+                // Somebody at the terminal may have submitted the prompt.
+                delivery.dispatch();
             }
             return Err(error);
         }

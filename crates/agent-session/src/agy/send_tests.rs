@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::sync::{Arc, Barrier};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use pretty_assertions::assert_eq;
@@ -93,6 +93,25 @@ fn refused(result: Result<Value, CliError>) -> (String, Value) {
     )
 }
 
+/// The turn state is published before its journal row: wait for the row. The
+/// journal is replaced atomically, so every line that is read is complete.
+fn wait_journal_row(h: &Harness, id: &str, kind: &str) -> Value {
+    let path = crate::session_dir(&h.context, id).join("activity.journal.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let journal = fs::read_to_string(&path).unwrap();
+        let row = journal
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|row| row["event"]["kind"] == kind);
+        if let Some(row) = row {
+            return row;
+        }
+        assert!(Instant::now() < deadline, "no {kind} row in the journal");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 #[test]
 fn expired_executor_message_after_launch_does_not_confirm_submission() {
     let h = harness();
@@ -108,6 +127,13 @@ fn expired_executor_message_after_launch_does_not_confirm_submission() {
     assert_eq!(details["submitted"], Value::Null);
     let finished = h.wait_next_result(id, &launch);
     assert_eq!(finished["last_turn"]["outcome"], "failed");
+    let failure = wait_journal_row(&h, id, "turn_failed");
+    assert_eq!(failure["event"]["failure_reason"], "agy_login_expired");
+    assert_eq!(finished["last_turn"]["stop_reason"], "end_turn");
+    assert_eq!(
+        finished["last_turn"]["provider_failure_kind"],
+        "agy_login_expired"
+    );
     assert!(send(&h, id, "follow-up", &key).is_err());
     assert_eq!(prompts(&h), 2);
 }

@@ -35,10 +35,14 @@ thread_local! {
 
 pub(crate) struct Scope(Option<Duration>);
 
+/// The budget a test installed for this state path, if any.
+pub(crate) fn for_fixture(state_dir: &Path) -> Option<Duration> {
+    FIXTURES.lock().unwrap().get(state_dir).copied()
+}
+
 impl Scope {
     pub(crate) fn for_fixture(state_dir: &Path) -> Option<Self> {
-        let budget = FIXTURES.lock().unwrap().get(state_dir).copied();
-        budget.map(Self::enter)
+        for_fixture(state_dir).map(Self::enter)
     }
 
     pub(crate) fn enter(budget: Duration) -> Self {

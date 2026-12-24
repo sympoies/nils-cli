@@ -45,4 +45,4 @@ show-environment)
     fi
     ;;
 esac
-exec "$root/tmux-default" "$@"
+exec "$root/tmux-model" "$@"

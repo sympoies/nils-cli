@@ -489,6 +489,7 @@ if args[0] == 'paste-buffer':
         with (root / 'composer').open('a') as out: out.write(' owner addition')
 if args[0] == 'send-keys':
     if args[-1] == 'BSpace':
+        if (root / 'retain-paste').exists(): sys.exit(1)
         count = int(args[args.index('-N') + 1])
         text = (root / 'composer').read_text()
         (root / 'composer').write_text(text[:-count]); sys.exit(0)
@@ -1069,4 +1070,53 @@ async fn exact_joined_multiline_pane_clear_needs_provider_proof() {
         response["error"]["details"]["receipt"]["outcome"],
         "unknown"
     );
+}
+
+#[tokio::test]
+async fn cleanup_receipt_retained_paste_replays_without_dispatch() {
+    for (idle, expected) in [
+        (false, StatusCode::INTERNAL_SERVER_ERROR),
+        (true, StatusCode::CONFLICT),
+    ] {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        let launch = seed_claude_prompt_session(root, "retained");
+        let st = state(root, Some(TOKEN), guard_tmux(root, "retained"));
+        make_idle(&st.context, "retained", &launch);
+        fs::write(root.join("stuck"), "").unwrap();
+        fs::write(root.join("retain-paste"), "").unwrap();
+        let mut body = keyed_body(&launch);
+        body["require_idle"] = json!(idle);
+        let uri = "/sessions/retained/prompt/v2";
+        let post = || post_json(uri, Some(TOKEN), body.clone());
+        let (status, first) = call(router(st.clone()), post()).await;
+        assert_eq!(status, expected, "{first}");
+        let receipt = &first["error"]["details"]["receipt"];
+        assert_eq!(receipt["outcome"], "unknown", "{first}");
+        assert_eq!(receipt["code"], "structured-prompt-outcome-unknown");
+        assert_eq!(
+            receipt["composer_cleanup"],
+            json!({"cleared":false,"remaining_input":"pasted_text"})
+        );
+        assert_eq!(
+            call(router(st.clone()), post()).await,
+            (status, first.clone())
+        );
+        let lookup = format!("{uri}/receipts/attempt-1?expected_session_incarnation={launch}");
+        let (status, read) = call(router(st), bearer_get(&lookup)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(&read["data"]["receipt"], receipt);
+        assert_eq!(
+            fs::read_to_string(root.join("composer")).unwrap(),
+            body["text"].as_str().unwrap()
+        );
+        assert_eq!(fs::read_to_string(root.join("enter-count")).unwrap(), "2");
+        assert_eq!(
+            fs::read_to_string(root.join("transport-calls"))
+                .unwrap()
+                .matches("\"paste-buffer\"")
+                .count(),
+            1
+        );
+    }
 }
