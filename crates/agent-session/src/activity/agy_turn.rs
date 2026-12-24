@@ -190,3 +190,52 @@ pub(crate) fn ingest(
     )
     .map(|_| ())
 }
+
+/// Record on the already-reported failed turn why the bounded renewal wait
+/// ended without a continuation. The failure is durable before the wait, so
+/// this only enriches the retained view: a superseded turn or a newer runtime
+/// generation makes the annotation moot and succeeds without writing.
+/// Transient lock and IO errors propagate so the projector can retry.
+pub(crate) fn annotate_refusal(
+    context: &CliContext,
+    id: &str,
+    runtime_id: &str,
+    request: u64,
+    refusal: ContinuationRefusal,
+) -> Result<(), CliError> {
+    let observed = load_session_record(context, id)?;
+    let _record_lock = pending::acquire_record(
+        context,
+        &observed.id,
+        ActivityLockMode::Timed(CODEX_COMPLETION_RETRY_TIMEOUT),
+    )?;
+    let dir = session_dir(context, &observed.id);
+    let _lock = acquire_lock_with_timeout(&dir, CODEX_COMPLETION_RETRY_TIMEOUT)?;
+    let _health_fence = acquire_health_fence(&dir)?;
+    let path = dir.join(ACTIVITY_FILE);
+    let journal_path = dir.join(ACTIVITY_JOURNAL_FILE);
+    let replay_path = dir.join(ACTIVITY_REPLAY_FILE);
+    let mut document = read_document(&path)?;
+    repair_pending_transaction(&path, &journal_path, &replay_path, &mut document)?;
+    if document.runtime_id != runtime_id {
+        // A newer runtime generation owns the record now.
+        return Ok(());
+    }
+    let expected = projected_provider_identifier(
+        runtime_id,
+        AgentKind::Agy,
+        "turn",
+        &format!("agy-{request}"),
+    )?;
+    let Some(last) = document.state.last_turn.as_mut() else {
+        return Ok(());
+    };
+    if last.provider_turn_id.as_deref() != Some(expected.as_str()) || last.outcome != "failed" {
+        // The failure is no longer the retained turn; the refusal is moot.
+        return Ok(());
+    }
+    last.extra
+        .insert("continuation_refused".into(), json!(refusal.value()));
+    document.state.revision = document.state.revision.saturating_add(1);
+    write_document(&path, &mut document)
+}

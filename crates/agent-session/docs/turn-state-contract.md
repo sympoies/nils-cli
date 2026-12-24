@@ -450,14 +450,15 @@ from the matching response only.
   event records `failure_reason: "agy_login_expired"` and the last-turn view
   exposes the same value as `provider_failure_kind`. Activity retains the
   fixed reason and the original stop reason.
-- An eligible agy expiry is held back while the bridge waits a bounded 360 s
-  for a strictly newer usable login: the failed turn is recorded only when
-  the wait ends, and the record then carries `last_turn.continuation_refused`
-  with `no_newer_login` when the wait ended without a newer login, or
-  `unconfirmed_command` when the turn's command lacks a correlated process
-  exit (recorded immediately, without waiting). When the wait finds the
-  newer login, the bridge reloads once and continues exactly once. See the
-  [agy provider design](specs/agy-provider-design.md).
+- An eligible agy expiry records the failed turn at once while the bridge
+  waits a bounded 360 s for a strictly newer usable login: the record is
+  durable before the wait, so a provider exit or session stop during the
+  wait cannot take it back. The retained record then carries
+  `last_turn.continuation_refused` with `no_newer_login` when the wait ends
+  without a newer login, or `unconfirmed_command` when the turn's command
+  lacks a correlated process exit (recorded with the failure, without
+  waiting). When the wait finds the newer login, the bridge reloads once and
+  continues exactly once. See the [agy provider design](specs/agy-provider-design.md).
 - A response with a tool call that has no terminal status, a response with an
   unknown stop reason or JSON-RPC error, an update for another session, a
   response for another request, and provider work or a permission request

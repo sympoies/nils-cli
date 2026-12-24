@@ -109,6 +109,14 @@ while IFS= read -r line; do
         else
           answer "$expiry"
           failed=yes
+          if [ -e exit-late ]; then
+            # The worker answers the failed prompt, then exits while the
+            # bridge waits for a renewal that can no longer arrive.
+            response '"stopReason":"end_turn"'
+            sleep 1
+            : > provider-exited
+            exit 0
+          fi
           if [ -e delayed-login ]; then
             ( sleep 0.3; mv late-login "$login" ) &
           fi
@@ -198,6 +206,19 @@ fn wait_projected(h: &Harness, rows: usize) {
         assert!(
             Instant::now() < deadline,
             "turn event {rows} was not projected"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// The refusal is annotated on the retained turn in a write that follows the
+/// turn's own record, so the view lands asynchronously after the wait ends.
+fn wait_refusal(h: &Harness, refusal: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.turn_state(ID)["last_turn"]["continuation_refused"].as_str() != Some(refusal) {
+        assert!(
+            Instant::now() < deadline,
+            "continuation_refused never reached {refusal}"
         );
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -326,10 +347,7 @@ fn no_newer_usable_login_keeps_the_failed_turn() {
             EXPIRED
         );
         // The failed turn records why nothing continued.
-        assert_eq!(
-            h.turn_state(ID)["last_turn"]["continuation_refused"],
-            "no_newer_login"
-        );
+        wait_refusal(&h, "no_newer_login");
     }
 }
 
@@ -340,10 +358,7 @@ fn no_newer_usable_login_keeps_the_failed_turn() {
 fn a_login_landing_after_the_wait_ends_reloads_on_the_next_send() {
     let h = start(&[], None);
     assert_eq!(prompt_frames_after_turn(&h).len(), 1);
-    assert_eq!(
-        h.turn_state(ID)["last_turn"]["continuation_refused"],
-        "no_newer_login"
-    );
+    wait_refusal(&h, "no_newer_login");
     // The renewal lands after the wait ended and the session reached idle.
     login(
         &h.home()
@@ -656,7 +671,8 @@ fn an_interrupt_during_the_wait_ends_it_without_continuing() {
         );
         std::thread::sleep(Duration::from_millis(25));
     }
-    // The flushed failed turn is projected asynchronously like any record.
+    // The failed turn was recorded before the wait and is projected
+    // asynchronously like any record.
     wait_projected(&h, 2);
     assert_eq!(prompts(&h).len(), 1);
     assert!(!methods(&h).iter().any(|method| method == "session/close"));
@@ -684,10 +700,7 @@ fn a_queued_mailbox_wake_stays_queued_through_the_wait() {
     // The wait ends without a renewal; the failed turn stays recorded.
     wait_for_admission(&h, Readiness::Idle);
     wait_projected(&h, 2);
-    assert_eq!(
-        h.turn_state(ID)["last_turn"]["continuation_refused"],
-        "no_newer_login"
-    );
+    wait_refusal(&h, "no_newer_login");
     // The queued wake still runs on the same session, without a restart.
     let queued = crate::coordination::pending_notifications(&h.context).unwrap();
     assert_eq!(queued.len(), 1);
@@ -730,4 +743,58 @@ fn quotes_and_unrelated_failures_do_not_trigger_recovery() {
         );
         assert!(!methods(&h).iter().any(|method| method == "session/close"));
     }
+}
+/// A provider exit during the renewal wait ends the bridge at once. The
+/// failed turn was recorded before the wait, so the journal keeps it.
+#[test]
+fn a_provider_exit_during_the_wait_keeps_the_failed_turn() {
+    let (h, _wait) = start_with_long_wait(&["exit-late"], "20000");
+    h.wait_file("provider-exited");
+    let exited = Instant::now();
+    while control::verify_stopped(&record(&h)).is_err() {
+        assert!(
+            exited.elapsed() < Duration::from_secs(30),
+            "the bridge outlived the worker exit"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        terminal_events(&h).contains(&("turn_failed".into(), Some(EXPIRED.into()))),
+        "the failed turn did not survive the provider exit"
+    );
+    assert_eq!(
+        h.turn_state(ID)["last_turn"]["provider_failure_kind"],
+        EXPIRED
+    );
+    assert_eq!(
+        prompts(&h).len(),
+        1,
+        "the exited worker received no continuation"
+    );
+}
+
+/// A session stop during the renewal wait kills the bridge the same way a
+/// provider exit does. The failure is durable before the wait, so the stop
+/// leaves the recorded turn behind.
+#[test]
+fn a_session_stop_during_the_wait_keeps_the_failed_turn() {
+    let (h, _wait) = start_with_long_wait(&[], "20000");
+    h.wait_file("prompts");
+    failure_observed(&h);
+    // The failure is recorded while the bridge still waits.
+    wait_projected(&h, 2);
+    stop(&h, ID);
+    assert!(
+        terminal_events(&h).contains(&("turn_failed".into(), Some(EXPIRED.into()))),
+        "the failed turn did not survive the session stop"
+    );
+    assert_eq!(
+        h.turn_state(ID)["last_turn"]["provider_failure_kind"],
+        EXPIRED
+    );
+    assert_eq!(
+        prompts(&h).len(),
+        1,
+        "the stopped session sent no continuation"
+    );
 }

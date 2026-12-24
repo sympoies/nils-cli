@@ -98,9 +98,10 @@ pub(super) struct Tracker {
     active: Option<Active>,
     command_exits: CommandExits,
     recovering: bool,
-    /// The failed turn whose continuation still waits for a renewal. The
-    /// record of the failure is reported when the wait resolves.
-    pending: Option<Observation>,
+    /// The failed turn the bounded renewal wait may annotate with its
+    /// refusal. The failure itself is recorded at once, so a provider exit
+    /// or session stop during the wait cannot take the record back.
+    refusal_request: Option<u64>,
     closed: bool,
     view: SharedView,
 }
@@ -118,7 +119,7 @@ impl Tracker {
             active: None,
             command_exits: CommandExits::default(),
             recovering: false,
-            pending: None,
+            refusal_request: None,
             closed: false,
             view,
         };
@@ -147,6 +148,7 @@ impl Tracker {
     pub(super) fn close(&mut self) {
         self.closed = true;
         self.recovering = false;
+        self.refusal_request = None;
         if let Some(active) = self.active.take() {
             if let Some(reply) = active.interrupt {
                 let _ = reply.send(Err(Refusal::OutcomeUnknown));
@@ -440,6 +442,9 @@ impl Tracker {
             },
         );
         observation.failure = failure;
+        // The wait can annotate only the failure it follows. A response that
+        // does not recover clears any earlier target.
+        self.refusal_request = self.recovering.then_some(observation.request);
         if open_tools {
             // The matched expiry identifies the failure without proving idle
             // or settling an interrupt while the tool remains open.
@@ -456,12 +461,9 @@ impl Tracker {
             }
         }
         self.publish();
-        if self.recovering {
-            // The bounded renewal wait owns the record now: the failure is
-            // reported when the wait resolves, with its refusal if any.
-            self.pending = Some(observation);
-            return None;
-        }
+        // The failed turn is reported at once, even while the renewal wait
+        // runs: a provider exit or session stop ends the bridge before the
+        // wait resolves, and the record must survive both.
         Some(observation)
     }
 }
@@ -476,7 +478,19 @@ pub(super) enum Command {
     },
 }
 
-pub(super) type Sink<'a> = Box<dyn FnMut(Observation) -> bool + 'a>;
+/// What the bridge loop asks activity to record: one observation of the turn
+/// stream, or the refusal that ends the bounded renewal wait without a
+/// continuation. Both travel the same ordered channel, so the refusal is
+/// always applied after the failure it explains.
+pub(super) enum Projection {
+    Observation(Observation),
+    Refusal {
+        request: u64,
+        refusal: ContinuationRefusal,
+    },
+}
+
+pub(super) type Sink<'a> = Box<dyn FnMut(Projection) -> bool + 'a>;
 
 /// Observations waiting for activity. A full queue means projection is stuck.
 const PROJECTION_QUEUE: usize = 256;
@@ -495,18 +509,29 @@ pub(super) fn projector(
     conversation: String,
     view: SharedView,
 ) -> Sink<'static> {
-    let (send, receive) = std::sync::mpsc::sync_channel::<Observation>(PROJECTION_QUEUE);
+    let (send, receive) = std::sync::mpsc::sync_channel::<Projection>(PROJECTION_QUEUE);
     std::thread::spawn(move || {
-        for observation in receive {
+        for projection in receive {
             let deadline = Instant::now() + PROJECTION_DEADLINE;
             loop {
-                let reported = crate::activity::agy_turn::ingest(
-                    &context,
-                    &id,
-                    &runtime_id,
-                    &conversation,
-                    observation.clone(),
-                );
+                let reported = match &projection {
+                    Projection::Observation(observation) => crate::activity::agy_turn::ingest(
+                        &context,
+                        &id,
+                        &runtime_id,
+                        &conversation,
+                        observation.clone(),
+                    ),
+                    Projection::Refusal { request, refusal } => {
+                        crate::activity::agy_turn::annotate_refusal(
+                            &context,
+                            &id,
+                            &runtime_id,
+                            *request,
+                            *refusal,
+                        )
+                    }
+                };
                 if reported.is_ok() {
                     break;
                 }
@@ -520,7 +545,7 @@ pub(super) fn projector(
             }
         }
     });
-    Box::new(move |observation| send.try_send(observation).is_ok())
+    Box::new(move |projection| send.try_send(projection).is_ok())
 }
 
 /// The tracker plus what the bridge loop needs to drive it.
@@ -560,7 +585,8 @@ impl<'a> Turns<'a> {
 
     fn report(&mut self, observation: Option<Observation>) {
         // Activity that cannot record the turn leaves no way to prove idle.
-        if observation.is_some_and(|observation| !(self.sink)(observation)) {
+        if observation.is_some_and(|observation| !(self.sink)(Projection::Observation(observation)))
+        {
             self.tracker.close();
         }
     }
@@ -579,17 +605,20 @@ impl<'a> Turns<'a> {
                 .is_ok_and(|view| *view == View::Active)
     }
 
-    /// Report the failed turn the recovery deferred. The refusal records why
-    /// the bounded renewal wait ended without opening the continuation.
-    pub(super) fn record_deferred_failure(&mut self, refusal: Option<ContinuationRefusal>) {
-        if let Some(mut observation) = self.tracker.pending.take() {
-            observation.turn.continuation_refused = refusal;
-            self.report(Some(observation));
+    /// Record on the already-reported failed turn why the bounded renewal
+    /// wait ended without opening the continuation.
+    pub(super) fn record_continuation_refusal(&mut self, refusal: ContinuationRefusal) {
+        let Some(request) = self.tracker.refusal_request.take() else {
+            return;
+        };
+        // Activity that cannot record the refusal leaves no way to prove idle.
+        if !(self.sink)(Projection::Refusal { request, refusal }) {
+            self.tracker.close();
         }
     }
 
     pub(super) fn finish_recovery(&mut self) {
-        self.record_deferred_failure(None);
+        self.tracker.refusal_request = None;
         self.tracker.recovering = false;
         self.tracker.publish();
     }
@@ -623,9 +652,6 @@ impl<'a> Turns<'a> {
     }
 
     pub(super) fn close(&mut self) {
-        // A deferred failure still owes its record: a closed session must
-        // not leave the turn open in the activity.
-        self.record_deferred_failure(None);
         self.tracker.close();
     }
 
