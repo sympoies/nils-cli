@@ -440,7 +440,7 @@ fn pane_from_fence(fence: &str) -> Option<&str> {
     Some(pane)
 }
 
-pub(super) fn terminal_fence(tmux: &Path, record: &SessionRecord) -> Option<String> {
+pub(crate) fn terminal_fence(tmux: &Path, record: &SessionRecord) -> Option<String> {
     let mut command = ProcessCommand::new(tmux);
     let target = format!("{}:0.0", record.tmux_session);
     command.args(["display-message", "-t", &target, "-p", FENCE_FORMAT]);
@@ -498,7 +498,6 @@ fn recover_retained(
     if record.updated_at != *record_updated_at || !fence_matches(tmux, &record, Some(fence)) {
         return Err(refused());
     }
-    let pane = pane_from_fence(fence).ok_or_else(refused)?.to_owned();
     let fence = fence.clone();
     let identity = record.clone();
     let guards = send_guard::GuardArgs {
@@ -549,23 +548,30 @@ fn recover_retained(
     .check(Some(&text), "recovery")?;
     // The old proof must be durably unavailable before Enter can reach tmux.
     claim.consume_recovery(context, &record)?;
+    if !fenced_enter(tmux, &fence, deadline) {
+        return Err(refused());
+    }
+    record.updated_at = Timestamp::now().to_string();
+    write_session_record(context, &record)
+}
+
+pub(crate) fn fenced_enter(tmux: &Path, fence: &str, deadline: Instant) -> bool {
+    let Some(pane) = pane_from_fence(fence) else {
+        return false;
+    };
     let mut command = ProcessCommand::new(tmux);
     command.args([
         "if-shell",
         "-F",
         "-t",
-        &pane,
+        pane,
         &format!("#{{==:{FENCE_FORMAT},{fence}}}"),
         &format!("send-keys -t {pane} Enter"),
         "display-message -p recovery-refused",
     ]);
     let remaining = deadline.saturating_duration_since(Instant::now());
-    let output = run_output_with_timeout_and_cap(command, remaining, 512).map_err(|_| refused())?;
-    if !output.status.success() || !output.stdout.is_empty() {
-        return Err(refused());
-    }
-    record.updated_at = Timestamp::now().to_string();
-    write_session_record(context, &record)
+    run_output_with_timeout_and_cap(command, remaining, 512)
+        .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
 }
 
 // Accept the start instant separately so the recovery budget can be tested without sleeping.

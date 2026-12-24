@@ -13,6 +13,7 @@ pub(in crate::serve) mod observation_pace;
 pub(crate) mod owner_commands;
 mod reconcile;
 pub(crate) mod reply_delivery;
+pub(in crate::serve) mod settle;
 mod store;
 mod terminal;
 pub(super) use terminal::direct_failure;

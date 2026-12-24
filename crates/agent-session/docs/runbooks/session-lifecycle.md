@@ -44,10 +44,12 @@ agent-session diagnose --format json
 ```
 
 The additive `data.admission` object contains only `max_active_sessions`
-(integer or `null`) and `active_sessions` (non-negative integer). Text diagnostics
-show the same values. This read-only snapshot does not create a state root,
-normalize registry state, change session records, or launch a provider; it may
-probe tmux liveness. Occupancy can change immediately after the snapshot.
+(integer or `null`), `active_sessions` (non-negative integer) and
+`unknown_sessions` (the number already inside `active_sessions` that is counted
+only because liveness could not be determined). Text diagnostics show the same
+values. This read-only snapshot does not create a state root, normalize registry
+state, change session records, or launch a provider; it may probe tmux liveness.
+Occupancy can change immediately after the snapshot.
 
 At capacity, CLI commands exit `1` with `error.code` set to
 `session-capacity-exceeded`. The refusal's `error.details` contains
