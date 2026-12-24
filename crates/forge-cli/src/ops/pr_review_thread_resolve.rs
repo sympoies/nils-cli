@@ -432,6 +432,7 @@ mod tests {
         )
         .expect_err("thread does not belong to PR");
         assert_eq!(err.kind(), "review_thread_pr_mismatch");
+        assert_eq!(err.exit_code(), exit::DATA);
         let calls = runner.calls();
         assert_eq!(calls.len(), 2, "must only view PR and list its threads");
         assert!(
