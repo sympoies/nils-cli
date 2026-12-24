@@ -359,6 +359,18 @@ pub(super) fn finish_at(
     }
     let temporary = claim_path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let write = || -> io::Result<()> {
+        if result.receipt.outcome == super::Outcome::Refused
+            && result
+                .receipt
+                .composer_cleanup
+                .as_ref()
+                .is_some_and(|cleanup| !cleanup.restored())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "refused prompt has unresolved composer cleanup",
+            ));
+        }
         let mut file = OpenOptions::new()
             .create_new(true)
             .write(true)

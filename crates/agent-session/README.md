@@ -211,6 +211,61 @@ another. See the
 `metadata attach` binds one bounded, revision-fenced public label; see
 [Session public metadata v1](docs/specs/session-public-metadata-v1.md).
 
+### Conversation archive
+
+Live capture writes the prompts and final answers of managed sessions to the
+[conversation archive](../agent-memory/README.md). It stores only sessions whose
+role is on the [list of roles](../agent-memory/docs/specs/conversation-archive-v1.md#roles),
+which is empty by default. Two commands maintain the archive on the host that
+runs them:
+
+```bash
+agent-session archive import --since 2026-12-01 --dry-run
+agent-session archive import --since 2026-12-01 --format json
+agent-session archive close-month --format json
+```
+
+`archive import` adds the turns that live capture missed. It reads the Claude,
+Codex and agy transcripts in the default provider directories and in those that
+the session records name. It never changes a provider file.
+
+- The role and the session id come from the session record that owns the
+  conversation, including one that a clear replaced. For a deleted session they
+  come from the history entry that names the exact conversation. A session whose
+  role is not on the list is skipped and not counted. A transcript with no owner
+  is counted as unowned and skipped. So is one with owners in different roles or
+  with several history entries, which `conflicting_transcripts` also counts.
+- `--since` is an inclusive UTC date. `--dry-run` counts rows and writes nothing.
+- The result counts rows as `written`, `skipped` (already in the archive) and
+  `unowned` for each role, harness and month. `unowned_transcripts` counts
+  files by conversation. The [source switches](../agent-memory/docs/specs/conversation-archive-v1.md#switches)
+  apply, and rows of a disabled source are not counted.
+- `answers_without_prompt` counts answers whose turn has no prompt. A command
+  causes a few of them; many can mean that a provider changed its transcript
+  format.
+- `unattributed` counts copied rows whose original session is unknown, and those
+  that a fork copied. Some forks of older Claude Code versions have no mark:
+  - 2.1.150 to 2.1.200 (May to July 2026): the copied rows are counted for both
+    transcripts and stored for none. If the parent transcript is gone, the copy
+    cannot be recognized. Its turns are stored as turns of the fork, and the
+    result does not show it.
+  - 2.1.250 to 2.1.333 (August to November 2026): a copied prompt without any answer before the first
+    own prompt is stored as a prompt of the fork. The
+    [spec](../agent-memory/docs/specs/conversation-archive-v1.md#copied-rows-after-a-resume-or-fork)
+    lists all cases.
+- Two kinds of Codex rollouts are not read, and the result does not count them:
+  archived threads in `archived_sessions/` and compressed `*.jsonl.zst` files.
+  [#5126](https://github.com/sympoies/nils-cli/issues/5126) tracks both.
+- A repeat writes only what is missing, so the command is safe during live
+  capture. If a session record, a transcript or a month cannot be read or
+  written, the rest is still imported and the command exits 1 with
+  `archive-import-incomplete`. The error details hold the counts and `failures`.
+
+`archive close-month` compresses each month of this host that ended at least
+seven days ago. It removes the original only after the compressed file is
+verified. Otherwise it keeps the original and exits 1 with
+`archive-close-failed`. It requires `zstd`.
+
 ### Serve the control plane
 
 ```bash

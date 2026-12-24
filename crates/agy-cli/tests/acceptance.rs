@@ -8,7 +8,8 @@ fn setup() -> TempDir {
     let fake = dir.path().join("agy");
     fs::write(&fake, r##"#!/bin/sh
 case "$FAKE_MODE" in
-  hang) /bin/sleep 10 ; exit 0 ;;
+  hang) /bin/sleep 60 ; exit 0 ;;
+  slow) [ "$1" != usage ] || /bin/sleep 5 ;;
   fail) exit 7 ;;
   large) /usr/bin/head -c 70000 /dev/zero ; exit 0 ;;
 esac
@@ -262,22 +263,49 @@ fn provider_output_is_bounded() {
     assert_eq!(value["error"]["code"], "output-too-large");
 }
 
-#[test]
-fn provider_timeout_is_bounded() {
-    let dir = setup();
-    let started = std::time::Instant::now();
+fn run_mode(dir: &TempDir, mode: &str, args: &[&str]) -> (i32, Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
         .env_clear()
         .env("HOME", dir.path())
         .env("AGY_CLI_BIN", dir.path().join("agy"))
-        .env("FAKE_MODE", "hang")
-        .args(["usage", "--format", "json"])
+        .env("FAKE_MODE", mode)
+        .env(
+            "FAKE_USAGE",
+            r#"{"windows":[{"label":"5h","used_percent":10,"remaining_percent":90}]}"#,
+        )
+        .args(args)
+        .args(["--format", "json"])
         .output()
         .unwrap();
-    assert!(started.elapsed() < std::time::Duration::from_secs(8));
-    assert_eq!(output.status.code(), Some(1));
-    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["error"]["code"], "upstream-timeout");
+    (
+        output.status.code().unwrap(),
+        serde_json::from_slice(&output.stdout).unwrap(),
+    )
+}
+
+#[test]
+fn a_usage_read_may_take_longer_than_a_local_call() {
+    let dir = setup();
+    for args in [&["usage"][..], &["auth", "status"]] {
+        let (code, value) = run_mode(&dir, "slow", args);
+        assert_eq!((code, &value["ok"]), (0, &Value::Bool(true)), "{value}");
+    }
+}
+
+#[test]
+fn provider_timeout_is_bounded() {
+    let dir = setup();
+    // Callers of a usage read, such as agent-session, stop waiting after 30 seconds.
+    for (command, limit) in [("models", 8), ("usage", 30)] {
+        let started = std::time::Instant::now();
+        let (code, value) = run_mode(&dir, "hang", &[command]);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(limit),
+            "{command}"
+        );
+        assert_eq!(code, 1);
+        assert_eq!(value["error"]["code"], "upstream-timeout");
+    }
 }
 
 #[test]

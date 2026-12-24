@@ -12,6 +12,8 @@ use super::turn_tests::{Harness, harness_with};
 use super::{PROCESS_KEY, control};
 use crate::{AgentKind, CliError, SessionRecord};
 
+mod continuation_tests;
+
 const SID: &str = "f9bff36a-8b35-4a34-8be3-706623580c78";
 const ID: &str = "agy-resume";
 const CANARY: &str = "resume-replay-canary";

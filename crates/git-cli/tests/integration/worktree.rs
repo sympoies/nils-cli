@@ -2090,7 +2090,15 @@ fn safe_removal_large_tracked_index_clean_worktree_is_not_refused() {
     // A clean, reachable worktree over the probe bound is still removed
     // without a backup: the gitlink scan runs before the early return, so
     // it must not buffer the whole staged index through the bounded probe.
-    let result = fixture.remove("safe");
+    // Deleting the tree runs under the injected probe budget, like the
+    // dirty case above: a busy macOS runner exhausted the product default.
+    let budget = [LARGE_INDEX_PROBE_BUDGET];
+    let options = fixture.options(fixture.repo.path()).with_envs(&budget);
+    let result = run_with(
+        &fixture.harness.git_cli_bin(),
+        &["worktree", "remove", "safe", "--safe", "--format", "json"],
+        &options,
+    );
     assert_eq!(result.code, 0, "{}", result.stdout_text());
     let receipt = parse_json(&result);
     assert!(

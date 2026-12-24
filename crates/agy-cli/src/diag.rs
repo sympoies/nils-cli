@@ -7,6 +7,7 @@
 //! provider text.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use nils_common::cli_contract::OutputFormat;
 use nils_common::fs as shared_fs;
@@ -24,6 +25,8 @@ const PROFILE_SUFFIX: &str = ".json";
 type Failure = (&'static str, &'static str, i32);
 
 pub fn run_all(format: OutputFormat) -> i32 {
+    // Reads that wait for a free job share the limit with the reads before them.
+    let started = Instant::now();
     let dir = store::secret_dir();
     let files = dir.as_deref().map(store::profile_files).unwrap_or_default();
     let names: Vec<String> = files.iter().map(|file| profile_name(file)).collect();
@@ -47,6 +50,7 @@ pub fn run_all(format: OutputFormat) -> i32 {
             &key,
             active.as_deref(),
             current.as_deref(),
+            crate::USAGE_DEADLINE.saturating_sub(started.elapsed()),
         )
     });
 
@@ -97,6 +101,7 @@ fn read_target(
     key: &str,
     active: Option<&str>,
     current: Option<&str>,
+    deadline: Duration,
 ) -> Value {
     let is_active = active == Some(key);
     let name = if is_active {
@@ -111,16 +116,16 @@ fn read_target(
     };
     let is_current = !is_active && current == Some(name.as_str());
     let usage = if is_active || is_current {
-        crate::usage_with(None)
+        crate::usage_with(None, deadline)
     } else {
         dir.ok_or(("provider-failed", "could not read the saved profile", 1))
-            .and_then(|dir| usage_from_copy(dir, path))
+            .and_then(|dir| usage_from_copy(dir, path, deadline))
     };
     finish(name, target_file, is_current, usage)
 }
 
 /// Usage for the profile at `path`, read from a throwaway HOME holding its login.
-fn usage_from_copy(dir: &Path, path: &Path) -> Result<Value, Failure> {
+fn usage_from_copy(dir: &Path, path: &Path, deadline: Duration) -> Result<Value, Failure> {
     let failed: Failure = ("provider-failed", "could not read the saved profile", 1);
     let profile = store::read_profile(path).map_err(|_| failed)?;
     let tmp = tempfile::Builder::new()
@@ -135,7 +140,7 @@ fn usage_from_copy(dir: &Path, path: &Path) -> Result<Value, Failure> {
         .map_err(|_| failed)?;
     shared_fs::write_atomic(&token, &profile.login.payload, shared_fs::SECRET_FILE_MODE)
         .map_err(|_| failed)?;
-    crate::usage_with(Some(tmp.path()))
+    crate::usage_with(Some(tmp.path()), deadline)
 }
 
 fn finish(

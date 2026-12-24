@@ -36,8 +36,8 @@ Partially recognized usage includes a warning and an `unknown_windows` count.
 If no window can be parsed, usage returns `invalid-output` (exit 65).
 
 Provider commands have a three-second deadline and a combined 64 KiB output
-limit. The `upstream-timeout` and `output-too-large` codes identify those
-bounds.
+limit. A usage read asks the provider over the network, so it has 20 seconds.
+The `upstream-timeout` and `output-too-large` codes identify those bounds.
 
 Exit codes: 0 success, 1 provider failure or logged out, 64 invalid arguments,
 65 malformed provider output, 69 unavailable provider. JSON errors include
@@ -97,7 +97,9 @@ failure is `ok: false` with agy-cli's fixed `error` code and message and a
 `reason_code` (`logged-out` is `auth_required`, `upstream-timeout` is `timeout`,
 anything else `service_unavailable`). Exit 0 when every result is ok, else 1.
 
-At most 16 `agy` processes run at once, each under the usual 3 second deadline.
+At most 16 `agy` processes run at once. All reads of one command share the 20
+second usage deadline, so the command ends within the 30 seconds that
+`agent-session` waits for it. A read that has no time left is `upstream-timeout`.
 
 The command never writes the live login, a profile or `.previous-login.json`.
 A profile that is not the live login is read through a private `0700`
