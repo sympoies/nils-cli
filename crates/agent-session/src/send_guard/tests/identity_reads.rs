@@ -203,6 +203,37 @@ fn right_values_from_an_unclean_answer_are_refused() {
     );
 }
 
+/// The long value would be a mismatch if its size did not refuse it first.
+#[test]
+fn an_answer_above_the_size_cap_is_refused() {
+    let fixture = Fixture::new();
+    for (padding, code) in [(1024, MISMATCH), (20 * 1024, UNOBSERVABLE)] {
+        let mut lines = fixture.expected();
+        lines[2].push_str(&"x".repeat(padding));
+        fixture.set_environment(&lines);
+        for stage in ["admission", "cleanup"] {
+            assert_eq!(
+                fixture.identity(stage),
+                (Some(code.to_string()), 1),
+                "{stage}, {padding} bytes more"
+            );
+        }
+    }
+}
+
+/// With a replacement character the value would be a mismatch.
+#[test]
+fn an_answer_that_is_not_utf8_is_refused() {
+    let fixture = Fixture::new();
+    let mut environment = fixture.expected().join("\n").into_bytes();
+    environment.extend_from_slice(b"\xff\n");
+    fs::write(fixture.root.path().join("env"), environment).unwrap();
+    assert_eq!(
+        fixture.identity("admission"),
+        (Some(UNOBSERVABLE.to_string()), 1)
+    );
+}
+
 #[test]
 fn a_stalled_tmux_refuses_after_one_client_and_within_the_budget() {
     let fixture = Fixture::new();
