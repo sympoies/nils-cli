@@ -10,7 +10,7 @@ use nils_test_support::cmd::{CmdOutput, run_resolved};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
-use super::archive_commands::{Host, succeeded, tree};
+use super::archive_commands::{AGY, Host, succeeded, tree};
 use super::archive_reconcile::{answer, eventually, serve};
 
 const LAUNCH: &str = "11111111-1111-4111-8111-111111111111";
@@ -52,6 +52,14 @@ fn stopped() -> Host {
     host.transcript("prov-a", &[("ask", "QUESTION"), ("say", "ANSWER")]);
     let script = "#!/bin/sh\n[ \"$1\" = has-session ] && { echo \"can't find session: one\" >&2; exit 1; }\nexit 0\n";
     fs::write(host.path("tmux"), script).unwrap();
+    host
+}
+
+/// An agy session on conversation `id`, with reconcile switched on.
+fn agy(id: &str) -> Host {
+    let host = Host::new();
+    host.archived_roles("roles = [\"builder\"]\nreconcile_minutes = 15");
+    host.record("one", "agy", Some("builder"), id);
     host
 }
 
@@ -190,6 +198,36 @@ fn a_transition_waits_for_an_active_run() {
     });
     assert_eq!(recorded(&host), Some("complete".into()));
     assert_eq!(host.answers(), [answer("ANSWER", false)]);
+}
+
+/// An agy session clears through its bridge and not through its terminal. No
+/// bridge runs here, so the clear is refused after the archive run.
+#[test]
+fn a_clear_of_an_agy_session_first_stores_the_missing_turns() {
+    let host = agy(AGY);
+    host.agy(AGY);
+    let output = transition(&host, &["clear", "one"]);
+    assert_eq!(output.stdout_json()["ok"], false);
+    assert_eq!(recorded(&host), Some("complete".into()));
+    assert_eq!(host.rows().len(), 4);
+}
+
+/// Each clear leaves a receipt that names the conversation it replaced.
+#[test]
+fn the_conversations_before_two_agy_clears_belong_to_their_session() {
+    let second = AGY.replace("0001", "0002");
+    let host = agy(&AGY.replace("0001", "0003"));
+    let receipts = host.session_dir("one").join("clear-receipts");
+    fs::create_dir_all(&receipts).unwrap();
+    for id in [AGY, &second] {
+        host.agy(id);
+        let receipt = json!({"schema_version": "agent-session.clear-receipt.v1", "id": "one",
+            "provider": "agy", "old_provider_session_id": id});
+        fs::write(receipts.join(format!("{id}.json")), receipt.to_string()).unwrap();
+    }
+    let report = host.reconcile(&["--session", "one"]);
+    assert_eq!(report["written"], 8);
+    assert_eq!(report["unowned_transcripts"], 0);
 }
 
 #[test]

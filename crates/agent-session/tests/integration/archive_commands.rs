@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::cli::data;
 
-const AGY: &str = "a0000000-0000-4000-8000-000000000001";
+pub(super) const AGY: &str = "a0000000-0000-4000-8000-000000000001";
 const AGY_LOG: &str = ".system_generated/logs/transcript_full.jsonl";
 const SECRET: &str = "sk-fixture-secret-0123456789";
 
@@ -143,7 +143,7 @@ impl Host {
         )
     }
 
-    fn agy(&self, id: &str) -> PathBuf {
+    pub(super) fn agy(&self, id: &str) -> PathBuf {
         self.install(
             &format!("home/.gemini/antigravity-cli/brain/{id}/{AGY_LOG}"),
             &fixture("agy-transcript.jsonl"),
