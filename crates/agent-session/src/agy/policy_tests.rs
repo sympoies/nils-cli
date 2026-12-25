@@ -3,6 +3,7 @@
 
 use std::fs;
 
+use nils_test_support::EnvGuard;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use sha2::Digest;
@@ -20,6 +21,68 @@ fn probing_provider() -> String {
         "#!/bin/sh\nprintenv FORGE_IDENTITY_PRINCIPAL > env-principal\nenv | cut -d= -f1 | sort > env-names\n",
         1,
     )
+}
+
+/// The agy self-update opt-out and an unrelated inherited name that must not
+/// survive the cleared child environment (#5222).
+const AUTO_UPDATE_ENV: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
+const INHERITED_CANARY: &str = "AGY_CLI_SYNTHETIC_CANARY";
+
+/// The provider records the auto-update switch it was started with, on the
+/// launcher's version probe and again on the ACP run the bridge spawns.
+fn auto_update_provider() -> String {
+    PROVIDER.replacen(
+        "#!/bin/sh\n",
+        "#!/bin/sh\ncase \"$*\" in\n  --version) printf '%s\\n' \"${AGY_CLI_DISABLE_AUTO_UPDATE-<unset>}\" > version-switch;;\n  \"acp --stdio\") printf '%s\\n' \"${AGY_CLI_DISABLE_AUTO_UPDATE-<unset>}\" > acp-switch; env | cut -d= -f1 | sort > env-names;;\nesac\n",
+        1,
+    )
+}
+
+/// Start one managed agy session carrying `value` for the auto-update switch,
+/// or no value at all, and report what the agy children recorded. An unrelated
+/// inherited name rides along in both runs so its absence is the comparison.
+fn observed_auto_update(value: Option<&str>) -> (String, String, Vec<String>) {
+    let h = harness_with(&auto_update_provider());
+    let _switch = match value {
+        Some(value) => EnvGuard::set(&h.lock, AUTO_UPDATE_ENV, value),
+        None => EnvGuard::remove(&h.lock, AUTO_UPDATE_ENV),
+    };
+    let _canary = EnvGuard::set(&h.lock, INHERITED_CANARY, "synthetic-canary-value");
+    h.start_idle("agy-auto-update");
+    h.wait_file("env-names");
+    let recorded = |name: &str| {
+        fs::read_to_string(h.root.join(name))
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let names = fs::read_to_string(h.root.join("env-names"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (recorded("version-switch"), recorded("acp-switch"), names)
+}
+
+#[test]
+fn the_agy_auto_update_switch_reaches_every_agy_child_and_nothing_else() {
+    let (version, provider, names) = observed_auto_update(Some("true"));
+    assert_eq!(version, "true", "the launcher's version probe");
+    assert_eq!(provider, "true", "the provider the bridge spawns");
+    assert!(
+        !names.iter().any(|name| name == INHERITED_CANARY),
+        "an unrelated inherited variable reached the provider: {names:?}"
+    );
+
+    let (version, provider, without) = observed_auto_update(None);
+    assert_eq!(version, "<unset>", "the launcher's version probe");
+    assert_eq!(provider, "<unset>", "the provider the bridge spawns");
+    let added: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !without.iter().any(|seen| seen == name))
+        .collect();
+    assert_eq!(added, [AUTO_UPDATE_ENV]);
 }
 
 #[test]

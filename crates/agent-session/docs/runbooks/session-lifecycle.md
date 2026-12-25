@@ -1132,6 +1132,21 @@ tmux server cannot supply stale values. An unset roster or trust root is pinned
 as an empty value. An already-running pane keeps the environment it inherited when it was created; stop and resume that
 managed session (or create a new one) to refresh it.
 
+### Turning off agy self-update
+
+agy replaces its own executable in the background, so a managed session can
+lose the binary it is running. Set `AGY_CLI_DISABLE_AUTO_UPDATE=true` in the
+environment `agent-session` runs in: the service unit, the launching shell, or
+the tmux server that hosts the sessions. Every agy process agent-session then
+starts carries it, the launcher probes and the ACP provider alike, and no
+other inherited variable does.
+
+This is read from the environment, not a launch switch: it is not persisted as
+`launch_env` and `--env` refuses it. agent-session forwards the value verbatim
+and supplies no default; `true` is the value agy acts on. A running tmux server
+keeps the environment it started with, so a session created before the setting
+keeps its old environment until you stop and start that session again.
+
 ## Keep secrets out of commands
 
 - Prompts are stored under the local agent-session state directory and are not

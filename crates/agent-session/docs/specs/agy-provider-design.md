@@ -124,8 +124,9 @@ launch generation. A record written before the single mode can carry an
 
 The session starts with empty ACP client capabilities and no MCP servers.
 The child environment contains the canonical `HOME`, `PATH`, and validated
-public launch switches such as `FORGE_IDENTITY_PRINCIPAL`. The launch admits
-only an empty `permissions.allow` and rejects credential configuration keys. A
+public launch switches such as `FORGE_IDENTITY_PRINCIPAL`, plus the operator's
+agy self-update opt-out described below. The launch admits only an empty
+`permissions.allow` and rejects credential configuration keys. A
 permission request during ACP setup is always rejected. Approval uses the
 turn active when the bridge starts receiving the frame. A request received
 while idle or during an earlier turn is refused. Shell requests with an
@@ -159,6 +160,28 @@ permission request it does not approve and supplies no client filesystem,
 terminal or MCP capabilities.
 See [the capability inventory](https://github.com/sympoies/nils-cli/issues/4391#issuecomment-7353341108)
 and [the launch decision](https://github.com/sympoies/nils-cli/issues/4392).
+
+### Self-update opt-out
+
+agy replaces its own executable in the background, which a managed session
+depends on. An operator who cannot let it do that sets
+`AGY_CLI_DISABLE_AUTO_UPDATE` in the environment agent-session runs in, and
+every agy process agent-session starts carries it: the version probe, the
+`acp --help` flag probe, the `models` listing probe and the ACP provider the
+bridge spawns all build through one cleared child command.
+
+The name and its effect are confirmed against the agy 1.6.4 executable, which
+logs `Auto-update disabled via environment variable AGY_CLI_DISABLE_AUTO_UPDATE`
+in place of `Spawned background update process` when the variable is `true`.
+`true` is the confirmed value. agent-session forwards the value verbatim: it
+neither interprets it nor supplies a default, and an empty or absent value is
+not forwarded, so no other inherited name reaches the provider.
+
+This is a pass-through of the agent-session environment, not a public launch
+switch. It is not persisted as `launch_env` and cannot be set with `--env`,
+because the launch-env allowlist admits only `AGENT_RUNTIME_` names and the two
+named exceptions. A session already running keeps the environment its provider
+was started with until the session is stopped and started again.
 
 The launcher checks inherited settings before the version probe and again in
 the held bridge before ACP starts. An unverified configuration returns
