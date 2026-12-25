@@ -58,6 +58,19 @@ impl Claude {
             .collect()
     }
 
+    /// An attempt has met the pending event and will try again.
+    async fn wait_recorded(&self) {
+        let dir = self.st.context.state_dir.join("sessions").join(self.id);
+        wait_until(|| {
+            fs::read_dir(&dir).is_ok_and(|entries| {
+                entries
+                    .flatten()
+                    .any(|entry| entry.path().extension().is_some_and(|ext| ext == "waiting"))
+            })
+        })
+        .await;
+    }
+
     /// Replace one line of the tmux stub's input branch.
     fn after_input_is_logged(&self, shell: &str) {
         let bin = &self.st.tmux_bin;
@@ -72,12 +85,13 @@ impl Claude {
 }
 
 async fn wait_until(mut ready: impl FnMut() -> bool) {
-    for _ in 0..100 {
+    for _ in 0..500 {
         if ready() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    panic!("the awaited state never appeared");
 }
 
 #[tokio::test]
@@ -85,16 +99,7 @@ async fn an_event_that_ends_within_the_wait_leaves_one_paste_and_one_enter() {
     let claude = Claude::idle("claude-event-released");
     let ingress = claude.pending_event();
     let release = async {
-        // The attempt is waiting once it has recorded its wait.
-        let dir = claude.st.context.state_dir.join("sessions").join(claude.id);
-        wait_until(|| {
-            fs::read_dir(&dir).is_ok_and(|entries| {
-                entries
-                    .flatten()
-                    .any(|entry| entry.path().extension().is_some_and(|ext| ext == "waiting"))
-            })
-        })
-        .await;
+        claude.wait_recorded().await;
         // The event writer needs the record lock, so the wait must not hold it.
         let context = claude.st.context.clone();
         let id = claude.id;
@@ -189,7 +194,7 @@ async fn a_provider_event_cannot_take_the_ingress_lock_between_paste_and_enter()
     let hold = claude.tmp.path().join("hold-paste");
     fs::write(&hold, "").unwrap();
     claude.after_input_is_logged(&format!(
-        "if [ \"$1\" = paste-buffer ]; then n=0; while [ -f '{}' ] && [ $n -lt 40 ]; do n=$((n+1)); sleep 0.05; done; fi;",
+        "if [ \"$1\" = paste-buffer ]; then n=0; while [ -f '{}' ] && [ $n -lt 100 ]; do n=$((n+1)); sleep 0.05; done; fi;",
         hold.display()
     ));
     let probe = async {
@@ -210,16 +215,21 @@ async fn a_provider_event_cannot_take_the_ingress_lock_between_paste_and_enter()
 #[tokio::test]
 async fn a_draft_typed_during_the_wait_refuses_the_next_attempt() {
     let claude = Claude::idle("claude-draft-while-waiting");
-    let ingress = claude.pending_event();
-    let type_then_release = async {
-        tokio::time::sleep(Duration::from_millis(600)).await;
+    // Held until the request returns: an attempt that read the composer before
+    // the draft appeared still cannot paste.
+    let _ingress = claude.pending_event();
+    let type_draft = async {
+        claude.wait_recorded().await;
         let draft = "● Earlier answer.\n────────────────────────────────────────\n❯\u{a0}half typed\n────────────────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents\n";
-        fs::write(claude.tmp.path().join("idle-pane"), draft).unwrap();
-        fs::write(claude.tmp.path().join("idle-pane.styled"), draft).unwrap();
-        drop(ingress);
+        for name in ["idle-pane", "idle-pane.styled"] {
+            // Replace whole, so no capture reads a half-written pane.
+            let staged = claude.tmp.path().join("draft-pane");
+            fs::write(&staged, draft).unwrap();
+            fs::rename(&staged, claude.tmp.path().join(name)).unwrap();
+        }
     };
 
-    let ((_, body), ()) = tokio::join!(claude.submit("attempt-1"), type_then_release);
+    let ((_, body), ()) = tokio::join!(claude.submit("attempt-1"), type_draft);
 
     let receipt = &body["error"]["details"]["receipt"];
     assert_eq!(receipt["outcome"], "refused", "{body}");
