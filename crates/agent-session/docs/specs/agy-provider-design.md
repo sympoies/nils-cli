@@ -422,7 +422,8 @@ work.
   an open tool call. A verified stop and a managed resume open it again.
 - A guarded send whose turn had only the error reports `agy-quota-exhausted`
   with `resets_at`. A mailbox wake reports the same reason. Both keep their
-  claim, and nothing is sent again automatically.
+  claim, and nothing is sent again automatically. A clear whose initial prompt
+  had only the error reports it too, with `prompt_sent: true` in its receipt.
 
 ### Send transport
 

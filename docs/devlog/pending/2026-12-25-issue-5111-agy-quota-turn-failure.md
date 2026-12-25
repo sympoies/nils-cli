@@ -6,8 +6,9 @@
 - An agy turn that ends with a quota error is recorded as failed with
   usage_exhausted and last_turn.usage_resets_at, also while a background
   command is still open. A guarded send reports agy-quota-exhausted with the
-  reset time, and the mailbox wake receipt carries the same reason. Nothing is
-  sent again automatically.
+  reset time, and the mailbox wake receipt carries the same reason. A clear
+  whose initial prompt meets the quota error reports it with prompt_sent true.
+  Nothing is sent again automatically.
 - An agy turn that is still open when its runtime exit is observed is shown as
   failed instead of working.
 

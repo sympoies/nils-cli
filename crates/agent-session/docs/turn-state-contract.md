@@ -288,6 +288,11 @@ true when the single terminal submission succeeded, and null when its effect
 is unknown. A terminal submission is not proof that the provider finished a
 turn.
 
+For agy, `agy-quota-exhausted` means that the clear is done and the prompt
+reached the provider, but its turn had only a quota error. The receipt has
+`prompt_sent: true` and the outcome `prompt-submitted`, and `error.details`
+has `resets_at` (null when agy names no reset). The prompt is not sent again.
+
 The idle-wait bound is separate from `--timeout`, which bounds native clear
 confirmation. `conversation-idle-timeout` means no clear was submitted.
 Its details include `last_refusal_code` and `state`; when no state is available,
