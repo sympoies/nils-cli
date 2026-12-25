@@ -172,6 +172,11 @@ from B to A. A relay that last read the chain in a dropped part can no longer
 connect its grant, so several switches without a relay read in between can need
 ownership recovery.
 
+The session record keeps the conversations of the dropped links in
+`provider_continuity_dropped`, at most the last 16. `archive import` and
+`archive reconcile` use them, so the session still owns these conversations.
+The snapshot does not contain this field.
+
 Each link's `from_*` equals the previous link's `to_*`. The `at_epoch` value
 is an integer from 0 through 9007199254740991 (JavaScript's
 `Number.MAX_SAFE_INTEGER`) and never decreases, including when the clock moves
