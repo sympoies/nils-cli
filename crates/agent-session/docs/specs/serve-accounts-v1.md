@@ -147,10 +147,14 @@ serve records the effective broker argv for each provider, from its
 environment or `--config`, in the owner-private
 `<state-dir>/serve/account-brokers.json` (`agent-session.serve-account-brokers.v1`,
 mode `0600`) at startup, and removes it when no broker is configured. Owner-run
-`agent-session account` and `agent-session resume` commands do not inherit
-serve's environment; they adopt that record for any provider whose broker
-variable is unset in their own environment, and ignore a record that is not a
-private, owner-owned regular file.
+`agent-session account`, `agent-session resume` and `agent-session list` commands
+do not inherit serve's environment; they adopt that record for any provider whose
+broker variable is unset in their own environment, and ignore a record that is
+not a private, owner-owned regular file. `list` adopts it only to decide whether
+the durable per-session bindings it already reads are supported, so it reports
+the same account state from a systemd user service as from a login shell, and it
+never runs the recorded broker command. With no record and no variable it still
+reports `unsupported`.
 
 For Codex `account switch`, the valid serve-recorded broker command takes precedence even when the
 caller's broker variable is set, so repair membership is checked against the configured serve roster.

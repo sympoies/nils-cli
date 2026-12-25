@@ -22,9 +22,18 @@ pub(crate) fn parsed(cli: Cli, attested_create_token: Option<String>) -> i32 {
             );
         }
     };
+    // `list` projects the durable account bindings it already reads, so it
+    // adopts the recorded brokers too: without them a caller whose environment
+    // has no broker variable, such as a systemd user service, is told every
+    // bound session is `unsupported`. Adoption only sets the broker variable;
+    // listing still never runs the broker command.
     if matches!(
         cli.command,
-        Command::Account(_) | Command::Resume(_) | Command::Restart(_) | Command::AutoResume(_)
+        Command::Account(_)
+            | Command::Resume(_)
+            | Command::Restart(_)
+            | Command::AutoResume(_)
+            | Command::List(_)
     ) {
         account_broker::adopt_serve_brokers(&context.state_dir);
     }
