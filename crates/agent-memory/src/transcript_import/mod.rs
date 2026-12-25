@@ -10,6 +10,7 @@ mod claude;
 mod codex;
 mod discover;
 mod store;
+mod unchanged;
 
 use std::path::PathBuf;
 
@@ -35,13 +36,27 @@ impl Harness {
     }
 }
 
+/// What to do with the last turn of a transcript, which may still run. Every
+/// turn before it has ended. The variants go from careful to certain.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LastTurn {
+    /// The session works on it, so more text can follow.
+    Hold,
+    /// Store it unless a tool call follows its text.
+    #[default]
+    IfEnded,
+    /// The session no longer runs. Store the text that exists.
+    Store,
+}
+
 /// The agent-session record that owns a transcript.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Owner {
     pub role: String,
     pub session_id: String,
     pub host: String,
     pub account: Option<String>,
+    pub last_turn: LastTurn,
 }
 
 /// One transcript to import. `owner: None` means no known session owns it.
@@ -92,6 +107,7 @@ pub(crate) fn parse_source(
             ..Default::default()
         },
         notice,
+        last_turn: owner.last_turn,
     };
     let mut unattributed = 0;
     let mut rows = match harness {
@@ -125,15 +141,28 @@ pub(crate) struct Draft<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub stop_reason: Option<&'a str>,
+    /// The text is not an answer, because the turn never got one.
+    pub incomplete: bool,
 }
 
 pub(crate) struct RowBuilder {
     harness: &'static str,
     ctx: SessionContext,
     notice: NoticeParser,
+    last_turn: LastTurn,
 }
 
 impl RowBuilder {
+    /// Whether the last turn of the transcript is stored. `open` means that
+    /// it has no answer yet.
+    fn keeps_last(&self, open: bool) -> bool {
+        match self.last_turn {
+            LastTurn::Hold => false,
+            LastTurn::IfEnded => !open,
+            LastTurn::Store => true,
+        }
+    }
+
     fn build(&mut self, draft: Draft<'_>) -> Option<Row> {
         let ts = normalize_ts(draft.ts)?;
         crate::capture::imported(&self.ctx, self.harness, ts, draft, self.notice)

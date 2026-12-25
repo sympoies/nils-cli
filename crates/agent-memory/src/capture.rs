@@ -234,6 +234,7 @@ pub(crate) fn imported(
     };
     row.provider_msg_id = draft.provider_msg_id.map(str::to_owned);
     row.capture = "import".into();
+    row.incomplete = draft.incomplete.then_some(true);
     if row.cls == Cls::Human
         && let Some((id, body)) = parse_notice(&row.text)
     {
