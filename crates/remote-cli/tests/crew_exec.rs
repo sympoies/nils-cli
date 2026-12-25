@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use nils_test_support::hermetic::{self, HermeticHome};
 use nils_test_support::http::{HttpResponse, LoopbackServer};
 use pretty_assertions::assert_eq;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const TOKEN: &str = "tok-s3cret-value";
@@ -66,13 +66,51 @@ fn config_response(body: &str) -> HttpResponse {
         .with_header("X-Crew-Ssh-Revision", "rev-7")
 }
 
+/// An RFC 3339 expiry offset from now, so a fixture never depends on a fixed
+/// date that will pass.
+fn expiry(offset_hours: i64) -> String {
+    let ts = jiff::Timestamp::now() + jiff::Span::new().hours(offset_hours);
+    ts.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
 fn hosts_response(alias: &str, fingerprint: &str) -> HttpResponse {
+    hosts_response_with_key(alias, "ssh-ed25519", fingerprint)
+}
+
+fn hosts_response_with_key(alias: &str, key_type: &str, fingerprint: &str) -> HttpResponse {
     HttpResponse::new(
         200,
         format!(
-            r#"{{"inventory_pin":"pin-1","hosts":[{{"alias":"{alias}","from":"agent-a","host_key":"{fingerprint}"}}]}}"#
+            r#"{{"schema_version":"crew.ssh-hosts.v1","expires_at":"{}","sources":{{"inventory_pin":"pin-1"}},"hosts":[{{"name":"{alias}","from":"agent-a","host_key":{{"type":"{key_type}","fingerprint":"{fingerprint}"}},"purposes":["exec","shell"]}}]}}"#,
+            expiry(1)
         ),
     )
+}
+
+/// A host list for `web-1` with full control over schema, expiry and
+/// purposes.
+fn hosts_json(schema: Value, expires_at: Value, purposes: Value) -> HttpResponse {
+    HttpResponse::new(
+        200,
+        json!({
+            "schema_version": schema,
+            "expires_at": expires_at,
+            "sources": {"inventory_pin": "pin-1"},
+            "hosts": [{
+                "name": "web-1",
+                "from": "agent-a",
+                "host_key": {"type": "ssh-ed25519", "fingerprint": FINGERPRINT},
+                "purposes": purposes
+            }]
+        })
+        .to_string(),
+    )
+}
+
+/// A current, unexpired `crew.ssh-hosts.v1` list for `web-1` with these
+/// purposes.
+fn list_with(purposes: Value) -> HttpResponse {
+    hosts_json(json!("crew.ssh-hosts.v1"), json!(expiry(1)), purposes)
 }
 
 impl Fixture {
@@ -199,9 +237,13 @@ fn json(output: &Output) -> Value {
 }
 
 fn assert_refused(fx: &Fixture, output: &Output, exit: i32, code: &str) {
+    assert_refused_with(fx, output, "cli.remote-cli.exec.v1", exit, code)
+}
+
+fn assert_refused_with(fx: &Fixture, output: &Output, schema: &str, exit: i32, code: &str) {
     assert_eq!(output.status.code(), Some(exit), "{output:?}");
     let value = json(output);
-    assert_eq!(value["schema_version"], "cli.remote-cli.exec.v1");
+    assert_eq!(value["schema_version"], schema);
     assert_eq!(value["ok"], false);
     assert_eq!(value["error"]["code"], code, "{value}");
     assert!(!fx.ssh_started(), "ssh started despite {code}");
@@ -217,6 +259,15 @@ fn assert_refused(fx: &Fixture, output: &Output, exit: i32, code: &str) {
     ] {
         assert!(!all.contains(secret), "{code} output leaked the {label}");
     }
+}
+
+/// Every request went to the host list: the config was not fetched.
+fn assert_only_hosts_requested(fx: &Fixture) {
+    let requests = fx.server.take_requests();
+    assert!(
+        requests.iter().all(|r| r.path == "/v1/ssh/hosts"),
+        "a request followed the host list: {requests:?}"
+    );
 }
 
 #[test]
@@ -383,6 +434,19 @@ Host web-1
 }
 
 #[test]
+fn a_key_with_crews_fingerprint_but_another_type_never_starts_ssh() {
+    let fx = Fixture::new();
+    fx.server.add_route(
+        "GET",
+        "/v1/ssh/hosts",
+        hosts_response_with_key("web-1", "ssh-rsa", FINGERPRINT),
+    );
+    let output = fx.exec(&[], &["true"]);
+    assert!(fx.keyscan_started());
+    assert_refused(&fx, &output, 65, "crew-host-key-mismatch");
+}
+
+#[test]
 fn a_matching_key_is_trusted_even_when_the_scanner_exits_non_zero() {
     let fx = Fixture::new();
     // ssh-keyscan fails some key types while another printed a key.
@@ -502,6 +566,136 @@ fn crew_service_failures_stop_before_the_scan_and_before_ssh() {
         .output()
         .unwrap();
     assert_refused(&fx, &output, 64, "crew-env");
+}
+
+#[test]
+fn a_transfer_only_host_is_refused_by_exec_and_by_shell() {
+    // The requested entry lists only `transfer`. A jump host entry with the
+    // missing purpose is not consulted: the purpose is checked on the
+    // requested host entry.
+    let fx = Fixture::new();
+    fx.server.add_route(
+        "GET",
+        "/v1/ssh/hosts",
+        HttpResponse::new(
+            200,
+            json!({
+                "schema_version": "crew.ssh-hosts.v1",
+                "expires_at": expiry(1),
+                "sources": {"inventory_pin": "pin-1"},
+                "hosts": [
+                    {
+                        "name": "web-1",
+                        "from": "agent-a",
+                        "host_key": {"type": "ssh-ed25519", "fingerprint": FINGERPRINT},
+                        "purposes": ["transfer"],
+                        "proxy_jump": "jump-1"
+                    },
+                    {
+                        "name": "jump-1",
+                        "from": "agent-a",
+                        "host_key": {"type": "ssh-ed25519", "fingerprint": FINGERPRINT},
+                        "purposes": ["exec", "shell"]
+                    }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+    let output = fx.exec(&[], &["true"]);
+    assert_refused(&fx, &output, 65, "crew-purpose-not-listed");
+    assert!(!fx.keyscan_started(), "scan ran for a transfer-only host");
+    assert_only_hosts_requested(&fx);
+
+    // `shell` refuses the same entry: one purpose does not imply the other.
+    let fx = Fixture::new();
+    fx.server
+        .add_route("GET", "/v1/ssh/hosts", list_with(json!(["transfer"])));
+    let script = fx.root.path().join("script.sh");
+    fs::write(&script, "#!/bin/sh\n").unwrap();
+    let output = fx
+        .command()
+        .args(["--format", "json", "shell", "web-1", "--via", "crew"])
+        .args(["--script-file", script.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_refused_with(
+        &fx,
+        &output,
+        "cli.remote-cli.shell.v1",
+        65,
+        "crew-purpose-not-listed",
+    );
+    assert!(!fx.keyscan_started(), "scan ran for a transfer-only host");
+    assert_only_hosts_requested(&fx);
+}
+
+#[test]
+fn purposes_do_not_imply_each_other() {
+    // An `exec`-only entry refuses `shell` ...
+    let fx = Fixture::new();
+    fx.server
+        .add_route("GET", "/v1/ssh/hosts", list_with(json!(["exec"])));
+    let script = fx.root.path().join("script.sh");
+    fs::write(&script, "#!/bin/sh\n").unwrap();
+    let output = fx
+        .command()
+        .args(["--format", "json", "shell", "web-1", "--via", "crew"])
+        .args(["--script-file", script.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_refused_with(
+        &fx,
+        &output,
+        "cli.remote-cli.shell.v1",
+        65,
+        "crew-purpose-not-listed",
+    );
+    assert!(!fx.keyscan_started(), "scan ran for an exec-only host");
+    assert_only_hosts_requested(&fx);
+
+    // ... and a `shell`-only entry refuses `exec`.
+    let fx = Fixture::new();
+    fx.server
+        .add_route("GET", "/v1/ssh/hosts", list_with(json!(["shell"])));
+    let output = fx.exec(&[], &["true"]);
+    assert_refused(&fx, &output, 65, "crew-purpose-not-listed");
+    assert!(!fx.keyscan_started(), "scan ran for a shell-only host");
+    assert_only_hosts_requested(&fx);
+}
+
+#[test]
+fn an_expired_host_list_is_refused_before_the_config_is_fetched() {
+    let fx = Fixture::new();
+    fx.server.add_route(
+        "GET",
+        "/v1/ssh/hosts",
+        hosts_json(
+            json!("crew.ssh-hosts.v1"),
+            json!(expiry(-1)),
+            json!(["exec", "shell"]),
+        ),
+    );
+    let output = fx.exec(&[], &["true"]);
+    assert_refused(&fx, &output, 65, "crew-list-expired");
+    assert!(!fx.keyscan_started(), "scan ran for an expired list");
+    assert_only_hosts_requested(&fx);
+}
+
+#[test]
+fn a_foreign_schema_host_list_is_refused_before_the_config_is_fetched() {
+    for schema in [json!("crew.ssh-hosts.v2"), json!(7)] {
+        let fx = Fixture::new();
+        fx.server.add_route(
+            "GET",
+            "/v1/ssh/hosts",
+            hosts_json(schema, json!(expiry(1)), json!(["exec", "shell"])),
+        );
+        let output = fx.exec(&[], &["true"]);
+        assert_refused(&fx, &output, 65, "crew-schema-unsupported");
+        assert!(!fx.keyscan_started(), "scan ran for a foreign schema");
+        assert_only_hosts_requested(&fx);
+    }
 }
 
 #[test]

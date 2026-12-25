@@ -67,6 +67,7 @@ mod integration {
     mod required_check_gate;
     mod run_cancel;
     mod run_rerun;
+    mod run_start_job;
     mod search;
     mod security_code_scanning;
     mod stacked_branch;

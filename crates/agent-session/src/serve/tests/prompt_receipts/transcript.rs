@@ -270,3 +270,6 @@ async fn claude_transcript_confirmation_survives_late_submit_publication() {
     assert_eq!(attempt.lookup(attempt.state.clone()).await, confirmed);
     assert_eq!(attempt.input_calls(), (1, 1));
 }
+
+#[path = "settle.rs"]
+mod settle;

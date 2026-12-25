@@ -1,6 +1,6 @@
 [package]
 name = "nils-test-support"
-version = "1.47.15"
+version = "1.47.17"
 edition.workspace = true
 license.workspace = true
 

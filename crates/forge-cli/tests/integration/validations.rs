@@ -13,12 +13,14 @@ use forge_cli::validations::{
     branch_kind_matches, branch_name, head_pushed, no_agent_attribution, no_local_path,
     title_length, worktree_clean,
 };
+use nils_common::cli_contract::exit;
 
 #[test]
 fn validation_kinds_match_spec_catalog() {
-    // Each row encodes the spec §"Lock-down policy" mapping. If any
-    // discriminator drifts, this test fails so the spec / code pair stays
-    // honest.
+    // Each row encodes the spec §"Lock-down policy" mapping: the typed
+    // `error.kind` discriminator and its DATA 65 exit code. If any
+    // discriminator or exit-code mapping drifts, this test fails so the
+    // spec / code pair stays honest.
     let cases: &[(&str, &str)] = &[
         ("branch_name (invalid)", "branch_name_invalid"),
         ("branch_kind_matches (mismatch)", "branch_kind_mismatch"),
@@ -34,39 +36,31 @@ fn validation_kinds_match_spec_catalog() {
         ),
     ];
 
-    let errs: Vec<&'static str> = vec![
-        branch_name("hotfix/release").unwrap_err().kind(),
-        branch_kind_matches(BranchPrefix::Feat, PrKind::Bug)
-            .unwrap_err()
-            .kind(),
-        title_length(&"a".repeat(71)).unwrap_err().kind(),
-        body_summary("## Test plan\n\ntext\n", &BodyHeadings::default())
-            .unwrap_err()
-            .kind(),
-        body_test_plan("## Summary\n\nx\n", &BodyHeadings::default())
-            .unwrap_err()
-            .kind(),
-        worktree_clean(std::path::Path::new("."), |_| Ok(" M f.rs\n".into()))
-            .unwrap_err()
-            .kind(),
+    let errs: Vec<ForgeError> = vec![
+        branch_name("hotfix/release").unwrap_err(),
+        branch_kind_matches(BranchPrefix::Feat, PrKind::Bug).unwrap_err(),
+        title_length(&"a".repeat(71)).unwrap_err(),
+        body_summary("## Test plan\n\ntext\n", &BodyHeadings::default()).unwrap_err(),
+        body_test_plan("## Summary\n\nx\n", &BodyHeadings::default()).unwrap_err(),
+        worktree_clean(std::path::Path::new("."), |_| Ok(" M f.rs\n".into())).unwrap_err(),
         head_pushed(std::path::Path::new("."), |_| {
             Ok(HeadState {
                 head_sha: "abc".into(),
                 upstream_sha: None,
             })
         })
-        .unwrap_err()
-        .kind(),
-        no_local_path("clone into /Users/dev/repo", "body")
-            .unwrap_err()
-            .kind(),
-        no_agent_attribution("🤖 Generated with Claude Code", "body")
-            .unwrap_err()
-            .kind(),
+        .unwrap_err(),
+        no_local_path("clone into /Users/dev/repo", "body").unwrap_err(),
+        no_agent_attribution("🤖 Generated with Claude Code", "body").unwrap_err(),
     ];
 
-    for ((label, expected), got) in cases.iter().zip(errs.iter()) {
-        assert_eq!(*got, *expected, "case={label}");
+    for ((label, expected), err) in cases.iter().zip(errs.iter()) {
+        assert_eq!(err.kind(), *expected, "case={label}");
+        assert_eq!(
+            err.exit_code(),
+            exit::DATA,
+            "case={label} kind={expected} exits DATA"
+        );
     }
 }
 

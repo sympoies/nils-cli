@@ -438,6 +438,21 @@ fn usage_v1_agy_projects_the_active_profile_without_credits_or_secrets() {
 }
 
 #[test]
+fn usage_v1_agy_keeps_the_quota_group_on_each_window() {
+    let (tmp, stubs) = setup();
+    stubs.answer("agy-usage", &fixture("agy-usage-two-groups.json"), 0);
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+    let since = now_epoch();
+
+    let body = serve.usage("/usage/v1?providers=agy");
+
+    assert_eq!(
+        agy_entries(&body, since),
+        fixture("edge-usage-agy-two-groups.json")
+    );
+}
+
+#[test]
 fn usage_v1_agy_reports_unknown_instead_of_zero_when_logged_out() {
     let (tmp, stubs) = setup();
     stubs.answer("agy-usage", &fixture("agy-usage-logged-out.json"), 1);
@@ -558,6 +573,7 @@ fn usage_v1_agy_fixtures_and_responses_carry_no_secrets() {
     }
     for cli_fixture in [
         "agy-usage-ok.json",
+        "agy-usage-two-groups.json",
         "agy-usage-profiles.json",
         "agy-usage-unmatched-active.json",
         "agy-usage-one-failing.json",
@@ -1023,6 +1039,220 @@ fn usage_v1_claude_rate_limit_deadline_blocks_every_reader() {
     assert_eq!(claude[0]["ok"], false);
     assert_eq!(claude[0]["reason_code"], "rate_limited");
     assert_eq!(claude[0]["backoff_until"], backoff_until);
+}
+
+/// The Claude diag answer with a `limit_resets` block for its one account.
+fn claude_diag_with_resets(limit_resets: Value, checked_at: i64) -> Value {
+    let mut diag = fixture("claude-diag-all.json");
+    diag["results"][0]["limit_resets"] = limit_resets;
+    diag["results"][0]["limit_resets_checked_at"] = json!(checked_at);
+    diag
+}
+
+/// Both programs as `claude-cli` normalizes them, with one granted reset.
+fn one_grant() -> Value {
+    json!({
+        "juniper_tide": {
+            "available": false,
+            "eligible": false,
+            "ineligible_reason": "not_at_wall",
+            "arm": null,
+            "resets_per_week": 1,
+            "next_available_at": null,
+            "weekly_resets_at": null
+        },
+        "cedar_ember": {
+            "available": true,
+            "eligible": true,
+            "ineligible_reason": null,
+            "at_limit": true,
+            "exhausted": ["five_hour"],
+            "next_grant_id": "grant_a",
+            "grants": [{
+                "id": "grant_a",
+                "label": "Welcome reset",
+                "resets_left": 1,
+                "resets_total": 2,
+                "starts_at": 1788220800,
+                "ends_at": 1791763200,
+                "clears": ["five_hour", "seven_day"],
+                "paused": false,
+                "usable_now": true,
+                "use_requires_limit": true
+            }],
+            "cooldown_until": null,
+            "weekly_resets_at": 1791334800
+        }
+    })
+}
+
+/// The block serve returns for `one_grant`.
+fn one_grant_served() -> Value {
+    json!({
+        "juniper_tide": {
+            "available": false,
+            "ineligible_reason": "not_at_wall",
+            "resets_per_week": 1,
+            "next_available_at": null,
+            "weekly_resets_at": null
+        },
+        "cedar_ember": {
+            "available": true,
+            "ineligible_reason": null,
+            "grants": [{
+                "label": "Welcome reset",
+                "resets_total": 2,
+                "resets_left": 1,
+                "starts_at": 1788220800,
+                "ends_at": 1791763200,
+                "clears": ["five_hour", "seven_day"],
+                "usable_now": true
+            }],
+            "cooldown_until": null,
+            "weekly_resets_at": 1791334800
+        }
+    })
+}
+
+#[test]
+fn usage_v1_claude_entry_carries_the_limit_resets_without_grant_ids() {
+    let (tmp, stubs) = setup();
+    // Not older than the read that serve is about to do.
+    let checked_at = now_epoch() + 60;
+    stubs.answer(
+        "claude-diag",
+        &claude_diag_with_resets(one_grant(), checked_at),
+        0,
+    );
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+
+    let body = serve.usage("/usage/v1");
+    let claude = claude_entries(&body);
+    assert_eq!(claude[0]["limit_resets"], one_grant_served());
+    assert_eq!(claude[0]["windows"].as_array().unwrap().len(), 2);
+    assert!(claude[0].get("limit_resets_stale").is_none());
+    assert!(claude[0].get("limit_resets_checked_at").is_none());
+    let text = body.to_string();
+    assert!(!text.contains("grant_a"), "{text}");
+    assert!(!text.contains("next_grant_id"), "{text}");
+}
+
+#[test]
+fn usage_v1_claude_limit_resets_older_than_the_read_are_stale() {
+    let (tmp, stubs) = setup();
+    let checked_at = now_epoch() - 30;
+    stubs.answer(
+        "claude-diag",
+        &claude_diag_with_resets(one_grant(), checked_at),
+        0,
+    );
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+
+    let body = serve.usage("/usage/v1");
+    let claude = claude_entries(&body);
+    assert_eq!(claude[0]["limit_resets"], one_grant_served());
+    assert_eq!(claude[0]["limit_resets_stale"], true);
+    assert_eq!(claude[0]["limit_resets_checked_at"], checked_at);
+    // The windows keep their own freshness.
+    assert_eq!(claude[0]["stale"], false);
+}
+
+#[test]
+fn usage_v1_claude_entry_has_no_limit_resets_when_the_diag_has_none() {
+    for limit_resets in [None, Some(Value::Null), Some(json!("SECRET-MARKER"))] {
+        let (tmp, stubs) = setup();
+        let mut diag = fixture("claude-diag-all.json");
+        if let Some(limit_resets) = limit_resets {
+            diag = claude_diag_with_resets(limit_resets, now_epoch() - 30);
+        }
+        stubs.answer("claude-diag", &diag, 0);
+        let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+
+        let body = serve.usage("/usage/v1");
+        let claude = claude_entries(&body);
+        assert_eq!(claude[0]["ok"], true);
+        for field in [
+            "limit_resets",
+            "limit_resets_stale",
+            "limit_resets_checked_at",
+        ] {
+            assert!(claude[0].get(field).is_none(), "{field}: {body}");
+        }
+    }
+}
+
+#[test]
+fn usage_v1_claude_malformed_reset_program_is_null_and_changes_nothing_else() {
+    for (broken, intact) in [
+        ("juniper_tide", "cedar_ember"),
+        ("cedar_ember", "juniper_tide"),
+    ] {
+        let (tmp, stubs) = setup();
+        let mut resets = one_grant();
+        resets[broken] = json!(["SECRET-MARKER"]);
+        stubs.answer(
+            "claude-diag",
+            &claude_diag_with_resets(resets, now_epoch() + 60),
+            0,
+        );
+        let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+
+        let body = serve.usage("/usage/v1");
+        let claude = claude_entries(&body);
+        assert_eq!(claude[0]["limit_resets"][broken], Value::Null);
+        assert!(claude[0]["limit_resets"].get(broken).is_some(), "{body}");
+        assert_eq!(
+            claude[0]["limit_resets"][intact],
+            one_grant_served()[intact]
+        );
+        assert_eq!(claude[0]["ok"], true);
+        assert_eq!(claude[0]["stale"], false);
+        assert_eq!(claude[0]["windows"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn usage_v1_claude_failed_refresh_keeps_the_last_good_limit_resets_as_stale() {
+    let one_account_fails = {
+        let mut diag = fixture("claude-diag-all.json");
+        diag["ok"] = json!(false);
+        diag["results"] = json!([{
+            "provider": "claude",
+            "name": "alpha",
+            "status": "error",
+            "ok": false,
+            "source": "network",
+            "reason_code": "timeout"
+        }]);
+        diag
+    };
+    for (failure, account_ok) in [(json!({}), true), (one_account_fails, false)] {
+        let (tmp, stubs) = setup();
+        let checked_at = now_epoch() + 60;
+        stubs.answer(
+            "claude-diag",
+            &claude_diag_with_resets(one_grant(), checked_at),
+            0,
+        );
+        let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+        let body = serve.usage("/usage/v1");
+        assert_eq!(
+            claude_entries(&body)[0]["limit_resets"],
+            one_grant_served(),
+            "{body}"
+        );
+
+        stubs.answer("claude-diag", &failure, 1);
+        let body = serve.usage("/usage/v1?refresh=1");
+        let claude = claude_entries(&body);
+        assert_eq!(stubs.calls("claude-cli", "diag").len(), 2);
+        assert_eq!(claude.len(), 1);
+        assert_eq!(claude[0]["account"], "alpha");
+        assert_eq!(claude[0]["ok"], account_ok);
+        assert_eq!(claude[0]["limit_resets"], one_grant_served(), "{body}");
+        assert_eq!(claude[0]["limit_resets_stale"], true);
+        assert_eq!(claude[0]["limit_resets_checked_at"], checked_at);
+    }
 }
 
 #[test]

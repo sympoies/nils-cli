@@ -29,7 +29,11 @@ pub fn close_months(
 ) -> io::Result<CloseReport> {
     let mut report = CloseReport::default();
     let suffix = format!(".{host}.jsonl");
-    for role in fs::read_dir(&config.dir)?.flatten() {
+    let roles = match fs::read_dir(&config.dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(report),
+        roles => roles?,
+    };
+    for role in roles.flatten() {
         if !role.file_type()?.is_dir() {
             continue;
         }

@@ -155,8 +155,8 @@ never proves a runtime stopped. Preview attempts are recorded in the private
 lifecycle journal.
 
 Apply requires exact matching session and broker incarnation/generation and
-persisted runtime identity, current boot evidence, a stale registry heartbeat
-and stale or absent trusted heartbeat file, absent exact managed tmux name and
+persisted runtime identity, current boot evidence, stale heartbeat evidence,
+absent exact managed tmux name and
 recorded numeric target, absent pane process, and positive absence of every recorded process boundary. On Linux this
 requires the same PID namespace and complete process inspection; on macOS it
 requires the same kernel boot UUID, signal-zero absence and a bounded complete
@@ -165,6 +165,14 @@ evidence refuses retirement. Prior runtime boundaries must also be absent.
 Unresolved operations (including expired `reconcile_pending` leases) and an
 in-flight notification submission refuse apply; resolve them through their
 owning workflow.
+
+The registry `heartbeat_epoch` selects the evidence for `heartbeat-stale`. A
+normal start registers `0`, and later heartbeats update only the private
+heartbeat file. For `0`, the age of that file decides: it must exist, be
+trusted, name the exact incarnation, and be at least `--stale-after` seconds
+old. A missing, malformed, untrusted, future-dated or other-incarnation file
+refuses. For a non-zero value, the registry value must be that old, and the
+file must be equally old or absent.
 
 Apply repeats kernel, tmux and heartbeat probes immediately before saving.
 One atomic registry replacement sets the broker to `stopped`, revokes its

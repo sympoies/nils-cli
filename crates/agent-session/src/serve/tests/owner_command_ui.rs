@@ -100,12 +100,7 @@ async fn owner_command_ui_is_dispatched_without_a_model_submission() {
             .unwrap(),
         );
         crate::write_session_record(&st.context, &record).unwrap();
-        fs::write(tmp.path().join("command-ui"), &pane).unwrap();
-        let script = fs::read_to_string(&tmux).unwrap().replace(
-            "if args[0] == 'capture-pane':\n",
-            "if args[0] == 'capture-pane':\n    if (root / 'submitted').exists():\n        import re\n        shown = (root / 'command-ui').read_text()\n        print(shown if '-e' in args else re.sub(r'\\x1b\\[[0-9;]*m', '', shown)); sys.exit(0)\n",
-        );
-        fs::write(&tmux, script).unwrap();
+        fs::write(tmp.path().join("pane-after-submit"), &pane).unwrap();
         let request = json!({"text":text, "expected_session_incarnation":launch,
             "request_id":"command-ui", "require_idle":true});
         let uri = "/sessions/owner-command-ui/prompt/v2";

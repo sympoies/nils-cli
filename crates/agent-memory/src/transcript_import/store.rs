@@ -1,18 +1,34 @@
 //! Idempotent append of parsed rows into `<archive>/<role>/<YYYY-MM>.<host>.jsonl`.
 
-use super::{Row, Source, parse_counted};
+use super::discover::{Ownership, discover};
+use super::unchanged::Unchanged;
+use super::{Harness, NoticeParser, Owner, Owners, Parsed, Root, Row, Source, parse_source};
 use crate::lock::IMPORT_WAIT;
 use crate::writer::append_batch;
-use std::collections::BTreeMap;
-use std::{fs, io, path::PathBuf};
+use crate::{ArchiveConfig, Cls};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::{fmt, fs};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ImportOptions {
-    pub archive_dir: PathBuf,
+    /// The directory, the roles and the source switches. Other rows are ignored.
+    pub config: ArchiveConfig,
     pub host: String,
     /// Only rows whose UTC date is on or after this `YYYY-MM-DD`.
     pub since: Option<String>,
     pub dry_run: bool,
+    /// Finds the prompts that are notices, which are a source of their own.
+    pub notice: NoticeParser,
+    /// Attributes a copied row to the session that ran the turn.
+    pub owners: Owners,
+    /// The `capture` value of the rows: `import` or `reconcile`.
+    pub capture: &'static str,
+    /// Only the conversations of this session.
+    pub session: Option<String>,
+    /// Skip a conversation that has not changed since the run that this file
+    /// records.
+    pub unchanged: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -27,8 +43,20 @@ pub struct Report {
     pub counts: BTreeMap<(String, String, String), Counts>,
     /// Transcripts with no owning session (skipped, never guessed).
     pub unowned: usize,
-    /// Copied transcript rows whose origin session is not stated.
+    /// Those of them that have several claims and no single owner.
+    pub conflicting: usize,
+    /// Rows of those transcripts, keyed by `(harness, YYYY-MM)`.
+    pub unowned_rows: BTreeMap<(String, String), usize>,
+    /// Copied transcript rows whose origin session is not stated, or has no
+    /// known or no single owner, and those that a fork copied. Also rows that
+    /// two conversations hold, when nothing shows which one copied them.
     pub unattributed: usize,
+    /// Answers of the archived roles whose turn has no prompt. Some
+    /// turns have none, such as those of a command. Many can mean that the
+    /// provider has a new record for prompts.
+    pub answers_without_prompt: usize,
+    /// Transcripts that were not read, because nothing had changed.
+    pub unchanged: usize,
 }
 
 impl Report {
@@ -40,41 +68,154 @@ impl Report {
     }
 }
 
+/// An import that could not read or write everything. The rest is done, and
+/// a repeat only adds what is still missing.
+#[derive(Debug)]
+pub struct Incomplete {
+    pub report: Report,
+    pub failures: Vec<String>,
+}
+
+impl fmt::Display for Incomplete {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} records, transcripts or months failed; the first is {}",
+            self.failures.len(),
+            self.failures.first().map_or("unknown", String::as_str)
+        )
+    }
+}
+
+/// Find every transcript under `roots` and import it. `failures` starts with
+/// what the caller could not read while it collected the owners.
+pub fn import_roots(
+    roots: &[Root],
+    options: &ImportOptions,
+    mut failures: Vec<String>,
+) -> Result<Report, Incomplete> {
+    let sources = discover(roots, &options.owners, &mut failures);
+    run(&sources, options, failures)
+}
+
 /// Import every source. Transcripts are only read. Rows whose `id` is already
 /// in the target file are skipped, so a re-run appends nothing.
-pub fn import(sources: &[Source], options: &ImportOptions) -> io::Result<Report> {
+pub fn import(sources: &[Source], options: &ImportOptions) -> Result<Report, Incomplete> {
+    run(sources, options, Vec::new())
+}
+
+fn run(
+    sources: &[Source],
+    options: &ImportOptions,
+    mut failures: Vec<String>,
+) -> Result<Report, Incomplete> {
     let mut report = Report::default();
-    // (role, month) -> rows with their harness label
-    let mut groups: BTreeMap<(String, String), Vec<Row>> = BTreeMap::new();
-    for source in sources {
-        let Some(owner) = &source.owner else {
-            report.unowned += 1;
+    // (role, month) -> rows, and the sources they come from
+    let mut groups: BTreeMap<(String, String), (Vec<Row>, HashSet<usize>)> = BTreeMap::new();
+    let mut held = HeldRows::default();
+    let mut unchanged = options
+        .unchanged
+        .as_ref()
+        .map(|path| Unchanged::load(path, options));
+    let selected = |source: &Source| {
+        options.session.as_ref().is_none_or(|session| {
+            let owner = source.owner.as_ref();
+            owner.is_some_and(|owner| owner.session_id == *session)
+        })
+    };
+    for (index, source) in sources.iter().enumerate() {
+        if !selected(source) {
             continue;
-        };
-        let contents = source
-            .files
-            .iter()
-            .map(fs::read_to_string)
-            .collect::<io::Result<Vec<_>>>()?;
-        let refs: Vec<&str> = contents.iter().map(String::as_str).collect();
-        let mut owner = owner.clone();
-        owner.host = options.host.clone();
-        let parsed = parse_counted(source.harness, &refs, &owner);
-        report.unattributed += parsed.unattributed;
-        for row in parsed.rows {
-            if options
-                .since
-                .as_deref()
-                .is_some_and(|since| row.ts[..10] < *since)
-            {
+        }
+        if unchanged
+            .as_mut()
+            .is_some_and(|known| known.skips(index, source))
+        {
+            report.unchanged += 1;
+            continue;
+        }
+        let parsed = match read(source, options) {
+            Ok(parsed) => parsed,
+            Err(failure) => {
+                failures.push(failure);
+                if let Some(unchanged) = &mut unchanged {
+                    unchanged.failed(index);
+                }
                 continue;
             }
+        };
+        report.unattributed += parsed.unattributed;
+        if source.harness == Harness::Claude {
+            held.add(index, &parsed.rows);
+        }
+        let turn = |row: &Row| (row.provider_session_id.clone(), row.turn_id.clone());
+        let prompts = parsed.rows.iter().filter(|row| row.cls != Cls::Final);
+        let prompted: HashSet<_> = prompts.map(turn).collect();
+        let wanted = parsed.rows.into_iter().filter(|row| {
+            let since = options.since.as_deref();
+            options.config.source_enabled(row) && since.is_none_or(|since| row.ts[..10] >= *since)
+        });
+        if source.owner.is_none() {
+            let before = report.unowned_rows.values().sum::<usize>();
+            for row in wanted {
+                let key = (row.harness, row.ts[..7].to_string());
+                *report.unowned_rows.entry(key).or_default() += 1;
+            }
+            if report.unowned_rows.values().sum::<usize>() > before {
+                report.unowned += 1;
+                let owner = options.owners.of(source.harness, &source.conversation);
+                report.conflicting += usize::from(matches!(owner, Ownership::Conflicting));
+            }
+            continue;
+        }
+        for mut row in wanted {
+            row.capture = options.capture.into();
+            let conversation = row.provider_session_id.as_deref().unwrap_or_default();
+            match options.owners.of(source.harness, conversation) {
+                Ownership::Owned(owner) => {
+                    row.role = crate::row::sanitize_role(&owner.role);
+                    row.session_id = owner.session_id.clone();
+                }
+                // The transcript has an owner, so its own turns belong to it.
+                Ownership::Unknown if conversation == source.conversation => {}
+                Ownership::Conflicting | Ownership::Unknown => {
+                    report.unattributed += 1;
+                    continue;
+                }
+            }
+            if !options.config.archives(&row.role) {
+                continue;
+            }
+            let answer = row.cls == Cls::Final;
+            report.answers_without_prompt += usize::from(answer && !prompted.contains(&turn(&row)));
             let key = (row.role.clone(), row.ts[..7].to_string());
-            groups.entry(key).or_default().push(row);
+            let (rows, from) = groups.entry(key).or_default();
+            rows.push(row);
+            from.insert(index);
         }
     }
-    for ((role, month), rows) in groups {
-        let outcome = append_batch(&options.archive_dir, &rows, options.dry_run, IMPORT_WAIT)?;
+    if let Some(unchanged) = &mut unchanged {
+        // The next run must read all of them again to see the common rows.
+        let sources = held.shared.iter();
+        sources.for_each(|index| unchanged.failed(*index));
+    }
+    for ((role, month), (mut rows, from)) in groups {
+        let found = rows.len();
+        rows.retain(|row| !held.by_two_conversations(row));
+        report.unattributed += found - rows.len();
+        if rows.is_empty() {
+            continue;
+        }
+        let outcome = match append_batch(&options.config.dir, &rows, options.dry_run, IMPORT_WAIT) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                failures.push(format!("{role}/{month}: {error}"));
+                if let Some(unchanged) = &mut unchanged {
+                    from.into_iter().for_each(|index| unchanged.failed(index));
+                }
+                continue;
+            }
+        };
         for (row, written) in rows.iter().zip(outcome) {
             let counts = report
                 .counts
@@ -87,5 +228,67 @@ pub fn import(sources: &[Source], options: &ImportOptions) -> io::Result<Report>
             }
         }
     }
-    Ok(report)
+    if let Some(Err(error)) = unchanged.map(Unchanged::save) {
+        failures.push(format!("the list of unchanged transcripts: {error}"));
+    }
+    if failures.is_empty() {
+        Ok(report)
+    } else {
+        Err(Incomplete { report, failures })
+    }
+}
+
+/// The conversation that holds each Claude row. A fork of an older Claude Code
+/// version repeats the rows of its parent under its own session id and marks
+/// nothing.
+#[derive(Default)]
+struct HeldRows {
+    /// By the `uuid` of the row: its conversation, or `None` for several, and
+    /// the first source that holds it.
+    rows: HashMap<String, (Option<String>, usize)>,
+    /// The sources that hold a row of another conversation.
+    shared: HashSet<usize>,
+}
+
+impl HeldRows {
+    fn add(&mut self, index: usize, rows: &[Row]) {
+        for row in rows {
+            let (Some(uuid), session) = (&row.provider_msg_id, &row.provider_session_id) else {
+                continue;
+            };
+            let held = self.rows.entry(uuid.clone());
+            let (held, first) = held.or_insert_with(|| (session.clone(), index));
+            if held != session {
+                *held = None;
+                self.shared.extend([*first, index]);
+            }
+        }
+    }
+
+    fn by_two_conversations(&self, row: &Row) -> bool {
+        let uuid = row.provider_msg_id.as_ref();
+        uuid.is_some_and(|uuid| self.rows.get(uuid).is_some_and(|(held, _)| held.is_none()))
+    }
+}
+
+fn read(source: &Source, options: &ImportOptions) -> Result<Parsed, String> {
+    let mut contents = Vec::with_capacity(source.files.len());
+    for path in &source.files {
+        let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        // A live transcript can end inside a character; that line is skipped.
+        contents.push(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    let files: Vec<&str> = contents.iter().map(String::as_str).collect();
+    // An unowned transcript is parsed only to count its rows.
+    let mut owner = source.owner.clone().unwrap_or_else(|| Owner {
+        ..Default::default()
+    });
+    owner.host = options.host.clone();
+    Ok(parse_source(
+        source.harness,
+        &files,
+        &source.conversation,
+        &owner,
+        options.notice,
+    ))
 }

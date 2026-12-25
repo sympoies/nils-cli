@@ -188,14 +188,22 @@ runtime is omitted from the current projection.
 ## Conversation transitions
 
 `agent-session clear <id> --format json` requires a verified idle interactive
-Codex or Claude Code session. Use `--wait-idle <seconds>` to wait for idle
-instead of requiring it at invocation. Use `--initial-prompt-file <path>` to
-submit one prompt to the confirmed new conversation. Before pasting it, clear
-writes a `clear-cards` receipt (provider conversation id, byte length and
-SHA-256) so history and session previews show that one row as a notice rather
-than a person's message; see [history row classes](specs/history-row-classes-v1.md).
-A caller running in the target's current turn needs a separate worker so that
-the turn can finish.
+Codex, Claude Code or agy session. Use `--wait-idle <seconds>` to wait for
+idle instead of requiring it at invocation. Use `--initial-prompt-file <path>`
+to submit one prompt to the confirmed new conversation. Before pasting it,
+clear writes a `clear-cards` receipt (provider conversation id, byte length
+and SHA-256) so history and session previews show that one row as a notice
+rather than a person's message; see
+[history row classes](specs/history-row-classes-v1.md). A caller running in
+the target's current turn needs a separate worker so that the turn can finish.
+
+For agy the bridge starts the new conversation on the live ACP connection (a
+second `session/new` with its own per-attempt request ids, and a failed
+attempt's late frames — answers and updates — are dropped before they reach
+the mode checks and the tracker), then the record, activity binding and
+history source follow it. A runtime without the `agy_clear_v1` capability
+refuses as `agy-clear-unsupported`: stop and resume the same managed session
+with the upgraded runtime first.
 
 Before sending terminal input, clear checks provider attention, the mailbox, and
 the exact composer. An eligible quiet Claude Stop can satisfy the activity
@@ -311,10 +319,24 @@ Its details include `last_refusal_code` and `state`; when no state is available,
 before a refusal was recorded. A Claude status probe without state adds
 `probe: "claude-agents"` and `outcome` (`timeout`, `unmatched`, ...). These are
 also recorded in the clear receipt's `idle_diagnostic` object.
+
 `conversation-clear-unconfirmed` means no new identity was verified before
 the confirmation deadline. The command does not send the prompt or repeat the
 native clear in that case. Inspect the provider and use `agent-session rebind`
-before deciding whether to send any further input.
+before deciding whether to send any further input. `rebind` covers Codex and
+Claude Code only. The two agy refusal codes mark different states:
+`agy-clear-unavailable` means the bridge refused before switching, the
+recorded conversation is unchanged, and a refused attempt's late frames are
+dropped, so a retry is safe. The exception is a failed login reload before the
+switch: the bridge can no longer prove idle, so it closes input and refuses
+every retry and send until a stop and `agent-session resume`.
+
+`agy-clear-unconfirmed` means the bridge may have switched while the record
+still names the old conversation. A retried agy clear confirms only when the
+bridge had not switched; a persistent `conversation-state-changed` refusal
+means it had. The agy recovery step is to stop the managed session and then
+`agent-session resume` it, which loads the recorded conversation and abandons
+the unconfirmed one.
 
 ## Normalized turn event
 
@@ -474,6 +496,16 @@ from the matching response only.
   event records `failure_reason: "agy_login_expired"` and the last-turn view
   exposes the same value as `provider_failure_kind`. Activity retains the
   fixed reason and the original stop reason.
+- After an eligible agy expiry the bridge waits a bounded 360 s for a strictly
+  newer usable login. The failed turn is recorded before the wait, and input
+  stays busy although `phase` is `waiting`. `last_turn.continuation_refused`
+  says why nothing continued. `unconfirmed_command` comes with the failed
+  turn, without a wait, when the turn's command lacks a correlated process
+  exit. `no_newer_login` is added to the same record when the wait ends
+  without a newer login; `phase`, `revision` and the turn itself do not
+  change. When the wait finds the newer login, the bridge reloads once and
+  continues exactly once. See the
+  [agy provider design](specs/agy-provider-design.md).
 - A response with a tool call that has no terminal status, a response with an
   unknown stop reason or JSON-RPC error, an update for another session, a
   response for another request, and provider work or a permission request
@@ -609,6 +641,11 @@ panes are excluded; see [composer response observation](specs/stale-drafts-v1.md
 Source kinds are `provider_hook`, `console_observation`,
 `terminal_heuristic`, and `runtime`. Last-turn outcomes are `completed`,
 `interrupted`, `failed`, `operator_reconciled`, and `unknown`.
+
+`last_turn.background_tasks_present: true` means the newest Claude Stop of that
+turn reported background tasks. A later Stop without them or a new runtime
+removes it. `idle_prompt` completes the turn while such tasks still run, and an
+event that opens the same turn again keeps the value.
 
 `pending_count` is the only client-visible attention correlation summary. Only
 runtime-scoped projections of provider session/turn identifiers may be exposed.

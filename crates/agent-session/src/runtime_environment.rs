@@ -183,6 +183,20 @@ pub(super) fn add_runtime_tmux_environment(
         trusted_root.push(value);
     }
     command.arg("-e").arg(trusted_root);
+    // The bridge that spawns the agy ACP provider runs in this pane, so a
+    // long-lived tmux server would otherwise hand the provider the value the
+    // server started with and ignore what the operator set for the launcher
+    // (#5222). Pin the launcher's switch into each new pane; an empty
+    // assignment also clears a value the server retained after the operator
+    // removed it, and child_command ignores an empty value, so an unset
+    // switch stays unset for the provider either way.
+    if AgentKind::from_name(&record.agent) == Some(AgentKind::Agy) {
+        let mut auto_update = OsString::from(format!("{}=", crate::agy::AUTO_UPDATE_ENV));
+        if let Some(value) = crate::non_empty_env(crate::agy::AUTO_UPDATE_ENV) {
+            auto_update.push(value);
+        }
+        command.arg("-e").arg(auto_update);
+    }
     // Pinning PATH alone is not enough: AGENT_SESSION_BIN outranks PATH when
     // agent-hook resolves the activity helper, so a value cached by the tmux
     // server survives the PATH pin and fail-closes every UserPromptSubmit and

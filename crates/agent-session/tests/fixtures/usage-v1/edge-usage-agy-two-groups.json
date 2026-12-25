@@ -1,0 +1,20 @@
+[
+  {
+    "provider": "agy",
+    "account": "active",
+    "label": "Agy",
+    "ok": true,
+    "stale": false,
+    "plan": null,
+    "windows": [
+      { "key": "weekly", "label": "Weekly", "used_percent": 20, "window_minutes": 10080, "resets_at": 4102963200, "group": "gemini", "group_label": "Gemini" },
+      { "key": "5h", "label": "5h", "used_percent": 10, "window_minutes": 300, "resets_at": 4102462800, "group": "gemini", "group_label": "Gemini" },
+      { "key": "weekly", "label": "Weekly", "used_percent": 40, "window_minutes": 10080, "resets_at": 4102966800, "group": "claude_gpt", "group_label": "Claude and GPT" },
+      { "key": "5h", "label": "5h", "used_percent": 30, "window_minutes": 300, "resets_at": 4102466400, "group": "claude_gpt", "group_label": "Claude and GPT" }
+    ],
+    "note": null,
+    "error": null,
+    "reason_code": null,
+    "reset_credits": null
+  }
+]

@@ -213,4 +213,4 @@ async function requireMacosValidation({ github, context, core, runner, needs, pa
   throw new Error('Required macOS validation did not succeed');
 }
 
-module.exports = { capacityReason, setupErrorReason, reportMacosCapacity, requireMacosValidation };
+module.exports = { capacityReason, setupErrorReason, setupFailureSteps, reportMacosCapacity, requireMacosValidation };

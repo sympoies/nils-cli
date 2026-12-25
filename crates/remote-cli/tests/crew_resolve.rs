@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 use nils_test_support::hermetic::{self, HermeticHome};
 use nils_test_support::http::{HttpResponse, LoopbackServer};
 use pretty_assertions::assert_eq;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const TOKEN: &str = "tok-s3cret-value";
@@ -33,12 +33,61 @@ struct Fixture {
     server: LoopbackServer,
 }
 
+/// An RFC 3339 expiry offset from now, so a fixture never depends on a fixed
+/// date that will pass.
+fn expiry(offset_hours: i64) -> String {
+    let ts = jiff::Timestamp::now() + jiff::Span::new().hours(offset_hours);
+    ts.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
 fn hosts_body(entries: &str, pin: &str) -> String {
-    format!(r#"{{"inventory_pin":"{pin}","hosts":[{entries}]}}"#)
+    format!(
+        r#"{{"schema_version":"crew.ssh-hosts.v1","expires_at":"{}","sources":{{"inventory_pin":"{pin}"}},"hosts":[{entries}]}}"#,
+        expiry(1)
+    )
 }
 
 fn entry(alias: &str, from: &str) -> String {
-    format!(r#"{{"alias":"{alias}","from":"{from}","host_key":"{FINGERPRINT}"}}"#)
+    entry_with_key(alias, from, "ssh-ed25519", FINGERPRINT)
+}
+
+fn entry_with_key(alias: &str, from: &str, key_type: &str, fingerprint: &str) -> String {
+    format!(
+        r#"{{"name":"{alias}","from":"{from}","host_key":{{"type":"{key_type}","fingerprint":"{fingerprint}"}},"purposes":["exec","shell"]}}"#
+    )
+}
+
+/// A complete synthetic `crew.ssh-hosts.v1` body.
+fn contract_body() -> Value {
+    json!({
+        "schema_version": "crew.ssh-hosts.v1",
+        "ok": true,
+        "revision": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "generated_at": "2026-12-18T00:00:00Z",
+        "expires_at": expiry(1).as_str(),
+        "sources": {
+            "inventory_pin": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+        },
+        "hosts": [{
+            "from": "depot",
+            "name": "workbench",
+            "hostname": "workbench.example.ts.net",
+            "user": "agent",
+            "port": 22,
+            "proxy_jump": null,
+            "host_key": {
+                "type": "ssh-ed25519",
+                "fingerprint": "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+            },
+            "purposes": ["exec", "shell"],
+            "state": "admitted"
+        }],
+        "git": [{ "from": "depot", "name": "mirror", "purposes": ["git"] }],
+        "excluded": [
+            { "from": "depot", "name": "laptop", "reason": "personal" },
+            { "from": null, "name": "staging", "reason": "unregistered" }
+        ]
+    })
 }
 
 fn config_response(body: &str) -> HttpResponse {
@@ -138,7 +187,177 @@ fn resolve_reports_route_and_provenance_without_config_or_url() {
     assert_eq!(value["data"]["inventory_pin"], "pin-1");
     assert_eq!(value["data"]["config_revision"], "rev-7");
     assert_eq!(value["data"]["host_key"], FINGERPRINT);
+    assert_eq!(value["data"]["host_key_type"], "ssh-ed25519");
     fx.assert_no_leaks(&output);
+}
+
+/// Resolve `target` as `depot` against `hosts` and a config for `workbench`.
+/// Returns the output and the fixture, so a test can inspect the requests.
+fn resolve_contract(hosts: &Value, target: &str) -> (Output, Fixture) {
+    let fx = Fixture::new();
+    fx.server.add_route(
+        "GET",
+        "/v1/ssh/hosts",
+        HttpResponse::new(200, hosts.to_string()),
+    );
+    fx.server.add_route(
+        "GET",
+        "/v1/ssh/config",
+        config_response(&CONFIG.replace("web-1", "workbench")),
+    );
+    let output = fx
+        .command(&fx.server.url(), "depot")
+        .args(["--format", "json", "crew", "resolve", target])
+        .output()
+        .unwrap();
+    (output, fx)
+}
+
+/// Every request went to the host list: nothing was fetched after the list
+/// was read.
+fn assert_only_hosts_requested(fx: &Fixture) {
+    let requests = fx.server.take_requests();
+    assert!(
+        requests.iter().all(|r| r.path == "/v1/ssh/hosts"),
+        "a request followed the host list: {requests:?}"
+    );
+}
+
+#[test]
+fn the_contract_host_list_resolves_a_listed_name() {
+    let (output, _fx) = resolve_contract(&contract_body(), "workbench");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let value = json(&output);
+    assert_eq!(value["data"]["alias"], "workbench");
+    assert_eq!(value["data"]["from"], "depot");
+    assert_eq!(
+        value["data"]["inventory_pin"],
+        "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+    );
+    assert_eq!(value["data"]["host_key_type"], "ssh-ed25519");
+    assert_eq!(
+        value["data"]["host_key"],
+        "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    );
+}
+
+#[test]
+fn names_outside_the_contract_host_list_have_no_route() {
+    // Unknown, excluded, and git-only names.
+    for target in ["nowhere", "laptop", "staging", "mirror"] {
+        let (output, _fx) = resolve_contract(&contract_body(), target);
+        assert_failure(&output, 65, "crew-no-route");
+    }
+}
+
+#[test]
+fn a_host_list_without_a_required_field_is_invalid() {
+    for (parent, field) in [
+        ("", "sources"),
+        ("/sources", "inventory_pin"),
+        ("/hosts/0", "name"),
+        ("/hosts/0", "host_key"),
+        ("/hosts/0/host_key", "type"),
+        ("/hosts/0/host_key", "fingerprint"),
+        ("/hosts/0", "purposes"),
+    ] {
+        let mut body = contract_body();
+        body.pointer_mut(parent)
+            .and_then(Value::as_object_mut)
+            .and_then(|object| object.remove(field))
+            .expect("field to remove");
+        let (output, _fx) = resolve_contract(&body, "workbench");
+        assert_failure(&output, 65, "crew-invalid");
+    }
+}
+
+#[test]
+fn a_host_key_type_that_is_not_a_plain_name_is_invalid() {
+    for key_type in ["", "ssh ed25519", "ssh-ed25519\n", "é"] {
+        let mut body = contract_body();
+        body["hosts"][0]["host_key"]["type"] = json!(key_type);
+        let (output, _fx) = resolve_contract(&body, "workbench");
+        assert_failure(&output, 65, "crew-invalid");
+    }
+}
+
+#[test]
+fn a_host_list_of_another_schema_version_is_refused() {
+    // A wrong version, an empty one, a non-string and a missing one are all
+    // refusals: the list does not identify itself as the contract we speak.
+    for schema in [
+        json!("crew.ssh-hosts.v2"),
+        json!(""),
+        json!(1),
+        json!("crew.ssh-hosts.v1 "),
+    ] {
+        let mut body = contract_body();
+        body["schema_version"] = schema.clone();
+        let (output, fx) = resolve_contract(&body, "workbench");
+        assert_failure(&output, 65, "crew-schema-unsupported");
+        assert_only_hosts_requested(&fx);
+    }
+    let mut body = contract_body();
+    body.as_object_mut()
+        .unwrap()
+        .remove("schema_version")
+        .expect("field to remove");
+    let (output, fx) = resolve_contract(&body, "workbench");
+    assert_failure(&output, 65, "crew-schema-unsupported");
+    assert_only_hosts_requested(&fx);
+}
+
+#[test]
+fn an_expired_host_list_is_refused_with_its_expiry_and_refresh_note() {
+    // The refusal names the expiry time and says the inventory refresh is
+    // overdue, so it is not mistaken for a host or key problem.
+    let past = expiry(-1);
+    let mut body = contract_body();
+    body["expires_at"] = json!(past.clone());
+    let (output, fx) = resolve_contract(&body, "workbench");
+    assert_failure(&output, 65, "crew-list-expired");
+    let value = json(&output);
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&past),
+        "refusal does not name the expiry: {message}"
+    );
+    assert!(
+        message.contains("refresh is overdue"),
+        "refusal does not say the refresh is overdue: {message}"
+    );
+    assert_only_hosts_requested(&fx);
+}
+
+#[test]
+fn a_host_list_without_a_readable_expiry_is_refused() {
+    // Missing, unreadable and wrong-typed expiries cannot prove freshness.
+    for expires in [json!("not a time"), json!("2026-12-19"), json!(42)] {
+        let mut body = contract_body();
+        body["expires_at"] = expires.clone();
+        let (output, fx) = resolve_contract(&body, "workbench");
+        assert_failure(&output, 65, "crew-list-expired");
+        assert_only_hosts_requested(&fx);
+    }
+    let mut body = contract_body();
+    body.as_object_mut()
+        .unwrap()
+        .remove("expires_at")
+        .expect("field to remove");
+    let (output, fx) = resolve_contract(&body, "workbench");
+    assert_failure(&output, 65, "crew-list-expired");
+    assert_only_hosts_requested(&fx);
+}
+
+#[test]
+fn resolve_does_not_check_purposes() {
+    // `crew resolve` applies only the schema and expiry checks: a
+    // transfer-only entry still resolves.
+    let mut body = contract_body();
+    body["hosts"][0]["purposes"] = json!(["transfer"]);
+    let (output, _fx) = resolve_contract(&body, "workbench");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(json(&output)["data"]["alias"], "workbench");
 }
 
 #[test]
@@ -152,6 +371,9 @@ fn resolve_text_output_names_the_route_without_secrets() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("web-1") && text.contains("agent-a") && text.contains("pin-1"));
+    assert!(text.contains(&format!(
+        "host_key: {FINGERPRINT}\nhost_key_type: ssh-ed25519\n"
+    )));
     fx.assert_no_leaks(&output);
 }
 
@@ -360,12 +582,16 @@ fn inventory_pin_mismatch_between_responses_is_refused() {
 #[test]
 fn full_public_key_host_key_is_unsupported() {
     let fx = Fixture::new();
-    let entries =
-        r#"{"alias":"web-1","from":"agent-a","host_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA"}"#;
+    let entries = entry_with_key(
+        "web-1",
+        "agent-a",
+        "ssh-ed25519",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA",
+    );
     fx.server.add_route(
         "GET",
         "/v1/ssh/hosts",
-        HttpResponse::new(200, hosts_body(entries, "pin-1")),
+        HttpResponse::new(200, hosts_body(&entries, "pin-1")),
     );
     assert_failure(&fx.resolve("web-1"), 65, "crew-host-key-unsupported");
 }

@@ -67,6 +67,7 @@ comma-separated route segments below are exact alternatives, not wildcards.
 | `POST /sessions/{id}/interrupt` | Operator bearer + incarnation body | [Codex turn interruption](serve-terminal-v1.md#codex-turn-interruption) |
 | `POST /sessions/{id}/shell/v1` | Bearer | [Managed agy shell execution](serve-prompt-v1.md#managed-agy-shell-execution) |
 | `GET /sessions/{id}/prompt/v2/receipts/{request_id}` | Bearer | [Prompt submission](serve-prompt-v1.md) |
+| `POST /sessions/{id}/prompt/v2/{request_id}/settle` | Bearer | [Settle an unknown receipt](serve-prompt-v1.md#settle-an-unknown-receipt) |
 | `POST /sessions/{id}/archive` | Bearer | [History and archive](serve-history-v1.md) |
 | `GET /sessions/{id}/maintenance` and `POST /sessions/{id}/maintenance/actions` | Bearer | [Session maintenance v1](session-maintenance-v1.md#authentication-and-endpoints), successor [v2](session-maintenance-v2.md#negotiation) |
 | `PUT /sessions/{id}/account` | Bearer | [Account switching](serve-accounts-v1.md) |

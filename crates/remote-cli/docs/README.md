@@ -134,17 +134,24 @@ The operator, not the caller, supplies the service through the environment:
 | `REMOTE_CLI_CREW_FROM` | The caller's `from` selector, made of `A-Z a-z 0-9 . _ -`. It is never a CLI flag, so a caller cannot choose another one. |
 | `REMOTE_CLI_CREW_TOKEN_FILE` | File holding the bearer token sent to the service. The token and the file path never appear in output. |
 
-The command lists `GET /v1/ssh/hosts` and keeps the entries whose `from` equals
-the configured selector and whose `alias` equals the target; none or several
+The command lists `GET /v1/ssh/hosts` (`crew.ssh-hosts.v1`) and keeps the entries whose `from` equals
+the configured selector and whose `name` equals the target; none or several
 refuse. It then fetches `GET /v1/ssh/config?from=<selector>` and requires:
 
+- the list names `schema_version` `crew.ssh-hosts.v1`. A missing or other
+  version is `crew-schema-unsupported`, refused before the fields are
+  validated, because another contract version may use other field names;
+- `expires_at` is an RFC 3339 time that has not passed. A past, missing or
+  unreadable expiry is `crew-list-expired`: the error names the expiry time
+  and says the crew inventory refresh is overdue, so a stale list is not
+  mistaken for a host or key problem;
 - a `text/plain` body and an `X-Crew-Ssh-Revision` header, recorded as
   `config_revision`;
-- one non-empty `inventory_pin` in the host list. When the config response also
+- a non-empty `sources.inventory_pin` in the host list. When the config response also
   carries `X-Crew-Ssh-Inventory-Pin`, the two values must be equal;
-- a `host_key` of the form `SHA256:<unpadded base64>`. The wrapper verifies the
-  fingerprint itself when running with `--via crew`; `resolve` only checks its
-  form;
+- a `host_key` object with a `type`, for example `ssh-ed25519`, and a
+  `fingerprint` of the form `SHA256:<unpadded base64>`. The wrapper verifies
+  both itself when running with `--via crew`; `resolve` only checks their form;
 - config that uses only allowlisted directives, never sets
   `UserKnownHostsFile` or `GlobalKnownHostsFile` (the wrapper owns them), and
   never runs a local command or includes other files;
@@ -169,7 +176,8 @@ cached config. Output never contains the config text, the service URL, the
 token, or response bodies.
 
 JSON mode uses the schema `cli.remote-cli.crew-resolve.v1`; `data` holds
-`target`, `alias`, `from`, `inventory_pin`, `config_revision`, and `host_key`.
+`target`, `alias`, `from`, `inventory_pin`, `config_revision`, `host_key` (the
+fingerprint), and `host_key_type`. `alias` is the `name` of the host-list entry.
 Text mode prints the same values, one `name: value` per line.
 
 | Exit status | JSON error code | Meaning |
@@ -179,10 +187,12 @@ Text mode prints the same values, one `name: value` per line.
 | `69` | `crew-error` | Any other non-2xx status, including a redirect. |
 | `69` | `crew-unreachable` | Connection, read, or timeout failure. |
 | `65` | `crew-invalid` | Malformed JSON, missing or empty required field or header, or oversized body. |
+| `65` | `crew-schema-unsupported` | The host list's `schema_version` is missing or is not `crew.ssh-hosts.v1`. |
+| `65` | `crew-list-expired` | `expires_at` is in the past, missing or unreadable. The error names the expiry time and says the inventory refresh is overdue. |
 | `65` | `crew-no-route` / `crew-ambiguous-route` | Zero or several host-list entries match the target. |
 | `65` | `crew-inventory-mismatch` | The two responses name different inventory pins. |
 | `65` | `crew-config-rejected` | The config failed validation above. |
-| `65` | `crew-host-key-unsupported` | `host_key` is not a `SHA256:` fingerprint. |
+| `65` | `crew-host-key-unsupported` | `host_key.fingerprint` is not a `SHA256:` fingerprint. |
 
 ## Crew execution (`--via crew`)
 
@@ -193,16 +203,21 @@ remote-cli shell server --via crew --script-file ./check.sh
 
 With `--via crew`, `exec` and `shell` resolve the host exactly as
 `crew resolve` does, using the same `REMOTE_CLI_CREW_*` variables, and `host`
-has to be a crew alias. Before OpenSSH starts, every step below must succeed;
-any failure ends the run with a fixed error, never starts `ssh`, and never
-falls back to `~/.ssh/config`, plain `ssh` or a cached config.
+has to be a crew alias. On top of the `crew resolve` checks, the matched host
+entry's `purposes` must list the purpose the subcommand runs: `exec` for
+`exec --via crew`, `shell` for `shell --via crew`. One purpose does not imply
+the other, the purpose is never taken from a jump host, and `crew resolve`
+does not check purposes at all. Before OpenSSH starts, every step below must
+succeed; any failure ends the run with a fixed error, never starts `ssh`, and
+never falls back to `~/.ssh/config`, plain `ssh` or a cached config.
 
-1. Resolve and validate the route and config (see above).
+1. Resolve and validate the route and config (see above), including the
+   purpose check.
 2. Scan the effective `HostName` and `Port` with `ssh-keyscan`, hash each
-   scanned public key and keep only the key whose `SHA256:` fingerprint equals
-   crew's. The scanner's exit status is not trusted: ssh-keyscan can exit
+   scanned public key and keep only the key whose type and `SHA256:` fingerprint
+   equal crew's. The scanner's exit status is not trusted: ssh-keyscan can exit
    non-zero while still printing a valid key. No key at all is
-   `crew-host-key-scan-failed`; keys that all differ are
+   `crew-host-key-scan-failed`; keys that all differ in type or fingerprint are
    `crew-host-key-mismatch`. The scan is bounded by the config's
    `ConnectTimeout`.
 3. Write a private directory (mode `0700`, files `0600`) with the crew config
@@ -228,6 +243,7 @@ Additional exit codes on this path, besides those of `crew resolve`:
 
 | Exit status | JSON error code | Meaning |
 | --- | --- | --- |
-| `65` | `crew-host-key-mismatch` | Every scanned key has a fingerprint other than crew's. |
+| `65` | `crew-purpose-not-listed` | The matched host entry does not list the purpose the subcommand runs (`exec` or `shell`). |
+| `65` | `crew-host-key-mismatch` | No scanned key has both crew's key type and its `SHA256:` fingerprint. |
 | `69` | `crew-host-key-scan-failed` | `ssh-keyscan` could not run, timed out, or printed no usable key. |
 | `1` | `local-io` | The private directory or its files could not be created. |

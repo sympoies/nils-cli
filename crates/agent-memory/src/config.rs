@@ -14,12 +14,15 @@ pub struct ArchiveConfig {
     pub mail_in: bool,
     pub mail_out: bool,
     pub notice: bool,
+    /// Minutes between two reconcile runs of the daemon. `0` turns them off.
+    pub reconcile_minutes: u32,
 }
 
 const ENV_PREFIX: &str = "AGENT_SESSION_ARCHIVE_";
 
 impl ArchiveConfig {
-    /// The defaults for `dir`: no role, `user` and `final` on, the rest off.
+    /// The defaults for `dir`: no role and no periodic reconcile run, `user` and
+    /// `final` on, the rest off.
     pub fn with_dir(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
@@ -29,6 +32,7 @@ impl ArchiveConfig {
             mail_in: false,
             mail_out: false,
             notice: false,
+            reconcile_minutes: 0,
         }
     }
 
@@ -56,6 +60,11 @@ impl ArchiveConfig {
                     .filter_map(|role| role.as_str().map(str::to_owned))
                     .collect();
             }
+            let minutes = table.get("reconcile_minutes");
+            if let Some(minutes) = minutes.and_then(toml::Value::as_integer) {
+                config.reconcile_minutes =
+                    u32::try_from(minutes).unwrap_or(config.reconcile_minutes);
+            }
             if let Some(dir) = table.get("dir").and_then(toml::Value::as_str) {
                 config.dir = PathBuf::from(dir);
             }
@@ -68,6 +77,10 @@ impl ArchiveConfig {
         config.notice = flag("NOTICE").unwrap_or(config.notice);
         if let Some(roles) = env(&format!("{ENV_PREFIX}ROLES")) {
             config.roles = roles.split(',').map(|role| role.trim().into()).collect();
+        }
+        let minutes = env(&format!("{ENV_PREFIX}RECONCILE_MINUTES"));
+        if let Some(minutes) = minutes.and_then(|value| value.trim().parse().ok()) {
+            config.reconcile_minutes = minutes;
         }
         if let Some(dir) = env(&format!("{ENV_PREFIX}DIR")).filter(|v| !v.is_empty()) {
             config.dir = PathBuf::from(dir);
@@ -102,7 +115,8 @@ impl ArchiveConfig {
         sanitize_role(role) != UNASSIGNED && self.roles.iter().any(|listed| listed == role)
     }
 
-    fn source_enabled(&self, row: &Row) -> bool {
+    /// Whether the source `row` belongs to is switched on.
+    pub(crate) fn source_enabled(&self, row: &Row) -> bool {
         match (row.cls, row.speaker) {
             (Cls::Human, _) => self.user,
             (Cls::Final, _) => self.final_answer,

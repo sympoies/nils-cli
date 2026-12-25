@@ -50,6 +50,11 @@ Optional fields:
   `data` key, a `data:` URI, or base64 content) is invalid.
 - `truncated`: `true` when `text` was cut at the 1 MiB per-row cap. The cut
   falls on a UTF-8 character boundary at or below 1,048,576 bytes.
+- `incomplete`: `true` on a `final` row whose turn never got an answer. The
+  turn was interrupted, or the session stopped while it ran. `text` is the last
+  text the agent wrote in it, even if that was commentary. The field is absent
+  on every other row. A turn that stopped before the agent wrote any text has
+  no `final` row. Only import and reconcile write this field.
 
 ### Classes
 
@@ -63,7 +68,8 @@ Optional fields:
 ### Never stored
 
 Thinking or reasoning, tool calls, tool results, intermediate or commentary
-output, and inline image data. `text` for a `final` row is exactly the
+output (except the last text of an `incomplete` turn), and inline image data.
+`text` for a `final` row is exactly the
 provider's final-answer string and nothing from the surrounding transcript.
 
 ### OpenTelemetry GenAI equivalents
@@ -116,8 +122,13 @@ and the provider transcript. The provider message id is never an input.
 | Harness | `provider_session_id` live | `provider_session_id` in the transcript | Turn id live | Turn id in the transcript |
 | --- | --- | --- | --- | --- |
 | `claude` | hook `session_id` | the row's own `sessionId` | `UserPromptSubmit`, `Stop`, `Interrupt` carry `prompt_id` | `promptId` on the turn's human user row |
-| `codex` | hook `session_id`, or notify `thread-id` | the thread the turn's `task_started` was recorded in | hook `turn_id`; notify `turn-id` | `turn_id` of the turn's `task_started` and `turn_context` events |
-| `agy` | defined by #4731 | defined by #4731 | defined by #4731 | defined by #4731 |
+| `codex` | hook `session_id`, or notify `thread-id` | the thread of the rollout, which its first `session_meta` states | hook `turn_id`; notify `turn-id` | `turn_id` of the turn's `task_started` and `turn_context` events |
+| `agy` | the conversation id | the conversation id, which names the directory that holds the log | must equal the transcript's | the decimal `step_index` of the turn's `USER_INPUT` step |
+
+Live agy capture ([#4731](https://github.com/sympoies/nils-cli/issues/4731))
+must derive the same key as the transcript. It must not write a row under
+another key, and it does not use the `text:<text key>` fallback: two turns of
+one conversation can have the same prompt, and both are kept.
 
 ### Human rows in the transcript
 
@@ -129,24 +140,92 @@ text-block content, or an `attachment` row of type `queued_command` (its
 - the content is only `tool_result` blocks;
 - the text is a command or caveat wrapper (`<command-name>`,
   `<local-command-caveat>`, `<local-command-stdout>` and similar), which is a
-  notice.
+  notice;
+- the row, or its attachment, states an `origin.kind` other than `human`, a
+  `commandMode` other than `prompt` or a `promptSource` of `system`, or the
+  text starts with other machine markup (`<task-notification` and similar);
+- the text is the `[Request interrupted by user` marker.
+
+An excluded row that states another `promptId` still starts a turn, so its
+answer is keyed to that turn. A prompt that is an agent-session notice is a
+`notice` row, as in live capture.
 
 A human row takes the `promptId` of its own row, or, for a `queued_command`
-attachment, of the nearest preceding human `user` row. A Codex `user_message`
-event is a human row for the turn whose `task_started` precedes it. Each Codex
-notify `input-messages` element is its own human row.
+attachment, of the turn that runs, also when an excluded row started it. Each
+Codex notify `input-messages` element is its own human row.
+
+A Codex prompt is a human row for the turn whose `task_started` precedes it. A
+legacy rollout has it as a `user_message` event. A paginated rollout has an
+`item_completed` event with a `UserMessage` item, and the text is that of its
+`text` parts, joined without a separator as in the prompt of the hook. The final
+answer is the `agent_message` or the `AgentMessage` item with the phase
+`final_answer`, or else the `last_agent_message` of `task_complete`.
 
 The `final` row of a turn is the last assistant `text` block that follows the
 turn's last human row and precedes the next turn's, never thinking or tool use.
+Text that a tool call follows is not an answer. For the last turn of a
+transcript the state of the session decides:
+
+| Session | Last turn |
+| --- | --- |
+| runs and works on a turn | no `final` row, because more text can follow |
+| runs and is idle, or its state is unknown | a `final` row only for an answer |
+| no longer runs this conversation | an answer, or an `incomplete` row |
+
+A turn before the last one that has no answer gets an `incomplete` row.
+
+An agy human row is a `USER_INPUT` step with source `USER_EXPLICIT` and status
+`DONE`. Its text is the content of the `<USER_REQUEST>` block. The `final` row
+is the last `PLANNER_RESPONSE` step with source `MODEL`, status `DONE` and text
+before the next human step. The step log shape is pinned to agy 1.6.0.
 
 ### Copied rows after a resume or fork
 
 A transcript that continues or forks another may contain copied earlier rows.
-A copied row keeps its original key: the reconciler uses the row's own
-`sessionId` (Claude) or the thread the turn started in (Codex), never the id of
-the file that holds it. A copied row whose origin the transcript does not state
-is skipped and counted, not guessed. New turns after the resume use the new
-session id live, and the transcript agrees.
+New turns after the resume use the new session id live, and the transcript
+agrees.
+
+- **Claude:** a copied row keeps its original key, from its own `sessionId` and
+  never from the id of the file. It gets the role and id of the known session
+  that owns that conversation. If the row states no `sessionId`, or no known
+  session owns it, the row is skipped and counted, not guessed.
+- **Claude forks:** copied turns are skipped, and their prompts and slash
+  commands are counted, because a fork gives the rows it copies its own
+  `sessionId`. The copy is the start of the file. It includes every row before
+  one of these, and the marked row too:
+  - a row with `forkedFrom` (`/branch`, and `fork_session` of the public Agent
+    SDK 0.2.204),
+  - a row whose `requestSessionId` is not its `sessionId`, or whose
+    `turnPromptId` is not its `promptId` (`claude --fork-session`),
+  - a prompt or slash command that repeats the `promptId` of an earlier, answered
+    one. This is the first own input of a `claude --fork-session` that wrote no
+    mark.
+
+  Pinned to forks of synthetic sessions. Claude Code 2.1.336 and 2.1.354 write
+  both marks, 2.1.330 and 2.1.333 write only `requestSessionId`, and 2.1.250,
+  2.1.300 and 2.1.310 write none but repeat the `promptId`.
+
+  Two cases without a mark are not recognized:
+  - 2.1.250 to 2.1.333: a copied prompt without any answer before the first own
+    prompt cannot be told from two prompts of one turn. It is stored as a prompt
+    of the fork.
+  - 2.1.250 to 2.1.310: if the first own input is neither a prompt nor a slash
+    command, for example a shell command (`!`), the last copied prompt is stored
+    as a prompt of the fork.
+
+  The forks of 2.1.150 and 2.1.200 (May to July 2026) do neither. A row whose
+  `uuid` is in the transcripts of two conversations, with nothing that shows
+  which one is the copy, is skipped and counted for both. If the transcript of
+  the parent is gone, nothing shows the copy, and its turns are stored as turns
+  of the fork.
+- **Codex:** copied turns are skipped and counted. Codex gives the copied lines
+  the time of the fork, so their line times are wrong. The copy starts at a
+  first `session_meta` with `forked_from_id` and no `history_base`, or at a
+  `session_meta` of another thread. With `history_base` the fork refers to the
+  history and holds no copy. The copy ends at a `thread_settings_applied` event
+  with the `thread_id` of the fork. In a rollout without that event, all turns
+  from the start of the copy are skipped and counted. This is pinned to the
+  source of Codex 0.177.3.
 
 ### Fixture findings
 
@@ -170,14 +249,21 @@ Readers treat rows with the same `id` as one record:
 
 - `human`, `peer`, `notice`: the first row wins, by earliest `ts`, then
   lexicographically smaller `host`, then file order.
-- `final`: the winner is the row with non-empty `text` and the latest `ts`
-  (same tie-breaks). If every row is empty, the earliest wins. This keeps the
+- `final`: only rows with non-empty `text` compete. A row without `incomplete`
+  wins over one with it, then the latest `ts` wins (same tie-breaks). If every
+  row is empty, the earliest wins. This keeps the
   real answer after a blocking Stop hook produces a second Stop with the same
   `prompt_id`, or after an empty interrupt row.
 
 The writer skips an append when its `id` already exists in the file for the
 row's month with identical `text`. A `final` row with different text is
-appended so it can supersede. A reconciler follows the same rule. Because a
+appended so it can supersede. An `incomplete` row is skipped when the month has
+an answer for its `id`, and an answer is appended even if an `incomplete` row
+has the same text. A reconciler follows the same rule.
+
+When live capture and the transcript have different answers for one turn, both
+rows are kept once. The live row normally wins, because its `ts` is the time
+when the hook ran, which is after the transcript row was written. Because a
 row's month comes from `ts`, readers also collapse equal ids across files, so
 a copy that landed in an adjacent month never counts twice.
 
@@ -191,6 +277,12 @@ a copy that landed in an adjacent month never counts twice.
 
 The `.lock` file is the per-month exclusive lock (see [Appending](#appending)).
 It holds no rows and readers ignore it.
+
+A month is one of the two row files: `.jsonl` while it is open and `.jsonl.zst`
+after its [close](#monthly-close). A copy to another host takes only these two
+kinds. It leaves out `.lock` files, hidden temporary files (`.tmp*`), which a
+close or a late row creates in the role directory, and the
+[spool](#fail-open), whose rows reach a month file later.
 
 - The month comes from the row's UTC `ts`.
 - Directories are mode `0700` and files are mode `0600`.
@@ -220,12 +312,31 @@ A failed write never fails or blocks the turn or the hook. The row is written
 as one file `<id>.json` (mode `0600`) in a spool directory beside the archive,
 `<archive dir>.spool/`. The next writer call, or the reconciler, drains the
 spool by appending each row and deleting its spool file; the `id` makes a retry
-idempotent.
+idempotent. The next writer call has little time and can leave rows of a large
+month in the spool. A reconcile run has no such limit.
 
 ### Readers
 
 A reader skips a final line that does not parse as JSON. Any other unparsable
 line is a corrupt row: it is skipped and reported, and does not stop the read.
+
+Files change while they are read, and a reader takes no lock:
+
+- An open month grows, and its rows are not in `ts` order, because an import
+  adds older turns later. A partial last line can also be cut off before the
+  next append. A copy that only adds bytes must therefore stop at the last
+  `\n`.
+- A closed month can gain frames. When the last frame is cut off, the rows
+  before it are valid, and the next read finds the rest.
+- During a close both files exist for a moment, and they stay if the close is
+  killed there. A reader reads both, because equal ids collapse. When a listed
+  `.jsonl` is gone, the reader opens the `.jsonl.zst` of the same month.
+
+[sample-month.jsonl](fixtures/conversation-archive-v1/sample-month.jsonl) is a
+made-up month from the real writer: all three harnesses, imported and
+reconciled rows, an interrupted turn that was answered later (two rows with one
+id) and an incomplete turn. After a format change, renew it with
+`UPDATE_ARCHIVE_SAMPLE=1 cargo test -p nils-agent-memory --test sample_month`.
 
 ## Redaction
 
@@ -283,11 +394,21 @@ Resolution order is environment variable, then config file, then default.
 
 - Config file: `${XDG_CONFIG_HOME:-$HOME/.config}/agent-session/archive.toml`,
   an `[archive]` table with boolean keys named as in the table, the list
-  [`roles`](#roles) and an optional string `dir`.
+  [`roles`](#roles), an optional string `dir` and an optional integer
+  `reconcile_minutes`.
 - Environment: `AGENT_SESSION_ARCHIVE_<NAME>` with the upper-cased switch name
   (for example `AGENT_SESSION_ARCHIVE_MAIL_IN=1`), accepting `1`/`0` and
   `true`/`false`; `AGENT_SESSION_ARCHIVE_ROLES` for the roles, separated by
-  commas; and `AGENT_SESSION_ARCHIVE_DIR` for the directory.
+  commas; `AGENT_SESSION_ARCHIVE_DIR` for the directory; and
+  `AGENT_SESSION_ARCHIVE_RECONCILE_MINUTES`.
+
+`reconcile_minutes` is the time between two reconcile runs of
+`agent-session serve`. The default is `0`, which turns them off.
+
+A reconcile run, periodic or manual, has no date limit and stores the old turns
+of every session on the list. It has no dry run, and nothing marks its rows as
+one batch that could be removed. So do not set the interval, and do not run
+`archive reconcile`, on a host before its import is approved and done.
 
 ## Capture rules
 

@@ -1139,6 +1139,7 @@ mod tests {
         )
         .expect_err("head changed");
         assert_eq!(err.kind(), "review_convergence_head_changed");
+        assert_eq!(err.exit_code(), nils_common::cli_contract::exit::DATA);
         assert_eq!(runner.calls.get(), 2);
     }
 

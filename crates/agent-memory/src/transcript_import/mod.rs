@@ -5,20 +5,25 @@
 //! extracted. Thinking, tool calls, tool results, commentary and sidechains
 //! never reach a [`Row`].
 
+mod agy;
 mod claude;
 mod codex;
+mod discover;
 mod store;
+mod unchanged;
 
 use std::path::PathBuf;
 
 use crate::{Cls, Row, SessionContext};
-pub use store::{Counts, ImportOptions, Report, import};
+pub use agy::user_request;
+pub use discover::{Owners, Root};
+pub use store::{Counts, ImportOptions, Incomplete, Report, import, import_roots};
 
-/// agy is out of scope here: its key is defined by #4731.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Harness {
     Claude,
     Codex,
+    Agy,
 }
 
 impl Harness {
@@ -26,17 +31,32 @@ impl Harness {
         match self {
             Harness::Claude => "claude",
             Harness::Codex => "codex",
+            Harness::Agy => "agy",
         }
     }
 }
 
+/// What to do with the last turn of a transcript, which may still run. Every
+/// turn before it has ended. The variants go from careful to certain.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LastTurn {
+    /// The session works on it, so more text can follow.
+    Hold,
+    /// Store it unless a tool call follows its text.
+    #[default]
+    IfEnded,
+    /// The session no longer runs. Store the text that exists.
+    Store,
+}
+
 /// The agent-session record that owns a transcript.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Owner {
     pub role: String,
     pub session_id: String,
     pub host: String,
     pub account: Option<String>,
+    pub last_turn: LastTurn,
 }
 
 /// One transcript to import. `owner: None` means no known session owns it.
@@ -44,9 +64,14 @@ pub struct Owner {
 pub struct Source {
     pub harness: Harness,
     pub owner: Option<Owner>,
+    /// The provider conversation the files are stored under.
+    pub conversation: String,
     /// Transcript files in chronological order; rotated files may repeat rows.
     pub files: Vec<PathBuf>,
 }
+
+/// Splits a prompt that is an agent-session notice into its message id and body.
+pub type NoticeParser = fn(&str) -> Option<(Option<String>, String)>;
 
 /// Parse transcript file contents (in order) into archive rows.
 /// Unparsable lines are skipped. Rows with a repeated `id` keep the first.
@@ -62,6 +87,16 @@ pub struct Parsed {
 }
 
 pub fn parse_counted(harness: Harness, files: &[&str], owner: &Owner) -> Parsed {
+    parse_source(harness, files, "", owner, |_| None)
+}
+
+pub(crate) fn parse_source(
+    harness: Harness,
+    files: &[&str],
+    conversation: &str,
+    owner: &Owner,
+    notice: NoticeParser,
+) -> Parsed {
     let mut build = RowBuilder {
         harness: harness.name(),
         ctx: SessionContext {
@@ -71,11 +106,14 @@ pub fn parse_counted(harness: Harness, files: &[&str], owner: &Owner) -> Parsed 
             account: owner.account.clone(),
             ..Default::default()
         },
+        notice,
+        last_turn: owner.last_turn,
     };
     let mut unattributed = 0;
     let mut rows = match harness {
         Harness::Claude => claude::parse(files, &mut build, &mut unattributed),
         Harness::Codex => codex::parse(files, &mut build, &mut unattributed),
+        Harness::Agy => agy::parse(files, conversation, &mut build),
     };
     // Same id, same text is one record. A `final` with different text stays
     // so it can supersede; other classes keep the first row.
@@ -103,16 +141,31 @@ pub(crate) struct Draft<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub stop_reason: Option<&'a str>,
+    /// The text is not an answer, because the turn never got one.
+    pub incomplete: bool,
 }
 
 pub(crate) struct RowBuilder {
     harness: &'static str,
     ctx: SessionContext,
+    notice: NoticeParser,
+    last_turn: LastTurn,
 }
 
 impl RowBuilder {
+    /// Whether the last turn of the transcript is stored. `open` means that
+    /// it has no answer yet.
+    fn keeps_last(&self, open: bool) -> bool {
+        match self.last_turn {
+            LastTurn::Hold => false,
+            LastTurn::IfEnded => !open,
+            LastTurn::Store => true,
+        }
+    }
+
     fn build(&mut self, draft: Draft<'_>) -> Option<Row> {
-        crate::capture::imported(&self.ctx, self.harness, normalize_ts(draft.ts)?, draft)
+        let ts = normalize_ts(draft.ts)?;
+        crate::capture::imported(&self.ctx, self.harness, ts, draft, self.notice)
     }
 }
 

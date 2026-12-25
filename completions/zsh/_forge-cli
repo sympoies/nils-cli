@@ -2260,6 +2260,25 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 ':run_id -- Existing workflow run database id:_default' \
 && ret=0
 ;;
+(start-job)
+_arguments "${_arguments_options[@]}" : \
+'--job-name=[Exact name of the manual job; must match one job of the pipeline]:JOB_NAME:_default' \
+'--job=[Id of the manual job; must belong to the pipeline]:JOB:_default' \
+'--expected-head=[Exact full commit SHA of the pipeline; required unless \`--dry-run\` is given]:EXPECTED_HEAD:_default' \
+'--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
+'--provider=[Override auto-detected provider]:PROVIDER:(github gitlab local)' \
+'--host=[Override the forge authority (\`hostname\` or \`hostname\:port\`). With \`--provider\`, a syntactically valid custom authority is accepted unless it is positively identified as the other provider. Without \`--provider\`, the authority must identify a supported provider]:HOST:_default' \
+'--repo=[Override the remote-derived repository path. Accepted shapes\: GitHub \`owner/name\`; GitLab \`group\[/subgroup...\]/project\`; Local \`local\:<slug>\` or \`<slug>\`]:REPOSITORY:_default' \
+'--store-root=[Root directory of the file-backed store used by \`--provider local\`. Overrides the \`FORGE_CLI_LOCAL_STORE\` env var]:path:_files' \
+'--caller-site=[Caller label recorded in identity audit records (\`\[a-z0-9._\:-\]\`, at most 64 bytes). Overrides \`FORGE_CALLER_SITE\`]:LABEL:_default' \
+'--dry-run[Validate and describe the planned operation without applying its mutation. Read-only preflight calls may still run]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':pipeline_id -- Existing pipeline id:_default' \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 ":: :_forge-cli__subcmd__run__subcmd__help_commands" \
@@ -2281,6 +2300,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (cancel)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(start-job)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -4985,6 +5008,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(start-job)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
         esac
     ;;
 esac
@@ -5502,7 +5529,7 @@ _forge-cli_commands() {
 'issue:Issue lifecycle' \
 'release:GitHub releases and release assets' \
 'workflow:GitHub workflow dispatch' \
-'run:Rerun existing GitHub workflow runs or jobs at a fenced head' \
+'run:Rerun, approve or cancel GitHub workflow runs, or start a manual GitLab job, at a fenced head' \
 'comment:Edit or delete a native GitHub comment by database id' \
 'activity:Personal activity across forge repositories' \
 'label:Repository label catalog audit and ensure operations' \
@@ -5685,7 +5712,7 @@ _forge-cli__subcmd__help_commands() {
 'issue:Issue lifecycle' \
 'release:GitHub releases and release assets' \
 'workflow:GitHub workflow dispatch' \
-'run:Rerun existing GitHub workflow runs or jobs at a fenced head' \
+'run:Rerun, approve or cancel GitHub workflow runs, or start a manual GitLab job, at a fenced head' \
 'comment:Edit or delete a native GitHub comment by database id' \
 'activity:Personal activity across forge repositories' \
 'label:Repository label catalog audit and ensure operations' \
@@ -6490,6 +6517,7 @@ _forge-cli__subcmd__help__subcmd__run_commands() {
 'rerun:Request exactly one rerun, then read its attempt and job receipt' \
 'approve:Approve a workflow run awaiting approval at the reviewed head' \
 'cancel:Cancel a workflow run superseded by a newer PR head, or a stated-reason current-head run' \
+'start-job:Start one manual job of an existing GitLab pipeline at the expected commit' \
     )
     _describe -t commands 'forge-cli help run commands' commands "$@"
 }
@@ -6507,6 +6535,11 @@ _forge-cli__subcmd__help__subcmd__run__subcmd__cancel_commands() {
 _forge-cli__subcmd__help__subcmd__run__subcmd__rerun_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli help run rerun commands' commands "$@"
+}
+(( $+functions[_forge-cli__subcmd__help__subcmd__run__subcmd__start-job_commands] )) ||
+_forge-cli__subcmd__help__subcmd__run__subcmd__start-job_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli help run start-job commands' commands "$@"
 }
 (( $+functions[_forge-cli__subcmd__help__subcmd__search_commands] )) ||
 _forge-cli__subcmd__help__subcmd__search_commands() {
@@ -8483,6 +8516,7 @@ _forge-cli__subcmd__run_commands() {
 'rerun:Request exactly one rerun, then read its attempt and job receipt' \
 'approve:Approve a workflow run awaiting approval at the reviewed head' \
 'cancel:Cancel a workflow run superseded by a newer PR head, or a stated-reason current-head run' \
+'start-job:Start one manual job of an existing GitLab pipeline at the expected commit' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'forge-cli run commands' commands "$@"
@@ -8503,6 +8537,7 @@ _forge-cli__subcmd__run__subcmd__help_commands() {
 'rerun:Request exactly one rerun, then read its attempt and job receipt' \
 'approve:Approve a workflow run awaiting approval at the reviewed head' \
 'cancel:Cancel a workflow run superseded by a newer PR head, or a stated-reason current-head run' \
+'start-job:Start one manual job of an existing GitLab pipeline at the expected commit' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'forge-cli run help commands' commands "$@"
@@ -8527,10 +8562,20 @@ _forge-cli__subcmd__run__subcmd__help__subcmd__rerun_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli run help rerun commands' commands "$@"
 }
+(( $+functions[_forge-cli__subcmd__run__subcmd__help__subcmd__start-job_commands] )) ||
+_forge-cli__subcmd__run__subcmd__help__subcmd__start-job_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli run help start-job commands' commands "$@"
+}
 (( $+functions[_forge-cli__subcmd__run__subcmd__rerun_commands] )) ||
 _forge-cli__subcmd__run__subcmd__rerun_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli run rerun commands' commands "$@"
+}
+(( $+functions[_forge-cli__subcmd__run__subcmd__start-job_commands] )) ||
+_forge-cli__subcmd__run__subcmd__start-job_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli run start-job commands' commands "$@"
 }
 (( $+functions[_forge-cli__subcmd__search_commands] )) ||
 _forge-cli__subcmd__search_commands() {

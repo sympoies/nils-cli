@@ -33,7 +33,7 @@ mod security;
 pub use security::*;
 
 mod run;
-pub use run::{RunApproveArgs, RunArgs, RunCancelArgs, RunCommand, RunRerunArgs};
+pub use run::{RunApproveArgs, RunArgs, RunCancelArgs, RunCommand, RunRerunArgs, RunStartJobArgs};
 
 mod checks;
 pub use checks::PrChecksArgs;
@@ -270,7 +270,7 @@ pub enum Command {
     Release(ReleaseArgs),
     /// GitHub workflow dispatch.
     Workflow(WorkflowArgs),
-    /// Rerun existing GitHub workflow runs or jobs at a fenced head.
+    /// Rerun, approve or cancel GitHub workflow runs, or start a manual GitLab job, at a fenced head.
     Run(RunArgs),
     /// Edit or delete a native GitHub comment by database id.
     Comment(CommentArgs),

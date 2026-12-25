@@ -27,6 +27,7 @@ claude-cli auth current [--format text|json]
 claude-cli auth refresh <name>... [--accounts-dir <dir>] [--format text|json]
 claude-cli auth auto-refresh [--accounts-dir <dir>] [--format text|json]
 claude-cli auth remote export (--name <name>|--current|--all) --access-only
+                            [--allow-tty]
 claude-cli auth remote pull --ssh <host> (--name <name>|--current) --access-only
                             --write-active [--keychain auto|required|off]
                             [--format text|json]
@@ -231,6 +232,12 @@ as `codex-cli auth remote`, and both use the shared
 - `auth remote export`: Print a profile's access-only payload (`profile`, the
   access fields of `claudeAiOauth`, `oauthAccount`) for SSH transport. `--all`
   prints `{"current": <name|null>, "profiles": [<payload>...]}` in one call.
+  The payload carries live access tokens, so a terminal stdout is refused: no
+  payload is printed on either stream, the command exits `64`, and stderr names
+  the refusal and `--allow-tty`. Redirect stdout to a file or pipe it.
+  `--allow-tty` prints anyway when the operator really means the terminal.
+  `auth remote pull` runs the export over SSH with a piped stdout, so it is
+  unaffected.
 - `auth remote pull`: Run `claude-cli auth remote export` on the authority and
   write the result as the active login.
 - `auth remote pull --all --into <accounts-dir>`: Export every profile in one

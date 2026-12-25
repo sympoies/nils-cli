@@ -1,8 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use agent_memory::Row;
-use agent_memory::transcript_import::{Harness, ImportOptions, Owner, Source, import, parse};
+use agent_memory::transcript_import::{
+    Harness, ImportOptions, LastTurn, Owner, Owners, Source, import, parse,
+};
+use agent_memory::{ArchiveConfig, Row};
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -24,6 +26,7 @@ fn owner() -> Owner {
         session_id: "sess-1".into(),
         host: "host-a".into(),
         account: Some("acct-1".into()),
+        ..Default::default()
     }
 }
 
@@ -147,16 +150,26 @@ fn claude_source(files: &[&str], owner: Option<Owner>) -> Source {
     Source {
         harness: Harness::Claude,
         owner,
+        conversation: "prov-claude-1".into(),
         files: files.iter().map(|f| fixture(f)).collect(),
     }
 }
 
 fn options(dir: &TempDir, dry_run: bool) -> ImportOptions {
     ImportOptions {
-        archive_dir: dir.path().to_path_buf(),
+        config: ArchiveConfig::resolve(
+            &|_| None,
+            Some("[archive]\nroles = [\"builder\"]"),
+            dir.path().into(),
+        ),
         host: "host-a".into(),
         since: None,
         dry_run,
+        notice: |_| None,
+        owners: Default::default(),
+        capture: "import",
+        session: None,
+        unchanged: None,
     }
 }
 
@@ -308,6 +321,7 @@ fn codex_skips_turns_live_capture_already_wrote() {
     let source = Source {
         harness: Harness::Codex,
         owner: Some(owner()),
+        conversation: "prov-codex-1".into(),
         files: vec![fixture("codex-rollout.jsonl")],
     };
     let report = import(&[source], &options(&dir, false)).unwrap();
@@ -351,17 +365,15 @@ fn every_row_carries_harness_and_agent_fields() {
 }
 
 #[test]
-fn unsafe_role_lands_under_unassigned() {
+fn an_unsafe_role_never_names_a_directory() {
     let dir = TempDir::new().unwrap();
     let mut o = owner();
     o.role = "../escape".into();
-    import(
-        &[claude_source(&["claude-main.jsonl"], Some(o))],
-        &options(&dir, false),
-    )
-    .unwrap();
-    assert!(dir.path().join("_unassigned/2026-12.host-a.jsonl").exists());
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    let mut options = options(&dir, false);
+    let file = "[archive]\nroles = [\"../escape\", \"_unassigned\"]";
+    options.config = ArchiveConfig::resolve(&|_| None, Some(file), dir.path().into());
+    import(&[claude_source(&["claude-main.jsonl"], Some(o))], &options).unwrap();
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -688,4 +700,351 @@ fn archive_keeps_ordinary_urls_and_masks_all_history_credentials() {
     assert_eq!(parsed.rows[0].redactions, 0);
     assert_eq!(parsed.rows[1].redactions, 6);
     assert!(!parsed.rows[1].text.contains("fixture"));
+}
+
+/// Machine input shares the shapes of a prompt, and a transcript can end
+/// while the turn still runs.
+#[test]
+fn injected_input_and_a_running_turn_yield_no_human_or_final_row() {
+    let rows = parse(Harness::Claude, &[&text("claude-injected.jsonl")], &owner());
+    let without_the_notice: Vec<_> = summary(&rows)
+        .into_iter()
+        .filter(|(_, text)| !text.contains("agent-notice"))
+        .collect();
+    assert_eq!(
+        without_the_notice,
+        vec![
+            pair("human", "typed question"),
+            pair("final", "typed answer"),
+            pair("final", "answer to the notice"),
+            pair("human", "question still running"),
+        ]
+    );
+}
+
+#[test]
+fn a_copied_turn_without_a_known_origin_is_counted_and_not_stored() {
+    let dir = TempDir::new().unwrap();
+    let mut options = options(&dir, false);
+    let mut owners = Owners::default();
+    owners.claim(Harness::Claude, "prov-claude-1", &owner());
+    options.owners = owners;
+    let sources = [claude_source(&["claude-forked.jsonl"], Some(owner()))];
+    let report = import(&sources, &options).unwrap();
+    let stored = fs::read_to_string(dir.path().join("builder/2026-12.host-a.jsonl")).unwrap();
+    let texts: Vec<String> = stored
+        .lines()
+        .map(|line| serde_json::from_str::<Row>(line).unwrap().text)
+        .collect();
+    assert_eq!(texts, ["question after resume", "answer after resume"]);
+    // The copied question and answer, and the prompt that states no session.
+    assert_eq!(report.unattributed, 3);
+}
+
+#[test]
+fn a_transcript_that_starts_with_a_command_keeps_its_answer() {
+    let parsed = parse_claude(&[
+        user_row("s1", "p1", "<command-name>/review</command-name>"),
+        assistant_row(Some("s1"), Some("a1"), "answer to the command"),
+        user_row("s1", "p2", "typed question"),
+        assistant_row(Some("s1"), Some("a2"), "typed answer"),
+    ]);
+    assert_eq!(
+        summary(&parsed.rows),
+        vec![
+            pair("final", "answer to the command"),
+            pair("human", "typed question"),
+            pair("final", "typed answer"),
+        ]
+    );
+    assert_eq!(parsed.rows[0].id, key("claude", "s1", "p1", "final"));
+}
+
+/// A Codex fork that holds a copy of its parent: its own header, the copied
+/// history with the parent's header, the marker of the fork, and then its new
+/// turn. Codex gives the copied lines the time of the fork.
+fn codex_fork(with_marker: bool) -> Vec<Value> {
+    let event = |payload: Value| serde_json::json!({"timestamp":"2026-12-06T08:00:00.000Z","type":"event_msg","payload":payload});
+    let header = |id: &str| serde_json::json!({"timestamp":"2026-12-06T08:00:00.000Z","type":"session_meta","payload":{"id":id}});
+    let settings = |id: &str| {
+        event(
+            serde_json::json!({"type":"thread_settings_applied","thread_id":id,"thread_settings":{}}),
+        )
+    };
+    let turn = |id: &str| {
+        [
+            event(serde_json::json!({"type":"task_started","turn_id":id})),
+            serde_json::json!({"type":"turn_context","payload":{"turn_id":id,"model":"gpt-test"}}),
+            event(serde_json::json!({"type":"user_message","message":format!("{id} question")})),
+            event(
+                serde_json::json!({"type":"task_complete","turn_id":id,"last_agent_message":format!("{id} answer")}),
+            ),
+        ]
+    };
+    let mut lines = vec![
+        header("prov-fork"),
+        header("prov-parent"),
+        settings("prov-parent"),
+    ];
+    lines.extend(turn("copied"));
+    if with_marker {
+        lines.push(settings("prov-fork"));
+    }
+    lines.extend(turn("own"));
+    lines
+}
+
+/// `codex migrate-rollouts` drops the header of the parent.
+fn migrated_codex_fork() -> Vec<Value> {
+    let mut lines = codex_fork(true);
+    lines[0]["payload"]["forked_from_id"] = "prov-parent".into();
+    lines.remove(1);
+    lines
+}
+
+fn json_lines(lines: &[Value]) -> String {
+    let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
+    lines.join("\n")
+}
+
+/// The stored `(session_id, provider_session_id, text)` of a fork, and the
+/// number of turns that were counted instead.
+fn import_codex_fork(lines: &[Value], parent: Option<&str>) -> (Vec<[String; 3]>, usize) {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("rollout-fork.jsonl");
+    fs::write(&file, json_lines(lines)).unwrap();
+    let archive = TempDir::new().unwrap();
+    let mut options = options(&archive, false);
+    let mut owners = Owners::default();
+    owners.claim(Harness::Codex, "prov-fork", &owner());
+    if let Some(session_id) = parent {
+        let mut parent = owner();
+        parent.session_id = session_id.into();
+        owners.claim(Harness::Codex, "prov-parent", &parent);
+    }
+    options.owners = owners;
+    let source = Source {
+        harness: Harness::Codex,
+        owner: Some(owner()),
+        conversation: "prov-fork".into(),
+        files: vec![file],
+    };
+    let report = import(&[source], &options).unwrap();
+    let stored = fs::read_to_string(archive.path().join("builder/2026-12.host-a.jsonl"));
+    let rows = stored
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            let row: Row = serde_json::from_str(line).unwrap();
+            [row.session_id, row.provider_session_id.unwrap(), row.text]
+        })
+        .collect();
+    (rows, report.unattributed)
+}
+
+#[test]
+fn a_codex_fork_with_an_unknown_parent_keeps_only_its_own_turns() {
+    let own = |text: &str| ["sess-1".into(), "prov-fork".into(), text.into()];
+    assert_eq!(
+        import_codex_fork(&codex_fork(true), None),
+        (vec![own("own question"), own("own answer")], 1)
+    );
+}
+
+#[test]
+fn a_codex_fork_with_a_known_parent_keeps_only_its_own_turns() {
+    let own = |text: &str| ["sess-1".into(), "prov-fork".into(), text.into()];
+    assert_eq!(
+        import_codex_fork(&codex_fork(true), Some("sess-parent")),
+        (vec![own("own question"), own("own answer")], 1)
+    );
+}
+
+#[test]
+fn a_codex_fork_that_does_not_mark_its_own_turns_stores_none() {
+    for parent in [None, Some("sess-parent")] {
+        let stored = import_codex_fork(&codex_fork(false), parent);
+        assert_eq!(stored, (vec![], 2), "{parent:?}");
+    }
+}
+
+/// A Claude fork gives the copied rows its own `sessionId` and marks them with
+/// `forkedFrom`.
+#[test]
+fn a_claude_fork_keeps_only_its_own_turns() {
+    let copied = |row: String| {
+        let mut row: Value = serde_json::from_str(&row).unwrap();
+        row["forkedFrom"] = serde_json::json!({"sessionId":"origin","messageUuid":"m-1"});
+        row.to_string()
+    };
+    let parsed = parse_claude(&[
+        copied(user_row("fork", "p1", "copied question")),
+        copied(assistant_row(Some("fork"), Some("a1"), "copied answer")),
+        user_row("fork", "p2", "own question"),
+        assistant_row(Some("fork"), Some("a2"), "own answer"),
+    ]);
+    assert_eq!(
+        summary(&parsed.rows),
+        vec![pair("human", "own question"), pair("final", "own answer")]
+    );
+    assert_eq!(parsed.rows[1].id, key("claude", "fork", "p2", "final"));
+    assert_eq!(parsed.unattributed, 1);
+}
+
+#[test]
+fn a_migrated_codex_fork_keeps_only_its_own_turns() {
+    let own = |text: &str| ["sess-1".into(), "prov-fork".into(), text.into()];
+    for parent in [None, Some("sess-parent")] {
+        assert_eq!(
+            import_codex_fork(&migrated_codex_fork(), parent),
+            (vec![own("own question"), own("own answer")], 1),
+            "{parent:?}"
+        );
+    }
+}
+
+/// A paginated rollout, the default since Codex 0.177, has completed items
+/// instead of `user_message` and `agent_message`.
+#[test]
+fn a_paginated_codex_rollout_keeps_its_prompts_and_answers() {
+    let event = |payload: Value| serde_json::json!({"timestamp":"2026-12-06T08:00:00.000Z","type":"event_msg","payload":payload});
+    let item = |item: Value| {
+        event(
+            serde_json::json!({"type":"item_completed","thread_id":"t1","turn_id":"turn-1","item":item}),
+        )
+    };
+    let lines = [
+        serde_json::json!({"type":"session_meta","payload":{"id":"t1","history_mode":"paginated"}}),
+        event(serde_json::json!({"type":"task_started","turn_id":"turn-1"})),
+        item(
+            serde_json::json!({"type":"UserMessage","id":"i1","content":[
+            {"type":"text","text":"first part, "},
+            {"type":"local_image","path":"/fixture.png"},
+            {"type":"text","text":"second part"}]}),
+        ),
+        item(
+            serde_json::json!({"type":"AgentMessage","id":"i2","phase":"commentary",
+            "content":[{"type":"Text","text":"COMMENTARY"}]}),
+        ),
+        item(serde_json::json!({"type":"Plan","id":"i3","text":"PLAN"})),
+        item(
+            serde_json::json!({"type":"AgentMessage","id":"i4","phase":"final_answer",
+            "content":[{"type":"Text","text":"the answer"}]}),
+        ),
+    ];
+    let rows = parse(Harness::Codex, &[&json_lines(&lines)], &owner());
+    // The live hook joins the text parts of a prompt in the same way.
+    let prompt = "first part, second part";
+    assert_eq!(
+        summary(&rows),
+        vec![pair("human", prompt), pair("final", "the answer")]
+    );
+    assert_eq!(rows[0].id, human_key("codex", "t1", "turn-1", prompt));
+    assert_eq!(rows[1].id, key("codex", "t1", "turn-1", "final"));
+}
+
+/// Codex reverts a thread into a new rollout that refers to the old one. The
+/// new rollout of a reverted fork holds no copy, and it can lack the marker.
+#[test]
+fn a_reverted_codex_fork_keeps_its_new_turns() {
+    let mut lines = codex_fork(true);
+    lines[0]["payload"]["forked_from_id"] = "prov-parent".into();
+    lines[0]["payload"]["history_base"] =
+        serde_json::json!({"thread_id":"prov-fork","end_ordinal_exclusive":9});
+    lines.drain(1..lines.len() - 4);
+    let own = |text: &str| ["sess-1".into(), "prov-fork".into(), text.into()];
+    assert_eq!(
+        import_codex_fork(&lines, Some("sess-parent")),
+        (vec![own("own question"), own("own answer")], 0)
+    );
+}
+
+/// Every other persisted record of Codex 0.177.3 that carries text, in both
+/// history modes. None of them is a prompt or a final answer.
+#[test]
+fn other_codex_records_with_text_are_ignored() {
+    let line = |kind: &str, payload: Value| serde_json::json!({"timestamp":"2026-12-06T08:00:00.000Z","type":kind,"payload":payload});
+    let event = |payload: Value| line("event_msg", payload);
+    let item = |item: Value| {
+        event(
+            serde_json::json!({"type":"item_completed","thread_id":"t1","turn_id":"turn-1","item":item}),
+        )
+    };
+    let review = serde_json::json!({"findings":[],"overall_correctness":"IGNORED",
+        "overall_explanation":"IGNORED","overall_confidence_score":1.0});
+    let lines = [
+        line("session_meta", serde_json::json!({"id":"t1"})),
+        event(serde_json::json!({"type":"task_started","turn_id":"turn-1"})),
+        event(serde_json::json!({"type":"user_message","message":"question"})),
+        line(
+            "response_item",
+            serde_json::json!({"type":"message","role":"user",
+            "content":[{"type":"input_text","text":"IGNORED"}]}),
+        ),
+        line(
+            "response_item",
+            serde_json::json!({"type":"message","role":"assistant",
+            "phase":"final_answer","content":[{"type":"output_text","text":"IGNORED"}]}),
+        ),
+        line(
+            "inter_agent_communication",
+            serde_json::json!({"content":"IGNORED"}),
+        ),
+        line("compacted", serde_json::json!({"message":"IGNORED"})),
+        line(
+            "realtime_item",
+            serde_json::json!({"type":"transcript_segment","role":"user",
+            "text":"IGNORED"}),
+        ),
+        event(serde_json::json!({"type":"agent_message","message":"IGNORED"})),
+        event(
+            serde_json::json!({"type":"agent_message","phase":"partial_answer","message":"IGNORED"}),
+        ),
+        event(serde_json::json!({"type":"agent_reasoning","text":"IGNORED"})),
+        event(serde_json::json!({"type":"exited_review_mode","review_output":review.clone()})),
+        item(serde_json::json!({"type":"AgentMessage","id":"1",
+            "content":[{"type":"Text","text":"IGNORED"}]})),
+        item(serde_json::json!({"type":"HookPrompt","id":"2",
+            "fragments":[{"text":"IGNORED","hookRunId":"h"}]})),
+        item(serde_json::json!({"type":"Plan","id":"3","text":"IGNORED"})),
+        item(serde_json::json!({"type":"Reasoning","id":"4","summary_text":["IGNORED"]})),
+        item(
+            serde_json::json!({"type":"FunctionCallOutput","id":"5","name":"ask","output":"IGNORED"}),
+        ),
+        item(serde_json::json!({"type":"ExitedReviewMode","id":"6","review_output":review})),
+        event(
+            serde_json::json!({"type":"task_complete","turn_id":"turn-1",
+            "last_agent_message":"answer"}),
+        ),
+    ];
+    let rows = parse(Harness::Codex, &[&json_lines(&lines)], &owner());
+    assert_eq!(
+        summary(&rows),
+        vec![pair("human", "question"), pair("final", "answer")]
+    );
+}
+
+#[test]
+fn a_paginated_codex_turn_that_never_ended_keeps_its_last_text() {
+    let event = |payload: Value| serde_json::json!({"timestamp":"2026-12-06T08:00:00.000Z","type":"event_msg","payload":payload});
+    let lines = [
+        serde_json::json!({"type":"session_meta","payload":{"id":"t1","history_mode":"paginated"}}),
+        event(serde_json::json!({"type":"task_started","turn_id":"turn-1"})),
+        event(
+            serde_json::json!({"type":"item_completed","item":{"type":"UserMessage",
+            "content":[{"type":"text","text":"question"}]}}),
+        ),
+        event(
+            serde_json::json!({"type":"item_completed","item":{"type":"AgentMessage",
+            "phase":"commentary","content":[{"type":"Text","text":"last words"}]}}),
+        ),
+    ];
+    let mut stopped = owner();
+    stopped.last_turn = LastTurn::Store;
+    let rows = parse(Harness::Codex, &[&json_lines(&lines)], &stopped);
+    assert_eq!(
+        summary(&rows),
+        vec![pair("human", "question"), pair("final", "last words")]
+    );
+    assert_eq!(rows[1].incomplete, Some(true));
 }
