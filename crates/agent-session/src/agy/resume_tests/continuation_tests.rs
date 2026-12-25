@@ -46,6 +46,12 @@ end_failed_turn() {
 late_call() {
   update '"sessionUpdate":"tool_call_update","toolCallId":"late-1","kind":"execute","status":"in_progress"'
 }
+# Deliver the withheld clear answer before this step of a reload is answered.
+deliver_clear_answer() {
+  [ -e "answer-during-$1" ] || return 0
+  : > clear-answer-release
+  while [ ! -e clear-answer-sent ]; do sleep 0.025; done
+}
 gate() {
   : > "$1-entered"
   tries=120
@@ -110,6 +116,7 @@ while IFS= read -r line; do
           [ -e clear-answer-release ] || exit 14
           printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s",%s}}\n' \
             "$id" "1d1add9f-bb28-4eca-8400-77337751c5f1" "$modes"
+          : > clear-answer-sent
         ) &
       else
         if [ "$news" -gt 1 ]; then
@@ -121,6 +128,7 @@ while IFS= read -r line; do
         response '"sessionId":"'"$sid"'",'"$modes"
       fi ;;
     session/set_mode)
+      if [ "$closed" = yes ]; then deliver_clear_answer mode; fi
       response ''
       update '"sessionUpdate":"current_mode_update","currentModeId":"default"'
       # The new worker is loaded, and the old one still runs.
@@ -131,12 +139,20 @@ while IFS= read -r line; do
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
       if [ -e hold-reload ]; then gate reload; fi
       if [ -e exit-on-close ]; then exit 15; fi
+      deliver_clear_answer close
       if [ -e late-on-close ]; then late_call; fi
       if [ -n "$worker" ] && [ ! -e worker-lingers ]; then kill -9 "$worker"; worker=; fi
       closed=yes
       response '' ;;
     session/load)
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
+      if [ -e load-fails ]; then
+        # One failed load. A repeated close reports no late call again.
+        rm load-fails late-on-close
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"synthetic"}}\n' "$id"
+        continue
+      fi
+      deliver_clear_answer load
       start_idle_worker
       update '"sessionUpdate":"tool_call_update","toolCallId":"command-1","status":"completed","rawOutput":{"exit_code":0}'
       response "$modes" ;;
@@ -983,6 +999,103 @@ fn a_refused_clears_late_answer_during_the_renewal_wait_does_not_close_the_bridg
             ("turn_completed".into(), None),
         ]
     );
+    wait_for_admission(&h, Readiness::Idle);
+}
+
+/// A login is renewed after a refused clear, and the withheld `session/new`
+/// answer arrives while the next send reloads for it. Every read loop of the
+/// reload must drop that answer (#4934).
+fn a_send_whose_reload_receives_a_refused_clears_answer(during: &str) {
+    let during = format!("answer-during-{during}");
+    let h = start(
+        &["launch-completes", "quoted-answer", "clear-gated", &during],
+        None,
+    );
+    assert_eq!(prompt_frames_after_turn(&h).len(), 1);
+    let refused =
+        crate::agy::clear::clear(&h.context, &record(&h), crate::agy::CLEAR_TIMEOUT).unwrap_err();
+    assert_eq!(refused.code(), "agy-clear-unavailable");
+    renew_login(&h);
+    let sent = send_tests::send(&h, ID, "next guarded send", &[]);
+    assert!(h.root.join("clear-answer-sent").exists());
+    assert_eq!(sent.err().map(|error| error.code().to_owned()), None);
+    let frames = prompt_frames_after_turn(&h);
+    assert_eq!(frames.len(), 2, "the launch and the send");
+    assert_eq!(
+        frames[1]["params"]["sessionId"],
+        frames[0]["params"]["sessionId"]
+    );
+}
+
+#[test]
+fn a_refused_clears_answer_during_the_reload_close_does_not_close_input() {
+    a_send_whose_reload_receives_a_refused_clears_answer("close");
+}
+
+#[test]
+fn a_refused_clears_answer_during_the_reload_load_does_not_close_input() {
+    a_send_whose_reload_receives_a_refused_clears_answer("load");
+}
+
+#[test]
+fn a_refused_clears_answer_during_the_reload_options_does_not_close_input() {
+    a_send_whose_reload_receives_a_refused_clears_answer("mode");
+}
+
+/// The clear's reload closes the old worker, which reports a late call, and
+/// then fails. The late call is lost with the reload, so no later prompt may
+/// run beside the old worker's command.
+#[test]
+fn a_clear_whose_reload_fails_keeps_input_closed() {
+    let h = start(
+        &[
+            "late-on-close",
+            "live-command",
+            "worker-lingers",
+            "load-fails",
+        ],
+        None,
+    );
+    h.wait_file("command-ticks");
+    wait_recovery_ended(&h);
+    renew_login(&h);
+    let refused =
+        crate::agy::clear::clear(&h.context, &record(&h), crate::agy::CLEAR_TIMEOUT).unwrap_err();
+    assert_eq!(refused.code(), "agy-clear-unavailable");
+    let sent = send_tests::send(&h, ID, "next guarded send", &[]);
+    assert_eq!(prompts(&h).len(), 1, "a prompt ran beside the old command");
+    assert!(sent.is_err());
+    assert_eq!(readiness(&h.context, &record(&h)), Readiness::Unobservable);
+}
+
+/// A shell can reserve the idle bridge while a clear reloads. That refusal
+/// ends with the shell, so the clear is busy and can wait for idle.
+#[test]
+fn a_shell_reservation_during_the_reload_refuses_the_clear_as_busy() {
+    let h = start(&["launch-completes", "hold-reload"], None);
+    assert_eq!(prompt_frames_after_turn(&h).len(), 1);
+    renew_login(&h);
+    let current = record(&h);
+    let refused = std::thread::scope(|scope| {
+        let clear = scope.spawn(|| {
+            crate::agy::clear::clear(&h.context, &current, crate::agy::CLEAR_TIMEOUT).unwrap_err()
+        });
+        h.wait_file("reload-entered");
+        let workspace = fs::File::open(&current.cwd).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let reservation = runtime
+            .block_on(crate::agy::shell::reserve(&h.context, &current, &workspace))
+            .unwrap();
+        assert!(reservation.is_some());
+        h.touch("reload-release");
+        let refused = clear.join().unwrap();
+        drop(reservation);
+        refused
+    });
+    assert_eq!(refused.code(), "conversation-session-not-idle");
     wait_for_admission(&h, Readiness::Idle);
 }
 

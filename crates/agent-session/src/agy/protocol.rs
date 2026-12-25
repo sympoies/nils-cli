@@ -195,9 +195,22 @@ pub(super) async fn resume(
     if initialize["agentCapabilities"]["loadSession"] != true {
         return Err(super::resume_unsupported());
     }
-    load(input, output, policy, cwd, conversation, model, capture).await
+    // No clear ran on a new connection, so nothing is abandoned yet.
+    let mut clear_state = ClearState::default();
+    load(
+        input,
+        output,
+        policy,
+        cwd,
+        conversation,
+        model,
+        capture,
+        &mut clear_state,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn load(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
@@ -206,6 +219,7 @@ async fn load(
     conversation: &str,
     model: Option<&str>,
     capture: &Capture,
+    clear_state: &mut ClearState,
 ) -> Result<Session, CliError> {
     write_request(
         input,
@@ -221,6 +235,11 @@ async fn load(
     };
     let loaded = loop {
         let mut message = provider_frame(output).await?.message;
+        if clear_state.abandons(&message, &[conversation]) {
+            // A login reload can meet the late frames of a refused clear.
+            clear_state.handle_late_answer(&message, &[conversation]);
+            continue;
+        }
         if message.get("method").is_some() {
             if other(&message["params"]) {
                 return Err(super::resume::conversation_mismatch());
@@ -251,7 +270,7 @@ async fn load(
         model,
         capture,
         &SETUP_EXCHANGE,
-        None,
+        Some(clear_state),
         conversation,
     )
     .await
@@ -259,11 +278,10 @@ async fn load(
 
 /// Apply the configured model and the `default` mode to a new or loaded
 /// conversation. agy does not persist the mode, so a load applies it again.
-/// [`OptionExchange`] carries the request ids the exchange uses. A clear
-/// attempt also passes its [`ClearState`] and the conversation the bridge
-/// serves until the attempt switches (#4934): the option loops drop the
-/// abandoned frames those record, through the same late-answer handling the
-/// wait and drain loops use.
+/// [`OptionExchange`] carries the request ids the exchange uses. A load and a
+/// clear attempt also pass the [`ClearState`] and the conversation the bridge
+/// serves meanwhile (#4934): the option loops drop the abandoned frames those
+/// record, through the same late-answer handling the wait and drain loops use.
 #[allow(clippy::too_many_arguments)]
 async fn apply_session_options(
     input: &mut (impl AsyncWrite + Unpin),
@@ -893,7 +911,7 @@ async fn ready_worker(
     let mut result = Ok(());
     if turns.idle() {
         result = login
-            .prepare(input, frames, conversation, policy, capture)
+            .prepare(input, frames, conversation, policy, capture, clear_state)
             .await
             .map(|late| {
                 if let Some(late) = late {
@@ -903,7 +921,7 @@ async fn ready_worker(
     }
     if result.is_ok() && turns.needs_worker() {
         let replaced = login
-            .replace(input, frames, conversation, policy, capture)
+            .replace(input, frames, conversation, policy, capture, clear_state)
             .await;
         result = match replaced {
             Ok(late) => {
@@ -1408,7 +1426,7 @@ async fn run_clear(
     if let Some(login) = login {
         let current = conversation.get();
         match login
-            .prepare(input, frames, &current, policy, capture)
+            .prepare(input, frames, &current, policy, capture, state)
             .await
         {
             // The reload's result reaches the tracker exactly as on the send
@@ -1416,17 +1434,25 @@ async fn run_clear(
             // that worker is proved to have ended.
             Ok(Some(late)) => turns.worker_reloaded(late),
             Ok(None) => {}
-            Err(error) => return Err(refusal_for(&error)),
+            Err(error) => {
+                let refusal = refusal_for(&error);
+                if refusal != ClearRefusal::LoginExpired {
+                    // As on the send path: a failed reload loses the late
+                    // calls it received, so idle is no longer proved.
+                    turns.close();
+                }
+                return Err(refusal);
+            }
         }
     }
     // The reload can meet the old worker's late calls: as every send
     // requires, the switch must not start until the tracker settles the
-    // worker.
+    // worker. A shell can also have reserved the bridge meanwhile.
     if !turns.idle() {
-        return Err(if turns.needs_worker() {
-            ClearRefusal::Busy
-        } else {
+        return Err(if turns.closed() {
             ClearRefusal::Unavailable
+        } else {
+            ClearRefusal::Busy
         });
     }
     // The attempt's own request-id block, so a retry never reuses the ids of

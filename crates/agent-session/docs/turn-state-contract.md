@@ -303,7 +303,9 @@ before deciding whether to send any further input. `rebind` covers Codex and
 Claude Code only. The two agy refusal codes mark different states:
 `agy-clear-unavailable` means the bridge refused before switching, the
 recorded conversation is unchanged, and a refused attempt's late frames are
-dropped, so a retry is safe.
+dropped, so a retry is safe. The exception is a failed login reload before the
+switch: the bridge can no longer prove idle, so it closes input and refuses
+every retry and send until a stop and `agent-session resume`.
 
 `agy-clear-unconfirmed` means the bridge may have switched while the record
 still names the old conversation. A retried agy clear confirms only when the

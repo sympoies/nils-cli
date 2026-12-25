@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
 use super::{
-    Capture, FrameReader, Policy, handle_provider_message, invalid_frame, load, provider_frame,
-    provider_unavailable, write_request,
+    Capture, ClearState, FrameReader, Policy, handle_provider_message, invalid_frame, load,
+    provider_frame, provider_unavailable, write_request,
 };
 use crate::agy::turn::OPEN_TOOL_LIMIT;
 use crate::agy::{account, config, old_worker::OldWorker};
@@ -97,14 +97,23 @@ impl<'a> Login<'a> {
         conversation: &str,
         policy: &Policy,
         capture: &Capture,
+        clear_state: &mut ClearState,
     ) -> Result<Option<LateTools>, CliError> {
         let current = self.usable_expiry().ok_or_else(expired)?;
         if current == self.loaded {
             return Ok(None);
         }
-        self.reload(current, input, frames, conversation, policy, capture)
-            .await
-            .map(Some)
+        self.reload(
+            current,
+            input,
+            frames,
+            conversation,
+            policy,
+            capture,
+            clear_state,
+        )
+        .await
+        .map(Some)
     }
 
     /// Load the worker that replaces one whose login expired while it still
@@ -119,6 +128,7 @@ impl<'a> Login<'a> {
         conversation: &str,
         policy: &Policy,
         capture: &Capture,
+        clear_state: &mut ClearState,
     ) -> Result<LateTools, CliError> {
         // An earlier attempt can have loaded the new worker already.
         let newer = match self.old {
@@ -137,7 +147,15 @@ impl<'a> Login<'a> {
             .and_then(OldWorker::capture)
             .ok_or_else(unsettled)?;
         let late = self
-            .exchange(newer, input, frames, conversation, policy, capture)
+            .exchange(
+                newer,
+                input,
+                frames,
+                conversation,
+                policy,
+                capture,
+                clear_state,
+            )
             .await?;
         self.old = Some(Some(old));
         Ok(late)
@@ -158,6 +176,7 @@ impl<'a> Login<'a> {
 
     /// Replace a worker that reported no open work. Late tool calls show that
     /// it still had some, so it must first be proved to have ended.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn reload(
         &mut self,
         current: Timestamp,
@@ -166,10 +185,19 @@ impl<'a> Login<'a> {
         conversation: &str,
         policy: &Policy,
         capture: &Capture,
+        clear_state: &mut ClearState,
     ) -> Result<LateTools, CliError> {
         let old = self.front.and_then(OldWorker::capture);
         let late = self
-            .exchange(current, input, frames, conversation, policy, capture)
+            .exchange(
+                current,
+                input,
+                frames,
+                conversation,
+                policy,
+                capture,
+                clear_state,
+            )
             .await?;
         if !late.is_empty() {
             self.old = Some(old);
@@ -179,6 +207,7 @@ impl<'a> Login<'a> {
 
     /// agy 1.6.2 --process-per-session runs session/load in a new worker
     /// after session/close. The ACP front process and its binding stay live.
+    #[allow(clippy::too_many_arguments)]
     async fn exchange(
         &mut self,
         current: Timestamp,
@@ -187,6 +216,7 @@ impl<'a> Login<'a> {
         conversation: &str,
         policy: &Policy,
         capture: &Capture,
+        clear_state: &mut ClearState,
     ) -> Result<LateTools, CliError> {
         // A new worker can discover workspace customizations added by
         // earlier turns. Repeat launch admission before closing the old one.
@@ -195,7 +225,15 @@ impl<'a> Login<'a> {
             return Err(invalid_frame());
         }
         let late = tokio::time::timeout(crate::agy::RELOAD_TIMEOUT, async {
-            let late = close(input, &mut frames.output, conversation, policy, capture).await?;
+            let late = close(
+                input,
+                &mut frames.output,
+                conversation,
+                policy,
+                capture,
+                clear_state,
+            )
+            .await?;
             load(
                 input,
                 &mut frames.output,
@@ -204,6 +242,7 @@ impl<'a> Login<'a> {
                 conversation,
                 self.model,
                 capture,
+                clear_state,
             )
             .await?;
             Ok::<_, CliError>(late)
@@ -223,6 +262,7 @@ async fn close(
     conversation: &str,
     policy: &Policy,
     capture: &Capture,
+    clear_state: &mut ClearState,
 ) -> Result<LateTools, CliError> {
     const REQUEST: u64 = 6;
     let params = json!({"sessionId":conversation});
@@ -230,6 +270,11 @@ async fn close(
     let mut late = LateTools::new();
     loop {
         let message = provider_frame(output).await?.message;
+        if clear_state.abandons(&message, &[conversation]) {
+            // The late frames of a refused clear are not this worker's.
+            clear_state.handle_late_answer(&message, &[conversation]);
+            continue;
+        }
         if message.get("method").is_some() {
             late.extend(tool_update(&message, conversation)?);
             if late.len() > OPEN_TOOL_LIMIT {

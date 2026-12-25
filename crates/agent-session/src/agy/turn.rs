@@ -712,6 +712,13 @@ impl<'a> Turns<'a> {
             .is_ok_and(|view| *view == View::NeedsWorker)
     }
 
+    pub(super) fn closed(&self) -> bool {
+        self.tracker
+            .view
+            .lock()
+            .map_or(true, |view| *view == View::Closed)
+    }
+
     pub(super) fn approval_turn(&self) -> Option<u64> {
         let turn = self.tracker.active.as_ref()?;
         (turn.interrupt.is_none()

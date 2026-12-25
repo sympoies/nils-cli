@@ -123,7 +123,15 @@ pub(super) async fn resume(
 
     let mut interrupted = false;
     let late = {
-        let setup = login.reload(expiry, input, frames, conversation, policy, capture);
+        let setup = login.reload(
+            expiry,
+            input,
+            frames,
+            conversation,
+            policy,
+            capture,
+            clear_state,
+        );
         tokio::pin!(setup);
         loop {
             tokio::select! {

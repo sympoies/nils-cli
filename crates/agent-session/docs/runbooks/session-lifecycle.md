@@ -406,7 +406,9 @@ agy starts a fresh conversation on the live ACP bridge connection (a second
   and Claude Code only.
 - The agy refusal codes mark different states: `agy-clear-unavailable` means
   the bridge refused before switching, the record is unchanged and a refused
-  attempt's late frames are dropped, so a retry is safe;
+  attempt's late frames are dropped, so a retry is safe. The exception is a
+  failed login reload before the switch: it closes input, every retry and
+  send is refused, and the recovery below applies.
   `agy-clear-unconfirmed` means the bridge may have switched while the record
   still names the old conversation. A retried `clear` confirms only when the
   bridge had not switched; a persistent `conversation-state-changed` refusal

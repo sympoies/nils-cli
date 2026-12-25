@@ -25,8 +25,10 @@
   re-arms on the new conversation; review regressions cover a slow
   session/new under a short --wait-idle and a refused attempt's whole set of
   late frames (its answer, its option answers and updates for the
-  conversation it created) dropped before a later prompt and a retried clear;
-  local-fast entrypoint green
+  conversation it created) dropped before a later prompt and a retried clear
+- continuation_tests cover the login recovery: a clear refuses while the worker
+  it reloaded has not ended, a failed reload closes input, and a refused
+  clear's late answer closes input neither in the renewal wait nor in the reload
 
 ### Links
 
