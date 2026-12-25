@@ -112,6 +112,18 @@ fn fetch(config: &Config, delivery: &Value) -> Option<Value> {
         .send()
         .ok()?;
     if response.status().as_u16() == 404 {
+        // A current relay answers a gone recipient with message-not-found;
+        // an older relay answers the unknown route with route-not-found.
+        // Only the missing route stays unsupported. The body read keeps the
+        // same bound as the success path and no relay text is kept.
+        let mut body = Vec::new();
+        if response.take(8193).read_to_end(&mut body).is_ok()
+            && body.len() <= 8192
+            && let Ok(result) = serde_json::from_slice::<Value>(&body)
+            && result.pointer("/error/code").and_then(Value::as_str) == Some("message-not-found")
+        {
+            return Some(unavailable("wake-status-unavailable"));
+        }
         return Some(unavailable("wake-status-unsupported"));
     }
     if !response.status().is_success() {
@@ -131,3 +143,7 @@ fn fetch(config: &Config, delivery: &Value) -> Option<Value> {
     }
     checked(&result["wake"])
 }
+
+#[cfg(test)]
+#[path = "remote_wake_status_tests.rs"]
+mod tests;
