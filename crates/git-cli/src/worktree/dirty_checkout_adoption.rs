@@ -722,16 +722,7 @@ fn supervisor_parent_is_trusted() -> bool {
     let parent_metadata = fs::metadata(format!("/proc/{parent}/exe"));
 
     #[cfg(target_os = "macos")]
-    let parent_metadata = {
-        let mut bytes = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-        let length =
-            unsafe { libc::proc_pidpath(parent, bytes.as_mut_ptr().cast(), bytes.len() as u32) };
-        if length <= 0 {
-            return false;
-        }
-        bytes.truncate(length as usize);
-        fs::metadata(PathBuf::from(OsString::from_vec(bytes)))
-    };
+    let parent_metadata = super::running_executable::of_process(parent).and_then(fs::metadata);
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let parent_metadata: io::Result<Metadata> = Err(io::Error::new(
@@ -1494,7 +1485,7 @@ fn prune_stale_private_test_worker_staging(directory: &Path) {
 }
 
 fn snapshot_worker_executable() -> Result<SnapshotWorkerExecutable> {
-    let current = env::current_exe()
+    let current = super::running_executable::current()
         .and_then(fs::canonicalize)
         .context("dirty snapshot worker executable could not be resolved")?;
     let candidate = if current.file_name() == Some(OsStr::new("git-cli")) {
