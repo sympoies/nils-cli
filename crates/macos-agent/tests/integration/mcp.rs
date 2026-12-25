@@ -473,17 +473,32 @@ fn cancellation_is_forwarded_while_a_request_is_in_flight() {
     let harness = common::MacosAgentHarness::new();
     let cwd = TempDir::new().expect("cwd");
     let fake = cwd.path().join("peekaboo");
+    // The fake replies `cancelled:true` only after reading a forwarded
+    // notifications/cancelled frame, ignoring any other frame while it waits;
+    // its 10 s read timeout sits far above any slow-host start or forwarding
+    // delay (the CI flakes measured ~1.3 s total process runs) and far below
+    // the 120 s production response deadline. `cancelled:false` can therefore
+    // only mean the cancellation was never forwarded while the request was in
+    // flight (#5256).
     fs::write(
         &fake,
         r#"#!/bin/bash
 while IFS= read -r line; do
   case "$line" in
     *'"id":1'*)
-      if IFS= read -r -t 1 cancellation; then
-        printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"cancelled":true}}'
-      else
-        printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"cancelled":false}}'
-      fi
+      cancelled=false
+      while IFS= read -r -t 10 next; do
+        case "$next" in
+          *'"method":"notifications/cancelled"'*)
+            cancelled=true
+            break
+            ;;
+          *'"id":2'*)
+            printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":null}'
+            ;;
+        esac
+      done
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"cancelled\":$cancelled}}"
       ;;
     *'"id":2'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":null}' ;;
   esac
@@ -500,7 +515,6 @@ done
             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\",\"params\":{}}\n",
         ));
-    let started = Instant::now();
     let out = harness.run_with_options(
         cwd.path(),
         &[
@@ -511,11 +525,17 @@ done
         options,
     );
     assert_eq!(out.code, 0, "{}", out.stderr_text());
-    assert!(started.elapsed() < Duration::from_millis(800));
-    let first: serde_json::Value =
-        serde_json::from_str(out.stdout_text().lines().next().expect("response"))
-            .expect("response JSON");
-    assert_eq!(first["result"]["cancelled"], true);
+    // No wall-clock bound on the complete process run: process start time
+    // measures host load, not forwarding behavior. The response below is the
+    // forwarding proof (#5256). Match it by id: a session whose cancellation
+    // was never forwarded still answers the shutdown first.
+    let response = out
+        .stdout_text()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("response JSON"))
+        .find(|value| value["id"] == serde_json::json!(1))
+        .expect("response for the in-flight request");
+    assert_eq!(response["result"]["cancelled"], true);
 }
 
 #[test]
