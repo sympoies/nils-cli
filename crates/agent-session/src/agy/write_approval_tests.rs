@@ -352,7 +352,10 @@ fn only_the_owning_session_can_write_to_its_private_tmp() {
     h.start_idle(ID);
     let workspace = h.root.join("workspace");
     fs::create_dir(&workspace).unwrap();
-    let tmp = h.home().join("agent-home/tmp").join(ID);
+    let tmp = h
+        .home()
+        .join("agent-home/tmp")
+        .join(crate::runtime_environment::session_tmp::dir_name(ID));
     assert!(tmp.is_dir());
     let _tmp = nils_test_support::EnvGuard::set(&h.lock, "TMPDIR", tmp.to_str().unwrap());
     let request = write_request(&inside(&tmp, "scratch.txt"));
