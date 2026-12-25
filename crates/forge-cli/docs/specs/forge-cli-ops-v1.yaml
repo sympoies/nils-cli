@@ -446,6 +446,21 @@ operations:
     output:
       data: { provider: github, repository: string, run_id: integer, pr: integer, run_head_sha: string, current_head: string, prior_status: string, status: string, conclusion: nullable<string>, outcome: "enum<cancelled|completed|pending|already_completed>", cancel_requested: bool, receipt_error: nullable<string>, url: string, reason: "optional<string>", comment_url: "optional<string>", comment_error: "optional<string>" }
 
+  - id: run.start-job
+    schema_version: cli.forge-cli.run.start-job.v1
+    summary: Start one manual job of one existing GitLab pipeline at the expected commit.
+    inputs:
+      - { name: pipeline-id, type: positive-integer, required: true }
+      - { name: --job-name, type: string, optional: true, notes: "exact name; exactly one of --job-name and --job" }
+      - { name: --job, type: positive-integer, optional: true }
+      - { name: --expected-head, type: full-sha, optional: true, notes: "required unless --dry-run" }
+    validations: []
+    backends:
+      gitlab:
+        - { program: glab, argv: [api, --method, POST, --hostname, <host>, "projects/<project>/jobs/<job-id>/play", --include], notes: "Reads the pipeline, every page of its jobs and the job's deployment, then reads the job again right before one start request. The request is never repeated: a 4xx answer other than 408 is a refusal; any other failure or unreadable answer is unknown and settled by one job read." }
+    output:
+      data: { provider: gitlab, host: string, project: string, pipeline_id: integer, ref: string, head_sha: string, job_id: integer, job_name: string, environment: nullable<string>, environment_status: "enum<named|none|unavailable>", prior_status: string, outcome: "enum<started|observed>", started_job_id: nullable<integer>, status: string, url: string, start_error: nullable<string>, receipt_error: nullable<string> }
+
   - id: workflow.dispatch
     schema_version: cli.forge-cli.workflow.dispatch.v1
     summary: Dispatch a GitHub workflow with literal string inputs and explicit ref.

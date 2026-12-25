@@ -186,6 +186,7 @@ pub fn run(
         RunCommand::Rerun(args) => args,
         RunCommand::Approve(args) => return super::run_approve::run(global, args, format),
         RunCommand::Cancel(args) => return super::run_cancel::run(global, args, format),
+        RunCommand::StartJob(args) => return super::run_start_job::run(global, args, format),
     };
     let ctx = write::target(global, OP)?;
     if args.run_id == 0 || args.job == Some(0) {

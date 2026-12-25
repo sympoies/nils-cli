@@ -191,5 +191,4 @@ bullet — is refused by `devlog check` before it can merge or fold.
 
 <!-- devlog-pending-index -->
 
-- [2026-12-24-issue-5135-crew-host-list-shape](pending/2026-12-24-issue-5135-crew-host-list-shape.md)
-- [2026-12-24-issue-5151-serve-claude-limit-resets](pending/2026-12-24-issue-5151-serve-claude-limit-resets.md)
+- [2026-12-25-issue-5207-agy-quota-group-windows](pending/2026-12-25-issue-5207-agy-quota-group-windows.md)
