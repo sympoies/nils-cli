@@ -340,12 +340,16 @@ before the `archive import` of that host is approved and done.
   only. Without `serve`, schedule the command yourself.
 - The last turn of a running session is added when it has its answer. If the
   session stopped before that, the last text is stored with `incomplete: true`.
-- `--session` reads only the transcripts of one session. `--changed` skips
-  transcripts that have not changed since the last run with this option, which
-  `unchanged` counts. The other counts, such as `without_role`, are only about
-  the transcripts that the run reads. The daemon uses `--changed`. It always reads two transcripts that
-  hold the same rows without a mark, so that these rows stay unstored.
-  `--session` does not read the other transcript and stores such rows.
+- `--session` reads only the transcripts of the conversations that one session
+  ran, also one that it resumed from another session. The turns of such a
+  conversation belong to the first session. An id that is not known exits 65
+  with `session-not-found`.
+- `--changed` skips transcripts that have not changed since the last run with
+  this option, which `unchanged` counts. The daemon uses it. The other counts,
+  such as `without_role`, are only about the transcripts that the run reads.
+- `--changed` always reads two transcripts that hold the same rows without a
+  mark, so that these rows stay unstored. `--session` does not read the other
+  transcript and stores such rows.
 - A text of two roles stays held back in every run, once a run without
   `--session` has read both conversations.
 - Only one run is active on a host. Another one waits for `--wait` seconds

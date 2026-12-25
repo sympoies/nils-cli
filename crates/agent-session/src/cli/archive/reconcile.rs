@@ -32,11 +32,26 @@ pub struct Args {
 }
 
 pub(super) fn run(context: &CliContext, args: Args) -> Result<Value, CliError> {
+    if let Some(session) = &args.session {
+        crate::validate_id(session)?;
+    }
     let dir = context.state_dir.join("archive-reconcile");
     let _lock = lock(&dir, Duration::from_secs(args.wait))?;
     let mut failures = Vec::new();
     let mut notes = super::deleted::notes(context, &mut failures);
     let (owners, roots) = super::inventory(context, &mut notes, &mut failures);
+    if let Some(session) = &args.session
+        && !owners.names(session)
+        && !crate::session_dir(context, session)
+            .join("session.json")
+            .is_file()
+    {
+        return Err(CliError::data(
+            "session-not-found",
+            "no session, delete note or history entry has this id",
+            Some(json!({ "id": session })),
+        ));
+    }
     notes.retain(|note| {
         let session = args.session.as_ref();
         session.is_none_or(|session| note.session.id == *session)

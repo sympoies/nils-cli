@@ -10,6 +10,10 @@
 - A delete leaves a private note with the names of the conversations, so a later
   run still knows which role and session own the transcripts. A note is removed
   after 30 days, also while the periodic run is off.
+- `archive reconcile --session` reads the conversations that the session ran,
+  also one that it resumed from another session, and refuses an unknown id.
+  Before, both cases succeeded with no rows, and a delete note could go away
+  before its turns were stored.
 
 ### Why / context
 
