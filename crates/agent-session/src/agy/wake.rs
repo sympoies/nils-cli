@@ -120,14 +120,14 @@ pub(crate) fn attempt(
         .details()
         .is_some_and(|details| details["dispatched"] == json!(true));
     if written {
-        let _ = crate::coordination::mark_notification_unknown(
+        let _ = crate::coordination::mark_notification_unknown_with_detail(
             context,
             candidate,
-            if error.code() == "agy-no-provider-work" {
-                "agy-no-provider-work"
-            } else {
-                "submission-outcome-unknown"
+            match error.code() {
+                code @ ("agy-no-provider-work" | super::QUOTA_EXHAUSTED) => code,
+                _ => "submission-outcome-unknown",
             },
+            error.details().and_then(|d| d["resets_at"].as_str()),
         );
         return Outcome::Retained;
     }

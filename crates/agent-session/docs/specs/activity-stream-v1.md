@@ -323,3 +323,12 @@ activity projects `phase: unknown` with `diagnostic.reason: codex_runtime_stoppe
 The diagnostic is retained in stream and board projections. The projection does
 not change the journal, activity revision, or provider turn outcome. An exit
 alone does not establish successful completion or a provider usage-limit reason.
+
+### Stopped agy runtime
+
+The agy bridge is the only source of agy turn outcomes and ends with its
+runtime. If a turn is still open and lifecycle evidence records a successful
+`exit-observed` for the same runtime incarnation and generation, activity
+projects `phase: unknown` with `diagnostic.reason: agy_runtime_stopped`, no
+`current_turn`, and the open turn as `last_turn` with `outcome: failed`. The
+projection does not change the journal or the activity revision.

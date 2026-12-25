@@ -602,6 +602,7 @@ included in refusal output. Use `--format json` to consume `error.code` and
 | `agy-login-expired` | Renew the access-only login before sending. The bridge wrote no prompt. |
 | `agy-worker-unsettled` | The worker whose login expired is not proved to have ended with its commands. The refusal precedes the claim (`safe_to_retry: true`): no prompt was written and the key stays free. The state clears when the old worker has exited and its commands have ended; the next send checks this. If it persists, stop and resume the session. |
 | `agy-no-provider-work` | The ACP turn ended without agent work, including an executor login error alone. The key stays consumed. Inspect the recipient before requesting another turn. |
+| `agy-quota-exhausted` | The ACP turn had only a quota error. `details.resets_at` is the RFC 3339 reset time, or null when agy names none. The key stays consumed and nothing is sent again automatically. |
 | `send-native-unconfirmed` | Native dispatch or subsequent exact-input confirmation is uncertain; the key is retained. |
 | `send-submit-stuck` | Text remains after at most two guarded Enter presses; the claim is retained. |
 | `send-submit-unconfirmed` | Pane observations cannot prove submission; the claim is retained. |
