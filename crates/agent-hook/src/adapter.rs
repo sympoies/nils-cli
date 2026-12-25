@@ -63,7 +63,13 @@ pub(crate) fn project_private_activity_hook(
     }
     let mut metadata = json!({
         "hook_event_name": if request.event == "SessionStart" { "SessionStart" } else { "ModelSettings" },
-        "session_id": projected_provider_id(runtime_id, request.product, "session", session),
+        // The helper binds the conversation of a `/resume` typed in the provider,
+        // so it needs the identity itself. Every other event sends the digest.
+        "session_id": if ready_source == Some("resume") {
+            session.to_string()
+        } else {
+            projected_provider_id(runtime_id, request.product, "session", session)
+        },
     });
     if let Some(source) = ready_source {
         metadata["source"] = json!(source);

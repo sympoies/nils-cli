@@ -143,15 +143,27 @@ Only an owned `clear`, `restart`, or `resume` on the same managed session id
 appends a link, as does a Claude `/clear` typed in the provider UI: a
 `SessionStart` hook with `source` `clear` from the session's own live runtime,
 which keeps the runtime identity and binds a new provider conversation, appends
-the same `clear` link as `agent-session clear`. Fresh records, provider
+the same `clear` link as `agent-session clear`. A Claude `/resume` typed in the
+provider UI does too: its `SessionStart` hook has `source` `resume` and names
+another conversation than the bound one. A `source` `resume` start that names
+the bound conversation is a relaunch and adds no link. Fresh records, provider
 imports, and adopted external conversations begin without links. Any other
 native provider observation of a new conversation, and an explicit `rebind`,
 does not mint continuity. A no-op resume adds nothing; a failed
 relaunch that restores the previous record also restores its prior chain.
 
-`clear` changes the provider conversation; `restart` and `resume` preserve it
-while replacing the runtime incarnation. Links persist in the session record,
-oldest first, retaining at most the last 16.
+`clear` means "same runtime, another conversation", from `/clear`, `/new`, or
+`/resume`; `restart` and `resume` preserve the conversation while replacing the
+runtime incarnation. Links persist in the session record, oldest first,
+retaining at most the last 16.
+
+A chain never enters one conversation twice, because the relay refuses that.
+A switch to a conversation that is already in the chain drops every link up to
+the last visit of that conversation, in the same write that adds the new link.
+For example, A to B by `/clear` and back to A by `/resume` keeps only the link
+from B to A. A relay that last read the chain in a dropped part can no longer
+connect its grant, so several switches without a relay read in between can need
+ownership recovery.
 
 Each link's `from_*` equals the previous link's `to_*`. The `at_epoch` value
 is an integer from 0 through 9007199254740991 (JavaScript's
@@ -166,6 +178,11 @@ account data.
 Stopped/unknown sessions and malformed or endpoint-mismatched chains omit it.
 An unproven transition breaks retained continuity; a later owned operation can
 begin a new suffix but cannot bridge that gap.
+
+If another live managed session is bound to the conversation that a `/resume`
+opened, no link is added and neither binding changes. The session view shows
+the conflict as `conversation_switch`; see
+[Serve observation v1](serve-observation-v1.md#health-and-session-projections).
 
 This field supplies evidence, not authority. The relay consumes its configured
 machine's authenticated snapshot, validates the chain back to an existing

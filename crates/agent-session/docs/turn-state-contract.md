@@ -260,11 +260,35 @@ private recovery evidence before invoking the helper, so helper failures do not
 lose the identity. It never enters public hook output
 or the activity journal. Compaction and foreign-runtime receipts are excluded.
 
+A Claude `/resume` in the running provider also changes the conversation. The
+paired hook sends the conversation identity of `SessionStart` with `source:
+"resume"` on the same private helper input. The identity of a relaunch equals
+the binding and only reports readiness. Another identity rebinds the session,
+with the exceptions below. The switch is recorded before the helper scans other
+sessions or waits for the record lock, so it stays visible when `agent-hook`
+stops a slow helper.
+
+- The hook comes from a Claude process outside the managed pane's terminal
+  session, such as `claude --resume` in a tool call. It is ignored. Claude names
+  its process in `CLAUDE_PID`.
+- `CLAUDE_PID` or the pane identity is unknown, the hook sent only a digest of
+  the identity, or another live managed session is bound to the conversation.
+  The binding stays, and the
+  [session view](specs/serve-observation-v1.md#health-and-session-projections)
+  shows the switch as `conversation_switch`.
+
+Codex does not rebind on `/resume`. A prompt hook from the Codex process in the
+managed pane that names another thread is refused, and the session view shows
+the switch until a prompt uses the bound thread again. Codex runs each hook in
+its own terminal session, so the parent of that session's leader tells which
+Codex process it is. The app-server proxy refuses such a prompt itself and shows
+the same field.
+
 Recovery never chooses a thread by transcript recency. Codex requires an
 unambiguous loaded primary identity and live provider `idle` status under the
 turn-admission fence. A rejected manual-marker mismatch retains the live TUI
 thread candidate for this verification, even with two loaded primary threads.
-Claude requires a newly observed clear receipt and verified idle activity; a
+Claude requires a newly observed clear or resume receipt and verified idle activity; a
 matching new idle projection can complete an interrupted record commit. A prior
 runtime receipt is ignored after resume. Recovery refuses a stale same-ID Claude
 receipt and does not infer missing native evidence from history.

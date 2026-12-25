@@ -294,8 +294,8 @@ mismatched nickname is `claude-account-broker-invalid-response`.
   switch reissued while idle applies synchronously. A stopped session retains the intent for its next
   explicit resume. Queued intents expose a path-free `next.blocking_reason`: `turn_busy`,
   `turn_needs_input`, `turn_starting`, `turn_state_unavailable`, `session_stopped`,
-  `session_status_unknown`, `self_restart_deferred`, `input_unacknowledged`, or
-  `background_tasks_running`. A daemon preflight refusal records the broker's
+  `session_status_unknown`, `self_restart_deferred`, `input_unacknowledged`,
+  `background_tasks_running`, or `conversation_switch_unfollowed`. A daemon preflight refusal records the broker's
   cause code there; a refused stop records its error code. The intent and revision remain queued for
   retry, and nothing relaunches until preflight and verified stop succeed.
 

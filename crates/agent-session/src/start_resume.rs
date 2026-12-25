@@ -347,6 +347,16 @@ pub(crate) fn has_matching_record(
     find_matching_sources(context, agent, id, None, false).map(|(matching, _)| !matching.is_empty())
 }
 
+/// Records other than `exclude` bound to conversation `id`, read without locks.
+pub(crate) fn other_records(
+    context: &CliContext,
+    agent: AgentKind,
+    id: &str,
+    exclude: &str,
+) -> Result<Vec<SessionRecord>, CliError> {
+    find_matching_sources(context, agent, id, Some(exclude), false).map(|(matching, _)| matching)
+}
+
 fn find_matching_sources(
     context: &CliContext,
     agent: AgentKind,

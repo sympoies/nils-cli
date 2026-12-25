@@ -159,3 +159,80 @@ fn provider_continuity_snapshot_rejects_only_the_seventeenth_valid_link() {
         assert_eq!(projection(&current, "running").unwrap().links.len(), 16);
     }
 }
+
+/// The chain rules of the relay reader: known kinds, connected links, no
+/// incarnation or conversation entered twice, and at most sixteen links.
+fn relay_accepts(record: &SessionRecord) -> bool {
+    let Some(proof) = projection(record, "running") else {
+        return false;
+    };
+    let mut incarnations = vec![proof.links[0].from_incarnation.clone()];
+    let mut conversations = vec![proof.links[0].from_conversation.clone()];
+    proof.links.len() <= 16
+        && proof.links.iter().all(|link| {
+            let runtime_changed = link.from_incarnation != link.to_incarnation;
+            let conversation_changed = link.from_conversation != link.to_conversation;
+            let entered_twice = (runtime_changed && incarnations.contains(&link.to_incarnation))
+                || (conversation_changed && conversations.contains(&link.to_conversation));
+            incarnations.push(link.to_incarnation.clone());
+            conversations.push(link.to_conversation.clone());
+            (runtime_changed || conversation_changed) && !entered_twice
+        })
+}
+
+/// Follow `steps` from `conversation-a` and return each link as `kind from to`.
+fn chain_after(steps: &[(Kind, &str, &str)]) -> Vec<String> {
+    let mut current = record("claude", "runtime-1", "conversation-a");
+    for (kind, incarnation, conversation) in steps {
+        let mut next = current.clone();
+        next.runtime.as_mut().unwrap().launch_id = (*incarnation).into();
+        next.provider_resume.as_mut().unwrap().session_id = (*conversation).into();
+        append(&current, &mut next, *kind);
+        assert!(relay_accepts(&next), "{kind:?} to {conversation}");
+        current = next;
+    }
+    let links = retained(&current).unwrap().links;
+    links
+        .iter()
+        .map(|link| {
+            let short = |id: &str| id.trim_start_matches("conversation-").to_string();
+            let (from, to) = (short(&link.from_conversation), short(&link.to_conversation));
+            format!("{:?} {from} {to}", link.kind).to_lowercase()
+        })
+        .collect()
+}
+
+#[test]
+fn a_switch_back_to_an_earlier_conversation_drops_the_links_that_lead_there() {
+    let clear = |to| (Kind::Clear, "runtime-1", to);
+    let back = [clear("conversation-b"), clear("conversation-a")];
+    assert_eq!(chain_after(&back), ["clear b a"]);
+
+    let restart = (Kind::Restart, "runtime-2", "conversation-a");
+    let restarted = [back[0], back[1], restart];
+    assert_eq!(chain_after(&restarted), ["clear b a", "restart a a"]);
+
+    let through_c = [
+        clear("conversation-b"),
+        clear("conversation-c"),
+        clear("conversation-b"),
+    ];
+    assert_eq!(chain_after(&through_c), ["clear c b"]);
+
+    // Links after the last visit of the conversation stay.
+    let later = [
+        clear("conversation-b"),
+        (Kind::Restart, "runtime-2", "conversation-b"),
+        (Kind::Clear, "runtime-2", "conversation-a"),
+    ];
+    assert_eq!(chain_after(&later), ["restart b b", "clear b a"]);
+}
+
+#[test]
+fn a_switch_to_a_new_conversation_drops_no_link() {
+    let steps = [
+        (Kind::Clear, "runtime-1", "conversation-b"),
+        (Kind::Clear, "runtime-1", "conversation-c"),
+    ];
+    assert_eq!(chain_after(&steps), ["clear a b", "clear b c"]);
+}

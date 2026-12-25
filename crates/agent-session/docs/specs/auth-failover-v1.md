@@ -75,6 +75,14 @@ If a candidate becomes ready before the deadline, the existing switch path
 can resume once. If not, the terminal state is `blocked_no_credential` with
 reason `credential_wait_deadline` and no resume.
 
+A Claude failover also refuses, before it selects an account and again before it
+stops the provider, when the relaunch would not open the conversation that the
+provider shows. The terminal state is `blocked_no_credential` with the code of
+the refused restart as the reason: `conversation-switch-unfollowed`,
+`resume-source-live` or `resume-source-unknown`. The session keeps running and
+stays quarantined. The user settles the conversation first, then switches the
+account by hand.
+
 For Claude, a terminal failover result does not end same-account recovery.
 Failover starts only after same-account recovery stopped for one of three reasons:
 `publication_deadline` (30 seconds, or 120 after an exact revocation),
