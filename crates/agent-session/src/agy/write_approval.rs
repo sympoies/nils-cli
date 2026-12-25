@@ -43,7 +43,8 @@ pub(super) fn check(params: &Value, roots: &[PathBuf]) -> Result<(), &'static st
 /// `write_file` and `{Path, Target, Replacement}` for `edit_file`, repeats it
 /// as `args`, and names the path again in `locations` and the diff `content`.
 /// For several edits in one call agy 1.6.2 sends `{Path, Edits}` with a list
-/// of `{Target, Replacement}`, and one diff per edit.
+/// of `{Target, Replacement}`, and one diff per edit. To append with
+/// `write_file`, agy 1.6.4 adds a boolean `Append` to the input (#5181).
 fn request_paths(call: &Value) -> Option<Vec<&str>> {
     let input = call["rawInput"].as_object()?;
     if call
@@ -57,7 +58,10 @@ fn request_paths(call: &Value) -> Option<Vec<&str>> {
         "edit" if call["name"] == "write_file" => {
             input.get("Content")?.is_string()
                 && input.get("Overwrite").is_none_or(Value::is_boolean)
-                && input.len() == 2 + usize::from(input.contains_key("Overwrite"))
+                && input.get("Append").is_none_or(Value::is_boolean)
+                && input.len()
+                    == 2 + usize::from(input.contains_key("Overwrite"))
+                        + usize::from(input.contains_key("Append"))
         }
         "edit" if call["name"] == "edit_file" => match input.get("Edits") {
             Some(edits) => {

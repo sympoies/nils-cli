@@ -6,6 +6,9 @@ use crate::cli::SpecialKey;
 use crate::coordination::auth_effects::UnknownOperation;
 use crate::delete_recovery::idle;
 
+mod continuation;
+#[cfg(test)]
+mod continuation_tests;
 pub(crate) mod report;
 mod verification;
 use verification::{Failure, Verification};
@@ -35,6 +38,10 @@ pub(crate) struct Receipt {
     pub unknown_operation_count: usize,
     pub untracked_effects: String,
     pub replayed: bool,
+    /// `submitted`, or `unknown` when a claimed send has no confirmed outcome.
+    /// Either value ends this operation's right to send another message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<String>,
 }
 
 pub(super) fn active(receipt: &Receipt) -> bool {
@@ -289,11 +296,14 @@ pub(crate) fn tick(
             unknown_operation_count: 0,
             untracked_effects: "unknown".into(),
             replayed: false,
+            continuation: None,
         });
     let watching_late_publication = receipt.state == "blocked"
         && same_runtime(&incident, &record)
-        && (receipt.last_reason.as_deref() == Some("publication_deadline")
-            || matches!(receipt.verification, Some(Verification::Failed(_))));
+        && (matches!(
+            receipt.last_reason.as_deref(),
+            Some("publication_deadline" | "capability_missing")
+        ) || matches!(receipt.verification, Some(Verification::Failed(_))));
     if !(active(&receipt) || watching_late_publication)
         || incident
             .failover
@@ -452,6 +462,7 @@ pub(crate) fn tick(
         }
     }
     save_receipt(context, &record, &mut store, index, &receipt)?;
+    let mut continue_in_place = false;
     if matches!(
         receipt.state.as_str(),
         "deferred_until_idle" | "stopping" | "stopped"
@@ -484,6 +495,8 @@ pub(crate) fn tick(
                     Ok(guard) => Some(guard),
                     Err(cause) => {
                         defer_until_idle(&mut receipt, &cause);
+                        continue_in_place =
+                            continuation::admit(context, &record, tmux, &mut receipt);
                         return Ok(());
                     }
                 }
@@ -550,6 +563,16 @@ pub(crate) fn tick(
             blocked(&mut receipt, cause.code());
         }
         save_receipt(context, &record, &mut store, index, &receipt)?;
+    }
+    if continue_in_place && let Some(lock) = record_lock.take() {
+        return continuation::submit(
+            context,
+            &record,
+            &incident.incident_id,
+            &receipt,
+            lock,
+            tmux,
+        );
     }
     drop(record_lock);
     if receipt.state == "awaiting_ready" {

@@ -549,10 +549,10 @@ A permission request of kind `edit`, `delete` or `move` is approved with the
 request's single `allow_once` option only when all of these hold:
 
 - `rawInput` has a string `Path`. For an `edit`, `write_file` also requires
-  string `Content` and permits boolean `Overwrite`, while `edit_file` requires
-  either string `Target` and string `Replacement`, or a non-empty `Edits`
-  list whose items have exactly those two strings. Other kinds use only
-  `Path`.
+  string `Content` and permits boolean `Overwrite` and `Append`, while
+  `edit_file` requires either string `Target` and string `Replacement`, or a
+  non-empty `Edits` list whose items have exactly those two strings. Other
+  kinds use only `Path`.
   Extra keys are refused. An `args` copy, if present, equals `rawInput`.
 - Each `content` item is a diff with a string `path` and `newText`.
   Optional `oldText` is a string or null.
@@ -575,17 +575,18 @@ Every rejection counts in `restricted_denial_count`. The audit row keeps the
 and paths are never recorded. Execute approvals keep the
 [command approval](#command-approval) rules.
 
-Observed with agy 1.5.32 in mode `plan`: the first turn writes its plan into
-agy's own state without a permission request. Once the plan is accepted, the
-`write_file` (`{Path, Content}`) and `edit_file` (`{Path, Target,
-Replacement}`) tools ask for kind `edit` with options `allow_once` and
-`reject_once`. For several edits in one `edit_file` call, agy 1.6.2 in mode
-`default` sends `{Path, Edits: [{Target, Replacement}]}`, one location and one
-`content` diff per edit. One path outside the roots refuses the whole call. agy
-offers no file delete or move tool; such work goes through `execute`. The
-resolution is checked when the request arrives. A link that a concurrent
-command creates afterwards is the same trust boundary as the `.agents/`
-snapshot below.
+Observed with agy 1.5.32 in mode `plan`: the first turn writes its plan
+into agy's own state without a permission request. Once the plan is
+accepted, the `write_file` (`{Path, Content}`) and `edit_file` (`{Path,
+Target, Replacement}`) tools ask for kind `edit` with options `allow_once`
+and `reject_once`. For several edits in one `edit_file` call, agy 1.6.2 in
+mode `default` sends `{Path, Edits: [{Target, Replacement}]}`, one
+location and one `content` diff per edit. To append with `write_file`, agy
+1.6.4 adds a boolean `Append` to `{Path, Content}` (#5181). One path
+outside the roots refuses the whole call. agy offers no file delete or
+move tool; such work goes through `execute`. The resolution is checked
+when the request arrives. A link that a concurrent command creates
+afterwards is the same trust boundary as the `.agents/` snapshot below.
 
 ### Other tools that can ask
 
@@ -599,7 +600,6 @@ says otherwise. The bridge approves only what the rules above accept.
 | `run_command` | yes, kind `execute` | [Command approval](#command-approval) |
 | `read_file` | outside the workspace, kind `read` | [Read approvals](#read-approvals) |
 | `write_file`, `edit_file` | yes, kind `edit` | [Write approvals](#write-approvals) |
-| `write_file` with `Append` | yes, kind `edit` | refused, `unexpected-input` ([#5181](https://github.com/sympoies/nils-cli/issues/5181)) |
 | `run_workflow` | yes, kind `other` | refused, `unexpected-input` |
 | `search_web`, `define_subagent`, `invoke_subagent`, `schedule` | no | none |
 | `ask_question` | no. It prints the question as text and its tool call stays `pending`. The turn had not ended after 55 seconds. | none ([#5182](https://github.com/sympoies/nils-cli/issues/5182)) |
@@ -728,10 +728,16 @@ Glance and capture read the metadata-only pane, with its bounded scrollback.
 [Serve history](serve-history-v1.md).
 
 Resume admits only a managed `agent-session resume` of a stopped
-interactive agy session; `start --agent agy --resume`, restart, clear and
-automatic resume stay refused. Resume loads the conversation the prior
-launch published, and only after it proves that launch's bridge and
-provider stopped. Resume stays same-host, with exact IDs throughout.
+interactive agy session; `start --agent agy --resume`, restart and
+automatic resume stay refused. In-place `clear` is admitted on runtimes
+that publish the `agy_clear_v1` capability: the bridge starts the new
+conversation with a second `session/new` on the live connection, each
+attempt under its own request-id block, and a failed attempt's late frames
+— its answers and the updates for the conversation it created — are
+dropped before the mode checks and the tracker. Resume loads the
+conversation the prior launch published, and only after it proves that
+launch's bridge and provider stopped. Resume stays same-host, with exact
+IDs throughout.
 
 The new bridge takes the
 [conversation lock](../../src/start_resume.rs) before it spawns the
@@ -803,5 +809,5 @@ with what the slice withholds because of them.
 | N5 Guarded send | 3, 5, 9 | Row 9 (writer lock not supported): the provider loses a second writer's turn, so the bridge loop is the only writer and a concurrent sender is refused busy. Row 5 (idle unknown): a turn opens only while the bridge proves idle. |
 | N6 Mailbox wake | 3, 5, 9, 10 | Row 10 (supported per call): each inbox read needs a fresh `allow_once` and there is no persistent allow over ACP. Rows 5 and 9: the wake defers while the recipient is busy or uncertain and rides the single-writer path. |
 | N7 Transcript read | 8 | Row 8 is supported for append-only persistence, row types, identity and offsets, but partial write and compaction are unobserved: projection that depends on them is withheld and incomplete tails stay outside the cursor. |
-| N8 Resume | 2, 6, 9 | Row 2 (load supported): admitted for a managed resume of a stopped session. Row 9 (writer lock not supported by agy): agent-session enforces a cross-process writer lock instead. Row 6 (mode not persisted): mode is re-applied after load. `start --agent agy --resume`, restart, clear and automatic resume stay withheld. |
+| N8 Resume | 2, 6, 9 | Row 2 (load supported): admitted for a managed resume of a stopped session. Row 9 (writer lock not supported by agy): agent-session enforces a cross-process writer lock instead. Row 6 (mode not persisted): mode is re-applied after load. `start --agent agy --resume`, restart and automatic resume stay withheld; in-place clear is admitted separately under the `agy_clear_v1` capability. |
 | N9 write-capable permission handling | 3, 6, 10 | Row 6 (mode not persisted) and row 10 (no persistent allow over ACP) still hold: the mode stays `default`, and each write is approved once, per request, under the [write approval](#write-approvals) path rules. |

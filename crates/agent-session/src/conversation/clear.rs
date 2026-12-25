@@ -203,8 +203,13 @@ impl Attempt {
         let Some(prompt) = self.prompt.as_deref() else {
             return Ok(());
         };
-        let deadline = Instant::now() + crate::send::guarded_hold_budget(record, false);
-        check_composer(context, record, tmux, deadline)?;
+        // agy input goes through the bridge, never the read-only pane: there
+        // is no composer to check and no TUI paste to confirm (#4934).
+        let agy = record.agent == AgentKind::Agy.as_str();
+        if !agy {
+            let deadline = Instant::now() + crate::send::guarded_hold_budget(record, false);
+            check_composer(context, record, tmux, deadline)?;
+        }
         let mut manual = crate::ManualInputSection::new(lock);
         if record.agent == "codex" {
             codex_app_server::ensure_manual_input_capability(context, record)?;
@@ -224,20 +229,35 @@ impl Attempt {
         self.receipt.prompt_submitted_at = Some(Timestamp::now().to_string());
         self.receipt.prompt_sent = None;
         self.write()?;
-        crate::send::input::send_conversation_input_unlocked(
-            context,
-            record,
-            Some(prompt),
-            &[SpecialKey::Enter],
-            tmux,
-            Some(&mut manual),
-            crate::PasteMode::Bracketed,
-        )
-        .map_err(|_| error(
-            "conversation-initial-prompt-unconfirmed",
-            "initial prompt submission is unconfirmed; inspect the bound conversation before sending again",
-            record,
-        ))?;
+        let unconfirmed = || {
+            error(
+                "conversation-initial-prompt-unconfirmed",
+                "initial prompt submission is unconfirmed; inspect the bound conversation before sending again",
+                record,
+            )
+        };
+        let result = if agy {
+            // A terminal response or observed provider work proves the prompt
+            // reached the provider; the production hold budget covers the
+            // bridge's login refresh and the dispatch's own evidence wait.
+            let wait = crate::send::guarded_hold_budget(record, false);
+            match crate::agy::dispatch_prompt(context, record, prompt, wait) {
+                Ok(_) | Err(crate::agy::SendRefusal::NoProviderWork) => Ok(()),
+                Err(_) => Err(unconfirmed()),
+            }
+        } else {
+            crate::send::input::send_conversation_input_unlocked(
+                context,
+                record,
+                Some(prompt),
+                &[SpecialKey::Enter],
+                tmux,
+                Some(&mut manual),
+                crate::PasteMode::Bracketed,
+            )
+            .map_err(|_| unconfirmed())
+        };
+        result?;
         self.receipt.prompt_sent = Some(true);
         Ok(())
     }
@@ -257,7 +277,9 @@ impl Attempt {
             Err(err)
                 if matches!(
                     err.code(),
-                    "conversation-clear-unconfirmed" | "conversation-idle-timeout"
+                    "conversation-clear-unconfirmed"
+                        | "conversation-idle-timeout"
+                        | "agy-clear-unconfirmed"
                 ) =>
             {
                 "timed-out"

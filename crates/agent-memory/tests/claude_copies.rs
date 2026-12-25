@@ -133,19 +133,32 @@ fn branch(parent: &[Value], session: &str, text: &str) -> Vec<Value> {
 /// Imports each transcript, whose owner has the given role. Returns the
 /// conversation and text of the stored rows, and the unattributed count.
 fn import_all(transcripts: &[(&str, &str, &[Value])]) -> (Vec<(String, String)>, usize) {
-    let dir = TempDir::new().unwrap();
-    let archive = TempDir::new().unwrap();
+    import_changed(&TempDir::new().unwrap(), transcripts)
+}
+
+/// The same, but skips what has not changed since the last run in `home`.
+fn import_changed(
+    home: &TempDir,
+    transcripts: &[(&str, &str, &[Value])],
+) -> (Vec<(String, String)>, usize) {
+    let dir = home.path().join("transcripts");
+    let archive = home.path().join("archive");
+    fs::create_dir_all(&dir).unwrap();
     let mut owners = Owners::default();
     let mut sources = Vec::new();
     for (conversation, role, rows) in transcripts {
-        let file = dir.path().join(format!("{conversation}.jsonl"));
+        let file = dir.join(format!("{conversation}.jsonl"));
         let lines: Vec<_> = rows.iter().map(Value::to_string).collect();
-        fs::write(&file, lines.join("\n")).unwrap();
+        let text = lines.join("\n");
+        // A transcript with the same content keeps its time.
+        if fs::read_to_string(&file).ok().as_deref() != Some(&text) {
+            fs::write(&file, text).unwrap();
+        }
         let owner = Owner {
             role: role.to_string(),
             session_id: format!("session-{conversation}"),
             host: "host-a".into(),
-            account: None,
+            ..Default::default()
         };
         owners.claim(Harness::Claude, conversation, &owner);
         sources.push(Source {
@@ -157,15 +170,18 @@ fn import_all(transcripts: &[(&str, &str, &[Value])]) -> (Vec<(String, String)>,
     }
     let roles = Some("[archive]\nroles = [\"builder\"]");
     let options = ImportOptions {
-        config: ArchiveConfig::resolve(&|_| None, roles, archive.path().into()),
+        config: ArchiveConfig::resolve(&|_| None, roles, archive.clone()),
         host: "host-a".into(),
         since: None,
         dry_run: false,
         notice: |_| None,
         owners,
+        capture: "import",
+        session: None,
+        unchanged: Some(home.path().join("unchanged.json")),
     };
     let report = import(&sources, &options).unwrap();
-    let month = archive.path().join("builder/2026-12.host-a.jsonl");
+    let month = archive.join("builder/2026-12.host-a.jsonl");
     let stored = fs::read_to_string(month).unwrap_or_default();
     let rows = stored.lines().map(|line| {
         let row: Row = serde_json::from_str(line).unwrap();
@@ -313,6 +329,37 @@ fn a_copy_that_cannot_be_told_from_its_origin_is_counted_and_not_stored() {
     assert_eq!(unattributed, 4);
 }
 
+/// A later run reads only the transcripts that changed. It must still see that
+/// the other transcript has the same rows.
+#[test]
+fn a_copy_without_a_mark_is_still_seen_when_only_one_transcript_changed() {
+    let home = TempDir::new().unwrap();
+    let mut parent = turn("parent", "one");
+    let mut fork = fork(V2_1_150, &parent, "fork", "two");
+    let own = [("fork", "two"), ("fork", "two answer")];
+    let first = [
+        ("parent", "builder", &parent[..]),
+        ("fork", "builder", &fork),
+    ];
+    assert_eq!(import_changed(&home, &first), (stored(&own), 4));
+
+    fork.extend(turn("fork", "three"));
+    let own = [&own[..], &[("fork", "three"), ("fork", "three answer")]].concat();
+    let second = [
+        ("parent", "builder", &parent[..]),
+        ("fork", "builder", &fork),
+    ];
+    assert_eq!(import_changed(&home, &second), (stored(&own), 4));
+
+    parent.extend(turn("parent", "four"));
+    let own = [&own[..], &[("parent", "four"), ("parent", "four answer")]].concat();
+    let third = [
+        ("parent", "builder", &parent[..]),
+        ("fork", "builder", &fork),
+    ];
+    assert_eq!(import_changed(&home, &third), (stored(&own), 4));
+}
+
 #[test]
 fn a_branch_stores_only_its_own_turns() {
     let parent = queued_turn("parent", "one");
@@ -412,7 +459,7 @@ fn a_fork_keeps_the_rows_of_an_earlier_file() {
         role: "builder".into(),
         session_id: "session-fork".into(),
         host: "host-a".into(),
-        account: None,
+        ..Default::default()
     };
     let earlier = text(&turn("fork", "earlier"));
     for version in MARKED {

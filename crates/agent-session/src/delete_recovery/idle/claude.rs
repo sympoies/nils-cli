@@ -108,6 +108,32 @@ pub(crate) fn acquire_sampled(
     acquire(context, record, tmux)
 }
 
+/// Whether only background work keeps this session busy: its turn ended, no
+/// provider event or tool call is open, and the provider reports a background
+/// shell task. `Some(true)` also proves an empty composer, bracketed by the
+/// native query as in the idle guard. Neither outcome changes the pane.
+pub(crate) fn beside_background_work(
+    context: &CliContext,
+    record: &SessionRecord,
+    tmux: &Path,
+) -> Option<bool> {
+    let _activity = acquire_activity(context, record).ok()?;
+    if pending::claude_unsettled(context, record)?.is_some() {
+        return None;
+    }
+    require_waiting(context, record).ok()?;
+    let background = || {
+        claude_agents::fresh_state_for(record, None)
+            == Ok(claude_agents::AgentState::BackgroundWork)
+    };
+    if !background() {
+        return None;
+    }
+    let deadline = Instant::now() + crate::send::guarded_hold_budget(record, false);
+    let empty = || check_composer(context, record, tmux, deadline).is_ok();
+    Some(empty() && background() && empty())
+}
+
 pub(crate) fn require_no_open_tools(
     context: &CliContext,
     record: &SessionRecord,
@@ -155,7 +181,10 @@ pub(crate) fn require_native_idle(
         error
     })? {
         claude_agents::AgentState::Idle => Ok(()),
-        claude_agents::AgentState::Busy => Err(active(record, "working")),
+        // A restart or delete would end background work as well.
+        claude_agents::AgentState::Busy | claude_agents::AgentState::BackgroundWork => {
+            Err(active(record, "working"))
+        }
         claude_agents::AgentState::Waiting(claude_agents::WaitingFor::PermissionPrompt) => {
             Err(active(record, "permission-prompt"))
         }
