@@ -1,4 +1,4 @@
-## 2026-12-25 - MCP cancellation test proves forwarding by response, not wall time
+## 2026-12-25 - MCP cancellation and write-deadline tests prove behavior, not wall time
 <!-- devlog-id: 2026-12-25-5256-mcp-cancel-no-walltime -->
 
 ### Result
@@ -14,6 +14,12 @@
 - Verified: a >1 s delayed fake start passes; a temporary drop of the forwarded
   cancellation fails the response assertion (false vs true); 20 consecutive
   passes on a busy Linux host; no retry, skip, or production-timeout changes.
+- The macos-agent blocked-upstream-stdin integration test now proves the write
+  deadline through behavior instead of a tight wall bound: exit code 70 first,
+  then the terminal step `mcp_write_timeout`, before any time check. The fake
+  sleeps 120 s without reading its stdin, and a host-independent 60 s bound
+  (message prints the elapsed time) still catches a shutdown that waits for
+  the fake to exit on its own.
 
 ### Why / context
 

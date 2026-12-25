@@ -660,7 +660,11 @@ fn blocked_upstream_stdin_is_bounded_by_the_mcp_deadline() {
     let harness = common::MacosAgentHarness::new();
     let cwd = TempDir::new().expect("cwd");
     let fake = cwd.path().join("peekaboo");
-    fs::write(&fake, "#!/bin/sh\nsleep 10\n").expect("fake");
+    // The fake never reads its stdin and sleeps far longer than any deadline
+    // in play (#5256), so the 1 MiB request can only block on the full pipe.
+    // A working write deadline must end the session long before the fake
+    // exits on its own.
+    fs::write(&fake, "#!/bin/sh\nsleep 120\n").expect("fake");
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).expect("chmod");
     let payload = "x".repeat(1024 * 1024);
     let input = format!(
@@ -681,9 +685,20 @@ fn blocked_upstream_stdin_is_bounded_by_the_mcp_deadline() {
         &["mcp", "--out-dir", out_dir.to_str().expect("out")],
         options,
     );
+    let elapsed = started.elapsed();
     assert_eq!(out.code, 70, "{}", out.stderr_text());
-    assert!(started.elapsed() < Duration::from_secs(8));
+    // The terminal step is the proof that the write deadline ended the
+    // session while the request was still blocked on the fake's unread
+    // stdin (#5256); unlike a wall-clock bound it does not measure host
+    // speed.
     assert_terminal_failure_step(&out_dir, "mcp_write_timeout");
+    // Host-independent bound: the fake sleeps 120 s, so a bounded shutdown
+    // must end the run long before that even on a slow host. This still
+    // catches a shutdown path that waits for the fake to exit on its own.
+    assert!(
+        elapsed < Duration::from_secs(60),
+        "the run took {elapsed:?}; the write deadline must end the session long before the fake's 120 s sleep"
+    );
 }
 
 #[test]
