@@ -3,11 +3,12 @@
 
 ### Result
 
-- The agy provider now forwards AGY_CLI_DISABLE_AUTO_UPDATE from the
-  agent-session environment to every agy process it starts, so an operator can
-  turn off agy self-updates for managed sessions. The value is forwarded
-  verbatim, an empty or absent value is not forwarded, and no other inherited
-  variable joins the cleared child environment.
+- The agy provider now carries AGY_CLI_DISABLE_AUTO_UPDATE to every agy process
+  agent-session starts, so an operator can turn off agy self-updates for managed
+  sessions. The value is forwarded verbatim, an empty or absent value is not
+  forwarded, and no other inherited variable joins the cleared child
+  environment. The switch follows the launching process even when the tmux
+  server that hosts the sessions started earlier or later.
 
 ### Why / context
 
@@ -18,6 +19,11 @@
   not carry the name, so the passthrough sits at the single child-command
   builder shared by the version probe, the acp --help flag probe, the models
   listing and the ACP provider, which makes every start path behave alike.
+- That builder alone was not enough, and the first review found it. The bridge
+  that spawns the ACP provider runs in a tmux pane, and a pane inherits the
+  environment of the tmux server rather than of the launcher, so a server that
+  outlived the setting handed the provider a stale value in both directions: an
+  added switch never reached new sessions, and a removed one stayed active.
 
 ### Evidence
 
@@ -26,11 +32,14 @@
   background update process when the value is true.
 - RED: cargo nextest run -p nils-agent-session agy::policy_tests failed on the
   new assertion, the version probe saw the variable unset while the operator
-  had set it to true, with the 13 existing policy tests passing in the same
-  run.
-- GREEN after the fix: the policy module and the full agy module pass; two
-  unrelated tmux timing tests failed once under the parallel run and passed on
-  rerun.
+  had set it to true, with the existing policy tests passing in the same run.
+- RED, second round: a test that seeds a tmux server before changing the
+  variable failed with the ACP provider reading unset while the operator had
+  set it to true. The pane pin followed that red.
+- The pin uses the same -e mechanism the runtime environment already applies to
+  PATH, the managed account roster and the trust root, and is gated on the agy
+  agent so no other agent's pane gains the assignment.
+- GREEN after both fixes: the policy module passes with both new tests.
 
 ### Links
 

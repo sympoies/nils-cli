@@ -67,7 +67,12 @@ pub(crate) const MODEL_ENV: &str = "AGENT_SESSION_AGY_MODEL";
 /// environment is this (#5222). agy 1.6.4 reads it and logs `Auto-update
 /// disabled via environment variable`; agy owns the meaning of the value, so
 /// it is forwarded verbatim and never defaulted or interpreted here.
-const AUTO_UPDATE_ENV: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
+///
+/// The bridge that spawns the ACP provider runs in a tmux pane, so this name
+/// is also pinned into each new pane by
+/// `runtime_environment::add_runtime_tmux_environment`; without that pin a
+/// long-lived tmux server would keep the value the server started with.
+pub(crate) const AUTO_UPDATE_ENV: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
 const HOME_KEY: &str = "agy_acp_home";
 const BINARY_KEY: &str = "agy_acp_binary";
 const VERSION_KEY: &str = "agy_acp_version";

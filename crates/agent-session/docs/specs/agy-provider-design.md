@@ -170,6 +170,13 @@ every agy process agent-session starts carries it: the version probe, the
 `acp --help` flag probe, the `models` listing probe and the ACP provider the
 bridge spawns all build through one cleared child command.
 
+The bridge runs in a tmux pane, so the pane rather than the daemon environment
+is what the provider spawn reads. The daemon therefore pins the name into each
+new pane with the same `-e` assignments it uses for `PATH` and the account
+roster, pinning an empty value when the daemon has none. Without that pin a
+tmux server that outlives the setting would hand the provider the value the
+server started with, and a value the operator removed would stay active.
+
 The name and its effect are confirmed against the agy 1.6.4 executable, which
 logs `Auto-update disabled via environment variable AGY_CLI_DISABLE_AUTO_UPDATE`
 in place of `Spawned background update process` when the variable is `true`.
@@ -180,8 +187,8 @@ not forwarded, so no other inherited name reaches the provider.
 This is a pass-through of the agent-session environment, not a public launch
 switch. It is not persisted as `launch_env` and cannot be set with `--env`,
 because the launch-env allowlist admits only `AGENT_RUNTIME_` names and the two
-named exceptions. A session already running keeps the environment its provider
-was started with until the session is stopped and started again.
+named exceptions. A pane keeps the environment it was created with, so a
+session started before the setting stops and starts again to pick it up.
 
 The launcher checks inherited settings before the version probe and again in
 the held bridge before ACP starts. An unverified configuration returns
