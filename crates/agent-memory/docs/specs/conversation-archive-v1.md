@@ -203,29 +203,48 @@ agrees.
 
   Pinned to forks of synthetic sessions. Claude Code 2.1.336 and 2.1.354 write
   both marks, 2.1.330 and 2.1.333 write only `requestSessionId`, and 2.1.250,
-  2.1.300 and 2.1.310 write none but repeat the `promptId`.
+  2.1.300 and 2.1.310 write none but repeat the `promptId`. 2.1.334 and 2.1.335
+  already write both, but the reader does not rely on it. A fork by 2.1.250
+  writes its own `version` into the copied rows, later ones keep the original.
 
-  Three more rules apply to versions that leave prompts without a mark. In a
-  normal session every input has a `promptId` of its own.
+  More rules apply to prompts without a mark. In a normal session every input has
+  a `promptId` of its own.
   - 2.1.250 to 2.1.335: when two inputs share a `promptId` with no answer between
     them, the first one is a copy. If both are prompts, the second one is not
-    stored either, because it can be a copy too. Its answer is stored.
-  - 2.1.250 to 2.1.335: any other input that runs a turn, such as a shell command
-    (`!`) or a task notification, counts like a slash command when it repeats an
-    answered `promptId`.
+    stored either, because it can be a copy too. Its answer is stored. A
+    `turnPromptId` equal to its `promptId` shows that the second one is own, and
+    then it is stored.
+  - 2.1.250 to 2.1.335: any other input that runs a turn counts like a slash
+    command when it repeats an answered `promptId`. Examples are a shell command
+    (`!`), a task notification, and a prompt with only an image. A row with a
+    `tool_result` is not an input.
+  - 2.1.250 and later: a fork can start with something that is not an input. That
+    is a local command, such as `/model` or `/context`, or a scheduled prompt.
+    The copied prompts then have one `promptId`, or none, and no own input
+    repeats it. The `system` row of the action (`local_command` or
+    `scheduled_task_fire`) ends the copy, unless the turn before it is an own one.
+    Its `session_id` is then the `sessionId` of the file. After `/clear` it is
+    that of the session before, and the next turn has it too.
   - before 2.1.250: nothing in the file shows a copy. No row of these versions is
     stored, and neither is any row before one of them in the same file. Turns
     that a later version added to the file are stored.
 
-  A row without a version follows the first two rules.
+  The version is that of the copied prompt or that of the row after it, not only
+  that of the fork: 2.1.336 and later add no mark to a prompt that an older
+  version wrote. A row without a version follows the first two rules. If the
+  transcript does not show who owns a prompt, the prompt is held back and
+  counted. This also happens to the first prompt of a normal session when a local
+  command follows it and the turn has no `session_id`, as with `claude -p`.
 
   A row whose `uuid` is in the transcripts of two conversations, with nothing
-  that shows which one is the copy, is skipped and counted for both.
+  that shows which one is the copy, is skipped and counted for both. Rows from
+  before 2.1.250 count here too, although none of them is stored.
 - **Same text in two roles:** a prompt or final answer is held back and counted
   when a conversation of another role has the same trimmed text. This applies to
   every harness.
   - With the same `ts`, the other conversation can be of any role or of no known
-    session. There is no option to store such a row.
+    session, and its row can be from before Claude Code 2.1.250. There is no
+    option to store such a row.
   - With another `ts`, both roles must be archived. `archive import
     --include-repeated-text` stores these rows.
 

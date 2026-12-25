@@ -95,8 +95,8 @@ fn a_dry_run_reports_each_version_and_no_text() {
     );
     let report = host.import(&["--dry-run"]);
     let mut skipped = json!({"marked_copy": 0, "answered_prompt_id": 0,
-        "answered_prompt_id_other_input": 0, "shared_prompt_id": 0, "old_version": 2,
-        "in_two_transcripts": 0, "same_text_same_time": 0, "same_text_other_time": 0});
+        "answered_prompt_id_other_input": 0, "shared_prompt_id": 0,
+        "before_first_action": 0, "old_version": 2, "in_two_transcripts": 0, "same_text_same_time": 0, "same_text_other_time": 0});
     let old = json!({"versions": "before 2.1.250", "transcripts": 1, "prompts": 0,
         "skipped_prompts": skipped});
     skipped["old_version"] = 0.into();

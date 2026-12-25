@@ -3,6 +3,8 @@
 
 use serde_json::Value;
 
+use crate::Row;
+
 /// The versions that write a fork in the same way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum VersionRange {
@@ -65,6 +67,9 @@ pub struct SkippedPrompts {
     pub answered_prompt_id_other_input: usize,
     /// The next input has the same `promptId`, and no answer is between them.
     pub shared_prompt_id: usize,
+    /// The first own action of a fork comes later, and it is a local command or
+    /// a scheduled prompt.
+    pub before_first_action: usize,
     /// The version writes nothing that shows a copy.
     pub old_version: usize,
     /// Another transcript has the same row.
@@ -81,6 +86,7 @@ impl std::ops::AddAssign for SkippedPrompts {
         self.answered_prompt_id += other.answered_prompt_id;
         self.answered_prompt_id_other_input += other.answered_prompt_id_other_input;
         self.shared_prompt_id += other.shared_prompt_id;
+        self.before_first_action += other.before_first_action;
         self.old_version += other.old_version;
         self.in_two_transcripts += other.in_two_transcripts;
         self.same_text_same_time += other.same_text_same_time;
@@ -102,6 +108,7 @@ pub struct VersionCounts {
 pub(crate) struct Versions {
     pub oldest: VersionRange,
     pub skipped: SkippedPrompts,
-    /// The time of each prompt that `skipped.old_version` counts.
-    pub old_prompts: Vec<String>,
+    /// The rows that `skipped.old_version` counts, and their answers. They are
+    /// not stored, but show that the same row in another transcript is a copy.
+    pub old_rows: Vec<Row>,
 }

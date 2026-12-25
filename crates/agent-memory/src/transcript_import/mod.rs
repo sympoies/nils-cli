@@ -7,6 +7,7 @@
 
 mod agy;
 mod claude;
+mod claude_fork;
 mod claude_versions;
 mod codex;
 mod discover;

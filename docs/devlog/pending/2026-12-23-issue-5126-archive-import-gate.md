@@ -3,9 +3,11 @@
 
 ### Result
 
-- Import and reconcile store no turn that a fork of an older Claude Code version
-  could have copied without a mark. No turn of a version before 2.1.250 is
-  stored, because its transcripts show no difference.
+- Import and reconcile store no turn that a fork could have copied without a mark
+  from a session of an older Claude Code version. This includes a fork by a newer
+  version, and one that starts with an image, a local command or a scheduled
+  prompt. No turn of a version before 2.1.250 is stored, because its transcripts
+  show no difference.
 - Prompts and answers with the same text in two roles are held back. The result
   counts them, and counts the skipped prompts of each version range by reason.
 - Import and reconcile read the rollouts of archived Codex threads, and count

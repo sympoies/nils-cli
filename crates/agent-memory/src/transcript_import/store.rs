@@ -185,19 +185,32 @@ fn run(
         if let Some(found) = &parsed.versions
             && options.config.user
         {
-            let prompts = found.old_prompts.iter();
-            old_prompts.extend(prompts.filter(|ts| !too_early(ts)).cloned());
+            let prompts = found.old_rows.iter().filter(|row| row.cls != Cls::Final);
+            let times = prompts.map(|row| row.ts.clone());
+            old_prompts.extend(times.filter(|ts| !too_early(ts)));
         }
-        if let Some(found) = parsed.versions
-            && owner.is_some_and(|owner| options.config.archives(&owner.role))
-        {
-            let counts = report.claude.entry(found.oldest).or_default();
-            counts.transcripts += 1;
-            counts.skipped += found.skipped;
-            versions.insert(index, found.oldest);
+        // They are not stored, but another transcript can have a copy of them.
+        let mut old_rows = Vec::new();
+        if let Some(found) = parsed.versions {
+            old_rows = found.old_rows;
+            if owner.is_some_and(|owner| options.config.archives(&owner.role)) {
+                let counts = report.claude.entry(found.oldest).or_default();
+                counts.transcripts += 1;
+                counts.skipped += found.skipped;
+                versions.insert(index, found.oldest);
+            }
+        }
+        old_rows.retain(|row| options.config.source_enabled(row));
+        for row in &old_rows {
+            let conversation = row.provider_session_id.as_deref().unwrap_or_default();
+            let role = match options.owners.of(source.harness, conversation) {
+                Ownership::Owned(owner) => sanitize_role(&owner.role),
+                _ => owner.map_or_else(String::new, |owner| sanitize_role(&owner.role)),
+            };
+            texts.add(row, Some((&role, false)));
         }
         if source.harness == Harness::Claude {
-            held.add(index, &parsed.rows);
+            held.add(index, parsed.rows.iter().chain(&old_rows));
         }
         let turn = |row: &Row| (row.provider_session_id.clone(), row.turn_id.clone());
         let prompts = parsed.rows.iter().filter(|row| row.cls != Cls::Final);
@@ -362,7 +375,7 @@ struct HeldRows {
 }
 
 impl HeldRows {
-    fn add(&mut self, index: usize, rows: &[Row]) {
+    fn add<'a>(&mut self, index: usize, rows: impl Iterator<Item = &'a Row>) {
         for row in rows {
             let (Some(uuid), session) = (&row.provider_msg_id, &row.provider_session_id) else {
                 continue;
