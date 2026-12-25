@@ -373,6 +373,59 @@ often agy omits an exit code for a foreground command is unmeasured. A
 turn with such a command is ineligible for automatic continuation.
 [ACP capability inventory, rows 5 and 10](agy-capability-inventory.md#inventory).
 
+### Quota errors
+
+Measured with the agy 1.6.4 ACP server on Linux against a loopback backend
+that returned HTTP 429, with a synthetic login and synthetic text. No account
+quota was used.
+
+The worker log has `agent executor error: … transport error
+(ResourceExhausted, HTTP 429): …`. That text never reaches an ACP client. The
+client gets this order, with no error field in either frame:
+
+1. One `agent_message_chunk` with a warning line of its own.
+2. About 1 ms later the matching response with `stopReason: end_turn`.
+
+The error details of the backend select the warning text:
+
+| Backend details | Text after `⚠` |
+| --- | --- |
+| None | `RESOURCE_EXHAUSTED (code 429): <server message>` |
+| `QUOTA_EXHAUSTED`, message marked user-facing | `<server message>` |
+| `QUOTA_EXHAUSTED`, message not user-facing | `You have exhausted your quota on this model.` |
+
+The server messages seen in worker logs differ in their sentence but end with
+`Resets in <duration>.` Which row the production backend selects was not
+captured, so the bridge accepts all three. It uses the code, agy's own fixed
+sentence or the reset at the end, never the server's sentence.
+
+The order is the same after a completed command and with a command that still
+runs in the background. In the second case the command is an open tool call
+when `end_turn` arrives. When the command ends, agy sends its terminal tool
+update and then a second warning, both outside any prompt.
+
+A 429 that agy does not classify as quota is retried for about 140 s without
+any ACP output. The turn then ends in the same order, without a reset time.
+A `RATE_LIMIT_EXCEEDED` error ends with agy's high-traffic warning. The bridge
+does not treat that one as a quota error.
+
+The bridge records the failed turn with
+`provider_failure_kind: "usage_exhausted"`, and `last_turn.usage_resets_at`
+when the text names a reset. It keeps no provider text. The warning must be
+the last text of its turn: an answer that quotes it and continues is ordinary
+work.
+
+- Without an open tool call the bridge is idle again and admits new input. It
+  does not check whether the quota has reset.
+- With an open tool call the turn leaves `working`, but idle is not proved.
+  Input closes for the rest of the runtime, as after any other response with
+  an open tool call. A verified stop and a managed resume open it again.
+- A guarded send whose turn had only the error reports `agy-quota-exhausted`
+  with `resets_at`. A mailbox wake reports the same reason. Both keep their
+  claim, and nothing is sent again automatically.
+
+### Send transport
+
 Reuse [send](../../src/send.rs), the common part of
 [guarded admission](../../src/send_guard.rs), and the existing attempt receipts
 and output shapes. The tmux runtime provides liveness. The bridge provides

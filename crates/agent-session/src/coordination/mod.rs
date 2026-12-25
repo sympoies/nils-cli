@@ -759,6 +759,8 @@ pub(crate) fn mark_notification_unknown(
     notification::mark_unknown(context, candidate, reason)
 }
 
+pub(crate) use notification::mark_unknown_with_detail as mark_notification_unknown_with_detail;
+
 pub(crate) fn mark_notification_undeliverable(
     context: &CliContext,
     candidate: &NotificationCandidate,

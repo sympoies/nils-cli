@@ -9,16 +9,22 @@ use super::*;
 /// The largest denial count the view reports. Larger counts saturate.
 pub(crate) const MAX_DENIALS: u32 = 9_999;
 pub(crate) const LOGIN_EXPIRED_REASON: &str = "agy_login_expired";
+const QUOTA_REASON: &str = "usage_exhausted";
 
 #[derive(Clone, Copy)]
 pub(crate) enum FailureCause {
     LoginExpired,
+    QuotaExhausted {
+        /// Epoch seconds, when agy names a reset.
+        resets_at: Option<i64>,
+    },
 }
 
 impl FailureCause {
     fn reason(self) -> &'static str {
         match self {
             Self::LoginExpired => LOGIN_EXPIRED_REASON,
+            Self::QuotaExhausted { .. } => QUOTA_REASON,
         }
     }
 }
@@ -60,6 +66,9 @@ pub(crate) struct AgyTurn {
     /// Set on the failed turn when automatic continuation did not happen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) continuation_refused: Option<ContinuationRefusal>,
+    /// Set on a turn that failed on the quota, when agy names a reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) usage_resets_at: Option<String>,
 }
 
 pub(super) fn validate(event: &TurnEvent) -> Result<(), CliError> {
@@ -78,6 +87,13 @@ pub(super) fn validate(event: &TurnEvent) -> Result<(), CliError> {
         }
         && match turn.continuation_refused {
             Some(_) => matches!(event.kind, TurnEventKind::TurnFailed),
+            None => true,
+        }
+        && match turn.usage_resets_at.as_deref() {
+            Some(at) => {
+                event.failure_reason.as_deref() == Some(QUOTA_REASON)
+                    && at.parse::<jiff::Timestamp>().is_ok()
+            }
             None => true,
         };
     if valid {
@@ -124,6 +140,9 @@ pub(super) fn finish(document: &mut ActivityDocument, event: &TurnEvent) {
     if let Some(refusal) = turn.continuation_refused {
         last.extra
             .insert("continuation_refused".into(), json!(refusal.value()));
+    }
+    if let Some(at) = turn.usage_resets_at.as_deref() {
+        last.extra.insert("usage_resets_at".into(), json!(at));
     }
 }
 

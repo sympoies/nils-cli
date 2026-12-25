@@ -26,6 +26,7 @@ use super::protocol;
 use super::send::{Confirmation, SendRefusal};
 
 mod command_exits;
+mod quota;
 use command_exits::CommandExits;
 
 /// Prompt request ids start above the handshake ids.
@@ -111,6 +112,13 @@ pub(super) struct Tracker {
     ended_request: u64,
     closed: bool,
     view: SharedView,
+}
+
+/// Epoch seconds as the RFC 3339 text of the views and receipts.
+pub(crate) fn epoch_text(epoch: i64) -> Option<String> {
+    jiff::Timestamp::from_second(epoch)
+        .ok()
+        .map(|at| at.to_string())
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -251,6 +259,7 @@ impl Tracker {
                 restricted_denial_count: 0,
                 stop_reason: None,
                 continuation_refused: None,
+                usage_resets_at: None,
             },
         );
         Some((request, observation))
@@ -328,6 +337,7 @@ impl Tracker {
             restricted_denial_count: active.denials,
             stop_reason: None,
             continuation_refused: None,
+            usage_resets_at: None,
         };
         self.confirm_send();
         Some(self.observation(TurnEventKind::Progress, turn))
@@ -411,6 +421,19 @@ impl Tracker {
             active.failure = Some(FailureCause::LoginExpired);
             return None;
         }
+        if kind == "agent_message_chunk" {
+            // The quota error is the last text of its turn. Later text shows
+            // that an ordinary answer continued.
+            if matches!(active.failure, Some(FailureCause::QuotaExhausted { .. })) {
+                active.failure = None;
+            }
+            if let Some(resets_at) = text(&update["content"], "text")
+                .and_then(|text| quota::exhausted(text, jiff::Timestamp::now()))
+            {
+                active.failure = Some(FailureCause::QuotaExhausted { resets_at });
+                return None;
+            }
+        }
         // A provider can echo the user's prompt and immediately end the turn.
         // Neither the echo nor an empty text chunk demonstrates agent work.
         let work = match kind {
@@ -437,6 +460,7 @@ impl Tracker {
             restricted_denial_count: active.denials,
             stop_reason: None,
             continuation_refused: None,
+            usage_resets_at: None,
         };
         Some(self.observation(TurnEventKind::Progress, turn))
     }
@@ -475,7 +499,11 @@ impl Tracker {
         let denials = active.denials;
         let failure = active.failure.filter(|_| reason == "end_turn");
         let expired = matches!(failure, Some(FailureCause::LoginExpired));
-        if open_tools && !expired {
+        let quota = match failure {
+            Some(FailureCause::QuotaExhausted { resets_at }) => Some(resets_at),
+            _ => None,
+        };
+        if open_tools && !expired && quota.is_none() {
             // The response arrived while provider work has no terminal status.
             self.close();
             return None;
@@ -500,9 +528,16 @@ impl Tracker {
                 restricted_denial_count: denials,
                 stop_reason: Some(reason.to_string()),
                 continuation_refused: refusal,
+                usage_resets_at: quota.flatten().and_then(epoch_text),
             },
         );
         observation.failure = failure;
+        if open_tools && quota.is_some() {
+            // The quota error ends the turn, but the open command does not
+            // prove idle. agy reports its end outside any turn.
+            self.close();
+            return Some(observation);
+        }
         if open_tools {
             // The matched expiry identifies the failure without proving idle
             // or settling an interrupt while the tool remains open. A newer
@@ -516,7 +551,10 @@ impl Tracker {
             self.ended_request = active.request;
             // A still-armed sender saw no provider work before the terminal response.
             if let Some(reply) = active.send {
-                let _ = reply.send(Err(SendRefusal::NoProviderWork));
+                let _ = reply.send(Err(match quota {
+                    Some(resets_at) => SendRefusal::QuotaExhausted { resets_at },
+                    None => SendRefusal::NoProviderWork,
+                }));
             }
             if let Some(reply) = active.interrupt {
                 let _ = reply.send(Ok(outcome));
@@ -846,6 +884,28 @@ mod tests {
         tracker.observe(&update("agent_message_chunk", json!({"content":{
             "type":"text", "text":"The logged failure was ⚠ agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
         }})));
+        assert_eq!(result.try_recv().unwrap(), Ok(Confirmation::ProviderWork));
+        assert_eq!(
+            tracker.observe(&response(id, "end_turn")).unwrap().kind,
+            TurnEventKind::TurnCompleted
+        );
+    }
+
+    #[test]
+    fn an_answer_that_continues_after_a_quoted_quota_error_is_still_work() {
+        let (mut tracker, _) = fixture();
+        let (id, _) = tracker.begin().unwrap();
+        let (reply, mut result) = oneshot::channel();
+        tracker.arm_send(reply);
+        for text in [
+            "\n⚠ RESOURCE_EXHAUSTED (code 429): Synthetic. Resets in 3h.\n",
+            "This line in the log means that the quota was used up.",
+        ] {
+            tracker.observe(&update(
+                "agent_message_chunk",
+                json!({"content":{"type":"text","text":text}}),
+            ));
+        }
         assert_eq!(result.try_recv().unwrap(), Ok(Confirmation::ProviderWork));
         assert_eq!(
             tracker.observe(&response(id, "end_turn")).unwrap().kind,
