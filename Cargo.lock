@@ -2141,6 +2141,7 @@ dependencies = [
  "libc",
  "nils-build-info",
  "nils-common",
+ "nils-provider-resume",
  "nils-test-support",
  "pretty_assertions",
  "regex",

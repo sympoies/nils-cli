@@ -547,6 +547,28 @@ pub fn codex_rollout_excludes_session(path: &Path, session_id: &str) -> bool {
     }
 }
 
+/// Prove a rollout is the primary thread `session_id`, which Codex can reopen.
+///
+/// Codex 0.177.3 marks a saved side chat with `attached_thread`, and a subagent
+/// with its parent or its source. An unreadable header is no proof.
+pub fn codex_rollout_is_primary_thread(path: &Path, session_id: &str) -> bool {
+    let Some(header) = path
+        .is_file()
+        .then(|| fs::File::open(path).ok())
+        .flatten()
+        .and_then(|mut file| read_codex_session_header(&mut file))
+    else {
+        return false;
+    };
+    let payload = &header["payload"];
+    let source = &payload["source"];
+    payload["id"].as_str() == Some(session_id)
+        && payload["attached_thread"].as_bool() != Some(true)
+        && payload["parent_thread_id"].is_null()
+        && source.get("subagent").is_none()
+        && source.get("internal").is_none()
+}
+
 fn read_codex_session_meta_from_sources(
     path: &Path,
     accepted_sources: &[&str],
@@ -746,6 +768,37 @@ mod tests {
         .unwrap();
         assert_eq!(read_codex_resumable_session_meta(&path), None);
         assert!(codex_rollout_excludes_session(&path, "subagent-id"));
+    }
+
+    #[test]
+    fn only_a_primary_codex_rollout_is_a_primary_thread() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("rollout.jsonl");
+        let is_primary = |fields: Value| {
+            let mut payload = serde_json::json!({"id": "thread", "source": "cli"});
+            payload
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let header = serde_json::json!({"type": "session_meta", "payload": payload});
+            fs::write(&path, format!("{header}\n")).unwrap();
+            codex_rollout_is_primary_thread(&path, "thread")
+        };
+
+        assert!(is_primary(serde_json::json!({})));
+        // `/fork` makes a primary thread.
+        assert!(is_primary(serde_json::json!({"forked_from_id": "other"})));
+        for auxiliary in [
+            serde_json::json!({"forked_from_id": "other", "attached_thread": true}),
+            serde_json::json!({"parent_thread_id": "other"}),
+            serde_json::json!({"source": {"subagent": "review"}}),
+            serde_json::json!({"source": {"internal": "memory_consolidation"}}),
+            serde_json::json!({"id": "other"}),
+        ] {
+            assert!(!is_primary(auxiliary.clone()), "{auxiliary}");
+        }
+        fs::remove_file(&path).unwrap();
+        assert!(!codex_rollout_is_primary_thread(&path, "thread"));
     }
 
     #[test]
