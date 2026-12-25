@@ -486,7 +486,7 @@ fn ids_match_the_spec_expected_keys() {
 
 fn user_row(session: &str, prompt: &str, text: &str) -> String {
     serde_json::json!({"type":"user","uuid":format!("u-{session}-{prompt}"),"sessionId":session,
-        "promptId":prompt,"timestamp":"2026-12-05T10:00:00.000Z",
+        "promptId":prompt,"turnPromptId":prompt,"timestamp":"2026-12-05T10:00:00.000Z",
         "message":{"role":"user","content":text}})
     .to_string()
 }

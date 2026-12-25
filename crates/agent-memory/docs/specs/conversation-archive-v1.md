@@ -189,52 +189,41 @@ agrees.
   never from the id of the file. It gets the role and id of the known session
   that owns that conversation. If the row states no `sessionId`, or no known
   session owns it, the row is skipped and counted, not guessed.
-- **Claude forks:** copied turns are skipped, and their prompts and slash
-  commands are counted, because a fork gives the rows it copies its own
-  `sessionId`. The copy is the start of the file. It includes every row before
-  one of these, and the marked row too:
-  - a row with `forkedFrom` (`/branch`, and `fork_session` of the public Agent
-    SDK 0.2.204),
-  - a row whose `requestSessionId` is not its `sessionId`, or whose
-    `turnPromptId` is not its `promptId` (`claude --fork-session`),
-  - a prompt or slash command that repeats the `promptId` of an earlier, answered
-    one. This is the first own input of a `claude --fork-session` that wrote no
-    mark.
+- **Claude forks:** a fork copies the turns of its parent to the start of its
+  file and gives them its own `sessionId`. Not every version marks the copies. So
+  a turn is stored only when a row proves that it belongs to this file. All other
+  prompts and slash commands are skipped and counted.
 
-  Pinned to forks of synthetic sessions. Claude Code 2.1.336 and 2.1.354 write
-  both marks, 2.1.330 and 2.1.333 write only `requestSessionId`, and 2.1.250,
-  2.1.300 and 2.1.310 write none but repeat the `promptId`. 2.1.334 and 2.1.335
-  already write both, but the reader does not rely on it. A fork by 2.1.250
-  writes its own `version` into the copied rows, later ones keep the original.
+  The rows are first put in the order of `parentUuid`, because Claude can write
+  an own row between the copied ones. A row belongs to this file when one of
+  these is true:
+  - its `session_id` is its `sessionId`, or its `turnPromptId` is its `promptId`.
+    A copy keeps the values of its origin.
+  - it is a `user` row and its `promptId` is not that of the first `user` row. A
+    fork gives all copied rows the `promptId` of its first own turn, or none.
+  - it stands between an input and an answer that proves itself, or it is that
+    input.
+  - it follows a row that belongs to this file.
 
-  More rules apply to prompts without a mark. In a normal session every input has
-  a `promptId` of its own.
-  - 2.1.250 to 2.1.335: when two inputs share a `promptId` with no answer between
-    them, the first one is a copy. If both are prompts, the second one is not
-    stored either, because it can be a copy too. Its answer is stored. A
-    `turnPromptId` equal to its `promptId` shows that the second one is own, and
-    then it is stored.
-  - 2.1.250 to 2.1.335: any other input that runs a turn counts like a slash
-    command when it repeats an answered `promptId`. Examples are a shell command
-    (`!`), a task notification, and a prompt with only an image. A row with a
-    `tool_result` is not an input.
-  - 2.1.250 and later: a fork can start with something that is not an input. That
-    is a local command, such as `/model` or `/context`, or a scheduled prompt.
-    The copied prompts then have one `promptId`, or none, and no own input
-    repeats it. The `system` row of the action (`local_command` or
-    `scheduled_task_fire`) ends the copy, unless the turn before it is an own one.
-    Its `session_id` is then the `sessionId` of the file. After `/clear` it is
-    that of the session before, and the next turn has it too.
-  - before 2.1.250: nothing in the file shows a copy. No row of these versions is
-    stored, and neither is any row before one of them in the same file. Turns
-    that a later version added to the file are stored.
+  A row is a copy when it, or a row after it, has one of these marks. This rule
+  comes before the ones above:
+  - `forkedFrom` (`/branch`, and `fork_session` of the public Agent SDK 0.2.204),
+  - a `requestSessionId` that is not its `sessionId`, or a `turnPromptId` that is
+    not its `promptId` (`claude --fork-session`),
+  - a version before 2.1.250. Nothing in such a file shows a copy, so no row of
+    these versions is stored. Turns that a later version added are stored.
 
-  The version is that of the copied prompt or that of the row after it, not only
-  that of the fork: 2.1.336 and later add no mark to a prompt that an older
-  version wrote. A row without a version follows the first two rules. If the
-  transcript does not show who owns a prompt, the prompt is held back and
-  counted. This also happens to the first prompt of a normal session when a local
-  command follows it and the turn has no `session_id`, as with `claude -p`.
+  Pinned to forks of synthetic sessions. A terminal session writes `session_id`
+  since 2.1.250. `turnPromptId` exists since 2.1.334 and `requestSessionId` since
+  2.1.330, but a fork by 2.1.334 or later does not add them to rows of an older
+  version. A fork by 2.1.250 writes its own `version` into the copied rows, later
+  ones keep the original.
+
+  This also holds back some own turns, because their rows look like copies. They
+  are counted in `before_first_own_row`:
+  - the first turn of a `claude -p` run of 2.1.250 to 2.1.333, because it writes
+    no `session_id`,
+  - a first prompt of these versions that was interrupted before any answer.
 
   A row whose `uuid` is in the transcripts of two conversations, with nothing
   that shows which one is the copy, is skipped and counted for both. Rows from

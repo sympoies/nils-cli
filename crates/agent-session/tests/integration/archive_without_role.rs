@@ -26,6 +26,7 @@ fn transcript(host: &Host, conversation: &str, rows: &str, version: &str, dates:
                     {"type": "text", "text": format!("private {kind} {rows} {index}")}]}});
             if kind == "user" {
                 row["promptId"] = format!("prompt-{rows}-{index}").into();
+                row["turnPromptId"] = row["promptId"].clone();
             }
             lines.push_str(&format!("{row}\n"));
         }

@@ -40,11 +40,6 @@ impl VersionRange {
         }
     }
 
-    /// Whether a copied prompt can be recognized only by its `promptId`.
-    pub(super) fn leaves_prompts_unmarked(self) -> bool {
-        self != From2_1_336
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Before2_1_250 => "before 2.1.250",
@@ -61,15 +56,8 @@ impl VersionRange {
 pub struct SkippedPrompts {
     /// The row, or one after it, says that a fork copied it.
     pub marked_copy: usize,
-    /// A later prompt or slash command repeats its answered `promptId`.
-    pub answered_prompt_id: usize,
-    /// The same, but the later input is something else, such as a shell command.
-    pub answered_prompt_id_other_input: usize,
-    /// The next input has the same `promptId`, and no answer is between them.
-    pub shared_prompt_id: usize,
-    /// The first own action of a fork comes later, and it is a local command or
-    /// a scheduled prompt.
-    pub before_first_action: usize,
+    /// It is before the first own row, or no row proves that it is an own one.
+    pub before_first_own_row: usize,
     /// The version writes nothing that shows a copy.
     pub old_version: usize,
     /// Another transcript has the same row.
@@ -83,10 +71,7 @@ pub struct SkippedPrompts {
 impl std::ops::AddAssign for SkippedPrompts {
     fn add_assign(&mut self, other: Self) {
         self.marked_copy += other.marked_copy;
-        self.answered_prompt_id += other.answered_prompt_id;
-        self.answered_prompt_id_other_input += other.answered_prompt_id_other_input;
-        self.shared_prompt_id += other.shared_prompt_id;
-        self.before_first_action += other.before_first_action;
+        self.before_first_own_row += other.before_first_own_row;
         self.old_version += other.old_version;
         self.in_two_transcripts += other.in_two_transcripts;
         self.same_text_same_time += other.same_text_same_time;

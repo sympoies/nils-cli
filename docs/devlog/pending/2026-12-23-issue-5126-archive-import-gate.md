@@ -3,11 +3,11 @@
 
 ### Result
 
-- Import and reconcile store no turn that a fork could have copied without a mark
-  from a session of an older Claude Code version. This includes a fork by a newer
-  version, and one that starts with an image, a local command or a scheduled
-  prompt. No turn of a version before 2.1.250 is stored, because its transcripts
-  show no difference.
+- Import and reconcile store a Claude Code turn only when a row proves that it
+  belongs to the session of the file. A turn that a fork can have copied is held
+  back and counted. This also holds back the first turn of `claude -p` of 2.1.250
+  to 2.1.333. No turn of a version before 2.1.250 is stored, because its
+  transcripts show no difference.
 - Prompts and answers with the same text in two roles are held back. The result
   counts them, and counts the skipped prompts of each version range by reason.
 - Import and reconcile read the rollouts of archived Codex threads, and count
@@ -19,6 +19,8 @@
 
 - A copied turn would be stored under the role of the fork. A missing old turn is
   acceptable, a turn under the wrong role is not.
+- Earlier rules guessed where the copied turns end. Each new shape of a fork
+  broke them, so ownership now needs a proof.
 - Reconcile has no date limit, so it would store the turns from before the first
   date of an import. The import counts these rows as `missing_before_since`.
 

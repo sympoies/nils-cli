@@ -25,8 +25,12 @@ fn session(host: &Host, id: &str, role: &str, version: &str, time: &str) {
     for row in &mut rows[2..] {
         row["promptId"] = format!("prompt-two-{id}").into();
     }
-    for row in rows.iter_mut().filter(|row| row["type"] == "assistant") {
-        row.as_object_mut().unwrap().remove("promptId");
+    for row in &mut rows {
+        if row["type"] == "user" {
+            row["turnPromptId"] = row["promptId"].clone();
+        } else {
+            row.as_object_mut().unwrap().remove("promptId");
+        }
     }
     let dir = host.path("home/.claude/projects/work");
     fs::create_dir_all(&dir).unwrap();
@@ -94,9 +98,7 @@ fn a_dry_run_reports_each_version_and_no_text() {
         "2026-12-02T10:00:00.000Z",
     );
     let report = host.import(&["--dry-run"]);
-    let mut skipped = json!({"marked_copy": 0, "answered_prompt_id": 0,
-        "answered_prompt_id_other_input": 0, "shared_prompt_id": 0,
-        "before_first_action": 0, "old_version": 2, "in_two_transcripts": 0, "same_text_same_time": 0, "same_text_other_time": 0});
+    let mut skipped = json!({"marked_copy": 0, "before_first_own_row": 0, "old_version": 2, "in_two_transcripts": 0, "same_text_same_time": 0, "same_text_other_time": 0});
     let old = json!({"versions": "before 2.1.250", "transcripts": 1, "prompts": 0,
         "skipped_prompts": skipped});
     skipped["old_version"] = 0.into();

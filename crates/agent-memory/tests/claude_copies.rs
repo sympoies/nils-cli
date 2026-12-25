@@ -37,7 +37,8 @@ fn user(uuid: &str, session: &str, prompt: &str, content: Value) -> Value {
     row
 }
 
-/// The `uuid` of a prompt or answer is its text.
+/// The `uuid` of a prompt or answer is its text. A copied row keeps `session_id`
+/// and `turnPromptId`.
 fn prompt(session: &str, id: &str, text: &str) -> Value {
     let mut row = user(text, session, id, text.into());
     row["turnPromptId"] = id.into();
@@ -46,6 +47,7 @@ fn prompt(session: &str, id: &str, text: &str) -> Value {
 
 fn answer(session: &str, text: &str) -> Value {
     let mut row = row("assistant", text, session);
+    row["session_id"] = session.into();
     row["message"] = json!({"role":"assistant","model":"claude-test-1","stop_reason":"end_turn",
         "content":[{"type":"text","text":text}]});
     row
@@ -333,7 +335,8 @@ fn a_fork_does_not_store_the_turns_of_a_parent_that_is_not_listed() {
 /// are counted for both and stored for none.
 #[test]
 fn a_copy_that_cannot_be_told_from_its_origin_is_counted_and_not_stored() {
-    let mut parent = turn("parent", "one");
+    let mut parent = [turn("parent", "zero"), turn("parent", "one")].concat();
+    // The fork holds the first turn back, because no row proves it.
     let fork = fork(V2_1_150, &parent, "fork", "two");
     parent.extend(turn("parent", "three"));
     let (rows, unattributed) =
@@ -341,13 +344,15 @@ fn a_copy_that_cannot_be_told_from_its_origin_is_counted_and_not_stored() {
     assert_eq!(
         rows,
         stored(&[
+            ("parent", "zero"),
+            ("parent", "zero answer"),
             ("parent", "three"),
             ("parent", "three answer"),
             ("fork", "two"),
             ("fork", "two answer"),
         ])
     );
-    assert_eq!(unattributed, 4);
+    assert_eq!(unattributed, 5);
 }
 
 /// A later run reads only the transcripts that changed. It must still see that
@@ -355,14 +360,19 @@ fn a_copy_that_cannot_be_told_from_its_origin_is_counted_and_not_stored() {
 #[test]
 fn a_copy_without_a_mark_is_still_seen_when_only_one_transcript_changed() {
     let home = TempDir::new().unwrap();
-    let mut parent = turn("parent", "one");
+    let mut parent = [turn("parent", "zero"), turn("parent", "one")].concat();
     let mut fork = fork(V2_1_150, &parent, "fork", "two");
-    let own = [("fork", "two"), ("fork", "two answer")];
+    let own = [
+        ("parent", "zero"),
+        ("parent", "zero answer"),
+        ("fork", "two"),
+        ("fork", "two answer"),
+    ];
     let first = [
         ("parent", "builder", &parent[..]),
         ("fork", "builder", &fork),
     ];
-    assert_eq!(import_changed(&home, &first), (stored(&own), 4));
+    assert_eq!(import_changed(&home, &first), (stored(&own), 5));
 
     fork.extend(turn("fork", "three"));
     let own = [&own[..], &[("fork", "three"), ("fork", "three answer")]].concat();
@@ -370,7 +380,7 @@ fn a_copy_without_a_mark_is_still_seen_when_only_one_transcript_changed() {
         ("parent", "builder", &parent[..]),
         ("fork", "builder", &fork),
     ];
-    assert_eq!(import_changed(&home, &second), (stored(&own), 4));
+    assert_eq!(import_changed(&home, &second), (stored(&own), 5));
 
     parent.extend(turn("parent", "four"));
     let own = [&own[..], &[("parent", "four"), ("parent", "four answer")]].concat();
@@ -378,7 +388,7 @@ fn a_copy_without_a_mark_is_still_seen_when_only_one_transcript_changed() {
         ("parent", "builder", &parent[..]),
         ("fork", "builder", &fork),
     ];
-    assert_eq!(import_changed(&home, &third), (stored(&own), 4));
+    assert_eq!(import_changed(&home, &third), (stored(&own), 5));
 }
 
 #[test]
@@ -456,13 +466,12 @@ fn a_continued_session_keeps_all_its_turns() {
     assert_eq!(unattributed, 7);
 }
 
-/// Since 2.1.336 a copied prompt has a mark, so two prompts of one turn are not
-/// a copy.
+/// Each prompt states that it is an own one.
 #[test]
 fn prompts_that_share_a_turn_are_not_a_copy() {
     let rows = [
-        user("one", "main", "p1", "one".into()),
-        user("two", "main", "p1", "two".into()),
+        prompt("main", "p1", "one"),
+        prompt("main", "p1", "two"),
         answer("main", "answer"),
     ];
     let rows = written_by("2.1.336", &rows);
@@ -569,22 +578,22 @@ fn a_copied_prompt_without_an_answer_is_not_stored() {
         .into_iter()
         .flat_map(|version| [(version, &only), (version, &after_an_answer)])
     {
-        // The own prompt shares the `promptId` with the copied one, and nothing
-        // tells them apart, so neither is stored.
+        // The own prompt has the same `promptId`, but the fork ran its answer.
         let own = [turn("fork", "own"), turn("fork", "next")].concat();
         let fork = written_by(number, &fork_with(version, parent, "fork", own));
         let (rows, skipped, prompts) = import_alone(&fork);
         let texts = [
+            ("fork", "own"),
             ("fork", "own answer"),
             ("fork", "next"),
             ("fork", "next answer"),
         ];
         assert_eq!(rows, stored(&texts), "{number}");
-        assert_eq!(prompts, 1, "{number}");
+        assert_eq!(prompts, 2, "{number}");
         let copied = if parent == &only { 2 } else { 3 };
-        assert_eq!(total(skipped), copied + 1, "{number}");
+        assert_eq!(total(skipped), copied, "{number}");
         if parent == &only {
-            assert_eq!(skipped.shared_prompt_id, 3, "{number}");
+            assert_eq!(skipped.before_first_own_row, 2, "{number}");
         }
 
         let command = [command_turn("fork", "own")];
@@ -593,7 +602,7 @@ fn a_copied_prompt_without_an_answer_is_not_stored() {
             let (rows, skipped, prompts) = import_alone(&fork);
             assert_eq!(rows, stored(&[("fork", "own answer")]), "{number}");
             assert_eq!(prompts, 0, "{number}");
-            assert!(skipped.shared_prompt_id > 0, "{number}");
+            assert!(skipped.before_first_own_row > 0, "{number}");
         }
     }
 }
@@ -620,8 +629,7 @@ fn a_fork_that_starts_with_another_input_stores_only_its_own_turns() {
                     ..Default::default()
                 },
                 _ => SkippedPrompts {
-                    answered_prompt_id: 1,
-                    answered_prompt_id_other_input: 1,
+                    before_first_own_row: 2,
                     ..Default::default()
                 },
             };
@@ -812,7 +820,9 @@ fn unmarked(number: &str, rows: &[Value]) -> Vec<Value> {
 
 /// Claude adds this answer when it continues after a prompt without one.
 fn no_response(session: &str) -> Value {
-    answer(session, "No response requested.")
+    let mut row = answer(session, "No response requested.");
+    row.as_object_mut().unwrap().remove("session_id");
+    row
 }
 
 /// The version of the copied prompt decides whether it can have a mark, not
@@ -914,84 +924,6 @@ fn scheduled_turn(session: &str, id: &str, text: &str) -> Vec<Value> {
     rows
 }
 
-/// The parents of forks that do not start with an input, and their prompts.
-fn parents_with_a_process() -> [(usize, Vec<Value>); 3] {
-    let open = vec![prompt("parent", "p-open", "open")];
-    let two = [turn("parent", "one"), turn("parent", "two")].concat();
-    let parents = [
-        (1, turn("parent", "one")),
-        (2, two.clone()),
-        (3, [two, open].concat()),
-    ];
-    parents.map(|(count, rows)| (count, ran_by("parent", &rows)))
-}
-
-#[test]
-fn a_fork_that_starts_with_a_local_command_stores_only_its_own_turns() {
-    let next = ran_by("fork", &turn("fork", "next"));
-    for (version, number) in UNMARKED {
-        for (count, parent) in parents_with_a_process() {
-            let parent = unmarked(number, &parent);
-            let starts = [
-                local_command("fork", "own"),
-                local_command_with_a_note("fork", "p-fork", "own"),
-            ];
-            for start in &starts {
-                for own in [start.clone(), [start.clone(), next.clone()].concat()] {
-                    let copies = copied(version, &parent, "fork", &"p-fork".into());
-                    let same = [copies, unmarked(number, &own)].concat();
-                    let copies = copied(V2_1_354, &parent, "fork", &"p-fork".into());
-                    let later = [vec![no_response("fork")], own.clone()].concat();
-                    let later = [copies, written_by("2.1.354", &later)].concat();
-                    for fork in [same, later] {
-                        let (rows, skipped, prompts) = import_alone(&fork);
-                        let with_next = own.len() > start.len();
-                        let texts = [("fork", "next"), ("fork", "next answer")];
-                        let texts = if with_next { &texts[..] } else { &[] };
-                        assert_eq!(rows, stored(texts), "{number} {count}");
-                        assert_eq!(prompts, usize::from(with_next), "{number} {count}");
-                        assert_eq!(total(skipped), count, "{number} {count}");
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// 2.1.354 copies the prompts without a `promptId` when it runs a scheduled
-/// prompt first. 2.1.300 writes that of the scheduled prompt.
-#[test]
-fn a_fork_that_starts_with_a_scheduled_prompt_stores_only_its_own_turns() {
-    let own = [
-        scheduled_turn("fork", "p-fork", "own"),
-        turn("fork", "next"),
-    ];
-    let own = ran_by("fork", &own.concat());
-    for (version, number) in [(V2_1_250, "2.1.300"), (V2_1_354, "2.1.354")] {
-        for (count, parent) in parents_with_a_process() {
-            let id = if version == V2_1_354 {
-                Value::Null
-            } else {
-                "p-fork".into()
-            };
-            let copies = copied(version, &unmarked("2.1.300", &parent), "fork", &id);
-            let mut own = own.clone();
-            if version == V2_1_250 {
-                own = unmarked(number, &own);
-            }
-            let fork = [copies, written_by(number, &own)].concat();
-            let (rows, skipped, prompts) = import_alone(&fork);
-            let texts = [
-                ("fork", "own answer"),
-                ("fork", "next"),
-                ("fork", "next answer"),
-            ];
-            assert_eq!(rows, stored(&texts), "{number} {count}");
-            assert_eq!((prompts, total(skipped)), (1, count), "{number} {count}");
-        }
-    }
-}
-
 /// Such a row is no sign of a fork when the same process ran the turns around it.
 #[test]
 fn a_local_command_does_not_hide_the_turns_of_a_normal_session() {
@@ -1047,14 +979,43 @@ fn a_local_command_does_not_hide_the_turns_of_a_normal_session() {
     }
 }
 
-/// `claude -p` writes no `session_id`, so this can be a fork too.
+/// `claude -p` writes no `session_id`, so nothing shows that this is not a fork.
 #[test]
-fn a_prompt_before_a_local_command_is_held_back_when_no_process_is_known() {
-    let later = [local_command("main", "a"), turn("main", "two")].concat();
-    let session = [turn("main", "one"), ran_by("main", &later)].concat();
+fn a_first_turn_without_any_proof_is_held_back_and_counted() {
+    let mut first = turn("main", "one");
+    first[1].as_object_mut().unwrap().remove("session_id");
+    let session = [first.clone(), turn("main", "two")].concat();
     let (rows, skipped, prompts) = import_alone(&unmarked("2.1.300", &session));
     assert_eq!(rows, stored(&[("main", "two"), ("main", "two answer")]));
-    assert_eq!((prompts, skipped.before_first_action), (1, 1));
+    assert_eq!((prompts, skipped.before_first_own_row), (1, 1));
+
+    // Later versions state the turn in the prompt.
+    let own = [("main", "one"), ("main", "one answer")];
+    let (rows, ..) = import_alone(&written_by("2.1.354", &first));
+    assert_eq!(rows, stored(&own));
+}
+
+/// The copy of a compacted session names a later row as the one before the
+/// compaction, and that row follows from it.
+#[test]
+fn a_copied_compaction_does_not_hide_the_own_turns() {
+    let mut boundary = row("system", "boundary", "fork");
+    boundary["subtype"] = "compact_boundary".into();
+    boundary["logicalParentUuid"] = "one answer".into();
+    let mut summary = user("summary", "fork", "p-own", "Summary.".into());
+    summary["isCompactSummary"] = true.into();
+    let mut copied = answer("fork", "one answer");
+    copied["session_id"] = "parent".into();
+    let mut rows = vec![boundary, summary, copied];
+    rows.extend(turn("fork", "own"));
+    rows.extend(turn("fork", "next"));
+    let mut parent = Value::Null;
+    for row in &mut rows {
+        row["parentUuid"] = std::mem::replace(&mut parent, row["uuid"].clone());
+    }
+    let (rows, ..) = import_alone(&unmarked("2.1.300", &rows));
+    let own = ["own", "own answer", "next", "next answer"];
+    assert_eq!(rows, stored(&own.map(|text| ("fork", text))));
 }
 
 /// The rows of such a parent are not stored, but they still show a copy.
