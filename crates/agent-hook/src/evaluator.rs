@@ -1603,26 +1603,15 @@ pub(crate) fn run_session_activity(
     // activity observation must not prevent the private projection.
     private_activity::archive::deliver(request, raw);
     if let Some(event) = crate::adapter::normalize_activity_event(request, raw, &runtime_id)? {
-        let mut command = Command::new(resolve_activity_helper()?);
-        command
-            .args([
-                "activity",
-                "event",
-                "--format",
-                "json",
-                "--stdin",
-                &session_id,
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let output = run_with_budget(command, &event, execution_budget)?;
-        if !output.status.success() {
+        let managed = (session_id.as_str(), runtime_id.as_str());
+        if let Some(cause) =
+            private_activity::send_event(request, raw, managed, &event, execution_budget)?
+        {
             let mut error = HookError::runtime(
                 "session-activity-failed",
                 "agent-session activity capability failed",
             );
-            if let Some(cause) = activity_helper_error_code(&output.stdout) {
+            if let Some(cause) = cause {
                 error.details = Some(Box::new(serde_json::json!({ "cause": cause })));
             }
             return Err(error);

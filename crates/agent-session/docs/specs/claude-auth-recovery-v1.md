@@ -298,8 +298,11 @@ to guard, so it is resumed at once through the same path rather than deferred.
 The restart also stays deferred, for a running or a stopped runtime, while it
 would not open the conversation that the provider showed last. The recorded
 reason is `conversation-switch-unfollowed`, `resume-source-live` or
-`resume-source-unknown`. The session stays quarantined. When the user has
-settled the conversation, the next idle tick restarts it. For a stopped
+`resume-source-unknown`. The session stays quarantined. When the provider
+shows the bound conversation again, the next idle tick restarts it. When the
+binding moves instead, through `rebind` or a `/resume` that is followed, the
+recovery ends as `blocked` with `binding_or_conversation_changed`, and the
+user restarts the session or switches the account by hand. For a stopped
 runtime, `agent-session resume` is the way out.
 
 The optional `auth_recovery` board and glance field records the account

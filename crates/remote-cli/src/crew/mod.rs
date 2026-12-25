@@ -2,12 +2,15 @@
 //! read-only `crew resolve`.
 //!
 //! Every failure here is a fixed `Failure`; no URL, token, response body or
-//! config text is ever part of an error. There is no fallback to the user's
-//! ssh config, raw ssh, or a cached config.
+//! config text is ever part of an error. There is no fallback to raw ssh or a
+//! cached config, and only `exec` and `shell` read anything from the user's
+//! ssh config: the identity settings.
 
+mod child;
 mod client;
 mod compose;
 mod env;
+mod identity;
 mod keyscan;
 mod validate;
 mod wire;
@@ -22,6 +25,7 @@ use client::Client;
 pub(crate) use compose::{Composed, compose};
 pub use env::CrewEnv;
 pub(crate) use env::scrub;
+use identity::Identity;
 use keyscan::HostKey;
 use validate::Settings;
 use wire::KeyReference;
@@ -134,16 +138,19 @@ pub struct Route {
     pub(crate) settings: Settings,
 }
 
-/// A route whose host key has been scanned and matched crew's fingerprint.
+/// A route whose host key has been scanned and matched crew's fingerprint,
+/// with the client's own identity settings for it.
 pub(crate) struct Verified {
     pub(crate) route: Route,
+    identity: Identity,
     key: HostKey,
 }
 
 /// Resolve `target` and verify its host key; nothing is written and no
-/// command runs on the target. Every failure happens before ssh starts.
+/// command runs on the target. Every failure happens before the ssh login.
 pub(crate) fn prepare(target: &str, purpose: Purpose) -> Result<Verified, Failure> {
     let route = resolve_route(target, &CrewEnv::from_env()?, Some(purpose))?;
+    let identity = identity::read(&route.alias)?;
     let settings = &route.settings;
     let key = keyscan::scan_and_verify(
         &settings.hostname,
@@ -151,7 +158,11 @@ pub(crate) fn prepare(target: &str, purpose: Purpose) -> Result<Verified, Failur
         settings.connect_timeout,
         &route.host_key,
     )?;
-    Ok(Verified { route, key })
+    Ok(Verified {
+        route,
+        identity,
+        key,
+    })
 }
 
 /// `crew resolve` applies only the schema and expiry checks in
