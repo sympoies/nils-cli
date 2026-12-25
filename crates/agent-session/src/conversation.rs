@@ -3,8 +3,12 @@ pub(crate) mod archive;
 mod clear;
 pub(crate) mod clear_card;
 mod native_clear;
+pub(crate) mod unfollowed;
 pub(crate) use clear::{ensure_input_available, input_fenced};
-pub(crate) use native_clear::observe_clear_hook;
+pub(crate) use native_clear::{
+    Switch, follow, observe_clear_hook, observe_codex_start, observe_refused_resume,
+    observe_resume_hook,
+};
 
 /// Provider conversations this session ran before its current one, from its
 /// continuity links and its clear receipts.
@@ -38,6 +42,7 @@ use crate::{
 };
 
 const LIVE_FILE: &str = "provider-conversation.json";
+const PROJECTED_PREFIX: &str = "local:v1:";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -102,7 +107,13 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256
         && !id.chars().any(char::is_control)
-        && !id.starts_with("local:v1:")
+        && !id.starts_with(PROJECTED_PREFIX)
+}
+
+/// An observation may hold only the runtime-scoped digest of an identity. It
+/// can be compared with the binding but never bound.
+fn observable_id(id: &str) -> bool {
+    valid_id(id.strip_prefix(PROJECTED_PREFIX).unwrap_or(id))
 }
 
 fn live(
@@ -165,7 +176,7 @@ fn live(
     })?;
     if value.schema_version != "agent-session.provider-conversation.v1"
         || value.provider != record.agent
-        || !valid_id(&value.session_id)
+        || !observable_id(&value.session_id)
     {
         return Err(error(
             "conversation-observation-mismatch",
@@ -185,15 +196,14 @@ fn live(
 pub(crate) fn binding_is_current(context: &CliContext, record: &SessionRecord) -> bool {
     live(context, record).is_ok_and(|live| {
         live.is_none_or(|observed| {
-            record.provider_resume.as_ref().is_some_and(|resume| {
-                resume.provider == observed.provider && resume.session_id == observed.session_id
-            })
+            crate::session_model::provider_session_matches(record, &observed.session_id)
         })
     })
 }
 
-/// Called only for a primary native thread/start response or Claude SessionStart(clear).
+/// Called only for a conversation that the managed provider itself opened.
 /// Retain the observation before mutation so a failed persistence has a supported recovery path.
+#[cfg(test)]
 pub(crate) fn observe_native(
     context: &CliContext,
     expected: &SessionRecord,
@@ -238,6 +248,14 @@ pub(crate) fn retain_observation(
             expected,
         ));
     }
+    write_observation(context, expected, session_id)
+}
+
+fn write_observation(
+    context: &CliContext,
+    expected: &SessionRecord,
+    session_id: &str,
+) -> Result<(), CliError> {
     let current = load_session_record(context, &expected.id)?;
     ensure_same_session_identity(expected, &current)?;
     let runtime = current.runtime.as_ref().ok_or_else(|| {
@@ -260,6 +278,13 @@ pub(crate) fn retain_observation(
     )
 }
 
+fn changes_conversation(record: &SessionRecord, session_id: &str) -> bool {
+    record
+        .provider_resume
+        .as_ref()
+        .is_none_or(|resume| resume.session_id != session_id)
+}
+
 /// Persist the observed conversation. `link` is the continuity kind to record
 /// for a changed conversation; only an owned or clear-evidenced change has one.
 fn persist_locked(
@@ -270,10 +295,7 @@ fn persist_locked(
     link: Option<crate::provider_continuity::Kind>,
 ) -> Result<(), CliError> {
     let agent = provider(current)?;
-    let changed = current
-        .provider_resume
-        .as_ref()
-        .is_none_or(|resume| resume.session_id != session_id);
+    let changed = changes_conversation(current, session_id);
     let mut next = current.clone();
     if changed {
         let now = Timestamp::now().to_string();
@@ -309,7 +331,8 @@ fn persist_locked(
         })?;
     activity::with_conversation_rebind(context, &next, changed || recover, || {
         let result = (|| {
-            if agent == AgentKind::Codex {
+            // A Codex session in plain tmux mode has no thread marker.
+            if codex_app_server::app_server_owns_resume_binding(current) {
                 codex_app_server::replace_thread_binding(&next, session_id)?;
             }
             if changed {
@@ -359,6 +382,27 @@ fn require_idle(
     }
 }
 
+/// The conversation the Claude hook reported, when it can be bound.
+fn claude_observation(context: &CliContext, record: &SessionRecord) -> Result<String, CliError> {
+    let observed = live(context, record)?
+        .ok_or_else(|| {
+            error(
+                "conversation-observation-unavailable",
+                "Claude rebind requires a native clear or resume hook observation",
+                record,
+            )
+        })?
+        .session_id;
+    if !valid_id(&observed) {
+        return Err(error(
+            "conversation-identity-hidden",
+            "the hook reported only a digest of the conversation identity; update agent-hook and resume the conversation again",
+            record,
+        ));
+    }
+    Ok(observed)
+}
+
 /// Agy idleness for in-place clear (#4934). The activity projection stays
 /// `Starting` until the first observed turn settles it, and a session that
 /// never ran a prompt has no turn to settle, so an unchanged startup with no
@@ -394,16 +438,10 @@ fn require_claude_recovery_idle(
     // A crash after projection commit but before record commit leaves exactly
     // this runtime's new idle projection. Require both the native receipt and
     // the matching projection; a working or unverified state stays refused.
-    let observation = live(context, record)?.ok_or_else(|| {
-        error(
-            "conversation-observation-unavailable",
-            "Claude rebind requires a native clear hook observation",
-            record,
-        )
-    })?;
+    let observation = claude_observation(context, record)?;
     let mut projected = record.clone();
     if let Some(resume) = projected.provider_resume.as_mut() {
-        resume.session_id = observation.session_id;
+        resume.session_id = observation;
     } else {
         return require_idle(context, record, false);
     }
@@ -623,18 +661,12 @@ fn transition(
             );
         }
     } else if agent == AgentKind::Codex {
-        let candidate = live(context, expected)?.map(|value| value.session_id);
+        let candidate = live(context, expected)?
+            .map(|value| value.session_id)
+            .filter(|id| valid_id(id));
         codex_app_server::probe_idle_conversation(context, expected, candidate.as_deref())?
     } else {
-        let observation = live(context, expected)?
-            .ok_or_else(|| {
-                error(
-                    "conversation-observation-unavailable",
-                    "Claude rebind requires a native clear hook observation",
-                    expected,
-                )
-            })?
-            .session_id;
+        let observation = claude_observation(context, expected)?;
         if Some(&observation) == old.as_ref() {
             return Err(error(
                 "conversation-observation-stale",
@@ -680,6 +712,15 @@ fn transition(
         require_idle(context, &current, false)?;
     }
     if !clear {
+        if changes_conversation(&current, &session_id)
+            && let Some(owner) = unfollowed::live_owner(context, &current, &session_id, &tmux)?
+        {
+            return Err(CliError::runtime(
+                "conversation-live-elsewhere",
+                "another live managed session owns the observed conversation",
+                Some(json!({"id": current.id, "owner_session_id": owner})),
+            ));
+        }
         persist_locked(context, &current, &session_id, true, None)?;
     }
     let mut confirmed = load_session_record(context, &expected.id)?;

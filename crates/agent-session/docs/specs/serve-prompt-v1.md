@@ -142,6 +142,11 @@ the contract below describes implemented behavior.
   changes to spaces inside a row. An ambiguous layout alone cannot authorize
   a retry or removal of the paste.
 
+  Such a conflict is terminal for the send (`send-composer-mismatch`): no later
+  Enter, first or retry, is sent, whether later reads fail or look clean. An
+  empty composer, a paste that is still arriving and a drawn wrap are not
+  conflicts.
+
   A lone paste marker must match
   the joined read and pass the [ownership proof](send-v1.md#claude-submitted-paste-ownership)
   before each Enter. Mixed, changed or unproven markers block the key. When

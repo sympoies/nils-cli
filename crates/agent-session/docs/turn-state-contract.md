@@ -260,11 +260,52 @@ private recovery evidence before invoking the helper, so helper failures do not
 lose the identity. It never enters public hook output
 or the activity journal. Compaction and foreign-runtime receipts are excluded.
 
+A Claude `/resume` in the running provider also changes the conversation. The
+paired hook sends the conversation identity of `SessionStart` with `source:
+"resume"` on the same private helper input. The identity of a relaunch equals
+the binding and only reports readiness. Another identity rebinds the session,
+with the exceptions below. The switch is recorded before the helper scans other
+sessions or waits for the record lock, so it stays visible when `agent-hook`
+stops a slow helper.
+
+- The hook comes from a Claude process outside the managed pane's terminal
+  session, such as `claude --resume` in a tool call. It is ignored. Claude names
+  its process in `CLAUDE_PID`.
+- `CLAUDE_PID` or the pane identity is unknown, the hook sent only a digest of
+  the identity, or another live managed session is bound to the conversation.
+  The binding stays, and the
+  [session view](specs/serve-observation-v1.md#health-and-session-projections)
+  shows the switch as `conversation_switch`.
+
+A Codex `/resume`, `/new` or `/clear` rebinds the session as well:
+
+- Through the app-server proxy, the response to `thread/resume` for another
+  primary thread is handled like the response to `thread/start`: the binding, the
+  thread marker and the turn projection move before the TUI receives it. A
+  subagent thread, a temporary thread or a side chat never becomes the
+  conversation. The TUI connection stays when the TUI opens such a thread or the
+  switch cannot be bound, and the messages of that thread are no evidence for the
+  bound one. After `rebind` to it, they are.
+- In tmux mode the first prompt is the evidence. Its event names another thread
+  and is refused. If the session metadata in the transcript shows a primary
+  thread, `agent-hook` then sends the exact identity on the private receipt, and
+  sends the event again when the receipt is accepted. Only the Codex process in
+  the managed pane can move the binding. Codex runs each hook in its own terminal
+  session, so the parent of that session's leader tells which Codex process it is.
+- A side chat in tmux mode has no transcript, or its metadata has
+  `attached_thread`. The binding stays, and the session view shows
+  `conversation_switch` until the next prompt in the bound thread.
+
+The conflict rule for another live managed session is the same as for Claude.
+Codex itself refuses `thread/resume` for a thread that another process has open,
+shows it read-only and sends no prompt. The proxy then shows the managed session
+that owns the thread. In tmux mode no hook runs, so only the TUI shows it.
+
 Recovery never chooses a thread by transcript recency. Codex requires an
 unambiguous loaded primary identity and live provider `idle` status under the
 turn-admission fence. A rejected manual-marker mismatch retains the live TUI
 thread candidate for this verification, even with two loaded primary threads.
-Claude requires a newly observed clear receipt and verified idle activity; a
+Claude requires a newly observed clear or resume receipt and verified idle activity; a
 matching new idle projection can complete an interrupted record commit. A prior
 runtime receipt is ignored after resume. Recovery refuses a stale same-ID Claude
 receipt and does not infer missing native evidence from history.
@@ -287,6 +328,11 @@ nor the source file path. `prompt_sent` is false before a prompt attempt,
 true when the single terminal submission succeeded, and null when its effect
 is unknown. A terminal submission is not proof that the provider finished a
 turn.
+
+For agy, `agy-quota-exhausted` means that the clear is done and the prompt
+reached the provider, but its turn had only a quota error. The receipt has
+`prompt_sent: true` and the outcome `prompt-submitted`, and `error.details`
+has `resets_at` (null when agy names no reset). The prompt is not sent again.
 
 The idle-wait bound is separate from `--timeout`, which bounds native clear
 confirmation. `conversation-idle-timeout` means no clear was submitted.
@@ -472,6 +518,14 @@ from the matching response only.
   event records `failure_reason: "agy_login_expired"` and the last-turn view
   exposes the same value as `provider_failure_kind`. Activity retains the
   fixed reason and the original stop reason.
+- A quota warning followed by its matching `end_turn` closes the turn as failed
+  with `failure_reason: "usage_exhausted"`, also when a tool call is still
+  open. `last_turn.usage_resets_at` (RFC 3339) is set only when agy names a
+  reset. Auto-resume does not support agy, so the failure arms no
+  continuation. See [quota errors](specs/agy-provider-design.md#quota-errors).
+- An open turn whose runtime has a matching `exit-observed` is shown as a
+  failed `last_turn` with `phase: unknown`. See
+  [stopped agy runtime](specs/activity-stream-v1.md#stopped-agy-runtime).
 - After an eligible agy expiry the bridge waits a bounded 360 s for a strictly
   newer usable login. The failed turn is recorded before the wait, and input
   stays busy although `phase` is `waiting`. `last_turn.continuation_refused`
@@ -482,7 +536,8 @@ from the matching response only.
   change. When the wait finds the newer login, the bridge reloads once and
   continues exactly once. See the
   [agy provider design](specs/agy-provider-design.md).
-- A response with a tool call that has no terminal status, a response with an
+- Except for the two matched errors above, a response with a tool call that
+  has no terminal status, a response with an
   unknown stop reason or JSON-RPC error, an update for another session, a
   response for another request, and provider work or a permission request
   outside a turn close admission for the bridge. When the closing evidence

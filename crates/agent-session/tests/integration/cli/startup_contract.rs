@@ -2,8 +2,18 @@
 use super::*;
 use pretty_assertions::{assert_eq, assert_ne};
 
-#[path = "../../support/short_roots.rs"]
-mod short_roots;
+/// The injected `TMPDIR` is the session's own directory, reached without a symlink.
+fn assert_session_tmpdir(tmp_arg: &str, agent_home: &std::path::Path, id: &str) {
+    let dir = std::path::Path::new(tmp_arg.strip_prefix("TMPDIR=").unwrap());
+    assert_eq!(fs::canonicalize(dir).unwrap(), dir);
+    assert_eq!(
+        dir.parent().unwrap(),
+        fs::canonicalize(agent_home.join("tmp")).unwrap()
+    );
+    let owner: Value =
+        serde_json::from_slice(&fs::read(dir.join(".agent-session-tmp")).unwrap()).unwrap();
+    assert_eq!(owner["session_id"], id);
+}
 
 fn normalize_held_launch(arguments: &[String]) -> Vec<String> {
     let index = arguments
@@ -20,8 +30,6 @@ fn normalize_held_launch(arguments: &[String]) -> Vec<String> {
 
 pub(super) fn start_creates_session_state_without_printing_prompt() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
-    let _short_roots =
-        short_roots::ShortRootsGuard::new(tmp.path().to_path_buf(), tmp.path().join("agent-home"));
     let state_dir = tmp.path().join("state");
     let cwd = tmp.path().join("repo with spaces");
     fs::create_dir_all(&cwd).expect("repo dir");
@@ -126,13 +134,7 @@ pub(super) fn start_creates_session_state_without_printing_prompt() {
         .iter()
         .find(|arg| arg.starts_with("TMPDIR="))
         .unwrap();
-    let short_tmp = std::path::Path::new(tmp_arg.strip_prefix("TMPDIR=").unwrap());
-    assert_eq!(
-        fs::read_link(short_tmp).unwrap(),
-        tmp.path().join("agent-home/tmp").join(id)
-    );
-    fs::remove_file(short_tmp).unwrap();
-    fs::remove_dir(short_tmp.parent().unwrap()).unwrap();
+    assert_session_tmpdir(tmp_arg, &tmp.path().join("agent-home"), id);
     assert_eq!(
         new_session,
         &vec![
@@ -285,8 +287,6 @@ pub(super) fn start_creates_session_state_without_printing_prompt() {
 
 pub(super) fn start_captures_stable_codex_session_meta_before_full_timeout() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
-    let _short_roots =
-        short_roots::ShortRootsGuard::new(tmp.path().to_path_buf(), tmp.path().join("agent-home"));
     let state_dir = tmp.path().join("state");
     let codex_home = tmp.path().join("codex-home");
     let cwd = tmp.path().join("repo");
@@ -357,8 +357,6 @@ pub(super) fn start_captures_stable_codex_session_meta_before_full_timeout() {
 
 pub(super) fn resume_recreates_tmux_runtime_from_exact_provider_identity() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
-    let _short_roots =
-        short_roots::ShortRootsGuard::new(tmp.path().to_path_buf(), tmp.path().join("agent-home"));
     let state_dir = tmp.path().join("state");
     let cwd = tmp.path().join("repo");
     fs::create_dir_all(&cwd).expect("repo dir");
@@ -473,13 +471,7 @@ pub(super) fn resume_recreates_tmux_runtime_from_exact_provider_identity() {
         .iter()
         .find(|arg| arg.starts_with("TMPDIR="))
         .unwrap();
-    let short_tmp = std::path::Path::new(tmp_arg.strip_prefix("TMPDIR=").unwrap());
-    assert_eq!(
-        fs::read_link(short_tmp).unwrap(),
-        tmp.path().join("agent-home/tmp/recoverable")
-    );
-    fs::remove_file(short_tmp).unwrap();
-    fs::remove_dir(short_tmp.parent().unwrap()).unwrap();
+    assert_session_tmpdir(tmp_arg, &tmp.path().join("agent-home"), "recoverable");
     assert_eq!(
         new_session,
         &vec![

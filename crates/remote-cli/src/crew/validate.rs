@@ -4,8 +4,9 @@
 //! pending the crew owner's answers (see the S1 pull request). Crew's own
 //! `Host *` directives (BatchMode, StrictHostKeyChecking, UpdateHostKeys,
 //! forwarding, ConnectTimeout) are allowed: crew owns them. The wrapper owns
-//! `UserKnownHostsFile` and `GlobalKnownHostsFile`, so crew config must not
-//! set them, nor anything that runs a local command or pulls in other files.
+//! `UserKnownHostsFile`, `GlobalKnownHostsFile`, `IdentityFile` and
+//! `IdentitiesOnly`, so crew config must not set them, nor anything that runs
+//! a local command or pulls in other files.
 //!
 //! The wrapper cannot override crew's values (ssh keeps the first value it
 //! sees), so it requires crew's effective config to already be safe: batch
@@ -18,16 +19,14 @@ use crate::Failure;
 
 /// Lowercased directive names crew config may use. Anything else, including
 /// `include`, `match`, `proxycommand`, `proxyjump`, `localcommand`,
-/// `permitlocalcommand`, `knownhostscommand`, `userknownhostsfile` and
-/// `globalknownhostsfile`, is rejected.
+/// `permitlocalcommand`, `knownhostscommand`, `userknownhostsfile`,
+/// `globalknownhostsfile`, `identityfile` and `identitiesonly`, is rejected.
 const ALLOWED: &[&str] = &[
     "host",
     "hostname",
     "user",
     "port",
     "addressfamily",
-    "identityfile",
-    "identitiesonly",
     "preferredauthentications",
     "pubkeyauthentication",
     "passwordauthentication",
@@ -234,7 +233,6 @@ Host web-1
     HostName 192.0.2.10
     User deploy
     Port 22
-    IdentityFile /etc/crew/id_ed25519
     HostKeyAlias web-1.crew
     HostKeyAlgorithms ssh-ed25519
 ";
@@ -333,8 +331,8 @@ Host web-1
     fn user_parts_and_environment_expansion_are_rejected() {
         for (from, to) in [
             ("Host web-1", "Host ops@web-1"),
-            ("User deploy", "User deploy\n    IdentityFile ${HOME}/id"),
-            ("User deploy", "User deploy\n    IdentityFile $HOME/id"),
+            ("User deploy", "User ${HOME}"),
+            ("User deploy", "User $HOME"),
         ] {
             let text = CREW_STYLE.replace(from, to);
             assert_eq!(
@@ -396,6 +394,8 @@ Host web-1
             "UserKnownHostsFile /dev/null",
             "uSeRkNoWnHoStSfIlE=/dev/null",
             "GlobalKnownHostsFile /etc/ssh/known",
+            "IdentityFile /crew/id",
+            "identitiesonly=yes",
             "Tag x",
             "StrictHostKeyChecking no",
             "StrictHostKeyChecking=accept-new",

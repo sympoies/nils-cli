@@ -2,12 +2,15 @@
 //! read-only `crew resolve`.
 //!
 //! Every failure here is a fixed `Failure`; no URL, token, response body or
-//! config text is ever part of an error. There is no fallback to the user's
-//! ssh config, raw ssh, or a cached config.
+//! config text is ever part of an error. There is no fallback to raw ssh or a
+//! cached config, and only `exec` and `shell` read anything from the user's
+//! ssh config: the identity settings.
 
+mod child;
 mod client;
 mod compose;
 mod env;
+mod identity;
 mod keyscan;
 mod validate;
 mod wire;
@@ -22,6 +25,7 @@ use client::Client;
 pub(crate) use compose::{Composed, compose};
 pub use env::CrewEnv;
 pub(crate) use env::scrub;
+use identity::Identity;
 use keyscan::HostKey;
 use validate::Settings;
 use wire::KeyReference;
@@ -80,13 +84,47 @@ pub(crate) const HOST_KEY_UNSUPPORTED: Failure = Failure::new(
 pub(crate) const HOST_KEY_MISMATCH: Failure = Failure::new(
     exit::DATA,
     "crew-host-key-mismatch",
-    "Scanned host key does not match the crew fingerprint",
+    "Scanned host key does not match crew's key type and fingerprint",
 );
 pub(crate) const HOST_KEY_SCAN_FAILED: Failure = Failure::new(
     exit::UNAVAILABLE,
     "crew-host-key-scan-failed",
     "Could not scan a host key for the crew route",
 );
+pub(crate) const CREW_SCHEMA_UNSUPPORTED: Failure = Failure::new(
+    exit::DATA,
+    "crew-schema-unsupported",
+    "Crew host list schema version is not crew.ssh-hosts.v1",
+);
+/// The missing and unreadable expiry cases. The past-expiry case builds the
+/// same code with the expiry time in the message.
+pub(crate) const CREW_LIST_EXPIRED: Failure = Failure::new(
+    exit::DATA,
+    "crew-list-expired",
+    "Crew host list expiry is missing or unreadable; the crew inventory refresh is overdue",
+);
+pub(crate) const PURPOSE_NOT_LISTED: Failure = Failure::new(
+    exit::DATA,
+    "crew-purpose-not-listed",
+    "Crew host list does not list the requested purpose for this host",
+);
+
+/// The purpose `exec --via crew` and `shell --via crew` require on the
+/// matched host entry. One does not imply the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    Exec,
+    Shell,
+}
+
+impl Purpose {
+    fn listed_as(&self) -> &'static str {
+        match self {
+            Self::Exec => "exec",
+            Self::Shell => "shell",
+        }
+    }
+}
 
 /// A validated crew route for one target.
 pub struct Route {
@@ -100,16 +138,19 @@ pub struct Route {
     pub(crate) settings: Settings,
 }
 
-/// A route whose host key has been scanned and matched crew's fingerprint.
+/// A route whose host key has been scanned and matched crew's fingerprint,
+/// with the client's own identity settings for it.
 pub(crate) struct Verified {
     pub(crate) route: Route,
+    identity: Identity,
     key: HostKey,
 }
 
 /// Resolve `target` and verify its host key; nothing is written and no
-/// command runs on the target. Every failure happens before ssh starts.
-pub(crate) fn prepare(target: &str) -> Result<Verified, Failure> {
-    let route = resolve(target, &CrewEnv::from_env()?)?;
+/// command runs on the target. Every failure happens before the ssh login.
+pub(crate) fn prepare(target: &str, purpose: Purpose) -> Result<Verified, Failure> {
+    let route = resolve_route(target, &CrewEnv::from_env()?, Some(purpose))?;
+    let identity = identity::read(&route.alias)?;
     let settings = &route.settings;
     let key = keyscan::scan_and_verify(
         &settings.hostname,
@@ -117,10 +158,20 @@ pub(crate) fn prepare(target: &str) -> Result<Verified, Failure> {
         settings.connect_timeout,
         &route.host_key,
     )?;
-    Ok(Verified { route, key })
+    Ok(Verified {
+        route,
+        identity,
+        key,
+    })
 }
 
+/// `crew resolve` applies only the schema and expiry checks in
+/// [`wire::parse_hosts`], never the purpose check.
 pub fn resolve(target: &str, env: &CrewEnv) -> Result<Route, Failure> {
+    resolve_route(target, env, None)
+}
+
+fn resolve_route(target: &str, env: &CrewEnv, purpose: Option<Purpose>) -> Result<Route, Failure> {
     let client = Client::new(env)?;
     let hosts = wire::parse_hosts(&client.fetch_hosts()?)?;
 
@@ -133,6 +184,16 @@ pub fn resolve(target: &str, env: &CrewEnv) -> Result<Route, Failure> {
     let entry = matches.next().ok_or(NO_ROUTE)?;
     if matches.next().is_some() {
         return Err(AMBIGUOUS_ROUTE);
+    }
+    // The purpose is checked on the requested host entry, never on a jump
+    // host, and before the config is fetched or a key is scanned.
+    if let Some(purpose) = purpose
+        && !entry
+            .purposes
+            .iter()
+            .any(|listed| listed == purpose.listed_as())
+    {
+        return Err(PURPOSE_NOT_LISTED);
     }
     // The alias is the ssh destination: refuse one ssh would parse
     // differently before it is matched against any config or scanned.
@@ -204,7 +265,7 @@ pub fn resolve_command(target: &str, format: OutputFormat) -> io::Result<i32> {
             if format.is_json() {
                 emit_json(Envelope::<()>::failure(
                     schema,
-                    EnvelopeError::new(failure.code, failure.message),
+                    EnvelopeError::new(failure.code, &*failure.message),
                 ))?;
             } else {
                 writeln!(io::stderr().lock(), "error: {}", failure.message)?;

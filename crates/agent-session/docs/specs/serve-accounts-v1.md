@@ -147,10 +147,14 @@ serve records the effective broker argv for each provider, from its
 environment or `--config`, in the owner-private
 `<state-dir>/serve/account-brokers.json` (`agent-session.serve-account-brokers.v1`,
 mode `0600`) at startup, and removes it when no broker is configured. Owner-run
-`agent-session account` and `agent-session resume` commands do not inherit
-serve's environment; they adopt that record for any provider whose broker
-variable is unset in their own environment, and ignore a record that is not a
-private, owner-owned regular file.
+`agent-session account`, `agent-session resume` and `agent-session list` commands
+do not inherit serve's environment; they adopt that record for any provider whose
+broker variable is unset in their own environment, and ignore a record that is
+not a private, owner-owned regular file. `list` adopts it only to decide whether
+the durable per-session bindings it already reads are supported, so it reports
+the same account state from a systemd user service as from a login shell, and it
+never runs the recorded broker command. With no record and no variable it still
+reports `unsupported`.
 
 For Codex `account switch`, the valid serve-recorded broker command takes precedence even when the
 caller's broker variable is set, so repair membership is checked against the configured serve roster.
@@ -290,8 +294,8 @@ mismatched nickname is `claude-account-broker-invalid-response`.
   switch reissued while idle applies synchronously. A stopped session retains the intent for its next
   explicit resume. Queued intents expose a path-free `next.blocking_reason`: `turn_busy`,
   `turn_needs_input`, `turn_starting`, `turn_state_unavailable`, `session_stopped`,
-  `session_status_unknown`, `self_restart_deferred`, `input_unacknowledged`, or
-  `background_tasks_running`. A daemon preflight refusal records the broker's
+  `session_status_unknown`, `self_restart_deferred`, `input_unacknowledged`,
+  `background_tasks_running`, or `conversation_switch_unfollowed`. A daemon preflight refusal records the broker's
   cause code there; a refused stop records its error code. The intent and revision remain queued for
   retry, and nothing relaunches until preflight and verified stop succeed.
 

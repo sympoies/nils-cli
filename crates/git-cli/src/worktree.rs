@@ -16,6 +16,7 @@ mod build_dir;
 mod cargo_layout;
 pub mod dirty_checkout_adoption;
 mod removal;
+mod running_executable;
 
 const BINARY: &str = "git-cli";
 

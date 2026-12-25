@@ -60,9 +60,4 @@ skip = [
     # other proc-macro deps still pull syn 2. Skip the lagging 2.x line until
     # the proc-macro ecosystem finishes moving to 3.
     { crate = "syn@2.0.117", reason = "syn 2/3 ecosystem transition; workspace macro crates on 3" },
-    # `unstable-dynamic` also pulls `is_executable 1.0.6`, whose Windows-target
-    # dependency is `windows-sys 0.60`; the workspace mainline is `windows-sys
-    # 0.61` (via clap -> anstyle). Skip the lagging 0.60 line (checked across
-    # all targets) until is_executable moves to 0.61.
-    { crate = "windows-sys@0.60.2", reason = "clap_complete unstable-dynamic -> is_executable pulls windows-sys 0.60; workspace mainline is 0.61" },
 ]

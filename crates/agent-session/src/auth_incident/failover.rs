@@ -376,6 +376,13 @@ pub(crate) fn tick(
         blocked(&mut receipt, reason);
         return persist(context, &record, &mut store, index, &receipt);
     }
+    // The Codex failover changes the account of the running provider.
+    if record.agent == "claude"
+        && let Err(cause) = super::ensure_relaunch_opens_shown(context, &record, tmux)
+    {
+        blocked(&mut receipt, cause.code());
+        return persist(context, &record, &mut store, index, &receipt);
+    }
     let broker = if record.agent == "codex" {
         &crate::codex_account::BROKER
     } else {
@@ -562,6 +569,8 @@ fn switch_claude(
             None,
         ));
     }
+    // The account selection can take long enough for another switch.
+    super::ensure_relaunch_opens_shown(context, record, tmux)?;
     let _fence = crate::restart::auth_recovery::fence(context, record)?;
     crate::auto_resume::cancel_for_account_switch_locked(
         context,

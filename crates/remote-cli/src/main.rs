@@ -2,6 +2,7 @@ mod crew;
 mod interrupt;
 mod transport;
 
+use std::borrow::Cow;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -150,6 +151,15 @@ impl Work<'_> {
         }
     }
 
+    /// The purpose the crew host list must list for this work. One purpose
+    /// does not imply the other.
+    fn crew_purpose(&self) -> crew::Purpose {
+        match self {
+            Self::Exec { .. } => crew::Purpose::Exec,
+            Self::Shell { .. } => crew::Purpose::Shell,
+        }
+    }
+
     fn input(&self) -> Option<&Path> {
         match self {
             Self::Exec { stdin_file, .. } => *stdin_file,
@@ -198,11 +208,11 @@ struct ResultData<'a> {
     config_revision: Option<&'a str>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Failure {
     exit_code: i32,
     code: &'static str,
-    message: &'static str,
+    message: Cow<'static, str>,
 }
 
 impl Failure {
@@ -210,7 +220,20 @@ impl Failure {
         Self {
             exit_code,
             code,
-            message,
+            message: Cow::Borrowed(message),
+        }
+    }
+
+    /// A failure whose message is assembled at runtime. Two crew refusals use
+    /// this, and neither can carry response text or a local path: the expiry
+    /// refusal names the list's own expiry timestamp, re-rendered in the
+    /// contract's canonical shape, and the identity refusal names the
+    /// validated alias.
+    fn owned(exit_code: i32, code: &'static str, message: String) -> Self {
+        Self {
+            exit_code,
+            code,
+            message: Cow::Owned(message),
         }
     }
 }
@@ -238,7 +261,7 @@ const SSH_TRANSPORT: Failure = Failure::new(
 fn run(remote: Remote, work: Work<'_>, format: OutputFormat) -> io::Result<i32> {
     let schema = schema_version_for(BINARY, work.name(), 1);
     let crew = match remote.via {
-        Some(Via::Crew) => match crew::prepare(&remote.host) {
+        Some(Via::Crew) => match crew::prepare(&remote.host, work.crew_purpose()) {
             Ok(verified) => Some(verified),
             Err(failure) => return report_refusal(schema, failure, format),
         },
@@ -324,16 +347,16 @@ fn run(remote: Remote, work: Work<'_>, format: OutputFormat) -> io::Result<i32> 
             config_revision: crew.as_ref().map(|v| v.route.config_revision.as_str()),
         };
         let mut envelope = Envelope::success(schema, data);
-        if let Some(failure) = failure {
+        if let Some(failure) = &failure {
             envelope.ok = false;
-            envelope.error = Some(EnvelopeError::new(failure.code, failure.message));
+            envelope.error = Some(EnvelopeError::new(failure.code, &*failure.message));
         }
         emit_json(envelope)?;
     } else {
         io::stdout().lock().write_all(&capture.stdout)?;
         let mut stderr = io::stderr().lock();
         stderr.write_all(&capture.stderr)?;
-        if let Some(failure) = failure
+        if let Some(failure) = &failure
             && failure.code != "remote-exit"
         {
             if !capture.stderr.is_empty() && !capture.stderr.ends_with(b"\n") {
@@ -351,7 +374,7 @@ fn report_refusal(schema: String, failure: Failure, format: OutputFormat) -> io:
     if format.is_json() {
         emit_json(Envelope::<()>::failure(
             schema,
-            EnvelopeError::new(failure.code, failure.message),
+            EnvelopeError::new(failure.code, &*failure.message),
         ))?;
     } else {
         writeln!(io::stderr().lock(), "error: {}", failure.message)?;

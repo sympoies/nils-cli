@@ -5,22 +5,17 @@
 //! blob, and trusts only a key whose type and fingerprint equal crew's. Nothing
 //! the scanner prints is trusted on its own: no match is a refusal.
 
-use std::fs::File;
-use std::os::unix::fs::FileExt;
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use sha2::{Digest, Sha256};
 
 use super::wire::KeyReference;
-use super::{HOST_KEY_MISMATCH, HOST_KEY_SCAN_FAILED};
+use super::{HOST_KEY_MISMATCH, HOST_KEY_SCAN_FAILED, child};
 use crate::Failure;
 
-const MAX_OUTPUT_BYTES: u64 = 64 * 1024;
 /// ssh-keyscan tries up to three key types, each with its own connect
 /// timeout; the grace covers process start and output.
 const KEY_TYPES: u32 = 3;
@@ -90,50 +85,16 @@ fn blob_type(blob: &[u8]) -> Option<&[u8]> {
 }
 
 fn scan(hostname: &str, port: u16, connect_timeout: u32) -> Result<Vec<u8>, Failure> {
-    let stdout = tempfile::tempfile().map_err(|_| HOST_KEY_SCAN_FAILED)?;
     let mut command = Command::new("ssh-keyscan");
-    super::env::scrub(&mut command);
-    let mut child = command
+    command
         .args(["-T", &connect_timeout.to_string(), "-p", &port.to_string()])
-        .args(["--", hostname])
-        .stdin(Stdio::null())
-        .stdout(stdout.try_clone().map_err(|_| HOST_KEY_SCAN_FAILED)?)
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(|_| HOST_KEY_SCAN_FAILED)?;
-
+        .args(["--", hostname]);
+    let limit = Duration::from_secs(u64::from(connect_timeout) * u64::from(KEY_TYPES)) + GRACE;
     // The exit status is deliberately ignored: ssh-keyscan fails when any
     // key type is missing on the host even though another one printed.
-    let deadline = Instant::now()
-        + Duration::from_secs(u64::from(connect_timeout) * u64::from(KEY_TYPES))
-        + GRACE;
-    wait(&mut child, deadline)?;
-    read(&stdout).map_err(|_| HOST_KEY_SCAN_FAILED)
-}
-
-fn wait(child: &mut Child, deadline: Instant) -> Result<(), Failure> {
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return Ok(()),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            _ => {
-                // SAFETY: The unreaped child leads its own process group.
-                if unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) } != 0 {
-                    let _ = child.kill();
-                }
-                let _ = child.wait();
-                return Err(HOST_KEY_SCAN_FAILED);
-            }
-        }
-    }
-}
-
-fn read(file: &File) -> std::io::Result<Vec<u8>> {
-    let len = file.metadata()?.len().min(MAX_OUTPUT_BYTES) as usize;
-    let mut output = vec![0; len];
-    file.read_exact_at(&mut output, 0)?;
-    Ok(output)
+    child::run(command, limit)
+        .map(|(_, output)| output)
+        .ok_or(HOST_KEY_SCAN_FAILED)
 }
 
 #[cfg(test)]

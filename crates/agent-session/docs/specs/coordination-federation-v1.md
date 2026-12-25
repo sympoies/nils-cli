@@ -59,7 +59,7 @@ envelope, prompt, capability or audit history travels in this exchange.
 | --- | --- |
 | `queued` | `notification-pending`, `recipient-working`, `provider-not-ready`, `recipient-coordination-not-quiescent` |
 | `attempting` | `notification-attempting` |
-| `attempt_unknown` | `agy-no-provider-work`, `mailbox-drained`, `submission-outcome-unknown`, `notification-attempt-deadline-exceeded`, `recipient-runtime-unavailable` |
+| `attempt_unknown` | `agy-no-provider-work`, `agy-quota-exhausted`, `mailbox-drained`, `submission-outcome-unknown`, `notification-attempt-deadline-exceeded`, `recipient-runtime-unavailable` |
 | `prompt_submitted` | `prompt-accepted` |
 | `undeliverable` | `recipient-incarnation-replaced`, `coordination-disabled`, `provider-unsupported`, `notification-state-invalid` |
 | `unavailable` | `wake-status-unsupported`, `wake-status-unavailable` |
@@ -143,15 +143,39 @@ Only an owned `clear`, `restart`, or `resume` on the same managed session id
 appends a link, as does a Claude `/clear` typed in the provider UI: a
 `SessionStart` hook with `source` `clear` from the session's own live runtime,
 which keeps the runtime identity and binds a new provider conversation, appends
-the same `clear` link as `agent-session clear`. Fresh records, provider
-imports, and adopted external conversations begin without links. Any other
-native provider observation of a new conversation, and an explicit `rebind`,
-does not mint continuity. A no-op resume adds nothing; a failed
-relaunch that restores the previous record also restores its prior chain.
+the same `clear` link as `agent-session clear`. A Claude `/resume` typed in the
+provider UI does too: its `SessionStart` hook has `source` `resume` and names
+another conversation than the bound one. A `source` `resume` start that names
+the bound conversation is a relaunch and adds no link.
 
-`clear` changes the provider conversation; `restart` and `resume` preserve it
-while replacing the runtime incarnation. Links persist in the session record,
-oldest first, retaining at most the last 16.
+A Codex switch in the TUI adds the same link:
+
+- Through the app-server proxy, when the response to `thread/start` or
+  `thread/resume` names another primary thread.
+- In tmux mode, when a prompt hook from the managed pane names another thread.
+
+Fresh records, provider imports, and adopted external conversations begin
+without links. Any other native provider observation of a new conversation, and
+an explicit `rebind`, does not mint continuity. A no-op resume adds nothing; a
+failed relaunch that restores the previous record also restores its prior chain.
+
+`clear` means "same runtime, another conversation", from `/clear`, `/new`, or
+`/resume`; `restart` and `resume` preserve the conversation while replacing the
+runtime incarnation. Links persist in the session record, oldest first,
+retaining at most the last 16.
+
+A chain never enters one conversation twice, because the relay refuses that.
+A switch to a conversation that is already in the chain drops every link up to
+the last visit of that conversation, in the same write that adds the new link.
+For example, A to B by `/clear` and back to A by `/resume` keeps only the link
+from B to A. A relay that last read the chain in a dropped part can no longer
+connect its grant, so several switches without a relay read in between can need
+ownership recovery.
+
+The session record keeps the conversations of the dropped links in
+`provider_continuity_dropped`, at most the last 16. `archive import` and
+`archive reconcile` use them, so the session still owns these conversations.
+The snapshot does not contain this field.
 
 Each link's `from_*` equals the previous link's `to_*`. The `at_epoch` value
 is an integer from 0 through 9007199254740991 (JavaScript's
@@ -166,6 +190,11 @@ account data.
 Stopped/unknown sessions and malformed or endpoint-mismatched chains omit it.
 An unproven transition breaks retained continuity; a later owned operation can
 begin a new suffix but cannot bridge that gap.
+
+If another live managed session is bound to the conversation that a `/resume`
+opened, in Claude or Codex, no link is added and neither binding changes. The session view shows
+the conflict as `conversation_switch`; see
+[Serve observation v1](serve-observation-v1.md#health-and-session-projections).
 
 This field supplies evidence, not authority. The relay consumes its configured
 machine's authenticated snapshot, validates the chain back to an existing

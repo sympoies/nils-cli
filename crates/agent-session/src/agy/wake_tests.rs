@@ -125,7 +125,7 @@ pub(super) fn queue_wake(h: &Harness, id: &str) -> NotificationCandidate {
         .expect("one queued generation")
 }
 
-fn receipt(h: &Harness) -> Value {
+pub(super) fn receipt(h: &Harness) -> Value {
     let registry: Value = serde_json::from_slice(&fs::read(registry_path(h)).unwrap()).unwrap();
     registry["notifications"]
         .as_object()
