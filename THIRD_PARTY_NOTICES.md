@@ -3,7 +3,7 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `143411cf034c53cd599e13a0214965bbb7d20d7057d190f1ecc0e9816bf11f40`
+- Cargo.lock SHA256: `32d76badc0b699bff9cd462ee6ad637d7a0856f8d2fcdaf2194077c1a23197a5`
 - Third-party crates (`source != null`): 481
 
 ## Notice Extraction Policy
@@ -1696,7 +1696,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### libc 0.2.191
+### libc 0.2.192
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -3372,7 +3372,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### tracing 0.1.44
+### tracing 0.1.45
 
 - License: `MIT`
 - Source: `crates.io`
@@ -3380,7 +3380,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### tracing-attributes 0.1.31
+### tracing-attributes 0.1.32
 
 - License: `MIT`
 - Source: `crates.io`
@@ -3404,7 +3404,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### tracing-subscriber 0.3.23
+### tracing-subscriber 0.3.24
 
 - License: `MIT`
 - Source: `crates.io`

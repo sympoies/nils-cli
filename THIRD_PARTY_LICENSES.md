@@ -3,7 +3,7 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `143411cf034c53cd599e13a0214965bbb7d20d7057d190f1ecc0e9816bf11f40`
+- Cargo.lock SHA256: `32d76badc0b699bff9cd462ee6ad637d7a0856f8d2fcdaf2194077c1a23197a5`
 - Third-party crates (`source != null`): 481
 - Workspace crates (`source == null`, excluded below): 44
 
@@ -249,7 +249,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | kqueue-sys | 1.1.2 | MIT | crates.io |
 | kurbo | 0.13.1 | Apache-2.0 OR MIT | crates.io |
 | lazy_static | 1.5.0 | MIT OR Apache-2.0 | crates.io |
-| libc | 0.2.191 | MIT OR Apache-2.0 | crates.io |
+| libc | 0.2.192 | MIT OR Apache-2.0 | crates.io |
 | libgit2-sys | 0.19.0+2.0.0 | MIT OR Apache-2.0 | crates.io |
 | libm | 0.2.16 | MIT | crates.io |
 | libz-sys | 1.1.33 | MIT OR Apache-2.0 | crates.io |
@@ -444,11 +444,11 @@ This file documents third-party Rust crate licenses used by this workspace.
 | tower-http | 0.6.11 | MIT | crates.io |
 | tower-layer | 0.3.3 | MIT | crates.io |
 | tower-service | 0.3.3 | MIT | crates.io |
-| tracing | 0.1.44 | MIT | crates.io |
-| tracing-attributes | 0.1.31 | MIT | crates.io |
+| tracing | 0.1.45 | MIT | crates.io |
+| tracing-attributes | 0.1.32 | MIT | crates.io |
 | tracing-core | 0.1.36 | MIT | crates.io |
 | tracing-log | 0.2.0 | MIT | crates.io |
-| tracing-subscriber | 0.3.23 | MIT | crates.io |
+| tracing-subscriber | 0.3.24 | MIT | crates.io |
 | try-lock | 0.2.5 | MIT | crates.io |
 | tungstenite | 0.29.0 | MIT OR Apache-2.0 | crates.io |
 | typed-arena | 2.0.2 | MIT | crates.io |
