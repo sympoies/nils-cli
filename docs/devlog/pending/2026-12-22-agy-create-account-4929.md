@@ -5,6 +5,8 @@
 
 - Fresh CLI, Console and HTTP starts bind an exact nickname on the destination
   and refuse exhausted or unverified usage before ACP.
+- `start --agy-account` is removed. `--account` is the only account selector for
+  a fresh agy start.
 
 ### Why / context
 

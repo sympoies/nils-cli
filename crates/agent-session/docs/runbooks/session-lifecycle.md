@@ -1141,7 +1141,6 @@ current allowlist and refuses a saved key that is no longer approved.
 Use `start --agent agy --account NAME` locally or with `--via-console`. Install
 the access-only home on the destination before starting. The destination checks
 [account and usage admission](../specs/serve-session-create-v1.md#session-creation).
-Keep `--agy-account` for direct starts only. Combining both selectors returns `invalid-account`.
 
 An agy Console start carries `AGENT_SESSION_AGY_MODEL` from the caller unless
 an explicit `--env AGENT_SESSION_AGY_MODEL=MODEL` selects it. The destination

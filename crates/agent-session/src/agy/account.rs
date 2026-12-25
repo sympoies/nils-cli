@@ -26,20 +26,21 @@ pub(crate) fn bound(record: &SessionRecord) -> Option<&str> {
     runtime_extra_string(record, ACCOUNT_KEY)
 }
 
-/// `--agy-account` belongs to a direct local agy start.
-pub(crate) fn admit(args: &crate::cli::StartArgs) -> Result<(), CliError> {
-    if args.agy_account.is_some()
-        && (args.agent != crate::AgentKind::Agy
-            || args.resume.is_some()
-            || args.via_console
-            || args.console_operation.reconcile
-            || args.agent_profile.is_some())
-    {
+/// A fresh direct agy start binds the shared `--account` here. A Console start
+/// forwards it, and the destination binds it.
+pub(crate) fn select(args: &mut crate::cli::StartArgs) -> Result<(), CliError> {
+    if args.agent != crate::AgentKind::Agy || args.account.is_none() || args.resume.is_some() {
+        return Ok(());
+    }
+    if args.console_operation.reconcile {
         return Err(CliError::usage(
-            "agy-account-unsupported",
-            "--agy-account requires a direct local agy start",
+            "invalid-account",
+            "--account cannot be combined with --reconcile for agy",
             None,
         ));
+    }
+    if !args.via_console {
+        args.agy_account = args.account.take();
     }
     Ok(())
 }

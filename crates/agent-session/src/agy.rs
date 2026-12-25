@@ -4,8 +4,8 @@
 //! clear. Structured prompts, `start --resume` and restart stay withheld.
 
 mod account;
-pub(super) use account::admit as admit_account;
 pub(crate) use account::bound;
+pub(super) use account::select as select_account;
 mod approval;
 #[cfg(test)]
 mod approval_tests;
@@ -248,7 +248,6 @@ pub(super) fn is_ours(record: &SessionRecord) -> bool {
 }
 
 pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
-    admit_account(args)?;
     if args.agent != AgentKind::Agy {
         return Ok(());
     }

@@ -243,8 +243,7 @@ fn named_resume_keeps_the_isolated_account_and_refuses_an_unusable_binding() {
         "AGENT_SESSION_AGY_ACCOUNT_ROOT",
         account_root.to_str().unwrap(),
     );
-    h.launch_with(ID, &["--agy-account", "bound"], false)
-        .unwrap();
+    h.launch_with(ID, &["--account", "bound"], false).unwrap();
     let record = crate::load_session_record(&h.context, ID).unwrap();
     assert_eq!(super::bound(&record), Some("bound"));
     assert_eq!(
