@@ -2,9 +2,10 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
-use super::{Capture, FrameReader, Login, Policy, observe_frame};
+use super::{Capture, ClearState, FrameReader, Login, Policy, observe_frame};
 use crate::CliError;
 use crate::activity::agy_turn::ContinuationRefusal;
+use crate::agy::clear::ClearRefusal;
 use crate::agy::send::SendRefusal;
 use crate::agy::turn::{Command, Outcome, Turns};
 
@@ -42,6 +43,7 @@ pub(super) async fn resume(
     policy: &Policy,
     capture: &Capture,
     login: Option<&mut Login<'_>>,
+    clear_state: &mut ClearState,
 ) -> Result<(), CliError> {
     // The control task can have already queued an interrupt for the original
     // prompt. It cannot enqueue more work while this synchronous check runs.
@@ -82,6 +84,16 @@ pub(super) async fn resume(
             frame = frames.receive(None) => {
                 let observed = match frame {
                     Ok(frame) => {
+                        if clear_state.abandons(&frame.message, &[conversation]) {
+                            // A refused clear's late session/new answer, or an
+                            // update for a conversation that attempt would have
+                            // created: the shared handler records what the frame
+                            // names and the wait keeps waiting for the renewal
+                            // (#4934).
+                            clear_state.handle_late_answer(&frame.message, &[conversation]);
+                            tokio::task::yield_now().await;
+                            continue;
+                        }
                         observe_frame(input, frame, None, conversation, mode, turns, policy, capture)
                             .await
                     }
@@ -111,7 +123,15 @@ pub(super) async fn resume(
 
     let mut interrupted = false;
     let late = {
-        let setup = login.reload(expiry, input, frames, conversation, policy, capture);
+        let setup = login.reload(
+            expiry,
+            input,
+            frames,
+            conversation,
+            policy,
+            capture,
+            clear_state,
+        );
         tokio::pin!(setup);
         loop {
             tokio::select! {
@@ -154,6 +174,11 @@ fn cancel_recovery(command: Command) -> bool {
         }
         Command::Send { reply, .. } => {
             let _ = reply.send(Err(SendRefusal::Busy));
+            false
+        }
+        // The reload owns the single writer; the clear retries from idle.
+        Command::Clear { reply } => {
+            let _ = reply.send(Err(ClearRefusal::Busy));
             false
         }
         Command::ReadyWorker(reply) => {

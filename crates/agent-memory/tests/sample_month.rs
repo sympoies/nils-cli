@@ -7,7 +7,7 @@ use std::path::Path;
 use agent_memory::read::{read_file, select_records};
 use agent_memory::row::validate;
 use agent_memory::transcript_import::{
-    Harness, ImportOptions, Owner, Owners, Source, import, parse,
+    Harness, ImportOptions, LastTurn, Owner, Owners, Source, import,
 };
 use agent_memory::{Archive, ArchiveConfig, Outcome, Row, SessionContext, capture};
 use pretty_assertions::assert_eq;
@@ -36,6 +36,7 @@ fn owner(id: &str) -> Owner {
         session_id: id.into(),
         host: "host-a".into(),
         account: Some("acct-example".into()),
+        last_turn: LastTurn::Store,
     }
 }
 
@@ -66,7 +67,7 @@ fn write_month(dir: &Path) -> Vec<u8> {
         "input-messages": ["List the open follow-ups."],
         "last-assistant-message": "Two follow-ups are open.", "stop_reason": "end_turn",
     });
-    // The reconciler reads a session that ended in the middle of its last turn.
+    // This session ended in the middle of its last turn.
     let ended = [
         json!({"type": "user", "sessionId": ENDED, "promptId": "prompt-0009", "uuid": "row-0001",
             "timestamp": "2026-12-14T06:00:00.000Z",
@@ -74,20 +75,9 @@ fn write_month(dir: &Path) -> Vec<u8> {
         json!({"type": "assistant", "sessionId": ENDED, "uuid": "row-0002",
             "timestamp": "2026-12-14T06:00:08.000Z",
             "message": {"role": "assistant", "model": "example-model",
-                "content": [{"type": "text", "text": "I checked the first two pages so far."}]}}),
-    ]
-    .map(|row| row.to_string())
-    .join("\n");
-    let mut reconciled = parse(
-        Harness::Claude,
-        &[&ended],
-        &owner("77777777-7777-4777-8777-777777777777"),
-    );
-    for row in &mut reconciled {
-        row.capture = "reconcile".into();
-    }
-    reconciled.last_mut().unwrap().incomplete = Some(true);
-
+                "content": [{"type": "text", "text": "I checked the first two pages so far."},
+                    {"type": "tool_use", "id": "tool-1", "name": "Read", "input": {}}]}}),
+    ];
     let turns = [
         claude(
             "UserPromptSubmit",
@@ -130,7 +120,6 @@ fn write_month(dir: &Path) -> Vec<u8> {
             &codex,
             millis("2026-12-14T04:00:07.500Z"),
         ),
-        reconciled,
     ];
     for turn in turns {
         let outcomes = archive.append_turn(turn, || {});
@@ -138,7 +127,31 @@ fn write_month(dir: &Path) -> Vec<u8> {
         assert!(outcomes.iter().all(|outcome| *outcome == Outcome::Written));
     }
 
-    let transcript = dir.join("transcript.jsonl");
+    let add = |harness, session: &str, conversation: &str, rows: &[Value], capture| {
+        let transcript = dir.join("transcript.jsonl");
+        let lines: Vec<_> = rows.iter().map(Value::to_string).collect();
+        fs::write(&transcript, lines.join("\n")).unwrap();
+        let source = Source {
+            harness,
+            owner: Some(owner(session)),
+            conversation: conversation.into(),
+            files: vec![transcript],
+        };
+        let options = ImportOptions {
+            config: config.clone(),
+            host: "host-a".into(),
+            since: None,
+            dry_run: false,
+            notice: |_| None,
+            owners: Owners::default(),
+            capture,
+            session: None,
+            unchanged: None,
+        };
+        assert_eq!(import(&[source], &options).unwrap().total_written(), 2);
+    };
+    let session = "77777777-7777-4777-8777-777777777777";
+    add(Harness::Claude, session, ENDED, &ended, "reconcile");
     let steps = [
         json!({"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "status": "DONE",
             "created_at": "2026-12-02T09:00:00Z",
@@ -147,22 +160,8 @@ fn write_month(dir: &Path) -> Vec<u8> {
             "created_at": "2026-12-02T09:00:04Z", "model": "example-model",
             "content": "The setup is on the first page."}),
     ];
-    fs::write(&transcript, steps.map(|row| row.to_string()).join("\n")).unwrap();
-    let source = Source {
-        harness: Harness::Agy,
-        owner: Some(owner("88888888-8888-4888-8888-888888888888")),
-        conversation: AGY.into(),
-        files: vec![transcript],
-    };
-    let options = ImportOptions {
-        config,
-        host: "host-a".into(),
-        since: None,
-        dry_run: false,
-        notice: |_| None,
-        owners: Owners::default(),
-    };
-    assert_eq!(import(&[source], &options).unwrap().total_written(), 2);
+    let session = "88888888-8888-4888-8888-888888888888";
+    add(Harness::Agy, session, AGY, &steps, "import");
     fs::read(dir.join("archive/worker/2026-12.host-a.jsonl")).unwrap()
 }
 
