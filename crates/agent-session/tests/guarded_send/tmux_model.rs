@@ -432,6 +432,9 @@ impl Model {
             "capture-pane" => {
                 let code = self.capture();
                 self.append_draft_after_capture();
+                if self.on("capture-once-after-paste") && self.on("paste-completed") {
+                    self.touch("capture-fails");
+                }
                 if self.has("display-message") {
                     self.print_cursor();
                 }
@@ -696,6 +699,11 @@ impl Model {
         if self.on("start-turn-on-enter") {
             self.start_turn();
         }
+        if self.on("edit-shown-once-after-enter") && !self.on("enter-swallowed") {
+            // The first Enter leaves the paste in the composer.
+            self.touch("enter-swallowed");
+            return;
+        }
         if self.on("exit-after-enter") || self.on("unverified-after-enter") {
             self.touch("entered");
             return;
@@ -783,7 +791,13 @@ impl Model {
         if self.on("draft-fourth-capture") && count >= 4 {
             self.set("composer", "user addition");
         }
-        let text = self.composer();
+        let mut text = self.composer();
+        // One confirmation poll, a plain capture, shows an owner edit that no
+        // later read shows.
+        if self.on("enter-swallowed") && !self.has("-e") && !self.on("edit-shown") {
+            text.extend(self.draft_text().chars());
+            self.touch("edit-shown");
+        }
         let (styled, joined) = (self.has("-e"), self.has("-J"));
         if text.is_empty() {
             // The last styled empty read before paste authorizes the send.
