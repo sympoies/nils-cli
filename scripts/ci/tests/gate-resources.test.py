@@ -21,6 +21,10 @@ spec = importlib.util.spec_from_file_location('gate_resources', ROOT / 'scripts/
 resources = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(resources)
 
+# A replaced sleep ends each wait in these tests, not this limit. It only has to
+# be long enough for one pass of acquire on a busy host.
+SLOW_HOST_SECONDS = 30
+
 
 def hold_slot(directory, started):
     lease = resources.GateSemaphore(Path(directory), 1).acquire(5)
@@ -94,7 +98,7 @@ class GateUnits(unittest.TestCase):
                  patch.object(Path, 'read_text', read), \
                  patch.object(resources.os, 'kill', side_effect=ProcessLookupError), \
                  patch.object(resources.time, 'sleep', side_effect=AssertionError('stale slice blocked admission')):
-                lease = resources.GateSemaphore(root, 1).acquire(.1)
+                lease = resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS)
                 lease.close()
                 stopped.assert_called_once()
 
@@ -205,7 +209,7 @@ class GateUnits(unittest.TestCase):
                         root / f'queue-{index:020d}-normal.lock'))
                     resources.try_lock(ticket)  # legacy metadata-free normal tickets
                 env = {'XDG_STATE_HOME': directory, 'NILS_CLI_GATE_PRIORITY': 'urgent',
-                       'NILS_CLI_GATE_TIMEOUT_SECONDS': '1'}
+                       'NILS_CLI_GATE_TIMEOUT_SECONDS': str(SLOW_HOST_SECONDS)}
                 def launch(*args, **kwargs):
                     semaphore = resources.GateSemaphore(resources.state_directory(), 1)
                     self.assertIn('priority=urgent', semaphore.holders())
@@ -242,24 +246,24 @@ class GateUnits(unittest.TestCase):
                     raise InterruptedError('cancel queued invocation')
                 with patch.object(resources.time, 'sleep', side_effect=inspect_wait):
                     with self.assertRaisesRegex(InterruptedError, 'cancel queued invocation'):
-                        resources.GateSemaphore(root, 1).acquire(.1, priority='urgent')
+                        resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, priority='urgent')
                 predecessor.close()
                 earlier.unlink()
             # Urgent admission still requires the memory predicate to pass.
             with patch.object(resources.time, 'sleep', side_effect=InterruptedError('memory blocked')):
                 with self.assertRaisesRegex(InterruptedError, 'memory blocked'):
-                    resources.GateSemaphore(root, 1).acquire(.1, lambda: False, priority='urgent')
+                    resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False, priority='urgent')
             self.assertFalse(list(root.glob('queue-*.lock')))
 
     def test_urgent_waiter_does_not_preempt_a_running_holder(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            holder = resources.GateSemaphore(root, 1).acquire(.1)
+            holder = resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS)
             before = (root / 'gate-0.lock').read_text()
             try:
                 with patch.object(resources.time, 'sleep', side_effect=InterruptedError('still held')):
                     with self.assertRaisesRegex(InterruptedError, 'still held'):
-                        resources.GateSemaphore(root, 1).acquire(.1, priority='urgent')
+                        resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, priority='urgent')
                 self.assertEqual((root / 'gate-0.lock').read_text(), before)
             finally:
                 holder.close()
@@ -290,7 +294,7 @@ class GateUnits(unittest.TestCase):
                 self.assertFalse(old_slot, 'previous normal consumer admitted ahead of live urgent')
             try:
                 with patch.object(resources.time, 'sleep', side_effect=previous_consumer_runs_first):
-                    lease = resources.GateSemaphore(root, 1).acquire(.1, priority='urgent')
+                    lease = resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, priority='urgent')
                     lease.close()
                 self.assertEqual(legacy_first_ticket(root, normal[0]), normal[0])
             finally:
@@ -326,12 +330,12 @@ class GateUnits(unittest.TestCase):
                     raise InterruptedError('cancel FIFO fixture')
                 with patch.object(resources.time, 'sleep', side_effect=inspect_order):
                     with self.assertRaisesRegex(InterruptedError, 'cancel FIFO fixture'):
-                        resources.GateSemaphore(root, 1).acquire(.1, lambda: False, priority='urgent')
+                        resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False, priority='urgent')
                 raise InterruptedError('cancel FIFO fixture')
             with patch.object(resources.time, 'monotonic_ns', side_effect=monotonic_ns), \
                  patch.object(resources.time, 'sleep', side_effect=enqueue_second):
                 with self.assertRaisesRegex(InterruptedError, 'cancel FIFO fixture'):
-                    resources.GateSemaphore(root, 1).acquire(.1, lambda: False, priority='urgent')
+                    resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False, priority='urgent')
             self.assertEqual(list(sorted(root.glob('queue-*.lock'))), normal)
             self.assertEqual(legacy_first_ticket(root, normal[0]), normal[0])
             stack.close()
@@ -397,7 +401,8 @@ class GateUnits(unittest.TestCase):
                 self.assertEqual(supervisor.wait(timeout=8), 143)
                 self.assertFalse(any(map(process_running, pids)),
                                  'workload survives supervisor termination')
-                lease = resources.GateSemaphore(state, 1).acquire(.5)
+                with patch.object(resources.time, 'sleep', side_effect=AssertionError('slot is still held')):
+                    lease = resources.GateSemaphore(state, 1).acquire(SLOW_HOST_SECONDS)
                 self.assertFalse(any(map(process_running, pids)))
                 lease.close()
             finally:
@@ -444,7 +449,8 @@ class GateUnits(unittest.TestCase):
                                         timeout=5)
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
                 os.kill(int(pid_file.read_text()), 0)  # helper remains alive
-                lease = resources.GateSemaphore(state, 1).acquire(.2)
+                with patch.object(resources.time, 'sleep', side_effect=AssertionError('helper holds the slot')):
+                    lease = resources.GateSemaphore(state, 1).acquire(SLOW_HOST_SECONDS)
                 lease.close()
             finally:
                 if pid_file.exists():
@@ -462,11 +468,11 @@ class GateUnits(unittest.TestCase):
             try:
                 self.assertTrue(started.wait(5))
                 with self.cancelled_wait('holders: pid=.*since='):
-                    resources.GateSemaphore(root, 1).acquire(.1)
+                    resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS)
                 holder.kill()
                 holder.join(5)
                 (root / 'queue-00000000000000000000-stale.lock').touch()
-                lease = resources.GateSemaphore(root, 1).acquire(.5)
+                lease = resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS)
                 lease.close()
                 self.assertFalse(list(root.glob('queue-*')))
             finally:
@@ -481,16 +487,41 @@ class GateUnits(unittest.TestCase):
             resources.try_lock(ticket)
             try:
                 with self.cancelled_wait('gate still queued'):
-                    resources.GateSemaphore(root, 2).acquire(.1)
+                    resources.GateSemaphore(root, 2).acquire(SLOW_HOST_SECONDS)
             finally:
                 ticket.close()
-            lease = resources.GateSemaphore(root, 2).acquire(.5)
+            lease = resources.GateSemaphore(root, 2).acquire(SLOW_HOST_SECONDS)
             lease.close()
 
     def test_insufficient_memory_never_admits_work(self):
         with tempfile.TemporaryDirectory() as directory:
             with self.cancelled_wait('waiting for memory'):
-                resources.GateSemaphore(Path(directory), 1).acquire(.1, lambda: False)
+                resources.GateSemaphore(Path(directory), 1).acquire(SLOW_HOST_SECONDS, lambda: False)
+
+    def test_queue_tests_pass_when_every_queue_scan_is_slow(self):
+        # On a busy host the first pass of acquire can take longer than a short
+        # limit. It then reports a timeout instead of the state under test.
+        monotonic, scan = time.monotonic, resources.GateSemaphore.queued
+        delay = [0]
+
+        def slow_scan(semaphore):
+            delay[0] += 1
+            return scan(semaphore)
+
+        for name in ('test_stale_empty_active_slice_is_reaped_before_admission',
+                     'test_urgent_ticket_passes_two_normal_waiters_and_is_auditable',
+                     'test_queued_priority_age_fifo_and_memory_protection',
+                     'test_urgent_waiter_does_not_preempt_a_running_holder',
+                     'test_previous_normal_consumer_defers_to_live_urgent_after_holder_exits',
+                     'test_previous_scanner_preserves_urgent_and_legacy_fifo_and_queue_age',
+                     'test_crashed_holder_and_stale_ticket_are_recovered',
+                     'test_fifo_waiters_do_not_pass_an_earlier_live_ticket',
+                     'test_insufficient_memory_never_admits_work',
+                     'test_crashed_gate_waits_for_its_slice_to_drain',
+                     'test_gate_holds_admission_until_slice_cleanup_returns'):
+            with self.subTest(name), patch.object(resources.GateSemaphore, 'queued', slow_scan), \
+                 patch.object(resources.time, 'monotonic', side_effect=lambda: monotonic() + delay[0]):
+                getattr(self, name)()
 
     def test_scope_and_shared_slice_properties(self):
         unit = 'nilsgate' + 'a' * 32 + '.slice'
@@ -528,25 +559,25 @@ class GateUnits(unittest.TestCase):
                                          'a scanner can see an unlocked live ticket')
                 return original(path)
             with patch.object(resources, 'lock_file', side_effect=inspect_publication):
-                lease = resources.GateSemaphore(root, 1).acquire(.5)
+                lease = resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS)
                 lease.close()
 
     def test_interrupted_owner_metadata_write_is_recovered(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'gate-0.lock').write_text('{"pid":')
-            lease = resources.GateSemaphore(root, 1).acquire(.5)
+            lease = resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS)
             lease.close()
             self.assertIn('since', (root / 'gate-0.lock').read_text())
 
     def test_crashed_gate_waits_for_its_slice_to_drain(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            lease = resources.GateSemaphore(root, 1).acquire(.5, slice_name='nilsgate' + 'a' * 32 + '.slice')
+            lease = resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, slice_name='nilsgate' + 'a' * 32 + '.slice')
             lease.close()  # supervisor gone, slice still running
             with self.cancelled_wait('holders: pid='):
-                resources.GateSemaphore(root, 1, quiescent=lambda _: False).acquire(.1)
-            lease = resources.GateSemaphore(root, 1, quiescent=lambda _: True).acquire(.5)
+                resources.GateSemaphore(root, 1, quiescent=lambda _: False).acquire(SLOW_HOST_SECONDS)
+            lease = resources.GateSemaphore(root, 1, quiescent=lambda _: True).acquire(SLOW_HOST_SECONDS)
             lease.close()
 
     def test_gate_holds_admission_until_slice_cleanup_returns(self):
@@ -555,7 +586,7 @@ class GateUnits(unittest.TestCase):
             env = {'XDG_STATE_HOME': directory, 'NILS_CLI_RUNNER_MAX': '2'}
             def cleanup(*args, **kwargs):
                 with self.cancelled_wait():
-                    resources.GateSemaphore(resources.state_directory(), 1).acquire(.1)
+                    resources.GateSemaphore(resources.state_directory(), 1).acquire(SLOW_HOST_SECONDS)
             with patch.dict(os.environ, env, clear=True), \
                  patch.object(resources, 'available_memory', return_value=32 * resources.GIB), \
                  patch.object(resources, 'total_memory', return_value=32 * resources.GIB), \
