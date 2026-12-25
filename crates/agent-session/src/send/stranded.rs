@@ -109,6 +109,10 @@ pub(crate) fn load_with_modified(
 }
 
 impl Record {
+    pub(crate) fn attempt_id(&self) -> &str {
+        &self.attempt_id
+    }
+
     pub(crate) fn active(&self) -> bool {
         matches!(self.outcome, Outcome::Unknown | Outcome::Pasted)
     }

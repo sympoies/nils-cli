@@ -4,6 +4,7 @@ nils-common
 nils-provider-resume
 nils-agent-out
 nils-agent-hook
+nils-agent-memory
 nils-agent-session
 nils-agent-scope-lock
 nils-term

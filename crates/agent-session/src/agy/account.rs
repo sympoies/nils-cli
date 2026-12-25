@@ -7,9 +7,10 @@
 //! token material.
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{CliError, SessionRecord, runtime_extra_string};
@@ -93,30 +94,31 @@ pub(super) fn home_in(
     if !is_real_dir || caller_home.and_then(|h| h.canonicalize().ok()) == Some(real) {
         return Err(unusable());
     }
-    let token = home.join(TOKEN_FILE);
-    let metadata = fs::symlink_metadata(&token).map_err(|_| unusable())?;
-    // SAFETY: geteuid has no preconditions.
-    let user = unsafe { libc::geteuid() };
-    if !metadata.is_file() || metadata.mode() & 0o077 != 0 || metadata.uid() != user {
-        return Err(unusable());
-    }
-    let value: Value = serde_json::from_slice(&fs::read(&token).map_err(|_| unusable())?)
-        .map_err(|_| unusable())?;
-    let token = &value["token"];
-    let has = |key: &str| token[key].as_str().is_some_and(|s| !s.is_empty());
-    let unexpired = token["expiry"]
-        .as_str()
-        .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-        .is_some_and(|expiry| expiry > jiff::Timestamp::now());
-    // A refresh token would let the isolated launch renew and diverge from
-    // the authority, so only an access-only login is admitted.
-    if !has("access_token")
-        || token.get("refresh_token").is_some_and(|v| !v.is_null())
-        || !unexpired
-    {
+    if !access_expiry(&home).is_some_and(|expiry| expiry > Timestamp::now()) {
         return Err(unusable());
     }
     Ok(home)
+}
+
+/// Retain only the expiry. Renewable logins remain provider-managed.
+pub(super) fn access_expiry(home: &Path) -> Option<Timestamp> {
+    #[derive(Deserialize)]
+    struct Login<'a> {
+        #[serde(borrow)]
+        token: Token<'a>,
+    }
+    #[derive(Deserialize)]
+    struct Token<'a> {
+        access_token: &'a str,
+        refresh_token: Option<serde::de::IgnoredAny>,
+        expiry: &'a str,
+    }
+    let bytes = crate::coordination::read_private_file(&home.join(TOKEN_FILE), 64 * 1024).ok()?;
+    let Login { token } = serde_json::from_slice(&bytes).ok()?;
+    if token.refresh_token.is_some() || token.access_token.is_empty() {
+        return None;
+    }
+    token.expiry.parse().ok()
 }
 
 /// Probe the installed access-only login, never the authority's saved profile.
@@ -131,7 +133,7 @@ pub(super) fn verify_usage(binary: &Path, cwd: &Path, home: &Path) -> Result<(),
     command.args(["usage", "--json"]);
     let output = crate::run_output_with_timeout_and_strict_cap(
         command,
-        std::time::Duration::from_secs(3),
+        nils_common::rate_limits::agy::USAGE_DEADLINE,
         256 * 1024,
     )
     .map_err(|_| unverified())?;
@@ -288,5 +290,23 @@ mod tests {
         let lock = nils_test_support::GlobalStateLock::new();
         let _unset = nils_test_support::EnvGuard::remove(&lock, ROOT_ENV);
         assert_eq!(code(home_for("first")), "agy-account-root-unset");
+    }
+
+    #[test]
+    fn a_usage_read_slower_than_the_other_probes_still_admits_the_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("agy");
+        fs::write(
+            &binary,
+            r#"#!/bin/sh
+[ "$*" = "usage --json" ] || exit 9
+sleep 4
+printf '%s\n' '{"windows":[{"label":"Weekly","used_percent":20,"remaining_percent":80}]}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let admitted = verify_usage(&binary, dir.path(), dir.path());
+        assert_eq!(admitted.map_err(|error| error.code().to_owned()), Ok(()));
     }
 }

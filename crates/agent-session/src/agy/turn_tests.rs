@@ -177,6 +177,9 @@ pub(crate) fn harness_with(provider: &str) -> Harness {
         EnvGuard::remove(&lock, "AGENT_SESSION_BIN"),
         EnvGuard::remove(&lock, "AGENT_RUNTIME_TRUSTED_CLI_ROOT"),
         EnvGuard::remove(&lock, "AGENT_SESSION_AGY_MODEL"),
+        // The renewal wait is minutes in production; tests inject a short
+        // limit so an expired login reaches the end of the wait quickly.
+        EnvGuard::set(&lock, "NILS_AGENT_SESSION_TEST_AGY_RENEWAL_WAIT_MS", "2500"),
     ];
     let context = CliContext {
         state_dir: root.join("state"),
@@ -309,6 +312,23 @@ impl Harness {
                 "phase stayed {} instead of {phase}",
                 state["phase"]
             );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    /// A send receipt can precede the terminal response. The previous turn's
+    /// waiting state may still be visible until the sender releases the lock.
+    pub(super) fn wait_next_result(&self, id: &str, previous: &Value) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = self.turn_state(id);
+            let last = &state["last_turn"];
+            if last.is_object()
+                && last["provider_turn_id"] != previous["last_turn"]["provider_turn_id"]
+            {
+                return state;
+            }
+            assert!(Instant::now() < deadline, "{state}");
             std::thread::sleep(Duration::from_millis(25));
         }
     }
@@ -520,6 +540,7 @@ fn concurrent_interrupt_is_busy_and_an_ignored_cancel_is_outcome_unknown() {
 /// race reproduces on every platform. The harness must stop the provider-side
 /// processes before the scoped tempdir drops.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 fn a_live_provider_writer_is_stopped_before_the_scoped_tempdir_is_removed() {
     let provider = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi

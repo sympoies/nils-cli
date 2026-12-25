@@ -62,51 +62,8 @@ fn launch_case(
     );
     let tmux = root.join("launch-tmux");
     let log = root.join("launch-calls");
-    write_executable(
-        &tmux,
-        &format!(
-            r#"#!/usr/bin/env python3
-import json, pathlib, sys, time
-root = pathlib.Path(__file__).parent
-args = sys.argv[1:]
-with (root / 'launch-calls').open('a') as out:
-    out.write(json.dumps(args) + '\n')
-command = args[0]
-if command == 'has-session':
-    if (root / 'launch-live').exists(): sys.exit(0)
-    print('no server running on fixture', file=sys.stderr)
-    sys.exit(1)
-if command == 'new-session':
-    (root / 'launch-live').touch()
-    values = {{}}
-    for i, arg in enumerate(args[:-1]):
-        if arg == '-e' and '=' in args[i + 1]:
-            key, value = args[i + 1].split('=', 1)
-            values[key] = value
-    (root / 'launch-env.json').write_text(json.dumps(values))
-    for i, arg in enumerate(args):
-        if arg.endswith('/coordination/heartbeat'):
-            heartbeat = pathlib.Path(arg)
-            heartbeat.parent.mkdir(parents=True, exist_ok=True)
-            heartbeat.write_text(args[i + 2] + ':' + str(int(time.time())) + '\n')
-            heartbeat.chmod(0o600)
-    print('$42\t%42\t{pid}')
-elif command == 'display-message':
-    text = args[-1]
-    for key, value in [('session_id', '$42'), ('pane_id', '%42'), ('pane_pid', '{pid}'), ('pane_dead', '0'), ('pane_dead_status', '0')]:
-        text = text.replace('#{{' + key + '}}', value)
-    print(text)
-elif command == 'show-environment':
-    values = json.loads((root / 'launch-env.json').read_text())
-    key = args[-1]
-    if key not in values: sys.exit(1)
-    print(key + '=' + values[key])
-elif command == 'kill-session':
-    (root / 'launch-live').unlink(missing_ok=True)
-"#,
-            pid = pane.0.id()
-        ),
-    );
+    crate::tmux_model::install(&tmux);
+    fs::write(root.join("launch-pane-pid"), pane.0.id().to_string()).unwrap();
     let agent = root.join("modeled-claude");
     write_executable(
         &agent,
@@ -886,13 +843,13 @@ fn attach_status(root: &Path) -> Option<Value> {
 fn claude_notice_launch_mounts_the_tested_range_and_records_why_not() {
     let versions = [
         ("1", "2.1.296", true, "", ""),
-        ("1", "2.1.353", true, "", ""),
+        ("1", "2.1.356", true, "", ""),
         (
             "1",
-            "2.1.354",
+            "2.1.357",
             false,
             "provider-version-unsupported",
-            "2.1.354",
+            "2.1.357",
         ),
         (
             "1",
@@ -929,7 +886,7 @@ fn claude_notice_launch_mounts_the_tested_range_and_records_why_not() {
                     "reason": reason,
                     "provider_version": (!observed.is_empty()).then_some(observed),
                     "supported_min": "2.1.296",
-                    "supported_max": "2.1.353",
+                    "supported_max": "2.1.356",
                 })),
                 "{case}"
             );
@@ -953,17 +910,17 @@ fn seed_attach_status(fixture: &super::Fixture, status: Option<Value>) {
 
 fn status(reason: &str, version: Option<&str>) -> Value {
     json!({"schema_version":"agent-session.claude-notice-attach.v1","state":"not-attached",
-        "reason":reason,"provider_version":version,"supported_min":"2.1.296","supported_max":"2.1.353"})
+        "reason":reason,"provider_version":version,"supported_min":"2.1.296","supported_max":"2.1.356"})
 }
 
 #[test]
 fn claude_notice_unattached_session_refuses_with_a_typed_reason() {
     for (seed, code, reason, version) in [
         (
-            Some(status("provider-version-unsupported", Some("2.1.354"))),
+            Some(status("provider-version-unsupported", Some("2.1.357"))),
             "notice-native-version-unsupported",
             "provider-version-unsupported",
-            json!("2.1.354"),
+            json!("2.1.357"),
         ),
         (
             Some(status("provider-version-unreadable", None)),
@@ -1000,7 +957,7 @@ fn claude_notice_unattached_session_refuses_with_a_typed_reason() {
             json!({"id":"guarded","guard":"transport","stage":"admission","atomic":false,
                 "pasted":false,"submitted":false,
                 "native_module":{"attached":false,"reason":reason,"provider_version":version,
-                    "supported_min":"2.1.296","supported_max":"2.1.353"}}),
+                    "supported_min":"2.1.296","supported_max":"2.1.356"}}),
             "{reason}"
         );
         // Refused before any claim or input: the key stays unused.
@@ -1021,7 +978,7 @@ fn claude_notice_unattached_session_refuses_with_a_typed_reason() {
 fn claude_notice_version_refusal_text_names_the_recorded_range() {
     let body = "synthetic-body-canary\n";
     for (reason, version) in [
-        ("provider-version-unsupported", Some("2.1.353")),
+        ("provider-version-unsupported", Some("2.1.356")),
         ("provider-version-unreadable", None),
     ] {
         let fixture = super::Fixture::new("claude");

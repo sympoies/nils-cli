@@ -615,8 +615,10 @@ fn project_turn_state(turn_state: &Map<String, Value>) -> Value {
                 "completed_at": pick(&last, "completed_at"),
                 "outcome": pick(&last, "outcome"),
             });
-            if let Some(kind @ ("authentication" | "provider_capacity" | "usage_exhausted")) =
-                last.get("provider_failure_kind").and_then(Value::as_str)
+            if let Some(
+                kind @ ("agy_login_expired" | "authentication" | "provider_capacity"
+                | "usage_exhausted"),
+            ) = last.get("provider_failure_kind").and_then(Value::as_str)
             {
                 projected["provider_failure_kind"] = json!(kind);
             }
@@ -801,6 +803,23 @@ mod tests {
             .collect();
         keys.sort_unstable();
         keys
+    }
+
+    #[test]
+    fn last_turn_keeps_an_expired_agy_login_as_the_failure_cause() {
+        let mut view = full_view();
+        view["turn_state"]["last_turn"]["outcome"] = json!("failed");
+        view["turn_state"]["last_turn"]["provider_failure_kind"] = json!("agy_login_expired");
+        let record = project_record(&view, "host-a", None, true).expect("projected");
+        assert_eq!(
+            record["turn_state"]["last_turn"],
+            json!({
+                "provider_turn_id": "t0",
+                "completed_at": "2030-01-01T00:00:00Z",
+                "outcome": "failed",
+                "provider_failure_kind": "agy_login_expired"
+            })
+        );
     }
 
     #[test]

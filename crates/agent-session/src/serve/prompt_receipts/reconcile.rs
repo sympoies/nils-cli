@@ -1,4 +1,4 @@
-//! Recover only a retained native ACK, never infer an attempt from nearby input.
+//! Confirm already consumed requests using request-bound provider evidence.
 use super::*;
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -24,6 +24,9 @@ impl AgyBaseline {
     /// Read before dispatch; `None` leaves any unknown outcome unreconcilable.
     pub(super) fn capture(context: &CliContext, receipt: &Receipt) -> Option<Self> {
         let claimed = store::claim_payload(context, receipt)?;
+        if claimed.fingerprint.starts_with("shell:") {
+            return None;
+        }
         let record = load_session_record(context, &receipt.session_id).ok()?;
         crate::agy::is_ours(&record).then_some(())?;
         let (conversation, matches_before) =
@@ -106,6 +109,8 @@ pub(super) async fn attempt(context: &CliContext, result: ResultRecord) -> Resul
             confirm_agy_history(&context, result)
         } else if result.native_confirmation.is_some() {
             confirm(&context, result)
+        } else if let Some(evidence) = evidence::Claude::load(&context, &result.receipt) {
+            confirm_by_transcript(&context, result, evidence)
         } else {
             confirm_by_client_id(&context, result)
         }
@@ -247,6 +252,49 @@ fn confirm(context: &CliContext, original: ResultRecord) -> ResultRecord {
         }
         // Account gate and final identity lock cover durable publication as well.
         store::publish_confirmed(context, &original).ok().flatten()
+    };
+    confirmed().unwrap_or(original)
+}
+
+fn confirm_by_transcript(
+    context: &CliContext,
+    original: ResultRecord,
+    evidence: evidence::Claude,
+) -> ResultRecord {
+    let confirmed = || -> Option<ResultRecord> {
+        let receipt = &original.receipt;
+        let _lock = crate::acquire_session_record_lock_timed(
+            context,
+            &receipt.session_id,
+            crate::send_submit::HOLD_BUDGET,
+        )
+        .ok()?;
+        let current = store::lookup(context, receipt).ok()??;
+        if current.receipt.outcome != Outcome::Unknown {
+            return Some(current);
+        }
+        let record = load_session_record(context, &receipt.session_id).ok()?;
+        let claim = store::claim_payload(context, receipt)?;
+        evidence.matches(&record, receipt, &claim).then_some(())?;
+        if evidence.saw_queue(context, receipt) {
+            return store::publish(context, &current, None, None, DeliveryProof::QueueSighting)
+                .ok();
+        }
+
+        let turn = evidence.transcript?.confirm(&record, |text| {
+            claim.matches(text, false) || claim.matches(text, true)
+        })?;
+        evidence::bind_turn(context, receipt, &turn)
+            .ok()?
+            .then_some(())?;
+        store::publish(
+            context,
+            &current,
+            Some(turn.id),
+            Some(turn.conversation),
+            DeliveryProof::TranscriptMatch,
+        )
+        .ok()
     };
     confirmed().unwrap_or(original)
 }

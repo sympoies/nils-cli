@@ -8,7 +8,19 @@ mod interrupt;
 pub(super) fn routes() -> Router<Arc<ServeState>> {
     Router::new()
         .route("/sessions/{id}/prompt", post(structured_prompt_handler))
+        .route(
+            "/sessions/{id}/shell/v1",
+            post(prompt_receipts::agy_shell::submit),
+        )
         .route("/sessions/{id}/interrupt", post(interrupt::handler))
+        .route(
+            "/sessions/{id}/prompt/v2/{request_id}/settle",
+            post(prompt_receipts::settle::handler),
+        )
+        .route(
+            "/sessions/{id}/prompt/v2/receipts/settle",
+            post(prompt_receipts::settle::named_settle).get(prompt_receipts::settle::named_lookup),
+        )
 }
 
 #[derive(Default)]
@@ -141,6 +153,14 @@ pub(super) async fn submit_structured_prompt_locked(
             let client_message_id = request_id
                 .as_deref()
                 .and_then(|id| prompt_receipts::client_message_id(&current, id));
+            if let Some(key) = request_id.as_deref() {
+                prompt_receipts::evidence::capture_native(
+                    &lock_context,
+                    &current,
+                    key,
+                    client_message_id.as_deref(),
+                )?;
+            }
             Ok::<_, CliError>((
                 record_lock,
                 actual_launch_id,
@@ -259,6 +279,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
         let text = text.to_string();
         let tmux_bin = state.tmux_bin.clone();
         let paste_marker = marker.clone();
+        let request_id = keyed.map(|(_, key)| key.to_owned());
         let cache = state.tmux_cache.clone();
         let record = record.clone();
         match tokio::task::spawn_blocking(move || {
@@ -281,6 +302,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
                         })
                     })
                 },
+                request_id.as_deref(),
             )
         })
         .await
@@ -297,11 +319,30 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
                 }
                 tokio::time::sleep(compaction::POLL_INTERVAL).await;
             }
-            Ok(Err(err)) => return envelope_err(err),
+            Ok(Err(err)) => return prompt_receipts::direct_failure(err),
             Err(_) => return join_err(),
         }
     };
 
+    finish_claude_ack(
+        state,
+        record,
+        delivery,
+        acknowledgement_wait,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        keyed.map(|(_, key)| key),
+    )
+    .await
+}
+
+pub(super) async fn finish_claude_ack(
+    state: &Arc<ServeState>,
+    record: &SessionRecord,
+    delivery: crate::prompt_delivery::ClaudePromptDelivery,
+    acknowledgement_wait: Duration,
+    unknown_status: StatusCode,
+    request_id: Option<&str>,
+) -> Response {
     match claude_prompt_ack::await_claude_prompt_ack(
         state,
         record,
@@ -325,6 +366,16 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
         // A prompt sent mid-turn starts no turn until the running one ends, but
         // Claude Code shows it queued; that is a delivery, not an unknown outcome.
         Ok(claude_prompt_ack::ClaudePromptAck::Queued) => {
+            if let Some(key) = request_id {
+                let context = state.context.clone();
+                let key = key.to_owned();
+                let session_id = record.id.clone();
+                let launch = delivery.session_incarnation.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    prompt_receipts::evidence::remember_queue(&context, session_id, launch, key)
+                })
+                .await;
+            }
             confirm_claude_stranded(state, record, delivery.stranded_evidence).await;
             return envelope_ok(json!({
                 "machine": state.machine,
@@ -334,24 +385,33 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
                 "session_incarnation": delivery.session_incarnation,
             }));
         }
-        Ok(claude_prompt_ack::ClaudePromptAck::Unknown) => {
-            let exited = recorded_runtime_stopped(state, record).await;
-            if exited {
-                confirm_claude_stranded(state, record, delivery.stranded_evidence).await;
-                return envelope_ok(json!({
-                    "machine": state.machine,
-                    "submitted": true,
-                    "session_incarnation": delivery.session_incarnation,
-                }));
-            }
-        }
+        Ok(claude_prompt_ack::ClaudePromptAck::Unknown) => {}
         Err(()) => return join_err(),
     }
-    status_json(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "structured-prompt-outcome-unknown",
-        "structured prompt submission outcome is unknown",
+    let tmux = state.tmux_bin.clone();
+    let target = format!("{}:0.0", record.tmux_session);
+    let remaining = tokio::task::spawn_blocking(move || {
+        crate::prompt_delivery::post_paste::remaining_input(
+            &tmux,
+            &target,
+            &delivery.acknowledgement_text,
+        )
+    })
+    .await
+    .unwrap_or("unobservable");
+    (
+        unknown_status,
+        envelope_err(CliError::runtime(
+            "structured-prompt-outcome-unknown",
+            "structured prompt submission outcome is unknown",
+            Some(json!({
+                "pasted":true,
+                "cleared":remaining == "empty",
+                "remaining_input":remaining,
+            })),
+        )),
     )
+        .into_response()
 }
 
 async fn confirm_claude_stranded(

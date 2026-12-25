@@ -31,6 +31,7 @@
                     &mut registry,
                     &attempt,
                     "provider-not-ready",
+                    None,
                     second_time,
                     second_time
                 ));

@@ -36,7 +36,7 @@ before sending notice metadata; the preceding release ignores those fields.
 
   A fresh `{"agent":"agy","account":"sample"}` selects the exact access-only nickname under
   `AGENT_SESSION_AGY_ACCOUNT_ROOT` on the destination. Omit `account` to use the default home.
-  The destination checks `agy usage --json` in the selected home before ACP. Any zero remaining
+  The destination checks `agy usage --json` in the selected home before ACP, for at most 20 seconds. Any zero remaining
   window returns `agy-account-exhausted`. Missing or incomplete usage returns
   `agy-account-usage-unverified`. A malformed nickname returns `agy-account-invalid`, a missing or
   unusable login returns `agy-account-unavailable`, and missing or relative roots return

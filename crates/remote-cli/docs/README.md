@@ -29,7 +29,7 @@ Both commands accept the options below.
 | `--sudo` | Run from the selected directory using `sudo -n --`. Existing sudo policy controls whether elevation succeeds. |
 | `--via crew` | Resolve the host through the crew ssh service and run OpenSSH with its verified config. See [Crew execution](#crew-execution---via-crew). Off by default; without it the OpenSSH arguments are unchanged. |
 | `--connect-timeout S` | OpenSSH connect timeout in seconds, default `6`. Set `0` for the OpenSSH system default. Not accepted with `--via crew`, where the crew config sets it. |
-| `--timeout S` | Local wall-clock deadline in seconds, default `40`. Set `0` to disable it. A deadline stops local OpenSSH and its process group. The remote command may continue. |
+| `--timeout S` | Local wall-clock deadline in seconds, default `40`. Set `0` to disable it. A deadline stops local OpenSSH and terminates the remote command's process group. See [Deadlines and long commands](#deadlines-and-long-commands). |
 | `--format text\|json` | Output format, default `text`. |
 
 `exec` also accepts `--sudo-user U` with `--sudo` to select a sudo user and
@@ -40,6 +40,41 @@ invocation attempts the operation once. SIGINT, SIGTERM, and SIGHUP stop
 the local SSH process group and preserve captured output.
 
 `remote-cli completion bash` and `remote-cli completion zsh` print completions.
+
+## Deadlines and long commands
+
+The default deadline of 40 seconds is meant to fail fast on a hang. Give a test,
+build or validation run a `--timeout` well above its expected duration, for
+example `--timeout 1800`. When a supervised background job already bounds the
+run, use `--timeout 0`.
+
+When the deadline expires, remote-cli stops local OpenSSH and then sends one
+more request over the same route. That request finds the process group of this
+run by a random marker, sends it SIGTERM, and sends SIGKILL about one second
+later if a member is still alive. It never repeats the command. The request
+takes at most 10 seconds, connection included, and adds to the total run time
+but not to `elapsed_ms`.
+
+The result says whether termination was confirmed:
+
+- **Confirmed:** when the request started, every process traced to the command was
+  in its process group, and the remote process list no longer shows a live
+  member of that group.
+- **Unconfirmed:** anything else, so check the host before retrying. The remote
+  command may still be running. Causes include a lost connection, a command that
+  already ended, a remote host that hides the processes of other users, and one
+  without `awk` or a `ps` that supports `-A -ww -o`.
+
+Only the process group of this run is signaled. A command that puts its work in
+another group, as GNU `timeout` and `setsid` do, can therefore survive and is
+reported as unconfirmed. The request runs as the SSH user, without `--sudo`, so
+a command started with `--sudo` usually survives too and is reported the same
+way.
+
+Processes are traced by parent and, on Linux, by session. A process that left the
+group cannot be traced once it is orphaned and has its own session, as a daemon
+does. On macOS, being orphaned is enough, because `ps` does not report sessions
+there. Such a process can survive a confirmed termination.
 
 ## Output and exit status
 
@@ -58,6 +93,7 @@ the exit status. `data` carries the fields below.
 | `interrupted_by_signal` | Signal received by remote-cli when it stops local OpenSSH. Omitted outside interruptions. |
 | `stdout`, `stderr` | Captured output, including partial output after failures. Non-UTF-8 bytes are replaced in JSON. |
 | `remote_outcome` | `succeeded`, `failed`, or `unknown`. A connection failure, disconnect, or local deadline can leave the outcome unknown. |
+| `remote_termination` | `confirmed` or `unconfirmed`. Present only after the local deadline expired. |
 | `route_alias`, `crew_from`, `inventory_pin`, `config_revision` | Route provenance, present only with `--via crew`. |
 
 The JSON result contains the supplied argv and command output. Keep
@@ -68,7 +104,7 @@ credentials out of arguments and avoid writing secrets to the captured streams.
 | `0`            |                                       | Remote operation succeeded.                                                                           |
 | Remote status  | `remote-exit`                         | Remote operation returned a nonzero status, including `124` or `255`.                                 |
 | `255`          | `ssh-transport`                       | OpenSSH reported a connection or session error and did not confirm a remote exit of `255`.            |
-| `124`          | `deadline-exceeded`                   | The local deadline expired.                                                                           |
+| `124`          | `deadline-exceeded`                   | The local deadline expired. The message says whether remote termination was confirmed.                |
 | `128 + signal` | `interrupted`                         | The CLI received SIGINT, SIGTERM, or SIGHUP and stopped local OpenSSH. The remote outcome is unknown. |
 | `128 + signal` | `ssh-signaled`                        | The local OpenSSH process was terminated by a signal before the deadline.                             |
 | `64`           | `parse-error` or `unknown-subcommand` | CLI usage error, with schema `cli.remote-cli.error.v1`.                                               |
@@ -98,17 +134,17 @@ The operator, not the caller, supplies the service through the environment:
 | `REMOTE_CLI_CREW_FROM` | The caller's `from` selector, made of `A-Z a-z 0-9 . _ -`. It is never a CLI flag, so a caller cannot choose another one. |
 | `REMOTE_CLI_CREW_TOKEN_FILE` | File holding the bearer token sent to the service. The token and the file path never appear in output. |
 
-The command lists `GET /v1/ssh/hosts` and keeps the entries whose `from` equals
-the configured selector and whose `alias` equals the target; none or several
+The command lists `GET /v1/ssh/hosts` (`crew.ssh-hosts.v1`) and keeps the entries whose `from` equals
+the configured selector and whose `name` equals the target; none or several
 refuse. It then fetches `GET /v1/ssh/config?from=<selector>` and requires:
 
 - a `text/plain` body and an `X-Crew-Ssh-Revision` header, recorded as
   `config_revision`;
-- one non-empty `inventory_pin` in the host list. When the config response also
+- a non-empty `sources.inventory_pin` in the host list. When the config response also
   carries `X-Crew-Ssh-Inventory-Pin`, the two values must be equal;
-- a `host_key` of the form `SHA256:<unpadded base64>`. The wrapper verifies the
-  fingerprint itself when running with `--via crew`; `resolve` only checks its
-  form;
+- a `host_key` object with a `type`, for example `ssh-ed25519`, and a
+  `fingerprint` of the form `SHA256:<unpadded base64>`. The wrapper verifies
+  both itself when running with `--via crew`; `resolve` only checks their form;
 - config that uses only allowlisted directives, never sets
   `UserKnownHostsFile` or `GlobalKnownHostsFile` (the wrapper owns them), and
   never runs a local command or includes other files;
@@ -133,7 +169,8 @@ cached config. Output never contains the config text, the service URL, the
 token, or response bodies.
 
 JSON mode uses the schema `cli.remote-cli.crew-resolve.v1`; `data` holds
-`target`, `alias`, `from`, `inventory_pin`, `config_revision`, and `host_key`.
+`target`, `alias`, `from`, `inventory_pin`, `config_revision`, `host_key` (the
+fingerprint), and `host_key_type`. `alias` is the `name` of the host-list entry.
 Text mode prints the same values, one `name: value` per line.
 
 | Exit status | JSON error code | Meaning |
@@ -146,7 +183,7 @@ Text mode prints the same values, one `name: value` per line.
 | `65` | `crew-no-route` / `crew-ambiguous-route` | Zero or several host-list entries match the target. |
 | `65` | `crew-inventory-mismatch` | The two responses name different inventory pins. |
 | `65` | `crew-config-rejected` | The config failed validation above. |
-| `65` | `crew-host-key-unsupported` | `host_key` is not a `SHA256:` fingerprint. |
+| `65` | `crew-host-key-unsupported` | `host_key.fingerprint` is not a `SHA256:` fingerprint. |
 
 ## Crew execution (`--via crew`)
 
@@ -163,8 +200,8 @@ falls back to `~/.ssh/config`, plain `ssh` or a cached config.
 
 1. Resolve and validate the route and config (see above).
 2. Scan the effective `HostName` and `Port` with `ssh-keyscan`, hash each
-   scanned public key and keep only the key whose `SHA256:` fingerprint equals
-   crew's. The scanner's exit status is not trusted: ssh-keyscan can exit
+   scanned public key and keep only the key whose type and `SHA256:` fingerprint
+   equal crew's. The scanner's exit status is not trusted: ssh-keyscan can exit
    non-zero while still printing a valid key. No key at all is
    `crew-host-key-scan-failed`; keys that all differ are
    `crew-host-key-mismatch`. The scan is bounded by the config's

@@ -20,7 +20,7 @@ these values:
 | `row_class` | Meaning |
 | --- | --- |
 | `runtime_command` | A complete recognized provider runtime command, whoever submitted it. |
-| `shell_command` | One recognized Claude or Codex shell-escape (`!cmd`) row: the command or its output. |
+| `shell_command` | One recognized Claude, Codex or managed agy shell-escape (`!cmd`) row: the command or its output. |
 | `compaction` | One provider-recorded context replacement, with its summary in `text`. |
 | `notice` | A marked notice, an existing daemon notice event, or a precisely recognized machine text form. |
 
@@ -181,6 +181,15 @@ A start event, a model execution or an absent source adds no shell rows.
 Both rows share the event timestamp and physical offset. Append `.0` and `.1`
 to the event id in input and output order. Forward and reverse pages keep
 the pair together, so a page can exceed its requested limit by one row.
+
+## Managed agy shell-escape rows
+
+Only the managed session's private shell events produce these rows. A command
+appears at admission, including while queued. Its output appears separately
+after execution. The two rows can fall on different pages. Each id identifies
+the conversation, launch, request, phase and transcript boundary. Neither
+row supplies a human prompt, title, preview or prompt delivery proof. Text
+in the agy transcript cannot create a shell event.
 
 ## Shell command fields
 
@@ -343,10 +352,23 @@ The Codex instruction and environment frames remain recognized as provider
 context, independently of notice formats. Envelopes, admitted daemon notice
 events, runtime commands and provider compaction metadata retain their rules.
 
-Mailbox producers emit only current notice envelopes through supported routes.
-When the writer gate is off or a route cannot deliver a notice, they send
-nothing; unread mail remains available to explicit inbox reads and a queued
-generation is not claimed by a disabled hook. There is no plain-text fallback.
+Mailbox producers emit current notice envelopes through supported routes. Two
+wake routes submit body-free plain text instead:
+
+- Claude terminal: when the writer gate is off, the provider version is
+  unsupported, no receiver is attached, the native runtime is unavailable or a
+  replacement tmux session has no startup hook evidence yet, the controller may
+  paste one line that starts with `Unread mailbox messages; run` and carries the
+  exact inbox command. The
+  [mailbox contract](coordination-mailbox-v1.md) owns when it is sent.
+- Managed agy: the ACP prompt starts with the same line and adds the read steps.
+
+Neither form has a `row_class`. Both render as ordinary provider rows; do not
+match their text.
+
+Hook delivery has no plain-text form. With the writer gate off, a hook sends
+nothing and does not claim the queued generation. Unread mail always remains
+available to explicit inbox reads.
 
 ## Fixture pin and implementation acceptance
 

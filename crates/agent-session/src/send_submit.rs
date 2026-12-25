@@ -22,14 +22,14 @@ pub(crate) use composer::cleanup::{
     wrapped_paste_is_prefix,
 };
 pub(crate) use composer::placeholder::{
-    claude_joined_input, claude_marked_composer, claude_paste_placeholder,
+    claude_joined_input, claude_marked_composer, claude_paste_placeholder, claude_rendered_input,
     has_claude_paste_placeholder, paste_marker_lines,
 };
 pub(crate) use composer::terminal_wrap::terminal_layout;
 pub(crate) use composer::{
-    Unobserved, composer_holds, direct_composer_observation, exact_composer_input,
-    exact_composer_observation, known_multiline_cursor_holds, known_multiline_input,
-    known_multiline_prompt_input, wrapped_composer_occupied,
+    Unobserved, claude_composer_has_dialog, composer_holds, direct_composer_observation,
+    exact_composer_input, exact_composer_observation, known_multiline_cursor_holds,
+    known_multiline_input, known_multiline_prompt_input, wrapped_composer_occupied,
 };
 pub(crate) use composer::{codex_notice_cursor_path, command_ui_observed};
 

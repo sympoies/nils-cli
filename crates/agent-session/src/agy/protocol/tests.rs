@@ -104,6 +104,7 @@ async fn either_provider_mode_update_can_fence_a_ready_bridge() {
             None,
             &policy,
             &capture,
+            None,
         )
         .await
         .unwrap_err();
@@ -141,7 +142,8 @@ async fn permission_outside_a_turn_is_rejected_and_audited() {
             &mut turns,
             None,
             &policy,
-            &capture
+            &capture,
+            None,
         )
         .await
         .is_err()
@@ -182,6 +184,7 @@ async fn idle_permission_queue_is_refused_queue_before_a_prompt() {
                 .try_send(crate::agy::turn::Command::Send {
                     text: "fixture".into(),
                     reply,
+                    finished: oneshot::channel().1,
                 })
                 .unwrap();
         }
@@ -194,6 +197,7 @@ async fn idle_permission_queue_is_refused_queue_before_a_prompt() {
             initial.then_some("fixture"),
             &policy,
             &capture,
+            None,
         )
         .await;
         let response = input
@@ -367,5 +371,214 @@ async fn noop_set_mode_is_confirmed_by_ack_and_initial_state() {
     assert_eq!(
         refused.as_ref().err().map(CliError::code),
         Some("agy-autonomous-mode-unverified"),
+    );
+}
+
+fn tool_result(output: Value) -> String {
+    let update = |kind: &str, status: &str, mut fields: Value| {
+        fields["sessionUpdate"] = json!(kind);
+        fields["toolCallId"] = json!("tool");
+        fields["status"] = json!(status);
+        json!({"jsonrpc":"2.0", "method":"session/update",
+            "params":{"sessionId":"fixture", "update":fields}})
+    };
+    format!(
+        "{}\n{}\n{}\n",
+        update("tool_call", "in_progress", json!({})),
+        update("tool_call_update", "completed", output),
+        json!({"jsonrpc":"2.0","id":100,"result":{"stopReason":"end_turn"}})
+    )
+}
+
+async fn finish_turn(result: Value) {
+    let payload = tool_result(result);
+    assert!(payload.lines().nth(1).unwrap().len() > 64 * 1024);
+    let mut frames = FrameReader::new(BufReader::new(payload.as_bytes()));
+    let (_commands, receive) = mpsc::channel(1);
+    let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
+    let tracker = crate::agy::turn::Tracker::new("fixture", view);
+    let mut turns = Turns::new(tracker, receive, Box::new(|_| true));
+    let mut input = Vec::new();
+    turns.prompt(&mut input, "fixture", "read").await.unwrap();
+    for line in payload.split_inclusive('\n') {
+        let frame = frames.receive(turns.approval_turn()).await;
+        assert_eq!(frame.as_ref().err().map(CliError::code), None);
+        let frame = frame.unwrap();
+        assert_eq!(frame.size, line.len());
+        if line.len() > FRAME_LIMIT {
+            assert_eq!(frame.message["params"]["update"]["rawOutput"], Value::Null);
+        }
+        turns.observe(&frame.message);
+    }
+    assert!(turns.idle());
+    turns.prompt(&mut input, "fixture", "next").await.unwrap();
+}
+
+#[tokio::test]
+async fn large_tool_result_finishes_the_turn_and_allows_another_prompt() {
+    let output = "x".repeat(35_000);
+    finish_turn(json!({"rawOutput":output, "content":[{"type":"text","text":output}]})).await;
+}
+
+#[tokio::test]
+async fn short_edit_with_whole_file_diff_finishes_the_turn() {
+    let old = "value = 1\n".repeat(6600);
+    let new = old.replacen("1", "2", 1);
+    finish_turn(json!({"name":"edit_file","content":[
+        {"type":"diff","path":"sample.py","oldText":old,"newText":new}
+    ]}))
+    .await;
+}
+
+#[tokio::test]
+async fn oversized_tool_result_keeps_the_completion_and_next_frame() {
+    let output = "x\\\"".repeat(FRAME_LIMIT / 4);
+    finish_turn(json!({"rawOutput":output})).await;
+}
+
+#[tokio::test]
+async fn invalid_provider_frames_report_only_reason_and_wire_size() {
+    for (line, reason) in [
+        ("synthetic-private\n", "invalid JSON"),
+        (
+            "{\"jsonrpc\":\"synthetic-private\"}\n",
+            "wrong JSON-RPC version",
+        ),
+    ] {
+        let error = provider_frame(&mut line.as_bytes()).await.err().unwrap();
+        assert_eq!(error.code(), "agy-acp-invalid-frame");
+        assert_eq!(
+            error.message(),
+            format!(
+                "agy ACP {reason} ({} bytes, limit {FRAME_LIMIT} bytes)",
+                line.len()
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_oversized_permission_cannot_approve_an_otherwise_allowed_command() {
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = crate::CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let policy = Policy::load(&context, "fixture", directory.path()).unwrap();
+    let mut request: Value =
+        serde_json::from_str(&crate::agy::wake_tests::permission_request("pwd")).unwrap();
+    request["params"]["padding"] = json!("x".repeat(FRAME_LIMIT));
+    let conversation = request["params"]["sessionId"].as_str().unwrap();
+    let payload = format!("{request}\n");
+    let mut frames = FrameReader::new(BufReader::new(payload.as_bytes()));
+    let (_commands, receive) = mpsc::channel(1);
+    let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
+    let tracker = crate::agy::turn::Tracker::new(conversation, view);
+    let mut turns = Turns::new(tracker, receive, Box::new(|_| true));
+    turns
+        .prompt(&mut Vec::new(), conversation, "read")
+        .await
+        .unwrap();
+    let mut input = Vec::new();
+    let error = drain(
+        &mut input,
+        &mut frames,
+        conversation,
+        MODE,
+        &mut turns,
+        None,
+        &policy,
+        &Capture::new(&context, "fixture"),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), "agy-acp-permission-unverified");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&input).unwrap(),
+        json!({"jsonrpc":"2.0","id":900,"result":{"outcome":{"outcome":"cancelled"}}})
+    );
+}
+
+#[tokio::test]
+async fn oversized_unidentified_response_fails_closed_without_its_contents() {
+    let line = format!(
+        "{}\n",
+        json!({"jsonrpc":"2.0","id":100,
+        "result":{"text":"private".repeat(FRAME_LIMIT / 6)}})
+    );
+    let error = provider_frame(&mut line.as_bytes()).await.err().unwrap();
+    let record = refusal_record(&error);
+    assert!(!record.contains("private"));
+    assert_eq!(
+        frame_refusal(record.as_bytes()).unwrap().message(),
+        error.message()
+    );
+    assert_eq!(
+        error.message(),
+        format!(
+            "agy ACP oversized frame ({} bytes, limit {FRAME_LIMIT} bytes)",
+            line.len()
+        )
+    );
+}
+
+#[tokio::test]
+async fn wrong_acp_version_still_fails_identity_verification() {
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = crate::CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let line = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":7}}"#,
+        "\n"
+    );
+    let error = initialize(
+        &mut Vec::new(),
+        &mut line.as_bytes(),
+        &Policy::deny_all(),
+        &Capture::new(&context, "fixture"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), "agy-acp-identity-unverified");
+    assert_eq!(
+        error.message(),
+        format!(
+            "agy ACP wrong protocol version ({} bytes, limit {FRAME_LIMIT} bytes)",
+            line.len()
+        )
+    );
+}
+
+#[tokio::test]
+async fn unterminated_oversized_lines_fail_while_the_writer_stays_open() {
+    for (prefix, count) in [("", 2 * FRAME_LIMIT), ("{\"content\":\"", 9 * FRAME_LIMIT)] {
+        let line = format!("{prefix}{}", "x".repeat(count));
+        let (_writer, held_open) = tokio::io::duplex(64);
+        let mut reader = FrameReader::new(BufReader::new(line.as_bytes().chain(held_open)));
+        let result = futures_util::FutureExt::now_or_never(reader.receive(None));
+        assert!(
+            result.is_some(),
+            "oversized input still waiting for LF: {count} bytes"
+        );
+        let error = result.unwrap().err().unwrap();
+        assert!(error.message().contains("oversized frame"));
+    }
+}
+
+#[test]
+fn startup_reports_the_frame_reason_and_size_without_provider_text() {
+    let provider = crate::agy::wake_tests::PROVIDER.replace(
+        r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+        "private-invalid",
+    );
+    let harness = crate::agy::turn_tests::harness_with(&provider);
+    let error = harness.start_idle_outcome("agy-frame").unwrap_err();
+    assert_eq!(error.code(), "agy-acp-invalid-frame");
+    assert_eq!(
+        error.message(),
+        format!("agy ACP invalid JSON (16 bytes, limit {FRAME_LIMIT} bytes)")
     );
 }

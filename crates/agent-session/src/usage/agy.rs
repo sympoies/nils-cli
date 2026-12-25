@@ -10,7 +10,7 @@
 //! read, projected, or enabled.
 
 use nils_common::provider_usage::ProviderUsageReason;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     Entry, HELPER_OUTPUT_LIMIT, HELPER_TIMEOUT, HelperError, HelperOutput, MAX_ACCOUNTS,
@@ -42,14 +42,45 @@ fn not_installed(account: &str) -> Entry {
     entry
 }
 
+/// The fixed `(group, group_label)` values for the two agy quota groups this
+/// version knows, matched exactly against the group names the current agy-cli
+/// reports in each window's `model` field. Any other non-empty group text maps
+/// to `other` and never merges into a known group; raw text is never projected.
+/// A missing, empty, or non-string group means no fields at all.
+fn agy_group(model: Option<&Value>) -> Option<(&'static str, &'static str)> {
+    match model?.as_str()? {
+        "Gemini Models" => Some(("gemini", "Gemini")),
+        "Claude and GPT models" => Some(("claude_gpt", "Claude and GPT")),
+        text if !text.is_empty() => Some(("other", "Other")),
+        _ => None,
+    }
+}
+
+/// Response group order: known groups first, then unknown, then windows
+/// without a group. Applied before the `MAX_WINDOWS` cut, so an unknown group
+/// can never push out a known one.
+fn group_rank(group: Option<&Value>) -> u8 {
+    match group.and_then(Value::as_str) {
+        Some("gemini") => 0,
+        Some("claude_gpt") => 1,
+        Some("other") => 2,
+        _ => 3,
+    }
+}
+
 /// A window uses the codex/claude label grammar (`Weekly` or a duration such as
 /// `5h`), so raw agy text never reaches a response; others are dropped.
 fn agy_window(raw: &Value) -> Option<Value> {
-    codex_window(
+    let mut window = codex_window(
         raw.get("label"),
         percent_field(raw.get("used_percent")),
         epoch_field(raw.get("reset_at_epoch")),
-    )
+    )?;
+    if let Some((group, label)) = agy_group(raw.get("model")) {
+        window["group"] = json!(group);
+        window["group_label"] = json!(label);
+    }
+    Some(window)
 }
 
 fn success_entry(data: &Value, account: &str, now: i64) -> Entry {
@@ -61,14 +92,17 @@ fn success_entry(data: &Value, account: &str, now: i64) -> Entry {
         .and_then(Value::as_str)
         .filter(|plan| safe_token(plan, 64, b"._-"))
         .map(str::to_string);
-    entry.windows = data
+    let mut windows: Vec<Value> = data
         .get("windows")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(agy_window)
-        .take(MAX_WINDOWS)
         .collect();
+    // Stable: input order is kept inside a group, groups keep the fixed order.
+    windows.sort_by_key(|window| group_rank(window.get("group")));
+    windows.truncate(MAX_WINDOWS);
+    entry.windows = windows;
     if entry.windows.is_empty() {
         entry.stale = true;
         entry.note = Some(NOTE_NO_WINDOWS);
@@ -175,6 +209,7 @@ pub(super) fn refresh() -> Refresh {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pretty_assertions::assert_eq;
     use serde_json::json;
 
     fn output(value: Value) -> HelperOutput {
@@ -227,6 +262,155 @@ mod tests {
         );
         assert_eq!(entries[0].windows.len(), 1);
         assert_eq!(entries[0].windows[0]["key"], "5h");
+    }
+
+    #[test]
+    fn two_quota_groups_project_four_windows_with_their_group() {
+        let windows = json!([
+            {"label": "Weekly", "used_percent": 20, "reset_at_epoch": 4102963200_i64, "model": "Gemini Models"},
+            {"label": "5h", "used_percent": 10, "reset_at_epoch": 4102462800_i64, "model": "Gemini Models"},
+            {"label": "Weekly", "used_percent": 40, "reset_at_epoch": 4102966800_i64, "model": "Claude and GPT models"},
+            {"label": "5h", "used_percent": 30, "reset_at_epoch": 4102466400_i64, "model": "Claude and GPT models"}
+        ]);
+        let entries = entries(parse(
+            &collection(vec![good("active", windows)]),
+            2_000_000_000,
+        ));
+        assert_eq!(entries[0].windows.len(), 4);
+        assert_eq!(
+            entries[0].windows,
+            vec![
+                json!({"key": "weekly", "label": "Weekly", "used_percent": 20, "window_minutes": 10080, "resets_at": 4102963200_i64, "group": "gemini", "group_label": "Gemini"}),
+                json!({"key": "5h", "label": "5h", "used_percent": 10, "window_minutes": 300, "resets_at": 4102462800_i64, "group": "gemini", "group_label": "Gemini"}),
+                json!({"key": "weekly", "label": "Weekly", "used_percent": 40, "window_minutes": 10080, "resets_at": 4102966800_i64, "group": "claude_gpt", "group_label": "Claude and GPT"}),
+                json!({"key": "5h", "label": "5h", "used_percent": 30, "window_minutes": 300, "resets_at": 4102466400_i64, "group": "claude_gpt", "group_label": "Claude and GPT"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_single_group_keeps_both_of_its_windows_in_input_order() {
+        let windows = json!([
+            {"label": "5h", "used_percent": 15, "reset_at_epoch": 4102462800_i64, "model": "Claude and GPT models"},
+            {"label": "Weekly", "used_percent": 35, "reset_at_epoch": 4102963200_i64, "model": "Claude and GPT models"}
+        ]);
+        let entries = entries(parse(
+            &collection(vec![good("active", windows)]),
+            2_000_000_000,
+        ));
+        assert_eq!(
+            entries[0].windows,
+            vec![
+                json!({"key": "5h", "label": "5h", "used_percent": 15, "window_minutes": 300, "resets_at": 4102462800_i64, "group": "claude_gpt", "group_label": "Claude and GPT"}),
+                json!({"key": "weekly", "label": "Weekly", "used_percent": 35, "window_minutes": 10080, "resets_at": 4102963200_i64, "group": "claude_gpt", "group_label": "Claude and GPT"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_exact_known_group_names_map_to_known_values() {
+        let windows = json!([
+            {"label": "5h", "used_percent": 10, "reset_at_epoch": 4102462800_i64, "model": "gemini models"},
+            {"label": "5h", "used_percent": 10, "reset_at_epoch": 4102462800_i64, "model": "Gemini Models "},
+            {"label": "5h", "used_percent": 10, "reset_at_epoch": 4102462800_i64, "model": "Claude and GPT Models"},
+            {"label": "5h", "used_percent": 10, "reset_at_epoch": 4102462800_i64, "model": "tok-abc123 who@host"}
+        ]);
+        let entries = entries(parse(
+            &collection(vec![good("active", windows)]),
+            2_000_000_000,
+        ));
+        let text = serde_json::to_string(&entries[0].windows).unwrap();
+        assert!(
+            !text.contains("tok-abc123") && !text.contains("who@host"),
+            "{text}"
+        );
+        assert_eq!(entries[0].windows.len(), 4);
+        for window in &entries[0].windows {
+            assert_eq!(window["group"], "other");
+            assert_eq!(window["group_label"], "Other");
+        }
+    }
+
+    #[test]
+    fn unknown_groups_stay_separate_windows_under_one_label() {
+        let windows = json!([
+            {"label": "Weekly", "used_percent": 10, "reset_at_epoch": 4102963200_i64, "model": "First Unknown Models"},
+            {"label": "Weekly", "used_percent": 20, "reset_at_epoch": 4102966800_i64, "model": "Second Unknown Models"}
+        ]);
+        let entries = entries(parse(
+            &collection(vec![good("active", windows)]),
+            2_000_000_000,
+        ));
+        // The key repeats inside `other`; both windows stay, each with its own
+        // numbers, and neither merges into a known group.
+        assert_eq!(
+            entries[0].windows,
+            vec![
+                json!({"key": "weekly", "label": "Weekly", "used_percent": 10, "window_minutes": 10080, "resets_at": 4102963200_i64, "group": "other", "group_label": "Other"}),
+                json!({"key": "weekly", "label": "Weekly", "used_percent": 20, "window_minutes": 10080, "resets_at": 4102966800_i64, "group": "other", "group_label": "Other"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_empty_or_non_string_group_omits_both_fields() {
+        let windows = json!([
+            {"label": "5h", "used_percent": 10, "reset_at_epoch": 4102462800_i64},
+            {"label": "5h", "used_percent": 10, "reset_at_epoch": 4102462800_i64, "model": ""},
+            {"label": "5h", "used_percent": 10, "reset_at_epoch": 4102462800_i64, "model": 42},
+            {"label": "5h", "used_percent": 10, "reset_at_epoch": 4102462800_i64, "model": null},
+            {"label": "5h", "used_percent": 10, "reset_at_epoch": 4102462800_i64, "model": ["Gemini Models"]}
+        ]);
+        let entries = entries(parse(
+            &collection(vec![good("active", windows)]),
+            2_000_000_000,
+        ));
+        assert_eq!(entries[0].windows.len(), 5);
+        for window in &entries[0].windows {
+            assert!(window.get("group").is_none(), "{window}");
+            assert!(window.get("group_label").is_none(), "{window}");
+        }
+    }
+
+    #[test]
+    fn groups_are_ordered_before_the_window_cut() {
+        // Nine windows with the unknown group and ungrouped windows first in
+        // the helper output: the cut must drop an ungrouped window, never a
+        // known or unknown group's.
+        let windows = json!([
+            {"label": "5h", "used_percent": 1, "reset_at_epoch": 4102462800_i64, "model": "Unknown Models"},
+            {"label": "Weekly", "used_percent": 2, "reset_at_epoch": 4102963200_i64},
+            {"label": "5h", "used_percent": 3, "reset_at_epoch": 4102462800_i64, "model": "Gemini Models"},
+            {"label": "Weekly", "used_percent": 4, "reset_at_epoch": 4102963200_i64, "model": "Gemini Models"},
+            {"label": "5h", "used_percent": 5, "reset_at_epoch": 4102462800_i64, "model": "Claude and GPT models"},
+            {"label": "Weekly", "used_percent": 6, "reset_at_epoch": 4102963200_i64, "model": "Claude and GPT models"},
+            {"label": "5h", "used_percent": 7, "reset_at_epoch": 4102462800_i64},
+            {"label": "Weekly", "used_percent": 8, "reset_at_epoch": 4102963200_i64},
+            {"label": "5h", "used_percent": 9, "reset_at_epoch": 4102462800_i64, "model": "Unknown Again"}
+        ]);
+        let entries = entries(parse(
+            &collection(vec![good("active", windows)]),
+            2_000_000_000,
+        ));
+        assert_eq!(entries[0].windows.len(), 8);
+        let groups: Vec<Option<&str>> = entries[0]
+            .windows
+            .iter()
+            .map(|window| window.get("group").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            groups,
+            vec![
+                Some("gemini"),
+                Some("gemini"),
+                Some("claude_gpt"),
+                Some("claude_gpt"),
+                Some("other"),
+                Some("other"),
+                None,
+                None
+            ]
+        );
     }
 
     #[test]

@@ -122,16 +122,22 @@ fn install(root: &std::path::Path, name: &str) -> std::path::PathBuf {
 
 #[test]
 fn serve_agy_account_binds_only_the_requested_home_and_checks_usage_before_acp() {
-    let provider = PROVIDER.replace(
-        "[ \"$*\" = \"acp --stdio\" ] || exit 10",
-        r#"
+    // An access-only login launches with separate workers.
+    let provider = PROVIDER
+        .replace(
+            "Run over stdio",
+            "Run over stdio\n  --process-per-session  Separate workers",
+        )
+        .replace(
+            "[ \"$*\" = \"acp --stdio\" ] || exit 10",
+            r#"
 if [ "$*" = "usage --json" ]; then
   cat "$HOME/usage.json"
   exit $?
 fi
-[ "$*" = "acp --stdio" ] || exit 10
+[ "$*" = "acp --stdio --process-per-session" ] || exit 10
 touch "$HOME/started""#,
-    );
+        );
     let h = harness_with(&provider);
     let accounts = h.home().join("accounts");
     let bound = install(&accounts, "bound");

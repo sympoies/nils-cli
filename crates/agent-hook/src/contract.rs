@@ -755,6 +755,7 @@ pub fn supported_event(product: Product, event: &str) -> bool {
                 | "SubagentStart"
                 | "SubagentStop"
                 | "Stop"
+                | "Interrupt"
                 | "StopFailure"
                 | "Notification"
                 | "Elicitation"
@@ -885,6 +886,10 @@ pub const RUNTIME_HANDLERS: &[(&str, &str)] = &[
     ("block-direct-git-worktree", "block-direct-git-worktree.py"),
     ("block-direct-pr-create", "block-direct-pr-create.py"),
     ("block-direct-python", "block-direct-python.py"),
+    (
+        "block-privileged-containers",
+        "block-privileged-containers.py",
+    ),
     (
         "block-project-memory-write",
         "block-project-memory-write.py",

@@ -11,10 +11,14 @@
 - The destination owns the isolated access-only home. Sharing usage parsing
   with agy-cli keeps the same window semantics without consulting the default
   login.
+- The admission check shares the 20-second usage limit of agy-cli. With the
+  3 seconds of the other probes, a busy host refused healthy accounts.
 
 ### Evidence
 
-- Synthetic HTTP, CLI and relay tests passed, as did all 53 agy-cli tests.
+- Synthetic HTTP, CLI and relay tests passed, as did all agy-cli tests. A
+  usage read of 4 seconds was refused before the shared limit and is admitted
+  with it.
 
 ### Links
 

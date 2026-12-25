@@ -3,15 +3,19 @@ use super::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+pub(super) mod agy_shell;
 mod client_message;
+pub(crate) mod evidence;
 pub(in crate::serve) mod idle_boundary;
 #[cfg(test)]
 mod idle_failure_tests;
 pub(crate) mod owner_commands;
 mod reconcile;
 pub(crate) mod reply_delivery;
+pub(in crate::serve) mod settle;
 mod store;
 mod terminal;
+pub(super) use terminal::direct_failure;
 pub(in crate::serve) mod waiting;
 
 pub(crate) fn history_bindings(
@@ -307,9 +311,32 @@ pub(super) async fn submit(
     let Some(request_id) = body.request_id.clone() else {
         return dispatch(state, id, body).await;
     };
-    let context = state.context.clone();
-    let incarnation = body.expected_session_incarnation.clone();
     let payload = store::Payload::new(&body.text, body.require_idle, body.boundary());
+    submit_keyed(
+        state,
+        id,
+        body.expected_session_incarnation.clone(),
+        request_id,
+        payload,
+        Operation::Prompt(body),
+    )
+    .await
+}
+
+enum Operation {
+    Prompt(SubmitBody),
+    Shell(String),
+}
+
+async fn submit_keyed(
+    state: Arc<ServeState>,
+    id: String,
+    incarnation: String,
+    request_id: String,
+    payload: store::Payload,
+    operation: Operation,
+) -> Response {
+    let context = state.context.clone();
     let delivery_kind = payload.delivery_kind();
     let claimed = tokio::task::spawn_blocking(move || {
         // Resolve aliases before deriving the key. Do not fence against the current
@@ -344,15 +371,21 @@ pub(super) async fn submit(
         let result = waiting::saturated(receipt);
         let persisted = result.clone();
         return match tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await {
-            Ok(Ok(())) => result.response(&state.machine),
+            Ok(Ok(published)) => published.response(&state.machine),
             // Never acknowledge a terminal result that lookup cannot recover.
             _ => ResultRecord::unknown(result.receipt).response(&state.machine),
         };
     };
     // The attempt outlives the request: a client that disconnects mid-wait
     // cannot leave a claim without a terminal result.
-    let task = tokio::spawn(run_claimed(state, claim, body, delivery_kind, slot));
-    task.await.unwrap_or_else(|_| join_err())
+    match operation {
+        Operation::Prompt(body) => {
+            tokio::spawn(run_claimed(state, claim, body, delivery_kind, slot))
+                .await
+                .unwrap_or_else(|_| join_err())
+        }
+        Operation::Shell(text) => agy_shell::start(state, claim, text, slot).await,
+    }
 }
 
 async fn run_claimed(
@@ -363,7 +396,7 @@ async fn run_claimed(
     _slot: waiting::Slot,
 ) -> Response {
     let receipt = claim.receipt.clone();
-    let mut attempt = waiting::AttemptGuard::new(&state.context, receipt.clone());
+    let attempt = waiting::AttemptGuard::new(&state.context, receipt.clone());
     let proof = Arc::new(Mutex::new(None));
     let agy_baseline = {
         let (context, receipt) = (state.context.clone(), receipt.clone());
@@ -391,15 +424,24 @@ async fn run_claimed(
                 Some(ConfirmationDiagnostic::NativeInputUnconfirmed);
         }
     }
+    publish(state, claim, result, attempt).await
+}
+
+async fn publish(
+    state: Arc<ServeState>,
+    claim: store::Claim,
+    result: ResultRecord,
+    mut attempt: waiting::AttemptGuard,
+) -> Response {
     let persisted = result.clone();
     let published = tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await;
     match published {
-        Ok(Ok(())) => {
+        Ok(Ok(published)) => {
             attempt.published();
-            if result.history_turn_id.is_some() {
+            if published.history_turn_id.is_some() {
                 state.history_catalog.invalidate();
             }
-            result.response(&state.machine)
+            published.response(&state.machine)
         }
         // The claim stays consumed even when publishing a result fails. Never
         // acknowledge a terminal result that lookup cannot durably recover.
@@ -577,6 +619,7 @@ async fn dispatch_observing(
         .and_then(|request_id| {
             reconcile::identity(&record).map(|identity| client_message::id(&identity, request_id))
         });
+    let receipt_key = proof.as_ref().and(body.request_id.as_deref());
     let mut args = crate::send::unguarded_args(
         record.id.clone(),
         Some(body.text),
@@ -594,6 +637,8 @@ async fn dispatch_observing(
         }),
         require_idle: true,
         require_empty_composer: true,
+        claude_structured_prompt: record.agent == "claude" && owner_command.is_none(),
+        receipt_request_id: receipt_key.map(str::to_owned),
         client_message_id,
         expected_idle_ready_boundary,
         ..Default::default()
@@ -602,8 +647,9 @@ async fn dispatch_observing(
     let observed_proof = proof.clone();
     let cache = state.tmux_cache.clone();
     let tmux = state.tmux_bin.clone();
+    let dispatch_record = record.clone();
     match tokio::task::spawn_blocking(move || {
-        tmux_cache::admit(&tmux, &record)?;
+        tmux_cache::admit(&tmux, &dispatch_record)?;
         let _mutation = tmux_cache::Mutation(cache);
         #[cfg(test)]
         let _budget = crate::send::test_budget::Scope::for_fixture(&context.state_dir);
@@ -622,6 +668,19 @@ async fn dispatch_observing(
     })
     .await
     {
+        Ok(Ok(mut sent)) if sent.claude_ack.is_some() => {
+            structured_prompt::finish_claude_ack(
+                &state,
+                &record,
+                sent.claude_ack
+                    .take()
+                    .expect("Claude acknowledgement baseline"),
+                CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
+                StatusCode::CONFLICT,
+                receipt_key,
+            )
+            .await
+        }
         Ok(Ok(sent)) if sent.command_dispatched => envelope_ok(json!({
             "machine":state.machine, "submitted":false, "command_dispatched":true,
             "session_incarnation":body.expected_session_incarnation
@@ -764,21 +823,7 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
         status.as_u16(),
         if code.is_empty() { "-" } else { code }
     );
-    let safe_guard_refusal = terminal::nothing_sent(details) || details["not_sent"] == true;
-    if safe_guard_refusal
-        || matches!(
-            code,
-            "busy"
-                | "idle-boundary-command-unsupported"
-                | "empty-prompt"
-                | "prompt-too-large"
-                | "unsafe-prompt-control"
-                | "session-incarnation-conflict"
-                | "structured-prompt-unsupported"
-                | "structured-prompt-unavailable"
-                | "agent-blocked"
-        )
-    {
+    if terminal::refusal(code, details) {
         receipt.outcome = Outcome::Refused;
         receipt.code = Some(code.to_string());
         receipt.observation = serde_json::from_value(details["observation"].clone()).ok();

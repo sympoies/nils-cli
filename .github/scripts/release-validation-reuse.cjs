@@ -1,14 +1,35 @@
 'use strict';
 
+const { requireValidatedCommit } = require('./full-validation-gate.cjs');
+
 const SHA = /^[0-9a-f]{40}$/;
 const FULL_JOBS = Object.freeze([
   'test', 'test_macos', 'coverage', 'test_containment',
   'cargo-deny (advisories + bans)', 'gate',
 ]);
 const MARKED_JOBS = new Set(['test', 'test_macos', 'coverage']);
+const PARTITION = /^full_validation \/ test_macos_partition(_retry(\d*))? \(([12])\/2\)$/;
 
 function successful(row) {
   return row?.status === 'completed' && row.conclusion === 'success';
+}
+
+// The macOS partition and retry wave of a job, or null for any other job.
+function partitionAttempt(job) {
+  const match = PARTITION.exec(job.name || '');
+  return match && { partition: match[3], wave: match[1] ? Number(match[2] || 1) : 0 };
+}
+
+// A macOS attempt that no runner took ran nothing. It is harmless only when a
+// later retry of the same partition passed.
+function recoveredCapacityMiss(job, jobs) {
+  const missed = partitionAttempt(job);
+  return Boolean(missed) && job.status === 'completed' && job.conclusion === 'cancelled' &&
+    job.runner_id === 0 && job.steps?.length === 0 &&
+    jobs.some(other => {
+      const retry = partitionAttempt(other);
+      return retry?.partition === missed.partition && retry.wave > missed.wave && successful(other);
+    });
 }
 
 async function fullJobsSucceeded(github, params) {
@@ -17,7 +38,9 @@ async function fullJobsSucceeded(github, params) {
   const jobs = typeof github.paginate === 'function'
     ? await github.paginate(method, query)
     : (await method(query)).data.jobs;
-  return FULL_JOBS.every(name => {
+  const clean = jobs.every(job => successful(job) || recoveredCapacityMiss(job, jobs) ||
+    (job.status === 'completed' && job.conclusion === 'skipped'));
+  return clean && FULL_JOBS.every(name => {
     const matches = jobs.filter(job => job.name === `full_validation / ${name}`);
     if (matches.length !== 1 || !successful(matches[0])) return false;
     if (!MARKED_JOBS.has(name)) return true;
@@ -50,7 +73,9 @@ async function findReusableValidation({ github, context, core }) {
       const run = candidates[index];
       if (seen.has(run.id)) continue;
       seen.add(run.id);
-      if (!successful(run) || run.event !== 'merge_group' || !SHA.test(run.head_sha || '') ||
+      // The run conclusion is not success after a recovered capacity miss, so
+      // the jobs of a completed run decide.
+      if (run.status !== 'completed' || run.event !== 'merge_group' || !SHA.test(run.head_sha || '') ||
           run.repository?.full_name !== fullName || run.head_repository?.full_name !== fullName) continue;
       let tree;
       if (run.head_sha !== context.sha) {
@@ -74,10 +99,15 @@ async function findReusableValidation({ github, context, core }) {
   return null;
 }
 
-function requireReleaseValidation({ authorization, reused, fallback }) {
+// `fallback` is the caller's view of the tag validation. It is not `success`
+// when a macOS job was cancelled for capacity, even if the retry recovered it,
+// so the final gate of this exact run attempt and commit then decides.
+async function requireReleaseValidation({ github, context, attempt, authorization, reused, fallback }) {
   if (authorization !== 'success') throw new Error('Release authorization did not succeed');
-  if (!(reused === 'true' ? fallback === 'skipped' : fallback === 'success')) {
-    throw new Error('Release requires reusable full validation or successful tag validation');
+  if (reused === 'true') {
+    if (fallback !== 'skipped') throw new Error('Reused release validation must skip tag validation');
+  } else if (fallback !== 'success') {
+    await requireValidatedCommit({ github, context, attempt });
   }
   return true;
 }

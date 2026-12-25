@@ -127,6 +127,14 @@ pub(super) fn deliver(
             super::input_origin::Kind::Send
         },
     )?;
+    if let Some(key) = &args.guards.receipt_request_id {
+        crate::serve::prompt_receipts::evidence::capture_native(
+            context,
+            &record,
+            key,
+            client_message_id,
+        )?;
+    }
     delivery.dispatch();
     let mut accepted_turn = None;
     let dispatched = client.dispatch(&text, input.as_deref(), client_message_id, |turn_id| {
@@ -210,6 +218,7 @@ pub(super) fn deliver(
             confirmation,
         }),
         command_dispatched: false,
+        claude_ack: None,
     })
 }
 

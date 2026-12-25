@@ -46,6 +46,12 @@ claims, leases, operations, brokers, worktrees, or session state. Any retained
 activity uncertainty therefore remains visible for typed external
 reconciliation after the provider runner exits.
 
+For managed Claude and Codex turns, the helper also receives a separate
+[archive projection](../../../agent-memory/docs/specs/conversation-archive-v1.md)
+on stdin. This best-effort call accepts just the applicable prompt or final
+answer and turn metadata. It has a 250 ms deadline. Its output and status
+never contribute to an activity event or a policy decision.
+
 Every `Stop` warning renders
 the provider-native neutral `{}` response and is never model-visible: Codex
 `Stop` does not support additional context, and Claude turns `Stop` or

@@ -7,6 +7,8 @@ mod cases;
 mod claude_notice;
 #[path = "guarded_send/completion_evidence.rs"]
 mod completion_evidence;
+#[path = "guarded_send/enter_refusal.rs"]
+mod enter_refusal;
 #[path = "guarded_send/exit.rs"]
 mod exit;
 #[path = "guarded_send/history_command_bytes.rs"]
@@ -23,8 +25,12 @@ mod permission;
 mod placeholder;
 #[path = "guarded_send/repair.rs"]
 mod repair;
+#[path = "guarded_send/structured_composer.rs"]
+mod structured_composer;
 #[path = "guarded_send/terminal_wrap.rs"]
 mod terminal_wrap;
+#[path = "guarded_send/tmux_model.rs"]
+mod tmux_model;
 use nils_test_support::cmd::{CmdOptions, run_resolved};
 use pretty_assertions::assert_eq;
 include!("guarded_send/fixture.rs");
@@ -35,7 +41,11 @@ fn run_fixture(root: &Path, args: &[&str]) -> CmdOutput {
         args,
         &CmdOptions::new()
             .with_cwd(root)
-            .with_env_remove_prefix("AGENT_SESSION_"),
+            .with_env_remove_prefix("AGENT_SESSION_")
+            // The tmux model tells the stages apart by this locale.
+            .with_env("LC_ALL", "C.UTF-8")
+            .with_env_remove("TMUX")
+            .with_env_remove("TMUX_TMPDIR"),
     )
 }
 

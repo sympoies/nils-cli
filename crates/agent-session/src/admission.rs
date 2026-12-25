@@ -15,6 +15,9 @@ struct Settings {
 pub(crate) struct Snapshot {
     max_active_sessions: Option<u64>,
     active_sessions: usize,
+    /// Counted inside `active_sessions` only because liveness could not be
+    /// determined, so an operator can tell a full host from an unprobeable one.
+    unknown_sessions: usize,
 }
 
 fn limit(context: &CliContext) -> Result<Option<u64>, CliError> {
@@ -57,12 +60,14 @@ pub(crate) fn snapshot(
 ) -> Result<(Snapshot, Vec<FailedClose>), CliError> {
     let max_active_sessions = limit(context)?;
     let mut failed_closes = Vec::new();
-    let (active_sessions, _) = occupancy(context, tmux_bin, None, Some(&mut failed_closes))?;
+    let (active_sessions, unknown_sessions) =
+        occupancy(context, tmux_bin, None, Some(&mut failed_closes))?;
     failed_closes.sort_unstable_by(|left, right| left.session_id.cmp(&right.session_id));
     Ok((
         Snapshot {
             max_active_sessions,
             active_sessions,
+            unknown_sessions,
         },
         failed_closes,
     ))
@@ -191,11 +196,21 @@ fn occupancy(
     Ok((active, unknown))
 }
 
+/// The two fields are separated by a single space rather than a tab because tmux
+/// rewrites a literal tab in expanded `-F` output to `_` for a client that is
+/// not in UTF-8 mode. This probe pins `LC_ALL=C`, so every caller without
+/// `TMUX` set — the daemon and anything a service manager starts — got one
+/// unparsable field per line and counted every candidate, stopped records
+/// included, as unknown liveness. `TMUX_RUNTIME_IDENTITY_FORMAT` in the crate
+/// root already separates with a space for the same reason. A session name may
+/// contain spaces, so the parse splits on the first separator only.
+const TMUX_SESSION_LISTING_FORMAT: &str = "#{session_id} #{session_name}";
+
 fn list_tmux_sessions(tmux: &Path) -> Option<std::collections::BTreeSet<String>> {
     let mut command = ProcessCommand::new(tmux);
     command
         .env("LC_ALL", "C")
-        .args(["list-sessions", "-F", "#{session_id}\t#{session_name}"]);
+        .args(["list-sessions", "-F", TMUX_SESSION_LISTING_FORMAT]);
     let output =
         run_output_with_timeout_and_strict_cap(command, OCCUPANCY_LIVENESS_BUDGET, 1024 * 1024)
             .ok()?;
@@ -207,12 +222,11 @@ fn list_tmux_sessions(tmux: &Path) -> Option<std::collections::BTreeSet<String>>
     let text = std::str::from_utf8(&output.stdout).ok()?;
     let mut sessions = std::collections::BTreeSet::new();
     for line in text.lines() {
-        let (id, name) = line.split_once('\t')?;
+        let (id, name) = line.split_once(' ')?;
         if !id.starts_with('$')
             || id.len() < 2
             || !id[1..].bytes().all(|b| b.is_ascii_digit())
             || name.is_empty()
-            || name.contains('\t')
         {
             return None;
         }

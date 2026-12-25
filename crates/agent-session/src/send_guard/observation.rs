@@ -1,12 +1,25 @@
-//! Bounded tmux batches reduce cleanup subprocess round trips.
+//! Bounded tmux batches reduce guard subprocess round trips.
 use crate::{PANE_OBSERVATION_MAX_OUTPUT_BYTES, run_output_with_timeout_and_strict_cap};
-use std::{path::Path, process::Command, time::Duration};
+use std::{io, path::Path, process::Command, time::Duration};
 
 pub(super) const IDENTITY_KEYS: [&str; 3] = [
     "AGENT_SESSION_ID",
     "AGENT_SESSION_STATE_DIR",
     "AGENT_SESSION_RUNTIME_ID",
 ];
+const IDENTITY_CAP: usize = 16384;
+
+/// How an identity check reads the three values from tmux.
+#[derive(Clone, Copy)]
+pub(super) enum IdentityRead {
+    /// One client for each value.
+    Single,
+    /// One client; an answer without three usable values is a refusal.
+    Batch,
+    /// One client; the first unusable value names the refusal, as it does
+    /// for single reads.
+    OrderedBatch,
+}
 
 impl super::Admission<'_> {
     pub(super) fn unobserved_composer(
@@ -34,7 +47,7 @@ impl super::Admission<'_> {
     }
 }
 
-pub(super) fn environment(tmux: &Path, session: &str, timeout: Duration) -> Option<[String; 3]> {
+fn identity_command(tmux: &Path, session: &str) -> Command {
     let mut command = Command::new(tmux);
     for (i, key) in IDENTITY_KEYS.iter().enumerate() {
         if i > 0 {
@@ -42,7 +55,44 @@ pub(super) fn environment(tmux: &Path, session: &str, timeout: Duration) -> Opti
         }
         command.args(["show-environment", "-t", session, key]);
     }
-    let output = run_output_with_timeout_and_strict_cap(command, timeout, 16384).ok()?;
+    command
+}
+
+/// The identity values that one client printed, in the order of
+/// `IDENTITY_KEYS`, up to the first one that is not usable. tmux stops at a
+/// variable that is not set, after it printed the ones before it.
+pub(super) fn leading_identity_values(
+    tmux: &Path,
+    session: &str,
+    timeout: Duration,
+) -> io::Result<Vec<String>> {
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(answer) =
+        crate::restart::test_control::leading_identity_values(tmux, IDENTITY_KEYS, timeout)
+    {
+        return answer;
+    }
+    let mut command = identity_command(tmux, session);
+    // The locale of the single read, so that both see the same characters.
+    command.env("LC_ALL", "C");
+    let output = run_output_with_timeout_and_strict_cap(command, timeout, IDENTITY_CAP)?;
+    let text = String::from_utf8(output.stdout).unwrap_or_default();
+    let mut values: Vec<_> = text
+        .lines()
+        .zip(IDENTITY_KEYS)
+        .map_while(|(row, key)| row.strip_prefix(&format!("{key}=")).map(str::to_string))
+        .collect();
+    // Three values prove the identity. Accept them only from a client that
+    // succeeded and printed nothing else.
+    if !output.status.success() || text.lines().count() != IDENTITY_KEYS.len() {
+        values.truncate(IDENTITY_KEYS.len() - 1);
+    }
+    Ok(values)
+}
+
+pub(super) fn environment(tmux: &Path, session: &str, timeout: Duration) -> Option<[String; 3]> {
+    let command = identity_command(tmux, session);
+    let output = run_output_with_timeout_and_strict_cap(command, timeout, IDENTITY_CAP).ok()?;
     if !output.status.success() {
         return None;
     }

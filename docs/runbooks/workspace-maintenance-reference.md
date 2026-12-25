@@ -683,38 +683,41 @@ partition 1, for every non-prose or release group. Ordinary groups run them
 plain; only release candidates and scheduled, manual and tag runs are
 instrumented and enforce the coverage floor.
 The maintainer applies the ruleset migration
-in the [delivery flow](delivery-and-releases.md). Full macOS has 75 minutes.
+in the [delivery flow](delivery-and-releases.md), which also lists the
+[job time limits](delivery-and-releases.md#time-limits).
 See [the CI consumption contract](../specs/affected-scope-ci-consumption-v1.md)
 for candidate bindings and receipts.
 
-CI gives unacquired hosted macOS jobs one retry in the same workflow attempt
-for nightly or manual validation on main. A merge group gets up to three retry
-waves (`_retry`, `_retry2`, `_retry3`), each after a short backoff, because one
-capacity miss otherwise ejects every queued pull request (issue #4760). The plan reads the
-current attempt through the Actions and Checks APIs. It retries only a cancelled
+CI gives unacquired macOS jobs one retry in the same workflow attempt
+for nightly or manual validation on main and for a stable release tag. A merge
+group gets up to three retry waves (`_retry`, `_retry2`, `_retry3`), each after a
+short backoff, because one capacity miss otherwise ejects every queued pull
+request (issue #4760). The plan reads the current attempt through the Actions and Checks APIs. It retries only a cancelled
 expected job on the exact commit with zero steps, `runner_id=0`, an empty runner
-name, and GitHub's exact hosted-acquisition failure annotation. A real failure,
+name, and GitHub's exact runner-acquisition failure annotation. A real failure,
 timeout, ordinary cancellation, or missing evidence blocks retry. Each retried
-job repeats the same validation on the same Apple Silicon runner label. The
+job repeats the same validation. When `NILS_MACOS_RUNNER` selects a self-hosted
+runner, each wave moves the partition to the other pool. The
 macOS gate requires success for each selected job, including every requested
 retry, before coverage can proceed.
 
-CI also gives required macOS jobs one same-run retry for a provider set-up
-failure ([issue #4020](https://github.com/sympoies/nils-cli/issues/4020)): a
-job on the exact event commit whose only failed step is `Set up job`, with no
-user step run, and whose failure annotations full-match an allowlisted
-provider set-up error — currently the action-manifest load failure from a
-corrupt download. The comparison is an exact full-message match, never a
+The same retry limit covers a runner set-up failure: a job on the exact event
+commit whose only failed step is `Set up job` or `Set up runner`, with no user
+step run, and whose failure annotations full-match an allowlisted set-up error.
+The allowlist holds the action-manifest load failure from a corrupt download
+([issue #4020](https://github.com/sympoies/nils-cli/issues/4020)) and, on a
+self-hosted runner only, the admission refusal that exits 78
+([issue #4913](https://github.com/sympoies/nils-cli/issues/4913)). The comparison is an exact full-message match, never a
 substring search. An unknown annotation, a failure in any user step, a mixed
 run, or missing evidence blocks this retry as they block the capacity retry.
 The run summary names the matched set-up error so a reviewer can tell it from
-a capacity miss, and a second set-up failure reports `set-up error, retries
-exhausted`.
+a capacity miss, and a set-up failure in the last allowed wave reports
+`set-up error, retries exhausted`.
 
 The run summary shows the retry limit (three in a merge group, otherwise one)
 and reports `capacity, retries exhausted` if the last allowed wave also misses
-capacity. The merge queue's 90-minute check timeout still applies and bounds how
-many waves can finish; each unacquired wave can wait 15 to 40 minutes. After exhaustion, the maintainer can re-enqueue when
+capacity. The merge queue's [gate wait and check timeout](delivery-and-releases.md#time-limits)
+bound how many waves can finish; each unacquired wave can wait 15 to 40 minutes. After exhaustion, the maintainer can re-enqueue when
 capacity recovers. For the first natural recovery, compare the run summary
 and API jobs with the required `test` check or nightly report, and confirm the
 check stayed pending for the same queue entry and commit during retry.
@@ -796,8 +799,14 @@ This is a known-pattern text check, not a shell parser or proof of portability:
 it does not follow generated/dynamically assembled commands or indirect test
 module imports. Real macOS release validation remains required.
 
-`bash scripts/ci/nils-cli-checks-entrypoint.sh` includes:
+`bash scripts/ci/nils-cli-checks-entrypoint.sh` includes the checks below. It
+first runs `test-shell-portability-audit.py` and `fixture-isolation-audit.py`
+itself, then `scripts/ci/nils-cli-verification.sh`, whose `run` lines give the
+rest of the list and its order.
 
+- `python3 scripts/ci/fixture-isolation-audit.py` and
+  `python3 scripts/ci/tests/fixture-isolation-audit.test.py`
+- `python3 scripts/ci/devlog-check.py` and `python3 scripts/ci/tests/devlog-policy.test.py`
 - `bash scripts/ci/docs-placement-audit.sh --strict`
 - `bash scripts/ci/docs-hygiene-audit.sh --strict`
 - `bash scripts/ci/docs-prose-audit.sh --strict`
@@ -808,6 +817,17 @@ module imports. Real macOS release validation remains required.
   user-home paths; exact exempt paths and placeholder users, each with a reason,
   live in `scripts/ci/public-boundary-allowlist.tsv`)
 - `bash scripts/ci/own-compat-audit.sh`
+- Gate resource and report tests: `python3 scripts/ci/tests/<name>.test.py` for
+  `gate-resources`, `gate-stale-slice`, `gate-effective-limits`, `gate-throttle`
+  and `gate-reports`
+- Merge-plan tests: `python3 scripts/ci/tests/<name>.test.py` for `merge-plan-ci`,
+  `merge-plan-ci-repairs`, `merge-plan-ci-snapshot`, `merge-plan-metadata` and
+  `merge-plan-policy`
+- Coverage tests: `merge-lcov.test.py`, `scoped-coverage-ratchet.test.py`,
+  `prune-corrupt-profraw.test.sh` and `partition-report-switch.test.sh` in
+  `scripts/ci/tests/`
+- Build and test environment tests: `ci-build-guard.test.sh`, `test-env.test.sh`
+  and `test-env-isolation-guard.test.sh` in `scripts/ci/tests/`
 - `bash scripts/ci/tests/node-scope.test.sh`
 - `bash scripts/ci/tests/install-local-release-binaries.test.sh`
 - `bash scripts/ci/tests/completion-freshness-audit.test.sh`
@@ -816,16 +836,22 @@ module imports. Real macOS release validation remains required.
 - `bash scripts/ci/tests/detect-docs-only.test.sh`
 - `bash scripts/ci/tests/detect-release-only.test.sh`
 - `node scripts/ci/tests/release-ci-gate.test.cjs`
+- `node scripts/ci/tests/release-tap-update.test.cjs`
+- `node scripts/ci/tests/peekaboo-release-check.test.cjs`
 - `node scripts/ci/tests/full-validation-gate.test.cjs`
+- `node scripts/ci/tests/macos-runner-capacity.test.cjs`
 - `node scripts/ci/tests/nightly-tracker.test.cjs`
 - `python3 scripts/ci/tests/slow-test-ratchet.test.py` and `python3 scripts/ci/slow-test-ratchet.py --check-baseline`
   (advisory slow-test ratchet; `scripts/ci/slow-test-baseline.tsv` may only shrink)
 - `python3 scripts/ci/tests/delivery-workflow.test.py`
 - `python3 scripts/ci/tests/macos-clippy.test.py` (queue scope and compile/lint-only contract)
+- `python3 scripts/ci/tests/macos-partition-slots.test.py`
+- `python3 scripts/ci/tests/macos-seat-cache.test.py`
 - `bash scripts/ci/tests/dependabot-third-party-workflow-contract.test.sh`
 - `bash scripts/ci/tests/release-workflow-contract.test.sh`
 - `bash scripts/ci/tests/shared-helper-adoption-audit.test.sh`
 - `bash scripts/ci/tests/publish-order-audit.test.sh`
+- `bash scripts/ci/tests/release-crates-publish.test.sh`
 - `bash scripts/ci/tests/docs-hygiene-audit.test.sh`
 - `bash scripts/ci/tests/own-compat-audit.test.sh`
 - `bash scripts/ci/tests/workspace-test-stale-audit.test.sh`

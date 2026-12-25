@@ -35,7 +35,7 @@ fn queue_transition_tmux(dir: &Path, before: &str, after: &str) -> PathBuf {
         ),
     );
     fs::write(&bin, script).unwrap();
-    bin
+    crate::serve::tests::prompt_composer::model_claude_paste(bin)
 }
 
 #[tokio::test]

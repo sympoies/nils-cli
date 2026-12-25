@@ -23,6 +23,10 @@ use super::{CONTROL_TIMEOUT, protocol};
 /// frame together with the binding.
 const TEXT_LIMIT: usize = 32 * 1024;
 
+/// The reload limit, plus time to list the old worker's processes and to see
+/// them end.
+const READY_LIMIT: Duration = Duration::from_secs(10);
+
 pub(crate) fn text_fits(text: &str) -> bool {
     serde_json::to_string(text).is_ok_and(|encoded| encoded.len() <= TEXT_LIMIT)
 }
@@ -41,14 +45,19 @@ impl Confirmation {
     }
 }
 
-/// Nothing reached the provider for `Busy`, `Unavailable` and `TargetChanged`.
-/// `Unconfirmed` may have written the prompt.
+/// Nothing reached the provider for `Busy`, `LoginExpired`,
+/// `WorkerUnsettled`, `Unavailable` and `TargetChanged`.
+/// NoProviderWork received a terminal response without work. Unconfirmed
+/// may have written the prompt. Neither permits replay.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SendRefusal {
     Busy,
+    LoginExpired,
+    WorkerUnsettled,
     TargetChanged,
     Unavailable,
+    NoProviderWork,
     Unconfirmed,
 }
 
@@ -56,6 +65,8 @@ pub(crate) enum SendRefusal {
 pub(crate) enum Readiness {
     Idle,
     Busy,
+    /// Not idle. A send replaces the worker first, or is refused.
+    NeedsWorker,
     Unobservable,
 }
 
@@ -88,7 +99,8 @@ pub(crate) fn readiness(context: &CliContext, record: &SessionRecord) -> Readine
     });
     match view {
         Some(View::Idle) => Readiness::Idle,
-        Some(View::Active) => Readiness::Busy,
+        Some(View::Active | View::Reserved) => Readiness::Busy,
+        Some(View::NeedsWorker) => Readiness::NeedsWorker,
         Some(View::Closed) | None => Readiness::Unobservable,
     }
 }
@@ -117,6 +129,51 @@ async fn readiness_async(context: &CliContext, record: &SessionRecord) -> Option
     }
 }
 
+/// Let the bridge reload for a changed login. Every refusal wrote no prompt.
+pub(crate) fn ready_worker(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<(), SendRefusal> {
+    runtime()?.block_on(async {
+        tokio::time::timeout(READY_LIMIT, ready_worker_async(context, record))
+            .await
+            .unwrap_or(Err(SendRefusal::WorkerUnsettled))
+    })
+}
+
+async fn ready_worker_async(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<(), SendRefusal> {
+    let Connection {
+        mut stream,
+        binding,
+        conversation_id,
+    } = connect(context, record).await.map_err(unreachable)?;
+    let request = Request::ReadyWorker {
+        binding,
+        conversation_id,
+    };
+    protocol::write_frame(stream.get_mut(), &request)
+        .await
+        .map_err(|_| SendRefusal::Unavailable)?;
+    match protocol::read_frame(&mut stream, CONTROL_LIMIT)
+        .await
+        .map_err(|_| SendRefusal::Unavailable)?
+    {
+        Response::Readiness { view: View::Idle } => Ok(()),
+        Response::SendRefused { refusal } => Err(refusal),
+        _ => Err(SendRefusal::TargetChanged),
+    }
+}
+
+fn unreachable(error: Unreachable) -> SendRefusal {
+    match error {
+        Unreachable::Unavailable => SendRefusal::Unavailable,
+        Unreachable::TargetChanged => SendRefusal::TargetChanged,
+    }
+}
+
 /// Dispatch one prompt through the bridge, waiting up to `wait` for provider
 /// evidence of it.
 pub(crate) fn dispatch(
@@ -142,12 +199,7 @@ async fn dispatch_async(
         mut stream,
         binding,
         conversation_id,
-    } = connect(context, record)
-        .await
-        .map_err(|error| match error {
-            Unreachable::Unavailable => SendRefusal::Unavailable,
-            Unreachable::TargetChanged => SendRefusal::TargetChanged,
-        })?;
+    } = connect(context, record).await.map_err(unreachable)?;
     let request = Request::Send {
         binding,
         conversation_id,

@@ -531,23 +531,7 @@ async fn agy_transcript_bounds_a_forward_scan_without_a_line_boundary() {
 async fn agy_transcript_continuation_places_mailbox_events_once() {
     let fixture = Fixture::new();
     fixture.write(ID, &pair());
-    let history = provider_history::stable_history_id("agy", None, ID);
-    let ledger = fixture
-        .registry
-        .join(format!("history/mailbox-reads/{history}.jsonl"));
-    fs::create_dir_all(ledger.parent().unwrap()).unwrap();
-    let anchor = format!("{}\n", user("first question")).len();
-    let event = json!({
-        "op": "create",
-        "message_id": "11111111-1111-4111-8111-111111111111",
-        "sender": {"kind":"session", "machine":"machine-a", "session_id":"sender-1"},
-        "category": "handoff",
-        "body": "fixture mailbox read\n",
-        "anchor": anchor,
-        "created_at_ms": 1_793_000_000_000_i64,
-        "acknowledged": false,
-    });
-    fs::write(ledger, format!("{event}\n")).unwrap();
+    record_mailbox_read(&fixture, format!("{}\n", user("first question")).len());
     let first = fixture.page(ID, "limit=1").await;
     assert_eq!(first["messages"][0]["role"], "user");
     assert_eq!(first["messages"][1]["role"], "notice");
@@ -565,8 +549,8 @@ fn agy_acp_preview_pages_keep_tool_calls_and_the_final_answer() {
     let mut calls = assistant("");
     calls.as_object_mut().unwrap().remove("content");
     calls["tool_calls"] = json!([
-        {"name":"read_file","args":{"Path":"private-path"}},
-        {"name":"run_command","args":{"CommandLine":"private-command"}}
+        {"name":"read_file","args":{"Path":"/fixture/input"}},
+        {"name":"run_command","args":{"CommandLine":"echo sample"}}
     ]);
     let mut answer = assistant("Final answer");
     answer["model"] = json!("fixture-neon-high");
@@ -598,9 +582,235 @@ fn agy_acp_preview_pages_keep_tool_calls_and_the_final_answer() {
             if parts {
                 assert_eq!(rows[1]["parts"][0]["kind"], "tool_call");
                 assert_eq!(rows[1]["parts"][1]["name"], "run_command");
+                assert_eq!(
+                    rows[1]["parts"][1]["input_summary"],
+                    r#"{"CommandLine":"echo sample"}"#
+                );
+            } else {
+                assert!(!json!(rows).to_string().contains("echo sample"));
+                assert!(!json!(rows).to_string().contains("/fixture/input"));
             }
             assert!(!json!(rows).to_string().contains("private-"));
         }
+    }
+}
+
+fn command_step(args: Value) -> Value {
+    let mut planner = assistant("");
+    planner["tool_calls"] = json!([{"name":"run_command","args":args,"raw":"private-call"}]);
+    planner["thinking"] = json!("private-thinking");
+    planner["account"] = json!("private-account");
+    planner
+}
+
+fn command_result(index: u64, output: &str, exit: i32) -> Value {
+    let mut result = row("GENERIC", "MODEL", output);
+    result["step_index"] = json!(index);
+    result["exit_code"] = json!(exit);
+    result["created_at"] = json!("2026-01-02T03:04:06Z");
+    result["thinking"] = json!("private-result-thinking");
+    result
+}
+
+#[tokio::test]
+async fn agy_tools_pair_by_planner_position_across_pages_and_repeated_indices() {
+    let fixture = Fixture::new();
+    let mut planner = command_step(json!({"CommandLine":"echo one"}));
+    planner["tool_calls"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"run_command","args":{"CommandLine":"exit 1"}}));
+    let first = command_result(5, "one", 0);
+    let second = command_result(6, "failed command", 1);
+    let repeated = format!("{planner}\n{first}\n{second}\n");
+    fixture.write(ID, &repeated.repeat(2));
+    let page = fixture.page(ID, "parts=v1").await;
+    let parts = &page["messages"][0]["parts"];
+    assert_eq!(
+        (&parts[2]["kind"], &parts[0]["status"], &parts[1]["status"]),
+        (&json!("tool_result"), &json!("completed"), &json!("failed"))
+    );
+    assert_eq!(parts[2]["summary"], "one");
+    assert_eq!(parts[3]["summary"], "failed command");
+    assert_eq!(parts[1]["ended_at"], second["created_at"]);
+    assert_ne!(parts[0]["call_id"], parts[1]["call_id"]);
+    for i in 0..2 {
+        assert!(parts[i]["call_id"].is_string());
+        assert_eq!(parts[i]["call_id"], parts[i + 2]["call_id"]);
+        assert_ne!(
+            parts[i]["call_id"],
+            page["messages"][1]["parts"][i]["call_id"]
+        );
+    }
+    let latest = fixture.page(ID, "parts=v1&direction=latest&limit=1").await;
+    assert_eq!(latest["messages"][0], page["messages"][1]);
+    let cursor = latest["older_cursor"].as_str().unwrap();
+    let older = fixture
+        .page(
+            ID,
+            &format!("parts=v1&direction=older&limit=1&cursor={cursor}"),
+        )
+        .await;
+    assert_eq!(older["messages"][0], page["messages"][0]);
+    assert_eq!(
+        fixture.page(ID, "parts=v1&limit=1").await["messages"][0],
+        page["messages"][0]
+    );
+}
+
+#[tokio::test]
+async fn agy_tools_bound_and_mask_both_forms_only_on_typed_reads() {
+    let fixture = Fixture::new();
+    let padding = "界".repeat(2500);
+    let planner = command_step(json!({
+        "CommandLine":"cat /fixture/input --password private-input",
+        "token":"private-token", "z":padding
+    }));
+    let result = command_result(
+        5,
+        &format!("output /fixture/file --password private-output {padding}"),
+        0,
+    );
+    fixture.write(ID, &format!("{planner}\n{result}\n"));
+    let plain = fixture.page(ID, "").await;
+    assert_eq!(plain["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(plain["messages"][0]["text"], "Tool call: run_command");
+    assert!(plain["messages"][0].get("parts").is_none());
+    let page = fixture.page(ID, "parts=v1").await;
+    let parts = &page["messages"][0]["parts"];
+    assert_eq!(
+        (
+            parts[0]["input_summary"].as_str().unwrap().chars().count(),
+            parts[1]["truncated"].as_bool()
+        ),
+        (2048, Some(true))
+    );
+    for (part, key, owner, visible) in [
+        (&parts[0], "input_summary", "owner_input_summary", "cat"),
+        (&parts[1], "summary", "owner_summary", "output"),
+    ] {
+        let masked = part[key].as_str().unwrap();
+        let disclosed = part[owner].as_str().unwrap();
+        assert_eq!(masked.chars().count(), 2048);
+        assert_eq!(disclosed.chars().count(), 2048);
+        assert!(masked.contains(visible) && masked.contains("[redacted]"));
+        assert!(!masked.contains("/fixture/"));
+        assert!(disclosed.contains("/fixture/"));
+    }
+    assert!(!page.to_string().contains("private-"));
+}
+
+#[tokio::test]
+async fn agy_tools_keep_later_results_after_failed_and_running_steps() {
+    let fixture = Fixture::new();
+    for status in ["ERROR", "CANCELED", "INVALID", "RUNNING"] {
+        let mut planner = assistant("");
+        planner["tool_calls"] = json!([{"name":"run_command"}, {"name":"read_file"}]);
+        let mut first = row("GENERIC", "MODEL", "");
+        first["step_index"] = json!(5);
+        first["status"] = json!(status);
+        first["error"] = json!("private-provider-error");
+        let second = command_result(6, "file contents", 0);
+        fixture.write(ID, &format!("{planner}\n{first}\n{second}\n"));
+        let page = fixture.page(ID, "parts=v1").await;
+        let parts = &page["messages"][0]["parts"];
+        let running = status == "RUNNING";
+        assert_eq!(
+            parts[0]["status"],
+            if running { "unknown" } else { "failed" },
+            "{status}"
+        );
+        assert_eq!(parts[1]["status"], "completed");
+        let results = &parts.as_array().unwrap()[2..];
+        assert_eq!(results.len(), if running { 1 } else { 2 });
+        if !running {
+            assert_eq!(results[0]["is_error"], true);
+            assert_eq!(results[0]["call_id"], parts[0]["call_id"]);
+            assert_eq!(results[0]["summary"], "");
+        }
+        let last = results.last().unwrap();
+        assert_eq!(last["call_id"], parts[1]["call_id"]);
+        assert_eq!(last["summary"], "file contents");
+        assert!(!page.to_string().contains("private-"));
+    }
+}
+
+#[tokio::test]
+async fn agy_tools_appended_results_preserve_visible_calls_within_byte_limit() {
+    let fixture = Fixture::new();
+    let mut planner = assistant("");
+    let call = json!({"name":"run_command","args":{"CommandLine":"x".repeat(1490)}});
+    planner["tool_calls"] = json!(vec![call; 36]);
+    let path = fixture.write(ID, &format!("{planner}\n"));
+    let calls = |page: &Value| {
+        let parts = &page["messages"][0]["parts"];
+        assert!(serde_json::to_vec(parts).unwrap().len() <= 64 * 1024);
+        parts
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["kind"] == "tool_call")
+            .map(|p| p["call_id"].clone())
+            .collect::<Vec<_>>()
+    };
+    let before = calls(&fixture.page(ID, "parts=v1").await);
+    assert!(!before.is_empty());
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    for index in 5..41 {
+        writeln!(file, "{}", command_result(index, "done", 0)).unwrap();
+    }
+    let after = fixture.page(ID, "parts=v1").await;
+    assert_eq!(after["messages"][0]["parts"][0]["status"], "completed");
+    assert_eq!(calls(&after), before);
+}
+
+#[tokio::test]
+async fn agy_tools_do_not_shift_results_across_filtered_or_empty_slots() {
+    let fixture = Fixture::new();
+    for (name, output) in [("invalid name", "private-filtered"), ("read_file", "")] {
+        let mut planner = assistant("");
+        planner["tool_calls"] = json!([{"name":name}, {"name":"run_command"}]);
+        let first = command_result(5, output, 0);
+        let second = command_result(6, "later output", 0);
+        fixture.write(ID, &format!("{planner}\n{first}\n{second}\n"));
+        let page = fixture.page(ID, "parts=v1").await;
+        let parts = page["messages"][0]["parts"].as_array().unwrap();
+        assert_eq!(parts[0]["status"], "unknown");
+        if output.is_empty() {
+            assert_eq!(parts.len(), 3);
+            assert_eq!(parts[2]["call_id"], parts[1]["call_id"]);
+            assert_eq!(parts[2]["summary"], "later output");
+        } else {
+            assert_eq!(parts.len(), 1);
+            assert_eq!(parts[0]["name"], "run_command");
+            assert!(!page.to_string().contains("private-"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn agy_tools_omit_missing_details_and_reject_unmatched_results() {
+    let fixture = Fixture::new();
+    let mut planner = command_step(Value::Null);
+    planner["tool_calls"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"read_file"}));
+    let unrelated = command_result(6, "private-unmatched", 0);
+    let partial = command_result(5, "private-partial", 0);
+    fixture.write(ID, &format!("{planner}\n{unrelated}\n{planner}\n{partial}"));
+    for query in ["parts=v1", "parts=v1&direction=latest"] {
+        let page = fixture.page(ID, query).await;
+        for row in page["messages"].as_array().unwrap() {
+            let parts = row["parts"].as_array().unwrap();
+            assert_eq!(parts.len(), 2);
+            for call in parts {
+                assert_eq!(call["input_summary"], "");
+                assert!(call.get("owner_input_summary").is_none());
+                assert_eq!(call["status"], "unknown");
+            }
+        }
+        assert!(!page.to_string().contains("private-"));
     }
 }
 
@@ -630,4 +840,201 @@ async fn agy_launch_preview_projects_the_latest_user_request() {
     assert_eq!(sessions[0]["last_user_prompt_preview"], "second question");
     assert!(!list.to_string().contains("second answer"));
     assert!(!list.to_string().contains("partial question"));
+}
+
+impl Fixture {
+    fn shell_events(&self, anchor: u64) -> PathBuf {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = self
+            .registry
+            .join("sessions/managed-agy")
+            .join(format!("agy-shell-{ID}.json"));
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../docs/specs/fixtures/history-row-classes-v1.json"
+        ))
+        .unwrap();
+        let events = fixture["agy_shell_events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|shell| {
+                json!({
+                    "launch":"fixture-launch", "request":"fixture-request",
+                    "timestamp":TIME, "anchor":anchor, "shell":shell
+                })
+            })
+            .collect::<Vec<_>>();
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap()
+            .write_all(&serde_json::to_vec(&events).unwrap())
+            .unwrap();
+        path
+    }
+}
+
+#[tokio::test]
+async fn agy_shell_history_without_transcript_is_authenticated_and_pageable() {
+    let fixture = Fixture::new();
+    fixture.shell_events(0);
+    let history = provider_history::stable_history_id("agy", None, ID);
+    assert_eq!(
+        fixture
+            .request(&format!("/history/sessions/{history}/messages"), false)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let page = fixture.page(ID, "limit=1&parts=v1").await;
+    let input = &page["messages"][0];
+    assert_eq!(input["row_class"], "shell_command");
+    assert_eq!(
+        input["shell_command"],
+        json!({"phase":"input","command":"echo hello"})
+    );
+    assert_eq!(input["text"], "echo hello");
+    assert_eq!(input["parts"], json!([]));
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let output_page = fixture
+        .page(ID, &format!("limit=1&parts=v1&cursor={cursor}"))
+        .await;
+    let output = &output_page["messages"][0];
+    assert_ne!(input["id"], output["id"]);
+    assert_eq!(output["row_class"], "shell_command");
+    assert_eq!(output["text"], "");
+    assert_eq!(
+        output["shell_command"],
+        json!({"phase":"output","stdout":"hello\n","stderr":"","truncated":false})
+    );
+    assert_eq!(output["parts"], json!([]));
+    let latest = fixture.page(ID, "direction=latest&limit=1&parts=v1").await;
+    assert_eq!(&latest["messages"][0], output);
+    let older = latest["older_cursor"].as_str().unwrap();
+    assert_eq!(
+        &fixture
+            .page(
+                ID,
+                &format!("direction=older&limit=1&parts=v1&cursor={older}")
+            )
+            .await["messages"][0],
+        input
+    );
+    assert_eq!(
+        fixture.messages(OTHER, &format!("cursor={cursor}")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, list) = fixture
+        .request("/history/sessions?provider=agy", true)
+        .await;
+    assert_eq!(list["data"]["sessions"].as_array().unwrap().len(), 1);
+    assert!(!list.to_string().contains("hello"));
+}
+
+#[tokio::test]
+async fn agy_shell_history_pages_across_equal_anchors_and_partial_tail() {
+    let fixture = Fixture::new();
+    let question = format!("{}\n", user("first question"));
+    fixture.shell_events(question.len() as u64);
+    let file = fixture.write(ID, pair().trim_end());
+    let page = fixture.page(ID, "limit=2").await;
+    assert_eq!(page["messages"][0]["text"], "first question");
+    assert_eq!(page["messages"][1]["text"], "echo hello");
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let next = fixture.page(ID, &format!("cursor={cursor}")).await;
+    assert_eq!(next["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(next["messages"][0]["shell_command"]["phase"], "output");
+    fs::OpenOptions::new()
+        .append(true)
+        .open(file)
+        .unwrap()
+        .write_all(b"\n")
+        .unwrap();
+    let tail = fixture
+        .page(
+            ID,
+            &format!("cursor={}", next["next_cursor"].as_str().unwrap()),
+        )
+        .await;
+    assert_eq!(tail["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(tail["messages"][0]["text"], "first answer");
+    let latest = fixture.page(ID, "direction=latest&limit=2").await;
+    assert_eq!(latest["messages"][0], next["messages"][0]);
+    let before = latest["older_cursor"].as_str().unwrap();
+    assert_eq!(
+        fixture
+            .page(ID, &format!("direction=older&limit=2&cursor={before}"))
+            .await["messages"],
+        page["messages"]
+    );
+    let (_, list) = fixture
+        .request("/history/sessions?provider=agy", true)
+        .await;
+    assert_eq!(
+        list["data"]["sessions"][0]["last_user_prompt_preview"],
+        "first question"
+    );
+}
+
+#[tokio::test]
+async fn agy_shell_history_rejects_linked_storage() {
+    let fixture = Fixture::new();
+    fixture.write(ID, &pair());
+    let path = fixture.shell_events(0);
+    let outside = fixture.temp.path().join("outside");
+    fs::rename(&path, &outside).unwrap();
+    std::os::unix::fs::symlink(outside, path).unwrap();
+    let (status, body) = fixture.messages(ID, "").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!body.to_string().contains("hello"));
+}
+
+fn record_mailbox_read(fixture: &Fixture, anchor: usize) {
+    let history = provider_history::stable_history_id("agy", None, ID);
+    let ledger = fixture
+        .registry
+        .join(format!("history/mailbox-reads/{history}.jsonl"));
+    fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+    let event = json!({
+        "op": "create",
+        "message_id": "11111111-1111-4111-8111-111111111111",
+        "sender": {"kind":"session", "machine":"machine-a", "session_id":"sender-1"},
+        "category": "handoff",
+        "body": "fixture mailbox read\n",
+        "anchor": anchor,
+        "created_at_ms": 1_793_000_000_000_i64,
+        "acknowledged": false,
+    });
+    fs::write(ledger, format!("{event}\n")).unwrap();
+}
+
+#[tokio::test]
+async fn agy_shell_history_places_mailbox_at_zero_only_once_in_both_directions() {
+    let fixture = Fixture::new();
+    fixture.shell_events(0);
+    record_mailbox_read(&fixture, 0);
+    let first = fixture.page(ID, "limit=1").await;
+    assert_eq!(first["messages"][0]["role"], "notice");
+    assert_eq!(first["messages"][1]["shell_command"]["phase"], "input");
+    let last = fixture.page(ID, "limit=1&direction=latest").await;
+    assert_eq!(last["messages"].as_array().unwrap().len(), 1);
+    let next = fixture
+        .page(
+            ID,
+            &format!("limit=1&cursor={}", first["next_cursor"].as_str().unwrap()),
+        )
+        .await;
+    let older = fixture
+        .page(
+            ID,
+            &format!(
+                "limit=1&direction=older&cursor={}",
+                last["older_cursor"].as_str().unwrap()
+            ),
+        )
+        .await;
+    assert_eq!(next["messages"], last["messages"]);
+    assert_eq!(older["messages"], first["messages"]);
 }

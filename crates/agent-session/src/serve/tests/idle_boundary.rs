@@ -29,6 +29,12 @@ fn queue_fixture(root: &Path) -> (Arc<ServeState>, String, fs::File, Provider) {
     )
 }
 
+/// Slow starts of the modeled tmux must not use up the readiness or send budget
+/// of a test about a later step.
+fn host_load_budget(root: &Path) -> crate::send::test_budget::Fixture {
+    crate::send::test_budget::Fixture::install(root, Duration::from_secs(120))
+}
+
 async fn list(app: &Router) -> Vec<Value> {
     let (status, response) = call(app.clone(), bearer_get("/sessions")).await;
     assert_eq!(status, StatusCode::OK, "{response}");
@@ -96,6 +102,7 @@ fn assert_refused(result: &(StatusCode, Value), code: &str) -> Value {
 #[tokio::test]
 async fn idle_boundary_concurrent_requests_replay_and_conflict() {
     let temp = tempfile::TempDir::new().unwrap();
+    let _budget = host_load_budget(temp.path());
     let (state, launch, _lease, provider) = queue_fixture(temp.path());
     provider.busy.store(false, Ordering::SeqCst);
     provider
@@ -283,14 +290,7 @@ fn claude_fixture(root: &Path) -> (Arc<ServeState>, String, SessionRecord) {
     const CONVERSATION: &str = "fixture-provider-conversation";
     let launch = seed_claude_prompt_session(root, CLAUDE);
     let tmux = guard_tmux(root, CLAUDE);
-    let script = fs::read_to_string(&tmux).unwrap();
-    let old_capture =
-        "print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')";
-    let new_capture = "rows = text.split('\\n')\n    if (root / 'omit-paste-row').exists() and len(rows) > 1: rows.pop(1)\n    def pane(items): return '────────────────────────────\\n❯ ' + items[0] + ''.join('\\n  ' + row for row in items[1:]) + '\\n────────────────────────────'\n    if args.count('capture-pane') == 2:\n        markers = [args[i + 4] for i, value in enumerate(args) if value == 'display-message']\n        assert len(markers) == 3 and markers[0] == markers[1] and markers[2] == '#{cursor_x} #{cursor_y}'\n        target = record['tmux_session'] + ':0.0'\n        assert args == ['capture-pane', '-p', '-e', '-N', '-T', '-J', '-t', target, ';', 'display-message', '-p', '-t', target, markers[0], ';', 'capture-pane', '-p', '-e', '-N', '-T', '-t', target, ';', 'display-message', '-p', '-t', target, markers[0], ';', 'display-message', '-p', '-t', target, '#{cursor_x} #{cursor_y}']\n        logical = [''.join(rows)] if (root / 'soft-wrap').exists() and len(rows) > 1 else rows\n        physical = list(rows)\n        if (root / 'change-first-row').exists() and len(rows) > 1:\n            physical[0] = physical[0].replace('first line', 'other line', 1)\n            (root / 'composer').write_text('\\n'.join(physical))\n        print(pane(logical)); print(markers[0]); print(pane(physical)); print(markers[1]); print(str(2 + len(physical[-1]) + (1 if (root / 'cursor-past-end').exists() else 0)) + ' ' + str(len(physical)))\n        if (root / 'identity-change').exists():\n            record['runtime']['launch_id'] = 'replacement-runtime'\n            (root / 'sessions' / record['id'] / 'session.json').write_text(json.dumps(record))\n    else:\n        print(pane(rows))\n        if 'display-message' in args: print(str(2 + len(rows[-1])) + ' ' + str(len(rows)))";
-    assert!(script.contains(old_capture));
-    let script = script.replace(old_capture, new_capture);
-    let script = script.replace("if args[0] == 'paste-buffer':", "if args[0] == 'if-shell':\n    calls = [json.loads(line) for line in (root / 'transport-calls').read_text().splitlines()]\n    loaded = [call for call in calls if call[0] == 'load-buffer'][-1]\n    buffer = loaded[loaded.index('-b') + 1]\n    target = record['tmux_session'] + ':0.0'\n    assert args == ['if-shell', '-F', '-t', target, '#{bracket_paste_flag}', 'paste-buffer -p -r -d -b ' + buffer + ' -t ' + target + ' ; display-message -p pasted', 'display-message -p unavailable']\n    if (root / 'bracket-disabled').exists(): print('unavailable'); sys.exit(0)\n    if (root / 'transport-failure').exists(): sys.exit(1)\n    (root / 'composer').write_bytes((root / 'buffer').read_bytes())\n    print('pasted'); sys.exit(0)\nif args[0] == 'paste-buffer':");
-    fs::write(&tmux, script).unwrap();
+    fs::write(root.join("exact-rows"), "").unwrap();
     let state = state_for_list(root, tmux, &[CLAUDE]);
     let context = &state.context;
     let mut record = load_session_record(context, CLAUDE).unwrap();
@@ -336,9 +336,14 @@ async fn observe_claude(
 ) -> prompt_receipts::idle_boundary::Boundary {
     let context = &state.context;
     let app = router(state.clone());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // A list read starts no batch while the previous one is still finishing.
+    // A batch keeps its own handle to the observer until it has finished.
+    while Arc::strong_count(&state.reply_observer) > 1 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
     let _ = list(&app).await;
     // Wait for this one batch to publish without starting another observer.
-    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(Some(boundary)) = prompt_receipts::reply_delivery::projection(context, record) {
             return boundary;
@@ -351,13 +356,41 @@ async fn observe_claude(
     }
 }
 
+fn acknowledge_boundary_prompt(
+    state: &ServeState,
+    root: &Path,
+    launch: &str,
+) -> tokio::task::JoinHandle<()> {
+    let context = state.context.clone();
+    let submitted = root.join("submitted");
+    let event = serde_json::from_value(json!({
+        "schema_version": activity::TURN_EVENT_VERSION,
+        "event_id": "boundary-prompt-accepted",
+        "runtime_id": launch,
+        "provider": "claude",
+        "provider_session_id": "fixture-provider-conversation",
+        "provider_turn_id": "boundary-prompt-turn",
+        "kind": "turn_started",
+        "confidence": "authoritative"
+    }))
+    .unwrap();
+    tokio::spawn(async move {
+        wait_for_file(&submitted).await;
+        tokio::task::spawn_blocking(move || {
+            activity::ingest_event(&context, CLAUDE, event).unwrap();
+        })
+        .await
+        .unwrap();
+    })
+}
+
 #[tokio::test]
 async fn idle_boundary_claude_checks_the_real_composer_before_paste() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
     fs::write(root.join("composer"), "owner draft").unwrap();
     let request_with_draft = request(&launch, "draft-refused", &json!(available.token));
@@ -385,8 +418,10 @@ async fn idle_boundary_claude_checks_the_real_composer_before_paste() {
     let renewed = boundary_for_session(&app, CLAUDE).await;
     assert_ne!(renewed["token"], json!(available.token));
     let send = request(&launch, "fresh-attempt", &renewed["token"]);
+    let hook = acknowledge_boundary_prompt(&state, root, &launch);
     let (status, response) = call(app, post_json(&uri, Some(TOKEN), send)).await;
     assert_eq!(status, StatusCode::OK, "{response}");
+    hook.await.unwrap();
     assert_eq!(
         response["data"]["receipt"]["delivery_kind"],
         "idle_boundary"
@@ -405,7 +440,7 @@ async fn idle_boundary_distinguishes_literal_paths_from_owner_commands() {
         let root = temp.path();
         let (state, launch, record) = claude_fixture(root);
         let available = observe_claude(&state, &record).await;
-        let app = router(state);
+        let app = router(state.clone());
         let uri = format!("/sessions/{CLAUDE}/prompt/v2");
         let token = json!(available.token);
 
@@ -418,8 +453,10 @@ async fn idle_boundary_distinguishes_literal_paths_from_owner_commands() {
 
         let mut prompt = request(&launch, "literal", &token);
         prompt["text"] = json!(literal);
+        let hook = acknowledge_boundary_prompt(&state, root, &launch);
         let (status, response) = call(app.clone(), post_json(&uri, Some(TOKEN), prompt)).await;
         assert_eq!(status, StatusCode::OK, "{literal}: {response}");
+        hook.await.unwrap();
         let submitted = &response["data"]["receipt"];
         assert_eq!(submitted["outcome"], "submitted");
         assert_eq!(submitted["delivery_kind"], "idle_boundary");
@@ -633,12 +670,14 @@ async fn idle_boundary_claude_multiline_submits_intact_once() {
     let root = temp.path();
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
     let mut body = request(&launch, "multiline", &json!(available.token));
     body["text"] = json!("first line\nsecond line");
+    let hook = acknowledge_boundary_prompt(&state, root, &launch);
     let (status, response) = call(app, post_json(&uri, Some(TOKEN), body)).await;
     assert_eq!(status, StatusCode::OK, "{response}");
+    hook.await.unwrap();
     assert_eq!(
         fs::read_to_string(root.join("submitted")).unwrap(),
         "first line\nsecond line"
@@ -813,6 +852,7 @@ async fn idle_boundary_claude_multiline_refuses_c1_control_before_paste() {
 async fn idle_boundary_claude_multiline_uncertain_paste_stays_unknown() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();
+    let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
     let app = router(state);
@@ -828,6 +868,14 @@ async fn idle_boundary_claude_multiline_uncertain_paste_stays_unknown() {
     );
     let (_, replay) = call(app, post_json(&uri, Some(TOKEN), body)).await;
     assert_eq!(response, replay);
+    // The outcome is only meaningful when the paste itself was tried, once.
+    let pastes = fs::read_to_string(root.join("transport-calls"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|call| call[0] == "if-shell")
+        .count();
+    assert_eq!(pastes, 1);
     assert!(!root.join("submitted").exists());
     assert!(!root.join("enter-count").exists());
 }
@@ -973,6 +1021,7 @@ async fn replay_same_turn_after_settled_stop(more_work: bool) {
         replay_idle_sample(&state, &record);
     }
     replay_hook(&state, &launch, "b-idle", "turn_completed");
+    let hook = (!more_work).then(|| acknowledge_boundary_prompt(&state, temp.path(), &launch));
     let app = router(state);
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
     let result = call(
@@ -989,6 +1038,7 @@ async fn replay_same_turn_after_settled_stop(more_work: bool) {
         assert!(!temp.path().join("submitted").exists());
     } else {
         assert_eq!(result.0, StatusCode::OK, "{}", result.1);
+        hook.unwrap().await.unwrap();
         assert!(temp.path().join("submitted").exists());
     }
 }

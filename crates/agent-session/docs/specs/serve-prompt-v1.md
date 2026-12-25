@@ -27,7 +27,7 @@ the contract below describes implemented behavior.
   remains private. These mutations never send multiline text through terminal keys; unsupported or
   not-yet-ready sessions fail closed.
 
-  If provider acknowledgement is lost while the recorded exact tmux runtime is confirmed stopped, the
+  If Codex acknowledgement is lost while the recorded exact tmux runtime is confirmed stopped, the
   route treats the prompt as submitted. It probes the runtime identity recorded for the locked session,
   not the reusable tmux session name. Missing identity, probe errors, and a runtime that remains live do
   not confirm submission and retain the unknown outcome.
@@ -135,13 +135,26 @@ the contract below describes implemented behavior.
   leave recovery armed. An empty composer behind a working Codex turn remains
   admitted, subject to the existing provider controls.
 
-  A request-bound Claude paste stays inside bounded composer confirmation after
-  admission, including a transient first post-paste capture. A lone opaque paste
-  marker uses the same send-local logical-end proof and verified cleanup as
-  [Send v1](send-v1.md#claude-submitted-paste-ownership). Unconfirmed owned markers
-  are cleared only after that proof; mixed owner input remains untouched. Normal
-  direct prompts retain their provider acknowledgement and image-label handling.
-  Initial creation prompts retain their separate accepted-before-render contract.
+  After empty admission and a completed Claude text paste, both prompt routes
+  inspect the physical and joined composer before Enter. Visible conflicting
+  input or a confirmation control blocks Enter. A paragraph break can obscure
+  row boundaries. Visible edits on either side still block Enter, including
+  changes to spaces inside a row. An ambiguous layout alone cannot authorize
+  a retry or removal of the paste.
+
+  A lone paste marker must match
+  the joined read and pass the [ownership proof](send-v1.md#claude-submitted-paste-ownership)
+  before each Enter. Mixed, changed or unproven markers block the key. When
+  the composer cannot be read and no marker was observed, the first Enter may
+  proceed once. A retry requires the exact paste or the same proven marker.
+  Guarded delivery rechecks identity and idle state before each Enter.
+  A change in identity blocks the key even when the
+  composer is unreadable.
+
+  A Claude text prompt requires a new provider turn or matching queue evidence
+  for a submitted receipt. A cleared pane or a stopped runtime alone leaves
+  delivery unknown. Cleanup repeats the ownership proof before removing a marker.
+  Image labels and initial creation prompts keep their separate handling.
 
   The direct Claude route sends prompt text in a bracketed paste. An existing
   PNG, JPEG, GIF, or WebP path can appear on its own line, with optional quotes.
@@ -210,8 +223,19 @@ the contract below describes implemented behavior.
 
   A Claude prompt that failed before it was pasted is `refused` with the
   original error code, never `unknown`. It was not sent and may be retried. A
-  failure after the paste stays `unknown`, even when cleanup left the composer
-  empty, because the provider may have taken the prompt. The daemon logs one
+  text paste on either route can also be `refused` if Enter was withheld and
+  cleanup removed that paste and verified the empty composer. This requires
+  explicit evidence of zero Enter attempts, `cleared: true` and
+  `remaining_input: "empty"`. A composer that was already empty leaves delivery
+  `unknown`, because somebody at the terminal may have submitted the prompt.
+  Removing the paste while preserving an owner suffix also leaves the outcome
+  `unknown`. An exact retained paste reports `remaining_input: "pasted_text"`.
+  Missing or conflicting evidence leaves delivery `unknown`, even after
+  successful cleanup following Enter.
+
+  Repeated POST and receipt GET retain the cleanup observation while the
+  outcome is `unknown`. An exact transcript match can upgrade the outcome
+  to `submitted` without another dispatch. The daemon logs one
   line per non-success keyed attempt with request id, status and error code
   (no prompt text).
 
@@ -248,6 +272,16 @@ the contract below describes implemented behavior.
   by its id, and only if its single text part is exactly the claimed prompt. A
   match changes the receipt to `submitted` without another dispatch. A missing
   row proves nothing and the receipt stays unknown.
+
+  A keyed Claude text attempt captures its provider transcript position under
+  the same session lock that fences the paste. After an unknown outcome, lookup
+  or a matching repeated POST can confirm one complete user turn appended
+  after that position in the same runtime and provider conversation. The
+  composed whole turn must match the claimed text exactly. Incomplete,
+  ambiguous, or discontinuous transcript evidence leaves the receipt unknown.
+  A confirmed turn produces `delivery_proof: "transcript_match"` and binds its
+  history message to the request. The baseline survives daemon restart even
+  if the original result was never published. Lookup and replay send no input.
 
   Unknown receipts can include a value-free `confirmation_diagnostic`:
   `native_input_unconfirmed` means a native turn acknowledgment was retained but
@@ -315,12 +349,12 @@ the contract below describes implemented behavior.
   the command guarded. A namespaced `/ns/cmd` name is therefore ordinary text
   too, since no supported provider command has that shape.
 
-  The context-command denylist mirrors Salon's
-  `packages/ui/src/terminalContextCommandGuard.ts`: Claude refuses `/clear`,
+  The daemon owns the context-command denylist: Claude refuses `/clear`,
   `/new`, `/reset`, `/resume`, `/branch`, `/teleport`, `/tp`; Codex refuses
   `/new`, `/clear`, `/resume`, `/fork`. An argument does not bypass an exact
   command refusal; bare prefixes that can complete to a listed command also
-  refuse. Changes to these lists must update both mirrors. Refusal returns
+  refuse. Salon removed its own terminal guard in
+  [salon#936](https://github.com/sympoies/salon/pull/936). Refusal returns
   `409 send-context-command-unsupported` with a terminal `refused` receipt and
   directs the owner to the managed session lifecycle.
 
@@ -379,8 +413,8 @@ the contract below describes implemented behavior.
   Keyed receipts retain optional `composer_cleanup` with `cleared`
   (boolean) and `remaining_input` (`empty`, `pasted_text`, `different_text`, or
   `unobservable`). This reports residue without exposing composer contents;
-  failed cleanup must not be treated as an empty composer. Cleanup does not
-  prove non-dispatch: the receipt remains `unknown`, the key stays consumed,
+  failed cleanup must not be treated as an empty composer. After any Enter
+  attempt the receipt remains `unknown` without delivery proof, the key stays consumed,
   and clients reconcile that key instead of blindly resending. All guarded
   pre-delivery observation refusals return HTTP 409: positive busy observations
   use `busy`; identity, unsupported-observation, timeout and unobservable
@@ -389,7 +423,7 @@ the contract below describes implemented behavior.
   completes without a confirmed submission; these outcomes do not prove
   non-delivery and are never safe refusals.
 
-  A `refused` receipt proves no provider dispatch/paste. Refusals, including
+  A `refused` receipt proves no provider dispatch. Refusals, including
   `busy`, are terminal for that key. After a definite refusal and refreshed
   session state, a client may mint a new attempt ID for the same outbox item.
   Unknown attempts retain their original key and use lookup; clients MUST NOT
@@ -402,12 +436,15 @@ the contract below describes implemented behavior.
   They contain identifiers, a digest of the payload and fixed outcome metadata.
   For a boundary-fenced request the digest covers the operation, text, idle
   policy and exact boundary token. Only private claim storage retains the token
-  for fingerprint verification during reconciliation. Prompt text and provider
-  output are excluded. No automatic expiry or
-  pruning is performed: receipts survive daemon restart and runtime
-  replacement for the session lifetime. Explicit session deletion removes
-  them; archive also ends the managed session and deletes its receipts. Lookup
-  can read a historical incarnation even after replacement.
+  for fingerprint verification during reconciliation. A Claude attempt's private
+  evidence also holds the positions of the prompt's spaces and newlines (see
+  [Settle an unknown receipt](#settle-an-unknown-receipt)). Prompt text and
+  provider output are excluded.
+
+  No automatic expiry or pruning is performed: receipts survive daemon restart
+  and runtime replacement for the session lifetime. Explicit session deletion
+  removes them; archive also ends the managed session and deletes its receipts.
+  Lookup can read a historical incarnation even after replacement.
 
   For an already resumed Codex runtime whose terminal path reports local
   JSON-RPC `-32001` busy, the error alone does not prove rejection before
@@ -465,6 +502,122 @@ the contract below describes implemented behavior.
   two submissions within one incarnation. Clients MUST NOT automatically replay an arbitrary failed
   terminal send through this route because transport and busy failures can leave provider-delivery
   outcome unknown. Incarnation conflict and outcome-unknown handling retain the rules above.
+
+## Managed agy shell execution
+
+Check each running session's `capabilities` array for `agy_shell_v1`.
+If the array or entry is absent, keep the draft and refuse locally.
+For explicit owner shell input only, use the machine bearer and
+`POST /sessions/{id}/shell/v1` with exactly these fields.
+
+```json
+{
+  "text": "! echo hello",
+  "expected_session_incarnation": "launch-id",
+  "request_id": "shell-attempt-1"
+}
+```
+
+The same receipt key as a prompt binds the canonical session, expected
+incarnation and request ID. Reuse the same key and exact text on a retry.
+Changing the text or switching between shell and prompt with this key returns
+HTTP 409 `request-id-conflict`. Authentication, malformed JSON, extra fields
+and invalid or missing keys fail before a claim. Never retry as a prompt.
+
+The daemon fingerprints the original text and removes the leading `!` and
+one ASCII space. The remaining script must be nonblank. Text is limited to 16 KiB and its JSON string
+to 32 KiB. The server rejects DEL and C0 controls except LF. The fixed shell is
+`/bin/sh -c` with closed input, a cleared environment and `PATH=/usr/bin:/bin`.
+The working directory is the verified session workspace. Commands have the
+local session owner's filesystem permissions. A working directory is not a
+sandbox. The request cannot select a directory, interpreter or environment.
+
+If busy, record input once and wait up to five minutes to run **after the
+active turn**. Each command needs an exclusive idle reservation. No prompt or
+wake may begin during execution. After 30 seconds the daemon kills the process
+group and reaps the child. Authenticated [history](serve-history-v1.md)
+contains separate `shell_command` input and output rows. Input can precede
+output by a turn. Each output stream keeps up to 65,536 Unicode scalars.
+`truncated` indicates a cut stream or timeout. No command text or output
+appears in receipts. A shell request never creates a model turn.
+
+Use `GET /sessions/{id}/prompt/v2/receipts/{request_id}?expected_session_incarnation={launch-id}`
+to recover `data.receipt` after a disconnect or pending response. The receipt
+fields are `session_id`, `session_incarnation`, `request_id`, `outcome` and
+`code`. The POST uses the following outcomes.
+
+| HTTP | Receipt outcome | Meaning |
+| --- | --- | --- |
+| 202 | `pending` | `data.pending: true`, `data.submitted: false`. Poll for the same attempt. |
+| 200 | `command_dispatched` | `data.command_dispatched: true`, `data.submitted: false`. A nonzero exit still counts as dispatch. |
+| 400, 409 or 429 | `refused` | No child started. The reason is in `error.code` and `error.details.receipt.code`. |
+| 500 | `unknown` | `structured-prompt-outcome-unknown`. The key is consumed. Execution may have happened. Check the same receipt again. Never automatically issue a new key. |
+
+Successful and pending POSTs place the receipt in `data.receipt`. Failures
+place it in `error.details.receipt`. Provider messages cannot confirm shell
+execution. A restart abandons a durable wait. Loss of a result after the
+dispatch fence leaves an uncertain claim consumed.
+
+| Refusal code | Reason |
+| --- | --- |
+| `invalid-shell-command` | Missing prefix, empty, unsafe or oversized script (400). |
+| `prompt-attempts-saturated` | Eight active attempts already occupy this session (429). |
+| `session-incarnation-conflict` | Expected launch missing or replaced, or queued binding changed. |
+| `agy-shell-unsupported` | Target lacks a managed agy runtime or conversation. |
+| `agy-shell-input-blocked` | Input, quarantine or restart guard denied the request. |
+| `session-not-running` | The session is stopped. |
+| `agy-shell-unavailable` | Session lock, identity, wait marker or bridge reservation unavailable. |
+| `agy-shell-workspace-unavailable` | Workspace or configuration verification failed. |
+| `agy-shell-history-unavailable` | The private input event could not be recorded. |
+| `agy-shell-wait-timeout` | No exclusive idle slot before the wait deadline. |
+| `prompt-attempt-abandoned` | Restart or interrupted wait prevented dispatch. |
+| `agy-shell-spawn-failed` | The local shell could not start. |
+
+Refusals default to HTTP 409 unless marked otherwise.
+
+## Settle an unknown receipt
+
+Call `POST /sessions/{id}/prompt/v2/{request_id}/settle?expected_session_incarnation=launch-id`
+with write authorization and the original request ID. The daemon resolves the
+canonical session ID and checks the active incarnation under the session
+lock before acting on the claim. A stale incarnation returns HTTP 409
+`session-incarnation-conflict`. Receipt GET still reads historical attempts.
+
+Settlement first reconciles the durable claim. It returns existing submitted,
+command-dispatched, refused or pending outcomes. For an unknown Claude attempt,
+an exact observation of the original owned composer and an unchanged turn
+baseline permit one recovery Enter. The daemon consumes that opportunity before
+writing the key and waits for provider acknowledgement. Repeated calls and
+daemon restarts use the same claim. A foreign draft returns HTTP 409
+`composer-not-empty` with an unknown receipt and leaves the draft in place.
+
+Claude renders trailing ASCII spaces as pane padding, and draws its own row
+breaks in a long or multi-line draft. Those breaks cannot be told apart from
+breaks a person typed, so settlement sends a key only when the visible rows
+read literally as the prompt.
+
+For any other draft it rebuilds a reading from the recorded positions of the
+prompt's spaces and newlines. A draft whose reading matches both the claim
+digest and the digest of the owned input may be the prompt's own wrap: no key
+is sent, the receipt stays unknown, and such a draft is not recovered
+([#5220](https://github.com/sympoies/nils-cli/issues/5220)). The attempt
+records keep those positions and digests, not the prompt text.
+
+Positions are recorded for prompts of up to 4,096 characters. A draft of
+several rows without them, and a draft shown as a paste marker, stay unknown
+too. `composer-not-empty` means that the visible draft does not read as the
+recorded prompt.
+
+An empty input channel can establish non-delivery after at least 30 seconds
+of verified continuous idle, with no delivery proof or queue sighting and
+complete provider observations. Claude shell input and output rows count as
+activity when assessing non-delivery. The daemon records a refused receipt with
+HTTP 409 `prompt-not-delivered`. Missing or contradictory observations keep the
+outcome unknown. This can resolve an attempt that stayed unknown at send time
+because Enter was pressed or cleanup found the composer already empty. The
+settled receipt carries no `composer_cleanup`. Codex and agy only reconcile or
+assess non-delivery. Settlement performs no new paste, provider prompt dispatch
+or owner command.
 
 ## Idle-ready boundary
 

@@ -5,6 +5,9 @@ use pretty_assertions::{assert_eq, assert_ne};
 #[path = "account_switch/claude_resume.rs"]
 mod claude_resume;
 
+#[path = "account_switch/pending_work.rs"]
+mod pending_work;
+
 pub(super) fn short_runtime_tempdir(
     lock: &GlobalStateLock,
 ) -> (nils_test_support::tempdir::ScopedTempDir, EnvGuard) {

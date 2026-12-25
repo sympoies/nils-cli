@@ -295,6 +295,7 @@ _arguments "${_arguments_options[@]}" : \
 '--current[Use the current default profile]' \
 '(--name --current)--all[Print every profile and the current default in one payload]' \
 '--access-only[Required\: never print a refresh token]' \
+'--allow-tty[Print the payload even though stdout is a terminal]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0

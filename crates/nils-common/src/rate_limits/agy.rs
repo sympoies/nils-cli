@@ -1,6 +1,12 @@
 //! Parse agy usage for both account diagnostics and launch admission.
 use super::schema::{RateLimitWindow, percent_i64, remaining_to_used_percent};
 use serde_json::Value;
+use std::time::Duration;
+
+/// The limit for all usage reads of one command. A read asks the provider over
+/// the network, which takes longer on a busy host. Callers such as
+/// `agent-session` stop waiting for the command after 30 seconds.
+pub const USAGE_DEADLINE: Duration = Duration::from_secs(20);
 
 const WEEK_MINUTES: i64 = 7 * 24 * 60;
 

@@ -100,14 +100,15 @@ The bridge discards local pane input without echo or forwarding to ACP.
 | --- | --- | --- |
 | Codex | The selected Codex configuration and launch arguments set its sandbox and approval policy. The provider uses the managed app-server when configured. | Native Codex configuration and managed app-server integration. |
 | Claude | The selected Claude configuration and launch arguments set its permission mode and tool approvals. | Native Claude configuration and the managed notice plugin when configured. |
-| agy | The ACP bridge runs `acp --stdio` with full access and confirms `default` mode. The bridge selects a single verified `allow_once` for understood commands and scoped file requests during the bound conversation's active turn, after a private audit write. | Reviewed agy settings and instruction-only workspace customization. Executable customizations and credential overrides are refused. |
+| agy | The ACP bridge runs `acp --stdio` with full access and confirms `default` mode. The bridge selects a single verified `allow_once` for understood commands, file reads and scoped file writes during the bound conversation's active turn, after a private audit write. | Reviewed agy settings and instruction-only workspace customization. Executable customizations and credential overrides are refused. |
 
 Codex and Claude permissions depend on their native configuration. agy
 shell commands run with the launching OS account's access, which lets tools
-reach their normal signing and network services. Direct ACP file
+reach their normal signing and network services. Direct ACP write
 approvals still require every referenced path to resolve inside the worktree
-or the verified private session temp directory. Native agy settings can
-decide a tool call before ACP sends a request. Git hooks, signing, forge
+or the verified private session temp directory. [Read approvals](#read-approvals)
+have no such limit, because a command can read the same files. Native agy
+settings can decide a tool call before ACP sends a request. Git hooks, signing, forge
 authorization and branch protection govern delivery.
 [Antigravity ACP permissions and flags](https://antigravity.google/docs/ide/extensions/acp/#permissions).
 
@@ -211,13 +212,137 @@ Requests outside the [approval policy](#approval-policy) receive a one-time
 rejection or cancellation.
 [ACP tool calls and permissions](https://agentclientprotocol.com/protocol/v1/tool-calls).
 
-agy owns its authentication. The integration never reads, copies or logs agy
-credentials or account state, including token files, account files and
-credential-bearing environment values. Take account identity only from a
-verified, read-only agy CLI authentication-status surface, projecting the
-minimum identity needed for the binding. The authentication-status surface
-remains unverified. If unavailable, leave account identity unknown and refuse
-operations that require verified account identity.
+agy owns authentication. For an access-only login, the launcher checks the
+owner-private login file and keeps only the expiry in memory. It never
+copies a credential into a session record or log. Login renewal remains
+external. The expiry does not establish account identity.
+
+Access-only launches additionally require `agy acp --process-per-session`.
+In agy 1.6.2 each worker keeps the login it loaded at startup. Before a
+guarded send or mailbox wake, an idle bridge checks the login again. An
+expired login or one with at most 30 seconds left yields `agy-login-expired`
+before sending the prompt. A changed expiry triggers `session/close` and
+`session/load` for the exact conversation on the same ACP connection. The
+new worker reads the renewed login. The bridge drains history and verifies
+the configured model and default mode before writing the prompt once.
+Access-only sends allow up to five additional seconds for this setup.
+The check and the reload run before the send claims its idempotency key, so a
+refusal here leaves the key free.
+
+After a correlated `agy_login_expired` failure, the bridge records the
+failed turn at once. It can then reload once with a strictly newer
+access-only login that has more than 30 seconds remaining. agy fails a
+request with about 300 s of the login remaining, and the renewal authority
+renews only inside that last 300 s, so the pulled renewal lands after the
+failure: the bridge waits up to 360 s for it, the renewal window plus one 60
+s pull budget. Renewals observed after the failure reached the replica 34-52
+s later, inside that budget.
+
+Once the newer login appears, the bridge uses the same conversation and
+runtime for a fresh prompt asking agy to continue from recorded history and
+skip completed work. Setup replay stays outside the live turn. The bridge
+sends only the new prompt and applies the usual approval policy. A second
+expiry ends automatic recovery.
+
+The failed turn is on record before the wait starts, so it is kept when the
+provider exits or the session stops during the wait. The record does not
+open input: input stays busy during the wait, the reload and the
+continuation. A guarded send gets a pre-write busy refusal, and a mailbox
+wake stays queued until the next proven idle.
+
+An interrupt accepted for the original turn suppresses recovery. An
+interrupt during the wait ends it at once and sends no continuation. An
+interrupt during reload lets setup finish and suppresses the continuation
+prompt. Session stop and delete kill the runtime and are not delayed by the
+wait. Once sent, the continuation uses normal cancellation.
+
+A wait that ends without a newer usable login adds
+`last_turn.continuation_refused: "no_newer_login"` to that record. It
+changes nothing else, and it is not written once another turn has started.
+If the write fails, only the reason is missing and input still opens.
+Nothing continues automatically, and a later guarded send or mailbox wake
+works on a landed renewal through the ordinary idle path without a restart.
+
+A turn whose command lacks a correlated process exit is recorded immediately
+with `continuation_refused: "unconfirmed_command"`; waiting cannot produce
+the missing exit evidence.
+
+A matched expiry with an outstanding ACP tool call never continues
+automatically and never replays a prompt. The bridge records the failed turn
+and then needs a new worker. A tool update that arrives after a matched
+expiry, also while a recovery is pending, leads to the same state. The state
+is not idle: shell reservations and interrupts are refused as unavailable.
+
+The bridge reads provider output during the renewal wait. A late tool update
+or the end of the front process's output ends the wait at once. Other late
+output of the failed worker is ignored. A worker that exits while the front
+process keeps running gives no such signal, so the wait then runs to its limit.
+
+If the late update arrives before the response to `session/close`, the reload
+finishes but the continuation is not sent. The next send then needs no other
+login, only the proof below that the old worker has ended. Tool updates after
+that response are replayed history. The same holds for the reload of an idle
+bridge after a matched expiry: the send first waits for that proof.
+
+The next guarded send or mailbox wake asks the bridge to replace the worker
+before it claims its idempotency key:
+
+- With a strictly newer login that has more than 30 seconds remaining, the
+  bridge reloads as above and becomes idle. The send then claims its key and
+  writes its prompt once. An unchanged login
+  does not qualify, because agy rejects a login minutes before its recorded
+  expiry.
+- Without one the sender gets `agy-login-expired`. Nothing is written, and the
+  key stays free, so the same send or wake works once the login arrives.
+- If the old worker is not proved to have ended, or a late frame is only
+  partly received, the sender gets `agy-worker-unsettled` before any write.
+  The message was not sent and its key stays free, so a retry is safe
+  (`safe_to_retry: true`). The next send or wake checks again, and the state clears
+  when the old worker has exited and its commands have ended. If it persists,
+  a verified stop and a managed resume clear it.
+
+A command that the failed worker had started does not survive the
+replacement. Work it had already done stays done. Before `session/close` the
+bridge records the processes below each direct child of the agy front process
+with their start times. If there is one direct child, it is the worker. After
+it has exited, the bridge kills only the processes whose descent from it is
+proved: two process lists agree on every parent, and the start time matches
+again at the kill. This includes background processes that the worker still
+owned. Nothing is selected by name or command line.
+
+Nothing tells the worker from another direct child of the front process.
+With more than one, the bridge kills nothing, and the worker counts as ended
+only when all of them and the processes below them have exited. The send is
+refused if that is not the case after one second, or if a descent is not
+proved. A helper that keeps running beside the worker therefore keeps input
+refused. The send is also refused if the front process has no direct child:
+then no exit could prove that the worker ended.
+
+One live agy 1.6.4 session on Linux had the worker as its only direct child;
+macOS is unmeasured. A process that had detached from the worker before the
+record was made is not tracked, and neither is one that the worker starts
+between the record and its exit. Whether agy itself ends such a command is
+unmeasured.
+
+Tool calls that the old worker first reports before its end is proved also
+count as old ones. Updates for old tool calls are ignored after the
+replacement. They neither close input nor confirm the new prompt. A
+`tool_call` that starts a call under an old ID counts for the new worker. A
+stray response, a permission request outside a turn, a tool update without
+a call ID, or an update for another session still closes input for good. So
+does an open tool call or late work after any other terminal response. A session without an
+access-only login has no replaceable worker, so it also closes.
+
+Automatic continuation has a further condition. A command needs a
+correlated terminal tool update with an integer `rawOutput.exit_code` to
+establish process exit. The bridge tracks unconfirmed commands across turns
+on the current worker.
+Missing exit evidence or exhausted tracking capacity suppresses automatic
+replacement. After an otherwise idle turn, a later guarded send or mailbox
+wake can still replace the worker through the ordinary idle path. How
+often agy omits an exit code for a foreground command is unmeasured. A
+turn with such a command is ineligible for automatic continuation.
+[ACP capability inventory, rows 5 and 10](agy-capability-inventory.md#inventory).
 
 Reuse [send](../../src/send.rs), the common part of
 [guarded admission](../../src/send_guard.rs), and the existing attempt receipts
@@ -239,9 +364,19 @@ and structured prompts. The bridge loop is the only writer of the child. It
 opens a turn only while idle, so a concurrent second sender is refused as busy
 before any write, because the provider does not refuse two writers
 (capability inventory row 9). The send is confirmed by the
-first provider work of its turn within the send budget. A refusal before the
-write leaves the claim reusable. A write without that evidence keeps the
-consumed claim and reports `send-native-unconfirmed`.
+first provider work of its turn within the send budget.
+
+A pre-write refusal leaves the claim reusable. A write without evidence keeps the
+consumed claim and reports `send-native-unconfirmed` on timeout or lost
+confirmation. When a correlated terminal response arrives without provider
+work the result is `agy-no-provider-work`. An echo of the user's text, an
+empty text chunk and a stop reason alone cannot confirm submission. agy
+1.6.2 can also emit an expired-login executor error as assistant text and
+then return `end_turn`. The bridge records a failed turn even if earlier
+work already confirmed submission. An error-only turn reports
+`agy-no-provider-work` and keeps the claim. The sender gets this result
+even when the bridge then continues the turn with a newer login, so inspect
+the recipient before sending the task again.
 
 Route wakes from [mailbox dispatch](../../src/serve/terminal_notification/mailbox_dispatch.rs)
 through the same guarded ACP send. Reuse recipient-incarnation checks,
@@ -250,14 +385,22 @@ coalescing, generation and receipt policies, and the
 Defer while the recipient is busy, needs input or has uncertain readiness.
 Resolve ambiguous dispatches through the claimed generation's receipt.
 
-The wake is the existing one-line text wake, the only wake form agy accepts,
-and it rides the guarded send above: the bridge loop stays the only writer,
-and the idempotency key `mailbox-<incarnation>-<generation>` makes a
-generation wake at most once. A refusal before the write releases the claim
-and defers the generation. A write without provider evidence keeps the
-consumed claim, marks the attempt unknown and is never replayed. The
-recipient reads its inbox with a command the
-[approval policy](#approval-policy) approves during the wake's turn.
+For a dispatched author, the launch prompt starts one turn. After
+`end_turn`, an eligible mailbox generation starts a new `session/prompt`
+with a fresh request ID on the same conversation. The bridge remains the
+only writer. The idempotency key `mailbox-<incarnation>-<generation>`
+allows at most one submission per generation. A proven pre-write refusal
+releases the claim for retry. A write without evidence of work keeps the
+claim as `attempt_unknown` and is never replayed.
+
+The ACP wake names the trusted executable and recipient in both the
+`message inbox` and `message show` commands. Use the inbox IDs to read
+unread bodies, verify sender and scope, continue the authorized assignment
+and reply with the revision from `show`. The [approval policy](#approval-policy)
+applies to every command. Prompt submission, a read revision and a delivery
+handoff are separate observations. The dispatcher should check the receipt
+and outstanding work before requesting another turn. There is no automatic
+loop after a terminal response.
 [Mailbox notification contract](coordination-mailbox-v1.md#notification-ownership).
 
 For cross-machine dispatch, start agy from the dispatcher's authenticated
@@ -293,26 +436,78 @@ outside the child environment.
 ### Command approval
 
 During the bound conversation's active turn the bridge approves an `execute`
-request by its single `allow_once` option when the request is understood.
-The [observed execute request](agy-capability-inventory.md) has a string
+request by its single `allow_once` option when the request is understood. The
+[observed execute request](agy-capability-inventory.md) has a string
 `CommandLine` and two metadata fields in `rawInput`. The bridge accepts
-optional `WaitMsBeforeAsync` (nonnegative integer milliseconds) and
-`toolSummary` (string). An optional `Cwd` must be an absolute path string
+optional `WaitMsBeforeAsync` (nonnegative integer milliseconds),
+`NotificationTimeoutSeconds` (nonnegative integer) and `toolSummary` (string).
+agy 1.6.2 adds `NotificationTimeoutSeconds` to a command it expects to run for
+long, such as a test suite. An optional `Cwd` must be an absolute path string
 that resolves inside the workspace or the session's private temporary
-directory. An `args` copy, if present, equals `rawInput`. A missing, empty,
-NUL-bearing or over-8-KiB `CommandLine`, unknown keys, wrong types and
-invalid directories are refused. Approved commands are provider work, not
-denials. Everything else is rejected and counted in
-`restricted_denial_count`.
+directory.
+
+agy 1.6.2 lists one more optional command field, `IsDaemon` (boolean), and
+sends it when it is asked for a background process. It stays refused
+([#5113](https://github.com/sympoies/nils-cli/issues/5113)).
+
+An `args` copy, if present, equals `rawInput`. A missing, empty, NUL-bearing or
+over-8-KiB `CommandLine`, unknown keys, wrong types and invalid directories are
+refused. Approved commands are provider work, not denials. Everything else is
+rejected and counted in `restricted_denial_count`.
 
 ### Audit record
 
 Every decision (approve or deny) appends one JSON line to a private file next
-to the bridge socket: timestamp, session id, decision, reason code, tool kind,
-and the SHA-256 of the command line. The command text itself is never
-recorded because it may carry arguments the operator did not intend to
-retain. The policy exists before the ACP handshake, so a permission request
-during session setup is rejected and recorded as reason `setup`.
+to the bridge socket: timestamp, session id, decision, reason code, refused
+field, tool kind, and the SHA-256 of the command line. `tool_kind` is
+`execute`, `read`, `edit`, `delete` or `move`, and `other` for any other kind.
+When a request other than `edit`, `delete` or `move` is refused because of an input field,
+`refused_field` is the name of that field, never its value. A name that is not
+1 to 64 ASCII letters, digits or `_` is recorded as `invalid-name`. In every
+other row it is null. The command text itself is never recorded because it may
+carry arguments the operator did not intend to retain. The policy exists before
+the ACP handshake, so a permission request during session setup is rejected and
+recorded as reason `setup`.
+
+The last denial in this file is shown as `last_denial` in
+`agent-session list --format json` and `glance`, and as one line in the text
+form of `glance`. It has `at` (time), `reason` and, when known, `kind` (tool
+kind) and `refused_field`. It never holds command text, paths or file content.
+A later approval does not clear it.
+
+### Read approvals
+
+agy reads files inside the workspace without a permission request. For
+`read_file` on a path outside it, agy asks with kind `read`, and a rejection
+ends the turn. The bridge approves the request with its single `allow_once`
+option during the bound conversation's active turn when all of these hold:
+
+- The tool `name` is `read_file`.
+- `Path` is an absolute path without NUL, at most 8 KiB long (the command
+  limit).
+- Every other field is one of `StartLine`, `EndLine` and `ByteOffset`
+  (nonnegative integers), `DocumentOptions` (exactly `ContentLayers`, a list of
+  strings) and `ImageOptions` (exactly `MediaResolution`, a string).
+- An `args` copy, if present, equals `rawInput`.
+
+The path is not limited to the workspace. An approved command can already read
+every file that the account can read, so a narrower read rule would protect
+nothing and would only stop the author. Writes keep their path limit.
+
+An approved read has the audit reason `autonomous-read`. A refusal uses
+`unexpected-input`, `other-conversation` or `allow-option-ambiguous`.
+`command_sha256` is the SHA-256 of the serialized `rawInput`. The path is never
+recorded.
+
+Observed with agy 1.6.4 in mode `default`: `{Path}`, `{Path, StartLine,
+EndLine}`, `{Path, ByteOffset}`, `{Path, ImageOptions}` and `{Path,
+DocumentOptions}`. agy adds `DocumentOptions` by itself for a PDF. `args` equals
+`rawInput`, and `locations` repeats the path. A link inside the workspace that
+points outside also asks. A relative or `~` path fails inside agy without a
+request. In one session, a read under the system temporary directory did not
+ask. agy also lists more members of the two options objects, and
+`AudioOptions`, `SpreadsheetOptions` and `VideoOptions`. They were not observed
+and stay refused.
 
 ### Write approvals
 
@@ -326,7 +521,9 @@ request's single `allow_once` option only when all of these hold:
 
 - `rawInput` has a string `Path`. For an `edit`, `write_file` also requires
   string `Content` and permits boolean `Overwrite`, while `edit_file` requires
-  both string `Target` and string `Replacement`. Other kinds use only `Path`.
+  either string `Target` and string `Replacement`, or a non-empty `Edits`
+  list whose items have exactly those two strings. Other kinds use only
+  `Path`.
   Extra keys are refused. An `args` copy, if present, equals `rawInput`.
 - Each `content` item is a diff with a string `path` and `newText`.
   Optional `oldText` is a string or null.
@@ -353,10 +550,31 @@ Observed with agy 1.5.32 in mode `plan`: the first turn writes its plan into
 agy's own state without a permission request. Once the plan is accepted, the
 `write_file` (`{Path, Content}`) and `edit_file` (`{Path, Target,
 Replacement}`) tools ask for kind `edit` with options `allow_once` and
-`reject_once`. agy offers no file delete or move tool; such work goes
-through `execute`. The resolution is checked when the request arrives.
-A link that a concurrent command creates afterwards is the same trust
-boundary as the `.agents/` snapshot below.
+`reject_once`. For several edits in one `edit_file` call, agy 1.6.2 in mode
+`default` sends `{Path, Edits: [{Target, Replacement}]}`, one location and one
+`content` diff per edit. One path outside the roots refuses the whole call. agy
+offers no file delete or move tool; such work goes through `execute`. The
+resolution is checked when the request arrives. A link that a concurrent
+command creates afterwards is the same trust boundary as the `.agents/`
+snapshot below.
+
+### Other tools that can ask
+
+These are the tools that agy 1.6.4 names for itself. The rows for `run_command`
+and for `write_file` and `edit_file` repeat the observations above. Each other
+row is one or more observed calls with agy 1.6.4 in mode `default`, unless it
+says otherwise. The bridge approves only what the rules above accept.
+
+| Tool | Asks for permission | Bridge answer |
+| --- | --- | --- |
+| `run_command` | yes, kind `execute` | [Command approval](#command-approval) |
+| `read_file` | outside the workspace, kind `read` | [Read approvals](#read-approvals) |
+| `write_file`, `edit_file` | yes, kind `edit` | [Write approvals](#write-approvals) |
+| `write_file` with `Append` | yes, kind `edit` | refused, `unexpected-input` ([#5181](https://github.com/sympoies/nils-cli/issues/5181)) |
+| `run_workflow` | yes, kind `other` | refused, `unexpected-input` |
+| `search_web`, `define_subagent`, `invoke_subagent`, `schedule` | no | none |
+| `ask_question` | no. It prints the question as text and its tool call stays `pending`. The turn had not ended after 55 seconds. | none ([#5182](https://github.com/sympoies/nils-cli/issues/5182)) |
+| `manage_task`, `manage_subagents`, `send_message`, `swarm`, `update_steps` | not observed | assumption: refused if they ask, because no rule accepts them |
 
 ### `.agents/` workspaces
 
@@ -389,6 +607,17 @@ operator rule is to restart the session after such a change; the bridge does
 not re-scan per prompt. Names are compared exactly, so a case variant on a
 case-insensitive filesystem is not recognised, and the temporary-directory
 root is lexical and trusts the session's private `TMPDIR`.
+
+## Owner shell execution
+
+A running managed session advertises `agy_shell_v1` in its session capabilities.
+[The dedicated shell route](serve-prompt-v1.md#managed-agy-shell-execution)
+requires an explicit keyed owner request. The daemon runs the command locally.
+The bridge verifies the launch, conversation, processes and workspace identity,
+then reserves its idle state on a private control connection. The same mutex
+admits a prompt or wake. Dropping the connection releases the reservation.
+A closed bridge stays closed. ACP processing continues during execution.
+No shell input enters ACP, the pane, model accounting or provider approvals.
 
 ## Activity, completion and interrupt
 

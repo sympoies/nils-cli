@@ -1580,12 +1580,9 @@ pub(crate) fn run_session_activity(
     raw: &[u8],
     execution_budget: &mut ExecutionBudget,
 ) -> Result<(), HookError> {
-    let session_id = std::env::var("AGENT_SESSION_ID")
-        .ok()
-        .filter(|value| !value.trim().is_empty());
-    let runtime_id = std::env::var("AGENT_SESSION_RUNTIME_ID")
-        .ok()
-        .filter(|value| !value.trim().is_empty());
+    let managed_id = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let session_id = managed_id("AGENT_SESSION_ID");
+    let runtime_id = managed_id("AGENT_SESSION_RUNTIME_ID");
     if session_id.is_some() != runtime_id.is_some() {
         return Err(HookError::data(
             "session-activity-identity-incomplete",
@@ -1602,6 +1599,9 @@ pub(crate) fn run_session_activity(
             ))
         };
     };
+    // Archive intake independently verifies the provider binding. A failed
+    // activity observation must not prevent the private projection.
+    private_activity::archive::deliver(request, raw);
     if let Some(event) = crate::adapter::normalize_activity_event(request, raw, &runtime_id)? {
         let mut command = Command::new(resolve_activity_helper()?);
         command

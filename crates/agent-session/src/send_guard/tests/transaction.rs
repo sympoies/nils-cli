@@ -12,6 +12,8 @@ include!(concat!(
 
 #[path = "../../../tests/guarded_send/native_composer.rs"]
 mod native_composer;
+#[path = "../../../tests/guarded_send/tmux_model.rs"]
+mod tmux_model;
 
 mod cleanup_budget;
 

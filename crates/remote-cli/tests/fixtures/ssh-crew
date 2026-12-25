@@ -47,4 +47,11 @@ fi
 
 export HOME="$FIXTURE_REMOTE_HOME" SHELL="$FIXTURE_REMOTE_SHELL"
 cd "$HOME"
-exec /bin/sh -c "$2"
+# Like sshd, run the remote side in its own session: stopping the local ssh
+# process group does not reach it.
+exec /usr/bin/perl -MPOSIX -e '
+  my $pid = fork() // die;
+  if (!$pid) { POSIX::setsid(); exec @ARGV or die }
+  waitpid $pid, 0;
+  exit($? >> 8);
+' /bin/sh -c "$2"

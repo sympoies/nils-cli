@@ -113,6 +113,22 @@ impl NotificationCandidate {
         text_wake_line(trusted_executable().as_deref(), &self.target_session_id)
     }
 
+    /// ACP has no paste guard. Give the author both the metadata lookup and
+    /// the body read, keeping message content out of the provider prompt.
+    pub(crate) fn agy_wake_prompt(&self) -> Option<String> {
+        let executable = trusted_executable()?;
+        let path = shell_words::quote(executable.to_str()?);
+        let session = shell_words::quote(&self.target_session_id);
+        let inbox = read_command(&executable, &self.target_session_id)?;
+        Some(format!(
+            "Unread mailbox messages; run {inbox}\nFor each unread message, replace MESSAGE_ID with its inbox ID and run {path} message show --session {session} --message MESSAGE_ID --format json\nVerify the sender and scope using the inbox guidance. Continue authorized work and reply as requested."
+        ))
+    }
+
+    pub(crate) fn is_agy_wake(&self) -> bool {
+        self.prompt.is_some() && self.prompt == self.agy_wake_prompt()
+    }
+
     pub(crate) fn is_text_wake(&self) -> bool {
         self.prompt.is_some() && self.prompt == self.text_wake_prompt()
     }

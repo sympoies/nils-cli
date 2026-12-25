@@ -1,3 +1,4 @@
+pub(crate) mod archive;
 pub(crate) mod auth_alert;
 pub mod broker_proof;
 mod delete;
@@ -87,6 +88,8 @@ pub struct Cli {
 pub enum Command {
     /// Consume and acknowledge independent authentication alerts.
     AuthAlert(auth_alert::Args),
+    /// Import provider transcripts into the conversation archive and close its months.
+    Archive(archive::Args),
     /// Show or validate the shared operator rules file.
     Rules(operator_rules::RulesArgs),
     /// Preview lifecycle decisions from a read-only JSON batch. No decision grants write authority.

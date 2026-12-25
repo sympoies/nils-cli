@@ -1,24 +1,25 @@
 //! Idempotent append of parsed rows into `<archive>/<role>/<YYYY-MM>.<host>.jsonl`.
 
-use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::io::AsRawFd;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use super::discover::{Ownership, discover};
+use super::{Harness, NoticeParser, Owner, Owners, Parsed, Root, Row, Source, parse_source};
+use crate::lock::IMPORT_WAIT;
+use crate::writer::append_batch;
+use crate::{ArchiveConfig, Cls};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{fmt, fs};
 
-use super::{Redactor, Row, Source, parse_counted, safe_role};
-
-const LOCK_WAIT: Duration = Duration::from_secs(10);
-
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ImportOptions {
-    pub archive_dir: PathBuf,
+    /// The directory, the roles and the source switches. Other rows are ignored.
+    pub config: ArchiveConfig,
     pub host: String,
     /// Only rows whose UTC date is on or after this `YYYY-MM-DD`.
     pub since: Option<String>,
     pub dry_run: bool,
+    /// Finds the prompts that are notices, which are a source of their own.
+    pub notice: NoticeParser,
+    /// Attributes a copied row to the session that ran the turn.
+    pub owners: Owners,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -33,8 +34,18 @@ pub struct Report {
     pub counts: BTreeMap<(String, String, String), Counts>,
     /// Transcripts with no owning session (skipped, never guessed).
     pub unowned: usize,
-    /// Copied transcript rows whose origin session is not stated.
+    /// Those of them that have several claims and no single owner.
+    pub conflicting: usize,
+    /// Rows of those transcripts, keyed by `(harness, YYYY-MM)`.
+    pub unowned_rows: BTreeMap<(String, String), usize>,
+    /// Copied transcript rows whose origin session is not stated, or has no
+    /// known or no single owner, and those that a fork copied. Also rows that
+    /// two conversations hold, when nothing shows which one copied them.
     pub unattributed: usize,
+    /// Answers of the archived roles whose turn has no prompt. Some
+    /// turns have none, such as those of a command. Many can mean that the
+    /// provider has a new record for prompts.
+    pub answers_without_prompt: usize,
 }
 
 impl Report {
@@ -46,52 +57,124 @@ impl Report {
     }
 }
 
+/// An import that could not read or write everything. The rest is done, and
+/// a repeat only adds what is still missing.
+#[derive(Debug)]
+pub struct Incomplete {
+    pub report: Report,
+    pub failures: Vec<String>,
+}
+
+impl fmt::Display for Incomplete {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} records, transcripts or months failed; the first is {}",
+            self.failures.len(),
+            self.failures.first().map_or("unknown", String::as_str)
+        )
+    }
+}
+
+/// Find every transcript under `roots` and import it. `failures` starts with
+/// what the caller could not read while it collected the owners.
+pub fn import_roots(
+    roots: &[Root],
+    options: &ImportOptions,
+    mut failures: Vec<String>,
+) -> Result<Report, Incomplete> {
+    let sources = discover(roots, &options.owners, &mut failures);
+    run(&sources, options, failures)
+}
+
 /// Import every source. Transcripts are only read. Rows whose `id` is already
 /// in the target file are skipped, so a re-run appends nothing.
-pub fn import(sources: &[Source], options: &ImportOptions, redact: Redactor) -> io::Result<Report> {
+pub fn import(sources: &[Source], options: &ImportOptions) -> Result<Report, Incomplete> {
+    run(sources, options, Vec::new())
+}
+
+fn run(
+    sources: &[Source],
+    options: &ImportOptions,
+    mut failures: Vec<String>,
+) -> Result<Report, Incomplete> {
     let mut report = Report::default();
     // (role, month) -> rows with their harness label
-    let mut groups: BTreeMap<(String, String), Vec<(String, Row)>> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, String), Vec<Row>> = BTreeMap::new();
+    let mut held = HeldRows::default();
     for source in sources {
-        let Some(owner) = &source.owner else {
-            report.unowned += 1;
-            continue;
-        };
-        let contents = source
-            .files
-            .iter()
-            .map(fs::read_to_string)
-            .collect::<io::Result<Vec<_>>>()?;
-        let refs: Vec<&str> = contents.iter().map(String::as_str).collect();
-        let mut owner = owner.clone();
-        owner.host = options.host.clone();
-        let parsed = parse_counted(source.harness, &refs, &owner, redact);
-        report.unattributed += parsed.unattributed;
-        for row in parsed.rows {
-            if options
-                .since
-                .as_deref()
-                .is_some_and(|since| row.ts[..10] < *since)
-            {
+        let parsed = match read(source, options) {
+            Ok(parsed) => parsed,
+            Err(failure) => {
+                failures.push(failure);
                 continue;
             }
+        };
+        report.unattributed += parsed.unattributed;
+        if source.harness == Harness::Claude {
+            held.add(&parsed.rows);
+        }
+        let turn = |row: &Row| (row.provider_session_id.clone(), row.turn_id.clone());
+        let prompts = parsed.rows.iter().filter(|row| row.cls != Cls::Final);
+        let prompted: HashSet<_> = prompts.map(turn).collect();
+        let wanted = parsed.rows.into_iter().filter(|row| {
+            let since = options.since.as_deref();
+            options.config.source_enabled(row) && since.is_none_or(|since| row.ts[..10] >= *since)
+        });
+        if source.owner.is_none() {
+            let before = report.unowned_rows.values().sum::<usize>();
+            for row in wanted {
+                let key = (row.harness, row.ts[..7].to_string());
+                *report.unowned_rows.entry(key).or_default() += 1;
+            }
+            if report.unowned_rows.values().sum::<usize>() > before {
+                report.unowned += 1;
+                let owner = options.owners.of(source.harness, &source.conversation);
+                report.conflicting += usize::from(matches!(owner, Ownership::Conflicting));
+            }
+            continue;
+        }
+        for mut row in wanted {
+            let conversation = row.provider_session_id.as_deref().unwrap_or_default();
+            match options.owners.of(source.harness, conversation) {
+                Ownership::Owned(owner) => {
+                    row.role = crate::row::sanitize_role(&owner.role);
+                    row.session_id = owner.session_id.clone();
+                }
+                // The transcript has an owner, so its own turns belong to it.
+                Ownership::Unknown if conversation == source.conversation => {}
+                Ownership::Conflicting | Ownership::Unknown => {
+                    report.unattributed += 1;
+                    continue;
+                }
+            }
+            if !options.config.archives(&row.role) {
+                continue;
+            }
+            let answer = row.cls == Cls::Final;
+            report.answers_without_prompt += usize::from(answer && !prompted.contains(&turn(&row)));
             let key = (row.role.clone(), row.ts[..7].to_string());
-            groups
-                .entry(key)
-                .or_default()
-                .push((source.harness.name().to_string(), row));
+            groups.entry(key).or_default().push(row);
         }
     }
-    for ((role, month), rows) in groups {
-        let path = options
-            .archive_dir
-            .join(safe_role(&role))
-            .join(format!("{month}.{}.jsonl", options.host));
-        let outcome = append_new(&path, &rows, options.dry_run)?;
-        for ((harness, _), written) in rows.iter().zip(outcome) {
+    for ((role, month), mut rows) in groups {
+        let found = rows.len();
+        rows.retain(|row| !held.by_two_conversations(row));
+        report.unattributed += found - rows.len();
+        if rows.is_empty() {
+            continue;
+        }
+        let outcome = match append_batch(&options.config.dir, &rows, options.dry_run, IMPORT_WAIT) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                failures.push(format!("{role}/{month}: {error}"));
+                continue;
+            }
+        };
+        for (row, written) in rows.iter().zip(outcome) {
             let counts = report
                 .counts
-                .entry((role.clone(), harness.clone(), month.clone()))
+                .entry((role.clone(), row.harness.clone(), month.clone()))
                 .or_default();
             if written {
                 counts.written += 1;
@@ -100,114 +183,62 @@ pub fn import(sources: &[Source], options: &ImportOptions, redact: Redactor) -> 
             }
         }
     }
-    Ok(report)
-}
-
-/// Appends rows whose id is absent. Returns, per input row, whether it was
-/// (or in a dry run would be) written.
-fn append_new(path: &Path, rows: &[(String, Row)], dry_run: bool) -> io::Result<Vec<bool>> {
-    if dry_run {
-        let mut known = match File::open(path) {
-            Ok(file) => existing_ids(file)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => HashSet::new(),
-            Err(error) => return Err(error),
-        };
-        return Ok(rows.iter().map(|(_, row)| admit(&mut known, row)).collect());
-    }
-    if let Some(dir) = path.parent() {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-    }
-    // One lock file per role/month/host, shared with every other writer.
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(path.with_extension("lock"))?;
-    lock_exclusive(&lock)?;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(path)?;
-    repair_partial_line(&mut file)?;
-    let mut known = existing_ids(file.try_clone()?)?;
-    let outcome: Vec<bool> = rows.iter().map(|(_, row)| admit(&mut known, row)).collect();
-    let mut buffer = String::new();
-    for ((_, row), fresh) in rows.iter().zip(&outcome) {
-        if *fresh {
-            buffer.push_str(&serde_json::to_string(row).map_err(io::Error::other)?);
-            buffer.push('\n');
-        }
-    }
-    if !buffer.is_empty() {
-        file.write_all(buffer.as_bytes())?;
-    }
-    Ok(outcome)
-}
-
-fn lock_exclusive(file: &File) -> io::Result<()> {
-    let start = Instant::now();
-    loop {
-        // SAFETY: `flock` on a valid open descriptor.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::WouldBlock || start.elapsed() > LOCK_WAIT {
-            return Err(error);
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    if failures.is_empty() {
+        Ok(report)
+    } else {
+        Err(Incomplete { report, failures })
     }
 }
 
-/// Drops a trailing partial line (a file whose last byte is not `\n`).
-fn repair_partial_line(file: &mut File) -> io::Result<()> {
-    let mut bytes = Vec::new();
-    file.seek(SeekFrom::Start(0))?;
-    file.read_to_end(&mut bytes)?;
-    if bytes.last().is_some_and(|byte| *byte != b'\n') {
-        let keep = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-        file.set_len(keep as u64)?;
-    }
-    Ok(())
-}
+/// The conversation that holds each Claude row, by the `uuid` of the row. `None`
+/// means that several do. A fork of an older Claude Code version repeats the
+/// rows of its parent under its own session id and marks nothing.
+#[derive(Default)]
+struct HeldRows(HashMap<String, Option<String>>);
 
-/// Existing records, as `id` and `id\0text` entries.
-fn existing_ids(mut file: File) -> io::Result<HashSet<String>> {
-    let mut text = String::new();
-    file.seek(SeekFrom::Start(0))?;
-    file.read_to_string(&mut text)?;
-    let mut known = HashSet::new();
-    for row in text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-    {
-        if let Some(id) = row["id"].as_str() {
-            known.insert(id.to_string());
-            if let Some(text) = row["text"].as_str() {
-                known.insert(format!("{id}\0{text}"));
+impl HeldRows {
+    fn add(&mut self, rows: &[Row]) {
+        for row in rows {
+            let (Some(uuid), session) = (&row.provider_msg_id, &row.provider_session_id) else {
+                continue;
+            };
+            let held = self
+                .0
+                .entry(uuid.clone())
+                .or_insert_with(|| session.clone());
+            if held != session {
+                *held = None;
             }
         }
     }
-    Ok(known)
+
+    fn by_two_conversations(&self, row: &Row) -> bool {
+        let uuid = row.provider_msg_id.as_ref();
+        uuid.is_some_and(|uuid| self.0.get(uuid) == Some(&None))
+    }
 }
 
-/// Spec rule: skip when the id exists with identical text; a `final` with
-/// different text is appended so it can supersede. Other classes keep the
-/// first row for an id.
-fn admit(known: &mut HashSet<String>, row: &Row) -> bool {
-    let with_text = format!("{}\0{}", row.id, row.text);
-    if row.cls == "final" {
-        known.insert(row.id.clone());
-        known.insert(with_text)
-    } else {
-        known.insert(with_text);
-        known.insert(row.id.clone())
+fn read(source: &Source, options: &ImportOptions) -> Result<Parsed, String> {
+    let mut contents = Vec::with_capacity(source.files.len());
+    for path in &source.files {
+        let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        // A live transcript can end inside a character; that line is skipped.
+        contents.push(String::from_utf8_lossy(&bytes).into_owned());
     }
+    let files: Vec<&str> = contents.iter().map(String::as_str).collect();
+    // An unowned transcript is parsed only to count its rows.
+    let mut owner = source.owner.clone().unwrap_or_else(|| Owner {
+        role: String::new(),
+        session_id: String::new(),
+        host: String::new(),
+        account: None,
+    });
+    owner.host = options.host.clone();
+    Ok(parse_source(
+        source.harness,
+        &files,
+        &source.conversation,
+        &owner,
+        options.notice,
+    ))
 }

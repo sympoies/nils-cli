@@ -90,7 +90,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn('Require exact-commit queue validation', linux)
         self.assertIn('waitForValidatedCommit', linux)
         self.assertLess(linux.index('Nils CLI checks'), linux.index('Require exact-commit queue validation'))
-        self.assertIn('timeout-minutes: 130', linux)
+        self.assertIn('timeout-minutes: 220', linux)
 
     def test_macos_clippy_runs_in_one_queue_partition(self):
         full = workflow('full-validation.yml')
@@ -262,6 +262,9 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn('needs: [verify_ci, full_validation]', gate)
         self.assertIn('if: always()', gate)
         self.assertIn('requireReleaseValidation', gate)
+        # Reading the final gate job of this run needs `actions: read`, nothing more.
+        self.assertRegex(gate, r'\n    permissions:\n      actions: read\n      contents: read\n    steps:\n')
+        self.assertIn('attempt: Number(process.env.GITHUB_RUN_ATTEMPT)', gate)
         self.assertIn('needs: validation_gate', job(release, 'build'))
         self.assertIn('needs: build', job(release, 'release'))
         self.assertIn('needs: release', job(release, 'dispatch_homebrew_tap'))
@@ -425,7 +428,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn("if: github.event_name == 'merge_group'", step)
         self.assertIn('uses: actions/github-script@v9', step)
         self.assertIn('await waitForValidatedCommit({', step)
-        self.assertIn('deadlineMs: Number(process.env.JOB_STARTED_MS) + 120 * 60 * 1000', step)
+        self.assertIn('deadlineMs: Number(process.env.JOB_STARTED_MS) + 210 * 60 * 1000', step)
         self.assertIn('github, context, attempt: Number(process.env.GITHUB_RUN_ATTEMPT)', step)
         self.assertIn('actions: read', body)
         self.assertNotIn('needs.full_validation.outputs', step)

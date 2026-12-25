@@ -1,6 +1,7 @@
 //! Resolve delivery IDs from their owning local or federated store.
 
-use serde_json::Value;
+use super::super::{Registry, mailbox::StoredMessage, notification};
+use serde_json::{Value, json};
 
 use crate::{CliContext, CliError};
 
@@ -40,12 +41,53 @@ pub(crate) fn delivery(
             && message.sender_session_id == session
             && message.sender_incarnation == current
     }) {
-        return serde_json::to_value(super::super::mailbox::metadata(message))
-            .map_err(|_| invalid());
+        let mut value = serde_json::to_value(super::super::mailbox::metadata(message))
+            .map_err(|_| invalid())?;
+        if let Some(wake) = wake_status(context, &mailbox.registry, message) {
+            value["wake"] = wake;
+        }
+        return Ok(value);
     }
     Err(CliError::data(
         "message-not-found",
         "delivery does not exist; verify the message ID and sender session, then retry the original send with the same idempotency key",
         None,
     ))
+}
+
+/// Project only the wake covering this authorized message. A newer attempt
+/// may belong to a different sender, even on the same recipient incarnation.
+pub(super) fn wake_status(
+    context: &CliContext,
+    registry: &Registry,
+    message: &StoredMessage,
+) -> Option<Value> {
+    let record = crate::load_session_record(context, &message.recipient_session_id).ok()?;
+    if !crate::agy::is_ours(&record)
+        || record.runtime.as_ref()?.launch_id != message.recipient_incarnation
+        || message.notification_suppressed
+    {
+        return None;
+    }
+    let receipt = registry.notifications.values().find(|receipt| {
+        receipt.target_session_id == message.recipient_session_id
+            && receipt.target_incarnation == message.recipient_incarnation
+    })?;
+    if receipt.notified_message_ids.contains(&message.message_id) {
+        return Some(json!({"state":"prompt_submitted","reason":"prompt-accepted","detail":null}));
+    }
+    let covered = receipt.attempted_message_ids.contains(&message.message_id);
+    match receipt.state.as_str() {
+        "queued" | "undeliverable" if message.state == "unread" => {}
+        "attempting" | "attempt_unknown" if covered => {}
+        "attempting" if message.state == "unread" => {
+            return Some(json!({"state":"queued","reason":"notification-pending","detail":null}));
+        }
+        _ => return None,
+    }
+    Some(json!({
+        "state":receipt.state,
+        "reason":receipt.last_reason.as_deref().map(notification::safe_reason),
+        "detail":notification::reason_detail(receipt),
+    }))
 }

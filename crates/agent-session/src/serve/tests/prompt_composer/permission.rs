@@ -115,8 +115,9 @@ async fn claude_permission_http_refuses_keys_even_with_allow_blocked() {
 
 #[test]
 fn claude_permission_ingress_cannot_overtake_structured_prompt_writes() {
+    let prompt = "please continue";
     let tmp = tempfile::tempdir().unwrap();
-    let (tmux, _) = super::recording::tmux(tmp.path());
+    let (tmux, _) = recording_tmux(tmp.path());
     let launch = seed_claude_prompt_session(tmp.path(), "structured");
     let st = state(tmp.path(), Some(TOKEN), tmux.clone());
     let record = load_session_record(&st.context, "structured").unwrap();
@@ -138,19 +139,56 @@ with (root / 'sessions/structured/.activity-ingress.lock').open('a+') as ingress
 "#,
     )
     .unwrap();
-    let script = fs::read_to_string(&tmux).unwrap().replacen(
-        "case \"$1\" in",
-        &format!("case \"$1\" in\n  paste-buffer|send-keys) python3 '{}' '{}' \"$1\"; [ \"$1\" = paste-buffer ] && exit 0; exit 73 ;;", probe.display(), tmp.path().display()),
-        1,
-    );
+    let root = tmp.path().to_string_lossy();
+    let root = shell_words::quote(&root);
+    let probe = probe.to_string_lossy();
+    let probe = shell_words::quote(&probe);
+    let script = fs::read_to_string(&tmux)
+        .unwrap()
+        .replacen(
+            "#!/usr/bin/env sh\n",
+            &format!(
+                r#"#!/usr/bin/env sh
+unset TMUX TMUX_TMPDIR
+socket={root}/fixture.sock
+if [ "$1" != -S ]; then
+  exec "$0" -S "$socket" "$@"
+fi
+[ "$2" = "$socket" ] || exit 64
+shift 2
+"#,
+            ),
+            1,
+        )
+        .replacen(
+            "  capture-pane) printf 'pane\\n'; exit 0 ;;",
+            &format!(
+                r#"  paste-buffer|send-keys)
+    python3 {probe} {root} "$1" || exit 1
+    [ "$1" = paste-buffer ] && exit 0
+    exit 73
+    ;;
+  capture-pane)
+    composer=
+    if [ -f {root}/seen-paste-buffer ]; then
+      composer={rendered_prompt}
+    fi
+    printf '────────────────────\n❯ %s\n────────────────────\n' "$composer"
+    exit 0
+    ;;"#,
+                rendered_prompt = shell_words::quote(prompt),
+            ),
+            1,
+        );
     fs::write(&tmux, script).unwrap();
     let _ = crate::prompt_delivery::deliver_claude_structured_prompt_locked(
         &st.context,
         "structured",
         &launch,
-        "please continue",
+        prompt,
         &tmux,
         &|| Ok(()),
+        None,
     );
     for verb in ["paste-buffer", "send-keys"] {
         assert!(

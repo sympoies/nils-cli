@@ -155,30 +155,6 @@ test('the last poll lands on the deadline even when it is not a multiple of the 
   assert.deepEqual(fixture.polls, [0, 1000, 1500]);
 });
 
-for (const minutes of [72, 100]) {
-  test(`a gate completing ${minutes} minutes after the job start passes within the 120 minute deadline`, async () => {
-    const fixture = waitFixture([running]);
-    const gateDone = minutes * 60000;
-    const real = fixture.github.paginate;
-    fixture.github.paginate = async (...args) => {
-      await real(...args);
-      return fixture.now() >= gateDone ? retryJobs : running;
-    };
-    const commit = await waitForValidatedCommit({ ...fixture, intervalMs: 60000, deadlineMs: 120 * 60000 });
-    assert.equal(commit, retryRun.sha);
-    assert.equal(fixture.now(), gateDone);
-  });
-}
-
-test('a gate still running at the 120 minute deadline fails closed', async () => {
-  const fixture = waitFixture([running]);
-  await assert.rejects(
-    waitForValidatedCommit({ ...fixture, intervalMs: 60000, deadlineMs: 120 * 60000 }),
-    /wait budget \(final gate: in_progress\)/,
-  );
-  assert.equal(fixture.now(), 120 * 60000);
-});
-
 test('the wait fails when the final gate completes unsuccessfully', async () => {
   const failed = [...otherJobs, { ...retryGate, conclusion: 'failure' }];
   const fixture = waitFixture([running, failed]);
@@ -207,11 +183,12 @@ test('the wait still checks run, attempt and commit of a finished gate', async (
   assert.deepEqual(fixture.polls, [0]);
 });
 
-const ci = readFileSync(path.join(__dirname, '../../../.github/workflows/ci.yml'), 'utf8');
+const workflow = name => readFileSync(path.join(__dirname, '../../../.github/workflows', name), 'utf8');
+const ci = workflow('ci.yml');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
-function workflowScript(job, step) {
-  const body = ci.split(`\n  ${job}:\n`)[1].split(/\n  [a-z_]+:\n/)[0];
+function workflowScript(job, step, text = ci) {
+  const body = text.split(`\n  ${job}:\n`)[1].split(/\n  [a-z_]+:\n/)[0];
   const script = body.split(`      - name: ${step}\n`)[1]?.match(/          script: \|\n((?: {12}[^\n]*\n)+)/)?.[1];
   assert.ok(script, `missing script for ${job} / ${step}`);
   return new AsyncFunction('github', 'context', 'core', 'process', 'require', script);
@@ -249,4 +226,135 @@ for (const event of ['schedule', 'workflow_dispatch']) {
       }
     });
   }
+}
+
+// The merge-group wait runs its real inline script from ci.yml, so these cases
+// hold its time limit. Only the clock and the job list are replaced.
+async function queueWait(jobsAt) {
+  const { github, context, attempt } = replayContext(retryRun, retryJobs, 'merge_group');
+  let clock = 0;
+  github.paginate = async () => jobsAt(clock / 60000);
+  const injected = {
+    waitForValidatedCommit: options => waitForValidatedCommit({
+      ...options, now: () => clock, sleep: async ms => { clock += ms; },
+    }),
+  };
+  const run = workflowScript('test', 'Require exact-commit queue validation');
+  const process = { env: { GITHUB_RUN_ATTEMPT: String(attempt), JOB_STARTED_MS: '0' } };
+  const outcome = await run(github, context, { info() {} }, process, () => injected)
+    .then(() => 'passed', error => error.message);
+  return { outcome, minutes: clock / 60000 };
+}
+
+const validationJob = (name, status, conclusion = null, extra = {}) => ({
+  ...retryGate, name: `full_validation / ${name}`, status, conclusion, steps: [], ...extra,
+});
+const step = (name, conclusion) => ({ name, status: 'completed', conclusion });
+const queuedRetry = validationJob('test_macos_partition_retry (1/2)', 'queued');
+
+// Four groups take about 132 minutes on one self-hosted macOS seat (#4807).
+for (const [status, finished] of [['queued', 150], ['in_progress', 200]]) {
+  test(`a group whose macOS job is ${status} past 120 minutes passes when the gate succeeds`, async () => {
+    const waiting = [validationJob('test_macos_partition_retry (1/2)', status)];
+    assert.deepEqual(await queueWait(minutes => (minutes >= finished ? retryJobs : waiting)),
+      { outcome: 'passed', minutes: finished });
+  });
+}
+
+test('a macOS job that never gets a runner ends at the budget, is named and is not a test failure', async () => {
+  const jobs = [queuedRetry, validationJob('test_macos_partition (2/2)', 'in_progress'),
+    validationJob('test', 'completed', 'success')];
+  const { outcome, minutes } = await queueWait(() => jobs);
+  assert.equal(minutes, 210);
+  assert.equal(outcome, 'Full validation did not finish within the wait budget (final gate: absent). ' +
+    'No test failed. Still waiting or running: ' +
+    'full_validation / test_macos_partition_retry (1/2) (queued), ' +
+    'full_validation / test_macos_partition (2/2) (in_progress)');
+});
+
+test('a failed test step fails the group while another macOS job is still queued', async () => {
+  const failed = validationJob('test_macos_partition (2/2)', 'completed', 'failure', {
+    steps: [step('Set up job', 'success'), step('Nextest partition (plain)', 'failure')],
+  });
+  const { outcome, minutes } = await queueWait(() => [queuedRetry, failed]);
+  assert.match(outcome, /Full validation job failed: full_validation \/ test_macos_partition \(2\/2\)/);
+  assert.equal(minutes, 0);
+});
+
+// The retry plan may still recover these, so the wait must not end the group.
+for (const [description, missed] of [
+  ['a set-up error', validationJob('test_macos_partition (2/2)', 'completed', 'failure', {
+    steps: [step('Set up runner', 'failure'), step('Nextest partition (plain)', 'skipped')],
+  })],
+  ['a capacity cancellation', validationJob('test_macos_partition (1/2)', 'completed', 'cancelled')],
+]) {
+  test(`${description} does not end the wait before the retry finishes`, async () => {
+    assert.deepEqual(await queueWait(minutes => (minutes >= 40 ? retryJobs : [queuedRetry, missed])),
+      { outcome: 'passed', minutes: 40 });
+  });
+}
+
+// The retry plan runs its real inline script: partition 1/2 is hosted and
+// partition 2/2 passed on the self-hosted seat.
+async function planRetry({ eventName, ref, missed = {} }) {
+  const plan = workflowScript('macos_retry_plan', 'Classify required macOS jobs and plan at most one retry',
+    workflow('full-validation.yml'));
+  const seat = ['self-hosted', 'nils-macos'];
+  const partition = (number, labels, extra) => ({
+    name: `full_validation / test_macos_partition (${number}/2)`, status: 'completed', head_sha: sha, labels, ...extra,
+  });
+  const jobs = [
+    partition(1, ['macos-15'], {
+      conclusion: 'cancelled', steps: [], runner_id: 0, runner_name: '',
+      check_run_url: 'https://api.github.com/repos/owner/repo/check-runs/1', ...missed,
+    }),
+    partition(2, seat, { conclusion: 'success' }),
+  ];
+  const annotations = [{
+    annotation_level: 'failure',
+    message: 'The job was not acquired by Runner of type hosted even after multiple attempts',
+  }];
+  const github = {
+    rest: { actions: { listJobsForWorkflowRunAttempt: 'jobs' }, checks: { listAnnotations: 'annotations' } },
+    paginate: async route => (route === 'jobs' ? jobs : annotations),
+  };
+  const outputs = {};
+  const summary = { addRaw: () => summary, write: async () => {} };
+  const core = { error() {}, summary, setOutput: (name, value) => { outputs[name] = value; } };
+  const context = { repo: { owner: 'owner', repo: 'repo' }, runId: 1, sha, eventName, ref };
+  await plan(github, context, core, { env: { NON_MACOS_PASSED: 'true', MACOS_RUNNER: JSON.stringify(seat) } },
+    () => require('../../../.github/scripts/macos-runner-capacity.cjs'));
+  return outputs.retry_partitions;
+}
+
+for (const [description, eventName, ref] of [
+  ['a stable release tag', 'push', 'refs/tags/v1.2.3'],
+  ['a recovery dispatch on a stable release tag', 'workflow_dispatch', 'refs/tags/v1.2.3'],
+  ['main', 'schedule', 'refs/heads/main'],
+  ['a merge group', 'merge_group', 'refs/heads/gh-readonly-queue/main/pr-1'],
+]) {
+  test(`${description} plans one retry for a partition no hosted runner took`, async () => {
+    assert.deepEqual(await planRetry({ eventName, ref }), [1]);
+  });
+}
+
+test('a stable release tag never retries a partition whose tests failed', async () => {
+  const missed = {
+    conclusion: 'failure', runner_id: 7, runner_name: 'hosted',
+    steps: [{ name: 'Set up job', status: 'completed', conclusion: 'success' },
+      { name: 'Nextest partition (instrumented)', status: 'completed', conclusion: 'failure' }],
+  };
+  assert.deepEqual(await planRetry({ eventName: 'push', ref: 'refs/tags/v1.2.3', missed }), []);
+});
+
+for (const [eventName, ref] of [
+  ['pull_request', 'refs/pull/1/merge'],
+  ['push', 'refs/tags/v1.2.3-rc.1'],
+  ['push', 'refs/tags/v1.2'],
+  ['push', 'refs/heads/v1.2.3'],
+  ['workflow_dispatch', 'refs/heads/topic'],
+]) {
+  test(`${eventName} on ${ref} plans no retry`, async () => {
+    assert.deepEqual(await planRetry({ eventName, ref }), []);
+  });
 }

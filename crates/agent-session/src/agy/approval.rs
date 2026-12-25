@@ -1,7 +1,7 @@
-//! Audited approval of commands and worktree edits in managed agy turns.
+//! Audited approval of commands, reads and worktree edits in managed agy turns.
 //!
-//! The bridge approves an `execute` request whose input it understands and a
-//! write request confined to the workspace or verified session temp
+//! The bridge approves an `execute` or `read_file` request whose input it
+//! understands and a write request confined to the workspace or verified session temp
 //! (`write_approval`), only for the bound conversation during an active turn.
 //! Each decision goes in a private audit file. The audit never holds the
 //! command text or file contents, only a digest and the classified kind.
@@ -11,26 +11,81 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::write_approval;
 use crate::{CliContext, CliError};
 
 const MAX_COMMAND_BYTES: usize = 8 * 1024;
+const MAX_FIELD_NAME_BYTES: usize = 64;
 
 /// Only the command line selects an action. Check the working directory and
 /// the types of the observed execute metadata before either approval path.
-fn input_understood(raw: &Value, policy: &Policy) -> bool {
-    let Some(input) = raw.as_object() else {
-        return false;
-    };
-    input.iter().all(|(key, value)| match key.as_str() {
-        "CommandLine" | "toolSummary" => value.is_string(),
-        "WaitMsBeforeAsync" => value.is_u64(),
-        "Cwd" => value.as_str().is_some_and(|dir| policy.admits_cwd(dir)),
-        _ => false,
-    })
+/// Returns the first field that is unknown or has a refused value.
+fn refused_field<'a>(input: &'a Map<String, Value>, policy: &Policy) -> Option<&'a str> {
+    input
+        .iter()
+        .find(|(key, value)| {
+            !match key.as_str() {
+                "CommandLine" | "toolSummary" => value.is_string(),
+                // agy 1.6.2 adds the timeout to a command it expects to run long.
+                "WaitMsBeforeAsync" | "NotificationTimeoutSeconds" => value.is_u64(),
+                "Cwd" => value.as_str().is_some_and(|dir| policy.admits_cwd(dir)),
+                _ => false,
+            }
+        })
+        .map(|(key, _)| key.as_str())
+}
+
+/// Returns the first `read_file` field that is unknown or has a refused value.
+/// The path is not confined: an approved command can read the same files.
+fn refused_read_field(input: &Map<String, Value>) -> Option<&str> {
+    input
+        .iter()
+        .find(|(key, value)| {
+            !match key.as_str() {
+                "Path" => value.as_str().is_some_and(|path| {
+                    Path::new(path).is_absolute()
+                        && path.len() <= MAX_COMMAND_BYTES
+                        && !path.contains('\0')
+                }),
+                "StartLine" | "EndLine" | "ByteOffset" => value.is_u64(),
+                // agy 1.6.4 adds the document options to a PDF read by itself.
+                "DocumentOptions" => only_member(value, "ContentLayers")
+                    .and_then(Value::as_array)
+                    .is_some_and(|layers| layers.iter().all(Value::is_string)),
+                "ImageOptions" => {
+                    only_member(value, "MediaResolution").is_some_and(Value::is_string)
+                }
+                _ => false,
+            }
+        })
+        .map(|(key, _)| key.as_str())
+}
+
+/// The value of `key` in an object that has no other member.
+fn only_member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    value
+        .as_object()
+        .filter(|object| object.len() == 1)?
+        .get(key)
+}
+
+/// The provider chooses the name, so keep only a short identifier.
+fn recorded_field_name(name: &str) -> &str {
+    let identifier = (1..=MAX_FIELD_NAME_BYTES).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+    if identifier { name } else { "invalid-name" }
+}
+
+pub(super) fn audit_path(context: &CliContext, session: &str) -> PathBuf {
+    context
+        .state_dir
+        .join("agy-approvals")
+        .join(format!("{session}.jsonl"))
 }
 
 pub(super) struct Policy {
@@ -62,7 +117,7 @@ impl Policy {
         }
         Ok(Self {
             write_roots,
-            audit: dir.join(format!("{session}.jsonl")),
+            audit: audit_path(context, session),
             session: session.to_owned(),
         })
     }
@@ -99,7 +154,16 @@ impl Policy {
         let call = &params["toolCall"];
         let kind = call["kind"].as_str();
         let write = kind.is_some_and(|kind| write_approval::KINDS.contains(&kind));
+        let read = kind == Some("read");
         let other_conversation = params["sessionId"].as_str() != Some(conversation);
+        let input = call["rawInput"].as_object();
+        let field = input.filter(|_| !write).and_then(|input| {
+            if read {
+                refused_read_field(input)
+            } else {
+                refused_field(input, self)
+            }
+        });
         let (verdict, reason) = if write {
             if other_conversation {
                 (false, "other-conversation")
@@ -109,17 +173,23 @@ impl Policy {
                     Err(reason) => (false, reason),
                 }
             }
-        } else if !input_understood(&call["rawInput"], self) {
+        } else if input.is_none() || field.is_some() {
             (false, "unexpected-input")
         } else if other_conversation {
             (false, "other-conversation")
-        } else if call["kind"] != "execute" {
+        } else if !read && call["kind"] != "execute" {
             (false, "not-execute")
         } else if call
             .get("args")
             .is_some_and(|args| args != &call["rawInput"])
         {
             (false, "unexpected-input")
+        } else if read {
+            if call["name"] == "read_file" && call["rawInput"].get("Path").is_some() {
+                (true, "autonomous-read")
+            } else {
+                (false, "unexpected-input")
+            }
         } else {
             match call["rawInput"]["CommandLine"].as_str() {
                 None => (false, "no-command"),
@@ -139,7 +209,7 @@ impl Policy {
         } else {
             reason
         };
-        let recorded = self.record(approved, reason, call);
+        let recorded = self.record(approved, reason, field, call);
         (approved && recorded).then_some(option?)
     }
 
@@ -147,17 +217,18 @@ impl Policy {
     /// can answer (session setup). The command itself is only digested.
     pub(super) fn record_setup_denial(&self, message: &Value) {
         let call = &message["params"]["toolCall"];
-        self.record(false, "setup", call);
+        self.record(false, "setup", None, call);
     }
 
     pub(super) fn reject_outside_turn(&self, message: &Value) {
-        self.record(false, "outside-active-turn", &message["params"]["toolCall"]);
+        let call = &message["params"]["toolCall"];
+        self.record(false, "outside-active-turn", None, call);
     }
 
-    fn record(&self, approved: bool, reason: &str, call: &Value) -> bool {
+    fn record(&self, approved: bool, reason: &str, field: Option<&str>, call: &Value) -> bool {
         let kind = call["kind"].as_str();
         let input = kind
-            .filter(|kind| write_approval::KINDS.contains(kind))
+            .filter(|kind| *kind == "read" || write_approval::KINDS.contains(kind))
             .map(|_| call["rawInput"].to_string());
         let command = input
             .as_deref()
@@ -174,8 +245,9 @@ impl Policy {
             "session_id": self.session,
             "decision": if approved { "approve" } else { "deny" },
             "reason": reason,
+            "refused_field": field.map(recorded_field_name),
             "tool_kind": kind.map(|kind| {
-                if kind == "execute" || write_approval::KINDS.contains(&kind) {
+                if matches!(kind, "execute" | "read") || write_approval::KINDS.contains(&kind) {
                     kind
                 } else {
                     "other"

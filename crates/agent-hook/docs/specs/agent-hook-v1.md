@@ -196,12 +196,16 @@ Supported canonical events are:
   `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `PostCompact`,
   `SubagentStart`, `SubagentStop`, `Stop`, and `Interrupt`.
 - Claude: `SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `PreToolUse`,
-  `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `PermissionDenied`, `Stop`, `StopFailure`,
+  `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `PermissionDenied`, `Stop`, `Interrupt`, `StopFailure`,
   `Notification`, `SubagentStart`, `SubagentStop`, `Elicitation`, and
   `ElicitationResult`.
 - DSH: `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`,
   and `Stop`, normalized respectively from native `tools/pre-execute`,
   `tools/post-execute`, `agent/pre-step`, and `agent/turn-stopping` ingress.
+
+When a Claude adapter supplies `Interrupt`, dispatch records an observed stop.
+The private archive projection uses the supplied final text or an empty answer
+and marks the turn cancelled. No interruption is inferred from a missing hook.
 
 Codex `Interrupt` follows the upstream `interrupt.command.input` schema
 (openai/codex `rust-v0.162.1`; identical at `rust-v0.150.0`, which introduced
@@ -574,7 +578,7 @@ The v1 allowlist is:
 `block-claude-coauthor-trailer`,
 `block-direct-git-commit`, `block-direct-git-worktree`,
 `block-direct-pr-create`, `block-direct-python`,
-`block-project-memory-write`, `block-sensitive-file-reads`,
+`block-privileged-containers`, `block-project-memory-write`, `block-sensitive-file-reads`,
 `block-unsafe-default-delivery`,
 `checkout-lease-guard`, `finish-line-record`, `foreground-bash-limit`, `forge-label-reminder`,
 `mcp-secret-scan`, `memory-write-principle-reminder`,

@@ -244,7 +244,7 @@ fn managed_sessions(
         let Some(record) = managed_record(&entry.path(), id) else {
             continue;
         };
-        if let Some(session) = agy::catalog_session(&record) {
+        if let Some(session) = agy::catalog_session(&record, Some(&entry.path())) {
             sessions.push(session);
             continue;
         }

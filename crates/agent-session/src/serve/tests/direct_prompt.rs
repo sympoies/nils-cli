@@ -34,16 +34,7 @@ impl DirectFixture {
             seed_codex_app_server_session(tmp.path(), id)
         };
         let tmux = guard_tmux(tmp.path(), id);
-        let script = fs::read_to_string(&tmux).unwrap().replacen(
-            "print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-            "if record['agent'] == 'codex': print('› ' + text + '\\n\\n  status')\n    else: print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-            1,
-        ).replacen(
-            "if args[0] == 'capture-pane':\n",
-            "if args[0] == 'capture-pane':\n    if (root / 'capture-fails').exists(): sys.exit(1)\n    if (root / 'pane-override').exists(): print((root / 'pane-override').read_text()); sys.exit(0)\n",
-            1,
-        );
-        fs::write(&tmux, script).unwrap();
+        fs::write(tmp.path().join("provider-layout"), "").unwrap();
         let state = state(tmp.path(), Some(TOKEN), tmux);
         let dispatched = Arc::new(AtomicUsize::new(0));
         if provider == "codex" {

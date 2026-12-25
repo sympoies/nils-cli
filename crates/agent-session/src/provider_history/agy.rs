@@ -1,7 +1,11 @@
 //! The agy 1.6.0 JSONL history surface. Only managed conversation bindings
 //! select a file. File offsets distinguish rows even when step indices repeat.
+pub(crate) mod shell;
+
 use super::*;
 use history_images::{ImageReadError, open_beneath_root};
+
+mod tools;
 
 const PROVIDER: &str = "agy";
 const CURSOR_VERSION: &str = "agy-v1";
@@ -9,7 +13,7 @@ const UNSUPPORTED_ROW: &str = "Unsupported agy transcript row";
 const APP_DATA_DIR: &str = ".gemini/antigravity-cli";
 const TRANSCRIPT: &str = ".system_generated/logs/transcript_full.jsonl";
 
-fn binding(record: &crate::SessionRecord) -> Option<(&str, &Path)> {
+pub(crate) fn binding(record: &crate::SessionRecord) -> Option<(&str, &Path)> {
     let resume = record.provider_resume.as_ref()?;
     // N3 publishes this binding only after the ACP handshake and uses the
     // persisted launch home with agy's default app-data directory.
@@ -27,22 +31,28 @@ fn binding(record: &crate::SessionRecord) -> Option<(&str, &Path)> {
         .then_some((id, home))
 }
 
-fn transcript_path(id: &str) -> PathBuf {
-    Path::new(APP_DATA_DIR)
-        .join("brain")
-        .join(id)
-        .join(TRANSCRIPT)
+/// The directory that holds one directory per conversation.
+pub(crate) fn conversations_root(home: &Path) -> PathBuf {
+    home.join(APP_DATA_DIR).join("brain")
 }
 
-pub(super) fn catalog_session(record: &crate::SessionRecord) -> Option<HistorySession> {
+fn transcript_path(id: &str) -> PathBuf {
+    conversations_root(Path::new("")).join(id).join(TRANSCRIPT)
+}
+
+pub(super) fn catalog_session(
+    record: &crate::SessionRecord,
+    directory: Option<&Path>,
+) -> Option<HistorySession> {
     let (id, home) = binding(record)?;
     let relative = transcript_path(id);
     // Include a bound but inaccessible transcript so a direct read reports
-    // the usual bounded history error. A missing transcript is not history yet.
+    // the usual bounded history error. Shell events may precede the first transcript.
     if matches!(
         open_transcript(home, &relative),
         Err(HistoryError::NotFound)
-    ) {
+    ) && directory.is_none_or(|dir| !shell::path(dir, id).exists())
+    {
         return None;
     }
     let profile = crate::session_agent_profile(record);
@@ -84,7 +94,7 @@ pub(crate) fn matching_user_turns(
 ) -> Option<(String, usize)> {
     use std::io::BufRead;
     let (id, home) = binding(record)?;
-    let Some(session) = catalog_session(record) else {
+    let Some(session) = catalog_session(record, None) else {
         return Some((id.to_owned(), 0));
     };
     let (file, len) = open_transcript(home, &transcript_path(id)).ok()?;
@@ -105,6 +115,51 @@ pub(crate) fn matching_user_turns(
         if message.is_some_and(|m| m.role == "user" && is_match(&m.text)) {
             count += 1;
         }
+    }
+}
+
+/// Check that a known, complete agy transcript has not changed since native
+/// dispatch. Receipt settlement requires more than an unchanged count of
+/// projected text, because projection can omit or shorten provider rows.
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct DispatchTranscript {
+    device: u64,
+    inode: u64,
+    bytes: u64,
+    changed: (i64, i64),
+}
+
+impl DispatchTranscript {
+    pub(crate) fn capture(record: &crate::SessionRecord) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+
+        let (id, home) = binding(record)?;
+        let (mut file, bytes) = open_transcript(home, &transcript_path(id)).ok()?;
+        let metadata = file.metadata().ok()?;
+        if bytes != metadata.len() {
+            return None;
+        }
+        if bytes > 0 {
+            let mut tail = [0];
+            file.seek(SeekFrom::End(-1)).ok()?;
+            file.read_exact(&mut tail).ok()?;
+            if tail
+                != *b"
+" || file.metadata().ok()?.len() != bytes
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            bytes,
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+
+    pub(crate) fn is_current(&self, record: &crate::SessionRecord) -> bool {
+        Self::capture(record).as_ref() == Some(self)
     }
 }
 
@@ -216,55 +271,80 @@ impl HistoryCatalog {
         let record = bound_record()?;
         let (_, home) = binding(&record).ok_or(HistoryError::NotFound)?;
         let deadline = Instant::now() + MESSAGE_SCAN_MAX_DURATION;
-        let (mut file, len) = open_transcript(home, &relative).map_err(|error| {
-            if cursor.is_some() && matches!(error, HistoryError::NotFound) {
-                HistoryError::InvalidCursor
-            } else {
-                error
+        let ledger = shell::Ledger::load(&dir, &session.provider_session_id)?;
+        let mut opened = match open_transcript(home, &relative) {
+            Ok(file) => Some(file),
+            Err(HistoryError::NotFound) if !ledger.is_empty() => None,
+            Err(HistoryError::NotFound) if cursor.is_some() => {
+                return Err(HistoryError::InvalidCursor);
             }
-        })?;
-        let generation = incremental_file_generation(&file, len)?;
-        let tail = incremental_continuity_hash(&mut file, len)?;
-        let mut snapshot = TranscriptSnapshot {
-            file: &mut file,
-            generation,
-            history_id: &session.id,
-            tail,
+            Err(error) => return Err(error),
         };
-        let offset = cursor.map(|cursor| snapshot.resume(cursor)).transpose()?;
-        let mut page = match direction {
-            HistoryMessageDirection::Forward => read_forward(
+        let mut snapshot = match opened.as_mut() {
+            Some((file, len)) => Some(TranscriptSnapshot {
+                generation: incremental_file_generation(file, *len)?,
+                history_id: &session.id,
+                tail: incremental_continuity_hash(file, *len)?,
+                file,
+            }),
+            None => None,
+        };
+        let position = cursor
+            .map(|value| ledger.resume(&session.id, value, snapshot.as_mut()))
+            .transpose()?;
+        let offset = position.map(|p| p.0);
+        if (direction == HistoryMessageDirection::Latest && offset.is_some())
+            || (direction == HistoryMessageDirection::Older && offset.is_none())
+        {
+            return Err(HistoryError::InvalidCursor);
+        }
+        let forward = direction == HistoryMessageDirection::Forward;
+        let mut page = match snapshot.as_mut() {
+            None => HistoryMessagesPage {
+                messages: Vec::new(),
+                next_cursor: None,
+                older_cursor: None,
+            },
+            Some(s) if forward => read_forward(
                 session,
-                snapshot.file,
-                len,
+                s.file,
+                s.generation.len,
                 offset.unwrap_or(0),
                 limit,
                 include_parts,
                 deadline,
-            ),
-            HistoryMessageDirection::Latest if offset.is_some() => Err(HistoryError::InvalidCursor),
-            HistoryMessageDirection::Latest | HistoryMessageDirection::Older => {
-                if direction == HistoryMessageDirection::Older && offset.is_none() {
-                    return Err(HistoryError::InvalidCursor);
-                }
-                history_images::read_messages_reverse_from_reader(
-                    session,
-                    snapshot.file,
-                    len,
-                    offset,
-                    limit,
-                    deadline,
-                    include_parts,
-                    &history_images::native_notices::Bindings::default(),
-                )
-            }
-        }?;
+            )?,
+            Some(s) => history_images::read_messages_reverse_from_reader(
+                session,
+                s.file,
+                s.generation.len,
+                offset,
+                limit,
+                deadline,
+                include_parts,
+                &history_images::native_notices::Bindings::default(),
+            )?,
+        };
+        let count = ledger.merge(
+            &mut page,
+            &session.id,
+            position,
+            forward,
+            limit,
+            include_parts,
+        )?;
+        if include_parts && let Some(snapshot) = snapshot.as_mut() {
+            tools::attach_results(snapshot, &mut page.messages, deadline)?;
+        }
         for value in [&mut page.next_cursor, &mut page.older_cursor]
             .into_iter()
             .flatten()
         {
-            let offset = value.parse().map_err(|_| HistoryError::Io)?;
-            *value = snapshot.cursor(offset)?;
+            let raw = match snapshot.as_mut() {
+                Some(s) => s.cursor(value.parse().map_err(|_| HistoryError::Io)?)?,
+                None => shell::EMPTY.to_string(),
+            };
+            *value = ledger.cursor(&session.id, count, &raw);
         }
         #[cfg(test)]
         AFTER_READ.with(|slot| {
@@ -272,14 +352,22 @@ impl HistoryCatalog {
                 replace();
             }
         });
-        let (mut current, current_len) =
-            open_transcript(home, &relative).map_err(|_| HistoryError::Io)?;
-        let current_generation = incremental_file_generation(&current, current_len)?;
-        if current_generation.file_identity != snapshot.generation.file_identity
-            || current_len < len
-            || (current_len == len && current_generation.digest != snapshot.generation.digest)
-            || incremental_continuity_hash(&mut current, len)? != snapshot.tail
-        {
+        if let Some(snapshot) = snapshot {
+            let len = snapshot.generation.len;
+            let (mut current, current_len) =
+                open_transcript(home, &relative).map_err(|_| HistoryError::Io)?;
+            let current_generation = incremental_file_generation(&current, current_len)?;
+            if current_generation.file_identity != snapshot.generation.file_identity
+                || current_len < len
+                || (current_len == len && current_generation.digest != snapshot.generation.digest)
+                || incremental_continuity_hash(&mut current, len)? != snapshot.tail
+            {
+                return Err(HistoryError::Io);
+            }
+        } else if !matches!(
+            open_transcript(home, &relative),
+            Err(HistoryError::NotFound)
+        ) {
             return Err(HistoryError::Io);
         }
         let current_record = bound_record()?;
@@ -348,7 +436,7 @@ impl TranscriptSnapshot<'_> {
 
 // Mailbox event ordering uses the physical byte boundary within each page.
 pub(super) fn cursor_offset(cursor: &str) -> Option<u64> {
-    parse_cursor(cursor).map(|(offset, _, _, _)| offset)
+    shell::offset(cursor)
 }
 
 fn parse_cursor(cursor: &str) -> Option<(u64, u64, &str, &str)> {
@@ -441,14 +529,15 @@ pub(super) fn project(
     };
     let content = &row["content"];
     // agy 1.6.0 emits tool-only planner steps before the final text.
-    // Never project arguments, thinking, or the GENERIC result rows.
+    // Keep the original ordinal even if an invalid name is skipped.
     let tools: Vec<_> = row["tool_calls"]
         .as_array()
         .into_iter()
         .filter(|_| role == "assistant")
         .flatten()
-        .filter_map(|call| call["name"].as_str())
-        .filter(|name| {
+        .enumerate()
+        .filter_map(|(index, call)| Some((index, call["name"].as_str()?, call.get("args"))))
+        .filter(|(_, name, _)| {
             !name.is_empty()
                 && name.len() <= 128
                 && name
@@ -462,7 +551,7 @@ pub(super) fn project(
     }
     let display_text = content.as_str().and_then(|text| {
         if role == "user" {
-            user_text(text)
+            agent_memory::transcript_import::user_request(text)
         } else {
             Some(text)
         }
@@ -470,7 +559,8 @@ pub(super) fn project(
     let summary;
     let (role, text) = match display_text.map(str::trim) {
         None | Some("") if !tools.is_empty() => {
-            summary = format!("Tool call: {}", tools.join(", "));
+            let names: Vec<_> = tools.iter().map(|(_, name, _)| *name).collect();
+            summary = format!("Tool call: {}", names.join(", "));
             (role, summary.as_str())
         }
         Some("") => return None,
@@ -479,10 +569,7 @@ pub(super) fn project(
         None => ("notice", UNSUPPORTED_ROW),
     };
     let text = truncate_chars(text, MAX_MESSAGE_CHARS);
-    let timestamp = row["created_at"]
-        .as_str()
-        .and_then(|value| value.parse::<jiff::Timestamp>().ok())
-        .map(|timestamp| timestamp.to_string());
+    let timestamp = timestamp(&row);
     let id = format!("{}-{offset}", session.id);
     use history_images::history_parts::HistoryPart;
     let parts = include_parts.then(|| {
@@ -501,17 +588,21 @@ pub(super) fn project(
                 presentation: None,
             });
         }
-        for (index, name) in tools.iter().enumerate() {
+        for (index, name, args) in tools {
+            let call_id = format!("{id}-tool-{index}");
             history_images::history_parts::push_tool_call(
                 name,
-                None,
-                &format!("{id}-tool-{index}"),
-                None,
+                args.filter(|value| value.is_object()),
+                &call_id,
+                Some(call_id.clone()),
                 timestamp.as_deref(),
                 &mut parts,
             );
         }
-        history_images::history_parts::bound_parts(parts)
+        // Reserve the longest serialized UTC end time and the growth from
+        // "unknown" to "completed" before results can arrive on a later read.
+        const STATUS_BYTES: usize = r#","ended_at":"-009999-12-31T23:59:59.999999999Z""#.len() + 2;
+        history_images::history_parts::bound_parts_with_call_reserve(parts, STATUS_BYTES)
     });
     Some(HistoryMessage {
         id,
@@ -525,38 +616,11 @@ pub(super) fn project(
     })
 }
 
-const USER_METADATA_BLOCKS: [(&str, &str); 2] = [
-    ("<ADDITIONAL_METADATA>", "</ADDITIONAL_METADATA>"),
-    ("<USER_SETTINGS_CHANGE>", "</USER_SETTINGS_CHANGE>"),
-];
-
-fn user_text(content: &str) -> Option<&str> {
-    const OPEN: &str = "<USER_REQUEST>";
-    const CLOSE: &str = "</USER_REQUEST>";
-
-    let body = after_user_metadata(content)?.strip_prefix(OPEN)?;
-    let (request, suffix) = body.split_once(CLOSE)?;
-    if !after_user_metadata(suffix)?.is_empty()
-        || request.contains(OPEN)
-        || USER_METADATA_BLOCKS
-            .iter()
-            .any(|(opening, closing)| request.contains(opening) || request.contains(closing))
-    {
-        return None;
-    }
-    Some(request)
-}
-
-fn after_user_metadata(content: &str) -> Option<&str> {
-    let mut remainder = content.trim_start();
-    // A request-looking string inside a metadata block is still metadata.
-    while let Some((body, closing)) = USER_METADATA_BLOCKS
-        .iter()
-        .find_map(|(opening, closing)| remainder.strip_prefix(opening).map(|body| (body, closing)))
-    {
-        remainder = body.split_once(closing)?.1.trim_start();
-    }
-    Some(remainder)
+fn timestamp(row: &Value) -> Option<String> {
+    row["created_at"]
+        .as_str()
+        .and_then(|value| value.parse::<jiff::Timestamp>().ok())
+        .map(|timestamp| timestamp.to_string())
 }
 
 #[cfg(test)]

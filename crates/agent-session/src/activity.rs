@@ -1822,7 +1822,7 @@ pub(crate) fn refuse_if_blocked(
 /// Acknowledging that prompt means seeing a turn this snapshot did not already
 /// contain, so progress on a turn that was already running can never be
 /// mistaken for the provider accepting new input.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct PromptTurnBaseline {
     revision: u64,
     turn_ids: BTreeSet<String>,
@@ -3055,6 +3055,9 @@ pub(crate) fn ingest_provider_hook_input(
     let raw_event_name = event_override
         .or_else(|| raw.get("hook_event_name").and_then(Value::as_str))
         .or_else(|| raw.get("event").and_then(Value::as_str));
+    if let Some(name) = raw_event_name {
+        crate::conversation::archive::observe(context, id, runtime_id, agent, name, &raw);
+    }
     if agent == AgentKind::Codex && raw_event_name == Some("PermissionRequest") {
         let record = load_session_record(context, id)?;
         match codex_hook_attention_disposition(&record, injected_authority) {
@@ -3134,22 +3137,14 @@ fn ingest_provider_notification(
     agent: AgentKind,
     payload: &str,
 ) -> Result<ProviderNotificationIngest, CliError> {
-    let Some(id) = std::env::var("AGENT_SESSION_ID")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-    else {
-        return Ok(ProviderNotificationIngest::Ignored);
-    };
-    let Some(runtime_id) = std::env::var("AGENT_SESSION_RUNTIME_ID")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-    else {
+    let Some((id, runtime_id)) = provider_hook_runtime_from_env() else {
         return Ok(ProviderNotificationIngest::Ignored);
     };
     let raw = provider_notification_metadata(payload)?;
     let Some(event) = normalize_provider_notification(agent, &runtime_id, &raw)? else {
         return Ok(ProviderNotificationIngest::Ignored);
     };
+    crate::conversation::archive::notify(context, &id, &runtime_id, payload);
     if let Err(error) = ingest_event_nonblocking(context, &id, event.clone()) {
         if error.code() != "activity-lock-busy" {
             return Err(error);
@@ -4438,7 +4433,7 @@ fn reduce(document: &mut ActivityDocument, event: &TurnEvent, at: &str) -> bool 
                     started_at: at.to_string(),
                     last_progress_at: None,
                     attention: None,
-                    extra: Map::new(),
+                    extra: claude_completion::reopened_extra(document, event),
                 });
             } else if let Some(current) = document.state.current_turn.as_mut()
                 && current.provider_turn_id.is_none()
@@ -4519,7 +4514,7 @@ fn reduce(document: &mut ActivityDocument, event: &TurnEvent, at: &str) -> bool 
                     started_at: at.to_string(),
                     last_progress_at: None,
                     attention: None,
-                    extra: Map::new(),
+                    extra: claude_completion::reopened_extra(document, event),
                 });
             }
             if is_provider_progress_evidence(event)

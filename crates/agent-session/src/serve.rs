@@ -118,6 +118,7 @@ mod create;
 mod create_body;
 #[path = "serve_prompt_scan.rs"]
 mod prompt_scan;
+mod remote_delivery;
 #[path = "serve_session_previews.rs"]
 mod session_previews;
 pub(crate) use session_previews::run_previews;
@@ -1249,10 +1250,7 @@ fn router(state: Arc<ServeState>) -> Router {
         .route(crate::coordination::audit::ROUTE, get(mail_audit_handler))
         .merge(companion::routes())
         .merge(console_service::routes())
-        .route(
-            "/coordination/messages/receive/v1",
-            post(remote_receive_handler),
-        )
+        .merge(remote_delivery::routes())
         .route(
             "/sessions/{id}/messages/remote/v1",
             post(remote_submit_handler),
@@ -1260,10 +1258,6 @@ fn router(state: Arc<ServeState>) -> Router {
         .route(
             "/sessions/{id}/messages/peers/v1",
             get(remote_peers_handler),
-        )
-        .route(
-            "/sessions/{id}/messages/{message_id}/delivery/v1",
-            get(remote_delivery_handler),
         )
         .route(
             "/shells/{owner}",
@@ -9572,70 +9566,6 @@ async fn remote_peers_handler(
     .await
     {
         Ok(Ok(value)) => Json(value).into_response(),
-        Ok(Err(e)) => envelope_err(e),
-        Err(_) => join_err(),
-    }
-}
-async fn remote_delivery_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath((id, message)): AxPath<(String, String)>,
-) -> Response {
-    let token = match remote_session_token(&headers) {
-        Ok(v) => v,
-        Err(e) => return envelope_err(e),
-    };
-    let context = state.context.clone();
-    match tokio::task::spawn_blocking(move || {
-        crate::coordination::remote::delivery(&context, &id, &token, &message)
-    })
-    .await
-    {
-        Ok(Ok(value)) => Json(value).into_response(),
-        Ok(Err(e)) => envelope_err(e),
-        Err(_) => join_err(),
-    }
-}
-async fn remote_receive_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    body: Result<
-        Json<crate::coordination::remote::Envelope<crate::coordination::remote::Origin>>,
-        JsonRejection,
-    >,
-) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
-    let Some(config) = state.federation.as_ref() else {
-        return envelope_err(CliError::runtime(
-            "remote-messaging-unavailable",
-            "federation is disabled",
-            None,
-        ));
-    };
-    if !headers
-        .get("X-Agent-Session-Relay-Token")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| constant_time_eq(v, &config.ingress_token))
-    {
-        return envelope_err(crate::coordination::unauthorized());
-    }
-    let body = match coordination_json(body) {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
-    let context = state.context.clone();
-    let machine = state.machine.clone();
-    match tokio::task::spawn_blocking(move || {
-        crate::coordination::remote::receive(&context, &machine, body)
-    })
-    .await
-    {
-        Ok(Ok(value)) => {
-            state.coordination_notification_wake.notify_one();
-            Json(value).into_response()
-        }
         Ok(Err(e)) => envelope_err(e),
         Err(_) => join_err(),
     }

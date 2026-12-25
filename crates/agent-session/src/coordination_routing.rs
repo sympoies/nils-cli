@@ -13,6 +13,7 @@ pub(crate) fn command_name(command: &Command) -> Option<&'static str> {
             cli::permission::Command::Answer(_) => "permission.answer",
             cli::permission::Command::Wait(_) => "permission.wait",
         }),
+        Command::Archive(args) => Some(args.name()),
         Command::AuthAlert(args) => Some(cli::auth_alert::name(args)),
         Command::Rules(_) => Some("rules"),
         Command::LifecycleDecide(_) => Some(cli::lifecycle_decide::COMMAND),
@@ -122,6 +123,8 @@ pub(crate) fn leaf_from_raw_args(args: &[OsString]) -> Option<&'static str> {
         let group = pair[0].to_str()?;
         let leaf = pair[1].to_str()?;
         match (group, leaf) {
+            ("archive", "import") => Some(cli::archive::IMPORT),
+            ("archive", "close-month") => Some(cli::archive::CLOSE_MONTH),
             ("auth-alert", "list") => Some("auth-alert.list"),
             ("auth-alert", "ack") => Some("auth-alert.ack"),
             ("attempt", "status") => Some("attempt.status"),
@@ -184,6 +187,7 @@ pub(crate) fn command_format(command: &Command) -> OutputFormat {
             crate::cli::permission::Command::Wait(_) => OutputFormat::Text,
         },
 
+        Command::Archive(args) => args.format(),
         Command::AuthAlert(args) => cli::auth_alert::format(args),
         Command::Rules(args) => args.format,
         Command::LifecycleDecide(_) => OutputFormat::Json,
