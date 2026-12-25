@@ -156,6 +156,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                     model: None,
                     effort: None,
                     stop_reason: None,
+                    incomplete: false,
                 }));
                 turn = Some(Turn::new(key));
             }
@@ -184,6 +185,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                     model: None,
                     effort: None,
                     stop_reason: None,
+                    incomplete: false,
                 }));
             }
             Some("assistant") => {
@@ -227,7 +229,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
     }
     // The transcript can end while the turn runs. Text before a tool call is
     // not its answer yet; a later import finds the real one.
-    if !turn.as_ref().is_some_and(|turn| turn.open) {
+    if build.keeps_last(turn.as_ref().is_some_and(|turn| turn.open)) {
         flush(&mut turn, build, &mut rows);
     }
     rows.all
@@ -238,7 +240,7 @@ fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Rows) {
         id,
         earlier_file,
         final_text,
-        ..
+        open,
     }) = turn.take()
     else {
         return;
@@ -254,6 +256,7 @@ fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Rows) {
             model: done.model.as_deref(),
             effort: done.effort.as_deref(),
             stop_reason: done.stop_reason.as_deref(),
+            incomplete: open,
         })
     });
     rows.all.extend(answer);

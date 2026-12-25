@@ -22,6 +22,8 @@ mod old_worker;
 #[cfg(test)]
 mod policy_tests;
 mod protocol;
+#[cfg(test)]
+mod quota_tests;
 mod write_approval;
 #[cfg(test)]
 mod write_approval_tests;
@@ -60,6 +62,8 @@ use serde_json::json;
 use crate::{AgentKind, CliContext, CliError, ProviderResume, SessionRecord, SpecialKey, cli};
 
 const SOCKET_KEY: &str = "agy_acp_socket";
+/// Send error and wake reason for a prompt that met only the quota error.
+pub(crate) const QUOTA_EXHAUSTED: &str = "agy-quota-exhausted";
 const MODEL_KEY: &str = "agy_acp_model";
 pub(crate) const MODEL_ENV: &str = "AGENT_SESSION_AGY_MODEL";
 /// The agy self-update opt-out an operator sets where agent-session runs.
@@ -729,7 +733,7 @@ pub(super) fn cleanup_runtime_socket(
 }
 
 pub(super) use control::verify_stopped;
-pub(crate) use turn::{Outcome, Refusal};
+pub(crate) use turn::{Outcome, Refusal, epoch_text};
 
 pub(super) fn require_verified_teardown(record: &SessionRecord) -> Result<(), CliError> {
     if is_ours(record) {

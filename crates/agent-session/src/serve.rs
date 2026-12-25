@@ -6267,15 +6267,11 @@ async fn session_account_handler_inner(
         )
         .await;
     }
-    let precheck_account = body.account.clone();
-    let expected_session_incarnation = expected_session_incarnation.to_string();
+    let (context, account) = (state.context.clone(), body.account.clone());
+    let incarnation = expected_session_incarnation.to_string();
     let launch_id = match tokio::task::spawn_blocking(move || {
         let _journal_owner = crate::lifecycle::ServeGuard::enter("account-switch");
-        crate::session_account::codex_switch_precheck(
-            &record,
-            &expected_session_incarnation,
-            &precheck_account,
-        )
+        crate::session_account::codex_switch_precheck(&context, &record, &incarnation, &account)
     })
     .await
     {

@@ -2639,12 +2639,9 @@ fn ingest_event_with_lock(
     } else {
         false
     };
-    if provider_session_mismatch && !system_ephemeral_hook {
-        return Err(CliError::data(
-            "provider-session-id-mismatch",
-            "activity event does not belong to the provider session bound to this runtime",
-            Some(json!({ "id": record.id })),
-        ));
+    if !system_ephemeral_hook {
+        let mismatch = provider_session_mismatch;
+        crate::conversation::unfollowed::admit_event(context, &record, &event, mismatch)?;
     }
     if expected_provider_session_id.is_some() && event.provider_session_id.is_none() {
         return Err(CliError::data(

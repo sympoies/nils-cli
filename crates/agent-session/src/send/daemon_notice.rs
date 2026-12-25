@@ -42,6 +42,61 @@ pub(crate) fn send_auto_resume_input(
     let capability = claude_notice::runtime::readiness(context, &record).ok_or_else(unsupported)?;
     let recovery = auto_resume::notice::claimed(context, &record)?;
     codex_account::authorize_input_locked(context, &mut record)?;
+    let key = format!("auto-resume-{}", recovery.generation);
+    deliver_claude(
+        context,
+        record,
+        record_lock,
+        text,
+        key,
+        Some(recovery),
+        capability,
+        tmux,
+    )
+}
+
+/// The recovery controller's one message to a runtime that its own incident
+/// quarantines. Only that controller calls this, after it verified a newer
+/// publication and proved that background work alone keeps the session busy.
+/// Every other input path stays quarantined.
+pub(crate) fn send_auth_continuation(
+    context: &CliContext,
+    expected: &SessionRecord,
+    record_lock: crate::SessionRecordLock,
+    key: &str,
+    tmux: &Path,
+) -> Result<(), CliError> {
+    let record = load_session_record(context, &expected.id)?;
+    ensure_same_session_identity(expected, &record)?;
+    crate::conversation::ensure_input_available(context, &record)?;
+    let text = envelope(auto_resume::CONTINUATION_MESSAGE)?;
+    let capability = claude_notice::runtime::readiness(context, &record).ok_or_else(unsupported)?;
+    deliver_claude(
+        context,
+        record,
+        record_lock,
+        text,
+        key.to_owned(),
+        None,
+        capability,
+        tmux,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deliver_claude(
+    context: &CliContext,
+    record: SessionRecord,
+    record_lock: crate::SessionRecordLock,
+    text: String,
+    key: String,
+    recovery: Option<auto_resume::notice::Recovery>,
+    capability: (
+        claude_notice::runtime::Bootstrap,
+        claude_notice::runtime::Ready,
+    ),
+    tmux: &Path,
+) -> Result<(), CliError> {
     let mut args = unguarded_args(
         record.id.clone(),
         Some(text.clone()),
@@ -61,7 +116,7 @@ pub(crate) fn send_auto_resume_input(
             .provider_resume
             .as_ref()
             .map(|provider| provider.session_id.clone()),
-        idempotency_key: Some(format!("auto-resume-{}", recovery.generation)),
+        idempotency_key: Some(key),
         ..Default::default()
     };
     let started = Instant::now();
@@ -78,7 +133,7 @@ pub(crate) fn send_auto_resume_input(
             started,
             acknowledged: &mut |_, _| {},
             terminal_command: false,
-            recovery: Some(recovery),
+            recovery,
             notification: None,
         },
         deadline,

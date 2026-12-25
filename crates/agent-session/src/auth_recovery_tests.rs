@@ -276,6 +276,81 @@ fn auth_recovery_waits_for_publication_and_resumes_once_without_replaying_input(
     );
 }
 
+/// Why a relaunch would not open the conversation the user works in.
+#[derive(Clone, Copy)]
+enum Unsafe {
+    SwitchedProvider,
+    OtherWriter,
+}
+
+impl Unsafe {
+    const ALL: [(Self, &'static str); 2] = [
+        (Self::SwitchedProvider, "conversation-switch-unfollowed"),
+        (Self::OtherWriter, "resume-source-live"),
+    ];
+
+    fn start(self, context: &CliContext, record: &SessionRecord) {
+        match self {
+            Self::SwitchedProvider => {
+                crate::conversation::retain_observation(context, record, "other-conversation")
+                    .unwrap();
+            }
+            Self::OtherWriter => {
+                let mut other = load_session_record(context, ID).unwrap();
+                other.id = "other-writer".into();
+                fs::create_dir_all(crate::session_dir(context, &other.id)).unwrap();
+                crate::write_session_record(context, &other).unwrap();
+                drop(crate::acquire_session_record_lock(context, &other.id).unwrap());
+            }
+        }
+    }
+
+    fn end(self, context: &CliContext, record: &SessionRecord) {
+        match self {
+            Self::SwitchedProvider => {
+                crate::conversation::retain_observation(context, record, CONVERSATION).unwrap();
+            }
+            Self::OtherWriter => {
+                fs::remove_dir_all(crate::session_dir(context, "other-writer")).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn auth_recovery_waits_while_a_relaunch_would_not_open_the_shown_conversation() {
+    for (case, reason) in Unsafe::ALL {
+        let lock = GlobalStateLock::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let _broker = broker(tmp.path(), &lock);
+        let context = context(tmp.path());
+        let tmux = fake_tmux(tmp.path());
+        let record = failed_runtime(&context, tmp.path(), &tmux, true);
+        tick(&context, &record, &tmux, 100);
+        publish(tmp.path(), 2);
+        case.start(&context, &record);
+        fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
+        let launches = log(tmp.path()).matches("new-session").count();
+
+        tick(&context, &record, &tmux, 115);
+
+        let receipt = recovery_receipt(&context);
+        assert_eq!(receipt["last_reason"], reason, "{receipt}");
+        assert_eq!(receipt["state"], "deferred_until_idle");
+        let current = load_session_record(&context, ID).unwrap();
+        assert_eq!(launch_id(&current), launch_id(&record));
+        assert_eq!(crate::session_status(&context, &tmux, &current), "running");
+        assert_eq!(log(tmp.path()).matches("new-session").count(), launches);
+        assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &current).is_err());
+
+        case.end(&context, &record);
+        let watcher = on_relaunched_prompt(&context, tmp.path(), &launch_id(&record).unwrap());
+        tick(&context, &record, &tmux, 130);
+        watcher.join().unwrap();
+        assert_eq!(recovery_receipt(&context)["state"], "runtime_resumed");
+    }
+}
+
 #[test]
 fn auth_recovery_observed_health_cancels_a_waiting_replacement() {
     let lock = GlobalStateLock::new();

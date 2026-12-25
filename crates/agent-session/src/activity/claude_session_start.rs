@@ -26,6 +26,14 @@ pub(super) fn observe(
         return Ok(false);
     };
     let session_start = raw_event_name == Some("SessionStart");
+    let resumed = session_start && raw.get("source").and_then(Value::as_str) == Some("resume");
+    // An in-provider `/resume` moves the binding first, so the readiness and
+    // the settings below belong to the conversation the provider now shows.
+    let followed = if resumed {
+        observe_resume(context, id, runtime_id, provider_session)
+    } else {
+        Ok(())
+    };
     // Readiness is the resumed runtime's only idle signal and takes no record
     // lock, so it settles before best-effort model persistence can contend.
     let ready = if session_start
@@ -33,8 +41,7 @@ pub(super) fn observe(
             raw.get("source").and_then(Value::as_str),
             Some("startup" | "resume")
         ) {
-        let observed =
-            (raw.get("source").and_then(Value::as_str) == Some("resume")).then(Sample::now);
+        let observed = resumed.then(Sample::now);
         observe_session_ready(context, id, runtime_id, provider_session, observed)
     } else {
         Ok(())
@@ -47,7 +54,25 @@ pub(super) fn observe(
         raw,
         session_start,
     );
-    ready.map(|()| true)
+    followed.and(ready).map(|()| true)
+}
+
+fn observe_resume(
+    context: &CliContext,
+    id: &str,
+    runtime_id: &str,
+    provider_session: &str,
+) -> Result<(), CliError> {
+    let record = load_session_record(context, id)?;
+    if record.agent != AgentKind::Claude.as_str()
+        || record
+            .runtime
+            .as_ref()
+            .is_none_or(|runtime| runtime.launch_id != runtime_id)
+    {
+        return Ok(());
+    }
+    crate::conversation::observe_resume_hook(context, &record, provider_session)
 }
 
 /// Claude reports SessionStart(startup|resume) once its composer accepts

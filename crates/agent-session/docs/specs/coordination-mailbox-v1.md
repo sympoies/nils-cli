@@ -527,7 +527,9 @@ with `agy-bridge-unavailable`, `agy-login-expired` or
 renewal the queued generation can wake the same conversation.
 
 A terminal response with no agent work, including an executor login error alone,
-reports `attempt_unknown` and `agy-no-provider-work`. Inspect the recipient
+reports `attempt_unknown` and `agy-no-provider-work`. A response with only a
+quota error reports `attempt_unknown` and `agy-quota-exhausted`, with the
+RFC 3339 reset time as `detail` when agy names one. Inspect the recipient
 and outstanding mail before sending any new instruction. Never replay
 an uncertain generation. The outer mailbox state independently records
 whether the body was read. For cross-host lookups see the

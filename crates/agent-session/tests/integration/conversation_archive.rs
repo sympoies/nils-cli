@@ -646,7 +646,7 @@ fn large_month_keeps_the_row_on_append_or_in_the_spool() {
 
 /// Build a shim. `LD_PRELOAD` takes the returned path.
 #[cfg(target_os = "linux")]
-fn shim(dir: &Path, name: &str) -> String {
+pub(super) fn shim(dir: &Path, name: &str) -> String {
     let shim = dir.join(format!("{name}.so"));
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/integration/conversation_archive")
@@ -700,7 +700,7 @@ fn a_blocked_turn_file_does_not_lose_the_row() {
     let output = session.archive_hook(
         "claude",
         &event,
-        &[("LD_PRELOAD", &shim), ("SLOW_SESSION_FILES", "1")],
+        &[("LD_PRELOAD", &shim), ("SLOW_NEW_FILES_IN", "/sessions/")],
     );
     assert_eq!(output.code, 0);
     assert!(

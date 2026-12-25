@@ -124,6 +124,14 @@ pub(crate) fn append(previous: &SessionRecord, next: &mut SessionRecord, kind: K
             if !valid_link(&link) {
                 return None;
             }
+            // The relay refuses a chain that enters a conversation twice.
+            if link.from_conversation != link.to_conversation
+                && let Some(last_visit) = proof.links.iter().rposition(|old| {
+                    [&old.from_conversation, &old.to_conversation].contains(&&link.to_conversation)
+                })
+            {
+                proof.links.drain(..=last_visit);
+            }
             proof.links.push(link);
             let excess = proof.links.len().saturating_sub(MAX_LINKS);
             proof.links.drain(..excess);

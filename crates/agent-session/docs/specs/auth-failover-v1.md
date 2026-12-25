@@ -75,6 +75,28 @@ If a candidate becomes ready before the deadline, the existing switch path
 can resume once. If not, the terminal state is `blocked_no_credential` with
 reason `credential_wait_deadline` and no resume.
 
+A Claude failover also refuses, before it selects an account and again before it
+stops the provider, when the relaunch would not open the conversation that the
+provider shows. The terminal state is `blocked_no_credential` with the code of
+the refused restart as the reason: `conversation-switch-unfollowed`,
+`resume-source-live` or `resume-source-unknown`. The session keeps running and
+stays quarantined. The user settles the conversation first, then switches the
+account by hand.
+
+For Claude, a terminal failover result does not end same-account recovery.
+Failover starts only after same-account recovery stopped for one of three reasons:
+`publication_deadline` (30 seconds, or 120 after an exact revocation),
+`capability_missing` or `launch_generation_missing` (both without a wait). After
+the first two, a verified newer publication of the original account reopens
+same-account recovery, whatever reason ended failover.
+`launch_generation_missing` is contradictory account evidence and stays
+blocked. The terminal failover receipt does not change, so a policy or identity
+refusal still permits no account switch.
+
+If only background work keeps such a session busy, same-account recovery sends
+one continuation to the running process instead of waiting. See
+[Continuation beside background work](claude-auth-recovery-v1.md#continuation-beside-background-work).
+
 Policy and identity refusals
 and ambiguous lifecycle effects are not retried. A runtime, conversation or
 binding change during the wait ends it as `blocked_no_credential` with reason
@@ -99,8 +121,9 @@ does not claim a healthy model turn.
 
 Input remains quarantined while switching or blocked, including a controller
 replacement that failed readiness. The receipt records unknown operation
-selectors and `untracked_effects: "unknown"`, with `replayed: false`. No
-continuation prompt, interrupted tool operation or provider request is replayed.
+selectors and `untracked_effects: "unknown"`, with `replayed: false`. Failover
+sends no continuation prompt and replays no interrupted tool operation or
+provider request.
 An applied switch permits input; only an observed healthy model turn ends the
 failure chain. Another auth fault before that turn produces
 `consecutive_fault` without selecting another account.
@@ -138,7 +161,9 @@ Auth incident and Codex refresh receipt readers validate schemas strictly.
 Earlier builds can reject stores containing new fields with
 `auth-incident-store-unavailable` or refresh `store-invalid`. In particular,
 the connection-retention fields added to `codex-auth-recovery.json` are not
-readable by builds preceding that change.
+readable by builds preceding that change. The same applies to
+`same_account_recovery.continuation` in `auth-incidents.json`, which is present
+only after a continuation was sent.
 
 Before downgrading, stop the affected runtime through the verified lifecycle
 path and preserve its receipt files for investigation. Move the affected

@@ -85,7 +85,7 @@ pub(super) fn send(h: &Harness, id: &str, text: &str, extra: &[&str]) -> Result<
         .map(|result| serde_json::to_value(result).unwrap())
 }
 
-fn refused(result: Result<Value, CliError>) -> (String, Value) {
+pub(super) fn refused(result: Result<Value, CliError>) -> (String, Value) {
     let error = result.expect_err("the send must be refused");
     (
         error.code().to_string(),

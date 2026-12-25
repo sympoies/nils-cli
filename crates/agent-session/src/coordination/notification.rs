@@ -812,8 +812,28 @@ pub(crate) fn mark_unknown(
     candidate: &NotificationCandidate,
     reason: &str,
 ) -> Result<bool, CliError> {
+    mark_unknown_with_detail(context, candidate, reason, None)
+}
+
+pub(crate) fn mark_unknown_with_detail(
+    context: &CliContext,
+    candidate: &NotificationCandidate,
+    reason: &str,
+    detail: Option<&str>,
+) -> Result<bool, CliError> {
+    let detail = detail.and_then(|detail| safe_reason_detail(reason, detail));
     update_attempt(context, |registry, now| {
-        transition_unknown(registry, candidate, reason, now)
+        let marked = transition_unknown(registry, candidate, reason, now);
+        if marked
+            && detail.is_some()
+            && let Some(receipt) = matching_attempt_mut(registry, candidate)
+        {
+            if let Some(attempt) = receipt.attempt_history.last_mut() {
+                attempt.reason_detail = detail.clone();
+            }
+            receipt.last_reason_detail = detail;
+        }
+        marked
     })
 }
 
@@ -1094,6 +1114,7 @@ pub(super) fn safe_reason(reason: &str) -> String {
         | "coordination-disabled"
         | "recipient-unmanaged"
         | "agy-no-provider-work"
+        | crate::agy::QUOTA_EXHAUSTED
         | "submission-outcome-unknown"
         | "notification-attempt-deadline-exceeded"
         | "recipient-runtime-unavailable"
@@ -1136,6 +1157,11 @@ pub(crate) fn safe_reason_detail(reason: &str, detail: &str) -> Option<String> {
     }
     match reason {
         "provider-not-ready" => provider_not_ready_detail(detail),
+        // When the quota resets.
+        crate::agy::QUOTA_EXHAUSTED => detail
+            .parse::<jiff::Timestamp>()
+            .ok()
+            .map(|at| at.to_string()),
         "recipient-composer-unobservable" if detail == "region-not-single-row" => {
             Some(detail.to_string())
         }
