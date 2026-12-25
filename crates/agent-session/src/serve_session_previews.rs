@@ -34,7 +34,7 @@ pub(super) struct ListEntry {
 
 #[derive(Default)]
 struct Readiness {
-    candidates: Vec<(String, String)>,
+    candidates: Vec<super::prompt_receipts::observation_pace::Candidate>,
     boundaries: HashMap<String, super::prompt_receipts::idle_boundary::Boundary>,
 }
 
@@ -119,13 +119,16 @@ async fn enrich(
         };
         if let Some(boundary) = projection {
             session.capabilities.push(reply_delivery::CAPABILITY);
-            readiness.candidates.push((
-                session.id.clone(),
+            let candidate = super::prompt_receipts::observation_pace::Candidate::new(
+                &session.id,
                 session
                     .session_incarnation
-                    .clone()
+                    .as_deref()
                     .expect("observed list runtime"),
-            ));
+                session.turn_state.as_ref(),
+                boundary.is_some(),
+            );
+            readiness.candidates.push(candidate);
             if let Some(boundary) = boundary {
                 readiness.boundaries.insert(session.id.clone(), boundary);
             }

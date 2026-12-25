@@ -1,7 +1,7 @@
 //! Managed ACP launch for agy: launch, identity, the initial prompt turn, its
-//! correlated activity, interrupt, guarded standalone send, mailbox wake and
-//! managed resume of a stopped session's recorded conversation. Structured
-//! prompts, `start --resume`, restart and clear stay withheld.
+//! correlated activity, interrupt, guarded standalone send, mailbox wake,
+//! managed resume of a stopped session's recorded conversation and in-place
+//! clear. Structured prompts, `start --resume` and restart stay withheld.
 
 mod account;
 pub(super) use account::admit as admit_account;
@@ -9,6 +9,7 @@ pub(crate) use account::bound;
 mod approval;
 #[cfg(test)]
 mod approval_tests;
+pub(crate) mod clear;
 mod config;
 mod control;
 mod last_denial;
@@ -97,6 +98,12 @@ const MODELS_LIMIT: usize = 64 * 1024;
 const CONTROL_TIMEOUT: Duration = Duration::from_millis(500);
 /// Deadline for a dispatched cancellation to meet its terminal response.
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(6);
+/// Deadline for the bridge's clear exchange: the access-only login refresh
+/// and the fresh conversation each get the reload budget, plus the control
+/// write interval.
+pub(crate) const CLEAR_TIMEOUT: Duration = Duration::from_millis(
+    RELOAD_TIMEOUT.as_millis() as u64 * 2 + CONTROL_TIMEOUT.as_millis() as u64 * 2,
+);
 /// An initial prompt is read whole from the session's private prompt file.
 const PROMPT_LIMIT: u64 = 256 * 1024;
 
@@ -564,15 +571,18 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
                 child: child_identity,
             },
         };
+        // The conversation the bridge serves: a clear replaces it in place
+        // while the runtime, pane and provider child stay (#4934).
+        let conversation = clear::Conversation::new(&status.conversation_id);
         let view = std::sync::Arc::new(std::sync::Mutex::new(turn::View::Idle));
         let (commands, command_receiver) = tokio::sync::mpsc::channel(1);
         let control = control::Control {
             view: view.clone(),
             commands,
+            conversation: conversation.clone(),
         };
-        let tracker = turn::Tracker::new(&status.conversation_id, view);
+        let tracker = turn::Tracker::new(conversation.clone(), view);
         let runtime_id = status.binding.launch_id.clone();
-        let conversation = status.conversation_id.clone();
         let mut turns = turn::Turns::new(
             tracker,
             command_receiver,
@@ -580,7 +590,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
                 context.clone(),
                 record.id.clone(),
                 runtime_id,
-                conversation,
+                conversation.clone(),
                 control.view.clone(),
             ),
         )
@@ -592,8 +602,8 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         tokio::select! {
             biased;
             result = protocol::drain(
-                &mut input, &mut frames, &status.conversation_id, session.mode,
-                &mut turns, prompt.as_deref(), &policy, &capture, login,
+                context, &mut input, &mut frames, &conversation, &status.binding.cwd, model,
+                session.mode, &mut turns, prompt.as_deref(), &policy, &capture, login,
             ) => result,
             _ = child.wait() => Err(protocol::provider_unavailable()),
             result = listener.serve(context, &record.id, &status, &control) => result,

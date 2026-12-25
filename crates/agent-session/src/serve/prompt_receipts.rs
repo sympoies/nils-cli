@@ -9,6 +9,7 @@ pub(crate) mod evidence;
 pub(in crate::serve) mod idle_boundary;
 #[cfg(test)]
 mod idle_failure_tests;
+pub(in crate::serve) mod observation_pace;
 pub(crate) mod owner_commands;
 mod reconcile;
 pub(crate) mod reply_delivery;
