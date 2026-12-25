@@ -243,6 +243,19 @@ impl Attempt {
             let wait = crate::send::guarded_hold_budget(record, false);
             match crate::agy::dispatch_prompt(context, record, prompt, wait) {
                 Ok(_) | Err(crate::agy::SendRefusal::NoProviderWork) => Ok(()),
+                // The prompt reached agy, but its turn had only the quota error.
+                Err(crate::agy::SendRefusal::QuotaExhausted { resets_at }) => {
+                    self.receipt.outcome = "prompt-submitted";
+                    self.receipt.prompt_sent = Some(true);
+                    let mut err = error(
+                        crate::agy::QUOTA_EXHAUSTED,
+                        "the conversation was cleared and the initial prompt was submitted, but its turn ended with a quota error; it is not sent again",
+                        record,
+                    );
+                    let details = err.details_mut().get_or_insert_with(|| json!({}));
+                    details["resets_at"] = json!(resets_at.and_then(crate::agy::epoch_text));
+                    Err(err)
+                }
                 Err(_) => Err(unconfirmed()),
             }
         } else {

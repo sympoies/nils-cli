@@ -26,6 +26,7 @@ pub(super) fn project(diagnostic: &ActivityDiagnosticView) -> Option<StreamActiv
             | "codex_startup_idle_unverified"
             | "codex_runtime_stopped"
             | "claude_runtime_stopped"
+            | "agy_runtime_stopped"
     ) {
         return None;
     }

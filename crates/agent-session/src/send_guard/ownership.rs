@@ -1,21 +1,27 @@
 //! Observe the paste before a later edit can be mistaken for its suffix.
 use super::{Admission, capture_styled};
-use crate::{POST_PASTE_KEY_SETTLE_DELAY, send_submit};
+use crate::{CliError, POST_PASTE_KEY_SETTLE_DELAY, send_submit};
 use std::{
     thread,
     time::{Duration, Instant},
 };
 
 impl Admission<'_> {
-    pub(crate) fn settle_paste(&self, text: &str, placeholder: &mut Option<String>) -> bool {
+    /// Wait out the paste, and report whether it was read back exactly. A
+    /// structured prompt is refused when a read shows a composer conflict.
+    pub(crate) fn settle_paste(
+        &self,
+        text: &str,
+        placeholder: &mut Option<String>,
+    ) -> Result<bool, CliError> {
         if self.args.notice_envelope {
             thread::sleep(POST_PASTE_KEY_SETTLE_DELAY);
-            return false;
+            return Ok(false);
         }
         let until = Instant::now() + POST_PASTE_KEY_SETTLE_DELAY;
         if self.record.agent != "claude" || !self.args.require_empty_composer {
             thread::sleep(POST_PASTE_KEY_SETTLE_DELAY);
-            return false;
+            return Ok(false);
         }
         let target = format!("{}:0.0", self.record.tmux_session);
         let mut seen = false;
@@ -29,9 +35,11 @@ impl Admission<'_> {
                 timeout.min(until.saturating_duration_since(Instant::now())),
             )
             .and_then(|pane| {
+                self.note_read(&pane, text);
                 *placeholder = send_submit::claude_paste_placeholder(&pane);
                 send_submit::cleanup_composer_input(&self.record.agent, &pane, Some(text))
             });
+            self.refuse_seen_conflict("submit")?;
             if placeholder.is_some() {
                 break;
             }
@@ -50,6 +58,6 @@ impl Admission<'_> {
             );
         }
         thread::sleep(until.saturating_duration_since(Instant::now()));
-        seen
+        Ok(seen)
     }
 }

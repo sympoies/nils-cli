@@ -477,6 +477,45 @@ fn clear_submits_its_initial_prompt_through_the_bridge() {
 }
 
 #[test]
+fn a_quota_error_on_the_initial_prompt_is_reported_as_submitted_with_its_reset() {
+    let provider = CLEAR_PROVIDER.replace(
+        "synthetic answer",
+        r"\n⚠ RESOURCE_EXHAUSTED (code 429): Synthetic. Resets in 3h.\n",
+    );
+    let h = harness_with(&provider);
+    h.start_idle("agy-clear-quota");
+    h.touch("finish");
+    let prompt = h.root.join("initial-prompt.txt");
+    fs::write(&prompt, "synthetic prompt\n").unwrap();
+    let err = clear(
+        &h,
+        "agy-clear-quota",
+        ClearOptions {
+            initial_prompt_file: Some(prompt),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "agy-quota-exhausted");
+    let details = err.details().expect("details");
+    let resets_at: Timestamp = details["resets_at"].as_str().unwrap().parse().unwrap();
+    let left = resets_at.as_second() - Timestamp::now().as_second();
+    assert!((3 * 3600 - 60..=3 * 3600).contains(&left), "{resets_at}");
+    // The clear is done and the prompt reached the provider.
+    let receipt = &details["receipt"];
+    assert_eq!(receipt["new_provider_session_id"], json!(SID2));
+    assert_eq!(receipt["prompt_sent"], json!(true));
+    assert_eq!(receipt["outcome"], json!("prompt-submitted"));
+    assert_eq!(receipt["error_code"], json!("agy-quota-exhausted"));
+    let card = format!("clear-cards/{SID2}.json");
+    assert!(
+        session_dir(&h.context, "agy-clear-quota")
+            .join(card)
+            .exists()
+    );
+}
+
+#[test]
 fn an_outer_timeout_records_the_option_request_it_dropped() {
     // Review F2's round-3 (a) probe, mode variant: the attempt bound drops
     // the exchange mid-wait, before its inner bound can fire. The mode

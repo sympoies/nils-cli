@@ -59,7 +59,7 @@ envelope, prompt, capability or audit history travels in this exchange.
 | --- | --- |
 | `queued` | `notification-pending`, `recipient-working`, `provider-not-ready`, `recipient-coordination-not-quiescent` |
 | `attempting` | `notification-attempting` |
-| `attempt_unknown` | `agy-no-provider-work`, `mailbox-drained`, `submission-outcome-unknown`, `notification-attempt-deadline-exceeded`, `recipient-runtime-unavailable` |
+| `attempt_unknown` | `agy-no-provider-work`, `agy-quota-exhausted`, `mailbox-drained`, `submission-outcome-unknown`, `notification-attempt-deadline-exceeded`, `recipient-runtime-unavailable` |
 | `prompt_submitted` | `prompt-accepted` |
 | `undeliverable` | `recipient-incarnation-replaced`, `coordination-disabled`, `provider-unsupported`, `notification-state-invalid` |
 | `unavailable` | `wake-status-unsupported`, `wake-status-unavailable` |
