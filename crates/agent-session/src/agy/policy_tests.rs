@@ -3,6 +3,7 @@
 
 use std::fs;
 
+use nils_test_support::EnvGuard;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use sha2::Digest;
@@ -20,6 +21,130 @@ fn probing_provider() -> String {
         "#!/bin/sh\nprintenv FORGE_IDENTITY_PRINCIPAL > env-principal\nenv | cut -d= -f1 | sort > env-names\n",
         1,
     )
+}
+
+/// The agy self-update opt-out and an unrelated inherited name that must not
+/// survive the cleared child environment (#5222).
+const AUTO_UPDATE_ENV: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
+const INHERITED_CANARY: &str = "AGY_CLI_SYNTHETIC_CANARY";
+
+/// The provider records the auto-update switch it was started with, on the
+/// launcher's version probe and again on the ACP run the bridge spawns.
+fn auto_update_provider() -> String {
+    PROVIDER.replacen(
+        "#!/bin/sh\n",
+        "#!/bin/sh\ncase \"$*\" in\n  --version) printf '%s\\n' \"${AGY_CLI_DISABLE_AUTO_UPDATE-<unset>}\" > version-switch;;\n  \"acp --stdio\") printf '%s\\n' \"${AGY_CLI_DISABLE_AUTO_UPDATE-<unset>}\" > acp-switch; env | cut -d= -f1 | sort > env-names;;\nesac\n",
+        1,
+    )
+}
+
+/// Start one managed agy session carrying `value` for the auto-update switch,
+/// or no value at all, and report what the agy children recorded. An unrelated
+/// inherited name rides along in both runs so its absence is the comparison.
+fn observed_auto_update(value: Option<&str>) -> (String, String, Vec<String>) {
+    let h = harness_with(&auto_update_provider());
+    let _switch = match value {
+        Some(value) => EnvGuard::set(&h.lock, AUTO_UPDATE_ENV, value),
+        None => EnvGuard::remove(&h.lock, AUTO_UPDATE_ENV),
+    };
+    let _canary = EnvGuard::set(&h.lock, INHERITED_CANARY, "synthetic-canary-value");
+    h.start_idle("agy-auto-update");
+    h.wait_file("env-names");
+    let recorded = |name: &str| {
+        fs::read_to_string(h.root.join(name))
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let names = fs::read_to_string(h.root.join("env-names"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (recorded("version-switch"), recorded("acp-switch"), names)
+}
+
+#[test]
+fn the_agy_auto_update_switch_reaches_every_agy_child_and_nothing_else() {
+    let (version, provider, names) = observed_auto_update(Some("true"));
+    assert_eq!(version, "true", "the launcher's version probe");
+    assert_eq!(provider, "true", "the provider the bridge spawns");
+    assert!(
+        !names.iter().any(|name| name == INHERITED_CANARY),
+        "an unrelated inherited variable reached the provider: {names:?}"
+    );
+
+    let (version, provider, without) = observed_auto_update(None);
+    assert_eq!(version, "<unset>", "the launcher's version probe");
+    assert_eq!(provider, "<unset>", "the provider the bridge spawns");
+    let added: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !without.iter().any(|seen| seen == name))
+        .collect();
+    assert_eq!(added, [AUTO_UPDATE_ENV]);
+}
+
+/// Bring up a tmux server that already exists when agent-session runs, so the
+/// pane the bridge lands in is built from the server's environment and not
+/// from this process's. The wrapper at `h.tmux.0` prepends the harness's
+/// private socket, so every command here addresses this server alone.
+fn seed_running_tmux_server(h: &Harness, value: Option<&str>) {
+    let mut command = std::process::Command::new(&h.tmux.0);
+    match value {
+        Some(value) => command.env(AUTO_UPDATE_ENV, value),
+        None => command.env_remove(AUTO_UPDATE_ENV),
+    };
+    let status = command
+        .args(["new-session", "-d", "-s", "seed", "sleep", "60"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "the seed tmux server did not start");
+}
+
+/// Run one managed agy session behind a server that started earlier with
+/// `seed`, while agent-session itself carries `value`, and report the switch
+/// the two agy children recorded.
+fn observed_behind_a_running_server(seed: Option<&str>, value: Option<&str>) -> (String, String) {
+    let h = harness_with(&auto_update_provider());
+    seed_running_tmux_server(&h, seed);
+    let _switch = match value {
+        Some(value) => EnvGuard::set(&h.lock, AUTO_UPDATE_ENV, value),
+        None => EnvGuard::remove(&h.lock, AUTO_UPDATE_ENV),
+    };
+    h.start_idle("agy-auto-update");
+    h.wait_file("env-names");
+    let recorded = |name: &str| {
+        fs::read_to_string(h.root.join(name))
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let observed = (recorded("version-switch"), recorded("acp-switch"));
+    // The harness teardown stops only the sessions it launched, so retire the
+    // seed here; the server exits once its last session is gone.
+    std::process::Command::new(&h.tmux.0)
+        .args(["kill-session", "-t", "seed"])
+        .status()
+        .unwrap();
+    observed
+}
+
+/// A server that outlives the setting in both directions: the operator's
+/// change reaches the provider, and a removed setting does not stay active.
+#[test]
+fn the_agy_auto_update_switch_tracks_the_launcher_behind_a_running_server() {
+    // The upgrade case: the operator adds the switch and restarts the service,
+    // but the tmux server keeps running.
+    let (version, provider) = observed_behind_a_running_server(None, Some("true"));
+    assert_eq!(version, "true", "the launcher's version probe");
+    assert_eq!(provider, "true", "the provider behind a running server");
+
+    // The removal case: a server started with the switch must not keep it
+    // alive after the operator takes the setting away.
+    let (version, provider) = observed_behind_a_running_server(Some("true"), None);
+    assert_eq!(version, "<unset>", "the launcher's version probe");
+    assert_eq!(provider, "<unset>", "the provider behind a running server");
 }
 
 #[test]

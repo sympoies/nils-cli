@@ -61,6 +61,18 @@ use crate::{AgentKind, CliContext, CliError, ProviderResume, SessionRecord, Spec
 const SOCKET_KEY: &str = "agy_acp_socket";
 const MODEL_KEY: &str = "agy_acp_model";
 pub(crate) const MODEL_ENV: &str = "AGENT_SESSION_AGY_MODEL";
+/// The agy self-update opt-out an operator sets where agent-session runs.
+/// agy replaces its own executable in the background, which a managed session
+/// depends on, so the one inherited name that survives the cleared child
+/// environment is this (#5222). agy 1.6.4 reads it and logs `Auto-update
+/// disabled via environment variable`; agy owns the meaning of the value, so
+/// it is forwarded verbatim and never defaulted or interpreted here.
+///
+/// The bridge that spawns the ACP provider runs in a tmux pane, so this name
+/// is also pinned into each new pane by
+/// `runtime_environment::add_runtime_tmux_environment`; without that pin a
+/// long-lived tmux server would keep the value the server started with.
+pub(crate) const AUTO_UPDATE_ENV: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
 const HOME_KEY: &str = "agy_acp_home";
 const BINARY_KEY: &str = "agy_acp_binary";
 const VERSION_KEY: &str = "agy_acp_version";
@@ -119,6 +131,11 @@ fn child_command(path: &Path, cwd: &Path, home: &Path) -> Command {
     command.env_clear().env("HOME", home).current_dir(cwd);
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
+    }
+    // Every agy process this starts shares this builder, so the operator's
+    // self-update opt-out reaches the version probe and the provider alike.
+    if let Some(value) = crate::non_empty_env(AUTO_UPDATE_ENV) {
+        command.env(AUTO_UPDATE_ENV, value);
     }
     command
 }
