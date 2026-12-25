@@ -61,7 +61,10 @@ impl Claude {
     /// Replace one line of the tmux stub's input branch.
     fn after_input_is_logged(&self, shell: &str) {
         let bin = &self.st.tmux_bin;
-        let logged = format!("echo \"$1\" >> '{}/input-calls';", self.tmp.path().display());
+        let logged = format!(
+            "echo \"$1\" >> '{}/input-calls';",
+            self.tmp.path().display()
+        );
         let script = fs::read_to_string(bin).unwrap();
         assert!(script.contains(&logged));
         fs::write(bin, script.replace(&logged, &format!("{logged} {shell}"))).unwrap();
