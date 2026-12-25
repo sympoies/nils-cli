@@ -888,6 +888,7 @@ async fn ready_worker(
     turns: &mut Turns<'_>,
     policy: &Policy,
     capture: &Capture,
+    clear_state: &mut ClearState,
 ) -> Result<Result<(), super::SendRefusal>, CliError> {
     let mut result = Ok(());
     if turns.idle() {
@@ -918,6 +919,7 @@ async fn ready_worker(
                     turns,
                     policy,
                     capture,
+                    clear_state,
                 )
                 .await
             }
@@ -959,6 +961,7 @@ async fn old_worker_ended(
     turns: &mut Turns<'_>,
     policy: &Policy,
     capture: &Capture,
+    clear_state: &mut ClearState,
 ) -> Result<(), CliError> {
     let ended = login.old_ended();
     tokio::pin!(ended);
@@ -966,7 +969,16 @@ async fn old_worker_ended(
         tokio::select! {
             biased;
             frame = frames.receive(None) => {
-                observe_frame(input, frame?, None, conversation, mode, turns, policy, capture)
+                let frame = frame?;
+                if clear_state.abandons(&frame.message, &[conversation]) {
+                    // Frames of an abandoned clear attempt never answer this
+                    // wait; the shared handler records what they name and the
+                    // proof of the old worker's end keeps coming (#4934).
+                    clear_state.handle_late_answer(&frame.message, &[conversation]);
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                observe_frame(input, frame, None, conversation, mode, turns, policy, capture)
                     .await?;
             }
             result = &mut ended => {
@@ -1069,6 +1081,7 @@ pub(super) async fn drain(
                         policy,
                         capture,
                         login.as_mut(),
+                        &mut clear_state,
                     )
                     .await?;
                 }
@@ -1098,6 +1111,7 @@ pub(super) async fn drain(
                         turns,
                         policy,
                         capture,
+                        &mut clear_state,
                     )
                     .await;
                     match ready {
@@ -1134,6 +1148,7 @@ pub(super) async fn drain(
                             turns,
                             policy,
                             capture,
+                            &mut clear_state,
                         )
                         .await?
                     }
@@ -1375,7 +1390,7 @@ async fn run_clear(
     context: &CliContext,
     input: &mut (impl AsyncWrite + Unpin),
     frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
-    turns: &Turns<'_>,
+    turns: &mut Turns<'_>,
     conversation: &Conversation,
     cwd: &str,
     model: Option<&str>,
@@ -1392,12 +1407,27 @@ async fn run_clear(
     // conversation must not inherit an expired worker credential.
     if let Some(login) = login {
         let current = conversation.get();
-        if let Err(error) = login
+        match login
             .prepare(input, frames, &current, policy, capture)
             .await
         {
-            return Err(refusal_for(&error));
+            // The reload's result reaches the tracker exactly as on the send
+            // path: the old worker's late calls keep admission closed until
+            // that worker is proved to have ended.
+            Ok(Some(late)) => turns.worker_reloaded(late),
+            Ok(None) => {}
+            Err(error) => return Err(refusal_for(&error)),
         }
+    }
+    // The reload can meet the old worker's late calls: as every send
+    // requires, the switch must not start until the tracker settles the
+    // worker.
+    if !turns.idle() {
+        return Err(if turns.needs_worker() {
+            ClearRefusal::Busy
+        } else {
+            ClearRefusal::Unavailable
+        });
     }
     // The attempt's own request-id block, so a retry never reuses the ids of
     // an abandoned attempt. No block is free when the provider stopped

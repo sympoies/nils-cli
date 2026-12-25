@@ -82,6 +82,7 @@ start_idle_worker() {
 }
 
 prompt=0
+news=0
 failed=no
 closed=no
 worker=
@@ -94,8 +95,31 @@ while IFS= read -r line; do
     initialize)
       response '"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"close":{}}}' ;;
     session/new)
-      start_idle_worker
-      response '"sessionId":"'"$sid"'",'"$modes" ;;
+      news=$((news + 1))
+      if [ "$news" -gt 1 ] && [ -e clear-gated ]; then
+        # A clear's session/new whose answer the test withholds: a background
+        # holder delivers it once released, naming the fresh conversation the
+        # abandoned attempt would have created (#4934).
+        start_idle_worker
+        (
+          tries=400
+          while [ ! -e clear-answer-release ] && [ "$tries" -gt 0 ]; do
+            sleep 0.05
+            tries=$((tries - 1))
+          done
+          [ -e clear-answer-release ] || exit 14
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s",%s}}\n' \
+            "$id" "1d1add9f-bb28-4eca-8400-77337751c5f1" "$modes"
+        ) &
+      else
+        if [ "$news" -gt 1 ]; then
+          # A later session/new is a clear's fresh conversation: it answers
+          # with a new id, which the bridge then serves (#4934).
+          sid=1d1add9f-bb28-4eca-8400-77337751c5f1
+        fi
+        start_idle_worker
+        response '"sessionId":"'"$sid"'",'"$modes"
+      fi ;;
     session/set_mode)
       response ''
       update '"sessionUpdate":"current_mode_update","currentModeId":"default"'
@@ -854,6 +878,112 @@ fn an_unsettled_worker_keeps_the_key_and_the_late_call() {
         assert_one_prompt_on_a_replaced_worker(&h);
         wait_for_admission(&h, Readiness::Idle);
     }
+}
+
+/// Review F6 regression: the clear's login reload closes the old worker, and
+/// the old worker reports a late tool call while it is closed. The reload's
+/// result must reach the tracker exactly as on the send path: the clear
+/// refuses instead of switching conversations, and input stays closed until
+/// the old worker is proved to have ended.
+#[test]
+fn a_clear_refuses_while_the_worker_it_reloaded_has_not_ended() {
+    let h = start(&["late-on-close", "live-command", "worker-lingers"], None);
+    h.wait_file("command-ticks");
+    wait_recovery_ended(&h);
+    renew_login(&h);
+    // The clear's own reload meets the old worker's late call: the switch
+    // must not start.
+    let refused =
+        crate::agy::clear::clear(&h.context, &record(&h), crate::agy::CLEAR_TIMEOUT).unwrap_err();
+    assert_eq!(refused.code(), "conversation-session-not-idle");
+    assert_eq!(prompts(&h).len(), 1, "the refused clear wrote no prompt");
+    assert_eq!(
+        methods(&h)
+            .iter()
+            .filter(|method| *method == "session/new")
+            .count(),
+        1,
+        "the refused clear never reached session/new"
+    );
+    wait_for_admission(&h, Readiness::NeedsWorker);
+    // The same state refuses a send until the proof, as every unsettled-worker
+    // test requires.
+    let key = ["--idempotency-key", "after-the-refused-clear"];
+    let error = send_tests::send(&h, ID, "next guarded send", &key).unwrap_err();
+    assert_eq!(error.code(), "agy-worker-unsettled");
+    assert_eq!(prompts(&h).len(), 1);
+    kill_fixture(&h, "worker-pid");
+    send_tests::send(&h, ID, "next guarded send", &key).unwrap();
+    assert_one_prompt_on_a_replaced_worker(&h);
+    wait_for_admission(&h, Readiness::Idle);
+}
+
+/// Review F4 regression: a refused clear's late `session/new` answer arrives
+/// while the bridge waits for a renewed login. The wait must record and drop
+/// the abandoned answer through the shared late-answer handling instead of
+/// closing the bridge on a frame it cannot attribute, and the renewal must
+/// still continue the interrupted task (#4934).
+#[test]
+fn a_refused_clears_late_answer_during_the_renewal_wait_does_not_close_the_bridge() {
+    let (h, _wait) = start_with_long_wait(&["launch-completes", "clear-gated"], "60000");
+    // The launch prompt completes, so the bridge is idle before the clear.
+    assert_eq!(prompt_frames_after_turn(&h).len(), 1);
+    // The clear's session/new answer is withheld: the attempt bound expires
+    // and the clear is refused with the answer still outstanding.
+    let refused =
+        crate::agy::clear::clear(&h.context, &record(&h), crate::agy::CLEAR_TIMEOUT).unwrap_err();
+    assert_eq!(refused.code(), "agy-clear-unavailable");
+    // The next prompt expires with no newer login on disk: the guarded send
+    // reports the failure and the bridge enters the renewal wait.
+    let key = ["--idempotency-key", "during-the-wait"];
+    let error = send_tests::send(&h, ID, "next guarded send", &key).unwrap_err();
+    assert_eq!(error.code(), "agy-no-provider-work");
+    h.wait_file("expiry-answer");
+    wait_projected(&h, 4);
+    assert_eq!(readiness(&h.context, &record(&h)), Readiness::Busy);
+    // The withheld answer lands inside the wait. It names the conversation
+    // the abandoned attempt would have created: the wait records and drops
+    // it, and keeps waiting.
+    h.touch("clear-answer-release");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        readiness(&h.context, &record(&h)),
+        Readiness::Busy,
+        "the refused clear's late answer closed the bridge"
+    );
+    // The renewal still reloads and continues the interrupted task.
+    renew_login(&h);
+    let frames = prompt_frames_after_turn(&h);
+    assert_eq!(frames.len(), 3, "the launch, the send and its continuation");
+    let continuation = frames[2]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(continuation.contains("Do not repeat"));
+    let seen = methods(&h);
+    assert_eq!(
+        seen.iter()
+            .filter(|method| *method == "session/new")
+            .count(),
+        2,
+        "the launch and the refused clear, whose answer was dropped"
+    );
+    assert_eq!(
+        seen.iter()
+            .filter(|method| *method == "session/close")
+            .count(),
+        1,
+        "only the renewal's reload closed the old worker"
+    );
+    assert_eq!(
+        terminal_events(&h),
+        [
+            ("turn_started".into(), None),
+            ("turn_completed".into(), None),
+            ("turn_started".into(), None),
+            ("turn_failed".into(), Some(EXPIRED.into())),
+            ("turn_started".into(), None),
+            ("turn_completed".into(), None),
+        ]
+    );
+    wait_for_admission(&h, Readiness::Idle);
 }
 
 fn renew_login(h: &Harness) {
