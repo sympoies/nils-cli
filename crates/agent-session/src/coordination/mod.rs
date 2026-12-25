@@ -15,6 +15,7 @@ mod forwarding;
 mod heartbeat_state;
 mod lock_holder;
 pub mod mailbox;
+mod mailbox_admission;
 mod mailbox_quota;
 mod mailbox_sender_relation;
 mod mailbox_wait;

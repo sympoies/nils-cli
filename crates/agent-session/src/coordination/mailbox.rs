@@ -15,6 +15,7 @@ use crate::cli::{
 use crate::metadata::send_labels::Label;
 use crate::{CliContext, CliError};
 
+use super::mailbox_admission::{check_capacity, check_pair_rate, is_terminal};
 use super::{
     Registry, authenticate_from_file, clean_expired, idempotency_replay, incarnation, json_value,
     lock_registry, now_epoch, request_digest, revalidate_capability_file, store_receipt, timestamp,
@@ -28,8 +29,6 @@ const DEFAULT_EXPIRY_SECS: i64 = 24 * 60 * 60;
 pub(super) const MAX_EXPIRY_SECS: i64 = 7 * 24 * 60 * 60;
 pub(super) const MAX_SESSION_MESSAGES: usize = 256;
 pub(super) const MAX_SESSION_BYTES: usize = 4 * 1024 * 1024;
-const PAIR_RATE_PER_MINUTE: usize = 30;
-const PAIR_BURST: usize = 10;
 const CURSOR_TTL_SECS: i64 = 60 * 60;
 const MAX_CURSORS: usize = 4_096;
 const MAX_PRINCIPAL_CURSORS: usize = 128;
@@ -1676,94 +1675,12 @@ pub(super) fn admit_message(
     now: i64,
     now_millis: i64,
 ) -> Result<(), CliError> {
-    let pair_recent = registry
-        .messages
-        .iter()
-        .filter(|message| {
-            message.sender_session_id == sender_session_id
-                && message.recipient_session_id == recipient_id
-                && message.created_at_epoch > now.saturating_sub(60)
-        })
-        .count();
-    if pair_recent >= PAIR_RATE_PER_MINUTE {
-        return Err(CliError::data(
-            "rate-limited",
-            "coordination message rate limit exceeded",
-            None,
-        ));
-    }
-    let pair_burst = registry
-        .messages
-        .iter()
-        .filter(|message| {
-            message.sender_session_id == sender_session_id
-                && message.recipient_session_id == recipient_id
-                && message.created_at_epoch_millis > now_millis.saturating_sub(1_000)
-        })
-        .count();
-    if pair_burst >= PAIR_BURST {
-        return Err(CliError::data(
-            "rate-limited",
-            "coordination message burst limit exceeded",
-            None,
-        ));
-    }
-    // Acknowledged and expired messages are retained only for idempotency and
-    // audit; they never count toward the per-recipient quota.
-    let live_for_recipient: Vec<_> = registry
-        .messages
-        .iter()
-        .filter(|message| {
-            message.recipient_session_id == recipient_id && counts_toward_quota(message, now)
-        })
-        .collect();
-    let recipient_count = live_for_recipient.len();
-    let recipient_bytes: usize = live_for_recipient
-        .iter()
-        .map(|message| message.body_bytes)
-        .sum();
-    let registry_bytes = registry_message_bytes(registry);
-    if registry_bytes.saturating_add(body_bytes) > super::MAX_REGISTRY_BYTES as usize {
-        // Retained terminal bodies must not starve live delivery: reclaim the
-        // oldest ones before refusing.
-        evict_terminal_messages(registry, body_bytes, keep_message_id);
-    }
-    let registry_bytes = registry_message_bytes(registry);
-    let refuse = |quota, count, limit| {
-        Err(super::quota_exceeded(
-            "coordination mailbox quota exceeded",
-            quota,
-            count,
-            limit,
-        ))
-    };
-    if recipient_count >= MAX_SESSION_MESSAGES {
-        return refuse("recipient-messages", recipient_count, MAX_SESSION_MESSAGES);
-    }
-    if recipient_bytes.saturating_add(body_bytes) > MAX_SESSION_BYTES {
-        return refuse(
-            "recipient-bytes",
-            recipient_bytes.saturating_add(body_bytes),
-            MAX_SESSION_BYTES,
-        );
-    }
-    // Mirror the enforced whole-registry cap (`super::MAX_REGISTRY_BYTES`,
-    // 68 MiB) so a send is refused before the persisted registry can exceed it.
-    if registry_bytes.saturating_add(body_bytes) > super::MAX_REGISTRY_BYTES as usize {
-        return refuse(
-            "registry-message-bytes",
-            registry_bytes.saturating_add(body_bytes),
-            super::MAX_REGISTRY_BYTES as usize,
-        );
-    }
-    Ok(())
+    check_pair_rate(registry, sender_session_id, recipient_id, now, now_millis)?;
+    check_capacity(registry, recipient_id, body_bytes, keep_message_id, now)
 }
 
 pub(super) fn counts_toward_quota(message: &StoredMessage, now: i64) -> bool {
-    !matches!(
-        message.state.as_str(),
-        "acknowledged" | "expired" | "deleted"
-    ) && message.expires_at_epoch > now
+    !is_terminal(&message.state) && message.expires_at_epoch > now
 }
 
 pub(super) fn quota_recovery_hint() -> String {
@@ -1812,54 +1729,6 @@ pub(super) fn quota_warning(registry: &Registry, recipient: &str, now: i64) -> O
     }))
 }
 
-fn registry_message_bytes(registry: &Registry) -> usize {
-    registry
-        .messages
-        .iter()
-        .filter(|message| message.state != "deleted")
-        .map(|message| message.body_bytes)
-        .sum()
-}
-
-fn evict_terminal_messages(
-    registry: &mut Registry,
-    body_bytes: usize,
-    keep_message_id: Option<&str>,
-) {
-    let cap = super::MAX_REGISTRY_BYTES as usize;
-    let mut total = registry_message_bytes(registry);
-    let mut terminal: Vec<_> = registry
-        .messages
-        .iter()
-        .filter(|message| {
-            matches!(message.state.as_str(), "acknowledged" | "expired")
-                && Some(message.message_id.as_str()) != keep_message_id
-        })
-        .map(|message| {
-            (
-                message.terminal_at_epoch.unwrap_or(0),
-                message.message_id.clone(),
-                message.body_bytes,
-            )
-        })
-        .collect();
-    terminal.sort();
-    let mut evicted = std::collections::BTreeSet::new();
-    for (_, message_id, bytes) in terminal {
-        if total.saturating_add(body_bytes) <= cap {
-            break;
-        }
-        total = total.saturating_sub(bytes);
-        evicted.insert(message_id);
-    }
-    registry
-        .messages
-        .retain(|message| !evicted.contains(&message.message_id));
-    registry
-        .notifications
-        .retain(|key, _| !evicted.contains(key));
-}
-
 /// History-only maintenance. Completion proofs and live claim/operation state
 /// remain owned by their existing expiry and recovery consumers.
 pub(super) fn maintain_retention(registry: &mut Registry, now: i64) -> bool {
@@ -1868,20 +1737,12 @@ pub(super) fn maintain_retention(registry: &mut Registry, now: i64) -> bool {
     let notification_count = registry.notifications.len();
     let receipt_count = registry.receipts.len();
     for message in &mut registry.messages {
-        if !matches!(
-            message.state.as_str(),
-            "acknowledged" | "expired" | "deleted"
-        ) && message.expires_at_epoch <= now
-        {
+        if !is_terminal(&message.state) && message.expires_at_epoch <= now {
             message.state = "expired".to_string();
             message.revision = message.revision.saturating_add(1);
             message.terminal_at_epoch = Some(now);
             changed = true;
-        } else if matches!(
-            message.state.as_str(),
-            "acknowledged" | "expired" | "deleted"
-        ) && message.terminal_at_epoch.is_none()
-        {
+        } else if is_terminal(&message.state) && message.terminal_at_epoch.is_none() {
             message.terminal_at_epoch = Some(now);
             changed = true;
         }
@@ -1942,12 +1803,7 @@ pub(super) fn compact_terminal_records(registry: &mut Registry) -> bool {
     let mut terminal: Vec<_> = registry
         .messages
         .iter()
-        .filter(|message| {
-            matches!(
-                message.state.as_str(),
-                "acknowledged" | "expired" | "deleted"
-            )
-        })
+        .filter(|message| is_terminal(&message.state))
         .map(|message| {
             (
                 message.terminal_at_epoch.unwrap_or(0),
