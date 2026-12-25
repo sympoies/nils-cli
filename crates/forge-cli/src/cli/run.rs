@@ -13,6 +13,8 @@ pub enum RunCommand {
     Approve(RunApproveArgs),
     /// Cancel a workflow run superseded by a newer PR head, or a stated-reason current-head run.
     Cancel(RunCancelArgs),
+    /// Start one manual job of an existing GitLab pipeline at the expected commit.
+    StartJob(RunStartJobArgs),
 }
 #[derive(Args, Debug)]
 pub struct RunRerunArgs {
@@ -70,4 +72,20 @@ pub struct RunCancelArgs {
     /// Bound receipt reads after the single write; zero performs one receipt probe.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(0..=60))]
     pub receipt_timeout_secs: u64,
+}
+
+#[derive(Args, Debug)]
+#[command(group = clap::ArgGroup::new("selector").required(true).args(["job_name", "job"]))]
+pub struct RunStartJobArgs {
+    /// Existing pipeline id.
+    pub pipeline_id: u64,
+    /// Exact name of the manual job; must match one job of the pipeline.
+    #[arg(long)]
+    pub job_name: Option<String>,
+    /// Id of the manual job; must belong to the pipeline.
+    #[arg(long)]
+    pub job: Option<u64>,
+    /// Exact full commit SHA of the pipeline; required unless `--dry-run` is given.
+    #[arg(long)]
+    pub expected_head: Option<String>,
 }
