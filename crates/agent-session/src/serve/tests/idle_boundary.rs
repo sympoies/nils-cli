@@ -293,14 +293,7 @@ fn claude_fixture(root: &Path) -> (Arc<ServeState>, String, SessionRecord) {
     const CONVERSATION: &str = "fixture-provider-conversation";
     let launch = seed_claude_prompt_session(root, CLAUDE);
     let tmux = guard_tmux(root, CLAUDE);
-    let script = fs::read_to_string(&tmux).unwrap();
-    let old_capture =
-        "print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')";
-    let new_capture = "rows = text.split('\\n')\n    if (root / 'omit-paste-row').exists() and len(rows) > 1: rows.pop(1)\n    def pane(items): return '────────────────────────────\\n❯ ' + items[0] + ''.join('\\n  ' + row for row in items[1:]) + '\\n────────────────────────────'\n    if args.count('capture-pane') == 2:\n        markers = [args[i + 4] for i, value in enumerate(args) if value == 'display-message']\n        assert len(markers) == 3 and markers[0] == markers[1] and markers[2] == '#{cursor_x} #{cursor_y}'\n        target = record['tmux_session'] + ':0.0'\n        assert args == ['capture-pane', '-p', '-e', '-N', '-T', '-J', '-t', target, ';', 'display-message', '-p', '-t', target, markers[0], ';', 'capture-pane', '-p', '-e', '-N', '-T', '-t', target, ';', 'display-message', '-p', '-t', target, markers[0], ';', 'display-message', '-p', '-t', target, '#{cursor_x} #{cursor_y}']\n        logical = [''.join(rows)] if (root / 'soft-wrap').exists() and len(rows) > 1 else rows\n        physical = list(rows)\n        if (root / 'change-first-row').exists() and len(rows) > 1:\n            physical[0] = physical[0].replace('first line', 'other line', 1)\n            (root / 'composer').write_text('\\n'.join(physical))\n        print(pane(logical)); print(markers[0]); print(pane(physical)); print(markers[1]); print(str(2 + len(physical[-1]) + (1 if (root / 'cursor-past-end').exists() else 0)) + ' ' + str(len(physical)))\n        if (root / 'identity-change').exists():\n            record['runtime']['launch_id'] = 'replacement-runtime'\n            (root / 'sessions' / record['id'] / 'session.json').write_text(json.dumps(record))\n    else:\n        print(pane(rows))\n        if 'display-message' in args: print(str(2 + len(rows[-1])) + ' ' + str(len(rows)))";
-    assert!(script.contains(old_capture));
-    let script = script.replace(old_capture, new_capture);
-    let script = script.replace("if args[0] == 'paste-buffer':", "if args[0] == 'if-shell':\n    calls = [json.loads(line) for line in (root / 'transport-calls').read_text().splitlines()]\n    loaded = [call for call in calls if call[0] == 'load-buffer'][-1]\n    buffer = loaded[loaded.index('-b') + 1]\n    target = record['tmux_session'] + ':0.0'\n    assert args == ['if-shell', '-F', '-t', target, '#{bracket_paste_flag}', 'paste-buffer -p -r -d -b ' + buffer + ' -t ' + target + ' ; display-message -p pasted', 'display-message -p unavailable']\n    if (root / 'bracket-disabled').exists(): print('unavailable'); sys.exit(0)\n    if (root / 'transport-failure').exists(): sys.exit(1)\n    (root / 'composer').write_bytes((root / 'buffer').read_bytes())\n    print('pasted'); sys.exit(0)\nif args[0] == 'paste-buffer':");
-    fs::write(&tmux, script).unwrap();
+    fs::write(root.join("exact-rows"), "").unwrap();
     let state = state_for_list(root, tmux, &[CLAUDE]);
     let context = &state.context;
     let mut record = load_session_record(context, CLAUDE).unwrap();
@@ -346,9 +339,14 @@ async fn observe_claude(
 ) -> prompt_receipts::idle_boundary::Boundary {
     let context = &state.context;
     let app = router(state.clone());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // A list read starts no batch while the previous one is still finishing.
+    // A batch keeps its own handle to the observer until it has finished.
+    while Arc::strong_count(&state.reply_observer) > 1 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
     let _ = list(&app).await;
     // Wait for this one batch to publish without starting another observer.
-    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(Some(boundary)) = prompt_receipts::reply_delivery::projection(context, record) {
             return boundary;
