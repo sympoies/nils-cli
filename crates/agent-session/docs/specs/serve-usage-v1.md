@@ -114,6 +114,18 @@ Empty or unknown names return `400 invalid-query` with the allowed values.
   and `window_minutes` derive from it and `resets_at` comes from the CLI. Other labels are dropped, so
   raw agy text never reaches a response. AI credits are never read, projected, or enabled, and reading
   usage starts no paid request.
+
+  Each agy window may also carry two optional string fields, `group` and `group_label`, naming the
+  quota group the window belongs to; both fields are present or both are absent. The two agy quota
+  groups map exactly: the provider's `Gemini Models` group is `group: "gemini"` with
+  `group_label: "Gemini"`, and `Claude and GPT models` is `group: "claude_gpt"` with
+  `group_label: "Claude and GPT"`. Any other non-empty group is `group: "other"` with
+  `group_label: "Other"` and never merges into a known group; `other` can hold more than one unknown
+  group, so `key` can repeat inside it. `key` also repeats across groups: a client identifies a
+  window by `group` and `key` together. Windows without a group omit both fields, as do all Codex and
+  Claude windows. Raw provider group text never reaches a response. An entry's windows are ordered by
+  group — `gemini`, `claude_gpt`, `other`, then windows without a group — and that order is applied
+  before the window list is capped, so an unknown group cannot push out a known one.
 - An agy failure is an explicit unknown state, never an empty window list that reads as 0
   percent. It is per profile: `ok: false`, `stale: true`, `windows: []`, `updated_at: null`, with a fixed
   `error` and `note` and one of these `reason_code` values, chosen from the profile's agy-cli error code:

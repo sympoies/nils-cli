@@ -88,28 +88,24 @@ Linux jobs, and enforce the 85% macOS coverage floor in `test_macos`. A release
 candidate below the floor fails full validation and blocks the release. A failed
 nightly or manual run opens or updates the nightly tracker issue.
 
-## Merge queue build concurrency
+## Merge queue settings
 
-In the active ruleset for `main`, set **Require merge queue → Build concurrency**
-to **1**. Leave **Merge limits** unchanged. [GitHub dispatches merge-group
-checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
-one group at a time with this setting. After saving it, run this command from
-the repository and verify that it returns `1`.
+In the active ruleset for `main`, under **Require merge queue**, set **Status
+check timeout** to **240 minutes** and keep **Build concurrency** at **4** or
+lower. The [gate wait](#time-limits) is sized for these values. Verify them from
+the repository:
 
 ```bash
 gh api repos/{owner}/{repo}/rules/branches/main \
-  --jq '.[] | select(.type == "merge_queue") | .parameters.max_entries_to_build'
+  --jq '.[] | select(.type == "merge_queue") | .parameters
+        | {check_response_timeout_minutes, max_entries_to_build}'
 ```
-
-With three code groups queued, only one requests macOS runners. This bounds
-peak queue demand at two jobs and also serializes Linux builds.
 
 A cancellation with no runner, no steps and a confirmed acquisition error is
 a capacity miss. When only retryable jobs failed, the workflow retries just
-those jobs up to three times. Retries do not extend the [120-minute wait
-for the gate](#time-limits). If the retry budget or deadline expires without
-a passing result, the queue can still eject the entry. Check the retry plan
-and runner availability before requeueing.
+those jobs up to three times. Retries do not extend the gate wait. If the retry
+budget or the wait expires without a passing result, the queue can still eject
+the entry. Check the retry plan and runner availability before requeueing.
 
 Full validation on `main` and on a stable release tag (`vMAJOR.MINOR.PATCH`)
 gets one such retry. A failed test, another tag form or any other ref gets none.
@@ -218,7 +214,8 @@ The two partitions run concurrently across pools. A job waiting
 for an offline self-hosted runner is not cancelled after
 the hosted acquisition window, and `timeout-minutes` does not bound queue time.
 Check that the runners are online before queueing. If they are not, delete the
-variable, cancel the run and queue the group again.
+variable, cancel the run and queue the group again. In a merge group the
+[gate wait](#time-limits) ends such a wait and names the job.
 
 ## Tests-only pull requests
 
@@ -345,6 +342,11 @@ on an existing stable tag. Invocation and rerun identity checks still apply.
 The release runs full validation itself, unless it verifies complete reusable
 evidence from a release-candidate merge group (the `verify_ci` job in
 [workspace-ci-entrypoint-inventory-v1](../specs/workspace-ci-entrypoint-inventory-v1.md)).
+The evidence is a completed merge-group run in which every full-validation job,
+including `gate`, succeeded with its marker, and every other job succeeded or
+was skipped. The one exception is a macOS partition attempt that no runner took
+and whose later retry passed. GitHub concludes such a run as a failure, so the
+jobs decide and the run conclusion does not.
 
 Every validation and build checkout
 pins the caller's immutable `github.sha`; the expected commit input is checked
@@ -557,21 +559,38 @@ older run can overwrite a newer version. After resolving the problem, use
 | Job | Limit |
 | --- | --- |
 | Change detection | 60 minutes |
-| Linux CI validation (`ci.yml`) | 130 minutes |
+| Linux CI validation (`ci.yml`) | 220 minutes |
 | Linux full validation (`full-validation.yml`) | 66 minutes |
 | Linux containment | 25 minutes |
 | Dependency policy | 15 minutes |
-| Full macOS test partition (two run in parallel) | 60 minutes |
+| Full macOS test partition (two run in parallel) | 60 minutes; 90 for partition 1 in a merge group, which also runs Clippy |
 | Full macOS coverage merge and floor | 15 minutes |
 | Coverage report / nightly issue update | 10 minutes each |
 | Final full-validation gate | 5 minutes |
 | Release invocation authorization | 35 minutes |
 
 A merge-group entry runs the required `test` job beside the Linux and the two
-macOS partition jobs. Its last step waits until 120 minutes after the job start
-for the final full-validation gate, so a recovered hosted macOS runner retry
-adds no Linux time. The wait fails closed unless the gate succeeded for the exact
-run attempt and commit.
+macOS partition jobs. Its last step waits for the final full-validation gate, so
+a recovered hosted macOS runner retry adds no Linux time. The wait fails closed
+unless the gate succeeded for the exact run attempt and commit.
+
+Three limits must stay in this order:
+
+| Limit | Minutes | Where |
+| --- | ---: | --- |
+| Gate wait, from the `test` job start | 210 | `ci.yml`, `deadlineMs` |
+| `test` job timeout | 220 | `ci.yml` |
+| Merge queue status check timeout | 240 | [ruleset setting](#merge-queue-settings) |
+
+A queued or running macOS job does not fail the group before the wait ends.
+With no hosted runner, one group needs about 33 minutes on the single
+self-hosted runner, so four groups need about 132 minutes of its time, after
+about 15 minutes of hosted acquisition. The rest is margin for a release
+candidate's instrumented partitions. When the wait does run out, the error
+names the jobs that are still waiting or running and says that no test failed.
+A full-validation job that failed ends the wait at once, because no retry covers
+it. A failure in the runner set-up step alone and a capacity cancellation keep
+the wait open for the retry plan.
 
 Before that change, a release queue entry ran the Linux and the two macOS
 partition jobs in parallel before the required `test` job. In the [v1.40.8 version PR merge-group
@@ -588,8 +607,7 @@ and 36m16s from nextest start through job completion in the
 [v1.47.14 queue run](https://github.com/sympoies/nils-cli/actions/runs/51158762084).
 Both are the slowest of 34 passed jobs from 15 to 22 December 2026.
 The release PR's 60-minute check wait does not cover this job, because it never
-runs on a pull request. The ceiling stays below the 120-minute gate wait and the
-merge queue's 150-minute timeout.
+runs on a pull request. The ceiling stays below the gate wait.
 
 The nextest CI profile terminates an individual test after its configured
 10-minute slow-test bound; job limits also catch hung builds or tool installs.

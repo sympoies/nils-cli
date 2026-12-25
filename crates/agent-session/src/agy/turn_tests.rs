@@ -67,7 +67,7 @@ pub(crate) struct Harness {
     // tmux server stop, then the scoped tempdir they write into is removed.
     pub(crate) tmux: Tmux,
     pub(super) sessions: Mutex<Vec<String>>,
-    pub(super) lock: GlobalStateLock,
+    pub(crate) lock: GlobalStateLock,
     _env: Vec<EnvGuard>,
     _dir: nils_test_support::tempdir::ScopedTempDir,
     pub(crate) root: std::path::PathBuf,
@@ -177,6 +177,9 @@ pub(crate) fn harness_with(provider: &str) -> Harness {
         EnvGuard::remove(&lock, "AGENT_SESSION_BIN"),
         EnvGuard::remove(&lock, "AGENT_RUNTIME_TRUSTED_CLI_ROOT"),
         EnvGuard::remove(&lock, "AGENT_SESSION_AGY_MODEL"),
+        // The renewal wait is minutes in production; tests inject a short
+        // limit so an expired login reaches the end of the wait quickly.
+        EnvGuard::set(&lock, "NILS_AGENT_SESSION_TEST_AGY_RENEWAL_WAIT_MS", "2500"),
     ];
     let context = CliContext {
         state_dir: root.join("state"),
@@ -210,7 +213,7 @@ impl Harness {
     }
 
     /// Switches the scripted provider reads when it receives the prompt.
-    pub(super) fn start_with(&self, id: &str, switches: &[&str]) -> Value {
+    pub(crate) fn start_with(&self, id: &str, switches: &[&str]) -> Value {
         self.launch(id, switches, true)
     }
 

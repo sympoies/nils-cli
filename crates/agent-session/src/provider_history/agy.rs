@@ -118,6 +118,51 @@ pub(crate) fn matching_user_turns(
     }
 }
 
+/// Check that a known, complete agy transcript has not changed since native
+/// dispatch. Receipt settlement requires more than an unchanged count of
+/// projected text, because projection can omit or shorten provider rows.
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct DispatchTranscript {
+    device: u64,
+    inode: u64,
+    bytes: u64,
+    changed: (i64, i64),
+}
+
+impl DispatchTranscript {
+    pub(crate) fn capture(record: &crate::SessionRecord) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+
+        let (id, home) = binding(record)?;
+        let (mut file, bytes) = open_transcript(home, &transcript_path(id)).ok()?;
+        let metadata = file.metadata().ok()?;
+        if bytes != metadata.len() {
+            return None;
+        }
+        if bytes > 0 {
+            let mut tail = [0];
+            file.seek(SeekFrom::End(-1)).ok()?;
+            file.read_exact(&mut tail).ok()?;
+            if tail
+                != *b"
+" || file.metadata().ok()?.len() != bytes
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            bytes,
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+
+    pub(crate) fn is_current(&self, record: &crate::SessionRecord) -> bool {
+        Self::capture(record).as_ref() == Some(self)
+    }
+}
+
 pub(crate) fn latest_model(record: &crate::SessionRecord) -> Option<String> {
     let (id, home) = binding(record)?;
     let (mut file, len) = open_transcript(home, &transcript_path(id)).ok()?;

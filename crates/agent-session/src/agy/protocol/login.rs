@@ -1,13 +1,18 @@
 //! An access-only login is renewed outside agy. The worker keeps the
 //! credential it loaded at startup even after its file has been replaced.
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use jiff::Timestamp;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
-use super::{Capture, FrameReader, Policy, load, provider_unavailable, request};
-use crate::agy::{account, config};
+use super::{
+    Capture, ClearState, FrameReader, Policy, handle_provider_message, invalid_frame, load,
+    provider_frame, provider_unavailable, write_request,
+};
+use crate::agy::turn::OPEN_TOOL_LIMIT;
+use crate::agy::{account, config, old_worker::OldWorker};
 use crate::{CliContext, CliError};
 
 pub(in crate::agy) struct Login<'a> {
@@ -16,6 +21,22 @@ pub(in crate::agy) struct Login<'a> {
     cwd: &'a str,
     model: Option<&'a str>,
     loaded: Timestamp,
+    /// The agy front process, whose children include the worker.
+    front: Option<libc::pid_t>,
+    /// A closed worker that is not proved to have ended. Without its
+    /// processes that proof stays impossible.
+    old: Option<Option<OldWorker>>,
+}
+
+/// Tool calls that a worker still reported while it was being closed.
+pub(super) type LateTools = BTreeSet<String>;
+
+pub(super) fn unsettled() -> CliError {
+    CliError::unavailable(
+        "agy-worker-unsettled",
+        "the replaced agy worker is not proved to have ended",
+        None,
+    )
 }
 
 pub(in crate::agy) fn expired() -> CliError {
@@ -46,10 +67,17 @@ impl<'a> Login<'a> {
                 cwd,
                 model,
                 loaded,
+                front: None,
+                old: None,
             })),
             None if !named => Ok(None),
             _ => Err(expired()),
         }
+    }
+
+    pub(in crate::agy) fn served_by(mut self, front: libc::pid_t) -> Self {
+        self.front = Some(front);
+        self
     }
 
     fn usable_expiry(&self) -> Option<Timestamp> {
@@ -60,7 +88,8 @@ impl<'a> Login<'a> {
         self.usable_expiry().filter(|expiry| *expiry > self.loaded)
     }
 
-    /// Check the binding before external input and report a worker replacement.
+    /// Check the binding before external input. A replaced worker reports its
+    /// late tool calls.
     pub(super) async fn prepare(
         &mut self,
         input: &mut (impl AsyncWrite + Unpin),
@@ -68,18 +97,86 @@ impl<'a> Login<'a> {
         conversation: &str,
         policy: &Policy,
         capture: &Capture,
-    ) -> Result<bool, CliError> {
+        clear_state: &mut ClearState,
+    ) -> Result<Option<LateTools>, CliError> {
         let current = self.usable_expiry().ok_or_else(expired)?;
         if current == self.loaded {
-            return Ok(false);
+            return Ok(None);
         }
-        self.reload(current, input, frames, conversation, policy, capture)
-            .await?;
-        Ok(true)
+        self.reload(
+            current,
+            input,
+            frames,
+            conversation,
+            policy,
+            capture,
+            clear_state,
+        )
+        .await
+        .map(Some)
     }
 
-    /// agy 1.6.2 --process-per-session runs session/load in a new worker
-    /// after session/close. The ACP front process and its binding stay live.
+    /// Load the worker that replaces one whose login expired while it still
+    /// had work. The new login must be strictly newer: agy rejects one before
+    /// its recorded expiry. A refusal leaves the caller's state for the next
+    /// send. Returns the calls that the old worker reported while it was
+    /// closed. `old_ended` must still prove its end.
+    pub(super) async fn replace(
+        &mut self,
+        input: &mut (impl AsyncWrite + Unpin),
+        frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
+        conversation: &str,
+        policy: &Policy,
+        capture: &Capture,
+        clear_state: &mut ClearState,
+    ) -> Result<LateTools, CliError> {
+        // An earlier attempt can have loaded the new worker already.
+        let newer = match self.old {
+            Some(_) => None,
+            None => Some(self.newer_expiry().ok_or_else(expired)?),
+        };
+        // The failed worker may be in the middle of a late update.
+        if !frames.bytes.is_empty() {
+            return Err(unsettled());
+        }
+        let Some(newer) = newer else {
+            return Ok(LateTools::new());
+        };
+        let old = self
+            .front
+            .and_then(OldWorker::capture)
+            .ok_or_else(unsettled)?;
+        let late = self
+            .exchange(
+                newer,
+                input,
+                frames,
+                conversation,
+                policy,
+                capture,
+                clear_state,
+            )
+            .await?;
+        self.old = Some(Some(old));
+        Ok(late)
+    }
+
+    /// Wait for the proof that the replaced worker has ended.
+    pub(super) async fn old_ended(&self) -> Result<(), CliError> {
+        match &self.old {
+            None => Ok(()),
+            Some(Some(old)) if old.settled().await => Ok(()),
+            Some(_) => Err(unsettled()),
+        }
+    }
+
+    pub(super) fn forget_old(&mut self) {
+        self.old = None;
+    }
+
+    /// Replace a worker that reported no open work. Late tool calls show that
+    /// it still had some, so it must first be proved to have ended.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn reload(
         &mut self,
         current: Timestamp,
@@ -88,22 +185,53 @@ impl<'a> Login<'a> {
         conversation: &str,
         policy: &Policy,
         capture: &Capture,
-    ) -> Result<(), CliError> {
+        clear_state: &mut ClearState,
+    ) -> Result<LateTools, CliError> {
+        let old = self.front.and_then(OldWorker::capture);
+        let late = self
+            .exchange(
+                current,
+                input,
+                frames,
+                conversation,
+                policy,
+                capture,
+                clear_state,
+            )
+            .await?;
+        if !late.is_empty() {
+            self.old = Some(old);
+        }
+        Ok(late)
+    }
+
+    /// agy 1.6.2 --process-per-session runs session/load in a new worker
+    /// after session/close. The ACP front process and its binding stay live.
+    #[allow(clippy::too_many_arguments)]
+    async fn exchange(
+        &mut self,
+        current: Timestamp,
+        input: &mut (impl AsyncWrite + Unpin),
+        frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
+        conversation: &str,
+        policy: &Policy,
+        capture: &Capture,
+        clear_state: &mut ClearState,
+    ) -> Result<LateTools, CliError> {
         // A new worker can discover workspace customizations added by
         // earlier turns. Repeat launch admission before closing the old one.
         config::verify(self.context, Path::new(self.cwd), self.home)?;
         if !frames.bytes.is_empty() {
-            return Err(super::invalid_frame());
+            return Err(invalid_frame());
         }
-        tokio::time::timeout(crate::agy::RELOAD_TIMEOUT, async {
-            request(
+        let late = tokio::time::timeout(crate::agy::RELOAD_TIMEOUT, async {
+            let late = close(
                 input,
                 &mut frames.output,
+                conversation,
                 policy,
                 capture,
-                6,
-                "session/close",
-                json!({"sessionId":conversation}),
+                clear_state,
             )
             .await?;
             load(
@@ -114,12 +242,67 @@ impl<'a> Login<'a> {
                 conversation,
                 self.model,
                 capture,
+                clear_state,
             )
-            .await
+            .await?;
+            Ok::<_, CliError>(late)
         })
         .await
         .map_err(|_| provider_unavailable())??;
         self.loaded = current;
-        Ok(())
+        Ok(late)
     }
+}
+
+/// Close the worker. Until its response, tool updates are its own work. After
+/// that, they are the history that session/load replays.
+async fn close(
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncBufRead + Unpin),
+    conversation: &str,
+    policy: &Policy,
+    capture: &Capture,
+    clear_state: &mut ClearState,
+) -> Result<LateTools, CliError> {
+    const REQUEST: u64 = 6;
+    let params = json!({"sessionId":conversation});
+    write_request(input, REQUEST, "session/close", params).await?;
+    let mut late = LateTools::new();
+    loop {
+        let message = provider_frame(output).await?.message;
+        if clear_state.abandons(&message, &[conversation]) {
+            // The late frames of a refused clear are not this worker's.
+            clear_state.handle_late_answer(&message, &[conversation]);
+            continue;
+        }
+        if message.get("method").is_some() {
+            late.extend(tool_update(&message, conversation)?);
+            if late.len() > OPEN_TOOL_LIMIT {
+                return Err(invalid_frame());
+            }
+            handle_provider_message(input, &message, Some(policy), capture).await?;
+        } else if message["id"].as_u64() == Some(REQUEST) && message["result"].is_object() {
+            return Ok(late);
+        } else {
+            return Err(invalid_frame());
+        }
+    }
+}
+
+fn tool_update(message: &Value, conversation: &str) -> Result<Option<String>, CliError> {
+    let params = &message["params"];
+    let update = &params["update"];
+    if message["method"] != "session/update"
+        || !matches!(
+            update["sessionUpdate"].as_str(),
+            Some("tool_call" | "tool_call_update")
+        )
+    {
+        return Ok(None);
+    }
+    update["toolCallId"]
+        .as_str()
+        .filter(|_| params["sessionId"].as_str() == Some(conversation))
+        .map(|id| Some(id.to_string()))
+        .ok_or_else(invalid_frame)
 }

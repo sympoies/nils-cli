@@ -547,6 +547,9 @@ _forge__cli() {
             forge__cli__help__run,rerun)
                 cmd="forge__cli__help__run__rerun"
                 ;;
+            forge__cli__help__run,start-job)
+                cmd="forge__cli__help__run__start__job"
+                ;;
             forge__cli__help__search,completions)
                 cmd="forge__cli__help__search__completions"
                 ;;
@@ -1483,6 +1486,9 @@ _forge__cli() {
             forge__cli__run,rerun)
                 cmd="forge__cli__run__rerun"
                 ;;
+            forge__cli__run,start-job)
+                cmd="forge__cli__run__start__job"
+                ;;
             forge__cli__run__help,approve)
                 cmd="forge__cli__run__help__approve"
                 ;;
@@ -1494,6 +1500,9 @@ _forge__cli() {
                 ;;
             forge__cli__run__help,rerun)
                 cmd="forge__cli__run__help__rerun"
+                ;;
+            forge__cli__run__help,start-job)
+                cmd="forge__cli__run__help__start__job"
                 ;;
             forge__cli__search,completions)
                 cmd="forge__cli__search__completions"
@@ -4253,7 +4262,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__run)
-            opts="rerun approve cancel"
+            opts="rerun approve cancel start-job"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4295,6 +4304,20 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__run__rerun)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__help__run__start__job)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -13127,7 +13150,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__run)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help rerun approve cancel help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help rerun approve cancel start-job help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -13281,7 +13304,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__run__help)
-            opts="rerun approve cancel help"
+            opts="rerun approve cancel start-job help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -13350,6 +13373,20 @@ _forge__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        forge__cli__run__help__start__job)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         forge__cli__run__rerun)
             opts="-h --job --failed-only --expected-head --receipt-timeout-secs --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -13366,6 +13403,60 @@ _forge__cli() {
                     return 0
                     ;;
                 --receipt-timeout-secs)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --remote)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --provider)
+                    COMPREPLY=($(compgen -W "github gitlab local" -- "${cur}"))
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --repo)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__run__start__job)
+            opts="-h --job-name --job --expected-head --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --job-name)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --job)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --expected-head)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

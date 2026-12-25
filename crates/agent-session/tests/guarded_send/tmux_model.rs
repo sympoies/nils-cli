@@ -477,9 +477,10 @@ impl Model {
     }
 
     fn show_environment(&mut self) -> i32 {
-        // Submit and cleanup both batch the three identity checks.
-        let batched = self.has(";");
-        if batched && self.on("paste-completed") && self.on("lose-submit") {
+        // Every stage batches the three values. Only cleanup and the paste
+        // proof keep the caller's locale, which `run_fixture` sets.
+        let submitting = std::env::var_os("LC_ALL").is_some_and(|locale| locale == "C");
+        if !submitting && self.on("paste-completed") && self.on("lose-submit") {
             self.remove("lose-submit");
         }
         let args = self.args.clone();

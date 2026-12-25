@@ -1,0 +1,292 @@
+{
+  "runId": 51158762084,
+  "sha": "75ab92c5a080bfbef90f9c54339c2334c81abaf2",
+  "runConclusion": "failure",
+  "jobs": [
+    {
+      "name": "cargo-deny (advisories + bans)",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000158723,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": []
+    },
+    {
+      "name": "changes",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000158724,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": []
+    },
+    {
+      "name": "Main push status",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": null,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": []
+    },
+    {
+      "name": "test_containment",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000158732,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "steps": []
+    },
+    {
+      "name": "test",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000158729,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "steps": [
+        {
+          "name": "Full validation marker",
+          "status": "completed",
+          "conclusion": "skipped"
+        }
+      ]
+    },
+    {
+      "name": "full_validation / test",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000158734,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "steps": [
+        {
+          "name": "Full validation marker",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "name": "full_validation / cargo-deny (advisories + bans)",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000158730,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": []
+    },
+    {
+      "name": "full_validation / test_containment",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000158731,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "steps": []
+    },
+    {
+      "name": "full_validation / test_macos_partition (1/2)",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "runner_id": 0,
+      "labels": [
+        "macos-15"
+      ],
+      "steps": []
+    },
+    {
+      "name": "full_validation / test_macos_partition (2/2)",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 232,
+      "labels": [
+        "self-hosted",
+        "macOS",
+        "ARM64",
+        "nils-macos"
+      ],
+      "steps": [
+        {
+          "name": "Nextest partition (instrumented)",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "name": "full_validation / Test isolation guard",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": null,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "steps": []
+    },
+    {
+      "name": "full_validation / macos_plain_cache",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": null,
+      "labels": [
+        "macos-15"
+      ],
+      "steps": []
+    },
+    {
+      "name": "full_validation / macos_retry_plan",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000158772,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": []
+    },
+    {
+      "name": "full_validation / test_macos_partition_retry (1/2)",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 233,
+      "labels": [
+        "self-hosted",
+        "macOS",
+        "ARM64",
+        "nils-macos"
+      ],
+      "steps": [
+        {
+          "name": "Nextest partition (instrumented)",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "name": "full_validation / macos_retry_plan2",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": null,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": []
+    },
+    {
+      "name": "full_validation / macos_check",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000158807,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": []
+    },
+    {
+      "name": "full_validation / test_macos_partition_retry2 (${{ matrix.partition }}/2)",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": null,
+      "labels": [
+        "macos-15"
+      ],
+      "steps": []
+    },
+    {
+      "name": "full_validation / macos_retry_plan3",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": null,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": []
+    },
+    {
+      "name": "full_validation / test_macos_partition_retry3 (${{ matrix.partition }}/2)",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": null,
+      "labels": [
+        "self-hosted",
+        "macOS",
+        "ARM64",
+        "nils-macos"
+      ],
+      "steps": []
+    },
+    {
+      "name": "full_validation / test_macos",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000158808,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": [
+        {
+          "name": "Full validation marker",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "name": "full_validation / coverage",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000158809,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": [
+        {
+          "name": "Full validation marker",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "name": "full_validation / gate",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000158810,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": []
+    },
+    {
+      "name": "coverage_badge",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": null,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": []
+    },
+    {
+      "name": "nightly_report",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": null,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": []
+    }
+  ]
+}

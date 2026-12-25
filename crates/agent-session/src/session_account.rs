@@ -264,7 +264,8 @@ fn claude_switch_locked(
             }
         }
     }
-    let reason = claude_idle::blocking_reason(context, &record, tmux_bin, may_restart);
+    let checked_at = jiff::Timestamp::now();
+    let reason = claude_idle::blocking_reason(context, &record, tmux_bin, may_restart, checked_at);
     let idle = crate::claude_account::has_queued_next(&record) && reason.is_none();
     if idle {
         // Prepare the new account before anything is stopped. A refusal
@@ -277,7 +278,7 @@ fn claude_switch_locked(
     record.updated_at = now;
     write_session_record(context, &record)?;
     let (session_incarnation, view) = if idle {
-        claude_idle::restart_locked(context, &mut record, tmux_bin)?
+        claude_idle::restart_locked(context, &mut record, tmux_bin, checked_at)?
     } else {
         (launch_id, crate::claude_account::view_for_record(&record))
     };

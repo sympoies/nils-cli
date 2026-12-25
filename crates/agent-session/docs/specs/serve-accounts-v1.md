@@ -261,6 +261,7 @@ mismatched nickname is `claude-account-broker-invalid-response`.
   (`agent-session.claude-account.v1`: `supported`, `applicable`, `state`
   `bound`/`unbound`/`failed`/`unsupported`, `selected_account`,
   `selection_source`, `revision`, `applied_runtime_id`, optional
+  `unanswered_input: [{kind, delivered_at}]`, optional
   `next: {account, revision, state: "queued" | "failed", blocking_reason?, failure_reason?}`). It is omitted for other
   providers and for applicable Claude sessions without binding state on a daemon
   without a Claude broker. Explicitly inapplicable Claude launches retain the
@@ -289,9 +290,26 @@ mismatched nickname is `claude-account-broker-invalid-response`.
   switch reissued while idle applies synchronously. A stopped session retains the intent for its next
   explicit resume. Queued intents expose a path-free `next.blocking_reason`: `turn_busy`,
   `turn_needs_input`, `turn_starting`, `turn_state_unavailable`, `session_stopped`,
-  `session_status_unknown`, `self_restart_deferred`, or `conversation_switch_unfollowed`. A daemon preflight refusal records the broker's
+  `session_status_unknown`, `self_restart_deferred`, `input_unacknowledged`,
+  `background_tasks_running`, or `conversation_switch_unfollowed`. A daemon preflight refusal records the broker's
   cause code there; a refused stop records its error code. The intent and revision remain queued for
   retry, and nothing relaunches until preflight and verified stop succeed.
+
+  A restart drops work that `waiting` does not show, so two reasons hold an idle switch:
+
+  - `input_unacknowledged`: agent-session delivered input to this runtime and no newer turn has started. It
+    holds for at most 15 seconds after the delivery, because some input never starts a turn. Text typed
+    directly in an attached terminal is not tracked.
+  - `background_tasks_running`: the last completed turn's final Stop reported background tasks
+    (`last_turn.background_tasks_present`). Claude handles a finished task in a later Stop, which clears it. A
+    failed turn, such as one that hit a usage limit, does not hold the switch.
+
+  When the 15 seconds end without a turn, the switch applies and reports the dropped input in
+  `unanswered_input`, both in the switch result and in later account views. The daemon does not send it again.
+  An entry has the input-origin `kind` and the delivery time, never the text. Only input delivered while no turn
+  was open is listed. The list can include input that never starts a turn, such as a local command, a draft
+  left in the composer or a failed delivery. The next launch clears the report; choosing another account
+  after a failed switch keeps it.
 
   Repeated broker or stop refusals retry at most once every 30 seconds for an unchanged intent and
   runtime, with a warning only when the refusal reason changes. A new intent revision, changed turn-state

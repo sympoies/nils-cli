@@ -38,6 +38,7 @@ pub(crate) mod key;
 mod multiline;
 pub(crate) use multiline::{capture_joined, verify_claude_before_enter};
 mod observation;
+use observation::IdentityRead;
 mod ownership;
 mod pasted;
 pub(crate) mod placeholder;
@@ -408,13 +409,17 @@ impl Admission<'_> {
     }
 
     pub(crate) fn identity(&self, stage: &str) -> Result<(), CliError> {
-        self.identity_with(stage, stage == "cleanup")
+        let read = if stage == "cleanup" {
+            IdentityRead::Batch
+        } else {
+            IdentityRead::OrderedBatch
+        };
+        self.identity_with(stage, read)
     }
 
-    /// `batched` reads the three identity values in one tmux invocation. A
-    /// wrapped-paste proof repeats this check at every step, and each extra
+    /// Guarded sends and session lists repeat this check, and each extra
     /// process is a round trip that a loaded host pays for.
-    pub(crate) fn identity_with(&self, stage: &str, batched: bool) -> Result<(), CliError> {
+    fn identity_with(&self, stage: &str, read: IdentityRead) -> Result<(), CliError> {
         let current = load_session_record(self.context, &self.record.id)?;
         if crate::ensure_same_session_identity(self.record, &current).is_err()
             || current
@@ -481,17 +486,17 @@ impl Admission<'_> {
                 )
             })
         };
-        let cleanup_values = if batched {
-            Some(
-                observation::environment(
-                    self.tmux_bin,
-                    &current.tmux_session,
-                    self.timeout(stage)?,
-                )
-                .ok_or_else(unobservable)?,
-            )
-        } else {
-            None
+        let session = &current.tmux_session;
+        let values = match read {
+            IdentityRead::Single => None,
+            IdentityRead::Batch => Some(Vec::from(
+                observation::environment(self.tmux_bin, session, self.timeout(stage)?)
+                    .ok_or_else(unobservable)?,
+            )),
+            IdentityRead::OrderedBatch => Some(
+                observation::leading_identity_values(self.tmux_bin, session, self.timeout(stage)?)
+                    .map_err(|_| unobservable())?,
+            ),
         };
         for (index, (name, expected)) in [
             ("AGENT_SESSION_ID", current.id.as_str()),
@@ -501,16 +506,11 @@ impl Admission<'_> {
         .into_iter()
         .enumerate()
         {
-            let actual = if let Some(values) = &cleanup_values {
-                values[index].clone()
+            let actual = if let Some(values) = &values {
+                values.get(index).cloned().ok_or_else(unobservable)?
             } else {
-                tmux_environment_value(
-                    self.tmux_bin,
-                    &current.tmux_session,
-                    name,
-                    self.timeout(stage)?,
-                )
-                .map_err(|_| unobservable())?
+                tmux_environment_value(self.tmux_bin, session, name, self.timeout(stage)?)
+                    .map_err(|_| unobservable())?
             };
             if actual != expected {
                 return Err(self.refusal(
@@ -550,7 +550,9 @@ impl Admission<'_> {
         if crate::agy::is_ours(self.record) {
             return match crate::agy::readiness(self.context, self.record) {
                 crate::agy::Readiness::Idle => Ok(()),
-                crate::agy::Readiness::Busy => {
+                // The send replaces the worker between admission and its claim.
+                crate::agy::Readiness::NeedsWorker if stage == "admission" => Ok(()),
+                crate::agy::Readiness::Busy | crate::agy::Readiness::NeedsWorker => {
                     Err(self.refusal("send-session-not-idle", "session is working", "idle", stage))
                 }
                 crate::agy::Readiness::Unobservable => Err(self.refusal(

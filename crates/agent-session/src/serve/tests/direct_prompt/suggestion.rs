@@ -8,13 +8,6 @@ const RULE: &str = "────────────────────
 /// A fixture whose idle pane shows `row` after the prompt glyph while the composer is empty.
 fn idle_with(row: &str) -> DirectFixture {
     let fixture = DirectFixture::new("claude");
-    let tmux = fixture.tmp.path().join("guard-tmux");
-    let script = fs::read_to_string(&tmux).unwrap().replacen(
-        "if args[0] == 'capture-pane':\n",
-        "if args[0] == 'capture-pane':\n    if (root / 'ghost').exists() and (root / 'composer').read_text() == '': print((root / 'ghost').read_text()); sys.exit(0)\n",
-        1,
-    );
-    fs::write(&tmux, script).unwrap();
     fs::write(
         fixture.tmp.path().join("ghost"),
         format!("{RULE}\n❯\u{a0}{row}\n{RULE}\n  status"),

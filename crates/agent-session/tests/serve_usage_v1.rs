@@ -438,6 +438,21 @@ fn usage_v1_agy_projects_the_active_profile_without_credits_or_secrets() {
 }
 
 #[test]
+fn usage_v1_agy_keeps_the_quota_group_on_each_window() {
+    let (tmp, stubs) = setup();
+    stubs.answer("agy-usage", &fixture("agy-usage-two-groups.json"), 0);
+    let serve = Serve::spawn(tmp.path(), &stubs, &[]);
+    let since = now_epoch();
+
+    let body = serve.usage("/usage/v1?providers=agy");
+
+    assert_eq!(
+        agy_entries(&body, since),
+        fixture("edge-usage-agy-two-groups.json")
+    );
+}
+
+#[test]
 fn usage_v1_agy_reports_unknown_instead_of_zero_when_logged_out() {
     let (tmp, stubs) = setup();
     stubs.answer("agy-usage", &fixture("agy-usage-logged-out.json"), 1);
@@ -558,6 +573,7 @@ fn usage_v1_agy_fixtures_and_responses_carry_no_secrets() {
     }
     for cli_fixture in [
         "agy-usage-ok.json",
+        "agy-usage-two-groups.json",
         "agy-usage-profiles.json",
         "agy-usage-unmatched-active.json",
         "agy-usage-one-failing.json",

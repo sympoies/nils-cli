@@ -4,25 +4,9 @@ use pretty_assertions::assert_eq;
 
 fn stopping_tmux(dir: &Path, id: &str, stop_after_submit: bool) -> PathBuf {
     let bin = guard_tmux(dir, id);
-    let mut script = fs::read_to_string(&bin).unwrap().replace(
-        "if args[0] == 'capture-pane':",
-        r#"if args[0] == 'has-session':
-    if (root / 'stopped').exists():
-        print("can't find session: $77", file=sys.stderr)
-        sys.exit(1)
-    sys.exit(0)
-if args[0] == 'capture-pane' and (root / 'stopped').exists():
-    sys.exit(1)
-if args[0] == 'capture-pane':"#,
-    );
     if stop_after_submit {
         fs::write(dir.join("stop-after-submit"), "").unwrap();
-        script = script.replace(
-            "(root / 'submitted').write_text((root / 'composer').read_text())",
-            "(root / 'submitted').write_text((root / 'composer').read_text())\n    if (root / 'stop-after-submit').exists(): (root / 'stopped').touch()",
-        );
     }
-    fs::write(&bin, script).unwrap();
     observe_fixture_pane(&bin, &format!("hs-claude-{id}"), 77);
     let wrapper = fs::read_to_string(&bin).unwrap().replacen(
         "#!/bin/sh\n",

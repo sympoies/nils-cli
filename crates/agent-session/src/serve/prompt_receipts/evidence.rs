@@ -2,15 +2,63 @@
 use super::*;
 use crate::provider_prompt::receipt_transcript;
 
+/// The longest prompt whose layout the record keeps; `store::read` caps a file.
+const LAYOUT_CHARS: usize = 4096;
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Claude {
     runtime: String,
     fingerprint: String,
     dispatched_at: i64,
-    turn: activity::PromptTurnBaseline,
+    pub(super) turn: activity::PromptTurnBaseline,
     stranded_attempt: String,
     pub(super) transcript: Option<receipt_transcript::Baseline>,
+    /// Where the prompt has spaces and newlines, with every other character
+    /// masked. Absent for longer prompts and records written without it.
+    pub(super) layout: Option<String>,
+}
+
+fn layout_of(text: &str) -> Option<String> {
+    (text.chars().count() <= LAYOUT_CHARS).then(|| {
+        text.chars()
+            .map(|c| if matches!(c, ' ' | '\n') { c } else { '.' })
+            .collect()
+    })
+}
+
+/// The prompt that drawn composer rows would come from, if every row break
+/// stood for the whitespace recorded at that place. Claude's own breaks and a
+/// person's look the same here, so this never admits a key: it only tells a
+/// wrapped draft that may be the prompt from someone else's.
+pub(super) fn drawn_reading(layout: &str, rendered: &str) -> Option<String> {
+    let layout: Vec<char> = layout.chars().collect();
+    let rows: Vec<&str> = rendered
+        .split('\n')
+        .map(|row| row.trim_end_matches(' '))
+        .collect();
+    let mut reading = String::new();
+    let mut position = 0;
+    for (index, row) in rows.iter().enumerate() {
+        // A blank row belongs to the break before the next written row.
+        if row.is_empty() && index + 1 < rows.len() {
+            continue;
+        }
+        if index > 0 {
+            let hidden = layout
+                .get(position..)?
+                .iter()
+                .take_while(|mark| **mark != '.')
+                .count();
+            let shown = row.len() - row.trim_start_matches(' ').len();
+            let take = hidden.saturating_sub(shown);
+            reading.extend(&layout[position..position + take]);
+            position += take;
+        }
+        reading.push_str(row);
+        position += row.chars().count();
+    }
+    Some(reading)
 }
 
 pub(crate) fn capture_claude(
@@ -37,6 +85,7 @@ pub(crate) fn capture_claude(
         turn: activity::prompt_turn_baseline(context, record),
         stranded_attempt: stranded.attempt_id().to_owned(),
         transcript: receipt_transcript::Baseline::capture(record),
+        layout: layout_of(text),
     };
     let path = store::path(context, &receipt).with_extension("claude");
     if !store::persist_once(&path, &evidence)? {
@@ -62,6 +111,27 @@ impl Claude {
         store::read_json(&store::path(context, receipt).with_extension("claude"))
     }
 
+    pub(super) fn dispatch_time(
+        &self,
+        context: &CliContext,
+        receipt: &Receipt,
+    ) -> Option<jiff::Timestamp> {
+        dispatch_time(context, receipt, "claude", self.dispatched_at)
+    }
+
+    pub(super) fn owned_input(
+        &self,
+        context: &CliContext,
+        record: &SessionRecord,
+        text: &str,
+    ) -> Option<crate::send::stranded::Record> {
+        crate::send::stranded::load(context, record).filter(|stranded| {
+            stranded.active()
+                && stranded.attempt_id() == self.stranded_attempt
+                && stranded.input_sha256 == crate::send_guard::key::input_digest(text)
+        })
+    }
+
     pub(super) fn saw_queue(&self, context: &CliContext, receipt: &Receipt) -> bool {
         let path = store::path(context, receipt).with_extension("claude-queue");
         store::read_json::<String>(&path).as_ref() == Some(&self.fingerprint)
@@ -81,6 +151,20 @@ impl Claude {
             && self.fingerprint == claim.fingerprint
             && self.runtime == runtime_binding(record)
     }
+}
+
+fn dispatch_time(
+    context: &CliContext,
+    receipt: &Receipt,
+    file_extension: &str,
+    recorded_at: i64,
+) -> Option<jiff::Timestamp> {
+    // The immutable evidence file was installed before input reached the
+    // transport. Its mtime retains the fractional part of the dispatch bound.
+    let path = store::path(context, receipt).with_extension(file_extension);
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    let timestamp = jiff::Timestamp::try_from(metadata.modified().ok()?).ok()?;
+    (metadata.is_file() && timestamp.as_second() >= recorded_at).then_some(timestamp)
 }
 
 fn runtime_binding(record: &SessionRecord) -> String {
@@ -124,4 +208,75 @@ pub(super) fn bind_turn(
     let path = root.join(key);
     Ok(store::persist_once(&path, &owner)?
         || store::read_json::<String>(&path).as_ref() == Some(&owner))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Native {
+    runtime: String,
+    fingerprint: String,
+    dispatched_at: i64,
+    pub(super) client_id: Option<String>,
+    pub(super) agy_transcript: Option<crate::provider_history::agy::DispatchTranscript>,
+}
+
+pub(crate) fn capture_native(
+    context: &CliContext,
+    record: &SessionRecord,
+    request_id: &str,
+    client_id: Option<&str>,
+) -> Result<(), CliError> {
+    let Some(runtime) = native_binding(record) else {
+        return Ok(());
+    };
+    let launch = record.runtime.as_ref().ok_or_else(store::evidence_error)?;
+    let receipt = Receipt::unknown(
+        record.id.clone(),
+        launch.launch_id.clone(),
+        request_id.into(),
+    );
+    let claim = store::claim_payload(context, &receipt).ok_or_else(store::evidence_error)?;
+    let evidence = Native {
+        runtime,
+        fingerprint: claim.fingerprint,
+        dispatched_at: jiff::Timestamp::now().as_second(),
+        client_id: client_id.map(str::to_owned),
+        agy_transcript: crate::provider_history::agy::DispatchTranscript::capture(record),
+    };
+    let path = store::path(context, &receipt).with_extension("native-dispatch");
+    if store::persist_once(&path, &evidence)? {
+        Ok(())
+    } else {
+        Err(store::evidence_error())
+    }
+}
+
+impl Native {
+    pub(super) fn dispatch_time(
+        &self,
+        context: &CliContext,
+        receipt: &Receipt,
+    ) -> Option<jiff::Timestamp> {
+        dispatch_time(context, receipt, "native-dispatch", self.dispatched_at)
+    }
+
+    pub(super) fn load(
+        context: &CliContext,
+        receipt: &Receipt,
+        record: &SessionRecord,
+        claim: &store::Payload,
+    ) -> Option<Self> {
+        let evidence: Self =
+            store::read_json(&store::path(context, receipt).with_extension("native-dispatch"))?;
+        (evidence.fingerprint == claim.fingerprint && evidence.runtime == native_binding(record)?)
+            .then_some(evidence)
+    }
+}
+
+fn native_binding(record: &SessionRecord) -> Option<String> {
+    if crate::agy::is_ours(record) {
+        Some(runtime_binding(record))
+    } else {
+        reconcile::identity(record)
+    }
 }
