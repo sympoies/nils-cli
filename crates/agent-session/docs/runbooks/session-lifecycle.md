@@ -384,7 +384,10 @@ dashboard tiles (cheaper than a full attach).
 
 `clear <id> --expect-idle --format json` clears an idle interactive
 conversation in place: Codex uses native `/new` through its managed app-server
-TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
+TUI, Claude Code uses `/clear` plus the paired `agent-hook` clear receipt, and
+agy starts a fresh conversation on the live ACP bridge connection (a second
+`session/new`; runtimes without the `agy_clear_v1` capability refuse as
+`agy-clear-unsupported` until stop and resume with the upgraded runtime).
 
 - It preserves the managed session/runtime identity, records the new exact
   provider resume ID, and resets the turn snapshot.
@@ -399,7 +402,18 @@ TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
   [turn-state contract](../turn-state-contract.md#conversation-transitions).
 - `--timeout` bounds clear confirmation (default 15 seconds). A confirmation
   timeout is not success and must not be blindly retried: inspect the native
-  prompt/dialog and use `rebind <id> --format json`.
+  prompt/dialog and use `rebind <id> --format json`. `rebind` covers Codex
+  and Claude Code only.
+- The agy refusal codes mark different states: `agy-clear-unavailable` means
+  the bridge refused before switching, the record is unchanged and a refused
+  attempt's late frames are dropped, so a retry is safe. The exception is a
+  failed login reload before the switch: it closes input, every retry and
+  send is refused, and the recovery below applies.
+  `agy-clear-unconfirmed` means the bridge may have switched while the record
+  still names the old conversation. A retried `clear` confirms only when the
+  bridge had not switched; a persistent `conversation-state-changed` refusal
+  means it had. Recovery: stop the managed session, then `agent-session
+  resume` it, which loads the recorded conversation.
 
 ## Rebind a stale provider binding
 
@@ -413,6 +427,8 @@ TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
   the same managed session through the upgraded installation first.
 - Claude requires a runtime-bound clear hook receipt and an idle snapshot, and
   the matching `agent-hook` binary on the launch and resume PATH.
+- agy has no rebind path: its in-place identity change happens only through
+  `clear` on the live bridge.
 - Rebinding older proxy process state or selecting among ambiguous unobserved
   threads is unsafe; neither is inferred from transcript order.
 

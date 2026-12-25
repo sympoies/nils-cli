@@ -22,6 +22,7 @@ use crate::activity::agy_turn::{
 };
 use crate::{CliContext, CliError};
 
+use super::clear::{ClearRefusal, Cleared, Conversation};
 use super::protocol;
 use super::send::{Confirmation, SendRefusal};
 
@@ -80,6 +81,8 @@ pub(crate) enum Refusal {
 
 pub(super) type Reply = oneshot::Sender<Result<Outcome, Refusal>>;
 pub(super) type SendReply = oneshot::Sender<Result<Confirmation, SendRefusal>>;
+/// The reply of a clear: the confirmed fresh conversation or its refusal (#4934).
+pub(super) type ClearReply = oneshot::Sender<Result<Cleared, ClearRefusal>>;
 
 struct Active {
     request: u64,
@@ -95,7 +98,8 @@ struct Active {
 }
 
 pub(super) struct Tracker {
-    conversation: String,
+    /// The conversation the bridge serves now; a clear replaces it in place.
+    conversation: Conversation,
     next_request: u64,
     sequence: u64,
     active: Option<Active>,
@@ -118,9 +122,9 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 impl Tracker {
-    pub(super) fn new(conversation: &str, view: SharedView) -> Self {
+    pub(super) fn new(conversation: Conversation, view: SharedView) -> Self {
         let tracker = Self {
-            conversation: conversation.to_string(),
+            conversation,
             next_request: FIRST_PROMPT_REQUEST,
             sequence: 0,
             active: None,
@@ -346,7 +350,10 @@ impl Tracker {
             return None;
         }
         let params = &message["params"];
-        if text(params, "sessionId") != Some(&self.conversation) {
+        // A clear replaces the served conversation; every frame is correlated
+        // with the live value, never a snapshot from an earlier generation.
+        let current = self.conversation.get();
+        if text(params, "sessionId") != Some(current.as_str()) {
             self.close();
             return None;
         }
@@ -537,6 +544,10 @@ pub(super) enum Command {
         reply: SendReply,
         finished: oneshot::Receiver<()>,
     },
+    /// Start a fresh conversation on the live connection (#4934).
+    Clear {
+        reply: ClearReply,
+    },
 }
 
 /// What the bridge loop reports to activity.
@@ -562,7 +573,7 @@ pub(super) fn projector(
     context: CliContext,
     id: String,
     runtime_id: String,
-    conversation: String,
+    conversation: Conversation,
     view: SharedView,
 ) -> Sink<'static> {
     let (send, receive) = std::sync::mpsc::sync_channel::<Report>(PROJECTION_QUEUE);
@@ -585,11 +596,13 @@ pub(super) fn projector(
             };
             let deadline = Instant::now() + PROJECTION_DEADLINE;
             loop {
+                // The live conversation: a clear before an observation lands
+                // projects it against the conversation the bridge now serves.
                 let reported = crate::activity::agy_turn::ingest(
                     &context,
                     &id,
                     &runtime_id,
-                    &conversation,
+                    &conversation.get(),
                     observation.clone(),
                 );
                 if reported.is_ok() {
@@ -697,6 +710,13 @@ impl<'a> Turns<'a> {
             .view
             .lock()
             .is_ok_and(|view| *view == View::NeedsWorker)
+    }
+
+    pub(super) fn closed(&self) -> bool {
+        self.tracker
+            .view
+            .lock()
+            .map_or(true, |view| *view == View::Closed)
     }
 
     pub(super) fn approval_turn(&self) -> Option<u64> {
@@ -818,19 +838,24 @@ mod tests {
     use serde_json::json;
 
     const SESSION: &str = "fixture-session";
+    const NEXT: &str = "f9bff36a-8b35-4a34-8be3-706623580c78";
 
     fn fixture() -> (Tracker, SharedView) {
         let view = Arc::new(Mutex::new(View::Idle));
-        (Tracker::new(SESSION, view.clone()), view)
+        (Tracker::new(Conversation::new(SESSION), view.clone()), view)
     }
 
-    fn update(kind: &str, extra: Value) -> Value {
+    fn update_for(session: &str, kind: &str, extra: Value) -> Value {
         let mut update = json!({"sessionUpdate": kind});
         update
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":update}})
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}})
+    }
+
+    fn update(kind: &str, extra: Value) -> Value {
+        update_for(SESSION, kind, extra)
     }
 
     fn response(id: u64, stop: &str) -> Value {
@@ -942,6 +967,32 @@ mod tests {
         tracker.observe(&update(
             "tool_call",
             json!({"toolCallId":"t2","status":"in_progress"}),
+        ));
+        assert_eq!(*view.lock().unwrap(), View::Closed);
+    }
+
+    #[test]
+    fn a_switched_conversation_correlates_its_frames_and_closes_on_the_old() {
+        // A clear replaces the served conversation mid-bridge: the new
+        // conversation's frames correlate, a late frame for the old one is
+        // unattributable and closes admission (#4934).
+        let (mut tracker, view) = fixture();
+        let conversation = tracker.conversation.clone();
+        let (request, _) = tracker.begin().unwrap();
+        conversation.set(NEXT);
+        tracker.observe(&update_for(
+            NEXT,
+            "agent_message_chunk",
+            json!({"content":{"type":"text","text":"synthetic work"}}),
+        ));
+        assert_eq!(*view.lock().unwrap(), View::Active);
+        let done = tracker.observe(&response(request, "end_turn")).unwrap();
+        assert_eq!(done.kind, TurnEventKind::TurnCompleted);
+        assert_eq!(*view.lock().unwrap(), View::Idle);
+        tracker.observe(&update_for(
+            SESSION,
+            "agent_message_chunk",
+            json!({"content":{"type":"text","text":"late"}}),
         ));
         assert_eq!(*view.lock().unwrap(), View::Closed);
     }
