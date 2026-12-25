@@ -196,6 +196,7 @@ fn import_with(
         notice: |_| None,
         owners,
         capture: "import",
+        batch: None,
         session: None,
         unchanged: Some(home.path().join("unchanged.json")),
         repeated_text: false,

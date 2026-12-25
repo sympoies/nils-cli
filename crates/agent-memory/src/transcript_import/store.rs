@@ -27,6 +27,8 @@ pub struct ImportOptions {
     pub owners: Owners,
     /// The `capture` value of the rows: `import` or `reconcile`.
     pub capture: &'static str,
+    /// The `batch` value of the rows, which names this run.
+    pub batch: Option<String>,
     /// Only the conversations of this session.
     pub session: Option<String>,
     /// Skip a conversation that has not changed since the run that this file
@@ -246,6 +248,7 @@ fn run(
         }
         for mut row in wanted {
             row.capture = options.capture.into();
+            row.batch.clone_from(&options.batch);
             let conversation = row.provider_session_id.as_deref().unwrap_or_default();
             match options.owners.of(source.harness, conversation) {
                 Ownership::Owned(owner) => {
