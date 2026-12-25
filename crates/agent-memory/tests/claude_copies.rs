@@ -96,21 +96,27 @@ fn fork(version: Version, parent: &[Value], session: &str, text: &str) -> Vec<Va
 }
 
 fn fork_with(version: Version, parent: &[Value], session: &str, own: Vec<Value>) -> Vec<Value> {
+    let mut rows = copied(version, parent, session, &own[0]["promptId"]);
+    rows.extend(own);
+    if version < V2_1_354 {
+        for row in &mut rows {
+            row.as_object_mut().unwrap().remove("turnPromptId");
+        }
+    }
+    rows
+}
+
+/// The rows that a fork copies. `first` is the `promptId` of its first own turn.
+fn copied(version: Version, parent: &[Value], session: &str, first: &Value) -> Vec<Value> {
     let mut rows = parent.to_vec();
     for row in &mut rows {
         let ran_by = row["sessionId"].take();
         row["sessionId"] = session.into();
         if version >= V2_1_250 && row["type"] == "user" {
-            row["promptId"] = own[0]["promptId"].clone();
+            row["promptId"] = first.clone();
         }
         if version >= V2_1_330 && row["type"] == "assistant" && row["requestSessionId"].is_null() {
             row["requestSessionId"] = ran_by;
-        }
-    }
-    rows.extend(own);
-    if version < V2_1_354 {
-        for row in &mut rows {
-            row.as_object_mut().unwrap().remove("turnPromptId");
         }
     }
     rows
@@ -512,6 +518,22 @@ fn shell_turn(session: &str, text: &str) -> Vec<Value> {
     ]
 }
 
+/// A prompt with only an image. No row is stored for it.
+fn image_turn(session: &str, text: &str) -> Vec<Value> {
+    let mut rows = turn(session, text);
+    rows[0]["message"]["content"] = json!([{"type":"image","source":{"type":"base64",
+        "media_type":"image/png","data":"AA=="}}]);
+    rows
+}
+
+/// Input that runs a turn, but is no prompt with a text and no slash command.
+fn other_turns(session: &str, text: &str) -> [Vec<Value>; 3] {
+    let mut notification = turn(session, text);
+    notification[0]["message"]["content"] = "<task-notification>done</task-notification>".into();
+    let image = image_turn(session, text);
+    [shell_turn(session, text), notification, image]
+}
+
 /// Imports one transcript, as if the parent of a fork was deleted. Returns its
 /// rows, and the skipped and the stored prompts of its version.
 fn import_alone(rows: &[Value]) -> (Vec<(String, String)>, SkippedPrompts, usize) {
@@ -565,7 +587,8 @@ fn a_copied_prompt_without_an_answer_is_not_stored() {
             assert_eq!(skipped.shared_prompt_id, 3, "{number}");
         }
 
-        for own in [command_turn("fork", "own"), shell_turn("fork", "own")] {
+        let command = [command_turn("fork", "own")];
+        for own in command.into_iter().chain(other_turns("fork", "own")) {
             let fork = written_by(number, &fork_with(version, parent, "fork", own));
             let (rows, skipped, prompts) = import_alone(&fork);
             assert_eq!(rows, stored(&[("fork", "own answer")]), "{number}");
@@ -578,10 +601,8 @@ fn a_copied_prompt_without_an_answer_is_not_stored() {
 #[test]
 fn a_fork_that_starts_with_another_input_stores_only_its_own_turns() {
     let parent = [turn("parent", "one"), turn("parent", "two")].concat();
-    let mut notification = turn("fork", "own");
-    notification[0]["message"]["content"] = "<task-notification>done</task-notification>".into();
     for (version, number) in UNMARKED {
-        for own in [shell_turn("fork", "own"), notification.clone()] {
+        for own in other_turns("fork", "own") {
             let own = [own, turn("fork", "next")].concat();
             let fork = written_by(number, &fork_with(version, &parent, "fork", own));
             let (rows, skipped, prompts) = import_alone(&fork);
@@ -637,6 +658,9 @@ fn a_session_of_a_version_with_signs_keeps_all_its_turns() {
     };
     let mut notification = turn("main", "job");
     notification[0]["message"]["content"] = "<task-notification>done</task-notification>".into();
+    // The result of a tool is not an input, also if it comes with an image.
+    let screenshot = json!([{"type":"tool_result","content":[{"type":"image"}]},
+        {"type":"image"}]);
     let main = [
         turn("main", "one"),
         vec![interrupted("p-one")],
@@ -645,6 +669,8 @@ fn a_session_of_a_version_with_signs_keeps_all_its_turns() {
         command_turn("main", "hello"),
         notification,
         queued_turn("main", "tool"),
+        image_turn("main", "image"),
+        vec![user("shot", "main", "p-image", screenshot)],
         turn("main", "last"),
     ]
     .concat();
@@ -658,6 +684,7 @@ fn a_session_of_a_version_with_signs_keeps_all_its_turns() {
         "tool",
         "tool queued",
         "tool answer",
+        "image answer",
         "last",
         "last answer",
     ];
@@ -772,4 +799,299 @@ fn a_text_stays_held_back_when_only_one_transcript_changed() {
     assert_eq!(run(&two), stored(&[]));
     two.extend(repeated("two", "b", LATE));
     assert_eq!(run(&two), stored(&[("two", "b"), ("two", "b answer")]));
+}
+
+/// The rows of an older version in a session that a later version forks.
+fn unmarked(number: &str, rows: &[Value]) -> Vec<Value> {
+    let mut rows = written_by(number, rows);
+    for row in &mut rows {
+        row.as_object_mut().unwrap().remove("turnPromptId");
+    }
+    rows
+}
+
+/// Claude adds this answer when it continues after a prompt without one.
+fn no_response(session: &str) -> Value {
+    answer(session, "No response requested.")
+}
+
+/// The version of the copied prompt decides whether it can have a mark, not
+/// that of the fork.
+#[test]
+fn a_later_version_does_not_store_the_prompts_of_an_unmarked_parent() {
+    let open = |text: &str| prompt("parent", &format!("p-{text}"), text);
+    let parents = [
+        (2, [turn("parent", "one"), turn("parent", "two")].concat()),
+        (2, [turn("parent", "one"), vec![open("two")]].concat()),
+        (1, vec![open("one")]),
+    ];
+    for (_, number) in UNMARKED {
+        for (count, parent) in &parents {
+            let parent = unmarked(number, parent);
+            for fork_number in ["2.1.336", "2.1.354"] {
+                let own = [
+                    turn("fork", "own"),
+                    command_turn("fork", "own"),
+                    shell_turn("fork", "own"),
+                ];
+                let own = own.into_iter().chain(other_turns("fork", "own"));
+                for (index, own) in own.enumerate() {
+                    for mut continued in [vec![], vec![no_response("fork")]] {
+                        let first = own[0]["promptId"].clone();
+                        let mut fork = copied(V2_1_354, &parent, "fork", &first);
+                        continued.extend(own.clone());
+                        continued.extend(turn("fork", "next"));
+                        fork.extend(written_by(fork_number, &continued));
+                        let (rows, skipped, prompts) = import_alone(&fork);
+                        let mut texts = vec![
+                            ("fork", "own answer"),
+                            ("fork", "next"),
+                            ("fork", "next answer"),
+                        ];
+                        if index == 0 {
+                            // The mark shows that this prompt is an own one.
+                            texts.insert(0, ("fork", "own"));
+                        }
+                        let case = format!("{number} to {fork_number}, {count}, {index}");
+                        assert_eq!(rows, stored(&texts), "{case}");
+                        assert_eq!(prompts, texts.len() - 2, "{case}");
+                        assert_eq!(total(skipped), *count, "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `session_id` is the process that ran the turn. A copy keeps that of the
+/// origin.
+fn ran_by(process: &str, rows: &[Value]) -> Vec<Value> {
+    let mut rows = rows.to_vec();
+    for row in rows.iter_mut().filter(|row| row["type"] == "assistant") {
+        row["session_id"] = process.into();
+    }
+    rows
+}
+
+/// A command that Claude Code runs itself, such as `/model`. It writes no input.
+fn local_command(session: &str, text: &str) -> Vec<Value> {
+    let part = |part: &str, content: &str| {
+        let mut row = row("system", &format!("{text} {part}"), session);
+        row["subtype"] = "local_command".into();
+        row["content"] = content.into();
+        row
+    };
+    vec![
+        part("name", "<command-name>/model</command-name>"),
+        part(
+            "output",
+            "<local-command-stdout>done</local-command-stdout>",
+        ),
+    ]
+}
+
+/// The same, with a row for the model, such as `/context` or `/rename`.
+fn local_command_with_a_note(session: &str, id: &str, text: &str) -> Vec<Value> {
+    let mut note = user(
+        &format!("{text} note"),
+        session,
+        id,
+        "## Context Usage".into(),
+    );
+    note["isMeta"] = true.into();
+    [local_command(session, text), vec![note]].concat()
+}
+
+/// A prompt that Claude Code sends itself at a planned time.
+fn scheduled_turn(session: &str, id: &str, text: &str) -> Vec<Value> {
+    let mut fire = row("system", &format!("{text} fire"), session);
+    fire["subtype"] = "scheduled_task_fire".into();
+    let mut rows = turn(session, text);
+    rows[0]["promptId"] = id.into();
+    rows[0]["turnPromptId"] = id.into();
+    rows[0]["isMeta"] = true.into();
+    rows.insert(0, fire);
+    rows
+}
+
+/// The parents of forks that do not start with an input, and their prompts.
+fn parents_with_a_process() -> [(usize, Vec<Value>); 3] {
+    let open = vec![prompt("parent", "p-open", "open")];
+    let two = [turn("parent", "one"), turn("parent", "two")].concat();
+    let parents = [
+        (1, turn("parent", "one")),
+        (2, two.clone()),
+        (3, [two, open].concat()),
+    ];
+    parents.map(|(count, rows)| (count, ran_by("parent", &rows)))
+}
+
+#[test]
+fn a_fork_that_starts_with_a_local_command_stores_only_its_own_turns() {
+    let next = ran_by("fork", &turn("fork", "next"));
+    for (version, number) in UNMARKED {
+        for (count, parent) in parents_with_a_process() {
+            let parent = unmarked(number, &parent);
+            let starts = [
+                local_command("fork", "own"),
+                local_command_with_a_note("fork", "p-fork", "own"),
+            ];
+            for start in &starts {
+                for own in [start.clone(), [start.clone(), next.clone()].concat()] {
+                    let copies = copied(version, &parent, "fork", &"p-fork".into());
+                    let same = [copies, unmarked(number, &own)].concat();
+                    let copies = copied(V2_1_354, &parent, "fork", &"p-fork".into());
+                    let later = [vec![no_response("fork")], own.clone()].concat();
+                    let later = [copies, written_by("2.1.354", &later)].concat();
+                    for fork in [same, later] {
+                        let (rows, skipped, prompts) = import_alone(&fork);
+                        let with_next = own.len() > start.len();
+                        let texts = [("fork", "next"), ("fork", "next answer")];
+                        let texts = if with_next { &texts[..] } else { &[] };
+                        assert_eq!(rows, stored(texts), "{number} {count}");
+                        assert_eq!(prompts, usize::from(with_next), "{number} {count}");
+                        assert_eq!(total(skipped), count, "{number} {count}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 2.1.354 copies the prompts without a `promptId` when it runs a scheduled
+/// prompt first. 2.1.300 writes that of the scheduled prompt.
+#[test]
+fn a_fork_that_starts_with_a_scheduled_prompt_stores_only_its_own_turns() {
+    let own = [
+        scheduled_turn("fork", "p-fork", "own"),
+        turn("fork", "next"),
+    ];
+    let own = ran_by("fork", &own.concat());
+    for (version, number) in [(V2_1_250, "2.1.300"), (V2_1_354, "2.1.354")] {
+        for (count, parent) in parents_with_a_process() {
+            let id = if version == V2_1_354 {
+                Value::Null
+            } else {
+                "p-fork".into()
+            };
+            let copies = copied(version, &unmarked("2.1.300", &parent), "fork", &id);
+            let mut own = own.clone();
+            if version == V2_1_250 {
+                own = unmarked(number, &own);
+            }
+            let fork = [copies, written_by(number, &own)].concat();
+            let (rows, skipped, prompts) = import_alone(&fork);
+            let texts = [
+                ("fork", "own answer"),
+                ("fork", "next"),
+                ("fork", "next answer"),
+            ];
+            assert_eq!(rows, stored(&texts), "{number} {count}");
+            assert_eq!((prompts, total(skipped)), (1, count), "{number} {count}");
+        }
+    }
+}
+
+/// Such a row is no sign of a fork when the same process ran the turns around it.
+#[test]
+fn a_local_command_does_not_hide_the_turns_of_a_normal_session() {
+    let clear = |id: &str| {
+        let text = "<command-name>/clear</command-name>";
+        let mut row = user("clear", "main", id, text.into());
+        if id.is_empty() {
+            row.as_object_mut().unwrap().remove("promptId");
+        }
+        vec![row]
+    };
+    let one = turn("main", "one");
+    let two = turn("main", "two");
+    let own = [
+        ("main", "one"),
+        ("main", "one answer"),
+        ("main", "two"),
+        ("main", "two answer"),
+    ];
+    let actions = [
+        local_command("main", "a"),
+        local_command_with_a_note("main", "p-a", "a"),
+        scheduled_turn("main", "p-a", "a")[..2].to_vec(),
+    ];
+    for number in ["2.1.250", "2.1.330", "2.1.354"] {
+        for action in &actions {
+            // After `/clear` the process still has the id of the session before.
+            for (start, process) in [
+                (vec![], "main"),
+                (clear(""), "before"),
+                (clear("p-clear"), "before"),
+            ] {
+                let whole = [&start[..], &one, action, &two, action].concat();
+                let ended = [&start[..], &one, action].concat();
+                for (session, own) in [(whole, &own[..]), (ended, &own[..2])] {
+                    let mut session = ran_by(process, &written_by(number, &session));
+                    if number != "2.1.354" {
+                        session = unmarked(number, &session);
+                    }
+                    let (rows, skipped, prompts) = import_alone(&session);
+                    assert_eq!(rows, stored(own), "{number} {process}");
+                    assert_eq!(skipped, SkippedPrompts::default(), "{number} {process}");
+                    assert_eq!(prompts, own.len() / 2, "{number} {process}");
+                }
+            }
+            // `/resume` continues the session in the process of another one.
+            let resumed = [action.clone(), two.clone()].concat();
+            let session = [ran_by("main", &one), ran_by("other", &resumed)].concat();
+            let (rows, skipped, _) = import_alone(&unmarked(number, &session));
+            assert_eq!(rows, stored(&own), "{number}");
+            assert_eq!(skipped, SkippedPrompts::default(), "{number}");
+        }
+    }
+}
+
+/// `claude -p` writes no `session_id`, so this can be a fork too.
+#[test]
+fn a_prompt_before_a_local_command_is_held_back_when_no_process_is_known() {
+    let later = [local_command("main", "a"), turn("main", "two")].concat();
+    let session = [turn("main", "one"), ran_by("main", &later)].concat();
+    let (rows, skipped, prompts) = import_alone(&unmarked("2.1.300", &session));
+    assert_eq!(rows, stored(&[("main", "two"), ("main", "two answer")]));
+    assert_eq!((prompts, skipped.before_first_action), (1, 1));
+}
+
+/// The rows of such a parent are not stored, but they still show a copy.
+#[test]
+fn the_turns_of_an_old_parent_protect_a_fork_without_any_sign() {
+    let parent = written_by("2.1.200", &queued_turn("parent", "one"));
+    let mut same_rows = written_by("2.1.250", &queued_turn("fork", "one"));
+    same_rows.extend(written_by("2.1.250", &turn("fork", "own")));
+    let mut other_ids = same_rows.clone();
+    for row in &mut other_ids {
+        row["uuid"] = format!("other {}", row["uuid"]).into();
+    }
+    let own = stored(&[("fork", "own"), ("fork", "own answer")]);
+    let run = |role: &str, fork: &[Value]| {
+        // The own turn has another time than the copied one.
+        let mut fork = fork.to_vec();
+        for row in fork.iter_mut().rev().take(2) {
+            row["timestamp"] = LATE.into();
+        }
+        let transcripts = [("parent", role, &parent[..]), ("fork", "worker", &fork)];
+        let (rows, report) = import_with(&TempDir::new().unwrap(), &transcripts, |_| {});
+        let counts = report.claude[&VersionRange::From2_1_250];
+        assert_eq!((rows, counts.prompts), (own.clone(), 1), "{role}");
+        (report.same_text_same_time, counts.skipped)
+    };
+    for role in ["builder", "worker", "other"] {
+        let expected = SkippedPrompts {
+            in_two_transcripts: 2,
+            ..Default::default()
+        };
+        assert_eq!(run(role, &same_rows), (0, expected), "{role}");
+    }
+    for role in ["builder", "other"] {
+        let expected = SkippedPrompts {
+            same_text_same_time: 2,
+            ..Default::default()
+        };
+        assert_eq!(run(role, &other_ids), (3, expected), "{role}");
+    }
 }
