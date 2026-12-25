@@ -184,7 +184,7 @@ fn used(record: &SessionRecord) -> CliError {
     )
 }
 
-pub(super) fn check(
+pub(crate) fn check(
     context: &CliContext,
     record: &SessionRecord,
     key: Option<&str>,

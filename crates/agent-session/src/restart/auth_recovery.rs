@@ -1,4 +1,4 @@
-//! Auth recovery never types into a failed provider or sends a continuation.
+//! This restart path never types into a failed provider or sends a continuation.
 use super::*;
 
 pub(crate) struct Fence {

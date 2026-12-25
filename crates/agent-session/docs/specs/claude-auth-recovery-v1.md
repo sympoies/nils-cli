@@ -35,6 +35,10 @@ it does not end the main turn and is ignored: a subagent-only authentication
 failure neither opens an incident nor quarantines the session. The main thread
 never carries `agent_id`.
 
+The recovery controller's own message under
+[Continuation beside background work](#continuation-beside-background-work) is
+the only prompt that passes quarantine. No other input path can construct it.
+
 Quarantine does not replay or cancel provider tool effects. A later successful
 provider turn can settle an incident through the existing health observation.
 An incident belonging to a replaced runtime does not quarantine an unrelated
@@ -267,7 +271,8 @@ The daemon observes complete, newer publications on the existing 15-second
 incident loop. The normal 30-second publication window and the 120-second
 window for exact OAuth revocation still gate eligibility for policy-controlled
 account failover. A session that remains quarantined on the same account
-continues observing newer publications after that window.
+continues observing newer publications after that window, and after a
+`capability_missing` refusal, also when failover already ended.
 
 For each affected session and generation, the daemon materializes the bound
 account and invokes the matching `claude-cli diag rate-limits --format json`
@@ -298,6 +303,38 @@ refusal has a fixed, credential-free reason. The board's
 generation and counts verified, restarted, deferred, and still-failing
 sessions. A restarted session appears under its replacement incarnation.
 No provider body, token, or configuration path enters these projections.
+
+## Continuation beside background work
+
+A background shell task can outlast the failed turn by hours. Claude Code then
+reports `status: shell`, and a restart would end the task. When the restart is
+deferred only for this, the receipt keeps the state `deferred_until_idle` with
+the separate reason `background_work`; a running turn keeps `working`.
+Lifecycle commands that wait for idle still report background work as `working`.
+
+The controller then sends the fixed auto-resume continuation once to the running
+process. All of these must hold:
+
+- The newer publication passed provider verification and is still current.
+- The runtime, conversation and account are those of the failed turn.
+- No turn, provider event, tool call or permission prompt is open.
+- The native report is `shell` before and after the composer check, and the
+  composer is empty.
+- The runtime's native notice module is attached. The controller never types
+  this message into the terminal. Without the module it only waits.
+
+The message uses a durable send key made of the runtime and the publication
+snapshot. The key is claimed before the send, so a crash before the receipt is
+saved cannot send twice, and one publication continues a runtime only once.
+`same_account_recovery.continuation` records `submitted`, or `unknown` when a
+claimed send has no confirmed outcome. Either value ends the incident's right to
+another continuation. A refusal before the claim sends nothing and records
+nothing; a later tick may try again.
+
+The continuation proves nothing about health and does not lift quarantine. A
+healthy turn ends the receipt as `recovered_in_place`. A second authentication
+failure leaves the session on the path above: it waits for idle, then takes the
+guarded restart.
 
 ## Publication prerequisite
 
@@ -386,6 +423,6 @@ the provider's exit wrapper.
 `state: "unknown"`; a larger count explicitly indicates omitted selectors.
 Tool arguments, targets, execution capabilities and outcomes are excluded.
 `untracked_effects: "unknown"` covers provider effects without registered
-leases, and `replayed: false` records that the controller sent no continuation
-prompt and replayed no tool request. Existing lease retirement records them as
+leases, and `replayed: false` records that the controller replayed no
+interrupted prompt or tool request. Existing lease retirement records them as
 abandoned without claiming their external effects failed or completed.

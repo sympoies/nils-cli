@@ -48,6 +48,9 @@ pub(crate) enum WaitingFor {
 pub(crate) enum AgentState {
     Idle,
     Busy,
+    /// The turn ended and only a background shell task still runs. Every
+    /// reader that asks for idle treats it as busy.
+    BackgroundWork,
     Waiting(WaitingFor),
 }
 
@@ -119,9 +122,9 @@ fn entry_state(entry: &serde_json::Map<String, Value>) -> Result<AgentState, Una
             Some("waiting") => Ok(waiting()),
             // `shell` (observed on Claude Code 2.1.330): the turn has ended
             // but a background shell task is still running. The provider's
-            // own listing reports this state as `busy`; keep it busy so
-            // running background work is never treated as a settled turn.
-            Some("shell") => Ok(AgentState::Busy),
+            // own listing reports this state as `busy`; it stays distinct from
+            // idle so running background work is never treated as settled.
+            Some("shell") => Ok(AgentState::BackgroundWork),
             _ => Err(Unavailable::UnknownState),
         },
     }
@@ -139,7 +142,13 @@ pub(super) fn parse(output: &[u8]) -> Result<Snapshot, Unavailable> {
         let state = entry_state(entry);
         // Two entries for one id may only agree; the list order decides nothing.
         let state = match sessions.get(session_id) {
-            Some(previous) if *previous != state => Err(Unavailable::ConflictingEntries),
+            Some(previous) if *previous != state => match (previous, state) {
+                (
+                    Ok(AgentState::Busy | AgentState::BackgroundWork),
+                    Ok(AgentState::Busy | AgentState::BackgroundWork),
+                ) => Ok(AgentState::Busy),
+                _ => Err(Unavailable::ConflictingEntries),
+            },
             _ => state,
         };
         sessions.insert(session_id.to_string(), state);
@@ -272,7 +281,7 @@ fn target_for(record: &SessionRecord) -> Result<(&str, PathBuf, Option<PathBuf>)
 
 pub(super) fn observation(state: AgentState, phase: &TurnPhase) -> ShadowObservationView {
     let (projection, rule_id) = match state {
-        AgentState::Busy => ("working", "claude_agents_busy"),
+        AgentState::Busy | AgentState::BackgroundWork => ("working", "claude_agents_busy"),
         AgentState::Idle => ("waiting", "claude_agents_idle"),
         AgentState::Waiting(WaitingFor::PermissionPrompt) => {
             ("needs_input", "claude_agents_waiting_permission_prompt")
