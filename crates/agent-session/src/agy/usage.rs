@@ -9,7 +9,7 @@
 //! fields stay the explicit unknown, never sentinel values.
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,7 +49,7 @@ impl Snapshot {
 pub(crate) struct Capture {
     context: CliContext,
     id: String,
-    conversation: OnceLock<String>,
+    conversation: Mutex<Option<String>>,
 }
 
 impl Capture {
@@ -57,22 +57,23 @@ impl Capture {
         Self {
             context: context.clone(),
             id: id.into(),
-            conversation: OnceLock::new(),
+            conversation: Mutex::new(None),
         }
     }
 
-    /// Bind capture to the conversation whose frames it accepts, once per
-    /// bridge: the validated `session/new` response for a fresh session, or
-    /// the recorded conversation on resume.
+    /// Bind capture to the conversation whose frames it accepts. The launch
+    /// binding is the validated `session/new` response for a fresh session or
+    /// the recorded conversation on resume; an in-place clear re-arms capture
+    /// with the fresh conversation and the latest binding wins (#4934).
     pub(crate) fn arm(&self, conversation: &str) {
-        let _ = self.conversation.set(conversation.into());
+        *self.locked() = Some(conversation.into());
     }
 
     /// Observe one provider message. Only a bounded `usage_update` for the
     /// armed conversation is written; every other frame, and any write
     /// failure, is ignored without affecting the session.
     pub(crate) fn observe(&self, message: &Value) {
-        let Some(conversation) = self.conversation.get() else {
+        let Some(conversation) = self.locked().clone() else {
             return;
         };
         let params = &message["params"];
@@ -101,6 +102,14 @@ impl Capture {
             return;
         };
         let _ = crate::write_private_file(&snapshot_path(&self.context, &self.id), &bytes);
+    }
+
+    /// The binding cell, recovering from a panicked writer: capture is
+    /// best-effort display data and must never take the bridge down.
+    fn locked(&self) -> MutexGuard<'_, Option<String>> {
+        self.conversation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
