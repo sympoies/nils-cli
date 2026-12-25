@@ -876,7 +876,7 @@ fn guarded(
         if let Some(text) = literal
             && !args.keys.is_empty()
         {
-            observed_paste = admission.settle_paste(text, &mut owned_placeholder);
+            observed_paste = admission.settle_paste(text, &mut owned_placeholder)?;
         }
         let submits_prompt = literal.is_some() && args.keys == [SpecialKey::Enter];
         if submits_prompt {
@@ -887,9 +887,14 @@ fn guarded(
                 send_submit::probe(text)
             };
             let physical_before_enter = RefCell::new(None::<String>);
+            let conflict_seen = Cell::new(false);
             let mut press_enter = || {
                 manual_input.arm(context, &record)?;
                 let verified = if args.guards.claude_structured_prompt {
+                    // Also refuses a retry after any poll showed other input.
+                    if conflict_seen.get() {
+                        return Err(admission.composer_conflict("submit"));
+                    }
                     let verified = admission.verify_claude_submit(
                         text,
                         physical_before_enter.borrow().as_deref(),
@@ -929,6 +934,12 @@ fn guarded(
                             capture_visible_pane_with_timeout(tmux_bin, &target, timeout)
                         };
                         if args.guards.claude_structured_prompt {
+                            if pane
+                                .as_deref()
+                                .is_some_and(|pane| send_guard::readable_conflict(pane, text))
+                            {
+                                conflict_seen.set(true);
+                            }
                             *physical_before_enter.borrow_mut() = pane.clone();
                         }
                         if observations > 0

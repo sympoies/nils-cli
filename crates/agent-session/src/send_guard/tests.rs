@@ -62,6 +62,59 @@ fn malformed_composer_and_expired_budget_report_distinct_stages() {
     assert_eq!(error.details().unwrap()["guard"], "observation");
 }
 
+#[test]
+fn a_changed_composer_read_is_refused_as_a_mismatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let tmux = temp.path().join("tmux");
+    // One changed composer, both as a single read and as the paired read.
+    fs::write(
+        &tmux,
+        "#!/bin/sh\n\
+         pane() { printf '────────────────────\\n❯ other line\\n  second line\\n────────────────────\\n'; }\n\
+         for arg; do case \"$arg\" in nils-multiline-*) marker=$arg;; esac; done\n\
+         pane\n\
+         [ -z \"$marker\" ] && exit 0\n\
+         printf '%s\\n' \"$marker\"; pane; printf '%s\\n2 2\\n' \"$marker\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
+    let record: SessionRecord = serde_json::from_value(json!({
+        "schema_version": "agent-session.session.v1", "id": "fixture", "agent": "claude",
+        "mode": "interactive", "title": null, "cwd": "/", "tmux_session": "fixture",
+        "prompt_file": null, "log_file": null, "created_at": "", "updated_at": ""
+    }))
+    .unwrap();
+    let context = CliContext {
+        state_dir: temp.path().to_path_buf(),
+        host: None,
+    };
+    let args = GuardArgs {
+        require_empty_composer: true,
+        claude_structured_prompt: true,
+        expected_idle_ready_boundary: Some("boundary".to_string()),
+        ..GuardArgs::default()
+    };
+    let admission = Admission {
+        stopped_idle: &Default::default(),
+        context: &context,
+        record: &record,
+        args: &args,
+        tmux_bin: &tmux,
+        verify_composer: true,
+        deadline: Instant::now() + Duration::from_secs(60),
+    };
+    let pasted = "first line\nsecond line";
+    for error in [
+        admission.settle_paste(pasted, &mut None).unwrap_err(),
+        admission
+            .observe_composer("fixture:0.0", Some(pasted), "submit", true, false)
+            .unwrap_err(),
+    ] {
+        assert_eq!(error.code(), "send-composer-mismatch");
+        assert_eq!(error.details().unwrap()["stage"], "submit");
+    }
+}
+
 mod identity_reads;
 mod stopped_idle;
 

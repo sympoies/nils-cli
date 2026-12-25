@@ -62,7 +62,7 @@ pub(crate) fn verify_claude_before_enter(
         !input.is_empty()
             && !composer_holds("claude", input, pasted)
             && if input.contains('\n') {
-                !could_be_drawn_wrap(input, pasted)
+                after_drawn_rows(input, pasted) != Some("")
             } else {
                 !composer_holds("claude", input, pasted.trim_end_matches(['\r', '\n']))
             }
@@ -102,21 +102,51 @@ fn composer_input(pane: &str) -> Option<(String, bool)> {
     }
 }
 
-fn could_be_drawn_wrap(input: &str, pasted: &str) -> bool {
-    // Only a rendered row boundary can obscure whitespace. Preserve the
-    // characters inside each visible row, including spaces between words.
+/// The text of `pasted` that the visible rows of `input` do not reach yet, or
+/// `None` when a row does not match. Only a rendered row boundary can obscure
+/// whitespace, so the characters inside each row, including spaces between
+/// words, must match.
+fn after_drawn_rows<'a>(input: &str, pasted: &'a str) -> Option<&'a str> {
     let mut remaining = pasted;
     for (index, row) in input.split('\n').enumerate() {
         let row = if index == 0 { row } else { row.trim_start() };
-        let Some(suffix) = remaining.strip_prefix(row.trim_end()) else {
-            return false;
-        };
-        remaining = suffix.trim_start();
+        remaining = remaining.strip_prefix(row.trim_end())?.trim_start();
     }
-    remaining.is_empty()
+    Some(remaining)
+}
+
+/// Whether one read before Enter shows a confirmation control or input other
+/// than the pasted prompt. Such a read ends the send, whatever later reads
+/// show. An empty composer, a paste that is still arriving and a drawn wrap do
+/// not. A lone paste marker is left to its ownership proof.
+pub(crate) fn readable_conflict(pane: &str, pasted: &str) -> bool {
+    use send_submit::{
+        claude_composer_has_dialog, claude_paste_placeholder, composer_holds,
+        has_claude_paste_placeholder,
+    };
+
+    if claude_composer_has_dialog(pane) {
+        return true;
+    }
+    if has_claude_paste_placeholder(pane) {
+        // A marker beside other input is never the pasted prompt.
+        return claude_paste_placeholder(pane).is_none();
+    }
+    composer_input(pane).is_some_and(|(input, _)| {
+        !composer_holds("claude", &input, pasted) && after_drawn_rows(&input, pasted).is_none()
+    })
 }
 
 impl crate::send_guard::Admission<'_> {
+    pub(crate) fn composer_conflict(&self, stage: &str) -> CliError {
+        self.refusal(
+            "send-composer-mismatch",
+            "Claude composer does not match the pasted prompt",
+            "composer",
+            stage,
+        )
+    }
+
     pub(crate) fn verify_claude_submit(
         &self,
         pasted: &str,
@@ -172,4 +202,30 @@ fn ambiguous_paragraph_can_veto_but_never_authorize_a_retry() {
     assert!(!verify("first\n\nsecond  line", true).unwrap());
     assert!(verify("first\n\nsecond  line", false).is_err());
     assert!(verify("first\n\nsecond line", true).is_err());
+}
+
+#[test]
+fn only_other_input_is_a_readable_conflict() {
+    let pane = |rows: &str| format!("────────────────────\n❯ {rows}\n────────────────────\n");
+    let pasted = "first line\nsecond line";
+    for rows in [
+        "",
+        "first li",
+        "first line\n  sec",
+        "first line\n  second line",
+        "first\n  line\n  second line",
+        "first\n  line\n  sec",
+        "[Pasted text #1 +2 lines]",
+    ] {
+        assert!(!readable_conflict(&pane(rows), pasted), "{rows:?}");
+    }
+    for rows in [
+        "other line\n  second line",
+        "first line\n  second line added",
+        "[Pasted text #1 +2 lines] added",
+    ] {
+        assert!(readable_conflict(&pane(rows), pasted), "{rows:?}");
+    }
+    let dialog = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n";
+    assert!(readable_conflict(dialog, pasted));
 }

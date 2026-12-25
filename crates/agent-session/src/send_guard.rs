@@ -36,7 +36,7 @@ pub(crate) use composer::require_empty_composer;
 pub(crate) use composer::require_empty_composer_within;
 pub(crate) mod key;
 mod multiline;
-pub(crate) use multiline::{capture_joined, verify_claude_before_enter};
+pub(crate) use multiline::{capture_joined, readable_conflict, verify_claude_before_enter};
 mod observation;
 use observation::IdentityRead;
 mod ownership;
@@ -284,11 +284,19 @@ impl Admission<'_> {
                         && self.args.expected_idle_ready_boundary.is_some()
                         && pasted_text.is_some_and(|text| text.contains('\n'))));
             let mut paste_landing = false;
+            let mut conflict = false;
             let input = if join_wrapped && !self.args.notice_envelope {
                 multiline::capture(self.tmux_bin, target, timeout).and_then(
                     |(logical, physical, cursor)| {
                         reason = send_submit::Unobserved::PasteNotVerified;
                         let expected = pasted_text?;
+                        if [&logical, &physical]
+                            .into_iter()
+                            .any(|pane| readable_conflict(pane, expected))
+                        {
+                            conflict = true;
+                            return None;
+                        }
                         let logical_input =
                             observation.pasted_composer_input(&logical, Some(expected), stage)?;
                         let physical_input =
@@ -378,6 +386,10 @@ impl Admission<'_> {
                     input
                 })
             };
+            // A readable conflict is terminal; only unreadable panes are retried.
+            if conflict {
+                return Err(self.composer_conflict(stage));
+            }
             if paste_landing {
                 retry_until = Some(self.deadline);
                 self.idle(stage)?;

@@ -132,6 +132,7 @@ pub(crate) fn submit_after_empty(
     let mut attempted = false;
     let unobserved_enter = Cell::new(false);
     let changed = Cell::new(false);
+    let conflict_seen = Cell::new(false);
     let result = send_submit::submit_and_confirm(
         "claude",
         &probe,
@@ -153,6 +154,12 @@ pub(crate) fn submit_after_empty(
                 }
             }
             if structured_text {
+                if pane
+                    .as_deref()
+                    .is_some_and(|pane| super::readable_conflict(pane, text))
+                {
+                    conflict_seen.set(true);
+                }
                 *physical.borrow_mut() = pane.clone();
             }
             pane
@@ -166,6 +173,14 @@ pub(crate) fn submit_after_empty(
         },
         || {
             if structured_text {
+                // Also refuses a retry after any poll showed other input.
+                if conflict_seen.get() {
+                    return Err(CliError::runtime(
+                        "send-composer-mismatch",
+                        "Claude composer does not match the pasted prompt",
+                        None,
+                    ));
+                }
                 let joined = super::capture_joined(tmux, &target, navigation.remaining());
                 let verified = super::verify_claude_before_enter(
                     joined.as_deref(),

@@ -435,6 +435,10 @@ impl Terminal {
         let multiline = rows.len() > 1;
         let captures = self.args.iter().filter(|arg| *arg == "capture-pane");
         if captures.count() != 2 {
+            // The single joined read that precedes Enter.
+            if self.on("fail-joined-read") && self.has("-J") {
+                return 1;
+            }
             self.line(pane(&rows));
             if self.has("display-message") {
                 let column = 2 + char_len(rows.last().unwrap());
