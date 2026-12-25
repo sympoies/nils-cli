@@ -1,9 +1,28 @@
 #!/bin/sh
 # Fake ssh for the crew path: -F <config> -T [-n] -- <alias> <command>.
-# Every invocation records itself under $FAKE_SSH_CAPTURE so a test can prove
-# whether ssh started and what it was given.
+# Every login records itself under $FAKE_SSH_CAPTURE so a test can prove
+# whether ssh started and what it was given. `-T -G -- <alias>` prints the
+# local settings in $FAKE_SSH_LOCAL/<alias>, or OpenSSH's defaults without one.
 set -eu
 cap=$FAKE_SSH_CAPTURE
+
+if [ "$2" = -G ]; then
+  printf '%s\0' "$@" > "$cap/local-argv"
+  env | grep '^REMOTE_CLI_CREW_' > "$cap/local-env" || true
+  cat > "$cap/local-stdin"
+  if [ -f "$FAKE_SSH_LOCAL/$4" ]; then
+    cat "$FAKE_SSH_LOCAL/$4"
+  else
+    printf '%s\n' "host $4" 'user local-user' 'identitiesonly no' \
+      'identityfile ~/.ssh/id_rsa' 'identityfile ~/.ssh/id_ed25519'
+  fi
+  case "${FAKE_SSH_LOCAL_MODE:-}" in
+    hang) exec /bin/sleep 30 ;;
+    fail) exit 255 ;;
+  esac
+  exit 0
+fi
+
 : > "$cap/started"
 printf '%s\0' "$@" > "$cap/argv"
 
@@ -32,6 +51,18 @@ shift
 # What OpenSSH prints for a missing identity file: the expanded path.
 if [ "${FAKE_SSH_MODE:-}" = identity ]; then
   printf 'Warning: Identity file %s not accessible\n' "${REMOTE_CLI_CREW_URL:-}" >&2
+  exit 255
+fi
+
+# What OpenSSH prints for each configured key it cannot find, with `~/`
+# expanded to the home directory of the passwd entry.
+if [ "${FAKE_SSH_MODE:-}" = missing-keys ]; then
+  eval "home=~$(id -un)"
+  sed -n 's/^ *IdentityFile "\(.*\)"$/\1/p' "$cfg" | while IFS= read -r key; do
+    printf 'configured: %s\n' "$key" >&2
+    case $key in "~/"*) key=$home/${key#??} ;; esac
+    printf 'no such identity: %s: No such file or directory\n' "$key" >&2
+  done
   exit 255
 fi
 
