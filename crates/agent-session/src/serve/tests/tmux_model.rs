@@ -439,6 +439,16 @@ impl Terminal {
             if self.on("fail-joined-read") && self.has("-J") {
                 return 1;
             }
+            // `change-wrapped-row`: once a plain read followed the paste, a
+            // styled read shows a one-line prompt wrapped, its first row edited.
+            if self.on("change-wrapped-row") && !text.is_empty() {
+                if !self.has("-e") {
+                    self.set("plain-read", "");
+                } else if self.on("plain-read") {
+                    let (head, tail) = text.split_at(text.find(" and ").unwrap() + 4);
+                    rows = vec![head.replacen("first", "other", 1), tail.trim().to_owned()];
+                }
+            }
             self.line(pane(&rows));
             if self.has("display-message") {
                 let column = 2 + char_len(rows.last().unwrap());

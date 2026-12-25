@@ -8,13 +8,14 @@
 
 ### Why / context
 
-- The settle read and the idle-boundary multi-line read could see changed input
-  and then forget it, so a later failed pane read let Enter through
+- Several guard reads could see changed input and then forget it, so a later
+  failed pane read let Enter through: the settle read, both idle-boundary reads
+  and the reads that prove a wrapped paste
+- Every read now records a conflict on the send, and every Enter checks it
 
 ### Evidence
 
-- Three tests failed on the previous code because Enter was sent, and pass with
-  the fix
+- Deterministic tests for each path failed before the fix and pass with it
 
 ### Links
 

@@ -1,5 +1,5 @@
 //! Observe the paste before a later edit can be mistaken for its suffix.
-use super::{Admission, capture_styled, readable_conflict};
+use super::{Admission, capture_styled};
 use crate::{CliError, POST_PASTE_KEY_SETTLE_DELAY, send_submit};
 use std::{
     thread,
@@ -29,20 +29,17 @@ impl Admission<'_> {
             let Some(timeout) = self.timeout("submit").ok() else {
                 break;
             };
-            let mut conflict = false;
             let input = capture_styled(
                 self.tmux_bin,
                 &target,
                 timeout.min(until.saturating_duration_since(Instant::now())),
             )
             .and_then(|pane| {
-                conflict = self.args.claude_structured_prompt && readable_conflict(&pane, text);
+                self.note_read(&pane, text);
                 *placeholder = send_submit::claude_paste_placeholder(&pane);
                 send_submit::cleanup_composer_input(&self.record.agent, &pane, Some(text))
             });
-            if conflict {
-                return Err(self.composer_conflict("submit"));
-            }
+            self.refuse_seen_conflict("submit")?;
             if placeholder.is_some() {
                 break;
             }

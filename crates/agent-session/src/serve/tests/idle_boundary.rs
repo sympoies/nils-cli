@@ -827,6 +827,25 @@ async fn idle_boundary_claude_multiline_seen_change_outlives_a_failed_last_read(
     assert_eq!(status, StatusCode::CONFLICT, "{response}");
 }
 
+#[tokio::test]
+async fn idle_boundary_claude_wrapped_line_seen_change_outlives_a_failed_last_read() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = temp.path();
+    let _budget = host_load_budget(root);
+    let (state, launch, record) = claude_fixture(root);
+    let available = observe_claude(&state, &record).await;
+    let app = router(state);
+    fs::write(root.join("change-wrapped-row"), "").unwrap();
+    fs::write(root.join("fail-joined-read"), "").unwrap();
+    let uri = format!("/sessions/{CLAUDE}/prompt/v2");
+    let mut body = request(&launch, "wrapped-change", &json!(available.token));
+    body["text"] = json!("first words of the prompt and second words of the prompt");
+    let (status, response) = call(app, post_json(&uri, Some(TOKEN), body)).await;
+    assert!(!root.join("enter-count").exists(), "{response}");
+    assert!(!root.join("submitted").exists());
+    assert_eq!(status, StatusCode::CONFLICT, "{response}");
+}
+
 async fn multiline_never_submits(flag: &str, key: &str, text: &str) -> Value {
     let temp = tempfile::TempDir::new().unwrap();
     let root = temp.path();

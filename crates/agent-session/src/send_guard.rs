@@ -52,6 +52,10 @@ pub struct GuardArgs {
     /// Structured Claude prompt with an empty composer admitted before paste.
     #[arg(skip)]
     pub(crate) claude_structured_prompt: bool,
+    /// A read of this structured send showed a composer conflict. No later
+    /// Enter is sent, whatever later reads show.
+    #[arg(skip)]
+    pub(crate) composer_conflict: std::cell::Cell<bool>,
     /// Structured prompt claim whose dispatch evidence is captured before paste.
     #[arg(skip)]
     pub(crate) receipt_request_id: Option<String>,
@@ -284,7 +288,6 @@ impl Admission<'_> {
                         && self.args.expected_idle_ready_boundary.is_some()
                         && pasted_text.is_some_and(|text| text.contains('\n'))));
             let mut paste_landing = false;
-            let mut conflict = false;
             let input = if join_wrapped && !self.args.notice_envelope {
                 multiline::capture(self.tmux_bin, target, timeout).and_then(
                     |(logical, physical, cursor)| {
@@ -292,9 +295,8 @@ impl Admission<'_> {
                         let expected = pasted_text?;
                         if [&logical, &physical]
                             .into_iter()
-                            .any(|pane| readable_conflict(pane, expected))
+                            .any(|pane| observation.note_read(pane, expected))
                         {
-                            conflict = true;
                             return None;
                         }
                         let logical_input =
@@ -359,6 +361,9 @@ impl Admission<'_> {
                     }
                 }
                 pane.and_then(|pane| {
+                    if pasted_text.is_some_and(|text| self.note_read(&pane, text)) {
+                        return None;
+                    }
                     // The short retry bounds getting a fresh pane, not the
                     // cursor proof after a complete wrapped layout appears.
                     let input = self.pasted_composer_input(&pane, pasted_text, stage);
@@ -387,9 +392,7 @@ impl Admission<'_> {
                 })
             };
             // A readable conflict is terminal; only unreadable panes are retried.
-            if conflict {
-                return Err(self.composer_conflict(stage));
-            }
+            self.refuse_seen_conflict(stage)?;
             if paste_landing {
                 retry_until = Some(self.deadline);
                 self.idle(stage)?;

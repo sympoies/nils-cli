@@ -138,6 +138,23 @@ pub(crate) fn readable_conflict(pane: &str, pasted: &str) -> bool {
 }
 
 impl crate::send_guard::Admission<'_> {
+    /// Remember a conflict shown by any read of this send, and report whether
+    /// this read showed one.
+    pub(crate) fn note_read(&self, pane: &str, pasted: &str) -> bool {
+        let conflict = self.args.claude_structured_prompt && readable_conflict(pane, pasted);
+        if conflict {
+            self.args.composer_conflict.set(true);
+        }
+        conflict
+    }
+
+    pub(crate) fn refuse_seen_conflict(&self, stage: &str) -> Result<(), CliError> {
+        if self.args.composer_conflict.get() {
+            return Err(self.composer_conflict(stage));
+        }
+        Ok(())
+    }
+
     pub(crate) fn composer_conflict(&self, stage: &str) -> CliError {
         self.refusal(
             "send-composer-mismatch",

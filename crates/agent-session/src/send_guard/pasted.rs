@@ -119,6 +119,7 @@ impl Admission<'_> {
         let (logical, physical, cursor) =
             multiline::capture(self.tmux_bin, &target, self.timeout(stage).ok()?)?;
         let input = send_submit::claude_joined_input(&logical)?;
+        self.note_read(&logical, text);
         // A readable change is a veto, even if its geometry is no longer usable.
         if input != text {
             return Some((input, physical, cursor));
@@ -201,6 +202,9 @@ impl Admission<'_> {
                         &target,
                         self.timeout(stage).ok()?,
                     )?;
+                    if self.note_read(&pane, text) {
+                        return None;
+                    }
                     let value = send_submit::wrapped_composer_layout(agent, &pane, text)
                         .map(|(input, _)| input);
                     (value, pane, cursor)
