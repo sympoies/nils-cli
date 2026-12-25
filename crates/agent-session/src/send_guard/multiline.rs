@@ -68,4 +68,4 @@ pub(super) fn capture(
 }
 
 mod verify;
-pub(crate) use verify::{capture_joined, verify_claude_before_enter};
+pub(crate) use verify::{capture_joined, readable_conflict, verify_claude_before_enter};
