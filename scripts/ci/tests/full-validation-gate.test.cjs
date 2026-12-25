@@ -294,10 +294,10 @@ for (const [description, missed] of [
   });
 }
 
-// The retry plan runs its real inline script: partition 1/2 is hosted and
-// partition 2/2 passed on the self-hosted seat.
+// The partition 1 retry plan runs its real inline script: partition 1/2 is
+// hosted and partition 2/2 passed on the self-hosted seat.
 async function planRetry({ eventName, ref, missed = {} }) {
-  const plan = workflowScript('macos_retry_plan', 'Classify required macOS jobs and plan at most one retry',
+  const plan = workflowScript('macos_retry_plan_p1', 'Classify required macOS jobs and plan at most one retry',
     workflow('full-validation.yml'));
   const seat = ['self-hosted', 'nils-macos'];
   const partition = (number, labels, extra) => ({
@@ -322,7 +322,8 @@ async function planRetry({ eventName, ref, missed = {} }) {
   const summary = { addRaw: () => summary, write: async () => {} };
   const core = { error() {}, summary, setOutput: (name, value) => { outputs[name] = value; } };
   const context = { repo: { owner: 'owner', repo: 'repo' }, runId: 1, sha, eventName, ref };
-  await plan(github, context, core, { env: { NON_MACOS_PASSED: 'true', MACOS_RUNNER: JSON.stringify(seat) } },
+  await plan(github, context, core,
+    { env: { PARTITIONS: '[1]', NON_MACOS_PASSED: 'true', MACOS_RUNNER: JSON.stringify(seat) } },
     () => require('../../../.github/scripts/macos-runner-capacity.cjs'));
   return outputs.retry_partitions;
 }

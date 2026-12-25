@@ -31,7 +31,7 @@ def partition_runner(on_seat_first):
 
 
 def job(text, name):
-    return re.split(r'\n  [a-z_]+:\n', text.split(f'\n  {name}:\n', 1)[1], maxsplit=1)[0]
+    return re.split(r'\n  [a-z0-9_]+:\n', text.split(f'\n  {name}:\n', 1)[1], maxsplit=1)[0]
 
 
 def cache_step(section):
@@ -94,9 +94,10 @@ class DeliveryTests(unittest.TestCase):
 
     def test_macos_clippy_runs_in_one_queue_partition(self):
         full = workflow('full-validation.yml')
-        macos = job(full, 'test_macos_partition')
+        macos = job(full, 'test_macos_partition_p1')
         self.assertNotIn('macos_clippy', full)
-        self.assertIn('partition: [1, 2]', macos)
+        self.assertIn('partition: [1]', macos)
+        self.assertIn('partition: [2]', job(full, 'test_macos_partition_p2'))
         self.assertIn('ref: ${{ github.sha }}', macos)
         self.assertIn('fetch-depth: 0', macos)
         self.assertIn('components: llvm-tools-preview, clippy', macos)
@@ -122,7 +123,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn("github.workflow == 'CI'", warm)
         for event in ('merge_group', 'pull_request', 'refs/tags'):
             self.assertNotIn(event, warm)
-        for name in ('gate', 'macos_check', 'macos_retry_plan'):
+        for name in ('gate', 'macos_check', 'macos_retry_plan_p1'):
             self.assertNotIn('macos_plain_cache', job(full, name))
 
     def test_macos_cache_variants_use_distinct_shared_keys(self):
@@ -131,7 +132,7 @@ class DeliveryTests(unittest.TestCase):
         # would collapse into one namespace and the plain and instrumented runs
         # would overwrite each other's cache.
         full = workflow('full-validation.yml')
-        steps = {name: cache_step(job(full, name)) for name in ('macos_plain_cache', 'test_macos_partition')}
+        steps = {name: cache_step(job(full, name)) for name in ('macos_plain_cache', 'test_macos_partition_p1')}
         for name, step in steps.items():
             self.assertNotRegex(step, r'(?m)^ {8}key: ', f'{name} sets an inert key input')
         self.assertIn('shared-key: macos-test-nextest', steps['macos_plain_cache'])
@@ -139,7 +140,7 @@ class DeliveryTests(unittest.TestCase):
         # would still pass with the branches reversed, which silently points an
         # ordinary merge group at the instrumented cache.
         self.assertIn("shared-key: ${{ inputs.macos_partitions_only && 'macos-test-nextest'"
-                      " || 'macos-test-llvm-cov' }}", steps['test_macos_partition'])
+                      " || 'macos-test-llvm-cov' }}", steps['test_macos_partition_p1'])
 
     def test_no_rust_cache_step_pairs_a_key_input_with_a_shared_key(self):
         # An inert `key` beside a `shared-key` fails silently, so no rust-cache
@@ -185,35 +186,43 @@ class DeliveryTests(unittest.TestCase):
 
     def test_retry_uses_the_original_steps_and_the_gate_waits_for_both_waves(self):
         full = workflow('full-validation.yml')
-        plan = job(full, 'macos_retry_plan')
-        self.assertIn('needs: [test_macos_partition, test, test_containment, cargo_deny, isolation_guard]', plan)
-        self.assertIn('actions: read', plan)
-        self.assertIn('checks: read', plan)
-        self.assertIn('ref: ${{ github.sha }}', plan)
-        self.assertIn('reportMacosCapacity', plan)
-        self.assertIn("allowRetry: process.env.NON_MACOS_PASSED === 'true'", plan)
-        self.assertIn('steps: &macos_partition_steps', job(full, 'test_macos_partition'))
-        retried = job(full, 'test_macos_partition_retry')
-        self.assertIn('needs: macos_retry_plan', retried)
-        self.assertIn("needs.macos_retry_plan.outputs.retry_partitions != '[]'", retried)
-        self.assertIn('steps: *macos_partition_steps', retried)
+        needs = []
+        for partition in (1, 2):
+            p = f'_p{partition}'
+            plan = job(full, f'macos_retry_plan{p}')
+            self.assertIn(f'needs: [test_macos_partition{p}, test, test_containment, cargo_deny, isolation_guard]', plan)
+            self.assertIn('actions: read', plan)
+            self.assertIn('checks: read', plan)
+            self.assertIn(f'PARTITIONS: "[{partition}]"', plan)
+            retried = job(full, f'test_macos_partition_retry{p}')
+            self.assertIn(f'needs: macos_retry_plan{p}', retried)
+            self.assertIn(f"needs.macos_retry_plan{p}.outputs.retry_partitions != '[]'", retried)
+            self.assertIn('steps: *macos_partition_steps', retried)
+            needs += [f'test_macos_partition{p}', f'macos_retry_plan{p}', f'test_macos_partition_retry{p}']
+            # Merge groups get two more waves after a backoff; each reuses the original steps.
+            for wave, previous in ((2, ''), (3, '2')):
+                before = f'macos_retry_plan{previous}{p}'
+                later = job(full, f'macos_retry_plan{wave}{p}')
+                self.assertIn("github.event_name == 'merge_group'", later)
+                self.assertIn(f'needs.{before}.result == \'success\'', later)
+                self.assertIn(f'RETRIES_USED: "{wave - 1}"', later)
+                self.assertIn(f'needs.{before}.outputs.retry_partitions', later)
+                again = job(full, f'test_macos_partition_retry{wave}{p}')
+                self.assertIn('steps: *macos_partition_steps', again)
+                self.assertIn(f'test_macos_partition_retry{wave} (${{{{ matrix.partition }}}}/2)', again)
+                needs += [f'macos_retry_plan{wave}{p}', f'test_macos_partition_retry{wave}{p}']
+        first = job(full, 'macos_retry_plan_p1')
+        self.assertIn('ref: ${{ github.sha }}', first)
+        self.assertIn('reportMacosCapacity', first)
+        self.assertIn("allowRetry: process.env.NON_MACOS_PASSED === 'true'", first)
+        self.assertIn('steps: *macos_retry_plan_steps', job(full, 'macos_retry_plan_p2'))
+        self.assertIn('sleep 120', job(full, 'macos_retry_plan2_p1'))
+        for name in ('macos_retry_plan3_p1', 'macos_retry_plan2_p2', 'macos_retry_plan3_p2'):
+            self.assertIn('steps: *macos_later_plan_steps', job(full, name))
+        self.assertIn('steps: &macos_partition_steps', job(full, 'test_macos_partition_p1'))
+        self.assertIn('steps: *macos_partition_steps', job(full, 'test_macos_partition_p2'))
         check = job(full, 'macos_check')
-        self.assertIn('needs: [test_macos_partition, macos_retry_plan, '
-                      'test_macos_partition_retry, macos_retry_plan2, '
-                      'test_macos_partition_retry2, macos_retry_plan3, '
-                      'test_macos_partition_retry3]', check)
-        # Merge groups get two more waves after a backoff; each reuses the original steps.
-        for wave, previous in ((2, ''), (3, '2')):
-            before = f'macos_retry_plan{previous}'
-            later = job(full, f'macos_retry_plan{wave}')
-            self.assertIn("github.event_name == 'merge_group'", later)
-            self.assertIn(f'needs.{before}.result == \'success\'', later)
-            self.assertIn('sleep 120', later)
-            self.assertIn(f'retriesUsed: {wave - 1}', later)
-            self.assertIn(f'needs.{before}.outputs.retry_partitions', later)
-            self.assertIn('steps: *macos_partition_steps', job(full, f'test_macos_partition_retry{wave}'))
-            self.assertIn(f'test_macos_partition_retry{wave} (${{{{ matrix.partition }}}}/2)',
-                          job(full, f'test_macos_partition_retry{wave}'))
+        self.assertIn(f"needs: [{', '.join(needs)}]", check)
         self.assertIn('requireMacosValidation', check)
         self.assertNotIn('validated_commit:', full)
         for filename in ('ci.yml', 'release.yml'):
@@ -224,11 +233,11 @@ class DeliveryTests(unittest.TestCase):
         # Waves 0 and 2: partition 2 on the selected runner, everything else hosted.
         # Waves 1 and 3: the opposite pool. Unset, every expression resolves to macos-15.
         for wave, on_seat in (('', True), ('_retry', False), ('_retry2', True), ('_retry3', False)):
-            # `job` does not end a section at names with digits, so read the first runs-on line.
-            runs_on = lambda name: re.search(r'(?m)^    (runs-on: .*)$', job(full, name)).group(1)
-            self.assertEqual(runs_on(f'test_macos_partition{wave}'), partition_runner(on_seat))
-            self.assertIn("timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}",
-                          job(full, f'test_macos_partition{wave}'))
+            for partition in (1, 2):
+                body = job(full, f'test_macos_partition{wave}_p{partition}')
+                self.assertEqual(re.search(r'(?m)^    (runs-on: .*)$', body).group(1), partition_runner(on_seat))
+                self.assertIn("timeout-minutes: ${{ github.event_name == 'merge_group' && "
+                              "matrix.partition == 1 && 90 || 60 }}", body)
 
     def test_macos_jobs_are_unreachable_from_pull_requests(self):
         full = workflow('full-validation.yml')
@@ -236,11 +245,12 @@ class DeliveryTests(unittest.TestCase):
                   "github.event_name == 'workflow_dispatch' || "
                   "(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))")
         for name in ('test_macos_partition', 'test_macos_partition_retry'):
-            self.assertRegex(job(full, name), r'(?m)^    if: .*' + re.escape(events))
+            for partition in (1, 2):
+                self.assertRegex(job(full, f'{name}_p{partition}'), r'(?m)^    if: .*' + re.escape(events))
         self.assertNotIn('pull_request', full.split('\njobs:\n', 1)[0])
         # A self-hosted host must not publish the cache that hosted runners restore.
-        self.assertIn("runner.environment == 'github-hosted'", job(full, 'test_macos_partition'))
-        for name in ('macos_retry_plan', 'macos_check'):
+        self.assertIn("runner.environment == 'github-hosted'", job(full, 'test_macos_partition_p1'))
+        for name in ('macos_retry_plan_p1', 'macos_check'):
             self.assertIn('MACOS_RUNNER: ${{ vars.NILS_MACOS_RUNNER }}', job(full, name))
             self.assertIn('runner: process.env.MACOS_RUNNER', job(full, name))
 
@@ -277,14 +287,15 @@ class DeliveryTests(unittest.TestCase):
         self.assertNotIn('--docs-only', full)
         self.assertNotIn('release_only', full)
         self.assertNotIn('PR_DEFER_FULL', full)
-        for name in ('test', 'test_containment', 'test_macos_partition', 'test_macos', 'cargo_deny', 'coverage', 'gate'):
+        for name in ('test', 'test_containment', 'test_macos_partition_p1', 'test_macos', 'cargo_deny', 'coverage', 'gate'):
             body = job(full, name)
             self.assertIn('ref: ${{ github.sha }}', body)
             self.assertIn('persist-credentials: false', body)
             self.assertIn('timeout-minutes:', body)
-        partition = job(full, 'test_macos_partition')
+        partition = job(full, 'test_macos_partition_p1')
         self.assertIn(partition_runner(True), partition)
-        self.assertIn('partition: [1, 2]', partition)
+        self.assertIn('partition: [1]', partition)
+        self.assertIn('partition: [2]', job(full, 'test_macos_partition_p2'))
         self.assertIn('NILS_CLI_NEXTEST_PARTITION: count:${{ matrix.partition }}/2', partition)
         # Only ordinary merge groups run plain nextest; every other event stays
         # instrumented, so the 85% floor in test_macos keeps its coverage data.
@@ -473,7 +484,7 @@ class DeliveryTests(unittest.TestCase):
         shared = workflow('full-validation.yml')
         for name in ('test', 'test_containment', 'cargo_deny', 'test_macos', 'coverage'):
             self.assertIn('!inputs.macos_partitions_only', job(shared, name))
-        partitions = job(shared, 'test_macos_partition')
+        partitions = job(shared, 'test_macos_partition_p1')
         self.assertIn('if: ${{ !inputs.queue_docs_only && ', partitions)
         gate = job(shared, 'gate')
         self.assertIn('MACOS_PARTITIONS_ONLY: ${{ inputs.macos_partitions_only }}', gate)
