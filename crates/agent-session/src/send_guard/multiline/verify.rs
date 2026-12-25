@@ -198,7 +198,7 @@ impl crate::send_guard::Admission<'_> {
             pasted,
             first_enter,
             known,
-            |label| self.prove_placeholder(label),
+            |label| self.prove_placeholder(label, pasted),
         )
         .map_err(|error| self.refusal(error.code(), error.message(), "composer", stage))?;
         if verified && let Some(error) = boundary {

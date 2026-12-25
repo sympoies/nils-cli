@@ -39,7 +39,9 @@ impl Admission<'_> {
             && let Some(text) = pasted
             && let Some(label) = send_submit::claude_paste_placeholder(pane)
         {
-            return self.prove_placeholder(&label).then(|| text.to_owned());
+            return self
+                .prove_placeholder(&label, text)
+                .then(|| text.to_owned());
         }
         if self.args.notice_envelope
             && self.record.agent == "codex"
@@ -118,8 +120,8 @@ impl Admission<'_> {
         let target = format!("{}:0.0", self.record.tmux_session);
         let (logical, physical, cursor) =
             multiline::capture(self.tmux_bin, &target, self.timeout(stage).ok()?)?;
-        let input = send_submit::claude_joined_input(&logical)?;
         self.note_read(&logical, text);
+        let input = send_submit::claude_joined_input(&logical)?;
         // A readable change is a veto, even if its geometry is no longer usable.
         if input != text {
             return Some((input, physical, cursor));

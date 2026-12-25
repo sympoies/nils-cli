@@ -26,12 +26,15 @@ impl Admission<'_> {
         send_submit::claude_paste_placeholder(&pane)
     }
 
-    pub(super) fn prove_placeholder(&self, label: &str) -> bool {
+    pub(super) fn prove_placeholder(&self, label: &str, pasted: &str) -> bool {
         Navigation {
             context: self.context,
             record: self.record,
             tmux: self.tmux_bin,
             deadline: self.deadline,
+            note: &|pane| {
+                self.note_read(pane, pasted);
+            },
         }
         .prove(label)
     }
@@ -86,6 +89,7 @@ impl Admission<'_> {
                     record: self.record,
                     tmux: self.tmux_bin,
                     deadline,
+                    note: &|_| {},
                 };
                 if navigation.clear(&label) {
                     result = (Some(String::new()), true);
@@ -117,6 +121,7 @@ pub(crate) fn submit_after_empty(
         record,
         tmux,
         deadline,
+        note: &|_| {},
     };
     let target = format!("{}:0.0", record.tmux_session);
     // Whitespace has no text probe. Only an actual opaque marker can establish
@@ -345,6 +350,8 @@ struct Navigation<'a> {
     record: &'a SessionRecord,
     tmux: &'a Path,
     deadline: Instant,
+    /// Sees each pane read by a proof. A failed proof discards the read.
+    note: &'a dyn Fn(&str),
 }
 impl Navigation<'_> {
     fn remaining(&self) -> Duration {
@@ -404,6 +411,7 @@ impl Navigation<'_> {
             let (pane, cursor) =
                 observation::pane_and_cursor(self.tmux, &target, self.remaining())?;
             reads += 1;
+            (self.note)(&pane);
             if send_submit::claude_paste_placeholder(&pane).as_deref() != Some(label) {
                 return None;
             }
@@ -427,7 +435,10 @@ impl Navigation<'_> {
     fn prove(&self, label: &str) -> bool {
         let target = format!("{}:0.0", self.record.tmux_session);
         if capture_styled(self.tmux, &target, self.remaining())
-            .and_then(|pane| send_submit::claude_paste_placeholder(&pane))
+            .and_then(|pane| {
+                (self.note)(&pane);
+                send_submit::claude_paste_placeholder(&pane)
+            })
             .as_deref()
             != Some(label)
         {

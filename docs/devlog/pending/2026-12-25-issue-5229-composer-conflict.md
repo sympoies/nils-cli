@@ -10,7 +10,7 @@
 
 - Several guard reads could see changed input and then forget it, so a later
   failed pane read let Enter through: the settle read, both idle-boundary reads
-  and the reads that prove a wrapped paste
+  and the reads that prove a wrapped paste or a paste marker
 - Every read now records a conflict on the send, and every Enter checks it
 
 ### Evidence
