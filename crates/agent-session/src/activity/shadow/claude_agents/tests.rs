@@ -204,7 +204,7 @@ fn unrecognized_status_is_unavailable_for_that_session_only() {
 }
 
 #[test]
-fn a_running_background_shell_status_is_busy_not_unavailable() {
+fn a_running_background_shell_status_is_background_work_not_unavailable() {
     // `shell`: the turn has ended but a background shell task is still
     // running (observed on Claude Code 2.1.330).
     let snapshot = parse(
@@ -213,7 +213,13 @@ fn a_running_background_shell_status_is_busy_not_unavailable() {
             .as_bytes(),
     )
     .unwrap();
-    assert_eq!(snapshot.state(BUSY_ID), Ok(AgentState::Busy));
+    assert_eq!(snapshot.state(BUSY_ID), Ok(AgentState::BackgroundWork));
+    // A second entry with a running turn wins: the session is simply busy.
+    for statuses in [["shell", "busy"], ["busy", "shell"]] {
+        let entries = statuses.map(|status| json!({"sessionId": BUSY_ID, "status": status}));
+        let snapshot = parse(json!(entries).to_string().as_bytes()).unwrap();
+        assert_eq!(snapshot.state(BUSY_ID), Ok(AgentState::Busy));
+    }
 }
 
 #[test]

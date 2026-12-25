@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use agent_memory::transcript_import::{
-    Harness, ImportOptions, Owner, Owners, Source, import, parse,
+    Harness, ImportOptions, LastTurn, Owner, Owners, Source, import, parse,
 };
 use agent_memory::{ArchiveConfig, Row};
 use pretty_assertions::assert_eq;
@@ -26,6 +26,7 @@ fn owner() -> Owner {
         session_id: "sess-1".into(),
         host: "host-a".into(),
         account: Some("acct-1".into()),
+        ..Default::default()
     }
 }
 
@@ -166,6 +167,9 @@ fn options(dir: &TempDir, dry_run: bool) -> ImportOptions {
         dry_run,
         notice: |_| None,
         owners: Default::default(),
+        capture: "import",
+        session: None,
+        unchanged: None,
     }
 }
 
@@ -1018,4 +1022,29 @@ fn other_codex_records_with_text_are_ignored() {
         summary(&rows),
         vec![pair("human", "question"), pair("final", "answer")]
     );
+}
+
+#[test]
+fn a_paginated_codex_turn_that_never_ended_keeps_its_last_text() {
+    let event = |payload: Value| serde_json::json!({"timestamp":"2026-12-06T08:00:00.000Z","type":"event_msg","payload":payload});
+    let lines = [
+        serde_json::json!({"type":"session_meta","payload":{"id":"t1","history_mode":"paginated"}}),
+        event(serde_json::json!({"type":"task_started","turn_id":"turn-1"})),
+        event(
+            serde_json::json!({"type":"item_completed","item":{"type":"UserMessage",
+            "content":[{"type":"text","text":"question"}]}}),
+        ),
+        event(
+            serde_json::json!({"type":"item_completed","item":{"type":"AgentMessage",
+            "phase":"commentary","content":[{"type":"Text","text":"last words"}]}}),
+        ),
+    ];
+    let mut stopped = owner();
+    stopped.last_turn = LastTurn::Store;
+    let rows = parse(Harness::Codex, &[&json_lines(&lines)], &stopped);
+    assert_eq!(
+        summary(&rows),
+        vec![pair("human", "question"), pair("final", "last words")]
+    );
+    assert_eq!(rows[1].incomplete, Some(true));
 }

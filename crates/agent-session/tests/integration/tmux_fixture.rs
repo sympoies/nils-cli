@@ -272,7 +272,7 @@ if [ "$1" = "list-sessions" ]; then
     while IFS="$(printf '\t')" read -r name session_id pane_id pane_pid; do
       target="$name"
       if ! target_was_killed; then
-        printf '%s\t%s\n' "$session_id" "$name"
+        printf '%s %s\n' "$session_id" "$name"
       fi
     done < "$AGENT_SESSION_FAKE_TMUX_LOG.identities"
   fi
@@ -325,24 +325,29 @@ if [ "$1" = "display-message" ]; then
 fi
 
 if [ "$1" = "show-environment" ]; then
-  tmux_name="${3#=}"
-  tmux_name="${tmux_name%%:*}"
-  mapped_value="$(awk -F '\t' -v target="$tmux_name" -v key="$4" '$1 == target && $2 == key { value=$3 } END { print value }' "$AGENT_SESSION_FAKE_TMUX_LOG.environments" 2>/dev/null)"
-  if [ -n "$mapped_value" ]; then
-    printf '%s=%s\n' "$4" "$mapped_value"
-    exit 0
-  fi
-  case "$4" in
-    AGENT_SESSION_ID) printf 'AGENT_SESSION_ID=%s\n' "$AGENT_SESSION_FAKE_TMUX_AGENT_SESSION_ID" ;;
-    AGENT_SESSION_STATE_DIR) printf 'AGENT_SESSION_STATE_DIR=%s\n' "$AGENT_SESSION_FAKE_TMUX_STATE_DIR" ;;
-    AGENT_SESSION_RUNTIME_ID)
-      runtime_id="${AGENT_SESSION_FAKE_TMUX_RUNTIME_ID:-}"
-      if [ -z "$runtime_id" ] && [ -n "${AGENT_SESSION_FAKE_TMUX_RUNTIME_RECORD:-}" ]; then
-        runtime_id="$(sed -n 's/.*"launch_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$AGENT_SESSION_FAKE_TMUX_RUNTIME_RECORD" | head -n 1)"
-      fi
-      printf 'AGENT_SESSION_RUNTIME_ID=%s\n' "$runtime_id" ;;
-    *) exit 1 ;;
-  esac
+  # An identity read sends one command for each variable, separated by `;`.
+  while [ "$#" -ge 4 ]; do
+    tmux_name="${3#=}"
+    tmux_name="${tmux_name%%:*}"
+    mapped_value="$(awk -F '\t' -v target="$tmux_name" -v key="$4" '$1 == target && $2 == key { value=$3 } END { print value }' "$AGENT_SESSION_FAKE_TMUX_LOG.environments" 2>/dev/null)"
+    if [ -n "$mapped_value" ]; then
+      printf '%s=%s\n' "$4" "$mapped_value"
+    else
+      case "$4" in
+        AGENT_SESSION_ID) printf 'AGENT_SESSION_ID=%s\n' "$AGENT_SESSION_FAKE_TMUX_AGENT_SESSION_ID" ;;
+        AGENT_SESSION_STATE_DIR) printf 'AGENT_SESSION_STATE_DIR=%s\n' "$AGENT_SESSION_FAKE_TMUX_STATE_DIR" ;;
+        AGENT_SESSION_RUNTIME_ID)
+          runtime_id="${AGENT_SESSION_FAKE_TMUX_RUNTIME_ID:-}"
+          if [ -z "$runtime_id" ] && [ -n "${AGENT_SESSION_FAKE_TMUX_RUNTIME_RECORD:-}" ]; then
+            runtime_id="$(sed -n 's/.*"launch_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$AGENT_SESSION_FAKE_TMUX_RUNTIME_RECORD" | head -n 1)"
+          fi
+          printf 'AGENT_SESSION_RUNTIME_ID=%s\n' "$runtime_id" ;;
+        *) exit 1 ;;
+      esac
+    fi
+    shift 4
+    [ "$#" -eq 0 ] || shift
+  done
   exit 0
 fi
 

@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use nils_test_support::cmd::{CmdOutput, run_resolved};
+use nils_test_support::cmd::{CmdOptions, CmdOutput, run_resolved};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -24,35 +24,55 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-struct Host {
-    tmp: tempfile::TempDir,
+pub(super) struct Host {
+    pub(super) tmp: tempfile::TempDir,
 }
 
-type Tree = BTreeMap<PathBuf, Vec<u8>>;
+pub(super) type Tree = BTreeMap<PathBuf, Vec<u8>>;
 
 impl Host {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let host = Self {
             tmp: tempfile::tempdir().unwrap(),
         };
         fs::create_dir_all(host.path("state/sessions")).unwrap();
+        let tmux = host.path("tmux");
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = list-windows ] && cat '{}'\nexit 0\n",
+            host.path("live").display()
+        );
+        fs::write(&tmux, script).unwrap();
+        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
+        host.live(&[]);
         host.archived_roles("roles = [\"aide\", \"builder\"]");
         host
     }
 
     /// Replace the `[archive]` table of the configuration file.
-    fn archived_roles(&self, table: &str) {
+    pub(super) fn archived_roles(&self, table: &str) {
         let dir = self.path("config/agent-session");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("archive.toml"), format!("[archive]\n{table}\n")).unwrap();
     }
 
-    fn path(&self, relative: &str) -> PathBuf {
+    /// The sessions that tmux reports as running.
+    pub(super) fn live(&self, ids: &[&str]) {
+        let windows: String = ids.iter().map(|id| format!("{id}|1796000000\n")).collect();
+        fs::write(self.path("live"), windows).unwrap();
+    }
+
+    pub(super) fn path(&self, relative: &str) -> PathBuf {
         self.tmp.path().join(relative)
     }
 
     /// A session record as the registry stores it, with its provider binding.
-    fn record(&self, id: &str, agent: &str, role: Option<&str>, provider: &str) -> Value {
+    pub(super) fn record(
+        &self,
+        id: &str,
+        agent: &str,
+        role: Option<&str>,
+        provider: &str,
+    ) -> Value {
         const TIME: &str = "2026-12-01T00:00:00Z";
         let mut record = json!({
             "schema_version": "agent-session.session.v1", "id": id, "agent": agent,
@@ -110,7 +130,7 @@ impl Host {
         )
     }
 
-    fn codex(&self, id: &str) -> PathBuf {
+    pub(super) fn codex(&self, id: &str) -> PathBuf {
         self.install(
             &format!("home/.codex/sessions/2026/12/02/rollout-2026-12-02T08-00-00-{id}.jsonl"),
             &fixture("codex-rollout.jsonl"),
@@ -131,8 +151,8 @@ impl Host {
         path
     }
 
-    fn run_with(&self, args: &[&str], envs: &[(&str, &str)]) -> CmdOutput {
-        let options = super::hermetic_provider_options(self.tmp.path())
+    pub(super) fn options(&self) -> CmdOptions {
+        super::hermetic_provider_options(self.tmp.path())
             .without_ambient_managed_session_env()
             .with_env("HOME", self.path("home").to_str().unwrap())
             .with_env("XDG_CONFIG_HOME", self.path("config").to_str().unwrap())
@@ -144,11 +164,17 @@ impl Host {
                 "AGENT_SESSION_ARCHIVE_DIR",
                 self.path("archive").to_str().unwrap(),
             )
-            .with_envs(envs);
+            .with_env(
+                "AGENT_SESSION_TMUX_BIN",
+                self.path("tmux").to_str().unwrap(),
+            )
+    }
+
+    pub(super) fn run_with(&self, args: &[&str], envs: &[(&str, &str)]) -> CmdOutput {
         let mut full = vec!["archive"];
         full.extend_from_slice(args);
         full.extend(["--format", "json"]);
-        run_resolved("agent-session", &full, &options)
+        run_resolved("agent-session", &full, &self.options().with_envs(envs))
     }
 
     fn import(&self, args: &[&str]) -> Value {
@@ -158,7 +184,7 @@ impl Host {
     }
 
     /// Every row in the archive, by role directory.
-    fn rows(&self) -> Vec<(String, Value)> {
+    pub(super) fn rows(&self) -> Vec<(String, Value)> {
         let mut rows = Vec::new();
         for (path, bytes) in tree(&self.path("archive")) {
             if path.extension().is_some_and(|ext| ext == "jsonl") {
@@ -171,7 +197,7 @@ impl Host {
         rows
     }
 
-    fn texts(&self) -> Vec<(String, String, String)> {
+    pub(super) fn texts(&self) -> Vec<(String, String, String)> {
         self.rows()
             .into_iter()
             .map(|(role, row)| {
@@ -182,7 +208,7 @@ impl Host {
     }
 }
 
-fn succeeded(output: &CmdOutput) -> Value {
+pub(super) fn succeeded(output: &CmdOutput) -> Value {
     assert_eq!(
         output.code,
         0,
@@ -193,7 +219,7 @@ fn succeeded(output: &CmdOutput) -> Value {
     data(&output.stdout_json()).clone()
 }
 
-fn tree(root: &Path) -> Tree {
+pub(super) fn tree(root: &Path) -> Tree {
     fn walk(root: &Path, dir: &Path, files: &mut Tree) {
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -210,7 +236,7 @@ fn tree(root: &Path) -> Tree {
     files
 }
 
-fn month_file(role: &str, month: &str) -> String {
+pub(super) fn month_file(role: &str, month: &str) -> String {
     let output = std::process::Command::new("hostname")
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap())
@@ -221,23 +247,23 @@ fn month_file(role: &str, month: &str) -> String {
     format!("archive/{role}/{month}.{}.jsonl", host.trim())
 }
 
-fn text(role: &str, cls: &str, text: &str) -> (String, String, String) {
+pub(super) fn text(role: &str, cls: &str, text: &str) -> (String, String, String) {
     (role.into(), cls.into(), text.into())
 }
 
-fn hex(value: &str) -> String {
+pub(super) fn hex(value: &str) -> String {
     let digest = Sha256::digest(value.as_bytes());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn human_id(harness: &str, session: &str, turn: &str, text: &str) -> String {
+pub(super) fn human_id(harness: &str, session: &str, turn: &str, text: &str) -> String {
     hex(&format!(
         "{harness}|{session}|{turn}#{}|human",
         &hex(text)[..16]
     ))
 }
 
-fn populated() -> Host {
+pub(super) fn populated() -> Host {
     let host = Host::new();
     host.record("claude-one", "claude", Some("builder"), "prov-claude-1");
     host.record("codex-one", "codex", Some("builder"), "prov-codex-1");
@@ -429,6 +455,7 @@ fn injected_input_and_a_running_turn_are_not_imported_as_conversation() {
     let host = Host::new();
     host.record("claude-one", "claude", Some("aide"), "prov-injected");
     host.claude("work", "prov-injected", "claude-injected.jsonl");
+    host.live(&["claude-one"]);
     let expected = vec![
         text("aide", "human", "typed question"),
         text("aide", "final", "typed answer"),
@@ -494,8 +521,16 @@ fn a_cleared_conversation_still_belongs_to_its_session() {
     let report = host.import(&[]);
     assert_eq!(
         (&report["written"], &report["unowned_transcripts"]),
-        (&json!(9), &json!(0))
+        (&json!(10), &json!(0))
     );
+    // The clear ended the last turn of that conversation without an answer.
+    let rows = host.rows();
+    let incomplete: Vec<_> = rows
+        .iter()
+        .filter(|(_, row)| row["incomplete"] == true)
+        .map(|(_, row)| &row["text"])
+        .collect();
+    assert_eq!(incomplete, ["PREAMBLE-OF-A-RUNNING-TURN"]);
     assert!(
         host.rows()
             .iter()

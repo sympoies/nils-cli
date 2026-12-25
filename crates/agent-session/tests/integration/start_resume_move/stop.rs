@@ -489,12 +489,16 @@ case "$1" in
     printf '$7 %%8 %s\n' "$pid"
     ;;
   show-environment)
-    case "$4" in
-      AGENT_SESSION_ID) printf '%s=source\n' "$4" ;;
-      AGENT_SESSION_STATE_DIR) printf '%s=%s/state\n' "$4" "$root" ;;
-      AGENT_SESSION_RUNTIME_ID) printf '%s=00000000-0000-4000-8000-000000000032\n' "$4" ;;
-      *) exit 2 ;;
-    esac
+    while [ "$#" -ge 4 ]; do
+      case "$4" in
+        AGENT_SESSION_ID) printf '%s=source\n' "$4" ;;
+        AGENT_SESSION_STATE_DIR) printf '%s=%s/state\n' "$4" "$root" ;;
+        AGENT_SESSION_RUNTIME_ID) printf '%s=00000000-0000-4000-8000-000000000032\n' "$4" ;;
+        *) exit 2 ;;
+      esac
+      shift 4
+      [ "$#" -eq 0 ] || shift
+    done
     ;;
   capture-pane)
     if [ "$agent" = claude ]; then

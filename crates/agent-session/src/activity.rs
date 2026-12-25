@@ -4430,7 +4430,7 @@ fn reduce(document: &mut ActivityDocument, event: &TurnEvent, at: &str) -> bool 
                     started_at: at.to_string(),
                     last_progress_at: None,
                     attention: None,
-                    extra: Map::new(),
+                    extra: claude_completion::reopened_extra(document, event),
                 });
             } else if let Some(current) = document.state.current_turn.as_mut()
                 && current.provider_turn_id.is_none()
@@ -4511,7 +4511,7 @@ fn reduce(document: &mut ActivityDocument, event: &TurnEvent, at: &str) -> bool 
                     started_at: at.to_string(),
                     last_progress_at: None,
                     attention: None,
-                    extra: Map::new(),
+                    extra: claude_completion::reopened_extra(document, event),
                 });
             }
             if is_provider_progress_evidence(event)

@@ -180,8 +180,8 @@ fn relay_accepts(record: &SessionRecord) -> bool {
         })
 }
 
-/// Follow `steps` from `conversation-a` and return each link as `kind from to`.
-fn chain_after(steps: &[(Kind, &str, &str)]) -> Vec<String> {
+/// Follow `steps` from `conversation-a`.
+fn record_after(steps: &[(Kind, &str, &str)]) -> SessionRecord {
     let mut current = record("claude", "runtime-1", "conversation-a");
     for (kind, incarnation, conversation) in steps {
         let mut next = current.clone();
@@ -191,7 +191,12 @@ fn chain_after(steps: &[(Kind, &str, &str)]) -> Vec<String> {
         assert!(relay_accepts(&next), "{kind:?} to {conversation}");
         current = next;
     }
-    let links = retained(&current).unwrap().links;
+    current
+}
+
+/// Each link after `steps` as `kind from to`.
+fn chain_after(steps: &[(Kind, &str, &str)]) -> Vec<String> {
+    let links = retained(&record_after(steps)).unwrap().links;
     links
         .iter()
         .map(|link| {
@@ -235,4 +240,37 @@ fn a_switch_to_a_new_conversation_drops_no_link() {
         (Kind::Clear, "runtime-1", "conversation-c"),
     ];
     assert_eq!(chain_after(&steps), ["clear a b", "clear b c"]);
+}
+
+#[test]
+fn a_switch_back_keeps_the_conversations_of_the_dropped_links() {
+    let clear = |to| (Kind::Clear, "runtime-1", to);
+    let mut steps = vec![
+        clear("conversation-b"),
+        clear("conversation-c"),
+        clear("conversation-b"),
+    ];
+    let earlier = |steps: &[_]| earlier_conversations(&record_after(steps));
+    assert_eq!(earlier(&steps), ["conversation-a", "conversation-c"]);
+
+    // A relaunch keeps them. The current conversation is never an earlier one.
+    steps.push((Kind::Restart, "runtime-2", "conversation-b"));
+    steps.push((Kind::Clear, "runtime-2", "conversation-a"));
+    let mut back = earlier(&steps);
+    back.dedup();
+    assert_eq!(back, ["conversation-c", "conversation-b"]);
+}
+
+#[test]
+fn the_conversations_of_dropped_links_stay_bounded() {
+    let visits: Vec<_> = (0..20)
+        .map(|index| format!("conversation-{index}"))
+        .collect();
+    let steps: Vec<_> = visits
+        .iter()
+        .flat_map(|visit| [visit.as_str(), "conversation-a"])
+        .map(|to| (Kind::Clear, "runtime-1", to))
+        .collect();
+    // The newest 16 dropped ones, and the one link that is left.
+    assert_eq!(earlier_conversations(&record_after(&steps)), visits[3..]);
 }

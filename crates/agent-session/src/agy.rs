@@ -1,7 +1,7 @@
 //! Managed ACP launch for agy: launch, identity, the initial prompt turn, its
-//! correlated activity, interrupt, guarded standalone send, mailbox wake and
-//! managed resume of a stopped session's recorded conversation. Structured
-//! prompts, `start --resume`, restart and clear stay withheld.
+//! correlated activity, interrupt, guarded standalone send, mailbox wake,
+//! managed resume of a stopped session's recorded conversation and in-place
+//! clear. Structured prompts, `start --resume` and restart stay withheld.
 
 mod account;
 pub(super) use account::admit as admit_account;
@@ -9,6 +9,7 @@ pub(crate) use account::bound;
 mod approval;
 #[cfg(test)]
 mod approval_tests;
+pub(crate) mod clear;
 mod config;
 mod control;
 mod last_denial;
@@ -17,6 +18,7 @@ mod launch;
 mod launch_probe;
 #[cfg(test)]
 mod model_tests;
+mod old_worker;
 #[cfg(test)]
 mod policy_tests;
 mod protocol;
@@ -60,6 +62,18 @@ use crate::{AgentKind, CliContext, CliError, ProviderResume, SessionRecord, Spec
 const SOCKET_KEY: &str = "agy_acp_socket";
 const MODEL_KEY: &str = "agy_acp_model";
 pub(crate) const MODEL_ENV: &str = "AGENT_SESSION_AGY_MODEL";
+/// The agy self-update opt-out an operator sets where agent-session runs.
+/// agy replaces its own executable in the background, which a managed session
+/// depends on, so the one inherited name that survives the cleared child
+/// environment is this (#5222). agy 1.6.4 reads it and logs `Auto-update
+/// disabled via environment variable`; agy owns the meaning of the value, so
+/// it is forwarded verbatim and never defaulted or interpreted here.
+///
+/// The bridge that spawns the ACP provider runs in a tmux pane, so this name
+/// is also pinned into each new pane by
+/// `runtime_environment::add_runtime_tmux_environment`; without that pin a
+/// long-lived tmux server would keep the value the server started with.
+pub(crate) const AUTO_UPDATE_ENV: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
 const HOME_KEY: &str = "agy_acp_home";
 const BINARY_KEY: &str = "agy_acp_binary";
 const VERSION_KEY: &str = "agy_acp_version";
@@ -80,6 +94,12 @@ const MODELS_LIMIT: usize = 64 * 1024;
 const CONTROL_TIMEOUT: Duration = Duration::from_millis(500);
 /// Deadline for a dispatched cancellation to meet its terminal response.
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(6);
+/// Deadline for the bridge's clear exchange: the access-only login refresh
+/// and the fresh conversation each get the reload budget, plus the control
+/// write interval.
+pub(crate) const CLEAR_TIMEOUT: Duration = Duration::from_millis(
+    RELOAD_TIMEOUT.as_millis() as u64 * 2 + CONTROL_TIMEOUT.as_millis() as u64 * 2,
+);
 /// An initial prompt is read whole from the session's private prompt file.
 const PROMPT_LIMIT: u64 = 256 * 1024;
 
@@ -118,6 +138,11 @@ fn child_command(path: &Path, cwd: &Path, home: &Path) -> Command {
     command.env_clear().env("HOME", home).current_dir(cwd);
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
+    }
+    // Every agy process this starts shares this builder, so the operator's
+    // self-update opt-out reaches the version probe and the provider alike.
+    if let Some(value) = crate::non_empty_env(AUTO_UPDATE_ENV) {
+        command.env(AUTO_UPDATE_ENV, value);
     }
     command
 }
@@ -542,15 +567,18 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
                 child: child_identity,
             },
         };
+        // The conversation the bridge serves: a clear replaces it in place
+        // while the runtime, pane and provider child stay (#4934).
+        let conversation = clear::Conversation::new(&status.conversation_id);
         let view = std::sync::Arc::new(std::sync::Mutex::new(turn::View::Idle));
         let (commands, command_receiver) = tokio::sync::mpsc::channel(1);
         let control = control::Control {
             view: view.clone(),
             commands,
+            conversation: conversation.clone(),
         };
-        let tracker = turn::Tracker::new(&status.conversation_id, view);
+        let tracker = turn::Tracker::new(conversation.clone(), view);
         let runtime_id = status.binding.launch_id.clone();
-        let conversation = status.conversation_id.clone();
         let mut turns = turn::Turns::new(
             tracker,
             command_receiver,
@@ -558,19 +586,20 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
                 context.clone(),
                 record.id.clone(),
                 runtime_id,
-                conversation,
+                conversation.clone(),
                 control.view.clone(),
             ),
         )
         .guard_settings(home.to_path_buf());
         let mut frames = protocol::FrameReader::new(output);
+        let login = login.map(|login| login.served_by(child_pid));
         let listener = control::Listener::bind(&socket)?;
         println!("{}", ready_line(session.mode));
         tokio::select! {
             biased;
             result = protocol::drain(
-                &mut input, &mut frames, &status.conversation_id, session.mode,
-                &mut turns, prompt.as_deref(), &policy, &capture, login,
+                context, &mut input, &mut frames, &conversation, &status.binding.cwd, model,
+                session.mode, &mut turns, prompt.as_deref(), &policy, &capture, login,
             ) => result,
             _ = child.wait() => Err(protocol::provider_unavailable()),
             result = listener.serve(context, &record.id, &status, &control) => result,
@@ -795,7 +824,9 @@ pub(super) fn refuse_send(
     }
 }
 
-pub(crate) use send::{Readiness, SendRefusal, dispatch as dispatch_prompt, readiness, text_fits};
+pub(crate) use send::{
+    Readiness, SendRefusal, dispatch as dispatch_prompt, readiness, ready_worker, text_fits,
+};
 
 /// An access-only session may need an idle reload. Refuse an expired login
 /// before claiming the key. The bridge checks again at the write fence.

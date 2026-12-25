@@ -161,11 +161,23 @@ recorded in `sympoies/nils-cli#1409`.
 
   The list reads the stored boundary. An on-demand background batch probes
   up to four eligible sessions, with a shared one-second observation budget
-  and at most one batch in flight per daemon. List rendering does not await
-  these provider reads. Slow or unobservable sessions may omit readiness
-  until a later list. Repeating positive observations with the same evidence
-  reuses the available token. The dispatch path rechecks the live admission
-  and watermark, so a cached list does not grant an input by itself.
+  and at most one batch in flight per daemon. All list requests share these
+  batches and one pace for each session:
+
+  - A session is probed again after 2 seconds when the list shows it as idle
+    without `idle_ready_boundary`, and after 5 seconds in every other case.
+  - A changed turn state or incarnation makes a session due at the next list
+    request.
+  - A probe that could not run does not count. The next list request tries it
+    again.
+  - The sessions that have waited longest come first.
+
+  A draft that a user types or deletes can therefore show in the list up to 5
+  seconds late, or later when more than four sessions are due. List rendering
+  does not await these provider reads. Slow or unobservable sessions may omit
+  readiness until a later list. Repeating positive observations with the same
+  evidence reuses the available token. The dispatch path rechecks the live
+  admission and watermark, so a cached list does not grant an input by itself.
 
   `data.capabilities.last_prompt` advertises the list `last_prompt` preview: the most recent user prompt
   for a running Codex/Claude session, resolved from the exact provider transcript so it reflects prompts

@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 const SCHEMA: &str = "agent-session.provider-continuity.v1";
 const KEY: &str = "provider_continuity";
+// Conversations of links that a switch back dropped. Not for the relay.
+const DROPPED_KEY: &str = "provider_continuity_dropped";
 const MAX_LINKS: usize = 16;
 // Number.MAX_SAFE_INTEGER in the JavaScript relay.
 const MAX_SAFE_EPOCH: i64 = (1 << 53) - 1;
@@ -87,13 +89,20 @@ pub(crate) fn projection(record: &SessionRecord, status: &str) -> Option<Provide
     (status == "running").then(|| retained(record)).flatten()
 }
 
-/// The conversations that the retained links lead away from.
-pub(crate) fn earlier_conversations(record: &SessionRecord) -> Vec<String> {
+/// The conversations of dropped links. They count only with a valid chain.
+fn dropped(record: &SessionRecord) -> Vec<String> {
     retained(record)
-        .into_iter()
-        .flat_map(|proof| proof.links)
-        .map(|link| link.from_conversation)
-        .collect()
+        .and_then(|_| serde_json::from_value(record.extra.get(DROPPED_KEY)?.clone()).ok())
+        .filter(|ids: &Vec<String>| ids.len() <= MAX_LINKS && ids.iter().all(|id| valid_id(id)))
+        .unwrap_or_default()
+}
+
+/// The conversations that the retained and the dropped links lead away from.
+pub(crate) fn earlier_conversations(record: &SessionRecord) -> Vec<String> {
+    let links = retained(record).into_iter().flat_map(|proof| proof.links);
+    let mut earlier = dropped(record);
+    earlier.extend(links.map(|link| link.from_conversation));
+    earlier
 }
 
 /// Call only at an owned lifecycle mutation or an observed same-runtime
@@ -124,22 +133,36 @@ pub(crate) fn append(previous: &SessionRecord, next: &mut SessionRecord, kind: K
             if !valid_link(&link) {
                 return None;
             }
+            let mut dropped = dropped(previous);
             // The relay refuses a chain that enters a conversation twice.
             if link.from_conversation != link.to_conversation
                 && let Some(last_visit) = proof.links.iter().rposition(|old| {
                     [&old.from_conversation, &old.to_conversation].contains(&&link.to_conversation)
                 })
             {
-                proof.links.drain(..=last_visit);
+                let links = proof.links.drain(..=last_visit);
+                dropped.extend(links.map(|old| old.from_conversation));
             }
             proof.links.push(link);
+            dropped.retain(|id| {
+                proof
+                    .links
+                    .iter()
+                    .all(|link| ![&link.from_conversation, &link.to_conversation].contains(&id))
+            });
+            dropped.dedup();
+            dropped.drain(..dropped.len().saturating_sub(MAX_LINKS));
             let excess = proof.links.len().saturating_sub(MAX_LINKS);
             proof.links.drain(..excess);
-            Some(proof)
+            Some((proof, dropped))
         },
     );
     next.extra.remove(KEY);
-    if let Some(proof) = proof {
+    next.extra.remove(DROPPED_KEY);
+    if let Some((proof, dropped)) = proof {
+        if !dropped.is_empty() {
+            next.extra.insert(DROPPED_KEY.into(), dropped.into());
+        }
         next.extra.insert(
             KEY.into(),
             serde_json::to_value(proof).expect("continuity serialization"),

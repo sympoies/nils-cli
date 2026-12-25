@@ -1,19 +1,25 @@
 //! Response shapes of the crew service.
 //!
 //! The host list follows the service contract `crew.ssh-hosts.v1`. Only the
-//! fields the wrapper uses are read. The optional `X-Crew-Ssh-Inventory-Pin`
-//! header on the config response is still an assumption.
+//! fields the wrapper uses are read. The list is refused unless it names this
+//! schema version and has not expired. The optional
+//! `X-Crew-Ssh-Inventory-Pin` header on the config response is still an
+//! assumption.
 
+use jiff::Timestamp;
 use reqwest::header::{CONTENT_TYPE, HeaderMap};
 use serde::Deserialize;
+use serde_json::Value;
 
-use super::CREW_INVALID;
 use super::client::Reply;
+use super::{CREW_INVALID, CREW_LIST_EXPIRED, CREW_SCHEMA_UNSUPPORTED};
 use crate::Failure;
 
 const REVISION_HEADER: &str = "x-crew-ssh-revision";
 const PIN_HEADER: &str = "x-crew-ssh-inventory-pin";
 const MAX_TOKEN_LEN: usize = 128;
+/// The contract version this client speaks.
+const SCHEMA_VERSION: &str = "crew.ssh-hosts.v1";
 
 #[derive(Deserialize)]
 struct HostsWire {
@@ -31,6 +37,9 @@ pub(super) struct HostEntry {
     pub name: String,
     pub from: String,
     pub host_key: KeyReference,
+    /// What the host is admitted for: one or more of `exec`, `shell`,
+    /// `transfer`. Enforced by the caller that knows the requested purpose.
+    pub purposes: Vec<String>,
 }
 
 /// The host key crew vouches for: its type (`ssh-ed25519`) and its
@@ -54,11 +63,43 @@ pub(super) struct Config {
 }
 
 pub(super) fn parse_hosts(reply: &Reply) -> Result<Hosts, Failure> {
-    let wire: HostsWire = serde_json::from_slice(&reply.body).map_err(|_| CREW_INVALID)?;
+    let value: Value = serde_json::from_slice(&reply.body).map_err(|_| CREW_INVALID)?;
+    // The schema check precedes the field checks: a list of another contract
+    // version may carry different field names, and reporting crew-invalid
+    // for it would point at the wrong problem.
+    if value.get("schema_version").and_then(Value::as_str) != Some(SCHEMA_VERSION) {
+        return Err(CREW_SCHEMA_UNSUPPORTED);
+    }
+    check_expiry(value.get("expires_at"))?;
+    let wire: HostsWire = serde_json::from_value(value).map_err(|_| CREW_INVALID)?;
     Ok(Hosts {
         inventory_pin: provenance_token(&wire.sources.inventory_pin)?,
         entries: wire.hosts,
     })
+}
+
+/// The list is only usable while it is fresh: `expires_at` must be present,
+/// readable and not in the past. The refusal names the expiry time and says
+/// the inventory refresh is overdue, so a stale list is not mistaken for a
+/// host or key problem.
+fn check_expiry(expires_at: Option<&Value>) -> Result<(), Failure> {
+    let Some(raw) = expires_at.and_then(Value::as_str) else {
+        return Err(CREW_LIST_EXPIRED);
+    };
+    let Ok(expires) = raw.parse::<Timestamp>() else {
+        return Err(CREW_LIST_EXPIRED);
+    };
+    if expires < Timestamp::now() {
+        // The timestamp is re-rendered in the contract's canonical shape, so
+        // no response text reaches the error.
+        let when = expires.strftime("%Y-%m-%dT%H:%M:%SZ");
+        return Err(Failure::owned(
+            CREW_LIST_EXPIRED.exit_code,
+            CREW_LIST_EXPIRED.code,
+            format!("The crew host list expired at {when}; the crew inventory refresh is overdue"),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn parse_config(reply: Reply) -> Result<Config, Failure> {
@@ -150,19 +191,26 @@ mod tests {
         assert!(parse_config(reply("Host a\n", &no_rev)).is_err());
     }
 
+    /// A current, in-schema host list carrying `body`, so each case varies
+    /// one field at a time.
+    fn current(body: &str) -> String {
+        let expires = (Timestamp::now() + jiff::Span::new().hours(1))
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        format!(r#"{{"schema_version":"{SCHEMA_VERSION}","expires_at":"{expires}",{body}}}"#)
+    }
+
     #[test]
     fn hosts_require_a_non_empty_inventory_pin() {
-        let good = r#"{"sources":{"inventory_pin":"p"},"hosts":[]}"#;
-        assert!(parse_hosts(&reply(good, &[])).is_ok());
+        let good = current(r#""sources":{"inventory_pin":"p"},"hosts":[]"#);
+        assert!(parse_hosts(&reply(&good, &[])).is_ok());
         for bad in [
-            r#"{"sources":{"inventory_pin":""},"hosts":[]}"#,
-            r#"{"sources":{},"hosts":[]}"#,
-            r#"{"hosts":[]}"#,
-            r#"{"sources":{"inventory_pin":"p"}}"#,
-            r#"{"inventory_pin":"p","hosts":[]}"#,
-            "[]",
+            current(r#""sources":{"inventory_pin":""},"hosts":[]"#),
+            current(r#""sources":{},"hosts":[]"#),
+            current(r#""hosts":[]"#),
+            current(r#""sources":{"inventory_pin":"p"}"#),
         ] {
-            assert!(parse_hosts(&reply(bad, &[])).is_err(), "{bad}");
+            assert!(parse_hosts(&reply(&bad, &[])).is_err(), "{bad}");
         }
     }
 }

@@ -1,5 +1,9 @@
-//! `archive import` and `archive close-month`. This module lists the session
-//! records and renders the result. The archive work is in `agent-memory`.
+//! `archive import`, `archive reconcile` and `archive close-month`. This module
+//! lists the session records and renders the result. The archive work is in
+//! `agent-memory`.
+
+mod last_turn;
+mod reconcile;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,7 +12,7 @@ use std::path::PathBuf;
 use agent_memory::ArchiveConfig;
 use agent_memory::close::close_months;
 use agent_memory::transcript_import::{
-    Harness, ImportOptions, Owner, Owners, Report, Root, import_roots,
+    Harness, ImportOptions, LastTurn, Owner, Owners, Report, Root, import_roots,
 };
 use clap::{Args as ClapArgs, Subcommand};
 use nils_common::cli_contract::OutputFormat;
@@ -20,6 +24,7 @@ use crate::{
 };
 
 pub(crate) const IMPORT: &str = "archive-import";
+pub(crate) const RECONCILE: &str = "archive-reconcile";
 pub(crate) const CLOSE_MONTH: &str = "archive-close-month";
 
 #[derive(Debug, ClapArgs)]
@@ -32,6 +37,8 @@ pub struct Args {
 pub enum Command {
     /// Add the prompts and final answers of existing provider transcripts.
     Import(Import),
+    /// Add the turns and spooled rows that live capture has not stored.
+    Reconcile(reconcile::Args),
     /// Compress each month that ended at least seven days ago.
     CloseMonth(CloseMonth),
 }
@@ -58,6 +65,7 @@ impl Args {
     pub(crate) fn name(&self) -> &'static str {
         match &self.command {
             Command::Import(_) => IMPORT,
+            Command::Reconcile(_) => RECONCILE,
             Command::CloseMonth(_) => CLOSE_MONTH,
         }
     }
@@ -65,6 +73,7 @@ impl Args {
     pub(crate) fn format(&self) -> OutputFormat {
         match &self.command {
             Command::Import(args) => args.format,
+            Command::Reconcile(args) => args.format,
             Command::CloseMonth(args) => args.format,
         }
     }
@@ -81,11 +90,15 @@ pub(crate) fn run(context: &CliContext, args: Args) -> i32 {
     let (name, format) = (args.name(), args.format());
     let result = match args.command {
         Command::Import(args) => import(context, args),
+        Command::Reconcile(args) => reconcile::run(context, args),
         Command::CloseMonth(_) => close_month(),
     };
     match result {
         Ok(value) if name == IMPORT => {
             crate::render_single_success(name, format, &value, import_text)
+        }
+        Ok(value) if name == RECONCILE => {
+            crate::render_single_success(name, format, &value, reconcile::text)
         }
         Ok(value) => crate::render_single_success(name, format, &value, close_text),
         Err(error) => crate::render_error(name, format, error),
@@ -107,10 +120,35 @@ fn close_month() -> Result<Value, CliError> {
 fn import(context: &CliContext, args: Import) -> Result<Value, CliError> {
     let (owners, roots, failures) = inventory(context);
     let options = ImportOptions {
-        config: ArchiveConfig::from_env(),
-        host: host(),
         since: Some(args.since.clone()),
         dry_run: args.dry_run,
+        ..options(owners, "import")
+    };
+    let view = |report: &Report| {
+        let mut value = view(report);
+        value["since"] = args.since.as_str().into();
+        value["dry_run"] = args.dry_run.into();
+        value
+    };
+    import_roots(&roots, &options, failures)
+        .map(|report| view(&report))
+        .map_err(|incomplete| {
+            let mut details = view(&incomplete.report);
+            details["failures"] = json!(incomplete.failures);
+            CliError::runtime(
+                "archive-import-incomplete",
+                incomplete.to_string(),
+                Some(details),
+            )
+        })
+}
+
+fn options(owners: Owners, capture: &'static str) -> ImportOptions {
+    ImportOptions {
+        config: ArchiveConfig::from_env(),
+        host: host(),
+        since: None,
+        dry_run: false,
         notice: |text| {
             let notice = crate::notice::parse_notice(text)?;
             Some((
@@ -119,18 +157,10 @@ fn import(context: &CliContext, args: Import) -> Result<Value, CliError> {
             ))
         },
         owners,
-    };
-    import_roots(&roots, &options, failures)
-        .map(|report| view(&report, &args))
-        .map_err(|incomplete| {
-            let mut details = view(&incomplete.report, &args);
-            details["failures"] = json!(incomplete.failures);
-            CliError::runtime(
-                "archive-import-incomplete",
-                incomplete.to_string(),
-                Some(details),
-            )
-        })
+        capture,
+        session: None,
+        unchanged: None,
+    }
 }
 
 /// The owner of each provider conversation and the directories that can hold
@@ -152,6 +182,7 @@ fn inventory(context: &CliContext) -> (Owners, Vec<Root>, Vec<String>) {
     let created = |record: &SessionRecord| record.created_at.parse::<jiff::Timestamp>().ok();
     records.sort_by_cached_key(|record| (created(record), record.id.clone()));
 
+    let tmux = last_turn::Running::snapshot();
     let mut owners = Owners::default();
     let mut roots = Vec::new();
     let mut root = |harness, path: Option<PathBuf>| {
@@ -168,6 +199,7 @@ fn inventory(context: &CliContext) -> (Owners, Vec<Root>, Vec<String>) {
             host: host(),
             // The record states the account of today, not of an earlier turn.
             account: None,
+            last_turn: tmux.last_turn(context, record),
         };
         let harness = match AgentKind::from_name(&record.agent) {
             Some(AgentKind::Claude) => Harness::Claude,
@@ -183,13 +215,15 @@ fn inventory(context: &CliContext) -> (Owners, Vec<Root>, Vec<String>) {
         };
         root(harness, history_root_for_record(record));
         let bound = record.provider_resume.as_ref();
-        for conversation in bound
-            .filter(|resume| resume.provider == record.agent)
-            .map(|resume| resume.session_id.clone())
-            .into_iter()
-            .chain(crate::conversation::earlier_conversations(context, record))
-        {
-            owners.claim(harness, &conversation, &owner);
+        if let Some(resume) = bound.filter(|resume| resume.provider == record.agent) {
+            owners.claim(harness, &resume.session_id, &owner);
+        }
+        let ended = Owner {
+            last_turn: LastTurn::Store,
+            ..owner
+        };
+        for conversation in crate::conversation::earlier_conversations(context, record) {
+            owners.claim(harness, &conversation, &ended);
         }
     }
     for ((harness, conversation), claims) in deleted_owners(context, &mut failures) {
@@ -246,6 +280,7 @@ fn deleted_owners(
             session_id,
             host: host(),
             account: None,
+            last_turn: LastTurn::Store,
         });
         let key = (harness, entry.provider_session_id);
         owners.entry(key).or_default().push(owner);
@@ -253,7 +288,7 @@ fn deleted_owners(
     owners
 }
 
-fn view(report: &Report, args: &Import) -> Value {
+fn view(report: &Report) -> Value {
     let owned = report
         .counts
         .iter()
@@ -266,8 +301,6 @@ fn view(report: &Report, args: &Import) -> Value {
             "written": 0, "skipped": 0, "unowned": rows})
     });
     json!({
-        "since": args.since,
-        "dry_run": args.dry_run,
         "written": report.total_written(),
         "skipped": report.total_skipped(),
         "unowned": report.unowned_rows.values().sum::<usize>(),

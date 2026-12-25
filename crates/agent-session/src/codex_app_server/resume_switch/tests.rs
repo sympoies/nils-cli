@@ -225,6 +225,64 @@ async fn a_subagent_or_temporary_thread_never_becomes_the_conversation() {
     }
 }
 
+/// Codex opens a `/side` chat with `thread/fork`.
+#[tokio::test]
+async fn a_side_chat_in_the_tui_never_becomes_the_conversation() {
+    for thread in [
+        json!({"id": OTHER, "forkedFromId": OLD, "ephemeral": true}),
+        json!({"id": OTHER, "forkedFromId": OLD, "ephemeral": false, "attachedToThreadId": OLD}),
+    ] {
+        let mut session = fixture();
+        session.turn(1, OLD).await;
+        session
+            .answer(
+                json!({"id": 2, "method": "thread/fork", "params": {"threadId": OLD}}),
+                json!({"thread": thread}),
+            )
+            .await;
+        session.assert_bound(OLD);
+        assert_eq!(session.view()["conversation_switch"], Value::Null);
+        session.turn(3, OTHER).await;
+        session.turn(4, OLD).await;
+        session.assert_healthy().await;
+    }
+}
+
+/// `rebind` binds the thread that the TUI shows. Its turns are evidence again.
+#[tokio::test]
+async fn a_rebind_to_an_unfollowed_thread_projects_its_turns() {
+    let mut session = fixture();
+    session.add_owner();
+    session.resume(1, json!({"id": OTHER})).await;
+    session.turn(2, OTHER).await;
+    session.assert_bound(OLD);
+
+    fs::remove_dir_all(crate::session_dir(&session.context, "thread-owner")).unwrap();
+    crate::conversation::observe_native(&session.context, &session.record, OTHER).unwrap();
+    session.assert_bound(OTHER);
+    session.turn(3, OTHER).await;
+    for message in [
+        json!({"method": "error", "params": {
+            "threadId": OTHER, "turnId": "turn-3", "willRetry": false,
+            "error": {"message": "limit", "codexErrorInfo": "usageLimitExceeded"},
+        }}),
+        json!({"method": "turn/completed", "params": {
+            "threadId": OTHER, "turn": {"id": "turn-3", "status": "failed"},
+        }}),
+    ] {
+        session
+            .projection
+            .observe_server_before_forward(&message)
+            .await
+            .unwrap();
+    }
+    session.projection.finish().await;
+
+    let turn = session.view()["turn_state"]["last_turn"].clone();
+    assert_eq!(turn["provider_failure_kind"], "usage_exhausted");
+    session.assert_healthy().await;
+}
+
 /// The TUI goes on in the thread that it showed before the failed `/resume`.
 #[tokio::test]
 async fn a_failed_resume_keeps_the_unfollowed_thread() {

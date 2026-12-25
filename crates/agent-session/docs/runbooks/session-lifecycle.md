@@ -44,10 +44,12 @@ agent-session diagnose --format json
 ```
 
 The additive `data.admission` object contains only `max_active_sessions`
-(integer or `null`) and `active_sessions` (non-negative integer). Text diagnostics
-show the same values. This read-only snapshot does not create a state root,
-normalize registry state, change session records, or launch a provider; it may
-probe tmux liveness. Occupancy can change immediately after the snapshot.
+(integer or `null`), `active_sessions` (non-negative integer) and
+`unknown_sessions` (the number already inside `active_sessions` that is counted
+only because liveness could not be determined). Text diagnostics show the same
+values. This read-only snapshot does not create a state root, normalize registry
+state, change session records, or launch a provider; it may probe tmux liveness.
+Occupancy can change immediately after the snapshot.
 
 At capacity, CLI commands exit `1` with `error.code` set to
 `session-capacity-exceeded`. The refusal's `error.details` contains
@@ -382,7 +384,10 @@ dashboard tiles (cheaper than a full attach).
 
 `clear <id> --expect-idle --format json` clears an idle interactive
 conversation in place: Codex uses native `/new` through its managed app-server
-TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
+TUI, Claude Code uses `/clear` plus the paired `agent-hook` clear receipt, and
+agy starts a fresh conversation on the live ACP bridge connection (a second
+`session/new`; runtimes without the `agy_clear_v1` capability refuse as
+`agy-clear-unsupported` until stop and resume with the upgraded runtime).
 
 - It preserves the managed session/runtime identity, records the new exact
   provider resume ID, and resets the turn snapshot.
@@ -397,7 +402,18 @@ TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
   [turn-state contract](../turn-state-contract.md#conversation-transitions).
 - `--timeout` bounds clear confirmation (default 15 seconds). A confirmation
   timeout is not success and must not be blindly retried: inspect the native
-  prompt/dialog and use `rebind <id> --format json`.
+  prompt/dialog and use `rebind <id> --format json`. `rebind` covers Codex
+  and Claude Code only.
+- The agy refusal codes mark different states: `agy-clear-unavailable` means
+  the bridge refused before switching, the record is unchanged and a refused
+  attempt's late frames are dropped, so a retry is safe. The exception is a
+  failed login reload before the switch: it closes input, every retry and
+  send is refused, and the recovery below applies.
+  `agy-clear-unconfirmed` means the bridge may have switched while the record
+  still names the old conversation. A retried `clear` confirms only when the
+  bridge had not switched; a persistent `conversation-state-changed` refusal
+  means it had. Recovery: stop the managed session, then `agent-session
+  resume` it, which loads the recorded conversation.
 
 ## Rebind a stale provider binding
 
@@ -414,6 +430,8 @@ TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
 - A conversation that another live managed session is bound to is refused with
   `conversation-live-elsewhere`. Stop that session first, or resume the previous
   conversation in the provider.
+- agy has no rebind path: its in-place identity change happens only through
+  `clear` on the live bridge.
 - Rebinding older proxy process state or selecting among ambiguous unobserved
   threads is unsafe; neither is inferred from transcript order.
 
@@ -1140,6 +1158,24 @@ The daemon pins `PATH`, `CODEX_AUTH_PROFILE_NAMES`, `AGENT_SESSION_BIN`, and
 tmux server cannot supply stale values. An unset roster or trust root is pinned
 as an empty value. An already-running pane keeps the environment it inherited when it was created; stop and resume that
 managed session (or create a new one) to refresh it.
+
+### Turning off agy self-update
+
+agy replaces its own executable in the background, so a managed session can
+lose the binary it is running. Set `AGY_CLI_DISABLE_AUTO_UPDATE=true` in the
+environment `agent-session` runs in, such as its service unit or the shell that
+starts it. Every agy process agent-session then starts carries it, the launcher
+probes and the ACP provider alike, and no other inherited variable does.
+
+Set it where the daemon runs, not on the tmux server. The daemon pins the
+switch into each new pane from its own environment, so a value the tmux server
+holds is replaced, and cleared when the daemon has none.
+
+This is read from the environment, not a launch switch: it is not persisted as
+`launch_env` and `--env` refuses it. agent-session forwards the value verbatim
+and supplies no default; `true` is the value agy acts on. A pane keeps the
+environment it was created with, so a session started before the setting stops
+and starts again to pick it up.
 
 ## Keep secrets out of commands
 

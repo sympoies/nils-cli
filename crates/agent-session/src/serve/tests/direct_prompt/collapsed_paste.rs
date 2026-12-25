@@ -31,48 +31,7 @@ fn collapsed_fixture(owner_suffix: bool) -> DirectFixture {
     } else {
         "[Pasted text #1 +3 lines]"
     };
-    let script = fs::read_to_string(tmux)
-        .unwrap()
-        .replace(
-            "(root / 'composer').write_bytes((root / 'buffer').read_bytes())",
-            &format!(
-                "(root / 'composer').write_text('{label}')\n    (root / 'cursor').write_text('1')"
-            ),
-        )
-        .replace(
-            "    sys.exit(0)\nif args[0] == 'load-buffer':",
-            r#"    if 'display-message' in args:
-        cursor = int((root / 'cursor').read_text()) if (root / 'cursor').exists() else 0
-        if (root / 'stale-home-cursor').exists():
-            cursor = 1
-            (root / 'stale-home-cursor').unlink()
-        print(2 + (len(text) if cursor else 0), 1)
-    sys.exit(0)
-if args[0] == 'load-buffer':"#,
-        )
-        .replace(
-            "if args[0] == 'send-keys':",
-            r#"if args[0] == 'send-keys':
-    if args[-1] == 'C-a':
-        (root / 'cursor').write_text('0')
-        (root / 'stale-home-cursor').touch()
-        sys.exit(0)
-    if args[-2:] == ['Right', 'Left']:
-        (root / 'cursor').write_text('0'); sys.exit(0)
-    if args[-1] == 'Right':
-        (root / 'cursor').write_text('1'); sys.exit(0)
-    if args[-1] == 'BSpace' and (root / 'composer').read_text() == '[Pasted text #1 +3 lines]':
-        if (root / 'cursor').read_text() == '1':
-            (root / 'composer').write_text('')
-            (root / 'cursor').write_text('0')
-        sys.exit(0)"#,
-        );
-    let script = script.replace("if args[0] == 'capture-pane':\n", r#"if args[0] == 'capture-pane':
-    if '-e' in args and (root / 'buffer').exists() and (root / 'fail-first-post-paste').exists() and not (root / 'failed-once').exists():
-        (root / 'failed-once').touch()
-        sys.exit(1)
-"#);
-    fs::write(tmux, script).unwrap();
+    fs::write(fixture.tmp.path().join("collapse-paste"), label).unwrap();
     isolate_fixture_socket(tmux);
     fixture
 }

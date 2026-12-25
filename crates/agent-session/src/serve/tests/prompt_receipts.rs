@@ -12,6 +12,9 @@ mod owner_command_ui;
 #[path = "direct_prompt.rs"]
 mod direct_prompt;
 
+#[path = "tmux_model.rs"]
+pub(super) mod tmux_model;
+
 #[path = "native_busy_reply.rs"]
 mod native_busy_reply;
 
@@ -228,21 +231,8 @@ async fn accepted_prompt_with_recorded_runtime_exit_is_receipted_as_submitted() 
         .is_some()
     );
     let tmux = guard_tmux(tmp.path(), "exit-after-submit");
-    let script = fs::read_to_string(&tmux).unwrap().replacen(
-        "print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-        "if record['agent'] == 'codex': print('› ' + text + '\\n\\n  status')\n    else: print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-        1,
-    );
-    let (script, final_exit) = script.rsplit_once("sys.exit(0)\n").unwrap();
-    assert!(final_exit.is_empty());
-    let script = format!(
-        "{script}if args[0] == 'has-session':\n    target = args[args.index('-t') + 1]\n    if target == '=$98':\n        print(\"can't find session: $98\", file=sys.stderr); sys.exit(1)\n    sys.exit(0)\nsys.exit(0)\n"
-    );
-    assert!(
-        script.contains("target == '=$98'"),
-        "exit status fixture was not installed"
-    );
-    fs::write(&tmux, script).unwrap();
+    fs::write(tmp.path().join("provider-layout"), "").unwrap();
+    fs::write(tmp.path().join("gone-target"), "=$98").unwrap();
     assert!(crate::send::recorded_tmux_runtime_stopped(
         &tmux,
         &load_session_record(
@@ -370,17 +360,8 @@ async fn codex_worker_readiness_refusal_with_stopped_runtime_remains_unknown() {
     });
     fs::write(&record_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
     let tmux = guard_tmux(tmp.path(), "readiness-refusal-exit");
-    let script = fs::read_to_string(&tmux).unwrap().replacen(
-        "print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-        "if record['agent'] == 'codex': print('› ' + text + '\\n\\n  status')\n    else: print('────────────────────────────\\n❯ ' + text + '\\n────────────────────────────')",
-        1,
-    );
-    let (script, final_exit) = script.rsplit_once("sys.exit(0)\n").unwrap();
-    assert!(final_exit.is_empty());
-    let script = format!(
-        "{script}if args[0] == 'has-session':\n    target = args[args.index('-t') + 1]\n    if target == '=$96':\n        print(\"can't find session: $96\", file=sys.stderr); sys.exit(1)\n    sys.exit(0)\nsys.exit(0)\n"
-    );
-    fs::write(&tmux, script).unwrap();
+    fs::write(tmp.path().join("provider-layout"), "").unwrap();
+    fs::write(tmp.path().join("gone-target"), "=$96").unwrap();
     observe_fixture_pane(&tmux, record["tmux_session"].as_str().unwrap(), 96);
     let st = state(tmp.path(), Some(TOKEN), tmux);
     let (handle, mut commands) = codex_app_server::control_channel();
@@ -458,50 +439,9 @@ async fn require_idle_busy_refusal_is_typed_and_terminal() {
 // The actual guard reads exact identity and composer state from this modeled
 // transport. No live terminal or provider is used.
 pub(super) fn guard_tmux(root: &Path, id: &str) -> PathBuf {
-    let path = root.join("guard-tmux");
     fs::write(root.join("guard-id"), id).unwrap();
     fs::write(root.join("composer"), "").unwrap();
-    fs::write(&path, r#"#!/usr/bin/env python3
-import json, pathlib, sys, time
-root = pathlib.Path(__file__).parent
-if (root / 'transport-delay-ms').exists(): time.sleep(int((root / 'transport-delay-ms').read_text()) / 1000)
-args = sys.argv[1:]
-with (root / 'transport-calls').open('a') as out: out.write(json.dumps(args) + '\n')
-record = json.loads((root / 'sessions' / (root / 'guard-id').read_text() / 'session.json').read_text())
-if args[0] == 'show-environment':
-    values = {'AGENT_SESSION_ID': record['id'], 'AGENT_SESSION_STATE_DIR': str(root), 'AGENT_SESSION_RUNTIME_ID': record['runtime']['launch_id']}
-    keys = [key for key in args if key in values]
-    if keys:
-        for key in keys: print(key + '=' + values[key])
-        sys.exit(0)
-    sys.exit(1)
-if args[0] == 'display-message' and args[-1] == '#{pane_width}':
-    print(80)
-    sys.exit(0)
-if args[0] == 'capture-pane':
-    text = (root / 'composer').read_text()
-    print('────────────────────────────\n❯ ' + text + '\n────────────────────────────')
-    sys.exit(0)
-if args[0] == 'load-buffer': (root / 'buffer').write_bytes(pathlib.Path(args[-1]).read_bytes())
-if args[0] == 'paste-buffer':
-    (root / 'composer').write_bytes((root / 'buffer').read_bytes())
-    if (root / 'owner-addition').exists():
-        with (root / 'composer').open('a') as out: out.write(' owner addition')
-if args[0] == 'send-keys':
-    if args[-1] == 'BSpace':
-        count = int(args[args.index('-N') + 1])
-        text = (root / 'composer').read_text()
-        (root / 'composer').write_text(text[:-count]); sys.exit(0)
-    count_file = root / 'enter-count'
-    count = int(count_file.read_text()) + 1 if count_file.exists() else 1
-    count_file.write_text(str(count))
-    if (root / 'stuck').exists() or ((root / 'swallow-first').exists() and count == 1): sys.exit(0)
-    (root / 'submitted').write_text((root / 'composer').read_text())
-    (root / 'composer').write_text('')
-sys.exit(0)
-"#).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    path
+    tmux_model::install_guard(root)
 }
 
 #[tokio::test]
@@ -611,18 +551,48 @@ async fn stale_incarnation_receipt_remains_readable_after_runtime_replacement() 
 fn make_idle(context: &CliContext, id: &str, launch: &str) {
     let record = load_session_record(context, id).unwrap();
     activity::activate_runtime(context, &record).unwrap();
+    let conversation = record
+        .provider_resume
+        .as_ref()
+        .map(|resume| &resume.session_id);
     for (event_id, kind) in [
         ("idle-start", "turn_started"),
         ("idle-done", "turn_completed"),
     ] {
         let event = serde_json::from_value(json!({
             "schema_version":activity::TURN_EVENT_VERSION, "event_id":event_id,
-            "runtime_id":launch, "provider":"claude", "provider_turn_id":"idle-turn",
-            "kind":kind, "confidence":"authoritative"
+            "runtime_id":launch, "provider":record.agent, "provider_turn_id":"idle-turn",
+            "provider_session_id":conversation, "kind":kind, "confidence":"authoritative"
         }))
         .unwrap();
         activity::ingest_event(context, id, event).unwrap();
     }
+}
+
+fn age_idle(state: &ServeState, id: &str) {
+    let activity_path = session_dir(&state.context, id).join("activity.json");
+    let mut activity: Value = serde_json::from_slice(&fs::read(&activity_path).unwrap()).unwrap();
+    assert_eq!(activity["state"]["phase"], "waiting");
+    activity["state"]["phase_changed_at"] = json!("2000-01-01T00:00:00Z");
+    fs::write(activity_path, activity.to_string()).unwrap();
+}
+
+fn age_idle_dispatch(state: &ServeState, id: &str, extension: &str) {
+    const OLD_SECONDS: u64 = 946684800;
+    age_idle(state, id);
+    let dir = session_dir(&state.context, id);
+    let evidence_path = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == extension))
+        .unwrap();
+    let mut evidence: Value = serde_json::from_slice(&fs::read(&evidence_path).unwrap()).unwrap();
+    evidence["dispatched_at"] = json!(OLD_SECONDS);
+    fs::write(&evidence_path, evidence.to_string()).unwrap();
+    fs::File::open(evidence_path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(OLD_SECONDS))
+        .unwrap();
 }
 
 fn acknowledge_guarded_claude(
@@ -1043,4 +1013,53 @@ async fn exact_joined_multiline_pane_clear_needs_provider_proof() {
         response["error"]["details"]["receipt"]["outcome"],
         "unknown"
     );
+}
+
+#[tokio::test]
+async fn cleanup_receipt_retained_paste_replays_without_dispatch() {
+    for (idle, expected) in [
+        (false, StatusCode::INTERNAL_SERVER_ERROR),
+        (true, StatusCode::CONFLICT),
+    ] {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        let launch = seed_claude_prompt_session(root, "retained");
+        let st = state(root, Some(TOKEN), guard_tmux(root, "retained"));
+        make_idle(&st.context, "retained", &launch);
+        fs::write(root.join("stuck"), "").unwrap();
+        fs::write(root.join("retain-paste"), "").unwrap();
+        let mut body = keyed_body(&launch);
+        body["require_idle"] = json!(idle);
+        let uri = "/sessions/retained/prompt/v2";
+        let post = || post_json(uri, Some(TOKEN), body.clone());
+        let (status, first) = call(router(st.clone()), post()).await;
+        assert_eq!(status, expected, "{first}");
+        let receipt = &first["error"]["details"]["receipt"];
+        assert_eq!(receipt["outcome"], "unknown", "{first}");
+        assert_eq!(receipt["code"], "structured-prompt-outcome-unknown");
+        assert_eq!(
+            receipt["composer_cleanup"],
+            json!({"cleared":false,"remaining_input":"pasted_text"})
+        );
+        assert_eq!(
+            call(router(st.clone()), post()).await,
+            (status, first.clone())
+        );
+        let lookup = format!("{uri}/receipts/attempt-1?expected_session_incarnation={launch}");
+        let (status, read) = call(router(st), bearer_get(&lookup)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(&read["data"]["receipt"], receipt);
+        assert_eq!(
+            fs::read_to_string(root.join("composer")).unwrap(),
+            body["text"].as_str().unwrap()
+        );
+        assert_eq!(fs::read_to_string(root.join("enter-count")).unwrap(), "2");
+        assert_eq!(
+            fs::read_to_string(root.join("transport-calls"))
+                .unwrap()
+                .matches("\"paste-buffer\"")
+                .count(),
+            1
+        );
+    }
 }

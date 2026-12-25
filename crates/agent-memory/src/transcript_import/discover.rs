@@ -36,14 +36,16 @@ pub(super) enum Ownership<'a> {
 impl Owners {
     /// Record that `owner` ran `conversation`. Claim in order of creation: the
     /// first record keeps a conversation that a later one with the same role
-    /// resumed. Records with different roles leave it without an owner.
+    /// resumed, but its last turn is treated as the most careful claim asks.
+    /// Records with different roles leave it without an owner.
     pub fn claim(&mut self, harness: Harness, conversation: &str, owner: &Owner) {
         self.0
             .entry((harness, conversation.to_string()))
-            .and_modify(|current| {
-                if current.as_ref().is_some_and(|c| c.role != owner.role) {
-                    *current = None;
+            .and_modify(|current| match current {
+                Some(first) if first.role == owner.role => {
+                    first.last_turn = first.last_turn.min(owner.last_turn);
                 }
+                _ => *current = None,
             })
             .or_insert_with(|| Some(owner.clone()));
     }

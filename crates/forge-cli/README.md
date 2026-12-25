@@ -747,6 +747,19 @@ An `in_progress` current-head run is refused unless `--force-running` is also gi
 For fenced CI reruns and attempt/job receipts, see the
 [run rerun contract](docs/specs/forge-run-rerun-v1.md).
 
+Start one manual job of an existing GitLab pipeline. Check the target with a dry
+run, then pass the commit it shows:
+
+```bash
+forge-cli --provider gitlab --repo example/widget run start-job 42 --job-name deploy-uat --dry-run
+forge-cli --provider gitlab --repo example/widget run start-job 42 --job-name deploy-uat \
+  --expected-head "$EXPECTED_HEAD"
+```
+
+The start request is sent at most once. On `job_start_unknown`, inspect the job
+before any new start. See the
+[start-job contract](docs/specs/forge-cli-spec-v1.md#run-start-job).
+
 ### Editing comments
 
 Use `forge-cli issue comment-edit <comment-id> --body-file <path>` or

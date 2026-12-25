@@ -1,13 +1,14 @@
 //! Observe and consume one idle-ready boundary at the guarded input fence.
 
 use super::idle_boundary::{Boundary, IdleObservation, Store};
+use super::observation_pace::{Candidate, Pace};
 use crate::codex_app_server::{self, guarded};
 use crate::send_guard::{Admission, GuardArgs};
 use crate::{CliContext, CliError, SessionRecord, SessionRecordLock, SpecialKey, activity};
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 pub(in crate::serve) const CAPABILITY: &str = "agent-session.reply-delivery.idle-boundary.v1";
@@ -18,38 +19,65 @@ const MAX_OBSERVATIONS: usize = 4;
 #[derive(Default)]
 pub(in crate::serve) struct ListObserver {
     running: AtomicBool,
-    next_session: AtomicUsize,
+    pace: Mutex<Pace>,
 }
 
 impl ListObserver {
     /// The request reads only durable snapshots. One detached batch owns a
     /// shared deadline, with independent blocking probes for its sessions.
+    /// A session that was observed a short time ago is not in the batch.
     pub(in crate::serve) fn schedule(
         self: &Arc<Self>,
         context: CliContext,
         tmux: PathBuf,
-        candidates: Vec<(String, String)>,
+        candidates: Vec<Candidate>,
     ) {
-        if candidates.is_empty() || self.running.swap(true, Ordering::AcqRel) {
+        if self.running.swap(true, Ordering::AcqRel) {
             return;
         }
-        let limit = candidates.len().min(MAX_OBSERVATIONS);
-        let start = self.next_session.fetch_add(limit, Ordering::Relaxed) % candidates.len();
+        let due = self.with_pace(|pace| pace.select(candidates, MAX_OBSERVATIONS, Instant::now()));
+        if due.is_empty() {
+            self.running.store(false, Ordering::Release);
+            return;
+        }
         let observer = self.clone();
-        let deadline = Instant::now() + OBSERVATION_BUDGET;
+        let budget = OBSERVATION_BUDGET;
+        #[cfg(test)]
+        let budget = crate::send::test_budget::for_fixture(&context.state_dir).unwrap_or(budget);
+        let deadline = Instant::now() + budget;
         tokio::spawn(async move {
             let mut tasks = tokio::task::JoinSet::new();
-            for offset in 0..limit {
-                let (id, incarnation) = candidates[(start + offset) % candidates.len()].clone();
+            for candidate in due {
+                let observer = observer.clone();
                 let context = context.clone();
                 let tmux = tmux.clone();
                 tasks.spawn_blocking(move || {
-                    observe(&context, &tmux, &id, &incarnation, deadline);
+                    let (id, incarnation) = (&candidate.id, &candidate.incarnation);
+                    if observe(&context, &tmux, id, incarnation, deadline) {
+                        observer.with_pace(|pace| pace.observed(candidate, Instant::now()));
+                    }
                 });
             }
             while tasks.join_next().await.is_some() {}
             observer.running.store(false, Ordering::Release);
         });
+    }
+
+    fn with_pace<T>(&self, change: impl FnOnce(&mut Pace) -> T) -> T {
+        change(&mut self.pace.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    #[cfg(test)]
+    pub(in crate::serve) fn is_running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(in crate::serve) fn unpaced() -> Self {
+        Self {
+            pace: Mutex::new(Pace::unpaced()),
+            ..Default::default()
+        }
     }
 }
 
@@ -123,22 +151,30 @@ fn identity(context: &CliContext, record: &SessionRecord) -> Option<VerifiedIden
     })
 }
 
-fn observe(context: &CliContext, tmux: &Path, id: &str, expected: &str, deadline: Instant) {
+/// Whether the probe ran. If not, the next list request tries again.
+pub(in crate::serve) fn observe(
+    context: &CliContext,
+    tmux: &Path,
+    id: &str,
+    expected: &str,
+    deadline: Instant,
+) -> bool {
     if Instant::now() >= deadline {
-        return;
+        return false;
     }
     let Ok(Some(lock)) = crate::try_acquire_session_record_lock(context, id) else {
-        return;
+        return false;
     };
     let Ok(record) = crate::load_session_record(context, id) else {
-        return;
+        return false;
     };
     let Some(runtime) = &record.runtime else {
-        return;
+        return false;
     };
     if runtime.launch_id != expected {
-        return;
+        return false;
     }
+    let in_time = Instant::now() < deadline;
     let store = Store::new(context, &record.id, expected, &lock);
     match probe(context, &record, tmux, deadline, &store) {
         Ok(observation) if Instant::now() < deadline => {
@@ -151,6 +187,7 @@ fn observe(context: &CliContext, tmux: &Path, id: &str, expected: &str, deadline
             let _ = store.invalidate();
         }
     }
+    in_time
 }
 
 fn probe(

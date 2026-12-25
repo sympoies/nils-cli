@@ -76,11 +76,12 @@ fn paste_prompt_file_observing(
         }
     }
     paste::load_and_paste_buffer(tmux_bin, &buffer_name, &target, prompt_file, record)?;
-    if let (Some(evidence), Some((context, _, _))) = (evidence.as_mut(), response_context)
+    if let (Some(evidence), Some((context, text, _))) = (evidence.as_mut(), response_context)
         && let Err(mut error) = evidence.pasted(context, record)
     {
         *error.details_mut() = Some(serde_json::json!({
-            "pasted": true, "cleared": false, "remaining_input": "unobservable"
+            "pasted": true, "cleared": false,
+            "remaining_input": post_paste::remaining_input(tmux_bin, &target, text)
         }));
         post_paste::record_failure(context, record, &error);
         return Err(error);
@@ -149,7 +150,8 @@ fn paste_prompt_file_observing(
                     "prompt submission was not confirmed",
                     Some(json!({"id":record.id,"outcome":report.outcome,
                         "enter_presses":report.enter_presses,"atomic":false,
-                        "pasted":true,"cleared":false,"remaining_input":"unobservable"})),
+                        "pasted":true,"cleared":false,
+                        "remaining_input":post_paste::remaining_input(tmux_bin, &target, text)})),
                 ));
             }
             if matches!(
@@ -223,6 +225,7 @@ fn mark_not_sent_before_paste(mut error: CliError, pasted: bool) -> CliError {
         if !details.is_object() {
             *details = json!({});
         }
+        details["pasted"] = json!(false);
         details["not_sent"] = json!(true);
     }
     error
