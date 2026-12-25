@@ -76,6 +76,7 @@ pub(crate) fn classify(cli: &Cli) -> (&'static str, Effect, ProviderEffect, Vec<
                 crate::cli::RunCommand::Rerun(_) => "run.rerun",
                 crate::cli::RunCommand::Approve(_) => "run.approve",
                 crate::cli::RunCommand::Cancel(_) => "run.cancel",
+                crate::cli::RunCommand::StartJob(_) => "run.start-job",
             },
             mutation,
             ProviderEffect::NetworkWrite,

@@ -520,6 +520,53 @@ never replays the write; a failed receipt read within
 `--receipt-timeout-secs` (default 10) is reported in the receipt and never
 fails the command. GitLab and local targets are unsupported.
 
+### `run start-job`
+
+`run start-job <pipeline-id> (--job-name <name> | --job <job-id>)
+--expected-head <sha>` starts one manual job of one existing GitLab pipeline.
+The project comes from the ordinary global flags. GitHub and local targets
+return `provider_unsupported`.
+
+Before the write the command refuses, with exit 65, unless:
+
+- the pipeline commit equals `--expected-head` (`pipeline_head_mismatch`). The
+  flag is optional only with `--dry-run` (`expected_head_required`);
+- exactly one job of the pipeline has the exact name or id (`job_not_found`,
+  `job_ambiguous`). All pages are read. Trigger jobs, which start a downstream
+  pipeline, are not listed by the jobs API and are not found;
+- the job is `manual` (`job_not_manual`). The job is read again immediately
+  before the write.
+
+The last read is not atomic with the write. GitLab uses the same request to
+retry a finished job, so a job that another person starts and that ends between
+that read and the write would run again.
+
+`--dry-run` makes the same reads and shows the host, project, ref, commit, job
+name and id, environment and planned request, without a write. The jobs API does not
+return the environment, so it comes from the job's deployment record.
+`environment_status` is `named`, `none` (GitLab has no deployment for the job)
+or `unavailable` (the deployments could not be read). GitLab creates a
+deployment only for a job that deploys: a job with `environment:action` `stop`,
+`prepare`, `verify` or `access` also shows `none`.
+
+The start request, [`POST /projects/:id/jobs/:job_id/play`](https://docs.gitlab.com/api/jobs/#run-a-job),
+is sent at most once, with a 30-second limit. `glab api` does not retry, and the
+rate-limit gate and the write queue do not apply to `glab` calls.
+
+| Answer | Result |
+| --- | --- |
+| Success with a readable job | `outcome: started`. The job GitLab named is read once for `status` and `url`; a failed read is in `receipt_error`. `started_job_id` differs from `job_id` when GitLab ran the job as a new one. |
+| 403 | `job_start_forbidden`, exit 65. GitLab uses one answer for a protected environment, a protected ref, an outdated deployment and a missing permission. |
+| 400 while the deployment has pending approvals | `deployment_approval_required`, exit 65. |
+| 401, 429 | `backend_unauthenticated`, `backend_rate_limited`, exit 69. |
+| Any other 4xx except 408 | `job_start_refused`, exit 65. |
+| Anything else: timeout, lost connection, 408, 5xx, unreadable answer | Unknown. The job is read once. If it left `manual`, the result is a success with `outcome: observed`, a null `started_job_id` and the cause in `start_error`; the start can be another person's. Otherwise `job_start_unknown`, exit 69, with `observed_status`. |
+
+Refusal details carry `http_status`, `provider_message`, the job and the
+environment. After `job_start_unknown`, inspect the job before any new start.
+The command does not wait for the job to finish, set job variables, approve a
+deployment or use another account.
+
 ### `workflow dispatch`
 
 See [publication and administration](forge-publication-admin-v1.md#workflow-dispatch) for this contract.
