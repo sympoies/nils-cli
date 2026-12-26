@@ -1,7 +1,10 @@
 use super::{RemovalFixture, git, parse_json};
 use nils_test_support::cmd::{CmdOutput, run_with};
 use pretty_assertions::assert_eq;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 fn head(target: &Path) -> String {
     git(target, &["rev-parse", "HEAD"]).trim().to_owned()
@@ -186,6 +189,19 @@ fn inject_git(fixture: &RemovalFixture, action: &str) {
     );
 }
 
+/// Releases an injected barrier when its scope ends.
+///
+/// The fake `git` waits for `resume` without a limit, and `thread::scope`
+/// joins the removal even when the closure panics. Without this, a failed
+/// barrier wait would hang the test instead of failing it.
+struct ResumeBarrier(PathBuf);
+
+impl Drop for ResumeBarrier {
+    fn drop(&mut self) {
+        let _ = fs::write(&self.0, "");
+    }
+}
+
 #[test]
 fn conditional_removal_rechecks_after_sampling_and_retains_changes() {
     use std::{
@@ -232,18 +248,27 @@ fn conditional_removal_rechecks_after_sampling_and_retains_changes() {
         };
         thread::scope(|scope| {
             let removing = scope.spawn(|| remove(&fixture, "safe", &predicates));
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !fixture.home.path().join("ready").is_file() {
-                assert!(
-                    !removing.is_finished(),
-                    "removal exited before the barrier: {scenario}"
-                );
+            let resume = fixture.home.path().join("resume");
+            // Leave the barrier even if a later assertion fails, or the parked
+            // removal never ends and the scope join hangs the whole test.
+            let _resume = ResumeBarrier(resume.clone());
+            // Wait for the barrier itself. Starting the binary, the fake `git`
+            // and the earlier Git calls can outlast any small fixed budget on a
+            // loaded host, so the limit only bounds a real hang. It applies per
+            // scenario and a timeout panics at once, so at most one bound can
+            // be reached before the test ends.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !fixture.home.path().join("ready").is_file() && !removing.is_finished() {
                 assert!(
                     Instant::now() < deadline,
                     "barrier was not reached: {scenario}"
                 );
                 thread::sleep(Duration::from_millis(10));
             }
+            assert!(
+                fixture.home.path().join("ready").is_file(),
+                "removal exited before the barrier: {scenario}"
+            );
             match scenario {
                 "tracked" | "staged" => {
                     fs::write(target.join("README.md"), "changed tracked bytes").unwrap();
@@ -256,7 +281,7 @@ fn conditional_removal_rechecks_after_sampling_and_retains_changes() {
                 _ => unreachable!(),
             }
             let before = checkout(target);
-            fs::write(fixture.home.path().join("resume"), "").unwrap();
+            fs::write(&resume, "").unwrap();
             let result = removing.join().unwrap();
             let code = match scenario {
                 "changed-head" => "removal-head-mismatch",
