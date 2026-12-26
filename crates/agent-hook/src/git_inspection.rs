@@ -17,8 +17,8 @@ use git2::{Repository, Status, StatusOptions, Submodule};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::dsh_policy::GitLayout;
 use crate::error::HookError;
+use crate::git_layout::GitLayout;
 
 const MAX_DIRTY_ENTRIES: usize = 2_048;
 const MAX_PATH_BYTES: usize = 16 * 1024;
@@ -411,7 +411,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{dirty_entries_with_observers, projected_path};
-    use crate::dsh_policy::git_layout;
+    use crate::git_layout::git_layout;
 
     fn committed_repository(path: &Path) {
         fs::create_dir_all(path).expect("repository directory");

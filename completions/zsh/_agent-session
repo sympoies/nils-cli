@@ -116,6 +116,18 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
+(remove-batch)
+_arguments "${_arguments_options[@]}" : \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
+'--host=[Hostname used in generated ssh attach commands]:HOST:_default' \
+'--execute[Remove the rows. Without this option they are only counted]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':id -- The `batch` of the run, from its result or from one of its rows:_default' \
+&& ret=0
+;;
 (close-month)
 _arguments "${_arguments_options[@]}" : \
 '--format=[]:FORMAT:((text\:"Human-readable text output (default)"
@@ -2084,6 +2096,7 @@ _agent-session__subcmd__archive_commands() {
     local commands; commands=(
 'import:Add the prompts and final answers of existing provider transcripts' \
 'reconcile:Add the turns and spooled rows that live capture has not stored' \
+'remove-batch:Remove the rows that one import or reconcile run added' \
 'close-month:Compress each month that ended at least seven days ago' \
     )
     _describe -t commands 'agent-session archive commands' commands "$@"
@@ -2102,6 +2115,11 @@ _agent-session__subcmd__archive__subcmd__import_commands() {
 _agent-session__subcmd__archive__subcmd__reconcile_commands() {
     local commands; commands=()
     _describe -t commands 'agent-session archive reconcile commands' commands "$@"
+}
+(( $+functions[_agent-session__subcmd__archive__subcmd__remove-batch_commands] )) ||
+_agent-session__subcmd__archive__subcmd__remove-batch_commands() {
+    local commands; commands=()
+    _describe -t commands 'agent-session archive remove-batch commands' commands "$@"
 }
 (( $+functions[_agent-session__subcmd__attach_commands] )) ||
 _agent-session__subcmd__attach_commands() {

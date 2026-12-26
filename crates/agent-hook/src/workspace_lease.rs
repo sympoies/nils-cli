@@ -10,7 +10,6 @@ use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,8 +18,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::dsh_policy::{GitLayout, checkout_dirty, git_layout};
 use crate::error::HookError;
+use crate::git_inspection::checkout_dirty;
+use crate::git_layout::{GitLayout, git_layout};
 use crate::path_binding::resolve_target_bindings;
 
 const STATE_SCHEMA: &str = "agent-hook.workspace-lease.state.v1";
@@ -1637,16 +1637,7 @@ fn dirty(identity: &ManagedIdentity) -> Result<bool, HookError> {
         git_dir: PathBuf::from(&identity.git_dir),
         common_dir: PathBuf::from(&identity.common_dir),
     };
-    let mut run_child = |mut command: Command| {
-        command.output().map_err(|_| {
-            workspace_unavailable(
-                "workspace-git-unavailable",
-                "workspace dirty-state inspection is unavailable",
-                "verify trusted Git and retry the exact request once",
-            )
-        })
-    };
-    checkout_dirty(&layout, &mut run_child).map_err(|_| {
+    checkout_dirty(&layout).map_err(|_| {
         workspace_unavailable(
             "workspace-git-unavailable",
             "workspace dirty-state inspection is unavailable",

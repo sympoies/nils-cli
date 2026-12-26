@@ -46,6 +46,25 @@ server afterward. Every tmux invocation used a direct subprocess argv array.
 These probes cover startup and prompt transport argv behavior, not every
 provider flow or platform. No code change was needed for the tested minimum.
 
+## Live tmux probes
+
+From the repository root, use the probe helper for a disposable server.
+
+```bash
+python3 -I crates/agent-session/scripts/tmux_probe.py new-session -d ';' list-sessions
+python3 -I crates/agent-session/scripts/test_tmux_probe.py -v
+```
+
+Pass tmux subcommands directly. For multiple calls on one server, import
+`TmuxProbe` from `tmux_probe` in the scripts directory and use
+`with TmuxProbe() as probe:` followed by `probe.run(["new-session", "-d"])`
+and `probe.run(["list-sessions"])`. The helper clears inherited tmux routing,
+selects a fresh absolute socket with `-S` and reaps its own foreground server
+on context exit, including when a command fails. It accepts trusted tmux
+commands, which can execute arbitrary shell code. Use the helper for cleanup
+instead of issuing a separate server shutdown. Setting `TMUX_TMPDIR` alone
+can leave a client connected to the server in `TMUX`.
+
 ## Quick start
 
 Each group below lists common commands and links the document that owns their
@@ -95,6 +114,8 @@ at `$AGENT_SESSION_AGY_ACCOUNT_ROOT/NICKNAME`. Install that home with
 `agy-cli auth remote pull --ssh HOST --name NICKNAME --access-only --into ROOT`.
 The nickname must match exactly. The home must be distinct from the caller's
 home and hold an unexpired access-only login in an owner-private regular file.
+The agy 1.6.4 session marker selects the unified file. Without it, agy
+opens the original file. Only the selected file can authorize a launch or renewal.
 The session keeps the nickname on relaunch and refuses to start if the binding
 is unusable. Other sessions keep their accounts, and credits stay disabled.
 
@@ -218,7 +239,7 @@ another. See the
 Live capture writes the prompts and final answers of managed sessions to the
 [conversation archive](../agent-memory/README.md). It stores only sessions whose
 role is on the [list of roles](../agent-memory/docs/specs/conversation-archive-v1.md#roles),
-which is empty by default. Three commands maintain the archive on the host that
+which is empty by default. Four commands maintain the archive on the host that
 runs them:
 
 ```bash
@@ -226,6 +247,7 @@ agent-session archive import --since 2026-12-01 --dry-run
 agent-session archive import --since 2026-12-01 --format json
 agent-session archive reconcile --format json
 agent-session archive reconcile --session <session-id> --format json
+agent-session archive remove-batch <batch-id>
 agent-session archive close-month --format json
 ```
 
@@ -290,6 +312,20 @@ Store the old turns of a host in this order:
 3. When the counts are approved, run the same import without `--dry-run`, and
    check the result.
 4. Set `reconcile_minutes = 15`.
+
+`archive remove-batch` removes the rows that one import or reconcile run added.
+The result of that run has the id as `batch`, and so has each of its rows.
+
+- Without `--execute` it changes nothing and prints the number of rows for each
+  role and month.
+- It never removes a row of another batch or one without a batch, such as those
+  of live capture.
+- If a month fails, the others are done, and the command exits 1 with
+  `archive-remove-batch-incomplete`. Run it again to finish. An id without any
+  row on this host exits 1 with `archive-batch-not-found`.
+- Read the [three effects](../agent-memory/docs/specs/conversation-archive-v1.md#batches)
+  of a removal first: the central copy keeps the rows, reconcile can add them
+  again, and the removed row can be the only copy.
 
 `archive reconcile` stores what live capture could not store. It first moves
 all spooled rows into the archive, and then adds missing turns from the

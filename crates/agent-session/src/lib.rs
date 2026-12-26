@@ -80,6 +80,7 @@ pub mod origin;
 mod serve;
 mod serve_config;
 mod session_account;
+mod session_config_dir;
 mod session_model;
 mod session_title;
 use session_title::normalize_title;
@@ -1605,7 +1606,7 @@ fn start_session_inner_unjournaled(
             &mut created.record,
             initial,
             args.resume.is_some(),
-            args.initial_provider_config_dir.as_deref(),
+            args.initial_claude_account_dir.as_deref(),
         )
     {
         cleanup_created_record(context, &created);
@@ -5914,7 +5915,7 @@ fn session_view_from_parts(
         tmux_session: record.tmux_session.clone(),
         conversation_view: conversation::unfollowed::view(context, record, &status, tmux_bin),
         runtime_exit: lifecycle::recovery::projection(context, record, &status),
-        boot_recovery: runtime_environment::boot_recovery::projection(record),
+        boot_recovery: runtime_environment::boot_recovery::projection(context, record, tmux_bin),
         session_mode: session_mode::View::for_record(context, record),
         status,
         resumable,
@@ -5976,12 +5977,7 @@ pub(crate) fn session_provider_config_dir(record: &SessionRecord) -> Option<Path
     runtime_extra_string(record, AGENT_PROFILE_PROVIDER_CONFIG_DIR_RUNTIME_KEY).map(PathBuf::from)
 }
 
-/// Provider config root the session's current runtime actually runs in: the
-/// launch profile's root, else the bound Claude account directory. Profile
-/// resume identity keeps using [`session_provider_config_dir`] alone.
-pub(crate) fn session_effective_provider_config_dir(record: &SessionRecord) -> Option<PathBuf> {
-    session_provider_config_dir(record).or_else(|| claude_account::config_dir_for_runtime(record))
-}
+pub(crate) use session_config_dir::effective as session_effective_provider_config_dir;
 
 /// Authoritative Codex usage account nickname persisted for a `claude` launch
 /// profile that runs on a Codex/GPT backend. Present only when the launch
