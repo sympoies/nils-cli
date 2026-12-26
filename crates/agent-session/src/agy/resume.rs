@@ -97,7 +97,7 @@ pub(crate) fn wait_resumed(
     if !super::is_ours(record) {
         return Ok(());
     }
-    let status = super::wait_bridge(context, record)?;
+    let status = super::wait_bridge(context, record, false)?;
     if status.conversation_id != conversation(record)? {
         return Err(conversation_mismatch());
     }

@@ -36,6 +36,20 @@ pub(super) fn provider_unavailable() -> CliError {
     )
 }
 
+/// The exchange that opens a conversation outlasted its deadline. The count is
+/// the deadline that elapsed, and the action names the request that was
+/// waiting, so a slow provider is not reported as an exited one.
+pub(super) fn conversation_timeout(seconds: u64, creating: bool) -> CliError {
+    CliError::runtime(
+        "agy-conversation-timeout",
+        format!(
+            "timed out after {seconds} seconds while {} the conversation",
+            if creating { "creating" } else { "resuming" },
+        ),
+        None,
+    )
+}
+
 pub(super) fn prompt_unavailable() -> CliError {
     CliError::data(
         "agy-initial-prompt-unavailable",

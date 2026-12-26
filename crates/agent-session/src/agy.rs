@@ -91,7 +91,19 @@ const VERSION_LIMIT: usize = 32;
 const CREDITS_KEY: &str = "agy_acp_credits";
 const CREDITS_DISABLED: &str = "disabled";
 const PROCESS_KEY: &str = "agy_acp_processes";
-const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// Slack for the bridge launch, the pane handoff and the control socket, all
+/// of which happen before the conversation exchange can begin.
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Deadline for the exchange that opens a conversation: `initialize` plus the
+/// first `session/new` or `session/load`. agy answers after its own network
+/// fallbacks, so a slow answer is a slow start rather than a failed one.
+const CONVERSATION_TIMEOUT: Duration = Duration::from_secs(30);
+/// Deadline for the whole start wait: the bridge launch, then the exchange the
+/// bridge bounds. It has to outlast that bound, or the parent reports a bridge
+/// that is merely still working.
+const START_TIMEOUT: Duration = Duration::from_millis(
+    CONVERSATION_TIMEOUT.as_millis() as u64 + LAUNCH_TIMEOUT.as_millis() as u64,
+);
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(5);
 /// Deadline for the `agy models` listing probe that admits a configured model.
 const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -428,6 +440,39 @@ fn ready_line(mode: &str) -> String {
     }
 }
 
+/// The exchange that opens a conversation: `initialize` plus the first
+/// `session/new` or `session/load`.
+///
+/// One bounded attempt. A late answer is waited for and never retried, because
+/// a retry could leave a second conversation behind when the first answer
+/// finally lands. The deadline is a parameter so a test can reach it without
+/// waiting for the production limit.
+#[allow(clippy::too_many_arguments)]
+async fn open_conversation<I, O>(
+    deadline: Duration,
+    resumed: Option<&str>,
+    input: &mut I,
+    output: &mut O,
+    policy: &approval::Policy,
+    cwd: &str,
+    model: Option<&str>,
+    capture: &usage::Capture,
+) -> Result<protocol::Session, CliError>
+where
+    I: tokio::io::AsyncWrite + Unpin,
+    O: tokio::io::AsyncBufRead + Unpin,
+{
+    let creating = resumed.is_none();
+    tokio::time::timeout(deadline, async {
+        match resumed {
+            Some(id) => protocol::resume(input, output, policy, cwd, id, model, capture).await,
+            None => protocol::handshake(input, output, policy, cwd, model, capture).await,
+        }
+    })
+    .await
+    .map_err(|_| protocol::conversation_timeout(deadline.as_secs(), creating))?
+}
+
 async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
     let record = crate::load_session_record(context, id)?;
     let socket = runtime_socket(&record)?;
@@ -533,35 +578,17 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         // Install the bound approval policy before ACP setup so setup
         // requests are rejected and audited too.
         let policy = approval::Policy::load(context, &record.id, workspace)?;
-        let session = tokio::time::timeout(RELOAD_TIMEOUT, async {
-            match resumed {
-                Some(id) => {
-                    protocol::resume(
-                        &mut input,
-                        &mut output,
-                        &policy,
-                        &binding.cwd,
-                        id,
-                        model,
-                        &capture,
-                    )
-                    .await
-                }
-                None => {
-                    protocol::handshake(
-                        &mut input,
-                        &mut output,
-                        &policy,
-                        &binding.cwd,
-                        model,
-                        &capture,
-                    )
-                    .await
-                }
-            }
-        })
-        .await
-        .map_err(|_| protocol::provider_unavailable())??;
+        let session = open_conversation(
+            CONVERSATION_TIMEOUT,
+            resumed,
+            &mut input,
+            &mut output,
+            &policy,
+            &binding.cwd,
+            model,
+            &capture,
+        )
+        .await?;
         let _conversation = match resumed {
             Some(_) => None,
             None => Some(crate::start_resume::conversation_lock(
@@ -654,7 +681,13 @@ fn refusal_path(context: &CliContext, record: &SessionRecord) -> Result<PathBuf,
         .join(format!("{name}.error")))
 }
 
-fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliError> {
+/// `creating` names the request a recorded conversation timeout was waiting
+/// for. The refusal file carries only the reason, never the message.
+fn startup_refusal(
+    context: &CliContext,
+    record: &SessionRecord,
+    creating: bool,
+) -> Option<CliError> {
     let path = refusal_path(context, record).ok()?;
     let code = crate::coordination::read_private_file(&path, 128).ok()?;
     match code.as_slice() {
@@ -666,6 +699,10 @@ fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliEr
         b"agy-runtime-binding-invalid" => Some(control::invalid_binding()),
         b"agy-bridge-peer-unverified" => Some(control::invalid_peer()),
         b"agy-acp-provider-unavailable" => Some(protocol::provider_unavailable()),
+        b"agy-conversation-timeout" => Some(protocol::conversation_timeout(
+            CONVERSATION_TIMEOUT.as_secs(),
+            creating,
+        )),
         b"agy-acp-invalid-frame" => Some(protocol::invalid_frame()),
         b"agy-not-logged-in" => Some(protocol::not_logged_in()),
         b"agy-login-expired" => Some(protocol::login_expired()),
@@ -679,7 +716,7 @@ fn startup_refusal(context: &CliContext, record: &SessionRecord) -> Option<CliEr
 }
 
 pub(super) fn wait_ready(context: &CliContext, record: &mut SessionRecord) -> Result<(), CliError> {
-    let status = wait_bridge(context, record)?;
+    let status = wait_bridge(context, record, true)?;
     control::publish(record, &status)?;
     if let Some(model) = status.model {
         crate::session_model::ModelSettings {
@@ -700,16 +737,19 @@ pub(super) fn wait_ready(context: &CliContext, record: &mut SessionRecord) -> Re
 }
 
 /// Wait for the launched bridge to answer, or for its recorded refusal.
+/// `creating` names the request the bridge is working on, so a recorded
+/// conversation timeout says which one elapsed.
 fn wait_bridge(
     context: &CliContext,
     record: &SessionRecord,
+    creating: bool,
 ) -> Result<control::BridgeStatus, CliError> {
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
         match control::inspect(context, record) {
             Ok(status) => return Ok(status),
             Err(error) if error.code() == "agy-bridge-unavailable" && Instant::now() < deadline => {
-                if let Some(error) = startup_refusal(context, record) {
+                if let Some(error) = startup_refusal(context, record, creating) {
                     return Err(error);
                 }
                 std::thread::sleep(Duration::from_millis(25));
