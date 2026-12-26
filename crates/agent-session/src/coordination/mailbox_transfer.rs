@@ -2,7 +2,7 @@
 //!
 //! Both session record locks are held from the stopped-runtime proof through
 //! one registry save, so a source message leaves `unread` only together with
-//! its persisted copy. Guarded delete holds the same source lock.
+//! the copy the successor holds. Guarded delete holds the same source lock.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -18,9 +18,11 @@ use crate::cli::message_transfer::MessageTransferArgs;
 use crate::{CliContext, CliError, SessionRecord};
 
 const RESULT_VERSION: &str = "agent-session.message-transfer.v1";
+/// The successor already holds a copy the source forwarded to it.
+const ALREADY_FORWARDED: &str = "already-forwarded";
 
-/// Stored on a source message in the same save as its persisted copy. A rerun
-/// rebuilds the destination id and receipt from it.
+/// Stored on a source message in the same save that persists or finds the
+/// successor's copy. A rerun rebuilds the destination id and receipt from it.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct TransferRecord {
     pub destination: Address,
@@ -28,9 +30,21 @@ pub(crate) struct TransferRecord {
     pub persisted_at_epoch: i64,
     #[serde(default, skip_serializing_if = "super::notification_policy::is_false")]
     pub notification_suppressed: bool,
+    #[serde(default, skip_serializing_if = "super::notification_policy::is_false")]
+    pub already_forwarded: bool,
 }
 
 impl TransferRecord {
+    fn forwarded(copy: &StoredMessage, to: &Address) -> Self {
+        Self {
+            destination: to.clone(),
+            message_id: copy.message_id.clone(),
+            persisted_at_epoch: copy.created_at_epoch,
+            notification_suppressed: copy.notification_suppressed,
+            already_forwarded: true,
+        }
+    }
+
     fn receipt(&self) -> Value {
         let mut receipt = json!({
             "schema_version": DELIVERY_VERSION,
@@ -71,7 +85,7 @@ impl Row {
             source_message_id: source_message_id.into(),
             destination_message_id: Some(record.message_id.clone()),
             state: "delivered",
-            reason: None,
+            reason: record.already_forwarded.then(|| ALREADY_FORWARDED.into()),
             receipt: Some(record.receipt()),
         }
     }
@@ -259,6 +273,31 @@ fn select(registry: &Registry, from: &Address, to: &Address, now: i64) -> Vec<St
     selected
 }
 
+/// A retained copy the source forwarded to the successor, directly or through
+/// others. Copying again would deliver the same message twice. A copy left
+/// unhandled at an earlier successor incarnation does not count: the current
+/// one cannot read it.
+fn forwarded_copy<'a>(
+    registry: &'a Registry,
+    message: &StoredMessage,
+    from: &Address,
+    to: &Address,
+) -> Option<&'a StoredMessage> {
+    registry.messages.iter().find(|copy| {
+        copy.recipient_session_id == to.session_id
+            && (copy.recipient_incarnation == to.session_incarnation
+                || matches!(copy.state.as_str(), "read" | "acknowledged" | "transferred"))
+            && copy.body == message.body
+            && copy.forwarding.as_ref().is_some_and(|provenance| {
+                provenance.hops.iter().any(|hop| {
+                    hop.source_message_id == message.message_id
+                        && hop.forwarder.machine == from.machine
+                        && hop.forwarder.session_id == from.session_id
+                })
+            })
+    })
+}
+
 /// The same provenance rules as `message forward`, including its refusals.
 fn provenance(
     registry: &Registry,
@@ -279,14 +318,41 @@ fn provenance(
 fn preview(registry: &Registry, from: &Address, to: &Address, now: i64) -> Vec<Row> {
     select(registry, from, to, now)
         .iter()
-        .map(|message| match &message.transfer {
-            Some(record) => Row::delivered(&message.message_id, record),
-            None => match provenance(registry, message, from, to, now) {
+        .map(|message| {
+            if let Some(record) = &message.transfer {
+                return Row::delivered(&message.message_id, record);
+            }
+            if let Some(copy) = forwarded_copy(registry, message, from, to) {
+                let mut row =
+                    Row::pending(&message.message_id, "eligible", Some(ALREADY_FORWARDED));
+                row.destination_message_id = Some(copy.message_id.clone());
+                return row;
+            }
+            match provenance(registry, message, from, to, now) {
                 Ok(_) => Row::pending(&message.message_id, "eligible", None),
                 Err(error) => Row::pending(&message.message_id, "blocked", Some(error.code())),
-            },
+            }
         })
         .collect()
+}
+
+/// Mark the source row as held by the successor. It is saved by the caller.
+fn settle(
+    registry: &mut Registry,
+    message_id: &str,
+    record: TransferRecord,
+    now: i64,
+) -> Result<(), CliError> {
+    let source = registry
+        .messages
+        .iter_mut()
+        .find(|row| row.message_id == message_id)
+        .ok_or_else(mailbox::message_not_found)?;
+    source.state = "transferred".into();
+    source.revision = source.revision.saturating_add(1);
+    source.terminal_at_epoch = Some(now);
+    source.transfer = Some(record);
+    Ok(())
 }
 
 /// Persist every admissible copy and its source change with one save. A refused
@@ -302,10 +368,26 @@ fn commit(
     let percent = super::notification_policy::mailbox_alert_percent(context, &to.session_id)?;
     super::mailbox_quota::rearm(&mut locked.registry, &to.session_id, percent, now);
     let mut moved = false;
+    let mut copied = false;
     let mut rows = Vec::new();
-    for message in select(&locked.registry, from, to, now) {
+    let selected = select(&locked.registry, from, to, now);
+    // Copies of one run share their admission second, so inbox order falls to
+    // the message id: assign ids in the order the source held the mail.
+    let mut ids: Vec<_> = selected
+        .iter()
+        .map(|_| uuid::Uuid::new_v4().to_string())
+        .collect();
+    ids.sort_unstable();
+    for (message, copy_id) in selected.into_iter().zip(ids) {
         if let Some(record) = &message.transfer {
             rows.push(Row::delivered(&message.message_id, record));
+            continue;
+        }
+        if let Some(copy) = forwarded_copy(&locked.registry, &message, from, to) {
+            let record = TransferRecord::forwarded(copy, to);
+            rows.push(Row::delivered(&message.message_id, &record));
+            settle(&mut locked.registry, &message.message_id, record, now)?;
+            moved = true;
             continue;
         }
         let provenance = match provenance(&locked.registry, &message, from, to, now) {
@@ -333,21 +415,15 @@ fn commit(
             ));
             continue;
         }
-        let record = persist_copy(context, locked, &message, provenance, from, to, now)?;
-        let source = locked
-            .registry
-            .messages
-            .iter_mut()
-            .find(|row| row.message_id == message.message_id)
-            .ok_or_else(mailbox::message_not_found)?;
-        source.state = "transferred".into();
-        source.revision = source.revision.saturating_add(1);
-        source.terminal_at_epoch = Some(now);
-        source.transfer = Some(record.clone());
+        let record = persist_copy(
+            context, locked, &message, copy_id, provenance, from, to, now,
+        )?;
         rows.push(Row::delivered(&message.message_id, &record));
+        settle(&mut locked.registry, &message.message_id, record, now)?;
         moved = true;
+        copied = true;
     }
-    if moved {
+    if copied {
         super::mailbox_quota::admitted(
             &mut locked.registry,
             &to.session_id,
@@ -356,6 +432,8 @@ fn commit(
             now,
             &mut json!({}),
         );
+    }
+    if moved {
         locked.save()?;
     }
     Ok(rows)
@@ -364,17 +442,19 @@ fn commit(
 /// The copy carries the same body, category and expiry. Its own creation time
 /// is its admission time, which inbox and wait cursors order by; the original
 /// creation time stays in the provenance.
+#[allow(clippy::too_many_arguments)]
 fn persist_copy(
     context: &CliContext,
     locked: &mut LockedRegistry,
     message: &StoredMessage,
+    copy_id: String,
     provenance: forwarding::Provenance,
     from: &Address,
     to: &Address,
     now: i64,
 ) -> Result<TransferRecord, CliError> {
     let mut copy = StoredMessage {
-        message_id: uuid::Uuid::new_v4().to_string(),
+        message_id: copy_id,
         sender_session_id: from.session_id.clone(),
         sender_incarnation: from.session_incarnation.clone(),
         recipient_session_id: to.session_id.clone(),
@@ -405,6 +485,7 @@ fn persist_copy(
         message_id: copy.message_id.clone(),
         persisted_at_epoch: now,
         notification_suppressed: copy.notification_suppressed,
+        already_forwarded: false,
     };
     locked.admit_message(copy);
     Ok(record)

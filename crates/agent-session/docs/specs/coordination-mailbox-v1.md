@@ -233,9 +233,16 @@ session that continues its work. It previews unless `--apply` is given.
   machine returns `message-transfer-remote-unsupported` and changes nothing.
 - **What:** `unread`, unexpired mail of the given source incarnation, oldest
   first. Other states stay where they are.
+- **Already forwarded:** if the source forwarded a message to the destination,
+  directly or through other sessions, and that copy is still retained with the
+  same body, nothing is copied. The source becomes `transferred` and points at
+  the existing copy, and the row has `reason: already-forwarded` in the preview
+  and the result. A copy left unread at an earlier destination incarnation does
+  not count, because the current one cannot read it. A copy that retention has
+  already removed cannot be recognised, so the message is copied again.
 - **How:** each message is copied to the destination and the source becomes
   `transferred` in one registry save, so it is never unread in both places or in
-  neither. The copy has a new message ID and admission time, the source session
+  neither. Copies made by one run keep the source inbox order. The copy has a new message ID and admission time, the source session
   as sender, the same body, category and expiry, and `forwarding` provenance with
   the `message forward` hop limit and loop refusal. It has no reply link or
   reply deadline. A reply to the copy therefore addresses the stopped source;

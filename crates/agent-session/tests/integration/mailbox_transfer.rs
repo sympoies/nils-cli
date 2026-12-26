@@ -34,6 +34,11 @@ impl Handoff {
                     SUCCESSOR_INCARNATION,
                     "fixture-successor-capability-material",
                 ),
+                (
+                    "relay",
+                    "relay-incarnation",
+                    "fixture-relay-capability-material",
+                ),
             ],
         );
         fs::write(fixture.session.join("session.json"), record).unwrap();
@@ -72,6 +77,37 @@ impl Handoff {
         ];
         args.extend_from_slice(extra);
         let output = self.cli(&args, &[]);
+        assert_eq!(output.code, 0, "{}", output.stdout_text());
+        output.stdout_json()["data"]["message_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn forward(&self, holder: &str, message: &str, to: &str) -> String {
+        let capability = capability(&self.fixture.state, holder);
+        let idempotency_key = format!("transfer-test-forward-{message}");
+        let output = self.cli(
+            &[
+                "message",
+                "forward",
+                "--session",
+                holder,
+                "--message",
+                message,
+                "--if-revision",
+                "1",
+                "--to",
+                to,
+                "--capability-file",
+                &capability,
+                "--idempotency-key",
+                &idempotency_key,
+                "--format",
+                "json",
+            ],
+            &[],
+        );
         assert_eq!(output.code, 0, "{}", output.stdout_text());
         output.stdout_json()["data"]["message_id"]
             .as_str()
@@ -404,6 +440,115 @@ fn transfer_of_more_than_ten_messages_is_not_rate_limited() {
     let result = handoff.applied();
     assert_eq!(result["complete"], true, "{result}");
     assert_eq!(handoff.held_by(SUCCESSOR).len(), 12);
+
+    // The successor reads the batch in the order the source held it.
+    let capability = capability(&handoff.fixture.state, SUCCESSOR);
+    let inbox = handoff.cli(
+        &[
+            "message",
+            "inbox",
+            "--session",
+            SUCCESSOR,
+            "--capability-file",
+            &capability,
+            "--format",
+            "json",
+        ],
+        &[],
+    );
+    assert_eq!(inbox.code, 0, "{}", inbox.stdout_text());
+    let inbox = inbox.stdout_json();
+    let listed: Vec<_> = inbox["data"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["message_id"].clone())
+        .collect();
+    let moved: Vec<_> = result["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["destination_message_id"].clone())
+        .collect();
+    assert_eq!(listed, moved);
+}
+
+fn row_for<'a>(result: &'a Value, source_id: &str) -> &'a Value {
+    result["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["source_message_id"] == source_id)
+        .unwrap()
+}
+
+#[test]
+fn transfer_settles_mail_already_forwarded_to_the_successor() {
+    let handoff = Handoff::new();
+    let direct = handoff.send("sender", SOURCE, "direct", &[]);
+    let relayed = handoff.send("sender", SOURCE, "relayed", &[]);
+    let direct_copy = handoff.forward(SOURCE, &direct, SUCCESSOR);
+    let at_relay = handoff.forward(SOURCE, &relayed, "relay");
+    let relayed_copy = handoff.forward("relay", &at_relay, SUCCESSOR);
+    handoff.retire_source_broker();
+    let held = handoff.held_by(SUCCESSOR);
+
+    let before = handoff.registry_bytes();
+    let preview = handoff.transfer(&[]).stdout_json()["data"].clone();
+    assert_eq!(handoff.registry_bytes(), before);
+    let result = handoff.applied();
+    for (source_id, copy_id) in [(&direct, &direct_copy), (&relayed, &relayed_copy)] {
+        for (row, state) in [
+            (row_for(&preview, source_id), "eligible"),
+            (row_for(&result, source_id), "delivered"),
+        ] {
+            assert_eq!(row["state"], state, "{row}");
+            assert_eq!(row["reason"], "already-forwarded");
+            assert_eq!(row["destination_message_id"], copy_id.as_str());
+        }
+        assert_eq!(handoff.message(source_id)["state"], "transferred");
+    }
+    assert_eq!(result["complete"], true, "{result}");
+    assert_eq!(handoff.held_by(SUCCESSOR), held, "nothing was copied again");
+    assert_eq!(handoff.applied()["messages"], result["messages"]);
+    let deleted = handoff.guarded_delete();
+    assert_eq!(deleted.code, 0, "{}", deleted.stdout_text());
+}
+
+#[test]
+fn transfer_copies_again_when_the_earlier_copy_does_not_reach_the_successor() {
+    let handoff = Handoff::new();
+    let unseen = handoff.send("sender", SOURCE, "unseen", &[]);
+    let handled = handoff.send("sender", SOURCE, "handled", &[]);
+    let altered = handoff.send("sender", SOURCE, "altered", &[]);
+    let unseen_copy = handoff.forward(SOURCE, &unseen, SUCCESSOR);
+    let handled_copy = handoff.forward(SOURCE, &handled, SUCCESSOR);
+    let altered_copy = handoff.forward(SOURCE, &altered, SUCCESSOR);
+    rewrite_registry(&handoff.fixture.state, |registry| {
+        for row in registry["messages"].as_array_mut().unwrap() {
+            let id = row["message_id"].as_str().unwrap().to_owned();
+            if id == unseen_copy || id == handled_copy {
+                row["recipient_incarnation"] = json!("earlier-incarnation");
+            }
+            if id == handled_copy {
+                row["state"] = json!("acknowledged");
+            }
+            if id == altered_copy {
+                row["body"] = json!("different content");
+            }
+        }
+    });
+
+    let result = handoff.applied();
+    assert_eq!(result["complete"], true, "{result}");
+    for (source_id, copy_id) in [(&unseen, &unseen_copy), (&altered, &altered_copy)] {
+        let row = row_for(&result, source_id);
+        assert_eq!(row["reason"], Value::Null, "{row}");
+        assert_ne!(row["destination_message_id"], copy_id.as_str());
+    }
+    let settled = row_for(&result, &handled);
+    assert_eq!(settled["reason"], "already-forwarded");
+    assert_eq!(settled["destination_message_id"], handled_copy.as_str());
 }
 
 #[test]
