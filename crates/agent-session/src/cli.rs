@@ -220,8 +220,8 @@ pub use lineage_args::{LineageArgs, LineageCommand};
 
 #[derive(Debug, Args)]
 pub struct StartArgs {
-    /// Run agy under this saved nickname's access-only environment.
-    #[arg(long, value_name = "NICKNAME")]
+    /// Internal: saved nickname whose isolated home a fresh agy session runs under.
+    #[arg(skip)]
     pub agy_account: Option<String>,
     /// Resume this exact provider conversation in a new managed record.
     #[arg(long, value_name = "PROVIDER_SESSION_ID")]
@@ -360,7 +360,7 @@ pub struct StartArgs {
     #[arg(long, value_name = "MACHINE", requires = "via_console")]
     pub machine: Option<String>,
 
-    /// Broker account for --via-console or direct --resume. Resume defaults
+    /// Account for a fresh agy start, --via-console or --resume. Resume defaults
     /// to the unique original account and cannot switch accounts.
     #[arg(long, value_name = "NAME")]
     pub account: Option<String>,

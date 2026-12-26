@@ -34,6 +34,16 @@ before sending notice metadata; the preceding release ignores those fields.
   `provider_resume_import_supported: true` may also be selected with `provider_resume_id`; discovery is
   then confined to that profile's provider root and never falls back to the daemon process's base root.
 
+  A fresh `{"agent":"agy","account":"sample"}` selects the exact access-only nickname under
+  `AGENT_SESSION_AGY_ACCOUNT_ROOT` on the destination. Omit `account` to use the default home.
+  The destination checks `agy usage --json` in the selected home before ACP, for at most 20 seconds. Any zero remaining
+  window returns `agy-account-exhausted`. Missing or incomplete usage returns
+  `agy-account-usage-unverified`. A malformed nickname returns `agy-account-invalid`, a missing or
+  unusable login returns `agy-account-unavailable`, and missing or relative roots return
+  `agy-account-root-unset` or `agy-account-root-invalid` (all HTTP 422). Credits stay disabled.
+  Combining `account` with a provider-specific account returns `invalid-account`. Combining an agy
+  account with `provider_resume_id` returns `agy-account-provider-resume-conflict` (both HTTP 400).
+
   The server resolves the profile's executable, provider config root, readiness command, and auto-resume
   capability; callers cannot submit or override those fields. A fresh Codex create may additionally
   provide `codex_account`; like `claude_account`, an explicit account must be a valid nickname the broker
