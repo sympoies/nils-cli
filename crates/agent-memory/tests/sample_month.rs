@@ -70,6 +70,7 @@ fn write_month(dir: &Path) -> Vec<u8> {
     // This session ended in the middle of its last turn.
     let ended = [
         json!({"type": "user", "sessionId": ENDED, "promptId": "prompt-0009", "uuid": "row-0001",
+            "turnPromptId": "prompt-0009",
             "timestamp": "2026-12-14T06:00:00.000Z",
             "message": {"role": "user", "content": "Check every link in the guide."}}),
         json!({"type": "assistant", "sessionId": ENDED, "uuid": "row-0002",
@@ -147,6 +148,8 @@ fn write_month(dir: &Path) -> Vec<u8> {
             capture,
             session: None,
             unchanged: None,
+            repeated_text: false,
+            held_texts: None,
         };
         assert_eq!(import(&[source], &options).unwrap().total_written(), 2);
     };
