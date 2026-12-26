@@ -399,7 +399,9 @@ fn observe_retained<'a>(
                 input
             } else if agent == "claude" {
                 let layout = send_submit::terminal_layout(&pane, text)?;
-                admission.terminal_sample(text, "cleanup", layout.end)?.0
+                let sample =
+                    admission.terminal_sample(text, "cleanup", layout.end, &Default::default())?;
+                sample.0
             } else {
                 return None;
             };

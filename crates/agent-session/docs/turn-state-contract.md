@@ -62,7 +62,9 @@ The daemon polls live sessions every 15 seconds, reconciles committed activity
 when incident persistence was interrupted, and sends one incident message to
 the session's effective parent. An open incident coalesces repeated evidence;
 notification retries preserve the incident body and mailbox idempotency key.
-A completed provider turn produces one final `healthy` recovery-result message.
+A completed provider turn, or the first tool call or `Stop` of a Claude turn that
+began after the incident, produces one final `healthy` recovery-result message.
+Each different result is a separate message with its own idempotency key.
 Runtime replacement settles the old incident with `runtime_replaced`, without
 claiming provider health. Historical delivery receipts must match the owner,
 body and category. When an uncertain submission outlives the journal retention
@@ -158,8 +160,8 @@ with JSON `null`. Consumers must ignore additive unknown members.
 | `source` | string | `claude_stop_failure`, `codex_app_server`, `codex_external_refresh`, or `terminal_pattern`. |
 | `confidence` | string | `authoritative`, `observed`, or `inferred`. Terminal fallback is `inferred`. |
 | `oauth_revoked` | boolean, optional | Present as `true` when the Claude failure carried recognized revocation evidence. |
-| `status` | string | `auth_failed`, `recovered`, `recovery_failed`, or `runtime_replaced`. |
-| `recovery_result` | string or null | `healthy`, `credentials_refreshed`, `refresh_failed`, `recheck_exhausted`, or `runtime_replaced`; null before a final result. |
+| `status` | string | `auth_failed`, `recovered`, `recovery_failed`, `account_switched`, or `runtime_replaced`. |
+| `recovery_result` | string or null | `healthy`, `credentials_refreshed`, `refresh_failed`, `runtime_replaced`, `account_switched`, `blocked_no_credential`, `blocked_capability_missing`, `recovery_deadline`, or `recheck_exhausted`; null before the first result. The last four leave the runtime quarantined, and a later result can replace them. |
 | `recovery_observed_at` | timestamp string or null | Final-result observation time. |
 | `recovery_path` | string, optional | Fixed class of the settlement: `model_health` (a healthy provider turn was observed), `credential_recheck` (an operator or scheduled same-account recheck passed) or `controller` (an automatic refresh, failover or lifecycle result). It never carries an identity, credential or request body. A bound `account_nickname` is a binding, not evidence of healthy authentication. |
 | `auto_settle` | object, optional | Bounded daemon same-account recheck schedule, runtime selectors, attempts and fixed refusal; see [scheduled recheck](specs/claude-auth-recovery-v1.md#scheduled-credential-recheck). |
@@ -227,8 +229,8 @@ samples only while a client polls.
   event ingestion returns `send-provider-event-pending`.
 - Claude clear refuses with `session-state-mismatch` and
   `provider-tool-pending` if idle admission passes while a tool call remains
-  open in the activity snapshot. A qualifying Stop followed by a native idle
-  sample closes open calls ([#4369](https://github.com/sympoies/nils-cli/issues/4369)).
+  open in the activity snapshot. A qualifying Stop or Interrupt followed by a
+  native idle sample closes open calls ([#4369](https://github.com/sympoies/nils-cli/issues/4369)).
   An interrupt, StopFailure or idle_prompt alone leaves calls recorded, so a
   stale marker can still block bare clear. A later turn with a qualifying Stop
   and native idle sample closes it, even if that turn uses no tools.
@@ -401,11 +403,11 @@ keys fail parsing. Identifiers are bounded, non-empty, and control-free.
 `clarification`, `authentication`, or `other`; `attention_cleared` requires the
 matching id.
 
-`completion_candidate_reason` is a content-free Claude Stop classification:
-`candidate`, `stop_hook_active`, `stop_hook_active_missing`,
+`completion_candidate_reason` classifies Claude Stop and Interrupt events without payload content.
+Stop reasons include `candidate`, `stop_hook_active`, `stop_hook_active_missing`,
 `stop_hook_active_invalid`, `background_tasks_present`,
-`background_tasks_missing`, or `background_tasks_invalid`. Only `candidate`
-may accompany `completion_candidate: true`. Missing fields do not prove the
+`background_tasks_missing`, and `background_tasks_invalid`. Interrupt uses `interrupted`. Only `candidate`
+and `interrupted` carry `completion_candidate: true`. Missing Stop fields do not prove the
 absence of continuing hooks or background work.
 `stop_hook_active_no_background_tasks` records a continuation Stop with an
 explicitly empty task list. `stop_hook_active` records active-hook evidence
@@ -441,7 +443,7 @@ quiet-Stop path above can also admit guarded input. Both paths preserve the
 stored turn, its outcome, and controller and lease state.
 
 A tool call left open by an interrupt or manual denial does not prevent the
-admission sample when the Stop is a completion candidate for the current turn.
+admission sample when a Stop or Interrupt qualifies for the current turn.
 That idle sample records the turn-end closure
 ([#4606](https://github.com/sympoies/nils-cli/issues/4606)). A Stop with
 background tasks stays refused.
@@ -688,6 +690,10 @@ turn reported background tasks. A later Stop without them or a new runtime
 removes it. `idle_prompt` completes the turn while such tasks still run, and an
 event that opens the same turn again keeps the value.
 
+`prompt_submitted: true` on `current_turn` or `last_turn` means that a Claude
+turn began with its own `UserPromptSubmit`. It is absent when another hook
+opened or reopened the turn, and in older snapshots.
+
 `pending_count` is the only client-visible attention correlation summary. Only
 runtime-scoped projections of provider session/turn identifiers may be exposed.
 Provider request ids and the active runtime id remain protected in local
@@ -851,8 +857,9 @@ snapshot; changed rules or turn-state projections still reach subscribers.
 Sampling is throttled to once per 15 seconds for each runtime, including across
 activity revisions, giving a nominal bound of 30 seconds plus collection and
 stream debounce latency. One-shot CLI views read only the cache. No observer or
-serve collector means this signal is unavailable. Claude has no interrupt hook
-and [Stop excludes user interrupts](https://code.claude.com/docs/en/hooks#stop).
+serve collector means this signal is unavailable. Claude Code 2.1.335 and later
+report [Interrupt](https://code.claude.com/docs/en/hooks#interrupt) separately
+from Stop.
 
 ## Attention correlation authority
 
@@ -947,15 +954,23 @@ progress because it identifies a completed subagent without correlating that
 callback to active parent work; a late background callback must not resurrect a
 genuinely waiting parent turn. Positive progress never clears pending attention.
 
-Completion candidates use Claude `Stop` with explicit `stop_hook_active: false`
+Claude `Stop` qualifies for completion with explicit `stop_hook_active: false`
 and an empty `background_tasks` array. A continuation Stop with
 `stop_hook_active: true` and an empty array qualifies for quiet inference only.
 Missing or malformed fields and reported background tasks preclude inference.
 
-A candidate completes only with a fresh `claude-agents.v1`
+A Claude `Interrupt` clears approvals for the exact open prompt. It qualifies
+only when no attention or known background tasks remain. It preserves the
+task list from Stop and never qualifies for quiet inference. Fresh native
+idle or a matching `idle_prompt` confirms the interruption, closes outstanding
+calls and records `last_turn.outcome: "interrupted"`. A later idle notification
+for that prompt preserves the outcome. Work before confirmation cancels the
+candidate.
+
+The sampler settles a candidate only with a fresh `claude-agents.v1`
 `claude_agents_idle` observation in the same runtime launch, generation and
 accepted activity revision. Fresh means the provider fetch must start after
-the accepted Stop; a cache hit retains its original fetch timestamp.
+the accepted Stop or Interrupt. A cache hit retains its original fetch timestamp.
 Once established, this revision-bound completion proof does not expire with the
 poll interval or get overwritten by a sample of the projected completed revision.
 Only newer accepted activity or a runtime boundary invalidates it. There is no one-second quiet timer or
@@ -1045,8 +1060,9 @@ The optional event member `tool_call` carries evidence without raw content for C
 through its own `tool_use_id`. Its fields are `phase` (`started`, `permission`
 or `finished`), `call_id` (a runtime-scoped projection of `tool_use_id`, on
 `started` and `finished`), `input_digest` (a runtime-scoped projection of the
-tool name and `tool_input`, on `started` and `permission`) and `tool_name` (a
-bounded name over `[A-Za-z0-9_.:-]`, omitted otherwise). The tool input, its
+tool name and `tool_input`, on `started` and `permission`), `tool_name` (a
+bounded name over `[A-Za-z0-9_.:-]`, omitted otherwise) and `subagent` (`true`
+when the hook carried `agent_id`, omitted otherwise). The tool input, its
 description and the raw call id never leave the hook. Missing or malformed
 optional fields yield no `tool_call` and never fail the event.
 
@@ -1054,7 +1070,7 @@ The reducer keeps open calls (calls with a `started` and no `finished` yet, at
 most 64, scoped by the projected turn id) and applies these rules:
 
 A guard-refused `PreToolUse` records a finish in the same dispatch. For a
-qualifying Stop, a later revision-bound native idle observation records
+qualifying Stop or Interrupt, a later revision-bound native idle observation records
 `closed-at-turn-end` and closes every call still recorded, including calls left
 by earlier turns. Calls stay recorded without both: an interrupt, StopFailure
 or idle_prompt completion alone, a Stop with background tasks or an active Stop
@@ -1084,14 +1100,11 @@ Limits:
   still recorded from the request.
 - There is no approval-resolved hook in the
   [official contract](https://code.claude.com/docs/en/hooks#permissionrequest).
-  `PermissionDenied` fires only on auto-mode denial. A manual dialog denial and
-  an interrupt emit no hook at all (measured on Claude Code 2.1.317: no
-  `PermissionDenied`, `PostToolUseFailure` or `Stop` followed), so the recorded
-  wait ends only at the next `UserPromptSubmit`, a same-turn `Stop`,
-  `StopFailure`, completion or a runtime boundary. The structured source that
-  can observe the dialog ending is `claude agents --json`; it cannot identify
-  manual denial as the cause. Fresh idle projects `claude_turn_outcome_unknown`
-  without resolving the recorded attention ([#3686](https://github.com/sympoies/nils-cli/issues/3686)).
+  `PermissionDenied` fires only on auto-mode denial. On Claude Code 2.1.354,
+  a manual denial ending the turn emits `Interrupt` with `permission_denied`.
+  A denial with feedback that continues the turn emits no Interrupt. Without
+  a matching hook, generic idle alone leaves the approval unresolved
+  ([#3686](https://github.com/sympoies/nils-cli/issues/3686)).
 - Two open calls with the same tool and input are ambiguous by construction;
   the approval is not bound and a result for either call does not clear it.
 - A result clears the approval when the tool runs after approval, including
@@ -1111,8 +1124,8 @@ Limits:
   and is never public, but a short, guessable input can be confirmed offline
   by a reader of those files; the evidence holds no raw content, not no
   derivative.
-- An `agent-hook` that emits `tool_call` requires an `agent-session` that
-  accepts it; no compatibility guard exists. An older `agent-session` rejects
+- An `agent-hook` that emits `tool_call` or its `subagent` member requires an
+  `agent-session` that accepts it; no compatibility guard exists. An older `agent-session` rejects
   the unknown event key (`activity-event-invalid`). The hook then reports
   `session-activity-failed`, which only warns for read-only, advisory or off
   operations and makes other operations, including mutating Claude tool calls,

@@ -10,11 +10,8 @@ use nils_test_support::cmd::CmdOptions;
 use pretty_assertions::{assert_eq, assert_ne};
 use serde_json::{Value, json};
 use std::fs::File;
-use std::io;
-use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::thread;
 
 const FUTURE_MS: i64 = 4_102_444_800_000; // 2100-01-01
 
@@ -62,12 +59,7 @@ impl Fixture {
 }
 
 /// One run whose stdout was a pseudo-terminal.
-struct TerminalRun {
-    code: i32,
-    /// Everything the child wrote to its terminal, as the terminal saw it.
-    terminal: String,
-    stderr: String,
-}
+type TerminalRun = nils_test_support::pty::TerminalOutput;
 
 /// A `claude-cli` command on the same hermetic baseline as every other child
 /// this crate spawns, so neither run can read or damage the caller's real home.
@@ -97,77 +89,15 @@ fn fixture_command(
     command
 }
 
-/// Run `claude-cli` with stdout attached to a pseudo-terminal.
-///
-/// A PTY is the only faithful way to observe the guard: `is_terminal` is a
-/// property of the descriptor the process inherits, so neither a pipe nor a
-/// redirected file can reproduce the mistyped redirect this protects against.
+/// Run `claude-cli` with stdout attached to a pseudo-terminal, on the same
+/// hermetic baseline as every other child this crate spawns.
 fn run_on_terminal(args: &[&str], options: &CmdOptions) -> TerminalRun {
-    let mut master_fd = -1;
-    let mut slave_fd = -1;
-    // SAFETY: `openpty` writes two fresh descriptors into these owned locals.
-    let opened = unsafe {
-        libc::openpty(
-            &mut master_fd,
-            &mut slave_fd,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    assert_eq!(opened, 0, "openpty: {}", io::Error::last_os_error());
-    // SAFETY: each descriptor `openpty` returned is owned here exactly once.
-    let master = unsafe { File::from_raw_fd(master_fd) };
-    // SAFETY: as above.
-    let slave = unsafe { File::from_raw_fd(slave_fd) };
-
+    // The home has to outlive the child: its HOME and config roots live inside
+    // it, and the run only returns once the child has exited.
     let home = nils_test_support::hermetic::HermeticHome::new();
-    let mut command = fixture_command(&home, args, options);
-    command.stdout(Stdio::from(slave.try_clone().expect("clone pty slave")));
-
-    let child = command.spawn().expect("spawn claude-cli on a pty");
-    // Both parent copies of the slave have to go: the master reports end of
-    // output only once no descriptor holds the slave open.
-    drop(command);
-    drop(slave);
-
-    // Drain on another thread. The PTY buffer is small, so a child that blocks
-    // writing would deadlock a wait-then-read order.
-    let reader = thread::spawn(move || drain(master));
-    let output = child.wait_with_output().expect("wait claude-cli");
-    let terminal = reader.join().expect("pty reader");
-
-    TerminalRun {
-        code: output.status.code().unwrap_or(-1),
-        terminal,
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    }
-}
-
-/// Read the master until the pty reports end of output.
-fn drain(master: File) -> String {
-    let mut captured = Vec::new();
-    let mut buffer = [0u8; 4096];
-    loop {
-        // SAFETY: `buffer` outlives the call and `master` owns the descriptor.
-        let read =
-            unsafe { libc::read(master.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
-        if read > 0 {
-            captured.extend_from_slice(&buffer[..read as usize]);
-            continue;
-        }
-        // A pty whose last slave descriptor closed reports EIO on Linux and 0
-        // elsewhere; both end the run. Retrying EAGAIN keeps a momentarily
-        // empty buffer from truncating the capture, which would let a leaked
-        // payload slip past the assertions below.
-        let error = io::Error::last_os_error();
-        if read < 0 && error.raw_os_error() == Some(libc::EAGAIN) {
-            thread::sleep(std::time::Duration::from_millis(5));
-            continue;
-        }
-        break;
-    }
-    String::from_utf8_lossy(&captured).into_owned()
+    let run = nils_test_support::pty::run_on_terminal(fixture_command(&home, args, options));
+    drop(home);
+    run
 }
 
 /// The refusal is the guard, not some other failure: exit `64` is the usage

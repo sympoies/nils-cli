@@ -1075,9 +1075,9 @@ pub fn normalize_activity_event(
             "unknown"
         }
     });
-    let completion_candidate_reason = (request.product == Product::Claude
-        && request.event == "Stop")
-        .then(|| crate::stop_completion::classify(object));
+    let completion_candidate_reason = (request.product == Product::Claude)
+        .then(|| crate::stop_completion::classify(&request.event, object))
+        .flatten();
     let event = ActivityEvent {
         schema_version: "agent-session.turn-event.v1",
         event_id: format!(
@@ -1093,7 +1093,7 @@ pub fn normalize_activity_event(
         provider_turn_id,
         kind,
         completion_candidate: completion_candidate_reason
-            == Some(crate::stop_completion::CompletionCandidateReason::Candidate),
+            .is_some_and(|reason| reason.is_candidate()),
         completion_candidate_reason,
         failure_reason,
         attention_id,

@@ -54,6 +54,12 @@ Unrelated explicit account intents retain their existing behavior.
 
 ## Fencing, results and quarantine
 
+The incident's `recovery_result` repeats a terminal receipt state, with one
+exception. When same-account recovery ended on `capability_missing`, a
+`blocked_no_credential` receipt gives the result `blocked_capability_missing`:
+the broker could not say whether a credential is missing, so the remedy is the
+broker and not a new login. The receipt keeps its own state and reason.
+
 The optional `auth_incident.failover` receipt has schema
 `agent-session.auth-failover.v1`. It records one operation UUID, original
 account and binding revision, provider conversation, target nickname, proof,
@@ -86,7 +92,8 @@ account by hand.
 For Claude, a terminal failover result does not end same-account recovery.
 Failover starts only after same-account recovery stopped for one of three reasons:
 `publication_deadline` (30 seconds, or 120 after an exact revocation),
-`capability_missing` or `launch_generation_missing` (both without a wait). After
+`capability_missing` (120 seconds) or `launch_generation_missing` (without a
+wait). After
 the first two, a verified newer publication of the original account reopens
 same-account recovery, whatever reason ended failover.
 `launch_generation_missing` is contradictory account evidence and stays

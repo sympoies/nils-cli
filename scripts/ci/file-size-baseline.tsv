@@ -6,7 +6,7 @@ crates/agent-hook/src/setup.rs	impl	2046
 crates/agent-hook/src/workspace_lease.rs	impl	2380
 crates/agent-hook/tests/dsh_policy.rs	test	4490
 crates/agent-out/src/lib.rs	impl	2211
-crates/agent-session/src/activity.rs	impl	4948
+crates/agent-session/src/activity.rs	impl	4928
 crates/agent-session/src/codex_app_server.rs	impl	4526
 crates/agent-session/src/codex_app_server/tests/mod.rs	test	7911
 crates/agent-session/src/lib.rs	impl	11143

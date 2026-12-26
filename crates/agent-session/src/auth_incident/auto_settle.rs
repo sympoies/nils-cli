@@ -49,7 +49,6 @@ fn exhaust(incident: &mut AuthIncident, now: i64) {
         "recheck_exhausted",
         &jiff::Timestamp::from_second(now).unwrap().to_string(),
     );
-    incident.recovery_notification = Notification::default();
 }
 
 pub(crate) fn tick(

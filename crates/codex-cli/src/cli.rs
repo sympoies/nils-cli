@@ -382,6 +382,9 @@ pub enum AuthRemoteCommand {
         /// Refresh the named remote secret before exporting it
         #[arg(long = "refresh")]
         refresh: bool,
+        /// Print the payload even though stdout is a terminal
+        #[arg(long = "allow-tty")]
+        allow_tty: bool,
     },
 }
 

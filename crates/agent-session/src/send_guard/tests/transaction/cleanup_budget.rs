@@ -102,3 +102,51 @@ fn codex_notice_cleanup_with_expired_budget_preserves_paste() {
                 .is_none_or(|key| !matches!(key.as_str(), "BSpace" | "DC" | "Enter"))
     }));
 }
+
+/// A pane that answers in time but that this cleanup cannot handle is final.
+/// Reading it again would only delay the placeholder cleanup that follows.
+#[test]
+fn claude_cleanup_reads_a_pane_it_cannot_handle_once() {
+    for (pasted, composer, collapsed) in [
+        ("x".repeat(801), "[Pasted text #1]", true),
+        (
+            "first line\nsecond line".into(),
+            "first line\nsecond line",
+            false,
+        ),
+    ] {
+        let fixture = Fixture::new("claude");
+        fs::write(fixture.root().join("composer"), composer).unwrap();
+        if collapsed {
+            fs::write(fixture.root().join("collapsed-label"), composer).unwrap();
+        }
+        let context = crate::CliContext {
+            state_dir: fixture.root().join("state"),
+            host: None,
+        };
+        let record: SessionRecord = crate::load_session_record(&context, "guarded").unwrap();
+        let args = GuardArgs {
+            require_empty_composer: true,
+            ..GuardArgs::default()
+        };
+        let tmux = fixture.root().join("tmux");
+        let admission = Admission {
+            stopped_idle: &Default::default(),
+            context: &context,
+            record: &record,
+            args: &args,
+            tmux_bin: &tmux,
+            verify_composer: true,
+            deadline: Instant::now() + Duration::from_secs(60),
+        };
+        let receipt = admission.clear_pasted(&pasted, true, &mut false);
+        let calls = fixture.calls();
+        let captures = calls.iter().filter(|call| call[0] == "capture-pane");
+        assert_eq!(
+            (receipt, captures.count()),
+            ((None, false), 1),
+            "{composer:?}: {calls:?}"
+        );
+        assert!(calls.iter().all(|call| call[0] != "send-keys"));
+    }
+}

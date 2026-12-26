@@ -17,17 +17,13 @@ pub(super) fn admit(
     }
     let mut original = None;
     for record in &records {
-        let codex_account::BindingSnapshot::Bound { account, .. } =
-            codex_account::binding_snapshot(record)
-        else {
-            return Err(refusal("resume-source-unknown"));
-        };
         if !matches!(
             codex_account::next_transition_state(record),
             codex_account::NextTransitionState::Absent
         ) {
             return Err(refusal("resume-source-unknown"));
         }
+        let account = codex_account::resume_source_account(record)?;
         if request
             .account
             .as_ref()

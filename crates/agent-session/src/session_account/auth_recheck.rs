@@ -176,6 +176,9 @@ fn deferred(error: &CliError) -> Option<&'static str> {
             Some("composer_not_empty")
         }
         "restart-session-not-idle" if cause == "send-session-not-idle" => Some("turn_busy"),
+        "restart-session-not-idle" if cause == "claude-background-work" => {
+            Some("background_tasks_running")
+        }
         "restart-session-not-idle" if cause.starts_with("claude-") => Some("turn_busy"),
         "restart-session-not-idle" => Some("turn_state_unavailable"),
         "restart-own-session" | "restart-exit-dialog" => Some("turn_busy"),

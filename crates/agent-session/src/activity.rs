@@ -64,7 +64,9 @@ pub(crate) use stream_diagnostic::StreamActivityDiagnosticView;
 mod event_validation;
 use event_validation::validate_event;
 pub(crate) mod agy_turn;
+mod open_turn;
 pub(crate) mod pending;
+use open_turn::open_provider_turn;
 mod provider;
 #[path = "activity/state_view.rs"]
 pub(crate) mod state_view;
@@ -4374,42 +4376,20 @@ fn json_has_spec(value: &Value, agent: AgentKind, spec: ProviderSpec) -> bool {
 #[cfg(test)]
 mod tests;
 
-/// Close any open turn as interrupted and open `provider_turn_id` in its place.
-fn open_provider_turn(document: &mut ActivityDocument, provider_turn_id: Option<String>, at: &str) {
-    if let Some(current) = document.state.current_turn.take() {
-        document.state.last_turn = Some(LastTurn {
-            provider_turn_id: current.provider_turn_id,
-            started_at: Some(current.started_at),
-            completed_at: at.to_string(),
-            outcome: "interrupted".to_string(),
-            extra: current.extra,
-        });
-    }
-    document.pending_attention.clear();
-    document.overflow_attention = None;
-    document.state.current_turn = Some(CurrentTurn {
-        provider_turn_id,
-        started_at: at.to_string(),
-        last_progress_at: None,
-        attention: None,
-        extra: Map::new(),
-    });
-}
-
 fn reduce(document: &mut ActivityDocument, event: &TurnEvent, at: &str) -> bool {
-    if matches!(
-        event.kind,
-        TurnEventKind::TurnCompleted | TurnEventKind::TurnFailed
-    ) && !completion_admission::applies(document, event)
-    {
-        return false;
+    match event.kind {
+        TurnEventKind::TurnCompleted | TurnEventKind::TurnFailed => {
+            if !completion_admission::applies(document, event) {
+                return false;
+            }
+        }
+        _ => document.pending_completion = None,
     }
-    document.pending_completion = None;
     let previous_phase = document.state.phase.clone();
     let source = codex_completion::source_for_event(document, event);
     match event.kind {
         TurnEventKind::TurnStarted => {
-            open_provider_turn(document, event.provider_turn_id.clone(), at);
+            open_turn::by_prompt(document, event, at);
             document.state.phase = TurnPhase::Working;
         }
         TurnEventKind::AttentionRequested => {

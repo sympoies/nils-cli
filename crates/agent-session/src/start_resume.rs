@@ -22,6 +22,9 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
     if let Err(error) = agy::select_account(&mut args) {
         return render_error(start_command, format, error);
     }
+    if let Err(error) = session_mode::check_start(&args) {
+        return render_error(start_command, format, error);
+    }
     if args.agent == AgentKind::Agy && args.resume.is_some() {
         return render_error(start_command, format, agy::resume_unsupported());
     }
@@ -201,6 +204,19 @@ pub(super) fn refusal(code: &'static str) -> CliError {
         code,
         message,
         Some(json!({"session_created":false,"safe_to_retry":false})),
+    )
+}
+
+pub(crate) fn unproven_codex_binding() -> CliError {
+    CliError::data(
+        "resume-source-unknown",
+        format!(
+            "the pending Codex account binding has no proof of application to this runtime. Use `{} resume <id>` with the existing managed session ID",
+            crate::command_identity::executable()
+        ),
+        Some(
+            json!({"session_created":false,"safe_to_retry":false,"reason":"codex-binding-unproven"}),
+        ),
     )
 }
 

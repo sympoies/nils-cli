@@ -8,7 +8,7 @@ pub struct OperationArgs {
     #[arg(long, value_name = "UUID", requires = "via_console")]
     pub operation_id: Option<String>,
     /// Inspect a prior Console start operation without creating a session.
-    #[arg(long, requires_all = ["via_console", "operation_id"], conflicts_with_all = ["prompt", "prompt_file", "prompt_stdin", "launch_env"])]
+    #[arg(long, requires_all = ["via_console", "operation_id"], conflicts_with_all = ["prompt", "prompt_file", "prompt_stdin", "launch_env", "session_mode"])]
     pub reconcile: bool,
     #[command(flatten)]
     pub service: super::service::ServiceArgs,
@@ -80,6 +80,12 @@ fn build_args(
     }
     if args.title_mode == "pinned" {
         session["title_mode"] = json!(args.title_mode);
+    }
+    // A resumed conversation is always a terminal, so only a fresh start asks.
+    if args.resume.is_none()
+        && let Some(mode) = &args.session_mode
+    {
+        session["session_mode"] = json!(mode);
     }
     if let Some(title) = &args.title {
         session["title"] = json!(title);

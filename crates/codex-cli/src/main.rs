@@ -226,7 +226,8 @@ fn handle_auth_remote(args: &cli::AuthRemoteArgs) -> i32 {
             name,
             access_only,
             refresh,
-        }) => auth::remote::export(name, *access_only, *refresh).unwrap_or(1),
+            allow_tty,
+        }) => auth::remote::export(name, *access_only, *refresh, *allow_tty).unwrap_or(1),
         None => print_subcommand_help("auth remote"),
     }
 }

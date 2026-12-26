@@ -7,6 +7,19 @@ rules that apply throughout. The HTTP routes that share these code paths are
 specified in [Serve API v1](../specs/serve-api-v1.md); turn phases and provider
 hooks are specified in the [turn-state contract](../turn-state-contract.md).
 
+## Default session mode
+
+To choose how a new Claude session runs on a host, put `session-modes.json` in
+the directory selected by `--state-dir` or `AGENT_SESSION_STATE_DIR`:
+
+```json
+{"claude_default": "terminal"}
+```
+
+It is read on each create, so it takes effect without restarting the daemon.
+Existing sessions keep their mode. The values, the refusals and the creates that
+ignore the setting are in [session modes](../specs/serve-session-modes-v1.md).
+
 ## Active-session admission
 
 To limit concurrent sessions sharing a local state root, put `admission.json`
@@ -25,14 +38,15 @@ coordination modes. Keep the
 state root operator-owned and replace the settings file atomically when editing
 it. Lowering the limit never evicts an existing session.
 
-Admission is serialized with initial session-record persistence before tmux or
+Admission serializes the capacity check and slot reservation before tmux or
 provider launch. It covers interactive `start`, one-shot `run`, HTTP/Console
 creates, history imports creating a new session, and stopped-record reactivation
 through resume/restart. Resuming an already-running session uses its existing
 slot. Existing owner, incarnation, lifecycle, and idempotency fences still apply.
 
-A starting session's existing lifecycle lock and persisted record reserve a slot
-until creation finishes. Running sessions continue to occupy capacity across
+A new session reserves its slot as soon as its directory exists under the
+per-session lifecycle lock. Other creators can count that slot while the first
+record is being written. Running sessions continue to occupy capacity across
 CLI exits and daemon restarts. Stopped/deleted sessions and failed or cancelled
 creates without a live runtime release capacity. An uncertain runtime remains
 counted until it is verified stopped; admission never kills another session.
@@ -153,13 +167,23 @@ fallback. A queued or failed Claude switch requires an explicit selection of the
 bound account to cancel it; otherwise admission returns
 `resume-account-transition-pending`. Read-only checks never settle an intent.
 
-Codex requires a retained source with a settled broker binding. Every matching
-source must agree on the original account, provider root and cwd; an unknown,
-unbound or pending account transition refuses. The selected account must still
-be listed by the Codex broker and the target Codex must advertise the ordinary
-app-server account capability. Checks probe that capability without preparing
-socket directories or resolving credentials. Start prepares the ordinary runtime
-and binds the same account; daemon creation waits for that binding before
+Codex requires proof that the broker binding was applied to the retained
+source runtime. When control disconnects, the binding becomes `pending` and
+live input stays blocked until the control rebinds. If the runtime exits
+before reconnecting, resume can use the saved proof only when its launch ID,
+account and binding revision still match and the runtime is proven stopped.
+Every matching source must agree on the original account, provider root and
+cwd. A queued, applying or failed switch still blocks resume.
+
+A pending binding without proof of prior application returns
+`resume-source-unknown` with reason `codex-binding-unproven`. An explicit
+`--account` cannot supply that proof. Use `agent-session resume <id>` with
+the existing managed session ID to reapply the account on a new runtime.
+
+The Codex broker must still list the selected account. The target Codex must
+advertise the ordinary app-server account capability. Checks probe it without
+preparing socket directories or resolving credentials. Start prepares the
+runtime and binds the same account. The daemon waits for that binding before
 delivering a deferred bootstrap prompt. Codex checks emit exactly the four
 required data fields below, with `agent` set to `codex`. Deleted Codex sources
 cannot establish original account authority from shared rollout history alone.
@@ -210,8 +234,8 @@ this supported rejection. `resume-account-transition-pending` requires an
 explicit bound-account selection or recovery of the existing account transition;
 Console preserves that code and its terminal pre-create details.
 
-For Console resume preflight refusals, `error.details.reason` is one of the
-following closed set when a transport or binding branch supplies it:
+For Console `resume-unsupported` preflight refusals, `error.details.reason`
+is one of the following when a transport or binding branch supplies it:
 `daemon-route-missing`, `daemon-answer-unreadable`, `preflight-schema-mismatch`,
 `preflight-binding-mismatch`, `relay-config-missing`, `relay-request-invalid`,
 `console-route-missing`, or `console-answer-invalid`. The public error code
@@ -817,6 +841,10 @@ list snapshot either prevents deletion or is refused after removal. A second
 list read is unnecessary. The predicate counts stored unread messages for the
 session across incarnations; read or acknowledged messages do not block it.
 A missing registry represents an empty store.
+
+When a successor continues the work, first move the unread mail with
+[`message transfer`](../specs/coordination-mailbox-v1.md#transfer-from-a-stopped-session),
+then run the guarded delete. Transferred messages do not block it.
 
 An unread message returns
 `session-mailbox-not-empty` with `details.predicate: "unread-empty"` and

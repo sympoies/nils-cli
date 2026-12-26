@@ -304,9 +304,10 @@ mismatched nickname is `claude-account-broker-invalid-response`.
   - `input_unacknowledged`: agent-session delivered input to this runtime and no newer turn has started. It
     holds for at most 15 seconds after the delivery, because some input never starts a turn. Text typed
     directly in an attached terminal is not tracked.
-  - `background_tasks_running`: the last completed turn's final Stop reported background tasks
-    (`last_turn.background_tasks_present`). Claude handles a finished task in a later Stop, which clears it. A
-    failed turn, such as one that hit a usage limit, does not hold the switch.
+  - `background_tasks_running` holds the switch when the latest Stop for a completed or interrupted turn
+    reports background tasks (`last_turn.background_tasks_present`), even if it arrives after `idle_prompt`.
+    A later Stop reporting no tasks clears the hold. A failed turn, such as one that hit a usage limit,
+    does not hold the switch.
 
   When the 15 seconds end without a turn, the switch applies and reports the dropped input in
   `unanswered_input`, both in the switch result and in later account views. The daemon does not send it again.
