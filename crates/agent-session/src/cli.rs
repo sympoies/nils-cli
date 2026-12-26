@@ -7,6 +7,7 @@ pub(crate) mod drafts;
 pub(crate) mod lifecycle_decide;
 mod message_audit;
 mod message_send;
+pub(crate) mod message_transfer;
 pub(crate) mod operator_rules;
 pub(crate) mod permission;
 pub mod resume_move;
@@ -947,6 +948,11 @@ pub enum MessageCommand {
     SendCompanion(MessageSendCompanionArgs),
     /// Forward one received message without reading or acknowledging its source.
     Forward(MessageForwardArgs),
+    /// Move unread mail from a stopped session to its successor (operator only).
+    ///
+    /// Previews by default; --apply moves. Both sessions are named by exact id
+    /// and incarnation. Refused inside a managed session.
+    Transfer(message_transfer::MessageTransferArgs),
     /// Submit a body-file through the owning daemon as an explicitly admitted local service.
     ServiceSend(MessageServiceSendArgs),
     /// Poll metadata for the exact admitted mailbox service.

@@ -1443,7 +1443,7 @@ _arguments "${_arguments_options[@]}" : \
 '--older-than=[Unread or queued age threshold in seconds (strictly older)]:OLDER_THAN:_default' \
 '--limit=[Maximum metadata records per page (1..=100)]:LIMIT:_default' \
 '--cursor=[Resume a page with the same filters]:CURSOR:_default' \
-'--mailbox-state=[Filter records by projected mailbox state\: unread, read, acknowledged, expired]:MAILBOX_STATE:_default' \
+'--mailbox-state=[Filter records by projected mailbox state\: unread, read, acknowledged, expired, transferred]:MAILBOX_STATE:_default' \
 '--format=[]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
@@ -1526,6 +1526,23 @@ _arguments "${_arguments_options[@]}" : \
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
 '--host=[Hostname used in generated ssh attach commands]:HOST:_default' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(transfer)
+_arguments "${_arguments_options[@]}" : \
+'--from=[Exact id of the stopped source session]:FROM:_default' \
+'--from-incarnation=[Exact runtime incarnation of the stopped source]:INCARNATION:_default' \
+'--to=[Exact id of the live successor session]:TO:_default' \
+'--to-incarnation=[Exact runtime incarnation of the successor]:INCARNATION:_default' \
+'--to-machine=[Successor machine. Only the local machine is supported]:TO_MACHINE:_default' \
+'--tmux-bin=[Override the tmux executable used to prove the source stopped]:PATH:_files' \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
+'--host=[Hostname used in generated ssh attach commands]:HOST:_default' \
+'--apply[Persist the copies. Without this flag the command only previews]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -2350,6 +2367,7 @@ _agent-session__subcmd__message_commands() {
 'send:Send one bounded private message and schedule an eventual fixed notification' \
 'send-companion:Submit one message to the companion inbox through the daemon' \
 'forward:Forward one received message without reading or acknowledging its source' \
+'transfer:Move unread mail from a stopped session to its successor (operator only)' \
 'service-send:Submit a body-file through the owning daemon as an explicitly admitted local service' \
 'service-inbox:Poll metadata for the exact admitted mailbox service' \
 'service-show:Read one reply as the admitted mailbox service' \
@@ -2437,6 +2455,11 @@ _agent-session__subcmd__message__subcmd__service-show_commands() {
 _agent-session__subcmd__message__subcmd__show_commands() {
     local commands; commands=()
     _describe -t commands 'agent-session message show commands' commands "$@"
+}
+(( $+functions[_agent-session__subcmd__message__subcmd__transfer_commands] )) ||
+_agent-session__subcmd__message__subcmd__transfer_commands() {
+    local commands; commands=()
+    _describe -t commands 'agent-session message transfer commands' commands "$@"
 }
 (( $+functions[_agent-session__subcmd__message__subcmd__wait_commands] )) ||
 _agent-session__subcmd__message__subcmd__wait_commands() {

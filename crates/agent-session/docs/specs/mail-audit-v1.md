@@ -38,7 +38,7 @@ agent-session message audit --mailbox-state unread --include-healthy --format js
 | `--limit` / `limit` | `50` | Records per page, `1..=100`. |
 | `--cursor` / `cursor` | absent | Resume with the same machine, threshold, healthy and mailbox-state filters. |
 | `--include-healthy` / `include_healthy` | `false` | Include all retained metadata, including successful source delivery receipts and acknowledged/expired inbox rows, for joining observations. |
-| `--mailbox-state` / `mailbox_state` | absent | Restrict records to one projected `mailbox_state`: `unread`, `read`, `acknowledged`, or `expired`. The filter applies query-side before pagination, so a caller that needs only one state reads the matching records without paging the whole mailbox. Source-only records carry no mailbox state and are excluded while the filter is active; `--include-healthy` still decides whether matching healthy records appear. |
+| `--mailbox-state` / `mailbox_state` | absent | Restrict records to one projected `mailbox_state`: `unread`, `read`, `acknowledged`, `expired`, or `transferred`. The filter applies query-side before pagination, so a caller that needs only one state reads the matching records without paging the whole mailbox. Source-only records carry no mailbox state and are excluded while the filter is active; `--include-healthy` still decides whether matching healthy records appear. |
 
 CLI output has the normal `cli.agent-session.message-audit.v1` success/error
 envelope. The HTTP route uses the daemon's normal envelope. Both put the
@@ -85,7 +85,7 @@ string `unknown`.
 | `sent_at`, `persisted_at`, `expires_at` | UTC timestamps or `null` |
 | `unread_age_seconds` | Nonnegative integer since destination ingress, only for live unread mail |
 | `end_to_end_latency_seconds` | Signed destination ingress minus source send time, or `null`; clock skew may make this negative |
-| `mailbox_state`, `mailbox_revision` | `unread`, `read`, `acknowledged`, `expired`, `unknown` and revision; `null` for source-only records |
+| `mailbox_state`, `mailbox_revision` | `unread`, `read`, `acknowledged`, `expired`, `transferred`, `unknown` and revision; `null` for source-only records |
 | `delivery_state` | `queued`, `delivered`, `rejected`, `delivery-unknown`, `unknown`; `null` for inbox records |
 | `attempts`, `next_retry_at` | Source attempt count and queued retry time, or `null` |
 | `last_attempt_at`, `state_changed_at` | Source attempt start / most recent delivery state transition time, or `null` |
@@ -220,8 +220,8 @@ delivery is deferred.
 | `delivery-unknown` | Source cannot confirm delivery (including an unrecognized delivery state) |
 | `notification-failed` | Live unresolved inbox mail has exact-incarnation `attempt_unknown` or `undeliverable` notification, except the normal `hook-delivered` fallback |
 
-Unresolved inbox mail means live `unread` or `read`; acknowledged/expired mail
-does not raise recipient or notification anomalies. Reply deadlines remain separate
+Unresolved inbox mail means live `unread` or `read`; acknowledged, expired and
+transferred mail does not raise recipient or notification anomalies. Reply deadlines remain separate
 from those mailbox states; a retained acknowledged/expired message may still
 have an unanswered reply obligation. Multiple flags coexist.
 Expired-but-unpruned mail projects `expired` without altering stored state.

@@ -17,7 +17,8 @@ Limits are normative:
 - reply depth: 16 maximum;
 - optional reply deadline: 1 second to 7 days after send.
 
-Message states are `unread`, `read`, `acknowledged`, `expired`, and `deleted`.
+Message states are `unread`, `read`, `acknowledged`, `expired`, `deleted`, and
+`transferred` ([moved to a successor](#transfer-from-a-stopped-session)).
 Send, ack, and reply are idempotent. Inbox ordering is `(created_at,
 message_id)` and cursors are opaque, query-bound, principal-bound, and bounded.
 Wait is cancellable, bounded, and returns on state/revision change
@@ -44,7 +45,7 @@ reads, lock activity, and unrelated writes. A contended poll retries acquisition
 directly, without requiring another registry notification.
 
 Full registry maintenance prunes expired replay receipts and compacts the oldest acknowledged,
-expired, or deleted mail until both terminal-history limits hold. This may
+expired, transferred, or deleted mail until both terminal-history limits hold. This may
 shorten terminal audit history below its normal retention window. Live unread
 and read mail are preserved. Unexpired idempotency receipts retain their
 original replay window and are never evicted by history compaction; finished receipts follow
@@ -208,6 +209,63 @@ registry-locked transaction that replaces the broker:
   address, so it remains forwardable; a forwarded message that can take no
   further transfer stays with its predecessor. A carry schedules the usual
   body-free reminder for the new incarnation.
+
+### Transfer from a stopped session
+
+```text
+agent-session message transfer --from <id> --from-incarnation <incarnation> \
+  --to <id> --to-incarnation <incarnation> [--to-machine <machine>] \
+  [--tmux-bin <path>] [--apply] [--format text|json]
+```
+
+`message transfer` moves the unread mail of a stopped session to a different
+session that continues its work. It previews unless `--apply` is given.
+`message forward` is unchanged and still refuses a stopped source.
+
+- **Operator only:** the command is refused with `message-transfer-forbidden`
+  when `AGENT_SESSION_ID` is set. No session capability grants it.
+- **Addresses:** both sessions are named by exact ID, without prefix matching,
+  and exact incarnation.
+- **Source:** must pass the same positive stopped proof as
+  `delete --if-stopped`. A running, working or unverifiable source is refused.
+- **Destination:** must be another local session with that incarnation and a
+  ready broker with a fresh heartbeat. A `--to-machine` that names another
+  machine returns `message-transfer-remote-unsupported` and changes nothing.
+- **What:** `unread`, unexpired mail of the given source incarnation, oldest
+  first. Other states stay where they are.
+- **Already forwarded:** if the source forwarded a message to the destination,
+  directly or through other sessions, and that copy is still retained with the
+  same body, nothing is copied. The source becomes `transferred` and points at
+  the existing copy, and the row has `reason: already-forwarded` in the preview
+  and the result. A copy left unread at an earlier destination incarnation does
+  not count, because the current one cannot read it. A copy that retention has
+  already removed cannot be recognised, so the message is copied again.
+- **How:** each message is copied to the destination and the source becomes
+  `transferred` in one registry save, so it is never unread in both places or in
+  neither. Copies made by one run keep the source inbox order. The copy has a new message ID and admission time, the source session
+  as sender, the same body, category and expiry, and `forwarding` provenance with
+  the `message forward` hop limit and loop refusal. It has no reply link or
+  reply deadline. A reply to the copy therefore addresses the stopped source;
+  `forwarding.original_sender` names who wrote it.
+- **Limits:** recipient and registry quotas apply to every copy. The
+  sender-recipient send rate does not.
+- **Partial results:** a refused message stays `unread` with the source, with
+  state `blocked` (provenance) or `rejected` (quota) and a `reason` code. The
+  other messages still move.
+- **Rerun:** the source row records its destination, message ID and admission
+  time, so running the same transfer again reports the same rows and receipts
+  without creating copies, while the source row is retained.
+- **Guarded delete:** transfer holds the source session record lock, so
+  `delete --if-unread-empty` runs before or after it. Mail that arrives after a
+  transfer is unread again and blocks the delete.
+
+The JSON result (`agent-session.message-transfer.v1`) has `source`,
+`destination`, `applied`, `complete`, `remaining_unread`,
+`other_incarnation_unread` and `messages`. Each message row has
+`source_message_id`, `destination_message_id`, `state` (`eligible`, `delivered`,
+`blocked` or `rejected`), `reason` and `receipt`. `complete` is true only after
+`--apply` leaves no unread mail for any incarnation of the source; a successful
+exit alone does not mean that.
 
 ## Service recipients
 

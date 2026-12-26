@@ -1,6 +1,8 @@
 use crate::cli::{fake_agent, run, write_resumable_session_record_with_agent_bin};
 #[path = "delete_idle.rs"]
 mod idle;
+#[path = "mailbox_transfer.rs"]
+mod transfer;
 #[path = "delete_unread.rs"]
 mod unread;
 use pretty_assertions::assert_eq;
