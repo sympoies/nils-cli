@@ -5,6 +5,7 @@
 //! failure, so only a turn that began with its own prompt counts here.
 use super::*;
 use crate::activity::LastTurn;
+use agent_hook::stop_completion::CompletionCandidateReason::Interrupted;
 use agent_hook::tool_call::ToolCallPhase;
 
 /// A turn that began after the incident and got a model answer settles it. A
@@ -26,7 +27,9 @@ pub(super) fn observe(
             .as_ref()
             .is_some_and(|call| call.phase == ToolCallPhase::Started && !call.subagent)
             || event.kind == TurnEventKind::StopObserved
-                && event.completion_candidate_reason.is_some());
+                && event
+                    .completion_candidate_reason
+                    .is_some_and(|reason| reason != Interrupted));
     let Some(turn) = state.current_turn.as_ref().filter(|turn| {
         answered
             && turn.began_with_prompt()

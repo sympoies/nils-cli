@@ -294,6 +294,15 @@ fn events_of_an_older_turn_or_an_interrupt_do_not_settle_the_incident() {
     fixture.hook(json!({"hook_event_name": "Interrupt", "prompt_id": "turn-2"}));
     assert_eq!(fixture.incident(0)["status"], "auth_failed");
     assert!(ensure_input_allowed(&fixture.context, &fixture.record).is_err());
+
+    // Idle confirms the interruption without proving that the model answered.
+    fixture.hook(json!({"hook_event_name": "Notification",
+        "notification_type": "idle_prompt", "prompt_id": "turn-2"}));
+    let state = crate::activity::state_for_view(&fixture.context, &fixture.record).unwrap();
+    assert_eq!(state.last_turn.unwrap().outcome, "interrupted");
+    fixture.observe();
+    assert_eq!(fixture.incident(0)["status"], "auth_failed");
+    assert!(ensure_input_allowed(&fixture.context, &fixture.record).is_err());
 }
 
 #[test]
