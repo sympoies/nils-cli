@@ -52,7 +52,7 @@ const ENVELOPE_VERSION: &str = "agent-session.remote-message.v1";
 const ENVELOPE_V2: &str = "agent-session.remote-message.v2";
 const ENVELOPE_V3: &str = "agent-session.remote-message.v3";
 const SERVICE_ENVELOPE_V2: &str = "agent-session.remote-service-message.v2";
-const DELIVERY_VERSION: &str = "agent-session.remote-delivery.v1";
+pub(super) const DELIVERY_VERSION: &str = "agent-session.remote-delivery.v1";
 /// Queued (undelivered) envelopes for one destination machine. Each carries its
 /// body, so an asleep or offline destination is bounded without blocking others.
 const MAX_PENDING_PER_DESTINATION: usize = 512;
@@ -1759,6 +1759,7 @@ fn receive_admitted(
         notification_suppressed: false,
         forwarding: envelope.forwarding,
         resume_carry: None,
+        transfer: None,
         body_bytes: envelope.body.len(),
         body: envelope.body,
     };

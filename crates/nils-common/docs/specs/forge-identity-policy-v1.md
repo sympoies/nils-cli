@@ -121,8 +121,11 @@ app_id = 201
 ```
 
 Use the repository's GraphQL node ID and the GitHub REST numeric author and
-App IDs. Each allowlist row authorizes the pair for this repository. By
-default, unavailable provenance is reported by inspection and ordinary ledger
+App IDs. Each allowlist row authorizes the pair for this repository. A
+matching pair also admits an otherwise untrusted, unedited ledger comment
+before chain parsing. The reader matches the comment ID, body and timestamps
+across GraphQL and REST. A login or `[bot]` suffix alone grants no such trust.
+By default, unavailable provenance is reported by inspection and ordinary ledger
 admission continues. Set `require = true` only after every retained record on
 the affected handoff ledgers can be verified. A configured requirement refuses
 an unverifiable retained record with `review_publisher_unavailable` (exit 69).
@@ -169,12 +172,21 @@ selection picks the credential for a target.
   `identity_app_key_unusable`.
 - There is no environment-variable key source, because a multi-line PEM in the
   environment leaks to child processes.
-- `operations` defaults to `api_read` and `git_read`. Only those two are accepted:
-  write-capable Apps are not supported. A profile on a `github_app` credential must
-  be an App profile for the same `app_id` and may list only operations the
-  credential allows, so write, push and commit operations through it refuse
-  with `identity_operation_denied`. The profile's `commit_name`, `commit_email`
-  and `signing_fingerprint` remain required but unused for read-only profiles.
+- `operations` defaults to `api_read` and `git_read`. A matching App profile
+  may list only operations that its credential allows. Its `commit_name`,
+  `commit_email` and `signing_fingerprint` remain required.
+- To allow comment creation, include `comment_write` in both operation lists.
+  Only a `github_app` credential and its matching profiles may declare it.
+  The principal and rule selection stays the same. Each App request is
+  classified separately, including reads within a write command. Only
+  `POST repos/{owner}/{repo}/issues/{number}/comments` on the selected
+  repository qualifies. This includes pull request conversation comments.
+  Edits, deletes, review submissions, thread replies, merges, GraphQL mutations,
+  pushes and commits remain denied. An unclassified request is an `api_write`
+  and fails with `identity_operation_denied`.
+- **Rollout order.** Upgrade every host that reads the policy before adding
+  `comment_write`. Older readers reject the entire policy when they encounter
+  an unknown operation. The top-level fields and publisher entries stay unchanged.
 
 Build feature. RS256 signing is behind the off-by-default `github-app` cargo
 feature of `nils-common`, enabled by `forge-cli` and `github-app-cli`, so other
@@ -210,11 +222,13 @@ the entry is replaced once; a freshly minted token that fails is not retried. Th
 key, the JWT and the token are never logged, audited or placed in an argument,
 and protected child output is redacted of the token.
 
-Read-only enforcement does not rely on policy alone. The exchange response carries the
-token's permissions; a token with any permission other than `read` (or no
-permissions object) is refused with `identity_app_token_unavailable` (cause
-`write_permission`) and is never cached or passed on, so the App must be installed
-with read permissions only.
+Read tokens retain installation-wide repository coverage. For a credential
+that allows `comment_write`, the client first reads the installation grants
+and requests only read access to those resources. It rejects any read token
+with a non-read permission. Comment tokens use a separate cache entry per
+repository and request only `issues: write` on that one repository. The
+response must confirm that scope. Implicit read-only metadata is allowed.
+No write token can serve a read or a Git operation.
 
 Failures are typed. An exchange the provider rejects, or a missing `curl`, reports
 `identity_app_token_unavailable` with a bounded cause (HTTP status class, no
@@ -449,7 +463,8 @@ App host and id), not by the id they are declared under.
 the normal rules for the target, always for `api_read`. It returns nothing, and the
 caller keeps the original error, when no fallback is configured, no rule covers the
 target for the fallback principal, or the profile selected for the fallback uses the
-same credential as the primary's selection for that target.
+same credential as the primary's selection for that target. An App may use a
+configured user credential for this read, even when the App allows comment writes.
 `LoadedPolicy::authorize_read_fallback` authorizes that selection as its own
 verification and audit record, inherits the primary's session binding, and never
 authorizes a write.
@@ -466,8 +481,11 @@ reaches it. Every decision is one `forge.identity.audit.v1` record with
 attempt itself is an ordinary `authorized` record for the fallback principal. A limited
 fallback drops its own quota reading, never the primary's.
 
-A write that fails with `backend_rate_limited` never uses the fallback. forge-cli queues
-it as a durable job, and each queued job is one `write_queued` record with `principal`,
+A write that fails with `backend_rate_limited` never uses the fallback.
+A throttled `comment_write` returns that error without a durable job. Its
+`execution_failed` record names the App and gives `reason = "backend_rate_limited"`.
+It produces no `read_fallback` record.
+forge-cli queues eligible `api_write` calls, and each queued job is one `write_queued` record with `principal`,
 `job_id`, `reason = "backend_rate_limited"` and `not_before`; it names no arguments or
 payload. Replays add `write_replayed` (with `result`) and `write_replay_skipped` records
 of the same shape. `identity usage` ignores all of these like `read_fallback`.
@@ -631,7 +649,8 @@ Both support JSON envelopes `cli.forge-cli.identity.explain.v1` and
 
 A `gh api graphql` call is authorized and audited by its document, not by its
 command's scope: a query is `api_read`, a mutation is `api_write`. A call whose
-document is neither keeps the scope's operation.
+document is neither keeps the scope's operation for user credentials.
+An App treats such a call as `api_write`.
 
 Private audit is `${XDG_STATE_HOME:-$HOME/.local/state}/forge-cli/identity-audit.jsonl`
 (mode 0600). Records use `forge.identity.audit.v1`, with policy version/digest,

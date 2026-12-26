@@ -31,6 +31,11 @@ pub(crate) const BROKER_SCHEMA_VERSION: &str = "agent-session.account-broker.v2"
 pub(crate) const BINDING_SCHEMA_VERSION: &str = "agent-session.claude-account-binding.v1";
 pub(crate) const VIEW_SCHEMA_VERSION: &str = "agent-session.claude-account.v1";
 pub(crate) const NEXT_SCHEMA_VERSION: &str = "agent-session.claude-account-next.v1";
+/// Reason the view reports when the directory the runtime runs in is not the
+/// bound account's directory. The relaunch that follows repairs the record, so
+/// an admission path treats this one reason as resumable while the view keeps
+/// it visible. Every other reason still refuses.
+pub(crate) const RUNTIME_CONFIG_DIR_MISMATCH: &str = "runtime_config_dir_mismatch";
 const PROVIDER: &str = "claude";
 const BINDING_KEY: &str = "claude_account_binding";
 const NEXT_KEY: &str = "claude_account_next";
@@ -207,12 +212,22 @@ pub(crate) fn view_for_record(record: &SessionRecord) -> Option<ClaudeAccountVie
             view.failure_reason = Some("binding_invalid".to_string());
         }
         Decoded::Valid(binding) => {
-            view.state = "bound";
             view.selected_account = Some(binding.selected_account);
             view.selection_source = binding.selection_source;
             view.revision = binding.revision;
             view.applied_runtime_id = binding.applied_runtime_id;
             view.unanswered_input = binding.unanswered_input;
+            // A binding names the account a session uses only while its
+            // runtime runs in the binding's directory. A record that still
+            // hands the runtime another directory reports the mismatch rather
+            // than naming an account the session is not using.
+            let bound_dir = binding.config_dir.as_deref().map(PathBuf::from);
+            if crate::session_effective_provider_config_dir(record) == bound_dir {
+                view.state = "bound";
+            } else {
+                view.state = "failed";
+                view.failure_reason = Some(RUNTIME_CONFIG_DIR_MISMATCH.to_string());
+            }
         }
     }
     if let Some(next) = view.next.as_ref().filter(|next| next.state == "failed") {
@@ -223,6 +238,19 @@ pub(crate) fn view_for_record(record: &SessionRecord) -> Option<ClaudeAccountVie
         view.state = "unsupported";
     }
     Some(view)
+}
+
+/// Whether a view's state refuses an operation that ends in a relaunch.
+///
+/// A directory frozen beside an applied binding is repaired by that relaunch,
+/// so refusing would strand the record: the relaunch is the only thing that
+/// clears the frozen directory. That reading belongs to the `failed` state
+/// alone. A session that cannot use an account at all keeps the same reason
+/// beside `unsupported`, and that state has always refused.
+pub(crate) fn state_blocks_relaunch(view: &ClaudeAccountView) -> bool {
+    let repaired_by_relaunch = view.state == "failed"
+        && view.failure_reason.as_deref() == Some(RUNTIME_CONFIG_DIR_MISMATCH);
+    view.state != "bound" && !repaired_by_relaunch
 }
 
 /// Account directory for the record's current runtime, if it was bound to it.

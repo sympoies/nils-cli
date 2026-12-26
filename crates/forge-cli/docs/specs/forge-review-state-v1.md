@@ -45,7 +45,10 @@ Find the contract by task:
   Owned markers remain in raw provider content but are removed before semantic
   body comparison and digesting. State reads retain comments authored by the
   authenticated viewer or a provider-classified `OWNER`, `MEMBER`, or
-  `COLLABORATOR`. For the self-author comparison only, a terminal GitHub App
+  `COLLABORATOR`. Before parsing the chain, the reader also retains otherwise
+  untrusted state comments with a verified [publisher pair](#publisher-provenance-in-inspection-json)
+  for the repository node ID. This applies to inspection, incremental reads and
+  the merge gate. For the self-author comparison only, a terminal GitHub App
   `[bot]` suffix on the authenticated viewer is canonicalized to the comment
   author form; no other login normalization occurs. Marker-shaped comments
   from unprivileged actors cannot extend or poison the transaction chain. This
@@ -578,6 +581,18 @@ Designated publication admission additionally enforces
 for deleted tests, assertion changes and new skips in the PR comparison.
 
 #### Publisher provenance in inspection JSON
+
+A selected `github_app` credential and its profile can opt into
+`comment_write` to append records via
+`POST repos/{owner}/{repo}/issues/{number}/comments` on the selected repository.
+This operation allows neither editing records nor submitting reviews.
+Assignment reads use `api_read` and an independent read token. The comment
+token requests only `issues: write` for that repository. A throttled append
+returns the rate-limit error without queueing the record.
+
+Upgrade every host that reads the identity policy before adding `comment_write`.
+Older versions reject the entire policy. Configure publisher pairs separately
+so other readers can verify records regardless of the App's association.
 
 For a retained GitHub handoff, `pr review-handoff inspect --format json`
 returns `data.publisher_provenance` with

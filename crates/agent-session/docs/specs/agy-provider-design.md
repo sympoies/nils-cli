@@ -77,10 +77,11 @@ those checks. [Send contract](send-v1.md),
 
 ### Console session surfaces
 
-Expose server-derived `terminal: "attachable"` and
-`terminal_input: "read_only"` on agy session summaries and detail. The
-existing authorized attach route streams the live bridge pane. Console can
-display it and hide the keyboard controls. The pane displays bounded turn
+Expose server-derived `session_mode: "structured"`, `terminal: "none"`,
+`terminal_input: "read_only"` and `session_controls` on agy session summaries
+and detail, as [session modes](serve-session-modes-v1.md) defines. Clients show
+no terminal view. The existing authorized attach route still streams the live
+bridge pane as a diagnostic. The pane displays bounded turn
 state, outcome, and denial categories. Conversation content goes through the
 authorized history view and submissions use guarded send.
 
@@ -243,7 +244,9 @@ rejection or cancellation.
 [ACP tool calls and permissions](https://agentclientprotocol.com/protocol/v1/tool-calls).
 
 agy owns authentication. For an access-only login, the launcher checks the
-owner-private login file and keeps only the expiry in memory. It never
+owner-private login file and keeps only the expiry in memory. Both admission
+and expiry checks use the file selected by the agy 1.6.4 session marker, even
+when a second file is present. It never
 copies a credential into a session record or log. Login renewal remains
 external. The expiry does not establish account identity.
 

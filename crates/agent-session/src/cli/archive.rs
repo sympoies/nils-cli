@@ -1,7 +1,8 @@
-//! `archive import`, `archive reconcile` and `archive close-month`. This module
-//! lists the session records and renders the result. The archive work is in
-//! `agent-memory`.
+//! `archive import`, `archive reconcile`, `archive remove-batch` and
+//! `archive close-month`. This module lists the session records and renders the
+//! result. The archive work is in `agent-memory`.
 
+mod batch;
 mod last_turn;
 mod reconcile;
 mod without_role;
@@ -26,6 +27,7 @@ use crate::{
 
 pub(crate) const IMPORT: &str = "archive-import";
 pub(crate) const RECONCILE: &str = "archive-reconcile";
+pub(crate) const REMOVE_BATCH: &str = "archive-remove-batch";
 pub(crate) const CLOSE_MONTH: &str = "archive-close-month";
 
 #[derive(Debug, ClapArgs)]
@@ -40,6 +42,8 @@ pub enum Command {
     Import(Import),
     /// Add the turns and spooled rows that live capture has not stored.
     Reconcile(reconcile::Args),
+    /// Remove the rows that one import or reconcile run added.
+    RemoveBatch(batch::Args),
     /// Compress each month that ended at least seven days ago.
     CloseMonth(CloseMonth),
 }
@@ -71,6 +75,7 @@ impl Args {
         match &self.command {
             Command::Import(_) => IMPORT,
             Command::Reconcile(_) => RECONCILE,
+            Command::RemoveBatch(_) => REMOVE_BATCH,
             Command::CloseMonth(_) => CLOSE_MONTH,
         }
     }
@@ -79,6 +84,7 @@ impl Args {
         match &self.command {
             Command::Import(args) => args.format,
             Command::Reconcile(args) => args.format,
+            Command::RemoveBatch(args) => args.format,
             Command::CloseMonth(args) => args.format,
         }
     }
@@ -96,6 +102,7 @@ pub(crate) fn run(context: &CliContext, args: Args) -> i32 {
     let result = match args.command {
         Command::Import(args) => import(context, args),
         Command::Reconcile(args) => reconcile::run(context, args),
+        Command::RemoveBatch(args) => batch::run(args),
         Command::CloseMonth(_) => close_month(),
     };
     match result {
@@ -104,6 +111,9 @@ pub(crate) fn run(context: &CliContext, args: Args) -> i32 {
         }
         Ok(value) if name == RECONCILE => {
             crate::render_single_success(name, format, &value, reconcile::text)
+        }
+        Ok(value) if name == REMOVE_BATCH => {
+            crate::render_single_success(name, format, &value, batch::text)
         }
         Ok(value) => crate::render_single_success(name, format, &value, close_text),
         Err(error) => crate::render_error(name, format, error),
@@ -124,22 +134,31 @@ fn close_month() -> Result<Value, CliError> {
 
 fn import(context: &CliContext, args: Import) -> Result<Value, CliError> {
     let (owners, roots, failures) = inventory(context);
+    let batch = match args.dry_run {
+        true => None,
+        false => Some(batch::Run::start(context, "import")?),
+    };
     let options = ImportOptions {
+        batch: batch.as_ref().map(batch::Run::id),
         since: Some(args.since.clone()),
         dry_run: args.dry_run,
         repeated_text: args.include_repeated_text,
         ..options(owners, "import")
     };
-    let view = |report: &Report| {
+    let view = |report: &Report, failed| {
         let mut value = view(report);
+        value["batch"] = match &batch {
+            Some(batch) => batch.finish(report, failed),
+            None => Value::Null,
+        };
         value["since"] = args.since.as_str().into();
         value["dry_run"] = args.dry_run.into();
         value
     };
     import_roots(&roots, &options, failures)
-        .map(|report| view(&report))
+        .map(|report| view(&report, false))
         .map_err(|incomplete| {
-            let mut details = view(&incomplete.report);
+            let mut details = view(&incomplete.report, true);
             details["failures"] = json!(incomplete.failures);
             CliError::runtime(
                 "archive-import-incomplete",
@@ -164,6 +183,7 @@ fn options(owners: Owners, capture: &'static str) -> ImportOptions {
         },
         owners,
         capture,
+        batch: None,
         session: None,
         unchanged: None,
         repeated_text: false,
@@ -349,6 +369,9 @@ fn import_text(value: &Value) -> String {
         text.push_str(&line(label.join(" "), row));
     }
     text.push_str(&line("total".into(), value));
+    if let Some(batch) = value["batch"].as_str() {
+        text.push_str(&format!("batch {batch}\n"));
+    }
     text.push_str(&format!(
         "unowned transcripts {} (conflicting owners {}), unattributed rows {}, \
          answers without a prompt {}, compressed rollouts not read {}\n",

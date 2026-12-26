@@ -7,6 +7,7 @@ pub(crate) mod drafts;
 pub(crate) mod lifecycle_decide;
 mod message_audit;
 mod message_send;
+pub(crate) mod message_transfer;
 pub(crate) mod operator_rules;
 pub(crate) mod permission;
 pub mod resume_move;
@@ -262,6 +263,12 @@ pub struct StartArgs {
     #[arg(skip)]
     pub initial_provider_config_dir: Option<PathBuf>,
 
+    /// Internal: provider config root materialized for the initial Claude
+    /// account binding. The binding owns this directory for the life of the
+    /// session, so it never travels in the launch-profile field above.
+    #[arg(skip)]
+    pub initial_claude_account_dir: Option<PathBuf>,
+
     /// Internal: whether the selected profile has authoritative auto-resume usage.
     #[arg(skip)]
     pub initial_profile_auto_resume_supported: Option<bool>,
@@ -338,6 +345,11 @@ pub struct StartArgs {
     /// Session collision coordination mode.
     #[arg(long, value_enum, default_value_t = CoordinationMode::Advisory)]
     pub coordination_mode: CoordinationMode,
+
+    /// How the harness runs: terminal or structured (Claude and agy only).
+    /// Omitted uses the default of the host that creates the session.
+    #[arg(long, value_name = "MODE")]
+    pub session_mode: Option<String>,
 
     /// Delay before pasting the initial prompt into the tmux pane.
     #[arg(long = "paste-delay-ms", default_value_t = DEFAULT_PASTE_DELAY_MS)]
@@ -941,6 +953,11 @@ pub enum MessageCommand {
     SendCompanion(MessageSendCompanionArgs),
     /// Forward one received message without reading or acknowledging its source.
     Forward(MessageForwardArgs),
+    /// Move unread mail from a stopped session to its successor (operator only).
+    ///
+    /// Previews by default; --apply moves. Both sessions are named by exact id
+    /// and incarnation. Refused inside a managed session.
+    Transfer(message_transfer::MessageTransferArgs),
     /// Submit a body-file through the owning daemon as an explicitly admitted local service.
     ServiceSend(MessageServiceSendArgs),
     /// Poll metadata for the exact admitted mailbox service.

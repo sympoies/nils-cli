@@ -164,7 +164,7 @@ pub(super) fn binding(
                 return Err(unknown());
             }
             let view = claude_account::view_for_record(record)
-                .filter(|view| view.state == "bound")
+                .filter(|view| !claude_account::state_blocks_relaunch(view))
                 .ok_or_else(unknown)?;
             let account = view.selected_account.ok_or_else(unknown)?;
             let root = claude_account::config_dir_for_runtime(record).ok_or_else(unknown)?;

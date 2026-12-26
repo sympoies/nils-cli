@@ -46,6 +46,7 @@ pub(super) fn compaction_tmux(dir: &Path, compacting: bool) -> PathBuf {
         ),
     );
     fs::write(&bin, script).unwrap();
+    nils_test_support::make_executable_and_warm(&bin);
     bin
 }
 

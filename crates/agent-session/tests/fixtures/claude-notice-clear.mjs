@@ -111,10 +111,21 @@ if (order === 'end-start') {
   assert.equal(order, 'end-only');
   await end('provider-one');
   // No second start: only the module's own polling can notice the new conversation.
-  for (let i = 0; i < 500 && await boundTo() !== 'provider-two'; i++) {
+  // A poll can read the file while the module writes it (sympoies/nils-cli#4949).
+  let incomplete;
+  for (let i = 0; i < 500; i++) {
+    try {
+      const bound = await boundTo();
+      incomplete = undefined;
+      if (bound === 'provider-two') break;
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      incomplete = error;
+    }
     tick();
     await delay(2);
   }
+  assert.ok(!incomplete, `ready.json was still not complete JSON at the last poll: ${incomplete}`);
 }
 // Tell the test the module finished the clear lifecycle and is polling again.
 // Whether it rebound to the new provider session id is the test's assertion.
