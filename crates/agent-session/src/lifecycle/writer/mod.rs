@@ -181,7 +181,7 @@ impl Operation {
             request_id,
         ]
         .into_iter()
-        .all(|s| code(s))
+        .all(code)
         {
             return Err(missing("principal-or-request"));
         }
