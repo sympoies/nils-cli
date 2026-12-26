@@ -178,6 +178,30 @@ async fn claude_switch_waits_for_background_tasks_of_a_completed_turn() {
 }
 
 #[tokio::test]
+async fn claude_switch_waits_for_tasks_reported_after_interrupt() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, record, _probe) = idle_account_fixture(&lock, tmp.path());
+    ingest(&st, &record, "turn-1", "turn_started", json!({}));
+    ingest(
+        &st,
+        &record,
+        "turn-1",
+        "stop_observed",
+        json!({"completion_candidate": true, "completion_candidate_reason": "interrupted"}),
+    );
+    // idle_prompt closes the interrupted turn before Stop reports the tasks.
+    ingest(&st, &record, "turn-1", "turn_completed", json!({}));
+    stop(&st, &record, "turn-1", true);
+    assert_eq!(last_turn(&st, &record)["outcome"], "interrupted");
+    request(&st, &record);
+    assert_waits(&st, &record, tmp.path(), "background_tasks_running");
+    stop(&st, &record, "turn-1", false);
+    apply_queued(&st.context, &record.id, &st.tmux_bin).unwrap();
+    assert_applied(&st, &record, tmp.path());
+}
+
+#[tokio::test]
 async fn claude_switch_leaves_a_failed_turn_despite_its_background_tasks() {
     let lock = GlobalStateLock::new();
     let (tmp, _runtime) = short_runtime_tempdir(&lock);
