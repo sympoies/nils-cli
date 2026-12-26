@@ -372,6 +372,7 @@ _arguments "${_arguments_options[@]}" : \
 '--name=[Remote stored secret name]:name:_default' \
 '--access-only[Export access/id/account fields only; never export refresh_token]' \
 '--refresh[Refresh the named remote secret before exporting it]' \
+'--allow-tty[Print the payload even though stdout is a terminal]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0

@@ -133,7 +133,9 @@ are unavailable. None of these commands switch the active account.
   output into a trusted transport. When renewal is due, the authority runs
   usage in a private temporary HOME while holding the same profile directory
   lock as save, use and remove. It replaces the profile only after successful
-  renewal with matching identity and sufficient validity.
+  renewal with matching identity and sufficient validity. A terminal stdout is
+  refused as described under Remote login before this renewal starts, so a
+  refused export never replaces the profile.
 - `auth remote pull --ssh HOST --name NAME --access-only --into DIR --format json`
   checks the returned nickname and expiry, filters the payload and installs
   the login in an isolated HOME at `DIR/NAME`. Use a private directory.
@@ -157,7 +159,10 @@ One host is the refresh authority; replicas hold an access-only copy.
   `id_token_email`. A field of another type, `token.refresh_token` and every
   other field are dropped, and the expiry is re-emitted from its parsed RFC 3339
   form. Without `--access-only` it exits 64; a missing login, invalid JSON or no
-  access token with a valid expiry exits 1.
+  access token with a valid expiry exits 1. A terminal stdout exits 64 with the
+  refusal and `--allow-tty` on stderr and prints no payload on either stream,
+  before any refresh runs; `--allow-tty` prints it anyway. The SSH transport
+  always pipes stdout, so pull never meets the refusal.
 
   agy refreshes its login only when it runs, so an idle authority holds an
   expired token: when the token expires within `--margin` seconds (default
