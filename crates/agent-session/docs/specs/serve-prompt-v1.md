@@ -605,13 +605,13 @@ terminal. The daemon requires Codex 0.177.3 or later. It reads the version that
 the running app-server reports, not the version of the installed CLI. A
 prerelease or unreadable version has no support.
 
-| | Codex | agy |
-| --- | --- | --- |
-| Access | **Unsandboxed, with the full access of the Codex process.** The thread sandbox and approval policy do not apply. | Local session owner's filesystem permissions, no sandbox. |
-| Shell and environment | The thread's shell as a login shell (for example `/bin/zsh -lc`), the thread's directory and the environment of the Codex process. | `/bin/sh -c`, session workspace, cleared environment. |
-| Session is busy | Runs at once, inside the active turn. | Waits up to five minutes for the turn to end. |
-| Time limit | Codex default, one hour. Interrupting the session stops a command that runs while the session is idle. | 30 seconds. |
-| HTTP 200 means | Codex accepted the command. It can still be running, and its exit code and output are only in history. | The command ended. |
+|                       | Codex                                                                                                                              | agy                                                       |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Access                | **Unsandboxed, with the full access of the Codex process.** The thread sandbox and approval policy do not apply.                   | Local session owner's filesystem permissions, no sandbox. |
+| Shell and environment | The thread's shell as a login shell (for example `/bin/zsh -lc`), the thread's directory and the environment of the Codex process. | `/bin/sh -c`, session workspace, cleared environment.     |
+| Session is busy       | Runs at once, inside the active turn.                                                                                              | Waits up to five minutes for the turn to end.             |
+| Time limit            | Codex default, one hour. Interrupting the session stops a command that runs while the session is idle.                             | 30 seconds.                                               |
+| HTTP 200 means        | Codex accepted the command. It can still be running, and its exit code and output are only in history.                             | The command ended.                                        |
 
 Anyone with the machine bearer can therefore run any command as the Codex
 process user, also in a session with a read-only sandbox. No session capability
