@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -97,16 +98,28 @@ def wait_for(probe, seconds, code):
     raise Refused(code)
 
 
+def tmux_socket_path():
+    return ROOT / "tmux" / "notice.sock"
+
+
 def configure():
     # Plain Claude launches clear CLAUDE_CONFIG_DIR. Keep hook setup and
     # history on the same private default home as the pane.
     for name in ("home", "codex", "work", "run", "tmux", "state"):
         (ROOT / name).mkdir(mode=0o700)
+    # Pin the daemon and its clients to the same socket used by cleanup.
+    for key in ("TMUX", "TMUX_PANE", "TMUX_TMPDIR"):
+        os.environ.pop(key, None)
+    wrapper = ROOT / "tmux" / "fixture-tmux"
+    wrapper.write_text(
+        f'#!/bin/sh\nunset TMUX\nexec tmux -S {shlex.quote(str(tmux_socket_path()))} -f /dev/null "$@"\n'
+    )
+    wrapper.chmod(0o700)
     os.environ.update({
         "PATH": "/fixture/bin:/usr/bin:/bin",
         "HOME": str(ROOT / "home"),
         "XDG_RUNTIME_DIR": str(ROOT / "run"),
-        "TMUX_TMPDIR": str(ROOT / "tmux"),
+        "AGENT_SESSION_TMUX_BIN": str(wrapper),
         "AGENT_SESSION_STATE_DIR": str(ROOT / "state"),
         "CODEX_HOME": str(ROOT / "codex"),
         "SHELL": "/bin/sh",
@@ -289,7 +302,7 @@ def cleanup(created):
         except Refused:
             continue
     current = run_cli("list")
-    tmux_socket = ROOT / "tmux" / f"tmux-{os.getuid()}" / "default"
+    tmux_socket = tmux_socket_path()
     if tmux_socket.exists():
         subprocess.run(
             ["tmux", "-S", str(tmux_socket), "kill-server"],
