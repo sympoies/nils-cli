@@ -139,13 +139,22 @@ fn read_live_access() -> Result<Value, &'static str> {
 /// agy refreshes the live login only when it runs, so an idle authority holds
 /// an expired access token. Export therefore runs one agy command to refresh
 /// a token expiring within `margin` seconds, and refuses one that stays so.
-pub fn export(access_only: bool, margin: i64, name: Option<&str>) -> i32 {
+///
+/// The payload carries live access tokens and stdout is its only destination,
+/// so a terminal stdout is refused unless `allow_tty` says the operator means
+/// it. The refusal comes before any refresh: both the live path and the named
+/// path renew and persist a due login, so a refused run must change nothing.
+pub fn export(access_only: bool, margin: i64, name: Option<&str>, allow_tty: bool) -> i32 {
     let fail = |message: &str| {
         eprintln!("agy-remote-export: {message}");
         1
     };
     if !access_only {
         eprintln!("agy-remote-export: --access-only is required");
+        return accounts::EXIT_USAGE;
+    }
+    if !remote::stdout_accepts_export(allow_tty) {
+        eprintln!("agy-remote-export: {}", remote::TTY_REFUSAL);
         return accounts::EXIT_USAGE;
     }
     if let Some(name) = name {

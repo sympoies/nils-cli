@@ -5,6 +5,7 @@ use pretty_assertions::assert_eq;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 const HEADER: &str = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0";
 const PAYLOAD_ALPHA: &str = "eyJzdWIiOiJ1c2VyXzEyMyIsImVtYWlsIjoiYWxwaGFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF91c2VyX2lkIjoidXNlcl8xMjMiLCJlbWFpbCI6ImFscGhhQGV4YW1wbGUuY29tIn19";
@@ -709,4 +710,177 @@ printf '%s\n' "$REMOTE_AUTH_PAYLOAD"
         applied["tokens"]["refresh_token"],
         ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER
     );
+}
+
+/// One run whose stdout was a pseudo-terminal.
+fn run_on_terminal(
+    args: &[&str],
+    envs: &[(&str, &Path)],
+    vars: &[(&str, &str)],
+) -> (i32, String, String) {
+    let options = with_env_options(CmdOptions::default(), envs, vars);
+    let mut command = Command::new(codex_cli_bin());
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped());
+    // The hermetic home must outlive the child: its HOME, AGENT_HOME and
+    // CODEX_HOME live inside it.
+    let home = nils_test_support::hermetic::HermeticHome::new();
+    nils_test_support::hermetic::apply(&mut command, &home, &options.env_passthrough);
+    for key in &options.env_remove {
+        command.env_remove(key);
+    }
+    for (key, value) in &options.envs {
+        command.env(key, value);
+    }
+    for (key, value) in &options.envs_os {
+        command.env(key, value);
+    }
+    let run = nils_test_support::pty::run_on_terminal(command);
+    drop(home);
+    (run.code, run.terminal, run.stderr)
+}
+
+/// The refusal is the guard, not some other failure: exit `64` is the usage
+/// exit this command returns for it, and stderr has to name the escape hatch so
+/// an operator who means the terminal knows what to pass.
+fn assert_refusal(code: i32, terminal: &str, stderr: &str) {
+    assert_eq!(code, 64, "terminal: {terminal}, stderr: {stderr}");
+    assert!(
+        stderr.contains("codex-remote-export:"),
+        "stderr does not name the command: {stderr}"
+    );
+    assert!(
+        stderr.contains("--allow-tty"),
+        "stderr does not name the escape hatch: {stderr}"
+    );
+}
+
+/// Neither stream may carry the payload, in any of its shapes.
+fn assert_no_payload(terminal: &str, stderr: &str, secrets: &[&str]) {
+    for (stream, text) in [("stdout", terminal), ("stderr", stderr)] {
+        for secret in secrets {
+            assert!(!text.contains(secret), "{stream} holds {secret}: {text}");
+        }
+        assert!(
+            !text.contains("access_token"),
+            "{stream} holds the payload: {text}"
+        );
+    }
+}
+
+fn secret_dir_with_team_secret(dir: &Path, content: &str) -> PathBuf {
+    let secrets = dir.join("secrets");
+    fs::create_dir_all(&secrets).expect("secrets dir");
+    fs::write(secrets.join("team.json"), content).expect("write secret");
+    secrets
+}
+
+#[test]
+fn auth_remote_export_refuses_a_terminal_stdout() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let secrets = secret_dir_with_team_secret(
+        dir.path(),
+        &auth_json_with_extra_secrets(
+            PAYLOAD_ALPHA,
+            "acct_001",
+            "refresh_secret_value",
+            "2025-01-20T12:34:56Z",
+        ),
+    );
+
+    let (code, terminal, stderr) = run_on_terminal(
+        &[
+            "auth",
+            "remote",
+            "export",
+            "--name",
+            "team",
+            "--access-only",
+        ],
+        &[("CODEX_SECRET_DIR", &secrets)],
+        &[],
+    );
+
+    assert_refusal(code, &terminal, &stderr);
+    assert_no_payload(
+        &terminal,
+        &stderr,
+        &[
+            "refresh_secret_value",
+            "sk-remote-secret",
+            "sk-token-secret",
+            &token(PAYLOAD_ALPHA),
+        ],
+    );
+}
+
+#[test]
+fn auth_remote_export_allow_tty_prints_the_payload_to_a_terminal() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let secrets = secret_dir_with_team_secret(
+        dir.path(),
+        &auth_json_with_extra_secrets(
+            PAYLOAD_ALPHA,
+            "acct_001",
+            "refresh_secret_value",
+            "2025-01-20T12:34:56Z",
+        ),
+    );
+
+    let (code, terminal, stderr) = run_on_terminal(
+        &[
+            "auth",
+            "remote",
+            "export",
+            "--name",
+            "team",
+            "--access-only",
+            "--allow-tty",
+        ],
+        &[("CODEX_SECRET_DIR", &secrets)],
+        &[],
+    );
+
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(
+        terminal.contains(&token(PAYLOAD_ALPHA)),
+        "terminal: {terminal}"
+    );
+    assert!(
+        !terminal.contains("refresh_secret_value"),
+        "terminal: {terminal}"
+    );
+}
+
+/// The guard has to run before `--refresh` reaches the token endpoint, so a
+/// refused run refreshes nothing. This secret carries no refresh token, which
+/// the refresh path rejects on the spot: the run never leaves the process, and
+/// the refusal has to win over that failure.
+#[test]
+fn auth_remote_export_refusal_precedes_refresh_and_changes_nothing() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let stale = auth_json(PAYLOAD_ALPHA, "acct_001", "", "2025-01-20T12:34:56Z");
+    let secrets = secret_dir_with_team_secret(dir.path(), &stale);
+    let path = secrets.join("team.json");
+    let before = fs::read(&path).expect("read secret");
+
+    let (code, terminal, stderr) = run_on_terminal(
+        &[
+            "auth",
+            "remote",
+            "export",
+            "--name",
+            "team",
+            "--access-only",
+            "--refresh",
+        ],
+        &[("CODEX_SECRET_DIR", &secrets)],
+        &[],
+    );
+
+    assert_refusal(code, &terminal, &stderr);
+    assert_no_payload(&terminal, &stderr, &[&token(PAYLOAD_ALPHA)]);
+    assert_eq!(fs::read(&path).expect("read secret"), before);
 }

@@ -8,9 +8,29 @@
 //! [`AccessOnlyAdapter`] that knows its credential shape.
 
 use serde_json::Value;
+use std::io::{self, IsTerminal};
 use std::process::{Command, Output};
 
 use super::accounts;
+
+/// Why an access-only export refused to print, and how to lift the refusal.
+///
+/// Every provider export prints this verbatim after its own message prefix, so
+/// an operator who really means the terminal is told the same thing whichever
+/// CLI they reached.
+pub const TTY_REFUSAL: &str = "refusing to print the credential payload to a terminal; \
+     redirect stdout to a file or pipe it, or pass --allow-tty";
+
+/// Whether an access-only export may print its payload to the process stdout.
+///
+/// The payload carries live access tokens and stdout is its only destination, so
+/// a mistyped redirect would print them into the terminal and into whatever
+/// records it. A terminal stdout is therefore refused unless the operator asks
+/// for it with `--allow-tty`. The SSH transport always runs `export` with a
+/// piped stdout, so `pull` never meets the refusal.
+pub fn stdout_accepts_export(allow_tty: bool) -> bool {
+    !io::stdout().is_terminal() || allow_tty
+}
 
 /// Provider-specific knowledge the shared remote transport needs.
 pub trait AccessOnlyAdapter {

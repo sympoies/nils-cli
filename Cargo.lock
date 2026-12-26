@@ -2293,6 +2293,8 @@ dependencies = [
  "clap_complete",
  "jiff 1.1.1",
  "nils-common",
+ "nils-test-support",
+ "pretty_assertions",
  "serde",
  "serde_json",
  "sha2",
@@ -2896,6 +2898,7 @@ version = "1.47.17"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
+ "libc",
  "pretty_assertions",
  "serde",
  "serde_json",

@@ -9,7 +9,6 @@ use nils_common::provider_runtime::remote::{self, AccessOnlyAdapter, RemoteSelec
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
-use std::io::{self, IsTerminal};
 use std::path::Path;
 
 use super::AUTH_SCHEMA_VERSION;
@@ -188,12 +187,8 @@ pub fn export(
                 "--access-only is required",
             ));
         }
-        if io::stdout().is_terminal() && !allow_tty {
-            return Err(AuthError::usage(
-                "tty-stdout-refused",
-                "refusing to print the credential payload to a terminal; \
-                 redirect stdout to a file or pipe it, or pass --allow-tty",
-            ));
+        if !remote::stdout_accepts_export(allow_tty) {
+            return Err(AuthError::usage("tty-stdout-refused", remote::TTY_REFUSAL));
         }
         let name = match selector(name, current, all)? {
             RemoteSelector::Name(name) => name,

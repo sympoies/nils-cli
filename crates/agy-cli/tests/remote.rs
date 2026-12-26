@@ -1,8 +1,14 @@
 //! `auth remote export|pull` and the file-store switch, with fixture tokens in
 //! temp HOMEs and a fake `ssh` that runs the remote command locally as the
 //! authority. No real account or token is touched.
+use pretty_assertions::{assert_eq, assert_ne};
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
 use tempfile::TempDir;
 
 const ACCESS: &str = "fixture-access-token";
@@ -56,8 +62,34 @@ impl Env {
     }
 
     fn run_env(&self, home: &str, args: &[&str], extra: &[(&str, &str)]) -> (i32, String, String) {
+        let out = self.command(home, args, extra).output().unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    }
+
+    /// The same run with stdout attached to a pseudo-terminal.
+    ///
+    /// A PTY is the only faithful way to observe the export guard:
+    /// `is_terminal` is a property of the descriptor the process inherits, so
+    /// neither a pipe nor a redirected file reproduces the mistyped redirect
+    /// the guard protects against.
+    fn run_on_terminal(
+        &self,
+        home: &str,
+        args: &[&str],
+        extra: &[(&str, &str)],
+    ) -> (i32, String, String) {
+        let run = nils_test_support::pty::run_on_terminal(self.command(home, args, extra));
+        (run.code, run.terminal, run.stderr)
+    }
+
+    fn command(&self, home: &str, args: &[&str], extra: &[(&str, &str)]) -> Command {
         let p = self.dir.path();
-        let out = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agy-cli"));
+        command
             .env_clear()
             .envs(extra.iter().copied())
             .env("PATH", format!("{}:/usr/bin:/bin", p.join("bin").display()))
@@ -65,13 +97,11 @@ impl Env {
             .env("AUTHORITY_HOME", p.join("authority"))
             .env("AGY_CLI_BIN", p.join("bin/agy"))
             .args(args)
-            .output()
-            .unwrap();
-        (
-            out.status.code().unwrap(),
-            String::from_utf8(out.stdout).unwrap(),
-            String::from_utf8(out.stderr).unwrap(),
-        )
+            .stdin(Stdio::null())
+            // Explicit so the PTY runner has a stderr to capture; `.output()`
+            // pipes both streams either way.
+            .stderr(Stdio::piped());
+        command
     }
 }
 
@@ -648,4 +678,137 @@ fn named_pull_refuses_hostile_names_and_destinations() {
     );
     assert_ne!(code, 0);
     assert!(fs::read(env.token("replica")).unwrap() == live);
+}
+
+/// The refusal is the guard, not some other failure: exit `64` is the usage
+/// exit this command returns for it, and stderr has to name the escape hatch so
+/// an operator who means the terminal knows what to pass.
+fn assert_refusal(code: i32, terminal: &str, stderr: &str) {
+    assert_eq!(code, 64, "terminal: {terminal}, stderr: {stderr}");
+    assert!(
+        stderr.contains("agy-remote-export:"),
+        "stderr does not name the command: {stderr}"
+    );
+    assert!(
+        stderr.contains("--allow-tty"),
+        "stderr does not name the escape hatch: {stderr}"
+    );
+}
+
+/// Neither stream may carry the payload, in any of its shapes.
+fn assert_no_payload(terminal: &str, stderr: &str, secrets: &[&str]) {
+    for (stream, text) in [("stdout", terminal), ("stderr", stderr)] {
+        for secret in secrets {
+            assert!(!text.contains(secret), "{stream} holds {secret}: {text}");
+        }
+        assert!(
+            !text.contains("access_token"),
+            "{stream} holds the payload: {text}"
+        );
+    }
+}
+
+#[test]
+fn export_refuses_a_terminal_stdout() {
+    let env = Env::new();
+    env.login("authority", &authority_login());
+
+    let (code, terminal, stderr) = env.run_on_terminal(
+        "authority",
+        &["auth", "remote", "export", "--access-only"],
+        &[],
+    );
+
+    assert_refusal(code, &terminal, &stderr);
+    assert_no_payload(&terminal, &stderr, &[ACCESS, REFRESH, EXTRA]);
+}
+
+#[test]
+fn export_allow_tty_prints_the_payload_to_a_terminal() {
+    let env = Env::new();
+    env.login("authority", &authority_login());
+
+    let (code, terminal, stderr) = env.run_on_terminal(
+        "authority",
+        &["auth", "remote", "export", "--access-only", "--allow-tty"],
+        &[],
+    );
+
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(terminal.contains(ACCESS), "terminal: {terminal}");
+    assert!(!terminal.contains(REFRESH), "terminal: {terminal}");
+}
+
+/// A refused export must not refresh the live login. The fake agy would
+/// install `refreshed` over the live token, so an unchanged token file proves
+/// the guard ran before the refresh rather than after it.
+#[test]
+fn export_refusal_leaves_an_expiring_live_login_unrefreshed() {
+    let env = Env::new();
+    let mut expiring = authority_login();
+    expiring["token"]["expiry"] = json!("2020-01-01T00:00:00Z");
+    expiring["token"]["access_token"] = json!("fixture-expiring-access");
+    env.login("authority", &expiring);
+    fs::write(
+        env.dir.path().join("authority/refreshed"),
+        serde_json::to_vec(&authority_login()).unwrap(),
+    )
+    .unwrap();
+    let before = fs::read(env.token("authority")).unwrap();
+
+    let (code, terminal, stderr) = env.run_on_terminal(
+        "authority",
+        &["auth", "remote", "export", "--access-only"],
+        &[],
+    );
+
+    assert_refusal(code, &terminal, &stderr);
+    assert_no_payload(
+        &terminal,
+        &stderr,
+        &[ACCESS, REFRESH, "fixture-expiring-access"],
+    );
+    assert_eq!(fs::read(env.token("authority")).unwrap(), before);
+}
+
+/// The named path renews and persists a due login, so the guard has to run
+/// before `named::export` reaches that renewal.
+#[test]
+fn export_refusal_leaves_a_due_named_login_unrenewed() {
+    let env = Env::new();
+    let mut due = authority_login();
+    due["token"]["expiry"] = json!("2000-01-01T00:00:00Z");
+    env.login("authority", &due);
+    assert_eq!(env.run("authority", &["auth", "save", "due"]).0, 0);
+    env.login("authority", &authority_login());
+    let path = env
+        .dir
+        .path()
+        .join("authority/.config/agy_secrets/due.json");
+    let before = fs::read(&path).unwrap();
+    let renewed = env.dir.path().join("fresh/renewed");
+    fs::write(&renewed, serde_json::to_vec(&authority_login()).unwrap()).unwrap();
+    script(
+        &env.dir.path().join("bin/agy"),
+        "#!/bin/sh\ncp \"$NEW_LOGIN\" \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"\n",
+    );
+
+    let (code, terminal, stderr) = env.run_on_terminal(
+        "authority",
+        &[
+            "auth",
+            "remote",
+            "export",
+            "--access-only",
+            "--name",
+            "due",
+            "--margin",
+            "60",
+        ],
+        &[("NEW_LOGIN", renewed.to_str().unwrap())],
+    );
+
+    assert_refusal(code, &terminal, &stderr);
+    assert_no_payload(&terminal, &stderr, &[ACCESS, REFRESH]);
+    assert_eq!(fs::read(&path).unwrap(), before);
 }
