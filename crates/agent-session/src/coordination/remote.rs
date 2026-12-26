@@ -1363,13 +1363,12 @@ pub(crate) fn drain_with_notice_state(
                     // Later admission failure cannot establish nondelivery.
                     // A label mismatch is checked after durable replay, so an earlier
                     // attempt cannot have persisted; it is a definitive refusal.
-                    current.state =
-                        if attempted_before && error.code() != "send-label-mismatch" {
-                            "delivery-unknown"
-                        } else {
-                            "rejected"
-                        }
-                        .into();
+                    current.state = if attempted_before && error.code() != "send-label-mismatch" {
+                        "delivery-unknown"
+                    } else {
+                        "rejected"
+                    }
+                    .into();
                 }
             }
         }
