@@ -315,9 +315,16 @@ pub(super) async fn create_handler_inner(
             Err(_) => return join_err(),
         }
     };
-    // A launch profile owns its provider root, so only a profile-free Claude
-    // create binds an account (explicitly or from the broker's default).
-    let claude_account = if !resuming && agent == AgentKind::Claude && launch_profile.is_none() {
+    // Profiles own their root. A custom endpoint must not borrow the broker
+    // default, but an explicit request still goes through account validation.
+    let local_claude = agent == AgentKind::Claude
+        && launch_profile.is_none()
+        && crate::runtime_environment::provider_facts::custom_claude_endpoint(&body.agent_args);
+    let claude_account = if !resuming
+        && agent == AgentKind::Claude
+        && launch_profile.is_none()
+        && (!local_claude || body.claude_account.is_some())
+    {
         let explicit_claude_account = body.claude_account.clone();
         match tokio::task::spawn_blocking(move || {
             let _journal_owner = crate::lifecycle::ServeGuard::enter("create");
@@ -325,6 +332,9 @@ pub(super) async fn create_handler_inner(
         })
         .await
         {
+            Ok(Ok(_)) if local_claude => {
+                return envelope_err(crate::session_config_dir::local_claude::account_conflict());
+            }
             Ok(Ok(selection)) => {
                 selection.map(|(account, selection_source)| crate::InitialClaudeAccount {
                     account,

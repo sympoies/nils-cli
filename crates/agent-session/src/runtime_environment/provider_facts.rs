@@ -30,13 +30,25 @@ fn capacity(value: &str) -> Option<u64> {
         .filter(|value| *value > 0 && *value <= MAX_SAFE_INTEGER)
 }
 
-fn derive(record: &SessionRecord, ambient: bool) -> Facts {
+struct Launch {
+    facts: Facts,
+    custom_claude_endpoint: bool,
+}
+
+/// Direct authentication alone also disables account controls. Only a
+/// custom endpoint changes where a profile-free Claude launch may save.
+pub(crate) fn custom_claude_endpoint(args: &[String]) -> bool {
+    derive("claude", args, true).custom_claude_endpoint
+}
+
+fn derive(agent: &str, args: &[String], ambient: bool) -> Launch {
+    let mut custom_claude_endpoint = false;
     let mut facts = Facts {
         claude_window_tokens: None,
         account_applicable: true,
     };
     let mut env = BTreeMap::new();
-    if record.agent == "claude" && ambient {
+    if agent == "claude" && ambient {
         for key in CLAUDE_KEYS {
             match std::env::var(key) {
                 Ok(value) => {
@@ -51,7 +63,7 @@ fn derive(record: &SessionRecord, ambient: bool) -> Facts {
     }
     let mut provider = "openai".to_string();
     let mut provider_auth = BTreeMap::new();
-    let mut args = record.agent_args.iter();
+    let mut args = args.iter();
     while let Some(arg) = args.next() {
         if arg == "--" {
             break;
@@ -59,7 +71,7 @@ fn derive(record: &SessionRecord, ambient: bool) -> Facts {
         let (flag, inline) = arg
             .split_once('=')
             .map_or((arg.as_str(), None), |(key, value)| (key, Some(value)));
-        if record.agent == "claude" && flag == "--settings" {
+        if agent == "claude" && flag == "--settings" {
             if let Some(raw) = inline.or_else(|| args.next().map(String::as_str))
                 && raw.len() <= 64 * 1024
                 && let Ok(settings) = serde_json::from_str::<Value>(raw)
@@ -76,7 +88,7 @@ fn derive(record: &SessionRecord, ambient: bool) -> Facts {
                     }
                 }
             }
-        } else if record.agent == "codex" {
+        } else if agent == "codex" {
             if flag == "--oss" {
                 facts.account_applicable = false;
             }
@@ -122,22 +134,25 @@ fn derive(record: &SessionRecord, ambient: bool) -> Facts {
             }
         }
     }
-    if record.agent == "claude" {
+    if agent == "claude" {
         facts.claude_window_tokens = env.get(CLAUDE_KEYS[0]).and_then(|value| capacity(value));
-        let custom_endpoint = env.get(CLAUDE_KEYS[1]).is_some_and(|value| {
+        custom_claude_endpoint = env.get(CLAUDE_KEYS[1]).is_some_and(|value| {
             !matches!(
                 value.trim(),
                 "" | "https://api.anthropic.com" | "https://api.anthropic.com/"
             )
         });
-        facts.account_applicable = !custom_endpoint
+        facts.account_applicable = !custom_claude_endpoint
             && CLAUDE_KEYS[2..]
                 .iter()
                 .all(|key| env.get(*key).is_none_or(|value| value.trim().is_empty()));
-    } else if record.agent == "codex" && provider_auth.get(&provider) == Some(&false) {
+    } else if agent == "codex" && provider_auth.get(&provider) == Some(&false) {
         facts.account_applicable = false;
     }
-    facts
+    Launch {
+        facts,
+        custom_claude_endpoint,
+    }
 }
 
 fn configuration_digest(record: &SessionRecord) -> String {
@@ -165,8 +180,8 @@ pub(super) fn capture(record: &mut SessionRecord) {
     else {
         return;
     };
-    let mut value =
-        serde_json::to_value(derive(record, true)).expect("primitive launch facts serialize");
+    let mut value = serde_json::to_value(derive(&record.agent, &record.agent_args, true).facts)
+        .expect("primitive launch facts serialize");
     value["runtime_id"] = json!(runtime_id);
     value["agent"] = json!(record.agent);
     value["configuration_digest"] = json!(configuration_digest(record));
@@ -192,7 +207,7 @@ fn for_record(record: &SessionRecord) -> Facts {
     }
     // Older records still have explicit launch args, but today's daemon env is
     // never evidence of the environment inherited by an existing runtime.
-    derive(record, false)
+    derive(&record.agent, &record.agent_args, false).facts
 }
 
 pub(crate) fn claude_window(record: &SessionRecord) -> Option<u64> {

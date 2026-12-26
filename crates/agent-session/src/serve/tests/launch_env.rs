@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "local_claude.rs"]
+mod local_claude;
+
 pub(super) fn clear_claude_provider_env(lock: &GlobalStateLock) -> [EnvGuard; 4] {
     [
         "ANTHROPIC_API_KEY",

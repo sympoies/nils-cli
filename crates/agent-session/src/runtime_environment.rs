@@ -48,6 +48,9 @@ pub(super) fn add_runtime_tmux_environment(
     record: &SessionRecord,
 ) -> Result<(), CliError> {
     if record.agent == "claude" {
+        if record.mode == "interactive" {
+            session_config_dir::local_claude::validate(state_dir, record)?;
+        }
         claude_environment::prepare(command, state_dir, record);
     }
     for (key, value) in launch_env::from_record(record)? {
@@ -214,3 +217,5 @@ pub(super) fn add_runtime_tmux_environment(
 
 #[cfg(test)]
 mod claude_config_dir_tests;
+#[cfg(test)]
+pub(crate) mod local_claude_fixture;
