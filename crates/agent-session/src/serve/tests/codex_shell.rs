@@ -33,6 +33,15 @@ struct Codex {
     server: tokio::task::JoinHandle<()>,
 }
 
+/// The daemon's list samples panes on a detached thread, which could still
+/// write after the fixture is removed. This list does not sample.
+fn daemon(root: &Path, tmux: PathBuf) -> Arc<ServeState> {
+    let mut state = state(root, Some(TOKEN), tmux);
+    Arc::get_mut(&mut state).unwrap().session_collector =
+        Arc::new(|context, tmux| crate::session_views::list_sessions(context, Some(tmux)));
+    state
+}
+
 impl Codex {
     async fn start(fixture: &Fixture, agent: &'static str, busy: bool) -> Self {
         let root = fixture.runtime_dir();
@@ -42,13 +51,13 @@ impl Codex {
             &root.join("journal-tmux"),
             &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n\
-                 [ \"$1\" != list-panes ] || {{ printf 'hs-codex-{ID}|1|99|$1|100|%%1|123|0|0\\n'; exit; }}\n\
+                 [ \"$1\" != list-windows ] || {{ printf 'hs-codex-{ID}|1\\n'; exit; }}\n\
                  exec '{}' \"$@\"\n",
                 root.join("tmux.log").display(),
                 real.display()
             ),
         );
-        let state = state(root, Some(TOKEN), tmux);
+        let state = daemon(root, tmux);
         let mut record = load_session_record(&state.context, ID).unwrap();
         codex_app_server::replace_thread_binding(&record, THREAD).unwrap();
         record.provider_resume = Some(crate::ProviderResume {
@@ -340,7 +349,7 @@ fn codex_shell_unproven_result_stays_unknown_and_is_never_sent_again() {
             codex.disconnect().await;
             *codex.answer.lock().unwrap() = Answer::Ack;
             codex.acknowledge.add_permits(1);
-            codex.state = state(&codex.root, Some(TOKEN), codex.state.tmux_bin.clone());
+            codex.state = daemon(&codex.root, codex.state.tmux_bin.clone());
             codex.connect().await;
             let connections = codex.connections.load(Ordering::SeqCst);
             assert_eq!(codex.lookup(REQUEST).await["outcome"], "unknown");
