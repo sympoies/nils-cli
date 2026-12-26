@@ -1,9 +1,9 @@
 path	kind	lines
-crates/agent-hook/src/dsh_policy.rs	impl	5712
+crates/agent-hook/src/dsh_policy.rs	impl	5568
 crates/agent-hook/src/finish_line.rs	impl	5179
 crates/agent-hook/src/finish_line/acceptance.rs	impl	2106
 crates/agent-hook/src/setup.rs	impl	2046
-crates/agent-hook/src/workspace_lease.rs	impl	2389
+crates/agent-hook/src/workspace_lease.rs	impl	2380
 crates/agent-hook/tests/dsh_policy.rs	test	4490
 crates/agent-out/src/lib.rs	impl	2211
 crates/agent-session/src/activity.rs	impl	4948
