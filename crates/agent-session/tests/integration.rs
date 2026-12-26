@@ -5,6 +5,8 @@ mod serve_fixture;
 mod activity_setup;
 #[path = "integration/admission.rs"]
 mod admission;
+#[path = "integration/archive_batch.rs"]
+mod archive_batch;
 #[path = "integration/archive_codex_files.rs"]
 mod archive_codex_files;
 #[path = "integration/archive_commands.rs"]
@@ -79,6 +81,8 @@ mod resume_mail;
 mod resume_status;
 #[path = "integration/retitle_v3.rs"]
 mod retitle_v3;
+#[path = "integration/session_mode.rs"]
+mod session_mode;
 #[path = "integration/tmp_sweep.rs"]
 mod tmp_sweep;
 #[path = "integration/work_context_admission.rs"]

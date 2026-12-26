@@ -411,6 +411,7 @@ pub(super) fn create_record_with_lineage(
     }
     runtime_environment::store_launch(&mut record);
     origin::Fields::default().store(&mut record);
+    crate::session_mode::store(&mut record);
     if let Some(mut initial) = initial_lineage {
         initial.origin.store(&mut record);
         initial.seed.set_forge_role(initial.role.clone());

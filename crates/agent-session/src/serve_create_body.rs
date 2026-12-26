@@ -27,6 +27,9 @@ pub(super) struct CreateBody {
     pub(super) title_mode: crate::display_metadata::TitleMode,
     #[serde(default)]
     pub(super) coordination_mode: cli::CoordinationMode,
+    /// `serve-session-modes-v1`: kept raw so a bad value uses the envelope.
+    #[serde(default)]
+    pub(super) session_mode: Option<Value>,
     pub(super) agent_profile: Option<String>,
     pub(super) cwd: Option<String>,
     #[serde(default, deserialize_with = "super::deserialize_create_title")]
@@ -93,6 +96,21 @@ fn default_origin() -> Value {
 }
 
 impl CreateBody {
+    /// Refuse an unsupported `session_mode` before anything is created.
+    pub(super) async fn admit_session_mode(
+        &self,
+        context: &crate::CliContext,
+    ) -> Result<(), CliError> {
+        crate::session_mode::admit_create(
+            context,
+            &self.agent,
+            self.session_mode.as_ref(),
+            self.agent_profile.is_some(),
+            self.provider_resume_id.is_some() || self.resume.is_some(),
+        )
+        .await
+    }
+
     /// Translate the prior resume wire fields during the #3468 transition.
     pub(super) fn normalize_resume_account(&mut self) -> Result<(), CliError> {
         let codex = self.codex_account.take();
@@ -230,7 +248,10 @@ pub(super) fn validate_create_accounts(
 }
 
 /// Capabilities of the daemon session list and its related routes.
-pub(super) async fn session_capabilities(resume_move_start_v1: bool) -> Value {
+pub(super) async fn session_capabilities(
+    context: &crate::CliContext,
+    resume_move_start_v1: bool,
+) -> Value {
     let agy = crate::agy::launch_advertised().await;
     serde_json::json!({
         "profile_resume_import": true,
@@ -253,5 +274,6 @@ pub(super) async fn session_capabilities(resume_move_start_v1: bool) -> Value {
         "agy_create": agy.create(),
         "agy_version": agy.version,
         "agy_create_refusal": crate::agy::create_refusal(&agy),
+        "session_modes": crate::session_mode::advertised(context, crate::agy::mode_reason(&agy)),
     })
 }

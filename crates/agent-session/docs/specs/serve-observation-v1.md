@@ -39,9 +39,24 @@ the current one followable and use `rebind`. For a stopped session it names
 [same-account recovery](claude-auth-recovery-v1.md) refuse in the same way.
 
 A `resume` of a stopped session is not refused. It opens the bound conversation.
-If the stopped provider had shown another one, the resume result of the CLI and
-of `POST /sessions/{id}/resume` carries `conversation_not_opened` with the same
-fields as `conversation_switch`, and the CLI text output has a warning.
+If the stopped provider had shown another one, the session view then carries
+`conversation_not_opened`. It has the fields of `conversation_switch`, and:
+
+- `open_command`: opens that conversation. It is `agent-session attach` with the
+  other session when `owner_session_id` is present. Otherwise it is
+  `/resume <id>`, which the user types in this session; the session then follows
+  it. The field is absent with `conversation-identity-hidden`.
+
+`rebind` cannot follow this conversation, because the new runtime does not show
+it. The owner is read for each view, so the command can change. The field stays
+until the session follows a switch to any conversation or starts a new runtime.
+
+Every path that resumes a session keeps it: `agent-session resume`,
+`POST /sessions/{id}/resume`, [boot recovery](../runbooks/serve-daemon.md#recovery-after-a-host-reboot)
+and the [maintenance](session-maintenance-v1.md) resume actions. The results of
+these paths carry the same object. The text output of `resume` and `list` has a
+warning. A resume of a session that already runs opens nothing, so its result
+omits the field.
 
 `GET /healthz` additively reports the distinguishable health states a console
 needs. `data.status` keeps its historical meaning — this handler answered — so an
@@ -103,6 +118,10 @@ recorded in `sympoies/nils-cli#1409`.
   launch. While creation is refused, `data.capabilities.agy_create_refusal` is `{"code": "<reason>"}`
   and `null` otherwise. Older daemons omit both. The probe result is cached for 30 seconds per resolved binary. Creation takes no account or
   profile selection.
+
+  `data.capabilities.session_modes`, the `session_modes` of a Claude launch
+  profile summary, and each row's `session_mode`, `terminal`, `terminal_input`
+  and `session_controls` follow [session modes](serve-session-modes-v1.md).
 
   Sessions report `running`, `stopped`, or `unknown` status plus a boolean `resumable` field and
   best-effort `repo_name` derived from the recorded `cwd`. New interactive records also expose optional

@@ -21,7 +21,8 @@ async fn repeated_list_requests_observe_an_unchanged_session_once() {
     let _budget = host_load_budget(temp.path());
     let (state, _launch, _lease, provider) = queue_fixture(temp.path());
     provider.busy.store(false, Ordering::SeqCst);
-    let app = router(paced(state));
+    let state = paced(state);
+    let app = router(state.clone());
     let started = Instant::now();
     let first = boundary(&app).await;
     for _ in 0..20 {
@@ -36,6 +37,7 @@ async fn repeated_list_requests_observe_an_unchanged_session_once() {
         reads <= allowed,
         "{reads} observations, {allowed} are allowed"
     );
+    settle_observations(&state).await;
 }
 
 /// Only one list request follows the change, so that request starts the
@@ -50,9 +52,7 @@ async fn a_new_turn_is_observed_at_the_next_list_request() {
     replay_hook(&state, &launch, "next-start", "turn_started");
     replay_hook(&state, &launch, "next-done", "turn_completed");
     // The first batch ends after it published its boundary.
-    while state.reply_observer.is_running() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    settle_observations(&state).await;
     let app = router(state.clone());
     let _ = list(&app).await;
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -67,6 +67,7 @@ async fn a_new_turn_is_observed_at_the_next_list_request() {
         assert!(Instant::now() < deadline, "the new turn was not observed");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    settle_observations(&state).await;
 }
 
 #[test]
@@ -99,7 +100,7 @@ async fn an_outdated_boundary_in_the_list_is_refused_at_send() {
     let (state, launch, record) = claude_fixture(root);
     let state = paced(state);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     fs::write(root.join("composer"), "owner draft").unwrap();
     let shown = boundary_for_session(&app, CLAUDE).await;
     assert_eq!(shown["token"], json!(available.token));
@@ -113,4 +114,5 @@ async fn an_outdated_boundary_in_the_list_is_refused_at_send() {
     let composer = fs::read_to_string(root.join("composer")).unwrap();
     assert_eq!(composer, "owner draft");
     assert!(!root.join("enter-count").exists());
+    settle_observations(&state).await;
 }

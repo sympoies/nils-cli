@@ -339,7 +339,9 @@ exec cat
     let view = serde_json::to_value(started.unwrap().result).unwrap();
     assert_eq!(view["cwd"], workspace.to_str().unwrap());
     assert_eq!(view["startup"]["state"], "ready");
-    assert_eq!(view["terminal"], "attachable");
+    assert_eq!(view["terminal"], "none");
+    assert_eq!(view["session_mode"], "structured");
+    assert_eq!(view["session_controls"]["clear"], true);
     assert_eq!(view["terminal_input"], "read_only");
     assert_eq!(view["resumable"], false);
     assert_eq!(
@@ -558,7 +560,7 @@ fn assert_serve_read_only(url: &reqwest::Url, incarnation: &serde_json::Value) {
         .unwrap();
     let session = &list["data"]["sessions"][0];
     assert_eq!(session["session_incarnation"], *incarnation);
-    assert_eq!(session["terminal"], "attachable");
+    assert_eq!(session["terminal"], "none");
     assert_eq!(session["terminal_input"], "read_only");
     let send = client
         .post(url.join("sessions/agy-fixture/send").unwrap())

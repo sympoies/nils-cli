@@ -494,7 +494,7 @@ pub(crate) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
             };
             // Even a publication error may leave the final transcript on disk.
             transcript.publish().map_err(|_| unknown())?;
-            args.initial_provider_config_dir = Some(config);
+            args.initial_claude_account_dir = Some(config);
             Some(InitialClaudeAccount {
                 account,
                 selection_source: "explicit",

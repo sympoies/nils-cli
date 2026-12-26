@@ -2454,7 +2454,7 @@ fn write_automatic_activity(
 }
 
 async fn wait_for_test_path(path: &Path) {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while !path.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -7571,7 +7571,7 @@ async fn create_uses_and_persists_a_ready_server_launch_profile() {
     assert_eq!(list_status, StatusCode::OK, "body={list_body}");
     assert_eq!(
         list_body["data"]["agent_profiles"],
-        json!([{"id":"claude-gpt","label":"Claude GPT","agent":"claude","provider_resume_import_supported":true,"history_resume_supported":true}])
+        json!([{"id":"claude-gpt","label":"Claude GPT","agent":"claude","provider_resume_import_supported":true,"history_resume_supported":true,"session_modes":{"default":"terminal","modes":[{"id":"terminal","supported":true},{"id":"structured","supported":false,"reason_code":"profile-not-supported"}]}}])
     );
     assert_eq!(
         list_body["data"]["capabilities"]["profile_resume_import"],

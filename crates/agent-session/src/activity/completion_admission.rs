@@ -1,4 +1,5 @@
 use super::*;
+use agent_hook::stop_completion::CompletionCandidateReason::Interrupted;
 
 /// Receipt and application are separate: rejected completions cannot cancel a
 /// pending Stop candidate or replace the current turn's accepted presentation.
@@ -62,6 +63,7 @@ pub(super) fn reconciles_claude_idle(
         && document.pending_completion.as_ref().is_some_and(|pending| {
             pending.event.kind == TurnEventKind::StopObserved
                 && pending.event.completion_candidate
+                && pending.event.completion_candidate_reason != Some(Interrupted)
                 && pending.event.runtime_id == document.runtime_id
                 && pending.event.provider == AgentKind::Claude.as_str()
                 && pending.event.provider_session_id.as_ref() == Some(conversation_id)
@@ -104,8 +106,22 @@ pub(super) fn reconciles_claude_idle(
 }
 
 pub(super) fn close_turn(document: &mut ActivityDocument, event: &TurnEvent, at: &str) {
+    let pending = document.pending_completion.take();
     let current = document.state.current_turn.take();
-    let extra = if let Some(current) = current.as_ref() {
+    // idle_prompt may confirm the interrupt before the sampler, or arrive
+    // after the sampler has already settled the same turn.
+    let confirms_interrupt = event.kind == TurnEventKind::TurnCompleted
+        && pending.is_some_and(|entry| {
+            entry.event.completion_candidate_reason == Some(Interrupted)
+                && entry.event.provider_turn_id == event.provider_turn_id
+        });
+    let already_interrupted = event.provider == "claude"
+        && current.is_none()
+        && event.provider_turn_id.is_some()
+        && document.state.last_turn.as_ref().is_some_and(|last| {
+            last.outcome == "interrupted" && last.provider_turn_id == event.provider_turn_id
+        });
+    let mut extra = if let Some(current) = current.as_ref() {
         current.extra.clone()
     } else if let (Some(event_turn_id), Some(last_turn)) = (
         event.provider_turn_id.as_ref(),
@@ -119,6 +135,9 @@ pub(super) fn close_turn(document: &mut ActivityDocument, event: &TurnEvent, at:
     } else {
         Map::new()
     };
+    if confirms_interrupt && document.open_tool_calls.close_at_turn_end() {
+        extra.insert("tool_calls_closed".into(), json!("closed-at-turn-end"));
+    }
     document.state.last_turn = Some(LastTurn {
         // Reconciliation completes A; the raw idle(B) remains in the journal.
         provider_turn_id: current
@@ -138,6 +157,8 @@ pub(super) fn close_turn(document: &mut ActivityDocument, event: &TurnEvent, at:
         completed_at: at.to_string(),
         outcome: if event.kind == TurnEventKind::TurnFailed {
             "failed".to_string()
+        } else if confirms_interrupt || already_interrupted {
+            "interrupted".to_string()
         } else {
             "completed".to_string()
         },

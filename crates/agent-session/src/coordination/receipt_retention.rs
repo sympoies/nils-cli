@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::mailbox_admission::is_terminal;
 use super::{
     IdempotencyReceipt, MAX_RECEIPT_BYTES_PER_PRINCIPAL, MAX_RECEIPTS_GLOBAL,
     MAX_RECEIPTS_PER_PRINCIPAL, RECEIPT_TTL_SECS, Registry, receipt_bytes,
@@ -51,7 +52,7 @@ fn finished(receipt: &IdempotencyReceipt, messages: &HashMap<&str, &str>, now: i
     };
     messages
         .get(message_id)
-        .is_none_or(|state| matches!(*state, "acknowledged" | "expired" | "deleted"))
+        .is_none_or(|state| is_terminal(state))
 }
 
 /// Evict the oldest finished receipts of `principal` so a receipt of

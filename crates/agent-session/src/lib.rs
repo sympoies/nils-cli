@@ -11,6 +11,7 @@ use activity_setup::forward_activity_setup_to_agent_hook;
 mod agent_bin;
 mod agy;
 mod attachment_filename;
+mod session_mode;
 mod terminal_attach;
 use attachment_filename::{attachment_candidate_path, sanitize_attachment_filename};
 mod auth_incident;
@@ -79,6 +80,7 @@ pub mod origin;
 mod serve;
 mod serve_config;
 mod session_account;
+mod session_config_dir;
 mod session_model;
 mod session_title;
 use session_title::normalize_title;
@@ -1219,7 +1221,7 @@ pub struct SessionView {
     tmux_session: String,
     pub status: String,
     #[serde(flatten)]
-    terminal_access: agy::TerminalAccess,
+    session_mode: session_mode::View,
     #[serde(skip_serializing_if = "Option::is_none")]
     boot_recovery: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1514,7 +1516,7 @@ fn start_session_inner(
     failure_disposition: StartFailureDisposition,
     claude_account: Option<InitialClaudeAccount>,
 ) -> Result<StartView, CliError> {
-    agy::admit_start(&args)?;
+    session_mode::admit_start(context, &args)?;
     if args.resume.is_some() {
         return start_resume::start(context, args);
     }
@@ -1604,7 +1606,7 @@ fn start_session_inner_unjournaled(
             &mut created.record,
             initial,
             args.resume.is_some(),
-            args.initial_provider_config_dir.as_deref(),
+            args.initial_claude_account_dir.as_deref(),
         )
     {
         cleanup_created_record(context, &created);
@@ -5856,7 +5858,6 @@ fn session_view_from_parts(
     coordination_summary: coordination::CoordinationSummary,
     context_usage: Option<context_usage::ContextUsage>,
 ) -> SessionView {
-    let resume_blocked_reason = None;
     let resumable = is_resumable(record);
     let profile_resume_context = if status == "stopped" && resumable {
         durable_profile_resume_context(record)
@@ -5914,11 +5915,11 @@ fn session_view_from_parts(
         tmux_session: record.tmux_session.clone(),
         conversation_view: conversation::unfollowed::view(context, record, &status, tmux_bin),
         runtime_exit: lifecycle::recovery::projection(context, record, &status),
-        boot_recovery: runtime_environment::boot_recovery::projection(record),
-        terminal_access: agy::TerminalAccess::for_record(context, record),
+        boot_recovery: runtime_environment::boot_recovery::projection(context, record, tmux_bin),
+        session_mode: session_mode::View::for_record(context, record),
         status,
         resumable,
-        resume_blocked_reason,
+        resume_blocked_reason: None,
         repo_name: repo_name_from_cwd(&record.cwd),
         provider_resume: record
             .provider_resume
@@ -5976,12 +5977,7 @@ pub(crate) fn session_provider_config_dir(record: &SessionRecord) -> Option<Path
     runtime_extra_string(record, AGENT_PROFILE_PROVIDER_CONFIG_DIR_RUNTIME_KEY).map(PathBuf::from)
 }
 
-/// Provider config root the session's current runtime actually runs in: the
-/// launch profile's root, else the bound Claude account directory. Profile
-/// resume identity keeps using [`session_provider_config_dir`] alone.
-pub(crate) fn session_effective_provider_config_dir(record: &SessionRecord) -> Option<PathBuf> {
-    session_provider_config_dir(record).or_else(|| claude_account::config_dir_for_runtime(record))
-}
+pub(crate) use session_config_dir::effective as session_effective_provider_config_dir;
 
 /// Authoritative Codex usage account nickname persisted for a `claude` launch
 /// profile that runs on a Codex/GPT backend. Present only when the launch

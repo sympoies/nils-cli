@@ -1,5 +1,4 @@
-//! A Claude turn that begins without `UserPromptSubmit` (a native mailbox wake)
-//! still settles from its own Stop plus structured idle (sympoies/nils-cli#4444).
+//! Claude turn settlement from Stop or Interrupt and subsequent idle evidence.
 use super::test_clock::TestClock;
 use super::*;
 use pretty_assertions::{assert_eq, assert_ne};
@@ -63,10 +62,14 @@ impl Fixture {
 
     /// The structured idle listing observed after the latest accepted event.
     fn observe_idle(&self) {
+        self.observe_idle_with_closure(false);
+    }
+
+    fn observe_idle_with_closure(&self, closed: bool) {
         self._clock.advance(Duration::from_millis(1100));
         let state = state_for_view(&self.context, &self.record).unwrap();
         let runtime = self.record.runtime.as_ref().unwrap();
-        let sidecar = json!({
+        let mut sidecar = json!({
             "schema_version": "agent-session.activity-shadow.v1",
             "runtime_id": runtime.launch_id, "runtime_generation": runtime.generation,
             "activity_revision": state.revision,
@@ -74,6 +77,9 @@ impl Fixture {
                 "rule_id": "claude_agents_idle", "observed_at": now(),
                 "projection": "waiting", "disagrees": true}
         });
+        if closed {
+            sidecar["observation"]["tool_calls_closed"] = json!("closed-at-turn-end");
+        }
         fs::write(
             session_dir(&self.context, &self.record.id).join("activity.shadow.json"),
             serde_json::to_vec(&sidecar).unwrap(),
@@ -141,4 +147,103 @@ fn late_stop_of_a_closed_turn_cannot_settle_the_open_turn() {
     let state = f.state();
     assert_ne!(state.phase, TurnPhase::Waiting);
     assert!(state.current_turn.is_some());
+}
+
+#[test]
+fn claude_interrupt_after_denial_settles_without_stop() {
+    let f = Fixture::new();
+    f.hook("UserPromptSubmit", "A", json!({}));
+    f.hook(
+        "PreToolUse",
+        "A",
+        json!({"tool_name":"Bash","tool_use_id":"call","tool_input":{"command":"true"}}),
+    );
+    f.hook(
+        "PermissionRequest",
+        "A",
+        json!({"tool_name":"Bash","tool_input":{"command":"true"}}),
+    );
+    assert_eq!(f.state().phase, TurnPhase::NeedsInput);
+    f.hook("Interrupt", "A", json!({"reason":"permission_denied"}));
+    assert_eq!(f.state().phase, TurnPhase::Working);
+    assert_eq!(
+        pending::open_claude_tools(&f.context, &f.record),
+        Some(true)
+    );
+    f.observe_idle_with_closure(true);
+    let state = f.state();
+    assert_eq!(state.phase, TurnPhase::Waiting);
+    assert!(state.current_turn.is_none());
+    assert_eq!(state.last_turn.unwrap().outcome, "interrupted");
+    assert_eq!(
+        pending::open_claude_tools(&f.context, &f.record),
+        Some(false)
+    );
+    f.hook(
+        "Notification",
+        "A",
+        json!({"notification_type":"idle_prompt"}),
+    );
+    assert_eq!(f.state().last_turn.unwrap().outcome, "interrupted");
+}
+
+#[test]
+fn claude_interrupt_while_working_needs_same_turn_idle() {
+    let f = Fixture::new();
+    f.hook("UserPromptSubmit", "A", json!({}));
+    f.stop("A");
+    f.hook("Interrupt", "B", json!({"reason":"stop"}));
+    f.observe_idle();
+    assert_ne!(f.state().phase, TurnPhase::Waiting);
+    f.hook("Interrupt", "A", json!({"reason":"stop"}));
+    f.tool("A", "continued");
+    f.observe_idle();
+    assert_ne!(f.state().phase, TurnPhase::Waiting);
+    f.hook("Interrupt", "A", json!({"reason":"stop"}));
+    f.observe_idle();
+    let state = f.state();
+    assert_eq!(state.phase, TurnPhase::Waiting);
+    assert_eq!(state.last_turn.unwrap().outcome, "interrupted");
+}
+
+#[test]
+fn claude_interrupt_preserves_background_task_evidence() {
+    let f = Fixture::new();
+    f.hook("UserPromptSubmit", "A", json!({}));
+    f.hook(
+        "Stop",
+        "A",
+        json!({"stop_hook_active":false,"background_tasks":[{"id":"task"}]}),
+    );
+    f.hook("Interrupt", "A", json!({"reason":"stop"}));
+    f.observe_idle();
+    assert_ne!(f.state().phase, TurnPhase::Waiting);
+    f.hook(
+        "Notification",
+        "A",
+        json!({"notification_type":"idle_prompt"}),
+    );
+    assert!(f.state().last_turn.unwrap().has_background_tasks());
+}
+
+#[test]
+fn claude_interrupt_can_be_confirmed_by_idle_prompt_before_sampling() {
+    let f = Fixture::new();
+    f.hook("UserPromptSubmit", "A", json!({}));
+    f.hook(
+        "PreToolUse",
+        "A",
+        json!({"tool_name":"Write","tool_use_id":"call","tool_input":{}}),
+    );
+    f.hook("Interrupt", "A", json!({"reason":"stop"}));
+    f.hook(
+        "Notification",
+        "A",
+        json!({"notification_type":"idle_prompt"}),
+    );
+    assert_eq!(f.state().last_turn.unwrap().outcome, "interrupted");
+    assert_eq!(
+        pending::open_claude_tools(&f.context, &f.record),
+        Some(false)
+    );
 }

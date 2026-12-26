@@ -207,6 +207,9 @@ impl Receipt {
                 if let Some(digest) = launch_env_digest(&body["session"]) {
                     value["launch_env_digest"] = json!(digest);
                 }
+                if let Some(mode) = body["session"]["session_mode"].as_str() {
+                    value["session_mode"] = json!(mode);
+                }
                 if let (Some(value), Some(extra)) =
                     (value.as_object_mut(), origin.extra.as_object())
                 {
@@ -303,7 +306,7 @@ impl Receipt {
         {
             let mut session = json!({"id":created["id"]});
             // Persist metadata only; never prompts, launch env values, or arbitrary upstream details.
-            for key in ["agent", "session_incarnation", "title_mode"] {
+            for key in ["agent", "session_incarnation", "title_mode", "session_mode"] {
                 if let Some(text) = identifier(&created[key]) {
                     session[key] = json!(text);
                 }
@@ -331,6 +334,10 @@ impl Receipt {
                 && launch_env_digest(&created).as_deref() != Some(requested)
             {
                 self.value["failure_code"] = json!("launch-env-unconfirmed");
+            } else if let Some(requested) = self.value["session_mode"].as_str()
+                && created["session_mode"].as_str() != Some(requested)
+            {
+                self.value["failure_code"] = json!("session-mode-unconfirmed");
             }
         } else if let Err(error) = result
             && (error

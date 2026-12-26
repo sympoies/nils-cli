@@ -38,6 +38,9 @@ pub(super) async fn create_handler(
         Ok(origin) => origin,
         Err(error) => return envelope_err(error),
     };
+    if let Err(error) = body.admit_session_mode(&state.context).await {
+        return envelope_err(error);
+    }
     let operation = body.operation();
     let id = match crate::lifecycle::start_id(
         &state.context,
@@ -356,6 +359,7 @@ pub(super) async fn create_handler_inner(
         initial_provider_config_dir: launch_profile
             .as_ref()
             .and_then(|profile| profile.provider_config_dir.clone()),
+        initial_claude_account_dir: None,
         initial_profile_auto_resume_supported: launch_profile
             .as_ref()
             .map(|profile| profile.auto_resume_supported),
@@ -385,6 +389,11 @@ pub(super) async fn create_handler_inner(
             .map(|profile| profile.agent_bin.clone()),
         agent_args: body.agent_args,
         coordination_mode: body.coordination_mode,
+        session_mode: body
+            .session_mode
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::to_string),
         launch_env: body
             .launch_env
             .into_iter()

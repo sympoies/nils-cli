@@ -142,6 +142,9 @@ async fn create(
     if let Err(error) = crate::launch_env::validate(&body.launch_env) {
         return envelope_err(error);
     }
+    if let Err(error) = body.admit_session_mode(&state.context).await {
+        return envelope_err(error);
+    }
     let origin = match body.origin_fields() {
         Ok(origin) => origin,
         Err(error) => return envelope_err(error),

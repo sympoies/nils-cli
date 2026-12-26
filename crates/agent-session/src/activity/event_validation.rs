@@ -8,8 +8,7 @@ pub(super) fn validate_event(event: &TurnEvent, admission: EventAdmission) -> Re
             || event.kind != TurnEventKind::StopObserved
             || event.source_kind != SourceKind::ProviderHook
             || event.confidence != Confidence::Observed
-            || event.completion_candidate
-                != (reason == agent_hook::stop_completion::CompletionCandidateReason::Candidate))
+            || event.completion_candidate != reason.is_candidate())
     {
         return Err(CliError::data(
             "activity-completion-candidate-invalid",
