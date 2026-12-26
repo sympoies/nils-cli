@@ -1692,7 +1692,8 @@ credential-shaped reason is rejected. Other guards still apply.
 
 Only `${XDG_CONFIG_HOME:-$HOME/.config}/forge-cli/config.toml` supplies this
 policy. A repository cannot set, extend or clear it, and forge-cli ships no
-terms of its own. Without the section nothing is checked.
+terms of its own. A missing file or a valid file without the section leaves
+the check off.
 
 ```toml
 [private_terms]
@@ -1711,7 +1712,9 @@ call.
 
 A term matches as a whole name in any letter case: `host-a` matches `HOST-A`
 and `ssh host-a.example`, but not `ghost-a`. Code blocks, quotes and links
-count, because they are published too.
+count, because they are published too. Whitespace within a term matches a run
+of whitespace that can include one line break. A blank line breaks the match.
+The reported line is where the name starts.
 
 These commands check their authored text: `issue create|edit|comment|comment-edit`,
 `comment edit`, `pr create|deliver|edit|comment|comment-edit`, `pr review`
@@ -1727,8 +1730,9 @@ and adds one `private_terms_bypass` record with the matched terms to the
 private identity audit. The reason never reaches the provider; a blank,
 oversized or credential-shaped reason is rejected.
 
-An invalid section, such as a misspelled key or a blank term, refuses the
-listed writes with `private_terms_config_invalid`. It never turns the check off.
+An unreadable global file, invalid TOML anywhere in it, or an invalid section
+(such as a misspelled key or a blank term) stops the listed writes with
+`private_terms_config_invalid`. The override cannot bypass this error.
 
 ### `[review_handoff]` — retired coordinator takeover
 

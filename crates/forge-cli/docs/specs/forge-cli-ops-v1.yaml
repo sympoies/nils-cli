@@ -60,7 +60,7 @@ validations_catalog:
     error_kind: language_mismatch
     exit: DATA
   private_terms:
-    rule: "when the user-global [private_terms] policy is present, authored titles, bodies, comments, review threads, lens names and replies (issue create|edit|comment|comment-edit, comment edit, pr create|deliver|edit|comment|comment-edit|review, pr review edit, pr review-threads reply|resolve) must not name a listed term unless private_repos lists the resolved repository or private_hosts its host; terms match whole names in any case, code and quotes included; checked before any provider call; --allow-private-terms <reason> lets one write through, prints a warning and is recorded in the private identity audit; an invalid section refuses the write with private_terms_config_invalid"
+    rule: "when the user-global [private_terms] policy is present, authored titles, bodies, comments, review threads, lens names and replies (issue create|edit|comment|comment-edit, comment edit, pr create|deliver|edit|comment|comment-edit|review, pr review edit, pr review-threads reply|resolve) must not name a listed term unless private_repos lists the resolved repository or private_hosts its host; terms match whole names in any case, code and quotes included, with whitespace spanning at most one line break per gap and matches reported on their starting line; checked before any provider call; --allow-private-terms <reason> lets one write through, prints a warning and is recorded in the private identity audit; an unreadable global config, malformed TOML or invalid section refuses the write with private_terms_config_invalid"
     error_kind: private_terms_present | private_terms_config_invalid
     exit: DATA
   worktree_clean:

@@ -39,10 +39,10 @@ pub fn check_write(
             return Err(ForgeError::validation(
                 schema_version_for(BINARY, "error", 1),
                 "private_terms_config_invalid",
-                "the [private_terms] section of the user-global forge-cli config is invalid, so \
-                 private names cannot be checked; it needs `terms` (non-blank strings) and \
-                 accepts `private_repos` (`owner/repo` or `owner/*`) and `private_hosts` (host \
-                 names)",
+                "cannot check private names. Verify that the user-global forge-cli config is \
+                 readable and valid TOML. The [private_terms] section requires `terms` (non-blank \
+                 strings) and accepts `private_repos` (`owner/repo` or `owner/*`) and \
+                 `private_hosts` (host names)",
                 None,
             ));
         }
@@ -85,11 +85,16 @@ pub fn check_write(
 
 fn find_matches<'a>(terms: &'a [String], fields: &[(&'a str, &str)]) -> Vec<Match<'a>> {
     let mut matches = Vec::new();
+    let names: Vec<_> = terms
+        .iter()
+        .map(|term| term.trim().to_lowercase())
+        .collect();
     for (field, text) in fields {
-        for (index, line) in text.lines().enumerate() {
-            let line = line.to_lowercase();
-            for term in terms {
-                if contains_name(&line, &term.trim().to_lowercase()) {
+        let text = text.to_lowercase();
+        let mut offset = 0;
+        for (index, line) in text.split_inclusive('\n').enumerate() {
+            for (term, name) in terms.iter().zip(&names) {
+                if contains_name(&text[offset..], name) {
                     matches.push(Match {
                         field,
                         line: index + 1,
@@ -97,24 +102,45 @@ fn find_matches<'a>(terms: &'a [String], fields: &[(&'a str, &str)]) -> Vec<Matc
                     });
                 }
             }
+            offset += line.len();
         }
     }
     matches
 }
 
-/// Whether `line` holds `term` as a whole name: a short host name must not
-/// match inside a longer ASCII word. Scripts without word spacing have no such
-/// edge, so only ASCII letters and digits count.
-fn contains_name(line: &str, term: &str) -> bool {
+/// Only start matches on the first line of this suffix. A term can continue
+/// across a soft wrap, but a blank line ends the paragraph.
+fn contains_name(text: &str, term: &str) -> bool {
+    // Only ASCII letters and digits join words in scripts with word spacing.
     let joined = |a: Option<char>, b: Option<char>| {
         a.is_some_and(|c| c.is_ascii_alphanumeric()) && b.is_some_and(|c| c.is_ascii_alphanumeric())
     };
-    line.char_indices().any(|(start, _)| {
-        line[start..].strip_prefix(term).is_some_and(|after| {
-            !joined(line[..start].chars().next_back(), term.chars().next())
-                && !joined(term.chars().next_back(), after.chars().next())
+    let mut words = term.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    text.char_indices()
+        .take_while(|&(_, c)| c != '\n')
+        .any(|(start, _)| {
+            let Some(mut after) = text[start..].strip_prefix(first) else {
+                return false;
+            };
+            if joined(text[..start].chars().next_back(), first.chars().next()) {
+                return false;
+            }
+            for word in words.clone() {
+                let next = after.trim_start();
+                let gap = &after[..after.len() - next.len()];
+                if gap.is_empty() || gap.matches('\n').count() > 1 {
+                    return false;
+                }
+                let Some(rest) = next.strip_prefix(word) else {
+                    return false;
+                };
+                after = rest;
+            }
+            !joined(term.chars().next_back(), after.chars().next())
         })
-    })
 }
 
 fn refusal(repo: &str, matches: &[Match<'_>]) -> ForgeError {

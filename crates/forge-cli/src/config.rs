@@ -327,40 +327,46 @@ impl ForgeConfig {
 
     /// Load the user-global config from
     /// `${XDG_CONFIG_HOME:-$HOME/.config}/forge-cli/config.toml`, if present.
-    /// Returns `ForgeConfig::default()` when no global file exists. Read or
-    /// parse failures degrade to defaults with a recorded warning, matching
-    /// [`load_from`](Self::load_from).
+    /// A missing file leaves the policy off. On failure, private terms
+    /// cannot be checked, but other settings keep their defaults and warnings.
     pub fn load_global() -> Self {
         let Some(path) = global_config_path() else {
             return Self::default();
         };
+        let mut invalid = Self {
+            private_terms: PrivateTerms::Invalid,
+            ..Self::default()
+        };
         if !path.is_file() {
-            return Self::default();
+            // is_file also returns false for inspection errors and broken links.
+            if let Err(err) = path.symlink_metadata()
+                && err.kind() == std::io::ErrorKind::NotFound
+            {
+                return Self::default();
+            }
+            return invalid;
         }
         let contents = match std::fs::read_to_string(&path) {
             Ok(s) => s,
             Err(err) => {
-                let mut cfg = Self::default();
-                cfg.warnings
+                invalid
+                    .warnings
                     .push(format!("invalid-config-value:global_read_error:{err}"));
-                cfg.source_path = Some(path);
-                return cfg;
+                invalid.source_path = Some(path);
+                return invalid;
             }
         };
-        match toml::from_str::<Value>(&contents) {
-            Ok(value) => {
-                let mut cfg = parse_global(&value);
-                cfg.source_path = Some(path);
-                cfg
-            }
+        let mut cfg = match toml::from_str::<Value>(&contents) {
+            Ok(value) => parse_global(&value),
             Err(err) => {
-                let mut cfg = Self::default();
-                cfg.warnings
+                invalid
+                    .warnings
                     .push(format!("invalid-config-value:global_parse_error:{err}"));
-                cfg.source_path = Some(path);
-                cfg
+                invalid
             }
-        }
+        };
+        cfg.source_path = Some(path);
+        cfg
     }
 
     /// Layered load: the user-global config supplies defaults, the per-repo

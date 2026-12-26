@@ -167,3 +167,83 @@ fn a_malformed_policy_stops_the_write_instead_of_disabling_the_guard() {
     let env = parse_envelope(&out.stdout);
     assert_eq!(env["error"]["code"], "private_terms_config_invalid");
 }
+
+fn preview_comment(stub: &StubEnv, body: &str) -> CmdOutput {
+    run(
+        stub,
+        "acme/widgets",
+        &["--dry-run", "issue", "comment", "4", "--body", body],
+    )
+}
+
+fn assert_invalid_config(stub: &StubEnv) {
+    let out = preview_comment(stub, NAMED);
+    assert_eq!(out.code, DATA, "{}", out.stdout);
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        "private_terms_config_invalid"
+    );
+}
+
+#[test]
+fn a_toml_syntax_error_stops_the_write() {
+    let stub = policy_env(
+        StubEnv::new().gh_stub(NEVER_RUN),
+        "[private_terms]\nterms = ['box-a'",
+    );
+    assert_invalid_config(&stub);
+}
+
+#[test]
+fn an_unreadable_global_config_stops_the_write() {
+    let stub = policy_env(StubEnv::new().gh_stub(NEVER_RUN), POLICY);
+    // Invalid UTF-8 makes read_to_string fail even for a privileged test runner.
+    fs::write(
+        stub.tempdir.path().join("xdg-config/forge-cli/config.toml"),
+        [0xff],
+    )
+    .unwrap();
+    assert_invalid_config(&stub);
+}
+
+#[test]
+fn a_directory_at_the_config_path_stops_the_write() {
+    let stub = StubEnv::new().gh_stub(NEVER_RUN);
+    fs::create_dir_all(stub.tempdir.path().join("xdg-config/forge-cli/config.toml")).unwrap();
+    assert_invalid_config(&stub);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_config_link_stops_the_write() {
+    let stub = StubEnv::new().gh_stub(NEVER_RUN);
+    let dir = stub.tempdir.path().join("xdg-config/forge-cli");
+    fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink("missing.toml", dir.join("config.toml")).unwrap();
+    assert_invalid_config(&stub);
+}
+
+#[test]
+fn a_missing_global_config_leaves_the_guard_off() {
+    let stub = StubEnv::new().gh_stub(NEVER_RUN);
+    assert_eq!(preview_comment(&stub, NAMED).code, 0);
+}
+
+#[test]
+fn a_wrapped_term_reports_its_start_line() {
+    let stub = policy_env(StubEnv::new().gh_stub(NEVER_RUN), POLICY);
+    for separator in ["\n", " \r\n\t", "\t  "] {
+        let out = preview_comment(&stub, &format!("Plan:\nExample{separator}FAMILY."));
+        assert_eq!(out.code, DATA, "{separator:?} {}", out.stdout);
+        assert_eq!(
+            parse_envelope(&out.stdout)["error"]["details"]["matches"],
+            serde_json::json!([{ "field": "body", "line": 2, "term": "Example Family" }])
+        );
+    }
+}
+
+#[test]
+fn a_blank_line_breaks_a_term() {
+    let stub = policy_env(StubEnv::new().gh_stub(NEVER_RUN), POLICY);
+    assert_eq!(preview_comment(&stub, "Example\n \nFamily").code, 0);
+}
