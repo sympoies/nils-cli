@@ -43,8 +43,10 @@ fn a_slow_session_new_answer_still_starts_the_session() {
 
 /// `initialize` succeeds and nothing else ever arrives. The reply carries the
 /// request id, because a frame without one is not an answer to request 1.
-const INITIALIZED: &str =
-    concat!(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#, "\n");
+const INITIALIZED: &str = concat!(
+    r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+    "\n"
+);
 
 /// The same, for a resume: the exchange reaches `session/load` only when the
 /// provider advertises that it can load a session.
