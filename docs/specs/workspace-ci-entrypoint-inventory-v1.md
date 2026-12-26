@@ -61,6 +61,8 @@ out of scope for this governance inventory; flag it as a follow-up.
 | `validation_gate` | require authorized full validation | `.github/scripts/release-validation-reuse.cjs` `requireReleaseValidation` | keep | Runs with `always()` and requires successful authorization plus either verified reuse with the fallback skipped, or a successful full tag fallback. When a recovered macOS retry leaves the fallback result non-success, it reads the final `full_validation / gate` job of the exact run attempt and commit (`actions: read`). Builds depend on this gate. |
 | `build` | ripgrep bootstrap | inline OS bootstrap shell | keep | Platform package manager differences remain workflow-local. |
 | `build` | `Regenerate third-party artifacts` | `scripts/generate-third-party-artifacts.sh` | keep | Canonical artifact generation gate. |
+| `build_macos` and retries | shared `build` steps | hosted macOS matrix | keep | Same commit, toolchain, packaging and artifact name on each attempt. |
+| `macos_report`, `macos_report2`, `macos_report3`, `macos_wait`, `macos_gate` | classify attempts, enforce acquisition deadline and require one successful build | `.github/scripts/release-macos-retry.cjs` + workflow verdict | keep | Three attempts share 50 minutes. Only confirmed hosted acquisition misses admit retries. |
 | `build` | `Package` | `scripts/workspace-bins.sh` + inline packaging shell | keep | Packaging owns workspace binary discovery through script entrypoint. |
 | `build` | `Audit release tarball third-party artifacts` | `scripts/ci/release-tarball-third-party-audit.sh` | keep | Canonical release artifact audit. |
 | `release` | `Validate release notes` | `scripts/ci/validate-release-notes.sh` | keep | Requires `docs/releases/v<version>.md` with a nonempty `## Upgrade notes` section before publication. |
@@ -154,6 +156,7 @@ records the keep/delete decision plus the active caller evidence.
 
 | Path | Decision | Active caller evidence |
 | --- | --- | --- |
+| `.github/scripts/release-macos-retry.cjs` | keep | `.github/workflows/release.yml` hosted Mac retry and summary + `scripts/ci/tests/release-macos-retry.test.cjs` |
 | `.github/scripts/release-validation-reuse.cjs` | keep | `.github/workflows/release.yml` authorization/reuse and final validation gate + `scripts/ci/tests/release-ci-gate.test.cjs` |
 | `scripts/ci/lib/cargo-target-dir.sh` | keep | sourced by `scripts/ci/completion-freshness-audit.sh` + `scripts/ci/completion-flag-parity-audit.sh` to locate binaries under `CARGO_TARGET_DIR` / `cargo metadata` `target_directory` |
 | `scripts/ci/lib/doc_classify.py` | keep | imported by `scripts/ci/nils-cli-local-fast.sh` planner + `scripts/ci/detect-docs-only.sh` |

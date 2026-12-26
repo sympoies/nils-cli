@@ -839,6 +839,7 @@ rest of the list and its order.
 - `bash scripts/ci/tests/detect-docs-only.test.sh`
 - `bash scripts/ci/tests/detect-release-only.test.sh`
 - `node scripts/ci/tests/release-ci-gate.test.cjs`
+- `node scripts/ci/tests/release-macos-retry.test.cjs`
 - `node scripts/ci/tests/release-tap-update.test.cjs`
 - `node scripts/ci/tests/peekaboo-release-check.test.cjs`
 - `node scripts/ci/tests/full-validation-gate.test.cjs`

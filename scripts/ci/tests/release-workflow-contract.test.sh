@@ -203,9 +203,10 @@ assert_contains .github/workflows/release-cache.yml "cargo build --release --wor
 # runner, or toolchain step that differs between the two workflows makes every
 # release restore miss without failing anything.
 release_build_signature() {
-  awk '/^  (build|warm):$/ { in_job = 1; next } in_job && /^  [a-z_]+:$/ { exit } in_job { print }' "$1" |
+  awk '/^  [a-z0-9_]+:$/ { in_job = /^  (build|build_macos|warm):$/; next } in_job { print }' "$1" |
     rg --no-filename '^\s*(- runs_on:|target:|uses: dtolnay/rust-toolchain@|targets:|toolchain:)' |
-    sed -E 's/^[[:space:]]*(- )?//'
+    sed -E 's/^[[:space:]]*(- )?//' |
+    awk '/^(runs_on|target):/ { print; next } { tools = tools $0 ORS } END { printf "%s", tools }'
 }
 if [[ "$(release_build_signature .github/workflows/release.yml)" != \
       "$(release_build_signature .github/workflows/release-cache.yml)" ]]; then
