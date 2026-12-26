@@ -902,6 +902,10 @@ pub const RUNTIME_HANDLERS: &[(&str, &str)] = &[
         "block-unsafe-default-delivery",
         "block-unsafe-default-delivery.py",
     ),
+    (
+        "block-unsafe-tmux-cleanup",
+        "block-unsafe-tmux-cleanup.py",
+    ),
     ("checkout-lease-guard", "checkout-lease-guard.py"),
     ("finish-line-record", "finish-line-record.py"),
     ("foreground-bash-limit", "foreground-bash-limit.py"),
