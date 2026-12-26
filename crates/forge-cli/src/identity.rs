@@ -14,6 +14,7 @@ use serde::Serialize;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+mod app_operation;
 pub(crate) mod fallback;
 mod graphql_operation;
 mod queue_cmd;
@@ -423,22 +424,32 @@ fn api_authority(call: &BackendCall) -> Result<Option<ApiAuthority>, ForgeError>
     }
     let scope = current_scope();
     let own = target_from_call(call).map_err(error)?;
-    if let (Some(own), Some((scoped, _))) = (&own, &scope)
-        && own != scoped
-    {
-        return Err(error(identity::Error::new("identity_target_ambiguous")));
-    }
-    let target = own
-        .or_else(|| scope.as_ref().map(|(t, _)| t.clone()))
+    let target = scope
+        .as_ref()
+        .map(|(t, _)| t.clone())
+        .or_else(|| own.clone())
         .ok_or_else(|| error(identity::Error::new("identity_target_unknown")))?;
-    if target.host != call.resolved_host().unwrap_or("github.com") {
-        return Err(error(identity::Error::new("identity_target_ambiguous")));
-    }
-    // A GraphQL document decides its own operation; the scope covers the rest.
-    let operation = graphql_operation::operation_of(call)
-        .or_else(|| scope.map(|(_, o)| o))
-        .unwrap_or(Operation::ApiWrite);
     let path = identity::managed_path_optional(None).map_err(error)?;
+    let app = policy
+        .uses_github_app(&target, path.as_deref())
+        .map_err(error)?;
+    let operation = if app {
+        app_operation::classify(call, &target)
+    } else {
+        graphql_operation::operation_of(call)
+            .or_else(|| scope.map(|(_, o)| o))
+            .unwrap_or(Operation::ApiWrite)
+    };
+    if target.host != call.resolved_host().unwrap_or("github.com")
+        || own.as_ref().is_some_and(|t| t != &target)
+    {
+        let code = if app && operation == Operation::ApiWrite {
+            "identity_operation_denied"
+        } else {
+            "identity_target_ambiguous"
+        };
+        return Err(error(identity::Error::new(code)));
+    }
     Ok(Some(ApiAuthority {
         policy,
         target,
@@ -617,3 +628,6 @@ mod tests {
         assert_eq!(error.exit_code(), nils_common::cli_contract::exit::DATA);
     }
 }
+
+#[cfg(test)]
+mod app_boundary_tests;

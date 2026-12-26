@@ -7,6 +7,19 @@ rules that apply throughout. The HTTP routes that share these code paths are
 specified in [Serve API v1](../specs/serve-api-v1.md); turn phases and provider
 hooks are specified in the [turn-state contract](../turn-state-contract.md).
 
+## Default session mode
+
+To choose how a new Claude session runs on a host, put `session-modes.json` in
+the directory selected by `--state-dir` or `AGENT_SESSION_STATE_DIR`:
+
+```json
+{"claude_default": "terminal"}
+```
+
+It is read on each create, so it takes effect without restarting the daemon.
+Existing sessions keep their mode. The values, the refusals and the creates that
+ignore the setting are in [session modes](../specs/serve-session-modes-v1.md).
+
 ## Active-session admission
 
 To limit concurrent sessions sharing a local state root, put `admission.json`
@@ -25,14 +38,15 @@ coordination modes. Keep the
 state root operator-owned and replace the settings file atomically when editing
 it. Lowering the limit never evicts an existing session.
 
-Admission is serialized with initial session-record persistence before tmux or
+Admission serializes the capacity check and slot reservation before tmux or
 provider launch. It covers interactive `start`, one-shot `run`, HTTP/Console
 creates, history imports creating a new session, and stopped-record reactivation
 through resume/restart. Resuming an already-running session uses its existing
 slot. Existing owner, incarnation, lifecycle, and idempotency fences still apply.
 
-A starting session's existing lifecycle lock and persisted record reserve a slot
-until creation finishes. Running sessions continue to occupy capacity across
+A new session reserves its slot as soon as its directory exists under the
+per-session lifecycle lock. Other creators can count that slot while the first
+record is being written. Running sessions continue to occupy capacity across
 CLI exits and daemon restarts. Stopped/deleted sessions and failed or cancelled
 creates without a live runtime release capacity. An uncertain runtime remains
 counted until it is verified stopped; admission never kills another session.

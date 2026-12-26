@@ -32,13 +32,13 @@ impl Keyed {
         fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+                "#!/bin/sh\n[ \"$1\" != warm ] || exit 0\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
                 harness.root.join("tmux.log").display(),
                 harness.tmux.0.display()
             ),
         )
         .unwrap();
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        nils_test_support::make_executable_and_warm(&wrapper);
         let mut state = state(&harness.context.state_dir, Some(TOKEN), wrapper);
         let dir = state.context.state_dir.clone();
         Arc::get_mut(&mut state).unwrap().history_catalog = Arc::new(
