@@ -54,6 +54,12 @@ while IFS= read -r line; do
       printf '%s\n' '{"jsonrpc":"2.0","id":'$rid',"result":{}}'
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$sid'","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}'
       ;;
+    *'"method":"session/close"'*)
+      printf '%s\n' "$line" >> closes
+      [ ! -f ignore-close ] || continue
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"synthetic"}}\n' "$id"
+      ;;
     *'"method":"session/prompt"'*)
       id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
@@ -222,6 +228,14 @@ fn clear(h: &Harness, id: &str, options: ClearOptions) -> Result<ResultView, Cli
 fn clear_rebinds_the_live_bridge_and_the_record() {
     let h = harness_with(CLEAR_PROVIDER);
     h.start_idle("agy-clear-e2e");
+    let old = crate::load_session_record(&h.context, "agy-clear-e2e").unwrap();
+    let logs = crate::provider_history::agy::conversations_root(h.home())
+        .join(SID)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let row = json!({"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE",
+        "step_index":0,"content":"<USER_REQUEST>before clear</USER_REQUEST>"});
+    fs::write(logs.join("transcript_full.jsonl"), format!("{row}\n")).unwrap();
     let result = clear(&h, "agy-clear-e2e", ClearOptions::default()).unwrap();
 
     let view = serde_json::to_value(&result).unwrap();
@@ -256,6 +270,16 @@ fn clear_rebinds_the_live_bridge_and_the_record() {
     )
     .expect("the fresh conversation serves the prompt");
     assert_eq!(confirmation.as_str(), "provider_work");
+    // The provider refused the close, but served the new prompt. Its log
+    // now includes every request preceding that prompt.
+    let closes = fs::read_to_string(h.root.join("closes")).unwrap_or_default();
+    assert_eq!(closes.lines().count(), 1);
+    let close: serde_json::Value = serde_json::from_str(&closes).unwrap();
+    assert_eq!(close["params"]["sessionId"], SID);
+    assert_eq!(
+        crate::provider_history::agy::matching_user_turns(&old, |text| text == "before clear"),
+        Some((SID.into(), 1))
+    );
     let snapshot =
         crate::agy::usage::read_snapshot(&h.context, "agy-clear-e2e").expect("captured usage");
     assert_eq!(
@@ -351,6 +375,7 @@ fn a_refused_clears_late_usage_update_leaves_the_session_usable() {
     // The confirmation lands on the first provider work, while the turn's
     // completion is still settling in the activity projection. The retried
     // clear waits out that projection instead of racing it.
+    assert!(!h.root.join("closes").exists());
     let result = clear(
         &h,
         "agy-clear-late-update",
@@ -399,6 +424,7 @@ fn a_refused_clears_late_mode_frames_leave_the_session_usable() {
     assert_eq!(confirmation.as_str(), "provider_work");
     // As in the Case A probe: the retried clear waits out the turn's
     // projection instead of racing it.
+    assert!(!h.root.join("closes").exists());
     let result = clear(
         &h,
         "agy-clear-late-mode",
@@ -451,6 +477,7 @@ fn clear_refuses_a_runtime_without_the_clear_capability() {
 #[test]
 fn clear_submits_its_initial_prompt_through_the_bridge() {
     let h = harness_with(CLEAR_PROVIDER);
+    h.touch("ignore-close");
     h.start_idle("agy-clear-prompt");
     // The scripted turn completes as soon as the bridge writes the prompt.
     h.touch("finish");
@@ -469,6 +496,7 @@ fn clear_submits_its_initial_prompt_through_the_bridge() {
     let receipt = serde_json::to_value(&result.receipt).unwrap();
     assert_eq!(receipt["outcome"], json!("completed"));
     assert_eq!(receipt["prompt_sent"], json!(true));
+    assert!(h.root.join("closes").exists());
     let record = crate::load_session_record(&h.context, "agy-clear-prompt").unwrap();
     assert_eq!(
         record.provider_resume.as_ref().expect("binding").session_id,

@@ -603,3 +603,150 @@ fn startup_reports_the_frame_reason_and_size_without_provider_text() {
         format!("agy ACP invalid JSON (16 bytes, limit {FRAME_LIMIT} bytes)")
     );
 }
+
+// A refused clear left session/new unanswered. The idle select consumed
+// only the beginning of its reply before the next command arrived.
+async fn split_late_answer() -> (
+    ClearState,
+    FrameReader<BufReader<tokio::io::DuplexStream>>,
+    tokio::io::DuplexStream,
+) {
+    let mut state = ClearState::default();
+    state.abandon(&[CLEAR_REQUEST], None);
+    state.note_unanswered_session_new();
+    let (mut provider, output) = tokio::io::duplex(1024);
+    let mut frames = FrameReader::new(BufReader::new(output));
+    let answer = json!({"jsonrpc":"2.0","id":CLEAR_REQUEST,"result":{"sessionId":"abandoned"}});
+    let line = format!("{answer}\n");
+    let (start, rest) = line.as_bytes().split_at(16);
+    provider.write_all(start).await.unwrap();
+    assert!(futures_util::FutureExt::now_or_never(frames.receive(None)).is_none());
+    provider.write_all(rest).await.unwrap();
+    (state, frames, provider)
+}
+
+fn idle_turns(conversation: &str) -> Turns<'static> {
+    let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
+    let tracker = crate::agy::turn::Tracker::new(Conversation::new(conversation), view);
+    let (_commands, receive) = mpsc::channel(1);
+    Turns::new(tracker, receive, Box::new(|_| true))
+}
+
+#[tokio::test]
+async fn clear_retry_records_a_split_late_answer_before_starting() {
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let (mut state, mut frames, mut provider) = split_late_answer().await;
+    let retry = state.take_attempt().unwrap();
+    let fresh = "1d1add9f-bb28-4eca-8400-77337751c5f1";
+    write_frame(
+        &mut provider,
+        &json!({"jsonrpc":"2.0","id":retry[0],"result":{
+            "sessionId":fresh, "modes":{"currentModeId":MODE,"availableModes":[{"id":MODE}]}
+        }}),
+    )
+    .await
+    .unwrap();
+    write_frame(
+        &mut provider,
+        &json!({"jsonrpc":"2.0","id":retry[2],"result":{}}),
+    )
+    .await
+    .unwrap();
+    let cleared = new_conversation(
+        &mut Vec::new(),
+        &mut frames,
+        "/example/workspace",
+        None,
+        &Policy::deny_all(),
+        &Capture::new(&context, "fixture"),
+        retry,
+        "served",
+        &mut state,
+    )
+    .await;
+    assert_eq!(state.unanswered_session_news, 0);
+    assert_eq!(state.take_attempt().unwrap()[0], CLEAR_REQUEST);
+    assert_eq!(cleared.unwrap().conversation_id, fresh);
+
+    let update = |id: &str| {
+        json!({"method":"session/update","params":{
+            "sessionId":id,"update":{"sessionUpdate":"usage_update","used":5,"size":100}
+        }})
+    };
+    assert!(state.abandons(&update("abandoned"), &[fresh]));
+    let unknown = update("unknown");
+    let mut turns = idle_turns(fresh);
+    if !state.abandons(&unknown, &[fresh]) {
+        turns.observe(&unknown);
+    }
+    assert!(turns.closed());
+}
+
+#[tokio::test]
+async fn login_reload_records_a_split_late_answer_and_accepts_the_prompt() {
+    let h = crate::agy::turn_tests::harness_with("");
+    let renew = |expiry: &str| {
+        let path = h
+            .home()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token");
+        let data = json!({"token":{"access_token":"synthetic","expiry":expiry}});
+        crate::write_private_file(&path, &serde_json::to_vec(&data).unwrap()).unwrap();
+    };
+    renew("2097-01-01T00:00:00Z");
+    let mut login = Login::at_launch(&h.context, h.home(), h.root.to_str().unwrap(), None, false)
+        .unwrap()
+        .unwrap();
+    let (mut state, mut frames, mut provider) = split_late_answer().await;
+    renew("2099-01-01T00:00:00Z");
+    for (id, result) in [
+        (6, json!({})),
+        (
+            2,
+            json!({"modes":{"currentModeId":MODE,"availableModes":[{"id":MODE}]}}),
+        ),
+        (5, json!({})),
+    ] {
+        write_frame(
+            &mut provider,
+            &json!({"jsonrpc":"2.0","id":id,"result":result}),
+        )
+        .await
+        .unwrap();
+    }
+    let mut turns = idle_turns("served");
+    let mut input = Vec::new();
+    let ready = ready_worker(
+        &mut login,
+        &mut input,
+        &mut frames,
+        "served",
+        MODE,
+        &mut turns,
+        &Policy::deny_all(),
+        &Capture::new(&h.context, "fixture"),
+        &mut state,
+    )
+    .await;
+    assert_eq!(ready.as_ref().err().map(CliError::code), None);
+    ready.unwrap().unwrap();
+    assert_eq!(state.unanswered_session_news, 0);
+    assert_eq!(state.take_attempt().unwrap()[0], CLEAR_REQUEST);
+    turns.prompt(&mut input, "served", "next").await.unwrap();
+    let methods: Vec<_> = serde_json::Deserializer::from_slice(&input)
+        .into_iter::<Value>()
+        .map(|frame| frame.unwrap()["method"].clone())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "session/close",
+            "session/load",
+            "session/set_mode",
+            "session/prompt"
+        ]
+    );
+}

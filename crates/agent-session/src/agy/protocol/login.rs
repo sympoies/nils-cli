@@ -4,12 +4,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use jiff::Timestamp;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
 use super::{
     Capture, ClearState, FrameReader, Policy, handle_provider_message, invalid_frame, load,
-    provider_frame, provider_unavailable, write_request,
+    provider_frame, provider_unavailable, write_close,
 };
 use crate::agy::turn::OPEN_TOOL_LIMIT;
 use crate::agy::{account, config, old_worker::OldWorker};
@@ -221,10 +221,16 @@ impl<'a> Login<'a> {
         // A new worker can discover workspace customizations added by
         // earlier turns. Repeat launch admission before closing the old one.
         config::verify(self.context, Path::new(self.cwd), self.home)?;
-        if !frames.bytes.is_empty() {
-            return Err(invalid_frame());
-        }
         let late = tokio::time::timeout(crate::agy::RELOAD_TIMEOUT, async {
+            // Only an abandoned clear can account for a partial frame here.
+            // Finish it within the reload budget before closing the worker.
+            if !frames.bytes.is_empty() {
+                let message = frames.receive(None).await?.message;
+                if !clear_state.abandons(&message, &[conversation]) {
+                    return Err(invalid_frame());
+                }
+                clear_state.handle_late_answer(&message, &[conversation]);
+            }
             let late = close(
                 input,
                 &mut frames.output,
@@ -265,8 +271,7 @@ async fn close(
     clear_state: &mut ClearState,
 ) -> Result<LateTools, CliError> {
     const REQUEST: u64 = 6;
-    let params = json!({"sessionId":conversation});
-    write_request(input, REQUEST, "session/close", params).await?;
+    write_close(input, REQUEST, conversation).await?;
     let mut late = LateTools::new();
     loop {
         let message = provider_frame(output).await?.message;
