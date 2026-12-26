@@ -234,6 +234,10 @@ pub(super) fn resume_runtime<T>(
     }
     if agent == AgentKind::Claude {
         claude_account::prepare_launch(&mut record)?;
+        // The binding owns the directory of an account-bound session. A record
+        // that still froze one at import or move time is corrected here, once,
+        // instead of being read around forever.
+        session_config_dir::drop_frozen_account_directory(&mut record);
     }
     // The bridge socket is named for the new launch id.
     if agy {

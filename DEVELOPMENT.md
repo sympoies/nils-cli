@@ -136,6 +136,15 @@ For an approved batch of low-risk changes, follow the
 Each member needs changed-scope validation PASS and review PASS on its exact head; the
 batch shares one complete local gate on the frozen integration head.
 
+## Live tmux tests
+
+Use the [private tmux probe](crates/agent-session/README.md#live-tmux-probes)
+for live experiments. An inherited `TMUX` can direct cleanup to the caller's
+server even when the test sets `TMUX_TMPDIR`. In fixtures that need their own
+server lifecycle, clear `TMUX` and pass an absolute `-S` socket in a fresh
+private directory to every client, including teardown. Never select a server
+by process name.
+
 ## Documentation routing
 
 | Need | Canonical document |

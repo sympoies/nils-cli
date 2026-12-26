@@ -46,6 +46,25 @@ server afterward. Every tmux invocation used a direct subprocess argv array.
 These probes cover startup and prompt transport argv behavior, not every
 provider flow or platform. No code change was needed for the tested minimum.
 
+## Live tmux probes
+
+From the repository root, use the probe helper for a disposable server.
+
+```bash
+python3 -I crates/agent-session/scripts/tmux_probe.py new-session -d ';' list-sessions
+python3 -I crates/agent-session/scripts/test_tmux_probe.py -v
+```
+
+Pass tmux subcommands directly. For multiple calls on one server, import
+`TmuxProbe` from `tmux_probe` in the scripts directory and use
+`with TmuxProbe() as probe:` followed by `probe.run(["new-session", "-d"])`
+and `probe.run(["list-sessions"])`. The helper clears inherited tmux routing,
+selects a fresh absolute socket with `-S` and reaps its own foreground server
+on context exit, including when a command fails. It accepts trusted tmux
+commands, which can execute arbitrary shell code. Use the helper for cleanup
+instead of issuing a separate server shutdown. Setting `TMUX_TMPDIR` alone
+can leave a client connected to the server in `TMUX`.
+
 ## Quick start
 
 Each group below lists common commands and links the document that owns their

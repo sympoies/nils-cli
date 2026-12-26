@@ -368,9 +368,16 @@ fn one_call_serves_every_session_sharing_a_config_dir() {
     );
     assert_eq!(call_count(&calls), 1, "one spawn per poll, not per session");
 
-    // A session on another provider config dir lives in another registry.
+    // A session on another provider config dir lives in another registry. Only
+    // a real launch profile declares one: a Claude session without a profile
+    // takes its directory from the account binding instead.
     let mut other = claude_record("four", BUSY_ID);
-    other.runtime.as_mut().unwrap().extra.insert(
+    let other_runtime = other.runtime.as_mut().unwrap();
+    other_runtime.extra.insert(
+        crate::AGENT_PROFILE_RUNTIME_KEY.to_string(),
+        json!("other-profile"),
+    );
+    other_runtime.extra.insert(
         crate::AGENT_PROFILE_PROVIDER_CONFIG_DIR_RUNTIME_KEY.to_string(),
         json!(tmp.path().join("other-config")),
     );

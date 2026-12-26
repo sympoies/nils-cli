@@ -66,11 +66,15 @@ envelope, prompt, capability or audit history travels in this exchange.
 
 `detail` is null or a fixed notification condition code. Both daemons apply
 the [receipt detail allowlist](../../src/coordination/notification.rs).
-The relay must discard unknown fields and unrecognized detail. A missing
-route (HTTP 404) maps to `wake-status-unsupported`. A timeout (three seconds),
-unreachable endpoint, unknown state or reason, invalid echo, or missing
-matching agy evidence yields `wake-status-unavailable`. This includes
-recipients without an agy projection.
+The relay must discard unknown fields and unrecognized detail. An HTTP 404
+whose body error code is `message-not-found` (the recipient session is gone)
+maps to `wake-status-unavailable`. A missing route — an HTTP 404 with any
+other error code, an unreadable body, or a body over the 8192-byte bound —
+maps to `wake-status-unsupported`. A timeout (three seconds), unreachable
+endpoint, unknown state or reason, invalid echo, or missing matching agy
+evidence yields `wake-status-unavailable`. This includes recipients without
+an agy projection. No relay error text reaches the sender; only these two
+fixed reasons.
 
 The CLI exposes this snapshot under `wake`. The outer `delivered` receipt
 still proves persistence only. Lookup never resubmits mail, claims a generation,
