@@ -10,8 +10,13 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 const KEY: &str = "local_claude_config_dir";
+
+#[cfg(test)]
+mod tests;
 
 fn unavailable() -> CliError {
     CliError::runtime(
@@ -47,6 +52,71 @@ pub(crate) fn ensure_switch_allowed(record: &SessionRecord) -> Result<(), CliErr
     Ok(())
 }
 
+fn main_repository(folder: &Path) -> Option<PathBuf> {
+    // Ask Git for the physical checkout without inherited repository overrides.
+    let mut git = Command::new("/usr/bin/git");
+    git.current_dir(folder)
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+        ]);
+    let output =
+        crate::run_output_with_timeout_and_strict_cap(git, Duration::from_secs(5), 65536).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut paths = std::str::from_utf8(&output.stdout)
+        .ok()?
+        .split_terminator('\n')
+        .map(Path::new);
+    let checkout = paths.next()?;
+    let admin = paths.next()?;
+    let common = paths.next()?;
+    if paths.next().is_some()
+        || !folder.starts_with(checkout)
+        || !common.ends_with(".git")
+        || common.canonicalize().ok()? != common
+    {
+        return None;
+    }
+    let marker = checkout.join(".git");
+    let meta = fs::symlink_metadata(&marker).ok()?;
+    if meta.is_dir() {
+        return (admin == common && marker == common).then(|| checkout.to_owned());
+    }
+
+    // A gitfile is only a claim. Require the main repository's own registration
+    // to point back to this checkout, even if the gitfile was copied verbatim.
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || admin.parent()? != common.join("worktrees")
+        || admin.canonicalize().ok()? != admin
+    {
+        return None;
+    }
+    let backlink = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(admin.join("gitdir"))
+        .ok()?;
+    let meta = backlink.metadata().ok()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > 65536 {
+        return None;
+    }
+    let registered = io::read_to_string(backlink).ok()?;
+    let path = admin.join(registered.trim_end_matches(['\r', '\n']));
+    if nils_common::fs::normalize_path(&path) != marker || path.canonicalize().ok()? != marker {
+        return None;
+    }
+    Some(common.parent()?.to_owned())
+}
+
 fn trusted_folder(cwd: &str) -> Option<String> {
     #[cfg(test)]
     if nils_test_support::hermetic::is_ambient("HOME") {
@@ -75,14 +145,17 @@ fn trusted_folder(cwd: &str) -> Option<String> {
         .into_os_string()
         .into_string()
         .ok()?;
-    source["projects"][&folder]["hasTrustDialogAccepted"]
-        .as_bool()?
-        .then_some(folder)
+    let accepted = |key: &str| source["projects"][key]["hasTrustDialogAccepted"] == true;
+    if accepted(&folder) || accepted(main_repository(Path::new(&folder))?.to_str()?) {
+        Some(folder)
+    } else {
+        None
+    }
 }
 
 fn initial_state(cwd: &str) -> Value {
     // Claude Code 2.1.354 prompts for onboarding and auto mode in a new
-    // config directory. Rebuild only the exact trust decision, never the
+    // config directory. Seed only the working folder's decision, never the
     // source project object or any account data.
     let mut state = json!({"hasCompletedOnboarding":true,"hasSeenAutoDefaultNotice":true});
     if let Some(folder) = trusted_folder(cwd) {

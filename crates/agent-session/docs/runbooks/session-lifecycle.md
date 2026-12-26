@@ -966,8 +966,9 @@ The retained `session_id` makes the failed attempt addressable. Retry with a
 fresh session ID only when `retryable` is true; uncertain cleanup requires
 inspection first.
 
-`startup-trust-required` identifies a folder-trust screen. Review the requested
-working directory and configure its provider trust entry before retrying.
+`startup-trust-required` identifies a folder or repository trust screen.
+Review the requested working directory and configure its provider trust entry
+before retrying.
 `startup-prompt-required` identifies a recognized sign-in or setup screen.
 The launcher does not accept these prompts automatically and attempts verified
 cleanup so the failed create does not leave a silent live orphan.
@@ -985,12 +986,17 @@ The launcher passes the original inline settings, hooks, model and effort
 to Claude. It copies no credentials or settings from a login.
 
 The private `.claude.json` starts with onboarding and the auto-mode notice
-marked complete. The launcher carries over only an explicit trust decision
-for the exact canonical working directory from `$HOME/.claude.json`. It ignores
-missing, unreadable, malformed or linked state. Without that decision Claude
-asks whether to trust the folder. Startup returns `startup-trust-required`
-and removes the pane. Review the folder in ordinary Claude Code and retry
-only after accepting trust there.
+marked complete. The launcher copies a positive trust decision from
+`$HOME/.claude.json` only for the canonical working directory or its verified
+main Git repository. This covers subfolders and linked worktrees whose
+registration in the main repository points back to that checkout. Trust in
+an arbitrary parent directory or a `.git` file alone is insufficient. The
+private state names only the working directory.
+
+Missing, unreadable, malformed or linked state grants no trust. If Claude
+asks “Trust this folder?” or “Trust this repository?”, startup returns
+`startup-trust-required` and removes the pane. Review the folder or repository
+in ordinary Claude Code and retry only after accepting trust there.
 
 In-place resume and restart reuse this directory and the same conversation.
 An endpoint supplied only through the environment is read again at launch.
