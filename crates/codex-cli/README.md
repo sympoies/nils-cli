@@ -163,9 +163,9 @@ Agent flag notes:
   exports the authority's current access/id/account fields.
 - `remote export --name <secret> --access-only [--refresh]`: Print a stored secret's access-only payload for the SSH transport. This is the
   authority half of `remote pull` and is hidden from `--help`. The payload carries live access tokens, so a terminal stdout is refused: no
-  payload is printed on either stream, the command exits `64`, and stderr names the refusal and `--allow-tty`. The refusal precedes `--refresh`,
-  so a refused export renews and writes nothing. Redirect stdout to a file or pipe it, or pass `--allow-tty` when the operator really means the
-  terminal. `remote pull` runs the export over SSH with a piped stdout, so it is unaffected.
+  payload is printed on either stream, the command exits `64`, and stderr names the refusal and `--allow-tty`. The refusal precedes
+  `--refresh`, so a refused export renews and writes nothing. Redirect stdout to a file or pipe it, or pass `--allow-tty` when the
+  operator really means the terminal. `remote pull` runs the export over SSH with a piped stdout, so it is unaffected.
 
 Auth examples:
 
