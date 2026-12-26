@@ -41,10 +41,13 @@ class TmuxProbe:
         except BaseException as error:
             # A signal can arrive after bind but before we saved the inode.
             # Finish the read-only ownership check before reaping the child.
-            if self._server is not None and isinstance(error, (KeyboardInterrupt, SystemExit)):
-                with suppress(OSError, RuntimeError, subprocess.SubprocessError):
-                    self._identity = self._identify_socket()
-            self._cleanup()
+            try:
+                if self._server is not None and isinstance(error, (KeyboardInterrupt, SystemExit)):
+                    with suppress(OSError, RuntimeError, subprocess.SubprocessError):
+                        self._identity = self._identify_socket()
+            finally:
+                # A second signal can interrupt recovery. Always reap our child.
+                self._cleanup()
             raise
 
     def _identify_socket(self):
@@ -108,7 +111,8 @@ class TmuxProbe:
         if self._owns_socket():
             self.socket.unlink()
         # Never remove a replacement or recursively delete foreign contents.
-        self._directory.rmdir()
+        if not self.socket.exists():
+            self._directory.rmdir()
 
     def __exit__(self, *exc):
         if self._server is not None:

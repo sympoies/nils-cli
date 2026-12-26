@@ -108,6 +108,32 @@ class ProbeTests(unittest.TestCase):
                     self.fail("startup should have been interrupted")
         self.assertFalse(probe.socket.parent.exists())
 
+    def test_second_interrupt_during_recovery_reaps_the_child(self):
+        probe = TmuxProbe()
+        is_socket = Path.is_socket
+        observations = []
+
+        def interrupt_twice(path):
+            ready = is_socket(path)
+            if ready and len(observations) < 2:
+                observations.append((probe._server, path.lstat()))
+                raise KeyboardInterrupt
+            return ready
+
+        with patch.object(Path, "is_socket", interrupt_twice):
+            with self.assertRaises(KeyboardInterrupt):
+                with probe:
+                    self.fail("startup should have been interrupted")
+        self.assertEqual(len(observations), 2)
+        child, identity = observations[0]
+        self.assertIsNotNone(child.poll(), "interruption left the probe server running")
+        # Ownership verification was interrupted twice. The probe must leave
+        # an unverified pathname alone. The fixture saw the original inode.
+        if probe.socket.exists():
+            self.assertTrue(os.path.samestat(identity, probe.socket.lstat()))
+            probe.socket.unlink()
+            probe.socket.parent.rmdir()
+
     def test_failed_command_reaps_probe(self):
         with self.assertRaises(subprocess.CalledProcessError):
             with TmuxProbe() as probe:
