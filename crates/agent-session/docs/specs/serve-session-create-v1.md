@@ -29,6 +29,12 @@ before sending notice metadata; the preceding release ignores those fields.
   launch switches](../runbooks/session-lifecycle.md#public-launch-switches) contract. It is persisted and
   echoed in session views, and applied to the provider process on every runtime launch.
 
+  For Codex, `agent_args` accepts only options and their values, in order.
+  Fresh create, `POST /sessions/resume/v1` and `POST /resume-preflight/v1`
+  return HTTP 400 with `reserved-agent-arg` for other arguments. The response
+  omits the refused input and reports `session_created=false` and
+  `safe_to_retry=false`. Use the `resume` field on the versioned resume endpoint.
+
   Unapproved keys return `launch-env-key-refused` (HTTP 400); invalid allowlist configuration returns
   `launch-env-allowlist-invalid` (HTTP 400). `coordination_mode` accepts `advisory`, `enforce`, or `off`
   and defaults to `advisory`. A fresh create may add an advertised `agent_profile`; the id must match the
