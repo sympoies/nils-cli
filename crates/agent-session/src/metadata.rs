@@ -32,6 +32,8 @@ const VALUE_MAX_BYTES: usize = 256;
 const IDEMPOTENCY_KEY_MAX_BYTES: usize = 128;
 const ATTACHMENT_MAX_COUNT: usize = 8;
 const RECEIPT_MAX_COUNT: usize = ATTACHMENT_MAX_COUNT;
+#[cfg(unix)]
+const RECORD_OPEN_ATTEMPTS: usize = 5;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -730,29 +732,7 @@ fn open_exact_session_storage(
 fn read_exact_record(context: &CliContext, id: &str) -> Result<SessionRecord, CliError> {
     let storage = open_exact_session_storage(context, id)?;
     storage.validate()?;
-    let descriptor = unsafe {
-        libc::openat(
-            storage.session.as_raw_fd(),
-            c"session.json".as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if descriptor < 0 {
-        return Err(record_untrusted("open-failed"));
-    }
-    let mut file = unsafe { fs::File::from_raw_fd(descriptor) };
-    #[cfg(debug_assertions)]
-    replace_record_for_test(&storage, 0);
-    let metadata = file
-        .metadata()
-        .map_err(|_| record_untrusted("metadata-unavailable"))?;
-    if !metadata.is_file()
-        || metadata.uid() != metadata_record_effective_uid()
-        || metadata.mode() & 0o077 != 0
-        || metadata.nlink() != 1
-    {
-        return Err(record_untrusted("ownership-or-mode-invalid"));
-    }
+    let mut file = open_exact_record(&storage)?;
     let mut contents = String::new();
     file.read_to_string(&mut contents)
         .map_err(|_| record_untrusted("read-failed"))?;
@@ -779,6 +759,47 @@ fn read_exact_record(context: &CliContext, id: &str) -> Result<SessionRecord, Cl
         ));
     }
     Ok(record)
+}
+
+/// Open the record and check it. A writer replaces the record with a rename, so
+/// an open file without a link is an old record: open the new one.
+#[cfg(unix)]
+fn open_exact_record(storage: &ExactSessionStorage) -> Result<fs::File, CliError> {
+    for _attempt in 0..RECORD_OPEN_ATTEMPTS {
+        let descriptor = unsafe {
+            libc::openat(
+                storage.session.as_raw_fd(),
+                c"session.json".as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if descriptor < 0 {
+            return Err(record_untrusted("open-failed"));
+        }
+        let file = unsafe { fs::File::from_raw_fd(descriptor) };
+        #[cfg(debug_assertions)]
+        replace_record_for_test(storage, _attempt);
+        let metadata = file
+            .metadata()
+            .map_err(|_| record_untrusted("metadata-unavailable"))?;
+        if !metadata.is_file()
+            || metadata.uid() != metadata_record_effective_uid()
+            || metadata.mode() & 0o077 != 0
+            || metadata.nlink() > 1
+        {
+            return Err(record_untrusted("ownership-or-mode-invalid"));
+        }
+        if metadata.nlink() == 1 {
+            return Ok(file);
+        }
+    }
+    Err(metadata_error(
+        "metadata-session-record-busy",
+        "managed session record was replaced during every attempt to read it",
+        true,
+        "retry-metadata-request",
+        "metadata-record-retry",
+    ))
 }
 
 #[cfg(not(unix))]
