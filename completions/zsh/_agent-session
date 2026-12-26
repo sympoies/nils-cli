@@ -99,6 +99,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
 '--host=[Hostname used in generated ssh attach commands]:HOST:_default' \
 '--dry-run[Count what would be written without writing anything]' \
+'--include-repeated-text[Also store a prompt or answer when another role has the same text at another time]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -113,6 +114,18 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '(--session)--changed[Skip the transcripts that have not changed since the last run with this option]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(remove-batch)
+_arguments "${_arguments_options[@]}" : \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
+'--host=[Hostname used in generated ssh attach commands]:HOST:_default' \
+'--execute[Remove the rows. Without this option they are only counted]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':id -- The `batch` of the run, from its result or from one of its rows:_default' \
 && ret=0
 ;;
 (close-month)
@@ -152,7 +165,6 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (start)
 _arguments "${_arguments_options[@]}" : \
-'--agy-account=[Run agy under this saved nickname'\''s access-only environment]:NICKNAME:_default' \
 '--resume=[Resume this exact provider conversation in a new managed record]:PROVIDER_SESSION_ID:_default' \
 '--move-id=[Exact cross-host move ID for a verified provider resume]:UUID:_default' \
 '--workspace=[Public workspace slug; inherits the managed parent workspace when omitted]:SLUG:_default' \
@@ -180,7 +192,7 @@ off\:"Disable agent-session collision warnings and admission"))' \
 '--owner=[Console owner the service acts for]:OWNER:_default' \
 '(--reconcile)--expires-at=[RFC 3339 time after which a new start with this operation is refused]:TIMESTAMP:_default' \
 '--machine=[Target machine for --via-console, as Agent Console names it. Defaults to this daemon'\''s machine]:MACHINE:_default' \
-'--account=[Broker account for --via-console or direct --resume. Resume defaults to the unique original account and cannot switch accounts]:NAME:_default' \
+'--account=[Account for a fresh agy start, --via-console or --resume. Resume defaults to the unique original account and cannot switch accounts]:NAME:_default' \
 '--agent-profile=[Launch profile for --via-console, as the target daemon advertises it. A profile owns its launch command, so Agent Console ignores --agent-arg with it]:ID:_default' \
 '(--no-parent)--parent=[Start under this parent\: any session for an operator; inside a managed session only that session itself]:SESSION:_default' \
 '--parent-machine=[The parent'\''s machine, for a parent on another machine. Requires --parent-created-at]:MACHINE:_default' \
@@ -2083,6 +2095,7 @@ _agent-session__subcmd__archive_commands() {
     local commands; commands=(
 'import:Add the prompts and final answers of existing provider transcripts' \
 'reconcile:Add the turns and spooled rows that live capture has not stored' \
+'remove-batch:Remove the rows that one import or reconcile run added' \
 'close-month:Compress each month that ended at least seven days ago' \
     )
     _describe -t commands 'agent-session archive commands' commands "$@"
@@ -2101,6 +2114,11 @@ _agent-session__subcmd__archive__subcmd__import_commands() {
 _agent-session__subcmd__archive__subcmd__reconcile_commands() {
     local commands; commands=()
     _describe -t commands 'agent-session archive reconcile commands' commands "$@"
+}
+(( $+functions[_agent-session__subcmd__archive__subcmd__remove-batch_commands] )) ||
+_agent-session__subcmd__archive__subcmd__remove-batch_commands() {
+    local commands; commands=()
+    _describe -t commands 'agent-session archive remove-batch commands' commands "$@"
 }
 (( $+functions[_agent-session__subcmd__attach_commands] )) ||
 _agent-session__subcmd__attach_commands() {

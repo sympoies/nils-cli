@@ -105,7 +105,13 @@ impl Host {
     }
 
     /// The history entry that `archive` keeps after it deletes a session.
-    fn deleted(&self, id: &str, role: Option<&str>, provider: &str, profile: Option<&str>) {
+    pub(super) fn deleted(
+        &self,
+        id: &str,
+        role: Option<&str>,
+        provider: &str,
+        profile: Option<&str>,
+    ) {
         const TIME: &str = "2026-12-01T00:00:00Z";
         let dir = self.path("state/history/archives");
         fs::create_dir_all(&dir).unwrap();
@@ -177,7 +183,7 @@ impl Host {
         run_resolved("agent-session", &full, &self.options().with_envs(envs))
     }
 
-    fn import(&self, args: &[&str]) -> Value {
+    pub(super) fn import(&self, args: &[&str]) -> Value {
         let mut full = vec!["import", "--since", "2026-12-01"];
         full.extend_from_slice(args);
         succeeded(&self.run_with(&full, &[]))

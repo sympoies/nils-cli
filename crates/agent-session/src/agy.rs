@@ -4,8 +4,8 @@
 //! clear. Structured prompts, `start --resume` and restart stay withheld.
 
 mod account;
-pub(super) use account::admit as admit_account;
 pub(crate) use account::bound;
+pub(super) use account::select as select_account;
 mod approval;
 #[cfg(test)]
 mod approval_tests;
@@ -252,7 +252,6 @@ pub(super) fn is_ours(record: &SessionRecord) -> bool {
 }
 
 pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
-    admit_account(args)?;
     if args.agent != AgentKind::Agy {
         return Ok(());
     }
@@ -299,6 +298,15 @@ pub(super) fn configure(
     record: &mut SessionRecord,
     nickname: Option<&str>,
 ) -> Result<(), CliError> {
+    configure_runtime(context, record, nickname, true)
+}
+
+fn configure_runtime(
+    context: &CliContext,
+    record: &mut SessionRecord,
+    nickname: Option<&str>,
+    fresh: bool,
+) -> Result<(), CliError> {
     if !is_ours(record) {
         return Ok(());
     }
@@ -321,6 +329,9 @@ pub(super) fn configure(
     let version = installed_version(&agent_bin, cwd, &home)?;
     launch::verify_version(&version)?;
     check_launch_flag(&agent_bin, cwd, &home)?;
+    if fresh && nickname.is_some() {
+        account::verify_usage(&agent_bin, cwd, &home)?;
+    }
     if binary_identity(&agent_bin)? != binary {
         return Err(launch::executable_unavailable());
     }

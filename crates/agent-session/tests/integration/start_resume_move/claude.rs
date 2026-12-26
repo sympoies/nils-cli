@@ -559,6 +559,15 @@ fn staged_claude_move(
         record["claude_account_binding"]["selected_account"],
         "fixture-account"
     );
+    // A moved session is account-bound like any other import, so a later
+    // account switch reaches its next launch through the binding alone. It
+    // must not carry a directory frozen at move time.
+    assert!(
+        record["runtime"]
+            .get("agent_profile_provider_config_dir")
+            .is_none(),
+        "a moved Claude session keeps its account directory in the binding only"
+    );
     let launch: Vec<String> = super::super::cli::tmux_calls(&tmux_log)
         .into_iter()
         .flatten()

@@ -5,6 +5,7 @@
 //! owns the row schema, the dedup key, the redacting append-only writer with a
 //! fail-open spool, hook-payload capture, the reader and the monthly close.
 
+pub mod batch;
 pub mod capture;
 pub mod close;
 pub mod config;

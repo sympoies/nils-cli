@@ -55,6 +55,9 @@ Optional fields:
   text the agent wrote in it, even if that was commentary. The field is absent
   on every other row. A turn that stopped before the agent wrote any text has
   no `final` row. Only import and reconcile write this field.
+- `batch`: the id of the import or reconcile run that added the row from a
+  transcript. Rows of live capture, also those that waited in the spool, and
+  rows from before this field have none. It is not part of the dedup key.
 
 ### Classes
 
@@ -189,35 +192,56 @@ agrees.
   never from the id of the file. It gets the role and id of the known session
   that owns that conversation. If the row states no `sessionId`, or no known
   session owns it, the row is skipped and counted, not guessed.
-- **Claude forks:** copied turns are skipped, and their prompts and slash
-  commands are counted, because a fork gives the rows it copies its own
-  `sessionId`. The copy is the start of the file. It includes every row before
-  one of these, and the marked row too:
-  - a row with `forkedFrom` (`/branch`, and `fork_session` of the public Agent
-    SDK 0.2.204),
-  - a row whose `requestSessionId` is not its `sessionId`, or whose
-    `turnPromptId` is not its `promptId` (`claude --fork-session`),
-  - a prompt or slash command that repeats the `promptId` of an earlier, answered
-    one. This is the first own input of a `claude --fork-session` that wrote no
-    mark.
+- **Claude forks:** a fork copies the turns of its parent to the start of its
+  file and gives them its own `sessionId`. Not every version marks the copies. So
+  a turn is stored only when a row proves that it belongs to this file. All other
+  prompts and slash commands are skipped and counted.
 
-  Pinned to forks of synthetic sessions. Claude Code 2.1.336 and 2.1.354 write
-  both marks, 2.1.330 and 2.1.333 write only `requestSessionId`, and 2.1.250,
-  2.1.300 and 2.1.310 write none but repeat the `promptId`.
+  The rows are first put in the order of `parentUuid`, because Claude can write
+  an own row between the copied ones. A row belongs to this file when one of
+  these is true:
+  - its `session_id` is its `sessionId`, or its `turnPromptId` is its `promptId`.
+    A copy keeps the values of its origin.
+  - it is a `user` row and its `promptId` is not that of the first `user` row. A
+    fork gives all copied rows the `promptId` of its first own turn, or none.
+  - it stands between an input and an answer that proves itself, or it is that
+    input.
+  - it follows a row that belongs to this file.
 
-  Two cases without a mark are not recognized:
-  - 2.1.250 to 2.1.333: a copied prompt without any answer before the first own
-    prompt cannot be told from two prompts of one turn. It is stored as a prompt
-    of the fork.
-  - 2.1.250 to 2.1.310: if the first own input is neither a prompt nor a slash
-    command, for example a shell command (`!`), the last copied prompt is stored
-    as a prompt of the fork.
+  A row is a copy when it, or a row after it, has one of these marks. This rule
+  comes before the ones above:
+  - `forkedFrom` (`/branch`, and `fork_session` of the public Agent SDK 0.2.204),
+  - a `requestSessionId` that is not its `sessionId`, or a `turnPromptId` that is
+    not its `promptId` (`claude --fork-session`),
+  - a version before 2.1.250. Nothing in such a file shows a copy, so no row of
+    these versions is stored. Turns that a later version added are stored.
 
-  The forks of 2.1.150 and 2.1.200 (May to July 2026) do neither. A row whose
-  `uuid` is in the transcripts of two conversations, with nothing that shows
-  which one is the copy, is skipped and counted for both. If the transcript of
-  the parent is gone, nothing shows the copy, and its turns are stored as turns
-  of the fork.
+  Pinned to forks of synthetic sessions. A terminal session writes `session_id`
+  since 2.1.250. `turnPromptId` exists since 2.1.334 and `requestSessionId` since
+  2.1.330, but a fork by 2.1.334 or later does not add them to rows of an older
+  version. A fork by 2.1.250 writes its own `version` into the copied rows, later
+  ones keep the original.
+
+  This also holds back some own turns, because their rows look like copies. They
+  are counted in `before_first_own_row`:
+  - the first turn of a `claude -p` run of 2.1.250 to 2.1.333, because it writes
+    no `session_id`,
+  - a first prompt of these versions that was interrupted before any answer.
+
+  A row whose `uuid` is in the transcripts of two conversations, with nothing
+  that shows which one is the copy, is skipped and counted for both. Rows from
+  before 2.1.250 count here too, although none of them is stored.
+- **Same text in two roles:** a prompt or final answer is held back and counted
+  when a conversation of another role has the same trimmed text. This applies to
+  every harness.
+  - With the same `ts`, the other conversation can be of any role or of no known
+    session, and its row can be from before Claude Code 2.1.250. There is no
+    option to store such a row.
+  - With another `ts`, both roles must be archived. `archive import
+    --include-repeated-text` stores these rows.
+
+  Reconcile remembers a fingerprint of each such text in its state directory,
+  because a run can read only one of the two conversations.
 - **Codex:** copied turns are skipped and counted. Codex gives the copied lines
   the time of the fork, so their line times are wrong. The copy starts at a
   first `session_meta` with `forked_from_id` and no `history_base`, or at a
@@ -356,6 +380,32 @@ the original's. A row that arrives after a month is closed is appended as a new
 zstd frame to the `.zst` file, so the file still decompresses as one stream and
 `rg -z` can search it.
 
+## Batches
+
+Each import or reconcile run that writes has an id of its own, which is the
+`batch` of every row that it adds. A run that was stopped before its end leaves
+its id to the next run of the same command on the host, so one id covers both. A
+run that ends with failures keeps its id for itself.
+
+`agent-session archive remove-batch <id> --execute` removes every row of this
+host whose `batch` is exactly that id, from open and closed months. Every other
+line keeps its bytes. A month is replaced as a whole, under the lock of the
+month. If a removal stops, each month is the old or the new file, and a repeat
+removes the rest. A month without any row left stays as an empty file.
+
+A removal has three effects that the person who runs it must handle:
+
+1. **The central copy still has the rows.** The sync only appends, so replace the
+   copy of each month that the command lists.
+2. **Reconcile can add the rows again.** Keep `reconcile_minutes` at `0` and do not
+   run `archive reconcile` until the cause is repaired.
+3. **The removed row can be the only copy.** A provider can delete its transcripts,
+   and then no later run can add the turn again. Check that they still exist
+   before a removal.
+
+A reconcile run with `--changed` skips transcripts that did not change, also when
+their rows were removed. After the repair, run it once without that option.
+
 ## Roles
 
 Only a session whose `role` is on the configured list is archived. A session
@@ -373,6 +423,11 @@ roles = ["role-a", "role-b"]
 - Import and reconcile use the role that the session record or the history entry
   has now, for all turns of the session. A copied turn follows the session that
   ran it.
+- Import and reconcile count the transcripts and prompts of sessions that have no
+  role, by harness and month, because their missing role can be a mistake. They
+  include the prompts of Claude Code versions of which no row is stored. A
+  session with a role that is not on the list is not counted. The counts hold no
+  conversation text.
 - When a role leaves the list, its rows stay in the archive and new turns are
   not stored. Its rows in the spool wait there, as for a disabled source.
 - When a role joins the list, reconcile also adds the earlier turns of its
@@ -406,8 +461,8 @@ Resolution order is environment variable, then config file, then default.
 `agent-session serve`. The default is `0`, which turns them off.
 
 A reconcile run, periodic or manual, has no date limit and stores the old turns
-of every session on the list. It has no dry run, and nothing marks its rows as
-one batch that could be removed. So do not set the interval, and do not run
+of every session on the list. It has no dry run. Its rows can be removed only
+[afterwards](#batches). So do not set the interval, and do not run
 `archive reconcile`, on a host before its import is approved and done.
 
 ## Capture rules

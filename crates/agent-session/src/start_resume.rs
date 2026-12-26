@@ -19,7 +19,7 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
     } else {
         START_COMMAND
     };
-    if let Err(error) = agy::admit_account(&args) {
+    if let Err(error) = agy::select_account(&mut args) {
         return render_error(start_command, format, error);
     }
     if args.agent == AgentKind::Agy && args.resume.is_some() {
@@ -276,7 +276,7 @@ fn source_account(
     let mut bound = record.clone();
     let pending = claude_account::abandon_next_for_resume(&mut bound).map_err(|_| unknown())?;
     let view = claude_account::view_for_record(&bound).ok_or_else(unknown)?;
-    if view.state != "bound" {
+    if claude_account::state_blocks_relaunch(&view) {
         return Err(unknown());
     }
     let account = view.selected_account.ok_or_else(unknown)?;
@@ -695,7 +695,14 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         source.updated_at = jiff::Timestamp::now().to_string();
         write_session_record(context, &source)?;
     }
-    args.initial_provider_config_dir = Some(prepared);
+    if args.agent == AgentKind::Codex {
+        args.initial_provider_config_dir = Some(prepared);
+    } else {
+        // The Claude account binding owns this directory from its first launch
+        // onward. Recording it in the launch-profile field would outlive an
+        // account switch and keep the runtime on the old account.
+        args.initial_claude_account_dir = Some(prepared);
+    }
     let initial_lineage = args
         .initial_lineage
         .take()

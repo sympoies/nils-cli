@@ -11,6 +11,7 @@
 //! Wall-clock time and local-time formatting come from the provider, so this
 //! module stays deterministic.
 
+pub mod agy;
 pub mod driver;
 pub mod schema;
 pub mod table;

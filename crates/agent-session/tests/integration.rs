@@ -5,6 +5,10 @@ mod serve_fixture;
 mod activity_setup;
 #[path = "integration/admission.rs"]
 mod admission;
+#[path = "integration/archive_batch.rs"]
+mod archive_batch;
+#[path = "integration/archive_codex_files.rs"]
+mod archive_codex_files;
 #[path = "integration/archive_commands.rs"]
 mod archive_commands;
 #[path = "integration/archive_dropped_links.rs"]
@@ -13,6 +17,10 @@ mod archive_dropped_links;
 mod archive_reconcile;
 #[path = "integration/archive_roles.rs"]
 mod archive_roles;
+#[path = "integration/archive_unmarked_copies.rs"]
+mod archive_unmarked_copies;
+#[path = "integration/archive_without_role.rs"]
+mod archive_without_role;
 #[path = "integration/attested_create.rs"]
 mod attested_create;
 #[path = "integration/board.rs"]
