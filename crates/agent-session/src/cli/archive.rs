@@ -286,7 +286,10 @@ fn inventory(
             record.id == note.session.id && record.created_at == note.session.created_at
         };
         note.recorded = records.iter().any(|record| same(&record));
-        sessions.push((note.session.clone(), LastTurn::Store));
+        // The record says more than the note of a delete that failed.
+        if !note.recorded {
+            sessions.push((note.session.clone(), LastTurn::Store));
+        }
     }
     let created = |session: &Session| session.created_at.parse::<jiff::Timestamp>().ok();
     sessions.sort_by_cached_key(|(session, _)| (created(session), session.id.clone()));
@@ -328,7 +331,12 @@ fn inventory(
         match claims.as_slice() {
             [Some(owner)] => owners.claim(harness, &conversation, owner),
             [None] => {}
-            _ => owners.dispute(harness, &conversation),
+            _ => {
+                for owner in claims.iter().flatten() {
+                    owners.claim(harness, &conversation, owner);
+                }
+                owners.dispute(harness, &conversation);
+            }
         }
     }
     root(Harness::Claude, crate::claude_projects_root());

@@ -386,8 +386,8 @@ because it also stores the old turns of the session.
   it in any case and reports a failure. While `reconcile_minutes` is 0,
   `agent-session serve` removes such old notes at start and once a day, and its
   log has `archive-delete-note-expired` with their number.
-- A queued account switch and a delete by cleanup have no run of their own. The
-  periodic run stores their turns.
+- A queued account switch and a delete by cleanup or maintenance have no run of
+  their own. The periodic run stores their turns.
 
 `archive close-month` compresses each month of this host that ended at least
 seven days ago. It removes the original only after the compressed file is

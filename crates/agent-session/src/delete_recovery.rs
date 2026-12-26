@@ -587,7 +587,6 @@ pub(super) fn prepare_session_close(
     tmux_bin: &Path,
     verify_timeout: Duration,
 ) -> Result<(), CliError> {
-    cli::archive::deleted::note(context, record);
     #[cfg(target_os = "macos")]
     macos_orphans::terminate(context, record)?;
     gracefully_shutdown_profiled_tmux_session(context, record, tmux_bin, verify_timeout).map_err(
@@ -665,6 +664,8 @@ fn commit_session_delete(
         .map_err(|error| contention::close_error(error, close_reason))?;
     codex_app_server::cleanup_runtime_files(context, &record)?;
     crate::agy::cleanup_runtime_socket(context, &record)?;
+    // Every form of a delete ends here, and the clear receipts are still readable.
+    cli::archive::deleted::note(context, &record);
     let cleanup_pending = commit_session_directory_delete(context, &record.id, &session_dir)?;
     board::record_close(context, closed);
     Ok(DeleteResult {
