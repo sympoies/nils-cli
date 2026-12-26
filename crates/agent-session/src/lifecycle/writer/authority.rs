@@ -38,25 +38,28 @@ fn account_home() -> Result<PathBuf> {
     let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
     let mut buf = vec![0u8; 65536];
     let mut result = std::ptr::null_mut();
-    // SAFETY: libc fills entry and points pw_dir into the live scratch
-    // buffer on success. Copy it before dropping that buffer.
-    unsafe {
-        if libc::getpwuid_r(
+    let slot = entry.as_mut_ptr();
+    // SAFETY: The output slot and scratch buffer are valid for the call.
+    let status = unsafe {
+        libc::getpwuid_r(
             libc::geteuid(),
-            entry.as_mut_ptr(),
+            slot,
             buf.as_mut_ptr().cast(),
             buf.len(),
             &mut result,
-        ) != 0
-            || result.is_null()
-            || (*result).pw_dir.is_null()
-        {
-            return Err(config_error());
-        }
-        Ok(PathBuf::from(OsStr::from_bytes(
-            CStr::from_ptr((*result).pw_dir).to_bytes(),
-        )))
+        )
+    };
+    if status != 0 || result != slot {
+        return Err(config_error());
     }
+    // SAFETY: getpwuid_r identified our initialized entry. Its strings
+    // remain valid in buf until the path has been copied.
+    let dir = unsafe { entry.assume_init_ref() }.pw_dir;
+    if dir.is_null() {
+        return Err(config_error());
+    }
+    let bytes = unsafe { CStr::from_ptr(dir) }.to_bytes();
+    Ok(PathBuf::from(OsStr::from_bytes(bytes)))
 }
 
 fn trusted(path: &Path, root: &Path, executable: bool) -> Result<()> {
