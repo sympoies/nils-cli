@@ -310,9 +310,15 @@ the contract below describes implemented behavior.
   A confirmed turn takes precedence over a queue sighting, produces
   `delivery_proof: "transcript_match"` and binds its history message to the
   request. A later paste with different text does not invalidate that turn.
-  A competing identical paste or another request's reservation prevents an
-  ambiguous binding. The baseline survives daemon restart even if the original
-  result was never published. Lookup and replay send no input.
+  The baseline survives daemon restart even if the original result was never
+  published. Lookup and replay send no input.
+
+  Only one request may bind a turn. Lookup and settle check later keyed
+  attempts in the same runtime, including those already confirmed by a hook.
+  If a later attempt sent identical text and the turn was absent from its
+  baseline, the earlier receipt stays unknown. The later attempt may bind
+  the unclaimed turn. A different subsequent paste does not change this
+  rule. A queue reservation held by another attempt blocks the binding.
 
   A queued message can confirm only one attempt, including during the first
   wait. Lookup and settle can use a saved sighting for that request or a
@@ -320,8 +326,9 @@ the contract below describes implemented behavior.
   paste ends that window. An enqueue and its delayed attachment with the
   same provider time and text count as one message. The first wait and
   receipt lookup reject queue evidence whose provider time predates the
-  paste, even if the attachment was appended later. Ambiguous ownership
-  leaves the receipt unknown.
+  paste, even if the attachment was appended later. Lookup and settle
+  discard stale entries before comparing the remaining queue records.
+  Ambiguous ownership leaves the receipt unknown.
 
   Unknown receipts can include a value-free `confirmation_diagnostic`:
   `native_input_unconfirmed` means a native turn acknowledgment was retained but

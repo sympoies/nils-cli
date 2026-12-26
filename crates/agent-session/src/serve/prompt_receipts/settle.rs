@@ -228,10 +228,7 @@ fn claude(
     let Some(evidence) = evidence else {
         return Ok(Decision::Return(Box::new(original)));
     };
-    let observed = evidence
-        .transcript
-        .as_ref()
-        .and_then(|baseline| baseline.observe(&record, matches_claim));
+    let observed = evidence.observe(context, receipt, &record, matches_claim);
     if let Some(result) =
         evidence.confirm_observation(context, &record, &original, observed.as_ref())?
     {
@@ -241,7 +238,7 @@ fn claude(
         return Ok(Decision::Return(Box::new(original)));
     };
     if observed.saw_user_row
-        || observed.queue.is_some()
+        || observed.saw_queue_match
         || activity::state_for_view(context, &record).is_none()
         || activity::prompt_turn_started_since(context, &record, &evidence.turn)
     {
@@ -318,10 +315,8 @@ fn claude(
     if activity::prompt_turn_started_since(context, &record, &evidence.turn)
         || evidence.saw_queue(context, receipt)
         || !evidence
-            .transcript
-            .as_ref()
-            .and_then(|baseline| baseline.observe(&record, matches_claim))
-            .is_some_and(|fresh| !fresh.saw_user_row && fresh.queue.is_none())
+            .observe(context, receipt, &record, matches_claim)
+            .is_some_and(|fresh| !fresh.saw_user_row && !fresh.saw_queue_match)
     {
         return Ok(Decision::Return(Box::new(original)));
     }

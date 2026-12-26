@@ -276,10 +276,8 @@ fn confirm_by_transcript(
         let record = load_session_record(context, &receipt.session_id).ok()?;
         let claim = store::claim_payload(context, receipt)?;
         evidence.matches(&record, receipt, &claim).then_some(())?;
-        let observed = evidence.transcript.as_ref().and_then(|baseline| {
-            baseline.observe(&record, |text| {
-                claim.matches(text, false) || claim.matches(text, true)
-            })
+        let observed = evidence.observe(context, receipt, &record, |text| {
+            claim.matches(text, false) || claim.matches(text, true)
         });
         evidence
             .confirm_observation(context, &record, &current, observed.as_ref())

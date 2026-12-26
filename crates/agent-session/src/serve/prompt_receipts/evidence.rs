@@ -132,6 +132,80 @@ impl Claude {
         })
     }
 
+    pub(super) fn observe(
+        &self,
+        context: &CliContext,
+        receipt: &Receipt,
+        record: &SessionRecord,
+        matches: impl Fn(&str) -> bool,
+    ) -> Option<receipt_transcript::Observation> {
+        self.transcript
+            .as_ref()?
+            .observe(record, self.dispatch_time(context, receipt)?, matches)
+    }
+
+    // A later paste can replace the stranded-input record without changing
+    // who could have produced this turn. Check the immutable dispatch files
+    // under the session lock, including attempts already confirmed by a hook.
+    fn owns_turn_window(
+        &self,
+        context: &CliContext,
+        record: &SessionRecord,
+        receipt: &Receipt,
+        turn: &receipt_transcript::Turn,
+    ) -> Option<bool> {
+        let latest = crate::send::stranded::load(context, record);
+        if latest
+            .as_ref()
+            .is_some_and(|input| input.attempt_id() == self.stranded_attempt)
+        {
+            return Some(true);
+        }
+        let original = self.transcript.as_ref()?;
+        let dispatch = self.dispatch_time(context, receipt)?;
+        let own_path = store::path(context, receipt).with_extension("claude");
+        let mut latest_keyed = false;
+        for entry in std::fs::read_dir(own_path.parent()?).ok()? {
+            let path = entry.ok()?.path();
+            if path.extension().is_none_or(|ext| ext != "claude")
+                || !path.file_name()?.to_str()?.starts_with("prompt-receipt-")
+                || path == own_path
+            {
+                continue;
+            }
+            let modified = std::fs::symlink_metadata(&path).ok()?.modified().ok()?;
+            if jiff::Timestamp::try_from(modified).ok()? < dispatch {
+                continue;
+            }
+            let other: Self = store::read_json(&path)?;
+            if other.runtime != self.runtime {
+                continue;
+            }
+            latest_keyed |= latest
+                .as_ref()
+                .is_some_and(|input| input.attempt_id() == other.stranded_attempt);
+            if other
+                .transcript
+                .as_ref()
+                .is_some_and(|baseline| baseline.already_contains(original, turn))
+            {
+                continue;
+            }
+            let other_receipt = store::claimed_receipt(&path.with_extension("json"))?;
+            let claim = store::claim_payload(context, &other_receipt)?;
+            if claim.matches(&turn.text, false) || claim.matches(&turn.text, true) {
+                return Some(false);
+            }
+        }
+        // An unkeyed paste has no claim file.
+        Some(
+            latest_keyed
+                || latest.is_none_or(|input| {
+                    input.input_sha256 != crate::send_guard::key::input_digest(&turn.text)
+                }),
+        )
+    }
+
     pub(super) fn confirm_observation(
         &self,
         context: &CliContext,
@@ -140,18 +214,9 @@ impl Claude {
         observed: Option<&receipt_transcript::Observation>,
     ) -> Result<Option<ResultRecord>, CliError> {
         let receipt = &current.receipt;
-        let queue = observed.and_then(|obs| obs.queue.as_ref()).filter(|queue| {
-            self.dispatch_time(context, receipt)
-                .is_some_and(|time| queue.fresh_since(time))
-        });
+        let queue = observed.and_then(|obs| obs.queue.as_ref());
         if let Some(turn) = observed.and_then(|obs| obs.turn.as_ref()) {
-            // A later unrelated paste cannot invalidate a whole user turn.
-            // But a competing identical paste or a queue reservation held by
-            // another attempt makes the turn unsafe to claim.
-            if crate::send::stranded::load(context, record).is_some_and(|current| {
-                current.attempt_id() != self.stranded_attempt
-                    && current.input_sha256 == turn.input_sha256
-            }) {
+            if self.owns_turn_window(context, record, receipt, turn) != Some(true) {
                 return Ok(None);
             }
             if let Some(queue) = queue

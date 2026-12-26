@@ -17,7 +17,8 @@ pub(crate) struct Baseline {
 pub(crate) struct Turn {
     pub(crate) conversation: String,
     pub(crate) id: String,
-    pub(crate) input_sha256: String,
+    pub(crate) text: String,
+    end: u64,
 }
 
 #[derive(Default)]
@@ -25,6 +26,8 @@ pub(crate) struct Observation {
     pub(crate) turn: Option<Turn>,
     pub(crate) saw_user_row: bool,
     pub(crate) queue: Option<QueuedPrompt>,
+    // A stale queue row cannot prove delivery or authorize a recovery key.
+    pub(crate) saw_queue_match: bool,
 }
 
 #[derive(Debug)]
@@ -96,9 +99,17 @@ impl Baseline {
         })
     }
 
+    pub(crate) fn already_contains(&self, original: &Self, turn: &Turn) -> bool {
+        self.conversation == turn.conversation
+            && self.stamp.device == original.stamp.device
+            && self.stamp.inode == original.stamp.inode
+            && self.stamp.eof >= turn.end
+    }
+
     pub(crate) fn observe(
         &self,
         record: &SessionRecord,
+        dispatched_at: jiff::Timestamp,
         matches: impl Fn(&str) -> bool,
     ) -> Option<Observation> {
         let source = ProviderPromptTail::resolve_source(record)?;
@@ -144,6 +155,10 @@ impl Baseline {
                 && matches_queue(&text, self.image_caption.as_ref(), &matches)
             {
                 let queue = QueuedPrompt::new(&value, &self.conversation, text.into_owned(), end);
+                observed.saw_queue_match = true;
+                if !queue.fresh_since(dispatched_at) {
+                    continue;
+                }
                 if observed
                     .queue
                     .as_ref()
@@ -173,7 +188,8 @@ impl Baseline {
                 observed.turn = Some(Turn {
                     conversation: self.conversation.clone(),
                     id: turn_id?.to_owned(),
-                    input_sha256: crate::send_guard::key::input_digest(&text),
+                    text,
+                    end,
                 });
             }
         }

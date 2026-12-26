@@ -415,3 +415,6 @@ async fn a_later_identical_paste_cannot_lend_its_turn_to_the_lost_attempt() {
     );
     assert_eq!(attempt.input_calls(), (2, 2));
 }
+
+#[path = "ownership.rs"]
+mod ownership;
