@@ -244,9 +244,13 @@ pub(crate) fn view_for_record(record: &SessionRecord) -> Option<ClaudeAccountVie
 ///
 /// A directory frozen beside an applied binding is repaired by that relaunch,
 /// so refusing would strand the record: the relaunch is the only thing that
-/// clears the frozen directory. Every other state does refuse.
+/// clears the frozen directory. That reading belongs to the `failed` state
+/// alone. A session that cannot use an account at all keeps the same reason
+/// beside `unsupported`, and that state has always refused.
 pub(crate) fn state_blocks_relaunch(view: &ClaudeAccountView) -> bool {
-    view.state != "bound" && view.failure_reason.as_deref() != Some(RUNTIME_CONFIG_DIR_MISMATCH)
+    let repaired_by_relaunch = view.state == "failed"
+        && view.failure_reason.as_deref() == Some(RUNTIME_CONFIG_DIR_MISMATCH);
+    view.state != "bound" && !repaired_by_relaunch
 }
 
 /// Account directory for the record's current runtime, if it was bound to it.

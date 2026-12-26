@@ -349,6 +349,29 @@ fn resume_still_admits_a_record_frozen_beside_its_binding() {
     );
 }
 
+/// The tolerance belongs to the `failed` state alone. A session that cannot use
+/// an account at all keeps the mismatch reason beside `unsupported`, and that
+/// state was always refused: a conversation that ran on another endpoint must
+/// not be admitted onto the bound account by a directory a relaunch would
+/// repair.
+#[test]
+fn resume_refuses_an_unsupported_record_beside_the_directory_mismatch() {
+    let f = Fixture::new();
+    let path = f.record_path("source");
+    let mut value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    value["runtime"]["agent_profile_provider_config_dir"] =
+        json!(f.tmp.path().join("frozen-account"));
+    value["agent_args"] = json!([
+        "--settings",
+        r#"{"env":{"ANTHROPIC_BASE_URL":"https://gateway.invalid"}}"#
+    ]);
+    fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    assert_eq!(
+        f.run(&["--check-resume"]).stdout_json()["error"]["code"],
+        "resume-source-unknown"
+    );
+}
+
 #[test]
 fn start_creates_a_new_record_with_original_conversation_and_normal_context() {
     let f = Fixture::new();

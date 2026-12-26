@@ -13,8 +13,9 @@
 - The Claude account view no longer reports bound while the directory the
   runtime runs in differs from the bound account's directory; it reports the
   existing failed state with a runtime directory mismatch reason. Resume and
-  cross-host move admission accept that one reason, because the relaunch that
-  repairs the record is only reachable through them.
+  cross-host move admission accept that one reason in that failed state only,
+  because the relaunch that repairs the record is only reachable through them.
+  A session that cannot use an account at all keeps being refused.
 
 ### Why / context
 
