@@ -19,6 +19,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::error::HookError;
+use crate::git_layout::{GitLayout, git_layout};
+use crate::governed_commit::{governed_commit_arguments_valid, tool_arguments};
 use crate::model::{DecisionAction, NormalizedRequest, OperationEffectClass};
 use crate::policy_parity::{DshCapabilityGroup, DshTier};
 
@@ -463,7 +465,7 @@ fn evaluate_group(
             return scope_lock(request, run_child);
         }
         DshCapabilityGroup::CheckoutLeaseGuard => {
-            return checkout_lease(request, &invocations, effect, run_child);
+            return checkout_lease(request, &invocations, effect);
         }
         DshCapabilityGroup::McpSecretScan => {
             return mcp_secret_scan(request, raw, &invocations);
@@ -575,96 +577,6 @@ fn sanitize_companion_env(command: &mut Command, retained_names: &[&str]) {
     for (name, value) in retained {
         command.env(name, value);
     }
-}
-
-fn tool_arguments(raw: &[u8]) -> Option<serde_json::Map<String, Value>> {
-    serde_json::from_slice::<Value>(raw)
-        .ok()?
-        .get("tool")?
-        .get("arguments")?
-        .as_object()
-        .cloned()
-}
-
-fn bounded_governed_line(value: &Value, max_bytes: usize) -> bool {
-    value.as_str().is_some_and(|value| {
-        !value.is_empty()
-            && value == value.trim()
-            && !value
-                .bytes()
-                .any(|byte| matches!(byte, b'\0' | b'\n' | b'\r'))
-            && value.len() <= max_bytes
-    })
-}
-
-pub(crate) fn governed_commit_arguments_valid(raw: &[u8]) -> bool {
-    let Some(arguments) = tool_arguments(raw) else {
-        return false;
-    };
-    let expected_keys: &[&str] = if arguments.contains_key("scope") {
-        &["body_bullets", "expected_head", "scope", "subject", "type"]
-    } else {
-        &["body_bullets", "expected_head", "subject", "type"]
-    };
-    if arguments.len() != expected_keys.len()
-        || !expected_keys.iter().all(|key| arguments.contains_key(*key))
-    {
-        return false;
-    }
-    let valid_type = arguments
-        .get("type")
-        .and_then(Value::as_str)
-        .is_some_and(|value| {
-            matches!(
-                value,
-                "build"
-                    | "chore"
-                    | "ci"
-                    | "docs"
-                    | "feat"
-                    | "fix"
-                    | "perf"
-                    | "refactor"
-                    | "revert"
-                    | "style"
-                    | "test"
-            )
-        });
-    let valid_scope = arguments.get("scope").is_none_or(|value| {
-        value.as_str().is_some_and(|scope| {
-            !scope.is_empty()
-                && scope.len() <= 49
-                && scope.bytes().enumerate().all(|(index, byte)| {
-                    byte.is_ascii_lowercase()
-                        || byte.is_ascii_digit()
-                        || (index > 0 && matches!(byte, b'.' | b'_' | b'/' | b'-'))
-                })
-        })
-    });
-    let valid_bullets = arguments
-        .get("body_bullets")
-        .and_then(Value::as_array)
-        .is_some_and(|bullets| {
-            !bullets.is_empty()
-                && bullets.len() <= 20
-                && bullets
-                    .iter()
-                    .all(|bullet| bounded_governed_line(bullet, 500))
-        });
-    let valid_head = arguments
-        .get("expected_head")
-        .and_then(Value::as_str)
-        .is_some_and(|head| {
-            matches!(head.len(), 40 | 64)
-                && head
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        });
-    valid_type
-        && valid_scope
-        && bounded_governed_line(arguments.get("subject").unwrap_or(&Value::Null), 100)
-        && valid_bullets
-        && valid_head
 }
 
 fn prompt(raw: &[u8]) -> Option<String> {
@@ -5139,7 +5051,6 @@ fn checkout_lease(
     request: &NormalizedRequest,
     invocations: &[Invocation],
     effect: OperationEffectClass,
-    run_child: &mut dyn FnMut(Command) -> Result<Output, HookError>,
 ) -> Result<Outcome, HookError> {
     let group = DshCapabilityGroup::CheckoutLeaseGuard;
     if workspace_lease_v2_owns_checkouts() {
@@ -5168,7 +5079,7 @@ fn checkout_lease(
         return Ok(Outcome::block(group));
     }
     for layout in layouts {
-        let dirty = checkout_dirty(&layout, run_child)?;
+        let dirty = crate::git_inspection::checkout_dirty(&layout)?;
         if !admit_lease(
             &subject.agent_docs_state_home,
             &subject.session_id,
@@ -5208,54 +5119,6 @@ fn sole_git_recovery(invocations: &[Invocation]) -> bool {
             .words
             .iter()
             .any(|word| matches!(word.as_str(), "--continue" | "--skip"))
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct GitLayout {
-    pub(crate) root: PathBuf,
-    pub(crate) git_dir: PathBuf,
-    pub(crate) common_dir: PathBuf,
-}
-
-pub(crate) fn git_layout(start: &Path) -> Option<GitLayout> {
-    let start = if start.is_file() {
-        start.parent()?
-    } else {
-        start
-    };
-    let root = start.ancestors().find(|path| path.join(".git").exists())?;
-    let root = fs::canonicalize(root).ok()?;
-    let dot_git = root.join(".git");
-    let git_dir = if dot_git.is_dir() {
-        fs::canonicalize(dot_git).ok()?
-    } else {
-        let text = fs::read_to_string(dot_git).ok()?;
-        let value = text.strip_prefix("gitdir:")?.trim();
-        let path = PathBuf::from(value);
-        fs::canonicalize(if path.is_absolute() {
-            path
-        } else {
-            root.join(path)
-        })
-        .ok()?
-    };
-    let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
-        Ok(value) => {
-            let path = PathBuf::from(value.trim());
-            fs::canonicalize(if path.is_absolute() {
-                path
-            } else {
-                git_dir.join(path)
-            })
-            .ok()?
-        }
-        Err(_) => git_dir.clone(),
-    };
-    Some(GitLayout {
-        root,
-        git_dir,
-        common_dir,
-    })
 }
 
 fn default_branch(layout: &GitLayout) -> Option<String> {
@@ -5431,13 +5294,6 @@ fn current_branch(layout: &GitLayout) -> Option<String> {
         .strip_prefix("ref: refs/heads/")
         .filter(|branch| !branch.is_empty())
         .map(str::to_string)
-}
-
-pub(crate) fn checkout_dirty(
-    layout: &GitLayout,
-    _run_child: &mut dyn FnMut(Command) -> Result<Output, HookError>,
-) -> Result<bool, HookError> {
-    crate::git_inspection::checkout_dirty(layout)
 }
 
 fn trusted_git_command() -> Result<Command, HookError> {

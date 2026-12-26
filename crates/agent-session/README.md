@@ -46,6 +46,25 @@ server afterward. Every tmux invocation used a direct subprocess argv array.
 These probes cover startup and prompt transport argv behavior, not every
 provider flow or platform. No code change was needed for the tested minimum.
 
+## Live tmux probes
+
+From the repository root, use the probe helper for a disposable server.
+
+```bash
+python3 -I crates/agent-session/scripts/tmux_probe.py new-session -d ';' list-sessions
+python3 -I crates/agent-session/scripts/test_tmux_probe.py -v
+```
+
+Pass tmux subcommands directly. For multiple calls on one server, import
+`TmuxProbe` from `tmux_probe` in the scripts directory and use
+`with TmuxProbe() as probe:` followed by `probe.run(["new-session", "-d"])`
+and `probe.run(["list-sessions"])`. The helper clears inherited tmux routing,
+selects a fresh absolute socket with `-S` and reaps its own foreground server
+on context exit, including when a command fails. It accepts trusted tmux
+commands, which can execute arbitrary shell code. Use the helper for cleanup
+instead of issuing a separate server shutdown. Setting `TMUX_TMPDIR` alone
+can leave a client connected to the server in `TMUX`.
+
 ## Quick start
 
 Each group below lists common commands and links the document that owns their
@@ -236,34 +255,60 @@ the session records name. It never changes a provider file.
 - The role and the session id come from the session record that owns the
   conversation, including one that a clear replaced. For a deleted session they
   come from the history entry that names the exact conversation. A session whose
-  role is not on the list is skipped and not counted. A transcript with no owner
-  is counted as unowned and skipped. So is one with owners in different roles or
+  role is not on the list is skipped and not counted. One without a role is
+  skipped too, and `without_role` counts it. A transcript with no owner is
+  counted as unowned and skipped. So is one with owners in different roles or
   with several history entries, which `conflicting_transcripts` also counts.
 - `--since` is an inclusive UTC date. `--dry-run` counts rows and writes nothing.
 - The result counts rows as `written`, `skipped` (already in the archive) and
-  `unowned` for each role, harness and month. `unowned_transcripts` counts
+  `unowned` for each role, harness and month. `unowned` includes the prompts of
+  Claude Code versions of which no row is stored. `unowned_transcripts` counts
   files by conversation. The [source switches](../agent-memory/docs/specs/conversation-archive-v1.md#switches)
   apply, and rows of a disabled source are not counted.
+- `without_role` counts the transcripts and prompts of sessions whose record or
+  history entry has no role, in total and in `counts` by harness and month.
+  Nothing of them is stored. Such a session can be one that should be in the
+  archive, so read this count before an import. `old_version_prompts` counts
+  prompts of Claude Code versions before 2.1.250, which would not be stored with
+  a role either. A transcript counts in each month in which it has a turn, and
+  once in the total.
 - `answers_without_prompt` counts answers whose turn has no prompt. A command
   causes a few of them; many can mean that a provider changed its transcript
   format.
 - `unattributed` counts copied rows whose original session is unknown, and those
-  that a fork copied. Some forks of older Claude Code versions have no mark:
-  - 2.1.150 to 2.1.200 (May to July 2026): the copied rows are counted for both
-    transcripts and stored for none. If the parent transcript is gone, the copy
-    cannot be recognized. Its turns are stored as turns of the fork, and the
-    result does not show it.
-  - 2.1.250 to 2.1.333 (August to November 2026): a copied prompt without any answer before the first
-    own prompt is stored as a prompt of the fork. The
+  that a fork copied.
+- `claude` has the counts for each range of Claude Code versions, because older
+  versions do not mark the rows that a fork copies. A transcript belongs to the
+  range of its oldest row. Only sessions of archived roles count:
+  - `prompts` counts the prompts that are written or already in the archive.
+  - `skipped_prompts` counts the others by reason, in the whole transcript and
+    also before `--since`. The
     [spec](../agent-memory/docs/specs/conversation-archive-v1.md#copied-rows-after-a-resume-or-fork)
-    lists all cases.
-- Two kinds of Codex rollouts are not read, and the result does not count them:
-  archived threads in `archived_sessions/` and compressed `*.jsonl.zst` files.
-  [#5126](https://github.com/sympoies/nils-cli/issues/5126) tracks both.
+    explains each reason. No turn of a version before 2.1.250 is stored.
+- `same_text_same_time` and `same_text_other_time` count prompts and answers
+  that are not stored, because a session of another role has the same text. They
+  can be an unknown kind of copy, or a coincidence such as "yes". Read the counts
+  of a dry run first. `--include-repeated-text` then also stores those with
+  another time. Those with the same time have no option.
+- `missing_before_since` counts the rows from before `--since` that the archive
+  does not have. A later reconcile run would store them, so choose an earlier
+  date until this is 0.
+- Codex rollouts are read from `sessions/` and, for archived threads, from
+  `archived_sessions/`. A rollout that exists only as a compressed `*.jsonl.zst`
+  file is not read. `compressed_rollouts` counts these files on the host, and
+  [#5126](https://github.com/sympoies/nils-cli/issues/5126) tracks them.
 - A repeat writes only what is missing, so the command is safe during live
   capture. If a session record, a transcript or a month cannot be read or
   written, the rest is still imported and the command exits 1 with
   `archive-import-incomplete`. The error details hold the counts and `failures`.
+
+Store the old turns of a host in this order:
+
+1. Install the version and set `roles`. Leave `reconcile_minutes` unset.
+2. Run `archive import --dry-run` with an early date, and read the counts.
+3. When the counts are approved, run the same import without `--dry-run`, and
+   check the result.
+4. Set `reconcile_minutes = 15`.
 
 `archive reconcile` stores what live capture could not store. It first moves
 all spooled rows into the archive, and then adds missing turns from the
@@ -280,9 +325,12 @@ before the `archive import` of that host is approved and done.
   session stopped before that, the last text is stored with `incomplete: true`.
 - `--session` reads only the transcripts of one session. `--changed` skips
   transcripts that have not changed since the last run with this option, which
-  `unchanged` counts. The daemon uses it. It always reads two transcripts that
+  `unchanged` counts. The other counts, such as `without_role`, are only about
+  the transcripts that the run reads. The daemon uses `--changed`. It always reads two transcripts that
   hold the same rows without a mark, so that these rows stay unstored.
   `--session` does not read the other transcript and stores such rows.
+- A text of two roles stays held back in every run, once a run without
+  `--session` has read both conversations.
 - Only one run is active on a host. Another one exits 1 with
   `archive-reconcile-busy`. It is safe to stop a run: the next one completes it.
 - `spool` counts the rows that were stored and those that were kept, because

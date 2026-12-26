@@ -55,24 +55,36 @@ the contract below describes implemented behavior.
   receipt is `refused` with that code. Nothing was pasted, so the refusal is retryable: after it, a
   client may mint a new attempt ID for the same outbox item. The compaction signal is the status
   line of the visible pane, because the provider's native state does not report compaction; a pane
-  that cannot be read is treated as not compacting. Idle and busy-turn submissions do not wait.
+  that cannot be read is treated as not compacting. Idle and busy-turn submissions do not wait for
+  compaction.
+
+  A provider event that is still being written holds the ingress lock, and its writer needs the
+  session-record lock. When the admission before the paste finds one, the route releases the record
+  lock, waits 250 ms and repeats every check, including the launch id and the composer. That wait is
+  bounded at 5 seconds from the first such sighting. Past it the route answers HTTP 500
+  `send-provider-event-pending` and the keyed receipt is `refused` with that code: nothing was
+  pasted, so a client may mint a new attempt ID. The receipt outcome, not the HTTP status, proves
+  non-delivery. The admission that succeeds keeps the ingress lock across the paste and its Enter,
+  and nothing after the paste is retried or reported as unsent.
 
   A keyed attempt (`request_id`) runs this wait detached from the HTTP request, so a client may
-  disconnect at any time: the claimed attempt still reaches a terminal receipt. The first compaction
-  sighting records a durable waiting marker beside the claim; the daemon removes it under the
-  session-record lock immediately before the paste, so a marker without a result always means
-  nothing was pasted. While it exists, a lookup or a POST with the same key returns the non-terminal
+  disconnect at any time: the claimed attempt still reaches a terminal receipt. The first sighting
+  of compaction or of a pending provider event records a durable waiting marker beside the claim;
+  the daemon removes it under the session-record lock immediately before the paste, so a marker
+  without a result always means nothing was pasted. While it exists, a lookup or a POST with the same key returns the non-terminal
   receipt `outcome: "pending"` and never pastes again: a same-key POST answers HTTP 202 with
   `data.pending: true`, and a lookup answers HTTP 200 with `receipt.outcome: "pending"`. The
-  terminal results are `submitted` after exactly one paste, `refused` with
-  `claude-compaction-in-progress` once the 60-second bound passes, and `refused` with
+  terminal results include `submitted` after exactly one paste, `refused` with
+  `claude-compaction-in-progress` or `send-provider-event-pending` once its bound passes, `refused`
+  with the code of a check that fails on a later attempt, and `refused` with
   `prompt-attempt-abandoned` (HTTP 409) when the daemon restarts during the wait.
 
   The first keyed POST holds its HTTP response until the terminal result and answers `pending`
   only to a later same-key request; it keeps running if its client disconnects. A refusal at the
   bound returns after about 60 seconds. A prompt pasted just before the bound waits for the pane
   (up to 4 seconds) and its acknowledgement (up to 7 seconds), so the response can take about
-  71 seconds; a client deadline SHOULD be at least 80 seconds.
+  71 seconds, or 76 when a provider event is then pending; a client deadline SHOULD be at least
+  80 seconds.
   In every refusal nothing was pasted, so the client may mint a new attempt ID. A session holds at most 8 in-flight
   keyed attempts of any kind, not only compaction waits; beyond that a new keyed attempt is `refused` with `prompt-attempts-saturated`
   (HTTP 429). A client SHOULD poll the receipt lookup after a disconnect instead of resending, and

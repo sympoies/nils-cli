@@ -1,6 +1,6 @@
 use super::*;
 use crate::codex_app_server::prompt_submit::image_input;
-use crate::prompt_delivery::compaction;
+use crate::prompt_delivery::{compaction, provider_event};
 
 #[path = "interrupt.rs"]
 mod interrupt;
@@ -253,7 +253,7 @@ pub(super) async fn submit_claude_structured_prompt(
 }
 
 /// Like [`submit_claude_structured_prompt`]; a keyed attempt (`incarnation`,
-/// `request_id`) records its compaction wait durably.
+/// `request_id`) records its wait before the paste durably.
 pub(super) async fn submit_claude_structured_prompt_keyed(
     state: &Arc<ServeState>,
     record: &SessionRecord,
@@ -263,13 +263,15 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
     acknowledgement_wait: Duration,
     keyed: Option<(&str, &str)>,
 ) -> Response {
-    // A compacting session cannot accept input. Wait for it without holding the
-    // record lock; each attempt takes the lock only to check and paste. A keyed
-    // attempt records the wait durably and drops the record under the paste lock.
+    // A compacting session cannot accept input, and a pending provider event
+    // needs the record lock to finish. Wait for either without holding it; each
+    // attempt takes the lock to repeat every check and paste. A keyed attempt
+    // records the wait durably and drops the record under the paste lock.
     let marker = keyed.map(|(incarnation, request_id)| {
         prompt_receipts::waiting::Marker::new(&state.context, &record.id, incarnation, request_id)
     });
     let compaction_deadline = tokio::time::Instant::now() + compaction::queue_wait();
+    let mut provider_event_deadline = None;
     let delivery = loop {
         let context = state.context.clone();
         let id = record.id.clone();
@@ -308,10 +310,18 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
         .await
         {
             Ok(Ok(delivery)) => break delivery,
-            Ok(Err(err))
-                if compaction::is_in_progress(&err)
-                    && tokio::time::Instant::now() < compaction_deadline =>
-            {
+            Ok(Err(err)) => {
+                let now = tokio::time::Instant::now();
+                let deadline = if compaction::is_in_progress(&err) {
+                    compaction_deadline
+                } else if provider_event::is_pending_before_paste(&err) {
+                    *provider_event_deadline.get_or_insert(now + provider_event::QUEUE_WAIT)
+                } else {
+                    return prompt_receipts::direct_failure(err);
+                };
+                if now >= deadline {
+                    return prompt_receipts::direct_failure(err);
+                }
                 if let Some(marker) = &marker
                     && marker.begin().is_err()
                 {
@@ -319,7 +329,6 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
                 }
                 tokio::time::sleep(compaction::POLL_INTERVAL).await;
             }
-            Ok(Err(err)) => return prompt_receipts::direct_failure(err),
             Err(_) => return join_err(),
         }
     };

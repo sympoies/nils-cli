@@ -1,4 +1,5 @@
-//! A keyed attempt that waits, unpasted, for Claude compaction to end.
+//! A keyed attempt that waits, unpasted, for Claude compaction to end or for a
+//! pending provider event to be written.
 //!
 //! The wait runs detached from the HTTP request, so a client that disconnects
 //! cannot strand the claim. A durable marker beside the claim records that the
@@ -68,7 +69,7 @@ pub(super) fn active(context: &CliContext, receipt: &Receipt) -> bool {
     fs::symlink_metadata(marker_path(context, receipt)).is_ok()
 }
 
-/// The keyed attempt's marker, handed to the compaction wait.
+/// The keyed attempt's marker, handed to the wait before the paste.
 #[derive(Clone)]
 pub(in crate::serve) struct Marker {
     context: CliContext,
@@ -96,10 +97,10 @@ impl Marker {
         }
     }
 
-    /// Idempotent: every compaction sighting keeps the wait recorded.
+    /// Idempotent: every refused attempt keeps the wait recorded.
     pub(in crate::serve) fn begin(&self) -> io::Result<()> {
         let path = marker_path(&self.context, &self.receipt);
-        // Once the wait is recorded, later compaction polls must stay the
+        // Once the wait is recorded, later polls must stay the
         // cheap, failure-free no-ops the pre-atomic-publish create-once
         // guard provided. The receipt is boot-specific, so an existing
         // marker is this attempt's own recording; re-staging on every poll
