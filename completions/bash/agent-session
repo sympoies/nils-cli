@@ -877,13 +877,17 @@ _agent__session() {
             return 0
             ;;
         agent__session__archive__reconcile)
-            opts="-h --session --changed --format --state-dir --host --help"
+            opts="-h --session --changed --wait --format --state-dir --host --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --session)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --wait)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

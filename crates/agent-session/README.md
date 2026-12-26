@@ -340,20 +340,50 @@ before the `archive import` of that host is approved and done.
   only. Without `serve`, schedule the command yourself.
 - The last turn of a running session is added when it has its answer. If the
   session stopped before that, the last text is stored with `incomplete: true`.
-- `--session` reads only the transcripts of one session. `--changed` skips
-  transcripts that have not changed since the last run with this option, which
-  `unchanged` counts. The other counts, such as `without_role`, are only about
-  the transcripts that the run reads. The daemon uses `--changed`. It always reads two transcripts that
-  hold the same rows without a mark, so that these rows stay unstored.
-  `--session` does not read the other transcript and stores such rows.
+- `--session` reads only the transcripts of the conversations that one session
+  ran, also one that it resumed from another session. The turns of such a
+  conversation belong to the first session. An id that is not known exits 65
+  with `session-not-found`.
+- `--changed` skips transcripts that have not changed since the last run with
+  this option, which `unchanged` counts. The daemon uses it. The other counts,
+  such as `without_role`, are only about the transcripts that the run reads.
+- `--changed` always reads two transcripts that hold the same rows without a
+  mark, so that these rows stay unstored. `--session` does not read the other
+  transcript and stores such rows.
 - A text of two roles stays held back in every run, once a run without
   `--session` has read both conversations.
-- Only one run is active on a host. Another one exits 1 with
-  `archive-reconcile-busy`. It is safe to stop a run: the next one completes it.
+- Only one run is active on a host. Another one waits for `--wait` seconds
+  (default 0) and then exits 1 with `archive-reconcile-busy`. It is safe to stop
+  a run: the next one completes it.
 - `spool` counts the rows that were stored and those that were kept, because
   they are for a disabled source, changed meanwhile or cannot be read. Failures
   are reported as for import, with `archive-reconcile-incomplete`.
 - Rows for a closed month need `zstd` in the `PATH` of the daemon.
+
+The same run, for one session, comes before these changes of a session whose role
+is on the list: delete, archive, clear, account switch and `resume-move stop`,
+from the CLI and from `serve`. It is off unless `reconcile_minutes` is above 0,
+because it also stores the old turns of the session.
+
+- The change waits for the run at most five seconds and then continues in any
+  case. A client of `serve` needs a timeout that allows this.
+- To see whether a run failed, read the
+  [lifecycle journal](docs/runbooks/lifecycle-journal.md) with
+  `agent-session logs --lifecycle <session-id>`, also after a delete. The
+  `archive-reconcile` record has `archive-reconcile-failed` or
+  `archive-reconcile-timed-out` when the run did not complete. The command, or
+  the daemon log, has a warning with the same code. Run
+  `agent-session archive reconcile` to see what failed.
+- A delete keeps a private note in `archive-reconcile/deleted/` below the state
+  directory, also while `reconcile_minutes` is 0: the role, the session id and
+  the names of the conversations, but no message text. With it, a later import or
+  reconcile run still finds the owner of the transcripts. The
+  first run that stores everything removes the note. After 30 days a run removes
+  it in any case and reports a failure. While `reconcile_minutes` is 0,
+  `agent-session serve` removes such old notes at start and once a day, and its
+  log has `archive-delete-note-expired` with their number.
+- A queued account switch and a delete by cleanup have no run of their own. The
+  periodic run stores their turns.
 
 `archive close-month` compresses each month of this host that ended at least
 seven days ago. It removes the original only after the compressed file is

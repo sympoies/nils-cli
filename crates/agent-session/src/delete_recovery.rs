@@ -313,6 +313,8 @@ fn inventory_warning(inventory: &ProcessInventory) -> String {
 }
 
 pub(super) fn run_delete(context: &CliContext, args: cli::DeleteArgs) -> i32 {
+    let tmux = resolve_tmux_bin(args.tmux_bin.as_deref());
+    cli::archive::transition::before(context, &args.id, &tmux, "cli");
     if args.if_stopped || args.if_idle {
         return match crate::lifecycle::attempt(context, &args.id, "delete", || {
             if args.if_idle {
@@ -654,6 +656,7 @@ pub(super) fn prepare_session_close(
     tmux_bin: &Path,
     verify_timeout: Duration,
 ) -> Result<(), CliError> {
+    cli::archive::deleted::note(context, record);
     #[cfg(target_os = "macos")]
     macos_orphans::terminate(context, record)?;
     gracefully_shutdown_profiled_tmux_session(context, record, tmux_bin, verify_timeout).map_err(

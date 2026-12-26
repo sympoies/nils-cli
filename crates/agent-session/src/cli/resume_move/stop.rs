@@ -82,6 +82,7 @@ pub(super) fn stop(
     }
     let tmux = crate::resolve_tmux_bin(None);
     let expected = read_exact(context, id, incarnation)?;
+    crate::cli::archive::transition::before(context, id, &tmux, "cli");
     let expected_source = source_identity(&expected).map_err(|_| unknown("source-binding"))?;
     if std::env::var("AGENT_SESSION_ID").is_ok_and(|own| own == id) {
         return Err(busy("own-runtime"));

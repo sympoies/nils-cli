@@ -6267,14 +6267,14 @@ async fn session_account_handler_inner(
         )
         .await;
     }
-    let (context, account) = (state.context.clone(), body.account.clone());
-    let incarnation = expected_session_incarnation.to_string();
-    let launch_id = match tokio::task::spawn_blocking(move || {
-        let _journal_owner = crate::lifecycle::ServeGuard::enter("account-switch");
-        crate::session_account::codex_switch_precheck(&context, &record, &incarnation, &account)
-    })
-    .await
-    {
+    let expected_session_incarnation = expected_session_incarnation.to_string();
+    let prechecked = account_drain::precheck_codex(
+        &state,
+        record,
+        expected_session_incarnation,
+        body.account.clone(),
+    );
+    let launch_id = match prechecked.await {
         Ok(Ok(launch_id)) => launch_id,
         Ok(Err(err)) => return envelope_err(err),
         Err(_) => return join_err(),
@@ -7629,7 +7629,7 @@ async fn delete_handler_inner(
     let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     match tokio::task::spawn_blocking(move || {
         let _mutation = mutation;
-        let _journal_owner = crate::lifecycle::ServeGuard::enter("delete");
+        let _owner = crate::lifecycle::archived(&context, &delete_id, &tmux, "delete");
         crate::delete_session_guarding_children(
             &context,
             &machine,
@@ -7691,7 +7691,7 @@ async fn archive_handler_inner(
     let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     match tokio::task::spawn_blocking(move || {
         let _mutation = mutation;
-        let _journal_owner = crate::lifecycle::ServeGuard::enter("archive");
+        let _owner = crate::lifecycle::archived(&context, &id, &tmux, "archive");
         let children =
             crate::lineage::guard_children(&context, &machine, &id, body.orphan_children)?;
         let (archive, mut deleted) = archive_session_with_expected_incarnation(

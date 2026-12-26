@@ -51,7 +51,7 @@ impl Host {
         let mut turn = 0;
         for (index, (kind, value)) in lines.iter().enumerate() {
             let mut row = json!({
-                "uuid": format!("u-{index}"), "sessionId": id,
+                "uuid": format!("{id}-{index}"), "sessionId": id,
                 "timestamp": format!("2026-12-08T10:00:{index:02}.000Z"),
             });
             if *kind == "ask" {
@@ -118,7 +118,7 @@ impl Host {
         assert_eq!(output.code, 0, "{}", output.stderr_text());
     }
 
-    fn answers(&self) -> Vec<(String, bool)> {
+    pub(super) fn answers(&self) -> Vec<(String, bool)> {
         self.rows()
             .into_iter()
             .filter(|(_, row)| row["cls"] == "final")
@@ -182,6 +182,39 @@ fn reconcile_can_be_limited_to_one_session() {
     assert_eq!(report["written"], 5);
     let rows = host.rows();
     assert!(rows.iter().all(|(_, row)| row["session_id"] == "codex-one"));
+}
+
+/// The turns stay with the session that ran the conversation first, as in a run
+/// without `--session`.
+#[test]
+fn a_session_that_resumed_the_conversation_of_another_one_can_be_selected() {
+    let host = Host::new();
+    host.record("first", "claude", Some("builder"), "prov-a");
+    host.record("second", "claude", Some("builder"), "prov-a");
+    host.transcript("prov-a", &[("ask", "QUESTION"), ("say", "ANSWER")]);
+
+    let report = host.reconcile(&["--session", "second"]);
+    assert_eq!(report["written"], 2);
+    let rows = host.rows();
+    assert!(rows.iter().all(|(_, row)| row["session_id"] == "first"));
+    assert_eq!(host.reconcile(&[])["written"], 0);
+}
+
+#[test]
+fn an_unknown_session_is_refused() {
+    let host = Host::new();
+    let mut new = host.record("new", "claude", Some("builder"), "prov-new");
+    new.as_object_mut().unwrap().remove("provider_resume");
+    host.write_record(&new);
+    host.deleted("gone", Some("builder"), "prov-a", None);
+    host.transcript("prov-a", &[("ask", "QUESTION"), ("say", "ANSWER")]);
+
+    let output = host.run_with(&["reconcile", "--session", "absent"], &[]);
+    assert_eq!(output.code, 65);
+    assert_eq!(output.stdout_json()["error"]["code"], "session-not-found");
+
+    assert_eq!(host.reconcile(&["--session", "new"])["written"], 0);
+    assert_eq!(host.reconcile(&["--session", "gone"])["written"], 2);
 }
 
 #[cfg(target_os = "linux")]
