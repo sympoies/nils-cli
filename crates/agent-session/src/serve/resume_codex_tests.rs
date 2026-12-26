@@ -232,3 +232,30 @@ async fn create_routes_reject_null_account_key_conflicts() {
         }
     }
 }
+
+#[tokio::test]
+async fn unproven_codex_binding_preserves_recovery_advice_through_preflight_relay() {
+    let temp = tempfile::tempdir().unwrap();
+    let (state, _, tmux) = unbound_codex_fixture(temp.path());
+    let path = state.join("sessions/source/session.json");
+    let mut source: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    source["codex_account_binding"] = json!({
+        "schema_version":"agent-session.codex-account-binding.v1",
+        "selected_account":"original","revision":1,"state":"pending","updated_at":"2026-01-01T00:00:00Z"
+    });
+    fs::write(path, source.to_string()).unwrap();
+    let (_, response) = post(
+        router(crate::serve::tests::state(&state, Some(TOKEN), tmux)),
+        "/resume-preflight/v1",
+        Some(TOKEN),
+        json!({"agent":"codex","resume":ID,"account":"original"}),
+    )
+    .await;
+    let error = crate::coordination::resume_preflight::forward_refusal(&response["error"]).unwrap();
+    assert_eq!(error.code(), "resume-source-unknown");
+    assert!(
+        error.message().contains("resume <id>"),
+        "{}",
+        error.message()
+    );
+}

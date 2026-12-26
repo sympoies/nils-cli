@@ -167,13 +167,23 @@ fallback. A queued or failed Claude switch requires an explicit selection of the
 bound account to cancel it; otherwise admission returns
 `resume-account-transition-pending`. Read-only checks never settle an intent.
 
-Codex requires a retained source with a settled broker binding. Every matching
-source must agree on the original account, provider root and cwd; an unknown,
-unbound or pending account transition refuses. The selected account must still
-be listed by the Codex broker and the target Codex must advertise the ordinary
-app-server account capability. Checks probe that capability without preparing
-socket directories or resolving credentials. Start prepares the ordinary runtime
-and binds the same account; daemon creation waits for that binding before
+Codex requires proof that the broker binding was applied to the retained
+source runtime. When control disconnects, the binding becomes `pending` and
+live input stays blocked until the control rebinds. If the runtime exits
+before reconnecting, resume can use the saved proof only when its launch ID,
+account and binding revision still match and the runtime is proven stopped.
+Every matching source must agree on the original account, provider root and
+cwd. A queued, applying or failed switch still blocks resume.
+
+A pending binding without proof of prior application returns
+`resume-source-unknown` with reason `codex-binding-unproven`. An explicit
+`--account` cannot supply that proof. Use `agent-session resume <id>` with
+the existing managed session ID to reapply the account on a new runtime.
+
+The Codex broker must still list the selected account. The target Codex must
+advertise the ordinary app-server account capability. Checks probe it without
+preparing socket directories or resolving credentials. Start prepares the
+runtime and binds the same account. The daemon waits for that binding before
 delivering a deferred bootstrap prompt. Codex checks emit exactly the four
 required data fields below, with `agent` set to `codex`. Deleted Codex sources
 cannot establish original account authority from shared rollout history alone.
@@ -224,8 +234,8 @@ this supported rejection. `resume-account-transition-pending` requires an
 explicit bound-account selection or recovery of the existing account transition;
 Console preserves that code and its terminal pre-create details.
 
-For Console resume preflight refusals, `error.details.reason` is one of the
-following closed set when a transport or binding branch supplies it:
+For Console `resume-unsupported` preflight refusals, `error.details.reason`
+is one of the following when a transport or binding branch supplies it:
 `daemon-route-missing`, `daemon-answer-unreadable`, `preflight-schema-mismatch`,
 `preflight-binding-mismatch`, `relay-config-missing`, `relay-request-invalid`,
 `console-route-missing`, or `console-answer-invalid`. The public error code
