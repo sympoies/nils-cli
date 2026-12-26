@@ -4,7 +4,6 @@ use crate::codex_app_server::tests::resume_binding::{
 };
 use nils_test_support::{EnvGuard, GlobalStateLock, short_socket_path};
 use pretty_assertions::assert_eq;
-use std::os::unix::fs::PermissionsExt;
 
 const CLAUDE_RULE: &str = "────────────────────────────────";
 const DRAFT: &str = "synthetic human draft";
@@ -366,7 +365,7 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
             "#!/bin/sh\n[ \"$*\" = 'agents --json' ] || exit 42\nexec cat \"${0%/*}/claude-agents.json\"\n",
         )
         .unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+        nils_test_support::make_executable_and_warm(&bin);
         let status = if matches!(scenario, InitialPrompt::NeverIdle) {
             "busy"
         } else {
@@ -826,7 +825,7 @@ fn claude_stop_fixture(
         "#!/bin/sh\n[ \"$*\" = 'agents --json' ] || exit 42\nexec cat \"${0%/*}/claude-agents.json\"\n",
     )
     .unwrap();
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    nils_test_support::make_executable_and_warm(&bin);
     fs::write(
         tmp.path().join("claude-agents.json"),
         json!([{"sessionId": "old-conversation", "status": status}]).to_string(),
