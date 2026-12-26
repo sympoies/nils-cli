@@ -1556,7 +1556,11 @@ async fn new_conversation(
         // the option exchange reads the stream through a fresh reader.
         if !frames.bytes.is_empty() {
             let message = frames.receive(None).await?.message;
-            handle_provider_message(input, &message, Some(policy), capture).await?;
+            if state.abandons(&message, &[served]) {
+                state.handle_late_answer(&message, &[served]);
+            } else {
+                handle_provider_message(input, &message, Some(policy), capture).await?;
+            }
         }
         write_request(
             input,

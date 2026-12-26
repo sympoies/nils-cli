@@ -221,10 +221,16 @@ impl<'a> Login<'a> {
         // A new worker can discover workspace customizations added by
         // earlier turns. Repeat launch admission before closing the old one.
         config::verify(self.context, Path::new(self.cwd), self.home)?;
-        if !frames.bytes.is_empty() {
-            return Err(invalid_frame());
-        }
         let late = tokio::time::timeout(crate::agy::RELOAD_TIMEOUT, async {
+            // Only an abandoned clear can account for a partial frame here.
+            // Finish it within the reload budget before closing the worker.
+            if !frames.bytes.is_empty() {
+                let message = frames.receive(None).await?.message;
+                if !clear_state.abandons(&message, &[conversation]) {
+                    return Err(invalid_frame());
+                }
+                clear_state.handle_late_answer(&message, &[conversation]);
+            }
             let late = close(
                 input,
                 &mut frames.output,
