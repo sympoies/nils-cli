@@ -510,6 +510,20 @@ async fn write_request(
     .map_err(|_| provider_unavailable())
 }
 
+async fn write_close(
+    input: &mut (impl AsyncWrite + Unpin),
+    id: u64,
+    conversation: &str,
+) -> Result<(), CliError> {
+    write_request(
+        input,
+        id,
+        "session/close",
+        json!({"sessionId": conversation}),
+    )
+    .await
+}
+
 async fn request(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
@@ -1193,7 +1207,21 @@ pub(super) async fn drain(
                     &mut clear_state,
                 )
                 .await;
-                let _ = reply.send(result);
+                let switched = result
+                    .as_ref()
+                    .is_ok_and(|cleared| cleared.conversation_id != current_conversation);
+                if reply.send(result).is_ok() && switched {
+                    // The switch is confirmed. Do not wait for the old
+                    // worker: drain its updates and any close reply through
+                    // the same filter as a refused clear's late frames.
+                    let id = turns.close_request_id();
+                    clear_state.abandon(&[id], Some(&current_conversation));
+                    let _ = tokio::time::timeout(
+                        CONTROL_TIMEOUT,
+                        write_close(input, id, &current_conversation),
+                    )
+                    .await;
+                }
             }
         }
         // A flood of immediately-ready reads must still give the control
@@ -1296,6 +1324,14 @@ impl ClearState {
         if message.get("method").is_some() {
             // An update names a conversation already recorded, or none the
             // attempt could have created; there is nothing to learn.
+            return;
+        }
+        if let Some(id) = message["id"].as_u64()
+            && id >= CLEAR_REQUEST_CEILING
+        {
+            // Only best-effort close replies use the prompt sequence here.
+            // They never settle a session/new or name a new conversation.
+            self.stale_request_ids.retain(|stale| *stale != id);
             return;
         }
         if let Some(created) = message["result"]["sessionId"].as_str()

@@ -4,12 +4,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use jiff::Timestamp;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
 use super::{
     Capture, ClearState, FrameReader, Policy, handle_provider_message, invalid_frame, load,
-    provider_frame, provider_unavailable, write_request,
+    provider_frame, provider_unavailable, write_close,
 };
 use crate::agy::turn::OPEN_TOOL_LIMIT;
 use crate::agy::{account, config, old_worker::OldWorker};
@@ -271,8 +271,7 @@ async fn close(
     clear_state: &mut ClearState,
 ) -> Result<LateTools, CliError> {
     const REQUEST: u64 = 6;
-    let params = json!({"sessionId":conversation});
-    write_request(input, REQUEST, "session/close", params).await?;
+    write_close(input, REQUEST, conversation).await?;
     let mut late = LateTools::new();
     loop {
         let message = provider_frame(output).await?.message;
