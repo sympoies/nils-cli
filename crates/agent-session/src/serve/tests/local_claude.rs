@@ -11,6 +11,7 @@ fn local_claude_direct_saves_are_private_per_session() {
     let tmux = logging_tmux(root, &root.join("tmux.log"));
     let _env = fixture::install(&lock, root, &tmux);
     let st = state(root, Some(TOKEN), tmux.clone());
+    fixture::require_trusted_start(root);
     let start = |id| {
         fixture::start(&st.context, root, &tmux, id).unwrap();
         let record = load_session_record(&st.context, id).unwrap();
@@ -28,6 +29,7 @@ async fn local_claude_console_save_bypasses_default_account() {
         let tmux = logging_tmux(root, &root.join("tmux.log"));
         let _env = fixture::install(&lock, root, &tmux);
         let broker = claude_broker_fixture(&lock, root);
+        fixture::require_trusted_start(root);
         let account = broker.config_dir("alpha").join("settings.json");
         let other = broker.config_dir("beta").join("settings.json");
         fs::write(&other, "{}").unwrap();
@@ -98,4 +100,53 @@ async fn local_claude_refuses_an_explicit_account_before_materialization() {
     assert_eq!(body["error"]["code"], "local-claude-account-conflict");
     assert!(!broker.calls().contains("materialize"));
     assert!(!root.join("destination").exists());
+}
+
+#[test]
+fn local_claude_does_not_infer_folder_trust() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let tmux = logging_tmux(root, &root.join("tmux.log"));
+    let _env = fixture::install(&lock, root, &tmux);
+    let st = state(root, Some(TOKEN), tmux.clone());
+    let cwd = root.canonicalize().unwrap();
+    let source = root.join(".claude.json");
+    for id in ["missing", "invalid", "other", "linked"] {
+        match id {
+            "missing" => {}
+            "invalid" => fs::write(&source, "{").unwrap(),
+            "other" => fs::write(
+                &source,
+                json!({"projects":{
+                    (cwd.parent().unwrap().to_str().unwrap()):{"hasTrustDialogAccepted":true},
+                    (cwd.to_str().unwrap()):{"hasTrustDialogAccepted":"true"}
+                }})
+                .to_string(),
+            )
+            .unwrap(),
+            _ => {
+                let target = root.join("other.json");
+                fs::write(
+                    &target,
+                    json!({"projects":{
+                        (cwd.to_str().unwrap()):{"hasTrustDialogAccepted":true}
+                    }})
+                    .to_string(),
+                )
+                .unwrap();
+                fs::remove_file(&source).unwrap();
+                symlink(target, &source).unwrap();
+            }
+        }
+        fixture::start(&st.context, root, &tmux, id).unwrap();
+        let record = load_session_record(&st.context, id).unwrap();
+        let path = fixture::check(root, &record).join(".claude.json");
+        let seed: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            seed,
+            json!({"hasCompletedOnboarding":true,"hasSeenAutoDefaultNotice":true})
+        );
+        assert_eq!(fs::metadata(path).unwrap().mode() & 0o777, 0o600);
+    }
 }

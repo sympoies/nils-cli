@@ -252,7 +252,10 @@ mismatched nickname is `claude-account-broker-invalid-response`.
   skips default selection and uses [private session settings](../runbooks/session-lifecycle.md#local-claude-settings).
   An explicit account still goes through account validation. Combining a valid
   request with a custom endpoint returns `400 local-claude-account-conflict`
-  before materialization. Launch profiles retain their configured directory.
+  before materialization. Account switches on an isolated session return the
+  same error before queuing an intent or stopping the pane. The daemon also
+  refuses to apply an existing queued switch to an isolated session.
+  Launch profiles retain their configured directory.
 - For ordinary creates, an explicit `claude_account` wins; otherwise, when `list` advertises
   `current_default`, the daemon records that account as `default_at_launch`.
   Without a configured broker, a Claude session keeps the host login exactly as

@@ -95,3 +95,24 @@ fn local_claude_restart_refuses_a_linked_settings_file_before_stopping() {
         fixture::ORIGINAL
     );
 }
+
+#[test]
+fn local_claude_restart_rejects_linked_provider_state() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let context = context(root);
+    let tmux = fake_tmux(root);
+    let _env = fixture::install(&lock, root, &tmux);
+    fixture::start(&context, root, &tmux, ID).unwrap();
+    let record = load_session_record(&context, ID).unwrap();
+    let dir = fixture::check(root, &record);
+    let path = dir.join(".claude.json");
+    fs::write(root.join(".claude.json"), "{}").unwrap();
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(root.join(".claude.json"), &link).unwrap();
+    fs::rename(link, path).unwrap();
+    let error = restart(&context, &restart_args(&tmux, false, 30)).unwrap_err();
+    assert_eq!(error.code(), "local-claude-config-unavailable");
+    assert!(root.join("running").exists());
+}

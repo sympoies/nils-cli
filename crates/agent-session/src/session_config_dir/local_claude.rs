@@ -5,6 +5,7 @@ use crate::{
     runtime_extra_string, session_agent_profile, session_effective_uid,
     session_provider_config_dir,
 };
+use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -38,6 +39,68 @@ fn local(record: &SessionRecord) -> bool {
         && provider_facts::custom_claude_endpoint(&record.agent_args)
 }
 
+pub(crate) fn ensure_switch_allowed(record: &SessionRecord) -> Result<(), CliError> {
+    // The private root stays pinned even when the ambient endpoint changes.
+    if directory(record).is_some() || local(record) {
+        return Err(account_conflict());
+    }
+    Ok(())
+}
+
+fn trusted_folder(cwd: &str) -> Option<String> {
+    #[cfg(test)]
+    if nils_test_support::hermetic::is_ambient("HOME") {
+        return None;
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    if !home.is_absolute() {
+        return None;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(home.join(".claude.json"))
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file()
+        || meta.uid() != session_effective_uid()
+        || meta.nlink() != 1
+        || meta.mode() & 0o022 != 0
+    {
+        return None;
+    }
+    let source: Value = serde_json::from_reader(io::BufReader::new(file)).ok()?;
+    let folder = fs::canonicalize(cwd)
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()?;
+    source["projects"][&folder]["hasTrustDialogAccepted"]
+        .as_bool()?
+        .then_some(folder)
+}
+
+fn initial_state(cwd: &str) -> Value {
+    // Claude Code 2.1.354 prompts for onboarding and auto mode in a new
+    // config directory. Rebuild only the exact trust decision, never the
+    // source project object or any account data.
+    let mut state = json!({"hasCompletedOnboarding":true,"hasSeenAutoDefaultNotice":true});
+    if let Some(folder) = trusted_folder(cwd) {
+        state["projects"] = json!({(folder):{"hasTrustDialogAccepted":true}});
+    }
+    state
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|_| unavailable())
+}
+
 fn private_dir(path: &Path) -> Result<(), CliError> {
     let meta = fs::symlink_metadata(path).map_err(|_| unavailable())?;
     if !meta.is_dir() || meta.uid() != session_effective_uid() || meta.mode() & 0o777 != 0o700 {
@@ -67,13 +130,9 @@ pub(crate) fn prepare(context: &CliContext, record: &mut SessionRecord) -> Resul
         .mode(0o700)
         .create(&dir)
         .map_err(|_| unavailable())?;
-    fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(dir.join("settings.json"))
-        .and_then(|mut file| file.write_all(&settings))
-        .map_err(|_| unavailable())?;
+    write_private(&dir.join("settings.json"), &settings)?;
+    let state = initial_state(&record.cwd);
+    write_private(&dir.join(".claude.json"), state.to_string().as_bytes())?;
     runtime.extra.insert(
         KEY.into(),
         serde_json::json!(dir.to_str().ok_or_else(unavailable)?),
@@ -106,13 +165,15 @@ pub(crate) fn validate(state_dir: &Path, record: &SessionRecord) -> Result<(), C
     }
     private_dir(&parent)?;
     private_dir(&dir)?;
-    let file = fs::symlink_metadata(dir.join("settings.json")).map_err(|_| unavailable())?;
-    if !file.is_file()
-        || file.uid() != session_effective_uid()
-        || file.nlink() != 1
-        || file.mode() & 0o777 != 0o600
-    {
-        return Err(unavailable());
+    for name in ["settings.json", ".claude.json"] {
+        let file = fs::symlink_metadata(dir.join(name)).map_err(|_| unavailable())?;
+        if !file.is_file()
+            || file.uid() != session_effective_uid()
+            || file.nlink() != 1
+            || file.mode() & 0o777 != 0o600
+        {
+            return Err(unavailable());
+        }
     }
     Ok(())
 }

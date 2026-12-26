@@ -984,10 +984,18 @@ mode `0600` and starts with only the managed hooks from the configured
 The launcher passes the original inline settings, hooks, model and effort
 to Claude. It copies no credentials or settings from a login.
 
+The private `.claude.json` starts with onboarding and the auto-mode notice
+marked complete. The launcher carries over only an explicit trust decision
+for the exact canonical working directory from `$HOME/.claude.json`. It ignores
+missing, unreadable, malformed or linked state. Without that decision Claude
+asks whether to trust the folder. Startup returns `startup-trust-required`
+and removes the pane. Review the folder in ordinary Claude Code and retry
+only after accepting trust there.
+
 In-place resume and restart reuse this directory and the same conversation.
 An endpoint supplied only through the environment is read again at launch.
-Changing it does not move the conversation. A missing or unsafe directory or settings file stops
-the launch with `local-claude-config-unavailable`. Sessions started without
+Changing it does not move the conversation. A missing or unsafe directory,
+settings file or state file stops the launch with `local-claude-config-unavailable`. Sessions started without
 isolation continue running in their original location. Start a new session
 to use a custom endpoint if the original record has no private directory.
 The launcher does not move existing conversations or repair shared preferences.

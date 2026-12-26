@@ -27,6 +27,20 @@ pub(crate) fn args() -> Vec<String> {
     .to_vec()
 }
 
+pub(crate) fn require_trusted_start(root: &Path) {
+    let cwd = root.canonicalize().unwrap();
+    let source = json!({
+        "oauthAccount": {"accountUuid":"synthetic-secret"},
+        "primaryApiKey":"synthetic-secret",
+        "projects":{
+            (cwd.to_str().unwrap()):{"hasTrustDialogAccepted":true,"token":"synthetic-secret"},
+            "/unrelated":{"hasTrustDialogAccepted":true}
+        }
+    });
+    fs::write(root.join(".claude.json"), source.to_string()).unwrap();
+    fs::write(root.join("require-trust"), "").unwrap();
+}
+
 pub(crate) fn install(lock: &GlobalStateLock, root: &Path, tmux: &Path) -> Vec<EnvGuard> {
     let home = root.join(".claude");
     fs::create_dir(&home).unwrap();
@@ -43,6 +57,17 @@ case "$1" in
 esac
 dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 case "$dir" in "$HOME"/*) ;; *) exit 2 ;; esac
+if [ -f "$HOME/require-trust" ]; then
+  python3 - "$dir/.claude.json" <<'PYTHON' || exit 3
+import json, os, sys
+with open(sys.argv[1]) as state:
+    assert json.load(state) == {
+        "hasCompletedOnboarding": True,
+        "hasSeenAutoDefaultNotice": True,
+        "projects": {os.path.realpath(os.environ["HOME"]): {"hasTrustDialogAccepted": True}},
+    }
+PYTHON
+fi
 printf '%s\n' "$dir" > "$HOME/destination"
 printf '%s\n' "$@" > "$HOME/argv"
 if [ -f "$dir/settings.json" ]; then cat "$dir/settings.json" > "$HOME/previous"; fi
