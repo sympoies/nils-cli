@@ -507,3 +507,24 @@ fn alert_delivery_drops_a_superseded_unlocked_notification_snapshot() {
         }
     }
 }
+
+#[test]
+fn a_changed_result_is_a_new_message_to_the_owner() {
+    let record = with_owner(record());
+    let (_tmp, context) = failed(&record);
+    let mut incident = view(&context, &record).unwrap();
+    let mut keys = vec![notification_key(&incident, false)];
+    for result in ["recovery_deadline", "recheck_exhausted", "healthy"] {
+        incident.settle(PATH_CONTROLLER, result, "2030-01-01T00:20:00Z");
+        assert!(incident.recovery_notification.delivered_at.is_none());
+        incident.recovery_notification.delivered_at = Some("2030-01-01T00:21:00Z".into());
+        // The same result again keeps its receipt, so nothing is sent twice.
+        incident.settle(PATH_CONTROLLER, result, "2030-01-01T00:22:00Z");
+        assert!(incident.recovery_notification.delivered_at.is_some());
+        keys.push(notification_key(&incident, true));
+    }
+    let sent = keys.len();
+    keys.sort();
+    keys.dedup();
+    assert_eq!(keys.len(), sent, "{keys:?}");
+}

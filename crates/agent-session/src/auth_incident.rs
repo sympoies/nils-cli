@@ -16,6 +16,7 @@ mod failover_tests;
 pub(crate) mod recheck;
 pub(crate) mod recovery;
 pub(crate) mod runtime_fence;
+mod working_turn;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -104,7 +105,11 @@ impl AuthIncident {
     /// Record a final result with the fixed class of path that produced it, so
     /// a healthy model turn, an explicit same-account credential recheck and a
     /// controller path stay distinguishable.
+    /// A changed result owes the owner its own notification.
     fn settle(&mut self, path: &str, result: &str, at: &str) {
+        if self.recovery_result.as_deref() != Some(result) {
+            self.recovery_notification = Notification::default();
+        }
         self.recovery_path = Some(path.into());
         self.recovery_result = Some(result.into());
         self.recovery_observed_at = Some(at.into());
@@ -195,6 +200,15 @@ fn same_runtime(incident: &AuthIncident, record: &SessionRecord) -> bool {
         incident.runtime_incarnation == runtime.launch_id
             && incident.runtime_generation == runtime.generation
     })
+}
+
+/// Whether a turn that started at `at` began after the incident. A turn already
+/// in flight at the failure says nothing about the account's health.
+fn began_after(incident: &AuthIncident, at: &str) -> bool {
+    at.parse::<jiff::Timestamp>()
+        .ok()
+        .zip(incident.observed_at.parse::<jiff::Timestamp>().ok())
+        .is_some_and(|(started, observed)| started > observed)
 }
 
 fn runtime_matches(left: &SessionRecord, right: &SessionRecord) -> bool {
@@ -387,6 +401,7 @@ pub(crate) fn observe_activity(
     event: &TurnEvent,
     state: &crate::activity::TurnState,
 ) -> Result<(), CliError> {
+    working_turn::observe(context, record, event, state)?;
     let Some(last) = state.last_turn.as_ref() else {
         return Ok(());
     };
@@ -419,13 +434,7 @@ pub(crate) fn observe_activity(
         && event.source_kind == SourceKind::ProviderHook
         && last.outcome == "completed"
     {
-        recover_for_turn(
-            context,
-            record,
-            "healthy",
-            &last.completed_at,
-            last.started_at.as_deref(),
-        )
+        working_turn::completed(context, record, last)
     } else {
         Ok(())
     }
@@ -483,10 +492,12 @@ pub(crate) fn recover_for_turn(
         }
         .into();
         incident.settle(observed_path(result), result, at);
-        save(context, &current, &store)?;
-    } else if changed {
-        save(context, &current, &store)?;
+    } else if !changed {
+        return Ok(());
     }
+    save(context, &current, &store)?;
+    // The incident is settled either way; the daemon withdraws what is left.
+    let _ = alert_delivery::withdraw(context, &current.id, &store.incidents);
     Ok(())
 }
 
@@ -566,13 +577,7 @@ fn sample(
                 same_runtime(incident, record) && incident.status == "auth_failed"
             })
     {
-        recover_for_turn(
-            context,
-            record,
-            "healthy",
-            &last.completed_at,
-            last.started_at.as_deref(),
-        )?;
+        working_turn::completed(context, record, last)?;
     }
     if state.as_ref().is_some_and(|state| {
         state.source.kind == SourceKind::ProviderHook
@@ -665,6 +670,19 @@ fn sample(
     Ok(())
 }
 
+/// Each result is its own message, so a later one must not reuse the key.
+fn notification_key(incident: &AuthIncident, recovery: bool) -> String {
+    let id = &incident.incident_id;
+    if !recovery {
+        return format!("auth:{id}:observed");
+    }
+    let result = incident.recovery_result.as_deref().unwrap_or("unknown");
+    match &incident.failover {
+        Some(failover) => format!("auth:{}:{result}", key(id, failover.operation_id())),
+        None => format!("auth:{id}:recovery:{result}"),
+    }
+}
+
 /// Send a stable body/key through the existing authenticated mailbox. An
 /// unknown response keeps the exact same request for the next watchdog tick.
 fn send(
@@ -691,23 +709,12 @@ fn send(
     {
         return Err(unavailable());
     }
-    let mut idempotency_key = format!(
-        "auth:{}:{}",
-        incident.incident_id,
-        if recovery { "recovery" } else { "observed" }
-    );
     let result = if recovery {
         incident.recovery_result.as_deref().unwrap_or("unknown")
     } else {
         "authentication"
     };
-    if recovery && let Some(failover) = &incident.failover {
-        idempotency_key = format!(
-            "auth:{}:{}",
-            key(&incident.incident_id, failover.operation_id()),
-            result
-        );
-    }
+    let idempotency_key = notification_key(incident, recovery);
     let body = serde_json::json!({"kind":if recovery {"provider_auth_recovery_result"} else {"provider_auth_incident"}, "incident_id":incident.incident_id, "session_id":incident.session_id, "runtime_incarnation":incident.runtime_incarnation, "provider":incident.provider, "account_nickname":incident.account_nickname, "observed_at":if recovery {incident.recovery_observed_at.as_ref()} else {Some(&incident.observed_at)}, "source":incident.source, "confidence":incident.confidence, "result":result}).to_string();
     let local_digest = crate::coordination::request_digest(
         "message-send",
@@ -917,6 +924,7 @@ pub(crate) fn tick(
     auto_settle::tick(context, record, jiff::Timestamp::now().as_second())?;
     recovery::tick(context, record, tmux, jiff::Timestamp::now().as_second())?;
     failover::tick(context, record, tmux, jiff::Timestamp::now().as_second())?;
+    recovery::deadline::tick(context, record, jiff::Timestamp::now().as_second())?;
     let discovered = read(context, record)?;
     if !discovered.incidents.iter().any(|incident| {
         (!same_runtime(incident, record) && incident.status == "auth_failed")
@@ -959,6 +967,8 @@ pub(crate) fn tick(
         if serde_json::to_vec(&store).map_err(|_| error())? != before {
             save(context, &current, &store)?;
         }
+        // An unavailable alert store must not hold back the owner's messages.
+        let _ = alert_delivery::withdraw(context, &current.id, &store.incidents);
         Store {
             schema_version: SCHEMA.into(),
             incidents: store.incidents,

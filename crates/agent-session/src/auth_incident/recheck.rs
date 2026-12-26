@@ -67,16 +67,15 @@ pub(crate) fn adoption_required(
     ))
 }
 
-/// A recovery deferred on the idle guard has no deadline of its own, so a
-/// resident that never goes idle would refuse a same-account recheck forever.
-/// Only that state expires; every other active state is bounded by its own
-/// deadline or by the operation, and always blocks.
-const LEASE_SECONDS: i64 = 30 * 60;
-
+/// Whether the recovery controller owns the next effect on this runtime.
+/// Waiting for a broker capability owns nothing, and a recovery deferred on the
+/// idle guard gives way at its deadline: a resident that never goes idle would
+/// otherwise refuse a same-account recheck forever. Every other active state is
+/// bounded by its own deadline or by the operation, and always blocks.
 fn recovery_blocks_recheck(receipt: &recovery::Receipt, now: i64) -> bool {
     recovery::active(receipt)
-        && !(receipt.state == "deferred_until_idle"
-            && now >= receipt.started_at_epoch.saturating_add(LEASE_SECONDS))
+        && !recovery::waits_for_capability(receipt)
+        && !(receipt.state == "deferred_until_idle" && now >= receipt.deadline_epoch)
 }
 
 /// Incidents that currently fence input for this runtime: each clause mirrors
@@ -248,7 +247,6 @@ pub(crate) fn evaluate(
         }
         incident.status = "recovered".into();
         incident.settle(PATH_CREDENTIAL_RECHECK, "credentials_refreshed", &at);
-        incident.recovery_notification = Notification::default();
     }
     save(context, record, &store)?;
     Ok(Outcome::Released { last_published_at })
@@ -351,7 +349,6 @@ pub(crate) fn settle_codex(
         }
         incident.status = "recovered".into();
         incident.settle(PATH_CREDENTIAL_RECHECK, "credentials_refreshed", &at);
-        incident.recovery_notification = Notification::default();
         changed = true;
     }
     if changed {

@@ -28,6 +28,9 @@ pub(crate) struct Receipt {
     replayed: bool,
 }
 
+/// The incident result when the wait ended on a missing broker capability.
+const CAPABILITY_RESULT: &str = "blocked_capability_missing";
+
 impl Receipt {
     pub(super) fn retains_chain(&self) -> bool {
         self.in_flight()
@@ -184,7 +187,6 @@ pub(super) fn observe_result(
         if !recovery::restart_blocks_health(incident, record, started_at) {
             incident.status = "recovered".into();
             incident.settle(observed_path(result), result, at);
-            incident.recovery_notification = Notification::default();
         }
         changed = true;
     }
@@ -208,13 +210,20 @@ fn persist(
     if r.state == "blocked_no_credential" || r.state == "account_switched" {
         // A changed result gets its own stable outbox identity. The original
         // same-account result may already have been delivered.
-        if incident.recovery_result.as_deref() != Some(r.state.as_str()) {
-            incident.settle(
-                PATH_CONTROLLER,
-                &r.state,
-                &jiff::Timestamp::now().to_string(),
-            );
-            incident.recovery_notification = Notification::default();
+        let result = if r.state == "blocked_no_credential"
+            && incident
+                .same_account_recovery
+                .as_ref()
+                .is_some_and(recovery::capability_missing)
+        {
+            // Nobody knows whether a credential is missing: the broker could
+            // not say. That needs a broker update, not a new login.
+            CAPABILITY_RESULT
+        } else {
+            r.state.as_str()
+        };
+        if incident.recovery_result.as_deref() != Some(result) {
+            incident.settle(PATH_CONTROLLER, result, &jiff::Timestamp::now().to_string());
         }
         if r.state == "account_switched" {
             incident.status = "account_switched".into();
@@ -240,6 +249,14 @@ fn same_account_finished(incident: &AuthIncident, record: &SessionRecord, now: i
             .parse::<jiff::Timestamp>()
             .is_ok_and(|at| now >= at.as_second().saturating_add(120))
     }
+}
+
+/// Failover still owns this incident's result, or is about to.
+pub(super) fn pending(incident: &AuthIncident, record: &SessionRecord, now: i64) -> bool {
+    incident.failover.as_ref().map_or_else(
+        || same_account_finished(incident, record, now),
+        |r| r.in_flight() || r.state == credential_wait::STATE,
+    )
 }
 
 pub(crate) fn tick(
