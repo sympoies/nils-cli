@@ -696,14 +696,25 @@ fn assert_refusal(code: i32, terminal: &str, stderr: &str) {
 }
 
 /// Neither stream may carry the payload, in any of its shapes.
+///
+/// A failure names the stream and the position of the offending secret, but never
+/// the secret's value and never the captured stream itself. This assertion is the
+/// guard against a credential reaching a log, and a test log is public; echoing
+/// what it caught would write the leak it exists to prevent.
 fn assert_no_payload(terminal: &str, stderr: &str, secrets: &[&str]) {
     for (stream, text) in [("stdout", terminal), ("stderr", stderr)] {
-        for secret in secrets {
-            assert!(!text.contains(secret), "{stream} holds {secret}: {text}");
+        for (index, secret) in secrets.iter().enumerate() {
+            assert!(
+                !text.contains(secret),
+                "{stream} holds secret #{index} of {}; captured {} bytes, withheld",
+                secrets.len(),
+                text.len()
+            );
         }
         assert!(
             !text.contains("access_token"),
-            "{stream} holds the payload: {text}"
+            "{stream} holds the payload key; captured {} bytes, withheld",
+            text.len()
         );
     }
 }
