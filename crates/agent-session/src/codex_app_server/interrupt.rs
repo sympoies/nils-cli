@@ -70,11 +70,23 @@ enum Evidence {
 }
 
 impl Client<'_> {
-    pub(super) async fn dispatch(
-        &mut self,
-        thread_id: &str,
-        reply: &Reply,
-    ) -> Result<Outcome, Error> {
+    /// An error ends the control connection.
+    pub(super) async fn run(&mut self, command: ControlCommand) -> Result<(), String> {
+        match command {
+            ControlCommand::Interrupt {
+                thread_id,
+                response,
+            } => {
+                let result = self.dispatch(&thread_id, &response).await;
+                let _ = response.send(result);
+                Ok(())
+            }
+            ControlCommand::Shell(request) => self.shell(request).await,
+            _ => unreachable!("only interrupt and shell commands use this client"),
+        }
+    }
+
+    async fn dispatch(&mut self, thread_id: &str, reply: &Reply) -> Result<Outcome, Error> {
         if reply.is_closed() || thread_id != self.reducer.thread_id {
             return Err(Error::TargetChanged);
         }
@@ -215,7 +227,7 @@ impl Client<'_> {
         }
     }
 
-    fn next_id(&mut self) -> u64 {
+    pub(super) fn next_id(&mut self) -> u64 {
         *self.request_id = self.request_id.saturating_add(1);
         *self.request_id
     }

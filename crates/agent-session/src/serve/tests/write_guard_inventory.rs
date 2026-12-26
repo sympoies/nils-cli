@@ -22,6 +22,11 @@ const GUARDS: &[(&str, &str, usize)] = &[
         1,
     ),
     (
+        "prompt_receipts/codex_shell.rs",
+        include_str!("../prompt_receipts/codex_shell.rs"),
+        1,
+    ),
+    (
         "structured_prompt.rs",
         include_str!("../structured_prompt.rs"),
         2,

@@ -10,7 +10,7 @@ pub(super) fn routes() -> Router<Arc<ServeState>> {
         .route("/sessions/{id}/prompt", post(structured_prompt_handler))
         .route(
             "/sessions/{id}/shell/v1",
-            post(prompt_receipts::agy_shell::submit),
+            post(prompt_receipts::shell::submit),
         )
         .route("/sessions/{id}/interrupt", post(interrupt::handler))
         .route(
