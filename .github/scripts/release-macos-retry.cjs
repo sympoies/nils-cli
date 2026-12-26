@@ -47,7 +47,8 @@ async function reportAttempt(input) {
         } else {
           reason = 'acquisition deadline missed or start time unavailable. ' + recovery;
         }
-      } else if (result === 'cancelled' && await capacityMiss(input, job)) {
+      } else if (await capacityMiss(input, job)) {
+        // GitHub can report an unacquired job as abandoned in needs and cancelled in the jobs API.
         reason = 'no hosted runner available';
         if (number < builds.length && now() < deadline) {
           decision = 'retry';
@@ -73,10 +74,17 @@ async function reportAttempt(input) {
 async function waitForRunner(input) {
   const { deadline, core, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = input;
   if (!Number.isFinite(deadline)) throw new Error('Missing Mac acquisition deadline');
+  let failures = 0;
   // Sample once at expiry too. The runner can start between the final two
   // polls, and its API start time, not the observer's clock, decides admission.
   for (;;) {
-    const jobs = await currentJobs(input);
+    let jobs = [];
+    try {
+      jobs = await currentJobs(input);
+      failures = 0;
+    } catch (error) {
+      if (++failures >= 3) throw error;
+    }
     const attempts = jobs.filter(job => builds.includes(job.name));
     if (attempts.some(job => job.runner_id > 0 && Date.parse(job.started_at) < deadline)) return;
     // The reports own the final verdict, including failures and unused slots.

@@ -59,7 +59,8 @@ async function replay(results) {
     const index = records.length;
     const result = results[index];
     const name = jobs[id].match(/^    name: (.+)$/m)[1].replace('${{ matrix.target }}', 'aarch64-apple-darwin');
-    records.push({ ...job(index, result), name });
+    // An unacquired matrix job reports abandoned in needs but cancelled in the jobs API.
+    records.push({ ...job(index, result === 'abandoned' ? 'cancelled' : result), name });
     const decision = await reportAttempt({ ...input, number: index + 1, result });
     decisions.push(decision);
     if (decision !== 'retry') break;
@@ -68,10 +69,10 @@ async function replay(results) {
 }
 
 test('a hosted acquisition miss then success builds the Mac twice', async () => {
-  const { tries, report, publish } = await replay(['cancelled', 'success']);
+  const { tries, report, publish } = await replay(['abandoned', 'success']);
   assert.equal(tries, 2);
   assert.equal(publish, true);
-  assert.match(report, /1.*900s.*cancelled.*no hosted runner/i);
+  assert.match(report, /1.*900s.*abandoned.*no hosted runner/i);
   assert.match(report, /2.*303s.*success.*built/i);
 });
 
@@ -83,10 +84,10 @@ test('a first success stops after one build', async () => {
 });
 
 test('three misses exhaust capacity and give recovery instructions', async () => {
-  const { tries, report, publish } = await replay(['cancelled', 'cancelled', 'cancelled', 'success']);
+  const { tries, report, publish } = await replay(['abandoned', 'abandoned', 'abandoned', 'success']);
   assert.equal(tries, 3);
   assert.equal(publish, false);
-  assert.match(report, /3.*900s.*cancelled.*no hosted runner/i);
+  assert.match(report, /3.*900s.*abandoned.*no hosted runner/i);
   assert.match(report, /authorized.*existing tag/i);
 });
 
@@ -95,6 +96,16 @@ test('a real build failure ends the chain', async () => {
   assert.equal(tries, 1);
   assert.equal(publish, false);
   assert.match(report, /failure.*build/i);
+});
+
+test('a manual cancellation cannot authorize another build', async () => {
+  const input = fixture([job(0, 'cancelled')], [{ ...capacity, message: 'The operation was cancelled.' }]);
+  assert.equal(await reportAttempt({ ...input, number: 1, result: 'cancelled' }), 'stop');
+});
+
+test('a successful job record alone cannot authorize publication', async () => {
+  const input = fixture([job(0, 'success')]);
+  assert.equal(await reportAttempt({ ...input, number: 1, result: 'failure' }), 'stop');
 });
 
 test('only one confirmed hosted acquisition miss is retryable', async () => {
@@ -106,19 +117,18 @@ test('only one confirmed hosted acquisition miss is retryable', async () => {
     { conclusion: 'failure' }, { conclusion: 'timed_out' },
   ]) {
     const input = fixture([{ ...cancelled, ...patch }]);
-    assert.equal(await reportAttempt({ ...input, number: 1, result: 'cancelled' }), 'stop', JSON.stringify(patch));
+    assert.equal(await reportAttempt({ ...input, number: 1, result: 'abandoned' }), 'stop', JSON.stringify(patch));
   }
   for (const input of [
     fixture([]), fixture([cancelled, cancelled]), fixture([cancelled], []),
     fixture([cancelled], [{ ...capacity, annotation_level: 'notice' }]),
     fixture([cancelled], [{ ...capacity, message: missed.replace('hosted', 'self-hosted') }]),
-    fixture([cancelled], [{ ...capacity, message: 'The operation was cancelled.' }]),
     fixture([cancelled], [{ ...capacity, message: 'Due to capacity constraints, expect longer queues.' }]),
     fixture([cancelled], [{ ...capacity, message: missed + ' (unverified)' }]),
     { ...fixture([cancelled]), now: () => deadline },
     { ...fixture([cancelled]), github: { paginate() { throw new Error('unavailable'); } } },
   ]) {
-    assert.equal(await reportAttempt({ ...input, number: 1, result: 'cancelled' }), 'stop');
+    assert.equal(await reportAttempt({ ...input, number: 1, result: 'abandoned' }), 'stop');
   }
 });
 
@@ -127,8 +137,39 @@ test('publication refuses missing, failed and conflicting reports', async () => 
     ['retry', 'stop'], ['retry', 'retry', 'stop'], ['retry', '', 'built']]) {
     assert.equal(passes(decisions), false, decisions.join(':'));
   }
-  assert.equal((await replay(['cancelled', 'cancelled', 'success'])).publish, true);
-  assert.equal((await replay(['cancelled', 'failure', 'success'])).publish, false);
+  assert.equal((await replay(['abandoned', 'abandoned', 'success'])).publish, true);
+  assert.equal((await replay(['abandoned', 'failure', 'success'])).publish, false);
+});
+
+function watcher(reads, remaining = 10 * 60000) {
+  const input = fixture([]);
+  let time = deadline - remaining;
+  input.now = () => time;
+  input.sleep = async ms => { time += ms; };
+  input.github.paginate = async () => {
+    const jobs = reads.shift();
+    if (!jobs) throw new Error('502 Bad Gateway');
+    return jobs;
+  };
+  return input;
+}
+
+test('the watcher resets consecutive read errors after a successful poll', async () => {
+  const reads = [null, null, [], null, [job(0, 'success')]];
+  await assert.doesNotReject(waitForRunner(watcher(reads)));
+  assert.equal(reads.length, 0);
+});
+
+test('the watcher fails on the third consecutive read error', async () => {
+  const input = watcher([null, null, null, [job(0, 'success')]]);
+  await assert.rejects(waitForRunner(input), /502 Bad Gateway/);
+  assert.equal(input.now(), deadline - 8 * 60000);
+});
+
+test('read errors cannot extend the acquisition deadline', async () => {
+  const input = watcher([null, null, [job(0, 'success')]], 30000);
+  await assert.rejects(waitForRunner(input), /50 minutes/);
+  assert.equal(input.now(), deadline);
 });
 
 test('the watcher expires while queued and a late success cannot publish', async () => {
