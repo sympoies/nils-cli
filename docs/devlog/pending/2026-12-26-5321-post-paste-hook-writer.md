@@ -4,9 +4,10 @@
 ### Result
 
 - The post_paste hook-writer test now spawns its writer as a child of the test,
-  records whether the ingress fence was already held at its probe, fails when
-  the probe never happens or reports the fence free, and reaps the writer
-  before its temporary directory is dropped.
+  records whether the ingress fence was already held at its probe, keeps that
+  fence until the Enter has been sent, fails when the probe never happens or
+  reports the fence free, and reaps the writer before its temporary directory
+  is dropped.
 - Repeated tempdir probe runs leave nothing behind: 20 of 20 runs of the single
   test and 5 of 5 runs of the prompt_composer group.
 
@@ -33,6 +34,12 @@
 - Removing only the reap from the fixed fixture does not bring the leak back,
   because the marker is written before the writer blocks. Both halves of the
   change matter.
+- The writer holds the fence until the Enter is sent. Mutating the delivery to
+  drop its retained fence right after the paste, which is the defect an earlier
+  change fixed, fails the test on 5 of 5 runs with send-provider-event-pending
+  when the writer holds the fence, and passes 5 of 5 when it releases the fence
+  the moment it takes it. Holding is not what leaked: the write moved out of
+  the removal window, so the hold sits outside it.
 
 ### Links
 

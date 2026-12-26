@@ -135,6 +135,12 @@ else:
 # what keeps the wait from deadlocking the delivery it is waiting on.
 (root / 'hook-probed').write_text(outcome + '\n')
 fcntl.flock(ingress, fcntl.LOCK_SH)
+# Keep the fence until the Enter has been sent. Releasing it at once would let
+# a delivery that drops the fence right after the paste reach its Enter with
+# nothing holding it, which is the regression this test exists to catch.
+deadline = time.monotonic() + 2
+while not (root / 'entered').exists() and time.monotonic() < deadline:
+    time.sleep(0.005)
 ingress.close()
 "#,
     )
