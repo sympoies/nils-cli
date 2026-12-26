@@ -1639,11 +1639,10 @@ fn start_session_inner_unjournaled(
         }
     };
 
-    if let Err(err) = advance_owned_startup_stage(context, &mut created.record, "tmux") {
-        cleanup_created_record(context, &created);
-        return Err(err);
-    }
-    if let Err(err) = created.validate_session_storage() {
+    if let Err(err) = session_config_dir::local_claude::prepare(context, &mut created.record)
+        .and_then(|()| advance_owned_startup_stage(context, &mut created.record, "tmux"))
+        .and_then(|()| created.validate_session_storage())
+    {
         cleanup_created_record(context, &created);
         return Err(err);
     }

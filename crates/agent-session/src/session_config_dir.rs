@@ -2,6 +2,8 @@
 
 use super::*;
 
+pub(crate) mod local_claude;
+
 /// Provider config root the session's current runtime actually runs in.
 ///
 /// A directory recorded on the record is what the runtime runs in, and an
@@ -12,7 +14,9 @@ use super::*;
 /// disagrees with it until the relaunch repairs the record. Profile resume
 /// identity keeps using [`crate::session_provider_config_dir`] alone.
 pub(crate) fn effective(record: &SessionRecord) -> Option<PathBuf> {
-    session_provider_config_dir(record).or_else(|| claude_account::config_dir_for_runtime(record))
+    local_claude::directory(record)
+        .or_else(|| session_provider_config_dir(record))
+        .or_else(|| claude_account::config_dir_for_runtime(record))
 }
 
 /// Drops a launch-profile directory that an account import or a cross-host move

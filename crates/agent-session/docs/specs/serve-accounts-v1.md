@@ -185,8 +185,7 @@ they never adopt a later daemon environment. Explicit inline Claude settings
 and Codex configuration overrides remain available for older records. Settings
 files and wrapper-internal configuration are not inferred. Endpoint URLs,
 configuration paths, credentials and raw environment are not added to public
-views. This is display applicability; account binding and authentication
-behavior are unchanged.
+views. Direct authentication alone does not change the settings directory.
 
 ### Codex account broker
 
@@ -249,7 +248,12 @@ holding a regular, non-symlink `.credentials.json` owned by the same user.
 Otherwise it fails with `claude-account-dir-unsafe` and a safe `reason`. A
 mismatched nickname is `claude-account-broker-invalid-response`.
 
-- Create: an explicit `claude_account` wins; otherwise, when `list` advertises
+- A profile-free interactive Claude create with a custom `ANTHROPIC_BASE_URL`
+  skips default selection and uses [private session settings](../runbooks/session-lifecycle.md#local-claude-settings).
+  An explicit account still goes through account validation. Combining a valid
+  request with a custom endpoint returns `400 local-claude-account-conflict`
+  before materialization. Launch profiles retain their configured directory.
+- For ordinary creates, an explicit `claude_account` wins; otherwise, when `list` advertises
   `current_default`, the daemon records that account as `default_at_launch`.
   Without a configured broker, a Claude session keeps the host login exactly as
   before, and an explicit `claude_account` fails with

@@ -15,6 +15,9 @@ mod claude_exit_tests;
 #[path = "restart_fixture_tests.rs"]
 mod fixture_tests;
 
+#[path = "restart_local_claude_tests.rs"]
+mod local_claude;
+
 #[path = "restart_fixture.rs"]
 mod fixture;
 use fixture::fake_tmux;

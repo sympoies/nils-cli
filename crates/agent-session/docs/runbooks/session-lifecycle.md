@@ -974,6 +974,28 @@ cleanup so the failed create does not leave a silent live orphan.
 An unobservable or still-starting runtime is not proof of failure; reconcile
 that attempt before creating another session.
 
+## Local Claude settings
+
+A profile-free interactive Claude start with a custom `ANTHROPIC_BASE_URL`
+uses `<state-dir>/local-claude/<uuid>` as its own `CLAUDE_CONFIG_DIR`.
+Each start gets a new directory with mode `0700`. Its `settings.json` has
+mode `0600` and starts with only the managed hooks from the configured
+`agent-hook` policy, or an empty object when no policy is installed.
+The launcher passes the original inline settings, hooks, model and effort
+to Claude. It copies no credentials or settings from a login.
+
+In-place resume and restart reuse this directory and the same conversation.
+An endpoint supplied only through the environment is read again at launch.
+Changing it does not move the conversation. A missing or unsafe directory or settings file stops
+the launch with `local-claude-config-unavailable`. Sessions started without
+isolation continue running in their original location. Start a new session
+to use a custom endpoint if the original record has no private directory.
+The launcher does not move existing conversations or repair shared preferences.
+
+Claude keeps conversation history under this directory. Session deletion and
+temporary-directory cleanup leave it in place. Remove it manually only after
+retiring the session and deciding its history is no longer needed.
+
 ## Per-session temporary directory
 
 Every managed tmux session launches with its own mode-0700

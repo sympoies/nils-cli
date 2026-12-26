@@ -253,6 +253,13 @@ fn launch_env_cli_persists_projects_and_reapplies_on_resume() {
             .collect();
         assert_eq!(launches.len(), 2);
         for launch in launches {
+            if agent == "claude" {
+                let dir = record["runtime"]["local_claude_config_dir"]
+                    .as_str()
+                    .unwrap();
+                assert!(launch.contains(&format!("CLAUDE_CONFIG_DIR={dir}")));
+                assert!(!resume.stdout_text().contains(dir));
+            }
             assert!(
                 launch
                     .windows(2)
