@@ -643,7 +643,7 @@ jobs:
 
   macos_retry_plan2_p1:
     needs: [macos_retry_plan_p1, test_macos_partition_retry_p1]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan_p1.result == 'success' && (needs.test_macos_partition_retry_p1.result == 'failure' || needs.test_macos_partition_retry_p1.result == 'cancelled') }}
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan_p1.result == 'success' && (needs.test_macos_partition_retry_p1.result == 'failure' || needs.test_macos_partition_retry_p1.result == 'cancelled' || needs.test_macos_partition_retry_p1.result == 'abandoned') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -694,7 +694,7 @@ jobs:
 
   macos_retry_plan3_p1:
     needs: [macos_retry_plan2_p1, test_macos_partition_retry2_p1]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan2_p1.result == 'success' && (needs.test_macos_partition_retry2_p1.result == 'failure' || needs.test_macos_partition_retry2_p1.result == 'cancelled') }}
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan2_p1.result == 'success' && (needs.test_macos_partition_retry2_p1.result == 'failure' || needs.test_macos_partition_retry2_p1.result == 'cancelled' || needs.test_macos_partition_retry2_p1.result == 'abandoned') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -755,7 +755,7 @@ jobs:
 
   macos_retry_plan2_p2:
     needs: [macos_retry_plan_p2, test_macos_partition_retry_p2]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan_p2.result == 'success' && (needs.test_macos_partition_retry_p2.result == 'failure' || needs.test_macos_partition_retry_p2.result == 'cancelled') }}
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan_p2.result == 'success' && (needs.test_macos_partition_retry_p2.result == 'failure' || needs.test_macos_partition_retry_p2.result == 'cancelled' || needs.test_macos_partition_retry_p2.result == 'abandoned') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -786,7 +786,7 @@ jobs:
 
   macos_retry_plan3_p2:
     needs: [macos_retry_plan2_p2, test_macos_partition_retry2_p2]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan2_p2.result == 'success' && (needs.test_macos_partition_retry2_p2.result == 'failure' || needs.test_macos_partition_retry2_p2.result == 'cancelled') }}
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan2_p2.result == 'success' && (needs.test_macos_partition_retry2_p2.result == 'failure' || needs.test_macos_partition_retry2_p2.result == 'cancelled' || needs.test_macos_partition_retry2_p2.result == 'abandoned') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
