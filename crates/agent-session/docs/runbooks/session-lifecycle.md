@@ -454,6 +454,8 @@ agy starts a fresh conversation on the live ACP bridge connection (a second
   the same managed session through the upgraded installation first.
 - Claude requires a runtime-bound clear or resume hook receipt and an idle
   snapshot, and the matching `agent-hook` binary on the launch and resume PATH.
+- After a managed clear that timed out, `rebind` also keeps the
+  [continuity chain](../specs/coordination-federation-v1.md#owned-provider-lifecycle-continuity).
 - A conversation that another live managed session is bound to is refused with
   `conversation-live-elsewhere`. Stop that session first, or resume the previous
   conversation in the provider.

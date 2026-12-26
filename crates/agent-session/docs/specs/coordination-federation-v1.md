@@ -159,9 +159,20 @@ A Codex switch in the TUI adds the same link:
 - In tmux mode, when a prompt hook from the managed pane names another thread.
 
 Fresh records, provider imports, and adopted external conversations begin
-without links. Any other native provider observation of a new conversation, and
-an explicit `rebind`, does not mint continuity. A no-op resume adds nothing; a
-failed relaunch that restores the previous record also restores its prior chain.
+without links. Any other native provider observation of a new conversation does
+not mint continuity. A no-op resume adds nothing; a failed relaunch that
+restores the previous record also restores its prior chain.
+
+An explicit `rebind` to another conversation adds one `clear` link only when a
+clear receipt of the session proves that the switch came from a managed clear:
+
+- The receipt has `clear_submitted_at`, and its outcome is
+  `clear-submission-unknown` or `timed-out`.
+- Its `session_incarnation` is the current incarnation.
+- Its `old_provider_session_id` is the conversation that the record is bound to,
+  and the clear was submitted after the record was bound to it.
+
+Without this proof, `rebind` changes the binding and adds no link.
 
 `clear` means "same runtime, another conversation", from `/clear`, `/new`, or
 `/resume`; `restart` and `resume` preserve the conversation while replacing the
