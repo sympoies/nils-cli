@@ -210,12 +210,12 @@ async fn concurrent_slow_inventory_reads_share_one_spawn() {
     fs::write(
         &tmux,
         format!(
-            "#!/bin/sh\nprintf 'x\\n' >> '{}'\nsleep 0.35\ncase \"$1\" in\nlist-windows) printf 'hs-first|1\\nhs-second|1\\n' ;;\nlist-panes) printf 'hs-first|1|99|$1|100|%%1|123|0|0\\nhs-second|1|99|$2|100|%%2|124|0|0\\n' ;;\nesac\n",
+            "#!/bin/sh\n[ \"$1\" != warm ] || exit 0\nprintf 'x\\n' >> '{}'\nsleep 0.35\ncase \"$1\" in\nlist-windows) printf 'hs-first|1\\nhs-second|1\\n' ;;\nlist-panes) printf 'hs-first|1|99|$1|100|%%1|123|0|0\\nhs-second|1|99|$2|100|%%2|124|0|0\\n' ;;\nesac\n",
             calls.display()
         ),
     )
     .unwrap();
-    fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
+    nils_test_support::make_executable_and_warm(&tmux);
     let state = state(&context.state_dir, Some(TOKEN), tmux);
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..12 {
