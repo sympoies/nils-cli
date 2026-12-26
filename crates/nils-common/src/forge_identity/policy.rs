@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub enum Operation {
     ApiRead,
     ApiWrite,
+    CommentWrite,
     GitRead,
     GitPush,
     Commit,
@@ -329,6 +330,14 @@ impl Policy {
                 (None, Some(id), Some(slug)) if id > 0 && identifier(slug) => {}
                 _ => return Err(invalid()),
             }
+            if profile.operations.contains(&Operation::CommentWrite)
+                && !matches!(
+                    self.credentials.get(&profile.credential),
+                    Some(Credential::GithubApp(_))
+                )
+            {
+                return Err(invalid());
+            }
             // An App credential serves exactly its own App, and no operation it does not allow.
             if let Some(Credential::GithubApp(app)) = self.credentials.get(&profile.credential)
                 && (profile.expected_app_id != Some(app.app_id)
@@ -513,21 +522,17 @@ impl Policy {
         };
         (identity(&primary)? != identity(&selected)?).then_some(selected)
     }
-    pub fn resolve(
+    pub(super) fn resolve_profile(
         &self,
         principal: &str,
         target: &Target,
         managed_path: Option<&Path>,
-        operation: Operation,
-    ) -> Result<Selection> {
+    ) -> Result<(String, String)> {
         let entry = self
             .principals
             .get(principal)
             .ok_or(Error::new("identity_principal_unknown"))?;
         if target.repo.is_empty() {
-            if operation != Operation::ApiRead {
-                return Err(Error::new("identity_operation_denied"));
-            }
             let candidates: BTreeSet<_> = entry.profiles.iter().collect();
             if candidates.len() != 1 {
                 return Err(Error::with_detail(
@@ -564,20 +569,7 @@ impl Policy {
             if !host_declared {
                 return Err(Error::new("identity_repository_unknown"));
             }
-            let profile = self.profiles.get(&profile_id).unwrap().clone();
-            if !profile.operations.contains(&operation) {
-                return Err(Error::new("identity_operation_denied"));
-            }
-            self.check_credential_target(&profile, target)?;
-            return Ok(Selection {
-                principal: principal.to_string(),
-                target: target.clone(),
-                operation,
-                profile_id,
-                matched_rule: "principal-single-profile".to_string(),
-                profile,
-                session_binding: None,
-            });
+            return Ok((profile_id, "principal-single-profile".to_owned()));
         }
         let key = target.key();
         let rules: Vec<_> = self
@@ -643,6 +635,20 @@ impl Policy {
                 "principal-default".to_string(),
             )
         };
+        Ok((profile_id, matched_rule))
+    }
+
+    pub fn resolve(
+        &self,
+        principal: &str,
+        target: &Target,
+        managed_path: Option<&Path>,
+        operation: Operation,
+    ) -> Result<Selection> {
+        if target.repo.is_empty() && operation != Operation::ApiRead {
+            return Err(Error::new("identity_operation_denied"));
+        }
+        let (profile_id, matched_rule) = self.resolve_profile(principal, target, managed_path)?;
         let profile = self.profiles.get(&profile_id).unwrap().clone();
         // An App installation token is scoped to repositories, so an organization
         // target selects one only for reads: the organization is the owner the App

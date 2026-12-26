@@ -77,6 +77,7 @@ impl Fixture {
             r#"#!/bin/sh
 printf '%s|%s\n' "$GH_TOKEN" "$*" >> "$FIXTURE_DIR/gh-log"
 case "$*" in
+  "auth status --hostname github.com") printf 'Logged in to github.com account fixture-app[bot]\n' >&2 ;;
   *--paginate*) printf 'HTTP/2 200 OK\r\n\r\n{"repositories":[{"full_name":"sandbox/widget"}]}' ;;
   *apps/fixture-app*) printf '{"id":4242}' ;;
   *"viewer { login }"*) printf '{"data":{"viewer":{"login":"fixture-app[bot]"}}}' ;;
@@ -147,6 +148,17 @@ fn text(output: &Output) -> String {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     )
+}
+
+#[test]
+fn read_only_app_auth_status_uses_the_selected_host() {
+    let f = Fixture::new();
+    let out = f.run(&["auth", "status"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let envelope: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(envelope["data"]["user"], "fixture-app[bot]");
+    assert!(!text(&out).contains(TOKEN));
+    assert!(f.audit().contains("\"api_read\""));
 }
 
 #[test]
