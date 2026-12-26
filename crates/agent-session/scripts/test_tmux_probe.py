@@ -89,6 +89,25 @@ class ProbeTests(unittest.TestCase):
                 first.run(["list-sessions"])
             second.run(["new-session", "-d", "sleep 60"])
 
+    def test_interruption_before_socket_identity_reaps_probe(self):
+        probe = TmuxProbe()
+        is_socket = Path.is_socket
+        interrupted = False
+
+        def interrupt_at_bind(path):
+            nonlocal interrupted
+            ready = is_socket(path)
+            if ready and not interrupted:
+                interrupted = True
+                raise KeyboardInterrupt
+            return ready
+
+        with patch.object(Path, "is_socket", interrupt_at_bind):
+            with self.assertRaises(KeyboardInterrupt):
+                with probe:
+                    self.fail("startup should have been interrupted")
+        self.assertFalse(probe.socket.parent.exists())
+
     def test_failed_command_reaps_probe(self):
         with self.assertRaises(subprocess.CalledProcessError):
             with TmuxProbe() as probe:
