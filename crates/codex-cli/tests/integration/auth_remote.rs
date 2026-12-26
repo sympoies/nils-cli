@@ -745,8 +745,20 @@ fn run_on_terminal(
 /// The refusal is the guard, not some other failure: exit `64` is the usage
 /// exit this command returns for it, and stderr has to name the escape hatch so
 /// an operator who means the terminal knows what to pass.
+///
+/// This runs before `assert_no_payload`, so a regressed guard fails here first
+/// and this message is the one that reaches the log. It therefore withholds the
+/// captured stdout, which is where the payload goes, and reports only its length.
+/// stderr stays: it carries the refusal hint and no credential, so it is what
+/// makes a wrong exit code diagnosable.
 fn assert_refusal(code: i32, terminal: &str, stderr: &str) {
-    assert_eq!(code, 64, "terminal: {terminal}, stderr: {stderr}");
+    assert_eq!(
+        code,
+        64,
+        "expected the usage exit, got {code}; captured {} bytes of stdout, \
+         withheld; stderr: {stderr}",
+        terminal.len()
+    );
     assert!(
         stderr.contains("codex-remote-export:"),
         "stderr does not name the command: {stderr}"
@@ -857,11 +869,13 @@ fn auth_remote_export_allow_tty_prints_the_payload_to_a_terminal() {
     assert_eq!(code, 0, "stderr: {stderr}");
     assert!(
         terminal.contains(&token(PAYLOAD_ALPHA)),
-        "terminal: {terminal}"
+        "the payload is absent from the terminal; captured {} bytes, withheld",
+        terminal.len()
     );
     assert!(
         !terminal.contains("refresh_secret_value"),
-        "terminal: {terminal}"
+        "the terminal carries the refresh secret; captured {} bytes, withheld",
+        terminal.len()
     );
 }
 
@@ -893,5 +907,8 @@ fn auth_remote_export_refusal_precedes_refresh_and_changes_nothing() {
 
     assert_refusal(code, &terminal, &stderr);
     assert_no_payload(&terminal, &stderr, &[&token(PAYLOAD_ALPHA)]);
-    assert_eq!(fs::read(&path).expect("read secret"), before);
+    assert!(
+        fs::read(&path).expect("read secret") == before,
+        "the refused export rewrote the team secret"
+    );
 }
