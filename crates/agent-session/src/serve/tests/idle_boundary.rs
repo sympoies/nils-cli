@@ -38,6 +38,55 @@ fn host_load_budget(root: &Path) -> crate::send::test_budget::Fixture {
     crate::send::test_budget::Fixture::install(root, Duration::from_secs(120))
 }
 
+/// A list request answers before its observation batch finishes, and that batch
+/// is detached. Wait for its last write, not the first observable one, or it can
+/// still write into the fixture after the fixture is removed and leave the
+/// directory behind.
+///
+/// The bound clears `host_load_budget`, which raises the observation budget a
+/// batch may use to 120 s.
+async fn settle_observations(state: &ServeState) {
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while state.reply_observer.is_running() {
+        assert!(
+            Instant::now() < deadline,
+            "the observation batch outlived the test"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The fixture must not be removed while a detached observation batch can still
+/// write into it. A write that lands after the directory was listed but before
+/// the final `rmdir` makes the removal fail, and `TempDir` ignores that error, so
+/// the run leaves the directory behind.
+#[tokio::test]
+async fn idle_boundary_drops_its_fixture_only_after_the_batch_settles() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = temp.path();
+    let _budget = host_load_budget(root);
+    let (state, _launch, _lease, provider) = queue_fixture(root);
+    provider.busy.store(false, Ordering::SeqCst);
+    let observer = state.reply_observer.clone();
+    let app = router(state.clone());
+    let _ = boundary(&app).await;
+    // Slow the transport only now, so readiness above is unaffected but the batch
+    // started below is still running when the test returns.
+    fs::write(root.join("transport-delay-ms"), "250").unwrap();
+    // A changed turn makes the session due at once, so this list request starts a
+    // batch instead of returning without observing anything.
+    provider
+        .queue
+        .closed_idle_boundary_turn
+        .store(true, Ordering::SeqCst);
+    let _ = list(&app).await;
+    // The list answer arrives while the batch is still running. Dropping the
+    // fixture inside that window is what leaves a directory behind.
+    assert!(observer.is_running());
+    settle_observations(&state).await;
+    assert!(!observer.is_running());
+}
+
 async fn list(app: &Router) -> Vec<Value> {
     let (status, response) = call(app.clone(), bearer_get("/sessions")).await;
     assert_eq!(status, StatusCode::OK, "{response}");
@@ -112,7 +161,7 @@ async fn idle_boundary_concurrent_requests_replay_and_conflict() {
         .queue
         .confirm_idle_boundary_input
         .store(true, Ordering::SeqCst);
-    let app = router(state);
+    let app = router(state.clone());
     let boundary = boundary(&app).await;
     let one = request(&launch, "one", &boundary["token"]);
     let two = request(&launch, "two", &boundary["token"]);
@@ -151,6 +200,7 @@ async fn idle_boundary_concurrent_requests_replay_and_conflict() {
     assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
     assert_eq!(conflict["error"]["code"], "request-id-conflict");
     assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -158,7 +208,7 @@ async fn idle_boundary_rejects_an_intervening_turn_between_list_reads() {
     let temp = tempfile::TempDir::new().unwrap();
     let (state, launch, _lease, provider) = queue_fixture(temp.path());
     provider.busy.store(false, Ordering::SeqCst);
-    let app = router(state);
+    let app = router(state.clone());
     let before = boundary(&app).await;
 
     provider
@@ -179,6 +229,7 @@ async fn idle_boundary_rejects_an_intervening_turn_between_list_reads() {
             .unwrap()
     };
     assert!(generation(&after) > generation(&before));
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -202,6 +253,7 @@ async fn idle_boundary_rejects_a_replaced_incarnation() {
     let rebound = submit(&app, request(replacement, "rebound", &before["token"])).await;
     assert_refused(&rebound, "stale-idle-ready-boundary");
     assert_eq!(provider.mutations.load(Ordering::SeqCst), 0);
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -215,11 +267,12 @@ async fn idle_boundary_list_does_not_wait_on_a_slow_provider() {
         .queue
         .hold_idle_boundary_read
         .store(true, Ordering::SeqCst);
-    let app = router(state_for_list(
+    let listed = state_for_list(
         temp.path(),
         state.tmux_bin.clone(),
         &[ID, "ordinary-one", "ordinary-two"],
-    ));
+    );
+    let app = router(listed.clone());
     let initial = tokio::time::timeout(Duration::from_secs(1), list(&app))
         .await
         .expect("a slow provider must not hold the list");
@@ -258,13 +311,14 @@ async fn idle_boundary_list_does_not_wait_on_a_slow_provider() {
         .hold_idle_boundary_read
         .store(false, Ordering::SeqCst);
     let _ = boundary(&app).await;
+    settle_observations(&listed).await;
 }
 
 #[tokio::test]
 async fn idle_boundary_rejects_invalid_combinations_before_creating_a_claim() {
     let temp = tempfile::TempDir::new().unwrap();
     let (state, launch, _lease, provider) = native_fixture(temp.path());
-    let app = router(state);
+    let app = router(state.clone());
     let mut body = request(
         &launch,
         "invalid",
@@ -285,6 +339,7 @@ async fn idle_boundary_rejects_invalid_combinations_before_creating_a_claim() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{result}");
     assert_eq!(result["error"]["code"], "prompt-receipt-not-found");
     assert_eq!(provider.mutations.load(Ordering::SeqCst), 0);
+    settle_observations(&state).await;
 }
 
 const CLAUDE: &str = "claude-boundary-fixture";
@@ -434,6 +489,7 @@ async fn idle_boundary_claude_checks_the_real_composer_before_paste() {
         "inspect the workspace"
     );
     assert_eq!(fs::read_to_string(root.join("enter-count")).unwrap(), "1");
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -472,6 +528,8 @@ async fn idle_boundary_distinguishes_literal_paths_from_owner_commands() {
             assert_eq!(status, StatusCode::OK, "{response}");
             assert_eq!(&response["data"]["receipt"], expected);
         }
+
+        settle_observations(&state).await;
     }
 }
 
@@ -481,7 +539,7 @@ async fn idle_boundary_receipt_recovers_lost_acknowledgement_on_the_original_key
     let (state, launch, _lease, provider) = queue_fixture(temp.path());
     provider.busy.store(false, Ordering::SeqCst);
     provider.acknowledge.store(false, Ordering::SeqCst);
-    let app = router(state);
+    let app = router(state.clone());
     let available = boundary(&app).await;
     let body = request(&launch, "lost-ack", &available["token"]);
     let (_, response) = submit(&app, body.clone()).await;
@@ -497,6 +555,7 @@ async fn idle_boundary_receipt_recovers_lost_acknowledgement_on_the_original_key
     assert_eq!(recovered["delivery_kind"], "idle_boundary");
     assert_eq!(submit(&app, body).await.1["data"]["receipt"], recovered);
     assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -560,6 +619,7 @@ async fn idle_boundary_repair_refuses_late_terminal_ingress_before_paste() {
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .any(|call| call[0] == "paste-buffer" || call[0] == "send-keys")
     );
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -607,6 +667,7 @@ async fn idle_boundary_repair_admits_a_replaced_native_conversation() {
     let (status, response) = submit(&app, request(&launch, "after-new", &after["token"])).await;
     assert_eq!(status, StatusCode::OK, "{response}");
     assert_eq!(provider.mutations.load(Ordering::SeqCst), 2);
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -665,6 +726,7 @@ async fn idle_boundary_repair_keeps_a_spent_watermark_after_account_rebind() {
         .store(true, Ordering::SeqCst);
     assert_ne!(boundary(&app).await["token"], before["token"]);
     assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -686,6 +748,7 @@ async fn idle_boundary_claude_multiline_submits_intact_once() {
         "first line\nsecond line"
     );
     assert_eq!(fs::read_to_string(root.join("enter-count")).unwrap(), "1");
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -694,7 +757,7 @@ async fn idle_boundary_claude_multiline_unverified_never_submits() {
     let root = temp.path();
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     fs::write(root.join("omit-paste-row"), "").unwrap();
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
     let mut body = request(&launch, "unverified", &json!(available.token));
@@ -712,6 +775,7 @@ async fn idle_boundary_claude_multiline_unverified_never_submits() {
     assert_eq!(response, replay);
     assert!(!root.join("submitted").exists());
     assert!(!root.join("enter-count").exists());
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -720,7 +784,7 @@ async fn idle_boundary_claude_multiline_requires_bracketed_paste() {
     let root = temp.path();
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     fs::write(root.join("bracket-disabled"), "").unwrap();
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
     let mut body = request(&launch, "no-bracket", &json!(available.token));
@@ -740,6 +804,7 @@ async fn idle_boundary_claude_multiline_requires_bracketed_paste() {
     assert!(!root.join("submitted").exists());
     assert!(!root.join("enter-count").exists());
     assert_eq!(fs::read_to_string(root.join("composer")).unwrap(), "");
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -757,7 +822,7 @@ async fn idle_boundary_claude_multiline_rejects_stale_or_busy() {
             )
             .unwrap();
         }
-        let app = router(state);
+        let app = router(state.clone());
         let token = if busy {
             json!(available.token)
         } else {
@@ -771,6 +836,8 @@ async fn idle_boundary_claude_multiline_rejects_stale_or_busy() {
         assert!(!root.join("submitted").exists());
         assert!(!root.join("enter-count").exists());
         assert!(!root.join("buffer").exists());
+
+        settle_observations(&state).await;
     }
 }
 
@@ -780,7 +847,7 @@ async fn idle_boundary_claude_multiline_refuses_embedded_controls_before_paste()
     let root = temp.path();
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
     let mut body = request(&launch, "control", &json!(available.token));
     body["text"] = json!("first\u{1b}[201~\nsecond");
@@ -790,6 +857,7 @@ async fn idle_boundary_claude_multiline_refuses_embedded_controls_before_paste()
     assert!(!root.join("buffer").exists());
     assert!(!root.join("submitted").exists());
     assert!(!root.join("enter-count").exists());
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -800,7 +868,7 @@ async fn idle_boundary_claude_multiline_changed_first_row_is_never_submitted() {
     let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     fs::write(root.join("change-first-row"), "").unwrap();
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
     let mut body = request(&launch, "changed-row", &json!(available.token));
@@ -809,6 +877,7 @@ async fn idle_boundary_claude_multiline_changed_first_row_is_never_submitted() {
     assert_eq!(status, StatusCode::CONFLICT, "{response}");
     assert!(!root.join("submitted").exists());
     assert!(!root.join("enter-count").exists());
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -818,7 +887,7 @@ async fn idle_boundary_claude_multiline_seen_change_outlives_a_failed_last_read(
     let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     fs::write(root.join("change-first-row"), "").unwrap();
     fs::write(root.join("fail-joined-read"), "").unwrap();
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
@@ -828,6 +897,7 @@ async fn idle_boundary_claude_multiline_seen_change_outlives_a_failed_last_read(
     assert!(!root.join("enter-count").exists(), "{response}");
     assert!(!root.join("submitted").exists());
     assert_eq!(status, StatusCode::CONFLICT, "{response}");
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -837,7 +907,7 @@ async fn idle_boundary_claude_wrapped_line_seen_change_outlives_a_failed_last_re
     let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     fs::write(root.join("change-wrapped-row"), "").unwrap();
     fs::write(root.join("fail-joined-read"), "").unwrap();
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
@@ -847,6 +917,7 @@ async fn idle_boundary_claude_wrapped_line_seen_change_outlives_a_failed_last_re
     assert!(!root.join("enter-count").exists(), "{response}");
     assert!(!root.join("submitted").exists());
     assert_eq!(status, StatusCode::CONFLICT, "{response}");
+    settle_observations(&state).await;
 }
 
 async fn multiline_never_submits(flag: &str, key: &str, text: &str) -> Value {
@@ -854,7 +925,7 @@ async fn multiline_never_submits(flag: &str, key: &str, text: &str) -> Value {
     let root = temp.path();
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     if !flag.is_empty() {
         fs::write(root.join(flag), "").unwrap();
     }
@@ -865,6 +936,7 @@ async fn multiline_never_submits(flag: &str, key: &str, text: &str) -> Value {
     assert_eq!(status, StatusCode::CONFLICT, "{response}");
     assert!(!root.join("submitted").exists());
     assert!(!root.join("enter-count").exists());
+    settle_observations(&state).await;
     response
 }
 
@@ -898,7 +970,7 @@ async fn idle_boundary_claude_multiline_uncertain_paste_stays_unknown() {
     let _budget = host_load_budget(root);
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     fs::write(root.join("transport-failure"), "").unwrap();
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
     let mut body = request(&launch, "transport-unknown", &json!(available.token));
@@ -921,6 +993,7 @@ async fn idle_boundary_claude_multiline_uncertain_paste_stays_unknown() {
     assert_eq!(pastes, 1);
     assert!(!root.join("submitted").exists());
     assert!(!root.join("enter-count").exists());
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -929,7 +1002,7 @@ async fn idle_boundary_claude_multiline_soft_wrap_never_submits() {
     let root = temp.path();
     let (state, launch, record) = claude_fixture(root);
     let available = observe_claude(&state, &record).await;
-    let app = router(state);
+    let app = router(state.clone());
     fs::write(root.join("soft-wrap"), "").unwrap();
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
     let mut body = request(&launch, "soft-wrap", &json!(available.token));
@@ -938,6 +1011,7 @@ async fn idle_boundary_claude_multiline_soft_wrap_never_submits() {
     assert_eq!(status, StatusCode::CONFLICT, "{response}");
     assert!(!root.join("submitted").exists());
     assert!(!root.join("enter-count").exists());
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -962,6 +1036,7 @@ async fn claude_missing_completed_start_recovers_prior_boundary() {
     fs::write(&path, serde_json::to_vec(&prior).unwrap()).unwrap();
     let available = observe_claude(&state, &record).await;
     assert_ne!(available.token, prior["token"].as_str().unwrap());
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
@@ -1012,6 +1087,8 @@ async fn claude_prior_position_is_not_reused_for_known_or_open_start() {
             "stale-idle-ready-boundary",
             "completed={completed}"
         );
+
+        settle_observations(&state).await;
     }
 }
 
@@ -1065,7 +1142,7 @@ async fn replay_same_turn_after_settled_stop(more_work: bool) {
     }
     replay_hook(&state, &launch, "b-idle", "turn_completed");
     let hook = (!more_work).then(|| acknowledge_boundary_prompt(&state, temp.path(), &launch));
-    let app = router(state);
+    let app = router(state.clone());
     let uri = format!("/sessions/{CLAUDE}/prompt/v2");
     let result = call(
         app,
@@ -1084,6 +1161,7 @@ async fn replay_same_turn_after_settled_stop(more_work: bool) {
         hook.unwrap().await.unwrap();
         assert!(temp.path().join("submitted").exists());
     }
+    settle_observations(&state).await;
 }
 
 #[tokio::test]
