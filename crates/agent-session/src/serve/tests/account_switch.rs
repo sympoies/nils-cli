@@ -148,6 +148,116 @@ fn queued_claude_switch_without_publication_capability_applies_at_idle() {
     compatible_switch(true);
 }
 
+/// A conversation imported with `--resume <provider-session-id> --account`
+/// records the admitting account's directory beside the binding. A later
+/// switch must still reach the relaunch: the binding, not the directory frozen
+/// at import time, owns the provider config root of an account-bound session.
+/// The assertion reads the environment handed to the launch, not the record.
+#[test]
+fn imported_claude_session_switches_to_the_bound_account_directory() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, broker, record, _probe) = idle_account_fixture(&lock, tmp.path());
+    // The account-broker.v2 list is valid without optional capabilities.
+    let argv = json!([tmp.path().join("claude-broker")]).to_string();
+    let _compatible = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_ACCOUNT_BROKER", &argv);
+    // An idle switch restarts only once the turn state is settled, as the
+    // compatible-capability switch above.
+    crate::activity::ingest_event(
+        &st.context,
+        &record.id,
+        idle_account_event(&record, "start", "turn_started"),
+    )
+    .unwrap();
+    crate::activity::ingest_event(
+        &st.context,
+        &record.id,
+        idle_account_event(&record, "done", "turn_completed"),
+    )
+    .unwrap();
+    let admitting = broker.config_dir("alpha");
+    let mut imported = load_session_record(&st.context, &record.id).unwrap();
+    imported
+        .runtime
+        .as_mut()
+        .expect("fixture runtime")
+        .extra
+        .insert(
+            crate::AGENT_PROFILE_PROVIDER_CONFIG_DIR_RUNTIME_KEY.to_string(),
+            json!(admitting),
+        );
+    crate::write_session_record(&st.context, &imported).unwrap();
+    crate::session_account::switch(&st.context, &record.id, "beta", None, &st.tmux_bin)
+        .expect("switch to beta applies at idle");
+    let relaunched = fs::read_to_string(tmp.path().join("tmux.log"))
+        .unwrap()
+        .lines()
+        .rfind(|line| line.contains("new-session"))
+        .expect("the switch relaunched the pane")
+        .to_string();
+    let bound = format!("CLAUDE_CONFIG_DIR={}", broker.config_dir("beta").display());
+    assert!(relaunched.contains(&bound), "{relaunched}");
+    assert!(
+        !relaunched.contains(&format!("CLAUDE_CONFIG_DIR={}", admitting.display())),
+        "{relaunched}"
+    );
+    // The relaunch repairs the record: an account-bound session without a
+    // launch profile keeps no directory of its own beside the binding.
+    let resumed = load_session_record(&st.context, &record.id).unwrap();
+    assert!(
+        !resumed
+            .runtime
+            .as_ref()
+            .unwrap()
+            .extra
+            .contains_key(crate::AGENT_PROFILE_PROVIDER_CONFIG_DIR_RUNTIME_KEY),
+        "the relaunched record must not retain the admitting account directory"
+    );
+    // The conversation keeps resuming: the transcript readers follow the bound
+    // account's directory too.
+    assert_eq!(
+        crate::provider_prompt::history_root_for_record(&resumed),
+        Some(broker.config_dir("beta").join("projects"))
+    );
+}
+
+/// A binding names the account a session uses only while its runtime runs in
+/// the binding's directory. Reading a binding back as `bound` while the runtime
+/// is handed another directory would report an account the session is not using.
+#[test]
+fn claude_account_state_requires_the_bound_directory_at_the_current_runtime() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let broker = claude_broker_fixture(&lock, tmp.path());
+    let context = CliContext {
+        state_dir: tmp.path().into(),
+        host: None,
+    };
+    seed_bound_claude_session(tmp.path(), "unapplied", tmp.path(), "alpha");
+    let record_path = tmp.path().join("sessions/unapplied/session.json");
+    let mut value: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    let launch_id = value["runtime"]["launch_id"].as_str().unwrap().to_string();
+    value["claude_account_binding"]["config_dir"] = json!(broker.config_dir("alpha"));
+    value["claude_account_binding"]["applied_runtime_id"] = json!(launch_id);
+    fs::write(&record_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    fn state(id: &str, context: &CliContext) -> Value {
+        let record = load_session_record(context, id).unwrap();
+        serde_json::to_value(crate::claude_account::view_for_record(&record).unwrap()).unwrap()
+            ["state"]
+            .clone()
+    }
+
+    let applied = state("unapplied", &context);
+    assert_eq!(
+        applied,
+        json!("bound"),
+        "the applied binding is the positive control for this fixture"
+    );
+    value["claude_account_binding"]["applied_runtime_id"] = json!("stale-runtime");
+    fs::write(&record_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    assert_ne!(state("unapplied", &context), json!("bound"));
+}
+
 fn compatible_switch(queued: bool) {
     let lock = GlobalStateLock::new();
     let (tmp, _runtime) = short_runtime_tempdir(&lock);

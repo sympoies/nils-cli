@@ -207,12 +207,24 @@ pub(crate) fn view_for_record(record: &SessionRecord) -> Option<ClaudeAccountVie
             view.failure_reason = Some("binding_invalid".to_string());
         }
         Decoded::Valid(binding) => {
-            view.state = "bound";
             view.selected_account = Some(binding.selected_account);
             view.selection_source = binding.selection_source;
             view.revision = binding.revision;
             view.applied_runtime_id = binding.applied_runtime_id;
             view.unanswered_input = binding.unanswered_input;
+            // A binding names the account a session uses only while its
+            // runtime runs in the binding's directory. A record that still
+            // hands the runtime another directory reports the mismatch rather
+            // than naming an account the session is not using.
+            let bound_dir = binding.config_dir.as_deref().map(PathBuf::from);
+            view.state = if crate::session_effective_provider_config_dir(record) == bound_dir {
+                "bound"
+            } else {
+                "failed"
+            };
+            if view.state == "failed" {
+                view.failure_reason = Some("runtime_config_dir_mismatch".to_string());
+            }
         }
     }
     if let Some(next) = view.next.as_ref().filter(|next| next.state == "failed") {

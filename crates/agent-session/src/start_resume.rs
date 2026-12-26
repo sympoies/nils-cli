@@ -695,7 +695,14 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         source.updated_at = jiff::Timestamp::now().to_string();
         write_session_record(context, &source)?;
     }
-    args.initial_provider_config_dir = Some(prepared);
+    if args.agent == AgentKind::Codex {
+        args.initial_provider_config_dir = Some(prepared);
+    } else {
+        // The Claude account binding owns this directory from its first launch
+        // onward. Recording it in the launch-profile field would outlive an
+        // account switch and keep the runtime on the old account.
+        args.initial_claude_account_dir = Some(prepared);
+    }
     let initial_lineage = args
         .initial_lineage
         .take()
