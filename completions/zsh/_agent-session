@@ -1536,7 +1536,7 @@ _arguments "${_arguments_options[@]}" : \
 '--from-incarnation=[Exact runtime incarnation of the stopped source]:INCARNATION:_default' \
 '--to=[Exact id of the live successor session]:TO:_default' \
 '--to-incarnation=[Exact runtime incarnation of the successor]:INCARNATION:_default' \
-'--to-machine=[Successor machine. Only the local machine is supported]:TO_MACHINE:_default' \
+'--to-machine=[Successor machine, when it is not this one. The local daemon delivers]:TO_MACHINE:_default' \
 '--tmux-bin=[Override the tmux executable used to prove the source stopped]:PATH:_files' \
 '--format=[]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \

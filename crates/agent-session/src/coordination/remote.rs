@@ -358,6 +358,9 @@ mod reply_obligation;
 #[path = "remote_outbox_admission.rs"]
 mod outbox_admission;
 
+#[path = "remote_transfer.rs"]
+pub(in crate::coordination) mod transfer;
+
 #[path = "remote_journal_version.rs"]
 pub(super) mod journal_version;
 
@@ -1238,12 +1241,14 @@ pub(crate) fn auth_incident_receipt(
 
 #[cfg(test)]
 pub(crate) fn drain(context: &CliContext, config: &Config) -> Result<Option<i64>, CliError> {
-    drain_with_notice_state(context, config, &mut NoticeState::default())
+    let tmux = Path::new("tmux");
+    drain_with_notice_state(context, config, tmux, &mut NoticeState::default())
 }
 
 pub(crate) fn drain_with_notice_state(
     context: &CliContext,
     config: &Config,
+    tmux_bin: &Path,
     notices: &mut NoticeState,
 ) -> Result<Option<i64>, CliError> {
     let items = {
@@ -1280,6 +1285,8 @@ pub(crate) fn drain_with_notice_state(
                 "remote delivery expired without a confirmed receipt",
                 None,
             ))
+        } else if let Some(refused) = transfer::send_refusal(context, tmux_bin, &item.envelope) {
+            Err(refused)
         } else {
             outbox_delivery::relay_post(config, &item.envelope)
         };
@@ -1548,12 +1555,7 @@ fn receive_admitted(
     admission_millis: &dyn Fn() -> i64,
 ) -> Result<Value, CliError> {
     let now = now_epoch();
-    if envelope.schema_version
-        != envelope_version(
-            &envelope.from,
-            envelope.category.is_some() || envelope.forwarding.is_some(),
-            envelope.expect_label.is_some(),
-        )
+    if envelope.schema_version != transfer::expected_schema(&envelope)
         || envelope.expect_label.as_ref().is_some_and(|label| {
             !label.sendable(
                 matches!(envelope.from, Origin::Session(_)),

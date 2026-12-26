@@ -27,6 +27,7 @@ pub(in crate::coordination) fn relay_reason_code(code: &str) -> Option<&'static 
         "message-forward-invalid",
         "notification-policy-invalid",
         "send-label-mismatch",
+        "transfer-source-not-stopped",
     ]
     .into_iter()
     .find(|known| *known == code)
