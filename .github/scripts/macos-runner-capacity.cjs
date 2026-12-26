@@ -50,7 +50,7 @@ const POST_SETUP_STEPS = Object.freeze([
 const MERGE_GROUP_RETRIES = 3;
 const retryBudget = context => (context.eventName === 'merge_group' ? MERGE_GROUP_RETRIES : 1);
 const waveSuffix = wave => (wave === 0 ? '' : wave === 1 ? '_retry' : `_retry${wave}`);
-// The wave-1 plan keeps its original job name; later plans carry the wave number.
+// The wave-1 plan job has no wave number; later plans carry it.
 const planSuffix = wave => (wave > 1 ? String(wave) : '');
 
 function requiredMacosJob(job) {
@@ -191,26 +191,35 @@ async function reportMacosCapacity({ github, context, core, runner, partitions, 
   return failed.length === 0;
 }
 
-async function requireMacosValidation({ github, context, core, runner, needs, partitionsRequired }) {
-  if (!partitionsRequired || needs.test_macos_partition.result === 'success') return;
-
-  // Each plan certified, from the API, that the previous wave only missed capacity or hit an
-  // allowlisted set-up error, and scheduled the still-missing jobs. The last plan that ran owns
-  // the final wave; a plan that scheduled nothing means a real failure or an exhausted budget.
-  const planOf = wave => needs[`macos_retry_plan${planSuffix(wave)}`];
+// Each partition has its own chain of jobs in full-validation.yml, suffixed
+// `_p1` or `_p2`. Each plan certified, from the API, that the previous wave only
+// missed capacity or hit an allowlisted set-up error, and scheduled the missing
+// job. The last plan that ran owns the final wave; a plan that scheduled nothing
+// means a real failure or an exhausted budget.
+async function partitionPassed({ github, context, core, runner, needs, partition }) {
+  const need = name => needs[`${name}_p${partition}`];
+  if (need('test_macos_partition').result === 'success') return true;
+  const planOf = wave => need(`macos_retry_plan${planSuffix(wave)}`);
   let last = 0;
   while (last < retryBudget(context) && ![undefined, 'skipped'].includes(planOf(last + 1)?.result)) last += 1;
-  if (last === 0) throw new Error('Required macOS validation did not succeed');
+  if (last === 0) return false;
   const plan = planOf(last);
-  const suffix = planSuffix(last);
   const partitions = JSON.parse(plan.outputs.retry_partitions || '[]');
-  if (plan.result === 'success' && partitions.length > 0) {
-    const passed = await reportMacosCapacity({
-      github, context, core, runner, partitions, retriesUsed: last, allowRetry: false,
-    });
-    if (passed && needs[`test_macos_partition_retry${suffix}`].result === 'success') return;
+  if (plan.result !== 'success' || partitions.length === 0) return false;
+  const passed = await reportMacosCapacity({
+    github, context, core, runner, partitions, retriesUsed: last, allowRetry: false,
+  });
+  return passed && need(`test_macos_partition_retry${planSuffix(last)}`).result === 'success';
+}
+
+async function requireMacosValidation({ github, context, core, runner, needs, partitionsRequired }) {
+  if (!partitionsRequired) return;
+  // Judge both partitions before failing, so the summary names every miss.
+  const passed = [];
+  for (const partition of [1, 2]) {
+    passed.push(await partitionPassed({ github, context, core, runner, needs, partition }));
   }
-  throw new Error('Required macOS validation did not succeed');
+  if (passed.includes(false)) throw new Error('Required macOS validation did not succeed');
 }
 
 module.exports = { capacityReason, setupErrorReason, setupFailureSteps, reportMacosCapacity, requireMacosValidation };

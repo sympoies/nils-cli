@@ -407,7 +407,12 @@ jobs:
   # closed to pull requests. See docs/runbooks/delivery-and-releases.md.
   # Partition 1 also lints code merge groups. Retries reuse the same steps.
   # Prose-only groups still run the exact-commit gate on Linux.
-  test_macos_partition:
+  #
+  # Each partition has its own chain of plan and retry jobs (`_p1`, `_p2`), so a
+  # missed partition never waits for the other one to end. Only merge groups get
+  # waves 2 and 3: a capacity miss there ejects every queued pull request. Main
+  # and release tags keep one retry.
+  test_macos_partition_p1:
     if: ${{ !inputs.queue_docs_only && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     name: test_macos_partition (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && vars.NILS_MACOS_RUNNER || '"macos-15"') }}
@@ -415,7 +420,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2]
+        partition: [1]
     permissions:
       contents: read
       checks: write
@@ -569,10 +574,23 @@ jobs:
         if: always() && steps.seat_cache.outcome == 'success'
         run: python3 scripts/ci/macos-seat-cache.py trim
 
+  test_macos_partition_p2:
+    if: ${{ !inputs.queue_docs_only && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
+    name: test_macos_partition (${{ matrix.partition }}/2)
+    runs-on: ${{ fromJSON(matrix.partition == 2 && vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [2]
+    permissions:
+      contents: read
+      checks: write
+    steps: *macos_partition_steps
 
-  macos_retry_plan:
-    needs: [test_macos_partition, test, test_containment, cargo_deny, isolation_guard]
-    if: ${{ !cancelled() && !inputs.queue_docs_only && needs.test_macos_partition.result != 'success' }}
+  macos_retry_plan_p1:
+    needs: [test_macos_partition_p1, test, test_containment, cargo_deny, isolation_guard]
+    if: ${{ !cancelled() && !inputs.queue_docs_only && needs.test_macos_partition_p1.result != 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -581,7 +599,9 @@ jobs:
       contents: read
     outputs:
       retry_partitions: ${{ steps.plan.outputs.retry_partitions }}
-    steps:
+    env:
+      PARTITIONS: "[1]"
+    steps: &macos_retry_plan_steps
       - name: Checkout exact validated commit
         uses: actions/checkout@v7
         with:
@@ -598,7 +618,7 @@ jobs:
             const { reportMacosCapacity } = require('./.github/scripts/macos-runner-capacity.cjs');
             await reportMacosCapacity({
               github, context, core, runner: process.env.MACOS_RUNNER,
-              partitions: [1, 2],
+              partitions: JSON.parse(process.env.PARTITIONS),
               // Merge groups, main and stable release tags. No pull request,
               // pre-release tag or other ref gets a second pool.
               allowRetry: process.env.NON_MACOS_PASSED === 'true' &&
@@ -606,27 +626,24 @@ jobs:
                   /^refs\/tags\/v\d+\.\d+\.\d+$/.test(context.ref)),
             });
 
-  test_macos_partition_retry:
-    needs: macos_retry_plan
-    if: ${{ !cancelled() && needs.macos_retry_plan.result == 'success' && needs.macos_retry_plan.outputs.retry_partitions != '' && needs.macos_retry_plan.outputs.retry_partitions != '[]' && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
+  test_macos_partition_retry_p1:
+    needs: macos_retry_plan_p1
+    if: ${{ !cancelled() && needs.macos_retry_plan_p1.result == 'success' && needs.macos_retry_plan_p1.outputs.retry_partitions != '' && needs.macos_retry_plan_p1.outputs.retry_partitions != '[]' && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     name: test_macos_partition_retry (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && '"macos-15"' || vars.NILS_MACOS_RUNNER || '"macos-15"') }}
     timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
-        partition: ${{ fromJSON(needs.macos_retry_plan.outputs.retry_partitions) }}
+        partition: ${{ fromJSON(needs.macos_retry_plan_p1.outputs.retry_partitions) }}
     permissions:
       contents: read
       checks: write
     steps: *macos_partition_steps
 
-  # Merge-group only: a capacity miss ejects every queued pull request, so a
-  # still-missing job gets another wave after a short backoff. Main and release
-  # tags keep the one retry above.
-  macos_retry_plan2:
-    needs: [macos_retry_plan, test_macos_partition_retry]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan.result == 'success' && (needs.test_macos_partition_retry.result == 'failure' || needs.test_macos_partition_retry.result == 'cancelled') }}
+  macos_retry_plan2_p1:
+    needs: [macos_retry_plan_p1, test_macos_partition_retry_p1]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan_p1.result == 'success' && (needs.test_macos_partition_retry_p1.result == 'failure' || needs.test_macos_partition_retry_p1.result == 'cancelled') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -635,7 +652,10 @@ jobs:
       contents: read
     outputs:
       retry_partitions: ${{ steps.plan.outputs.retry_partitions }}
-    steps:
+    env:
+      PARTITIONS: ${{ needs.macos_retry_plan_p1.outputs.retry_partitions }}
+      RETRIES_USED: "1"
+    steps: &macos_later_plan_steps
       - name: Checkout exact validated commit
         uses: actions/checkout@v7
         with:
@@ -647,37 +667,34 @@ jobs:
         id: plan
         uses: actions/github-script@v9
         env:
-          RETRY_PARTITIONS: ${{ needs.macos_retry_plan.outputs.retry_partitions }}
           MACOS_RUNNER: ${{ vars.NILS_MACOS_RUNNER }}
         with:
           script: |
             const { reportMacosCapacity } = require('./.github/scripts/macos-runner-capacity.cjs');
             await reportMacosCapacity({
               github, context, core, runner: process.env.MACOS_RUNNER,
-              partitions: JSON.parse(process.env.RETRY_PARTITIONS || '[]'),
-              retriesUsed: 1,
+              partitions: JSON.parse(process.env.PARTITIONS || '[]'),
+              retriesUsed: Number(process.env.RETRIES_USED),
             });
 
-  test_macos_partition_retry2:
-    needs: macos_retry_plan2
-    if: ${{ !cancelled() && needs.macos_retry_plan2.result == 'success' && needs.macos_retry_plan2.outputs.retry_partitions != '' && needs.macos_retry_plan2.outputs.retry_partitions != '[]' }}
+  test_macos_partition_retry2_p1:
+    needs: macos_retry_plan2_p1
+    if: ${{ !cancelled() && needs.macos_retry_plan2_p1.result == 'success' && needs.macos_retry_plan2_p1.outputs.retry_partitions != '' && needs.macos_retry_plan2_p1.outputs.retry_partitions != '[]' }}
     name: test_macos_partition_retry2 (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && vars.NILS_MACOS_RUNNER || '"macos-15"') }}
     timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
-        partition: ${{ fromJSON(needs.macos_retry_plan2.outputs.retry_partitions) }}
+        partition: ${{ fromJSON(needs.macos_retry_plan2_p1.outputs.retry_partitions) }}
     permissions:
       contents: read
       checks: write
     steps: *macos_partition_steps
 
-  # Merge-group only: a capacity miss ejects every queued pull request, so a
-  # still-missing job gets another wave after a short backoff.
-  macos_retry_plan3:
-    needs: [macos_retry_plan2, test_macos_partition_retry2]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan2.result == 'success' && (needs.test_macos_partition_retry2.result == 'failure' || needs.test_macos_partition_retry2.result == 'cancelled') }}
+  macos_retry_plan3_p1:
+    needs: [macos_retry_plan2_p1, test_macos_partition_retry2_p1]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan2_p1.result == 'success' && (needs.test_macos_partition_retry2_p1.result == 'failure' || needs.test_macos_partition_retry2_p1.result == 'cancelled') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -686,46 +703,120 @@ jobs:
       contents: read
     outputs:
       retry_partitions: ${{ steps.plan.outputs.retry_partitions }}
-    steps:
-      - name: Checkout exact validated commit
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Back off before the next acquisition attempt
-        run: sleep 120
-      - name: Classify the retried macOS jobs and plan the next wave
-        id: plan
-        uses: actions/github-script@v9
-        env:
-          RETRY_PARTITIONS: ${{ needs.macos_retry_plan2.outputs.retry_partitions }}
-          MACOS_RUNNER: ${{ vars.NILS_MACOS_RUNNER }}
-        with:
-          script: |
-            const { reportMacosCapacity } = require('./.github/scripts/macos-runner-capacity.cjs');
-            await reportMacosCapacity({
-              github, context, core, runner: process.env.MACOS_RUNNER,
-              partitions: JSON.parse(process.env.RETRY_PARTITIONS || '[]'),
-              retriesUsed: 2,
-            });
+    env:
+      PARTITIONS: ${{ needs.macos_retry_plan2_p1.outputs.retry_partitions }}
+      RETRIES_USED: "2"
+    steps: *macos_later_plan_steps
 
-  test_macos_partition_retry3:
-    needs: macos_retry_plan3
-    if: ${{ !cancelled() && needs.macos_retry_plan3.result == 'success' && needs.macos_retry_plan3.outputs.retry_partitions != '' && needs.macos_retry_plan3.outputs.retry_partitions != '[]' }}
+  test_macos_partition_retry3_p1:
+    needs: macos_retry_plan3_p1
+    if: ${{ !cancelled() && needs.macos_retry_plan3_p1.result == 'success' && needs.macos_retry_plan3_p1.outputs.retry_partitions != '' && needs.macos_retry_plan3_p1.outputs.retry_partitions != '[]' }}
     name: test_macos_partition_retry3 (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && '"macos-15"' || vars.NILS_MACOS_RUNNER || '"macos-15"') }}
     timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
-        partition: ${{ fromJSON(needs.macos_retry_plan3.outputs.retry_partitions) }}
+        partition: ${{ fromJSON(needs.macos_retry_plan3_p1.outputs.retry_partitions) }}
+    permissions:
+      contents: read
+      checks: write
+    steps: *macos_partition_steps
+
+  macos_retry_plan_p2:
+    needs: [test_macos_partition_p2, test, test_containment, cargo_deny, isolation_guard]
+    if: ${{ !cancelled() && !inputs.queue_docs_only && needs.test_macos_partition_p2.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    outputs:
+      retry_partitions: ${{ steps.plan.outputs.retry_partitions }}
+    env:
+      PARTITIONS: "[2]"
+    steps: *macos_retry_plan_steps
+
+  test_macos_partition_retry_p2:
+    needs: macos_retry_plan_p2
+    if: ${{ !cancelled() && needs.macos_retry_plan_p2.result == 'success' && needs.macos_retry_plan_p2.outputs.retry_partitions != '' && needs.macos_retry_plan_p2.outputs.retry_partitions != '[]' && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
+    name: test_macos_partition_retry (${{ matrix.partition }}/2)
+    runs-on: ${{ fromJSON(matrix.partition == 2 && '"macos-15"' || vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: ${{ fromJSON(needs.macos_retry_plan_p2.outputs.retry_partitions) }}
+    permissions:
+      contents: read
+      checks: write
+    steps: *macos_partition_steps
+
+  macos_retry_plan2_p2:
+    needs: [macos_retry_plan_p2, test_macos_partition_retry_p2]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan_p2.result == 'success' && (needs.test_macos_partition_retry_p2.result == 'failure' || needs.test_macos_partition_retry_p2.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    outputs:
+      retry_partitions: ${{ steps.plan.outputs.retry_partitions }}
+    env:
+      PARTITIONS: ${{ needs.macos_retry_plan_p2.outputs.retry_partitions }}
+      RETRIES_USED: "1"
+    steps: *macos_later_plan_steps
+
+  test_macos_partition_retry2_p2:
+    needs: macos_retry_plan2_p2
+    if: ${{ !cancelled() && needs.macos_retry_plan2_p2.result == 'success' && needs.macos_retry_plan2_p2.outputs.retry_partitions != '' && needs.macos_retry_plan2_p2.outputs.retry_partitions != '[]' }}
+    name: test_macos_partition_retry2 (${{ matrix.partition }}/2)
+    runs-on: ${{ fromJSON(matrix.partition == 2 && vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: ${{ fromJSON(needs.macos_retry_plan2_p2.outputs.retry_partitions) }}
+    permissions:
+      contents: read
+      checks: write
+    steps: *macos_partition_steps
+
+  macos_retry_plan3_p2:
+    needs: [macos_retry_plan2_p2, test_macos_partition_retry2_p2]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.macos_retry_plan2_p2.result == 'success' && (needs.test_macos_partition_retry2_p2.result == 'failure' || needs.test_macos_partition_retry2_p2.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    outputs:
+      retry_partitions: ${{ steps.plan.outputs.retry_partitions }}
+    env:
+      PARTITIONS: ${{ needs.macos_retry_plan2_p2.outputs.retry_partitions }}
+      RETRIES_USED: "2"
+    steps: *macos_later_plan_steps
+
+  test_macos_partition_retry3_p2:
+    needs: macos_retry_plan3_p2
+    if: ${{ !cancelled() && needs.macos_retry_plan3_p2.result == 'success' && needs.macos_retry_plan3_p2.outputs.retry_partitions != '' && needs.macos_retry_plan3_p2.outputs.retry_partitions != '[]' }}
+    name: test_macos_partition_retry3 (${{ matrix.partition }}/2)
+    runs-on: ${{ fromJSON(matrix.partition == 2 && '"macos-15"' || vars.NILS_MACOS_RUNNER || '"macos-15"') }}
+    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: ${{ fromJSON(needs.macos_retry_plan3_p2.outputs.retry_partitions) }}
     permissions:
       contents: read
       checks: write
     steps: *macos_partition_steps
 
   macos_check:
-    needs: [test_macos_partition, macos_retry_plan, test_macos_partition_retry, macos_retry_plan2, test_macos_partition_retry2, macos_retry_plan3, test_macos_partition_retry3]
+    needs: [test_macos_partition_p1, macos_retry_plan_p1, test_macos_partition_retry_p1, macos_retry_plan2_p1, test_macos_partition_retry2_p1, macos_retry_plan3_p1, test_macos_partition_retry3_p1, test_macos_partition_p2, macos_retry_plan_p2, test_macos_partition_retry_p2, macos_retry_plan2_p2, test_macos_partition_retry2_p2, macos_retry_plan3_p2, test_macos_partition_retry3_p2]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
