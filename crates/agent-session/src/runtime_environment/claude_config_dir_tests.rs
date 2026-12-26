@@ -134,3 +134,108 @@ fn claude_pane_config_dir_comes_only_from_the_session_record() {
         );
     }
 }
+
+fn launched_config_dir(
+    agent: &str,
+    runtime_extra: Value,
+    record_extra: Value,
+    variable: &str,
+) -> Option<String> {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut runtime = json!({
+        "kind":"tmux", "tmux_session":"launch-dir-fixture", "generation":1,
+        "started_at":"2030-01-01T00:00:00Z", "launch_id":"first-runtime"
+    });
+    // `RuntimeInfo::extra` is flattened, so those keys sit beside the runtime
+    // fields instead of under an `extra` object.
+    for (key, value) in runtime_extra.as_object().expect("runtime extra object") {
+        runtime[key.as_str()] = value.clone();
+    }
+    let mut document = json!({
+        "schema_version":crate::SESSION_DOCUMENT_VERSION, "id":"launch-dir-fixture", "agent":agent,
+        "mode":"interactive", "cwd":"/workspace/project", "tmux_session":"launch-dir-fixture",
+        "created_at":"2030-01-01T00:00:00Z", "updated_at":"2030-01-01T00:00:00Z",
+        "runtime":runtime
+    });
+    for (key, value) in record_extra.as_object().expect("record extra object") {
+        document[key.as_str()] = value.clone();
+    }
+    let record: SessionRecord = serde_json::from_value(document).unwrap();
+    fs::create_dir_all(tmp.path().join("sessions").join(&record.id)).unwrap();
+    let mut command = Command::new("tmux");
+    crate::add_runtime_tmux_environment(&mut command, tmp.path(), &record).unwrap();
+    command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .find(|arg| arg.starts_with(&format!("{variable}=")))
+        .map(|arg| arg[format!("{variable}=").len()..].to_string())
+}
+
+/// A directory recorded on the record is what the pane runs in: a launch
+/// profile keeps the root it declared and a Codex session keeps its recorded
+/// root. Neither of these may move because an account binding exists.
+#[test]
+fn launch_config_dir_leaves_launch_profiles_and_codex_unchanged() {
+    let lock = GlobalStateLock::new();
+    let _clear: Vec<_> = provider_facts::CLAUDE_KEYS
+        .iter()
+        .map(|key| EnvGuard::remove(&lock, key))
+        .collect();
+    assert_eq!(
+        launched_config_dir(
+            "claude",
+            json!({
+                "agent_profile":"fixture-profile",
+                "agent_profile_provider_config_dir":"/accounts/fixture-profile",
+            }),
+            json!({}),
+            "CLAUDE_CONFIG_DIR",
+        )
+        .as_deref(),
+        Some("/accounts/fixture-profile")
+    );
+    assert_eq!(
+        launched_config_dir(
+            "codex",
+            json!({"agent_profile_provider_config_dir":"/accounts/fixture-codex"}),
+            json!({}),
+            "CODEX_HOME",
+        )
+        .as_deref(),
+        Some("/accounts/fixture-codex")
+    );
+}
+
+/// Creation refuses a launch profile beside a Claude account, but an account
+/// switch has no such check, so a profile can meet a binding after the fact.
+/// A profile that recorded no provider directory must still reach the bound
+/// account's directory: with no directory at all, the relaunched provider runs
+/// on the host login instead of on the account the record names.
+#[test]
+fn launch_config_dir_lets_a_directory_less_profile_follow_its_binding() {
+    let lock = GlobalStateLock::new();
+    let _clear: Vec<_> = provider_facts::CLAUDE_KEYS
+        .iter()
+        .map(|key| EnvGuard::remove(&lock, key))
+        .collect();
+    assert_eq!(
+        launched_config_dir(
+            "claude",
+            json!({"agent_profile":"fixture-profile"}),
+            json!({"claude_account_binding": {
+                "schema_version": "agent-session.claude-account-binding.v1",
+                "selected_account": "beta",
+                "selection_source": "explicit",
+                "revision": 1,
+                "state": "bound",
+                "applied_runtime_id": "first-runtime",
+                "config_dir": "/accounts/beta",
+                "unanswered_input": [],
+                "updated_at": "2030-01-01T00:00:00Z",
+            }}),
+            "CLAUDE_CONFIG_DIR",
+        )
+        .as_deref(),
+        Some("/accounts/beta")
+    );
+}

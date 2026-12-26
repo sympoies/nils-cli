@@ -263,6 +263,12 @@ pub struct StartArgs {
     #[arg(skip)]
     pub initial_provider_config_dir: Option<PathBuf>,
 
+    /// Internal: provider config root materialized for the initial Claude
+    /// account binding. The binding owns this directory for the life of the
+    /// session, so it never travels in the launch-profile field above.
+    #[arg(skip)]
+    pub initial_claude_account_dir: Option<PathBuf>,
+
     /// Internal: whether the selected profile has authoritative auto-resume usage.
     #[arg(skip)]
     pub initial_profile_auto_resume_supported: Option<bool>,
