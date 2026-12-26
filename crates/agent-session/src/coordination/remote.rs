@@ -355,6 +355,9 @@ struct Retained {
 #[path = "remote_reply_obligation.rs"]
 mod reply_obligation;
 
+#[path = "remote_outbox_admission.rs"]
+mod outbox_admission;
+
 #[path = "remote_journal_version.rs"]
 pub(super) mod journal_version;
 
@@ -1161,42 +1164,9 @@ where
     reply_obligation::recover(&mut registry_guard, &locked.registry)?;
     // Expired entries retain an explicit unknown result; bounded capacity rejects, never evicts live IDs.
     locked.registry.compact(now);
-    let destination = envelope.to.machine.clone();
-    let journal = &locked.registry;
-    let pending = journal.remote_outbox.len();
-    let pending_to_destination = journal
-        .remote_outbox
-        .iter()
-        .filter(|item| item.envelope.to.machine == destination)
-        .count();
-    let identities = pending + journal.retained.len();
-    let refusal = if pending_to_destination >= MAX_PENDING_PER_DESTINATION {
-        Some((
-            "local federation outbox has too many undelivered messages for this destination",
-            "federation-pending-destination",
-            pending_to_destination,
-            MAX_PENDING_PER_DESTINATION,
-        ))
-    } else if pending >= MAX_PENDING {
-        Some((
-            "local federation outbox has too many undelivered messages",
-            "federation-pending",
-            pending,
-            MAX_PENDING,
-        ))
-    } else if identities >= MAX_RETAINED_IDS {
-        Some((
-            "local federation outbox retained-ID limit reached",
-            "federation-retained-ids",
-            identities,
-            MAX_RETAINED_IDS,
-        ))
-    } else {
-        None
-    };
-    if let Some(refusal) = refusal {
-        return Err(journal.quota(refusal, &config.machine, &destination));
-    }
+    locked
+        .registry
+        .check_room(&config.machine, &envelope.to.machine)?;
     let reply_to = envelope.reply_to.clone();
     let item = Outbox {
         clears_reply_obligation,
@@ -1215,22 +1185,7 @@ where
     let outcome = projection(&item.identity());
     let id = item.envelope.message_id.clone();
     let body = item.envelope.body.clone();
-    locked.registry.remote_outbox.push(item);
-    let bytes = locked.encode()?;
-    let budget = MAX_JOURNAL_BYTES - JOURNAL_HEADROOM_BYTES;
-    if bytes.len() as u64 > budget {
-        locked.registry.remote_outbox.pop();
-        return Err(locked.registry.quota(
-            (
-                "local federation journal byte budget reached",
-                "federation-journal-bytes",
-                bytes.len(),
-                budget as usize,
-            ),
-            &config.machine,
-            &destination,
-        ));
-    }
+    let bytes = locked.push_bounded(item, &config.machine)?;
     authorize()?;
     locked.write(&bytes)?;
     if super::mailbox::record_reply(&mut registry_guard.registry, reply_to.as_deref(), now) {
