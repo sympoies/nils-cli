@@ -101,6 +101,44 @@ fn withheld_enter_clears_and_allows_next_guarded_send() {
     }
 }
 
+/// A loaded host can push one tmux call past its own timeout while the cleanup
+/// still has budget. That call must not decide that the paste stays: the
+/// round-trip measurement, each read of the first proof and a cursor key.
+#[test]
+fn one_timed_out_cleanup_call_leaves_no_draft() {
+    let mut drafts = Vec::new();
+    // Call 0 never comes. It is the control for call 1, which matters only
+    // when the cleanup needs more than its unmeasured minimum budget.
+    for call in 0..=7 {
+        let f = setup(&["lose-submit"]);
+        for (marker, value) in [
+            ("slow-cleanup-call", call),
+            (
+                "tmux-latency-after-paste-ms",
+                if call < 2 { 150 } else { 0 },
+            ),
+        ] {
+            fs::write(f.root().join(marker), value.to_string()).unwrap();
+        }
+        let out = send(&f, &"x".repeat(90), KEY);
+        let error = &out.stdout_json()["error"];
+        let details = &error["details"];
+        assert_eq!(details["pasted"], true, "call {call}: {error}");
+        assert_eq!(enter_count(&f), 0, "call {call}");
+        let composer = fs::read_to_string(f.root().join("composer")).unwrap();
+        assert_eq!(details["cleared"], composer.is_empty(), "call {call}");
+        if !composer.is_empty() {
+            drafts.push(format!("call {call}: {}", error["code"]));
+            continue;
+        }
+        let deletions = f.calls().into_iter().filter(|sent| {
+            sent[0] == "send-keys" && sent.last().is_some_and(|key| key == "BSpace")
+        });
+        assert_eq!(deletions.count(), 1, "call {call}");
+    }
+    assert_eq!(drafts, Vec::<String>::new());
+}
+
 fn check_cleanup(length: usize) {
     let f = setup(&["lose-submit"]);
     let out = send(&f, &"x".repeat(length), KEY);

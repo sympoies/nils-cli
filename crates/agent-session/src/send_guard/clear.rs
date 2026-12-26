@@ -78,15 +78,19 @@ impl Admission<'_> {
         let budget = if self.record.agent == "codex" && self.args.notice_envelope {
             // The wrapped notice proof needs multiple cursor observations.
             crate::send::guarded_hold_budget(self.record, true)
-        } else if self.record.agent == "claude"
-            && self.args.require_empty_composer
-            && !self.args.notice_envelope
-        {
+        } else if self.owns_claude_paste() {
             self.wrapped_cleanup_budget()
         } else {
             CLEAR_BUDGET
         };
         self.clear_pasted_until(text, observed_paste, Instant::now() + budget, removed)
+    }
+
+    /// Only a send admitted against an empty Claude composer owns its paste.
+    fn owns_claude_paste(&self) -> bool {
+        self.record.agent == "claude"
+            && self.args.require_empty_composer
+            && !self.args.notice_envelope
     }
 
     /// A wrapped Claude paste is deleted only after the exact-text proof that
@@ -102,7 +106,8 @@ impl Admission<'_> {
     }
 
     /// One tmux round trip measured now, independent of the send budget the
-    /// refusal may already have spent; `None` when the pane cannot answer.
+    /// refusal may already have spent; `None` when the pane cannot answer. One
+    /// call that timed out says nothing about the next, so it is read twice.
     pub(super) fn cleanup_round_trip(&self) -> Option<Duration> {
         let probe = Admission {
             stopped_idle: &Default::default(),
@@ -113,10 +118,12 @@ impl Admission<'_> {
             tmux_bin: self.tmux_bin,
             verify_composer: self.verify_composer,
         };
-        let started = Instant::now();
-        // The cleanup identity check reads its three values in one tmux call.
-        probe.identity("cleanup").ok()?;
-        Some(started.elapsed())
+        (0..2).find_map(|_| {
+            let started = Instant::now();
+            // The cleanup identity check reads its three values in one tmux call.
+            probe.identity("cleanup").ok()?;
+            Some(started.elapsed())
+        })
     }
 
     /// Run one cleanup against an explicit hold deadline, so tests can pin the
@@ -139,24 +146,42 @@ impl Admission<'_> {
             tmux_bin: self.tmux_bin,
             verify_composer: self.verify_composer,
         };
-        cleanup
-            .clear(text, observed_paste, false, removed)
-            .map_or((None, false), |(input, restored)| (Some(input), restored))
+        let mut deleting = false;
+        loop {
+            if let Some((input, restored)) =
+                cleanup.clear(text, observed_paste, false, removed, &mut deleting)
+            {
+                return (Some(input), restored);
+            }
+            // One slow tmux call can outlast its own timeout while the budget
+            // is almost untouched. Until the delete key is sent, an attempt
+            // only reads and moves the cursor, and the next one proves the
+            // text again from the start. A sent delete key is never repeated.
+            if deleting
+                || !self.owns_claude_paste()
+                || deadline.saturating_duration_since(Instant::now()) <= CLEAR_POLL
+            {
+                return (None, false);
+            }
+            thread::sleep(CLEAR_POLL);
+        }
     }
 
     /// Preserve the shared cleanup keys but never remove a prefix or accept
     /// whitespace-normalized ownership for a saved owner draft.
     pub(super) fn clear_saved_draft(&self, text: &str) -> bool {
-        self.clear(text, false, true, &mut false)
+        self.clear(text, false, true, &mut false, &mut false)
             .is_some_and(|(remaining, cleared)| cleared && remaining.is_empty())
     }
 
+    /// `deleting` becomes true before the delete key can reach the pane.
     fn clear(
         &self,
         text: &str,
         observed_paste: bool,
         exact_draft: bool,
         removed: &mut bool,
+        deleting: &mut bool,
     ) -> Option<(String, bool)> {
         let target = format!("{}:0.0", self.record.tmux_session);
         let observe = |stage: &str, navigate: bool| {
@@ -370,6 +395,7 @@ impl Admission<'_> {
             "BSpace",
         ]);
         let timeout = self.timeout("cleanup").ok()?;
+        *deleting = true;
         let sent = super::response::watch(
             self.context,
             self.record,
