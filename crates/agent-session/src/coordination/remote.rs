@@ -1326,13 +1326,15 @@ pub(crate) fn drain_with_notice_state(
         let attempted_before = current.attempts > 0;
         current.attempts = current.attempts.saturating_add(u64::from(!held_back));
         current.next_attempt_epoch = now_epoch().saturating_add(RETRY_SECS);
-        let unreachable = matches!(
-            &result,
-            Err(error) if matches!(
-                error.code(),
-                "remote-messaging-unavailable" | "coordination-unavailable"
-            )
-        );
+        // A local hold says nothing about the destination.
+        let unreachable = !held_back
+            && matches!(
+                &result,
+                Err(error) if matches!(
+                    error.code(),
+                    "remote-messaging-unavailable" | "coordination-unavailable"
+                )
+            );
         match result {
             Ok(receipt)
                 if receipt["schema_version"] == DELIVERY_VERSION
@@ -3610,6 +3612,65 @@ mod tests {
             outbox[3].next_attempt_epoch, due,
             "another session on the same machine stays due"
         );
+    }
+    #[test]
+    fn a_held_back_transfer_does_not_delay_other_mail_to_its_successor() {
+        let _clock = super::super::test_clock::freeze();
+        let (_temp, context) = fixture();
+        // An unreadable record leaves the source unproven, which is retried.
+        let source = context.state_dir.join("sessions/stopped-source");
+        fs::create_dir_all(&source).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(source.join("session.json"), "unreadable").unwrap();
+        let mut ordinary = own_outbox("ordinary", "queued");
+        ordinary.attempts = 1;
+        let mut held = own_outbox("transfer held", "queued");
+        let from = Address {
+            machine: "destination".into(),
+            session_id: "stopped-source".into(),
+            session_incarnation: "stopped-incarnation".into(),
+        };
+        let envelope = &mut held.envelope;
+        envelope.schema_version = transfer::ENVELOPE.into();
+        envelope.from = Origin::Session(from.clone());
+        envelope.forwarding = Some(super::super::forwarding::Provenance {
+            attestation: "forwarder".into(),
+            original_message_id: uuid::Uuid::new_v4().to_string(),
+            original_sender: Origin::Session(from.clone()),
+            original_recipient: from.clone(),
+            original_created_at_epoch: envelope.created_at_epoch,
+            original_expires_at_epoch: envelope.expires_at_epoch,
+            body_sha256: envelope.body_sha256.clone(),
+            hops: vec![super::super::forwarding::Hop {
+                source_message_id: uuid::Uuid::new_v4().to_string(),
+                source_revision: 1,
+                forwarder: from,
+                recipient: envelope.to.clone(),
+                forwarded_at_epoch: envelope.created_at_epoch,
+                recipient_transfers: Vec::new(),
+            }],
+        });
+        let mut locked = lock_journal(&context).unwrap();
+        locked.registry.remote_outbox = vec![ordinary, held];
+        locked.save().unwrap();
+        drop(locked);
+        for _ in 0..3 {
+            // Port 1 refuses the ordinary message's POST.
+            drain(&context, &config()).unwrap();
+            drain(&context, &config()).unwrap();
+            let mut locked = lock_journal(&context).unwrap();
+            for item in &mut locked.registry.remote_outbox {
+                item.next_attempt_epoch -= RETRY_SECS;
+            }
+            locked.save().unwrap();
+        }
+        let locked = lock_journal(&context).unwrap();
+        let [ordinary, held] = &locked.registry.remote_outbox[..] else {
+            panic!("both envelopes stay queued");
+        };
+        assert_eq!(held.reason.as_deref(), Some("coordination-unavailable"));
+        assert_eq!(held.attempts, 0);
+        assert_eq!(ordinary.attempts, 4, "one more attempt per retry interval");
     }
     #[test]
     fn remote_recipient_accepts_new_mail_after_acknowledging_full_mailbox() {
