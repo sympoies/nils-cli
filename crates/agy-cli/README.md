@@ -16,12 +16,13 @@ selects the executable; it defaults to `agy` on `PATH`.
   replica never holds a refresh token and cannot refresh on its own. Export
   first refreshes an expiring token by running agy on the authority, and
   refuses to hand out a stale one; pull again before the hour-long token expires.
-  The payload carries a live access token, so a terminal stdout is refused: no
-  payload is printed on either stream, the command exits `64`, and stderr names
-  the refusal and `--allow-tty`. The refusal precedes the refresh, so a refused
-  export renews and writes nothing. Redirect stdout to a file or pipe it, or
-  pass `--allow-tty` when the operator really means the terminal. `auth remote
-  pull` runs the export over SSH with a piped stdout, so it is unaffected.
+- A terminal stdout is refused for the export payload because it carries a live
+  access token: nothing prints on either stream, the command exits `64`, and
+  stderr names the refusal and `--allow-tty`. The refusal precedes the refresh,
+  so a refused export renews and writes nothing. Redirect stdout to a file or
+  pipe it, or pass `--allow-tty` when the operator really means the terminal.
+  `auth remote pull` runs the export over SSH with a piped stdout, so it is
+  unaffected.
 - `agy-cli auth remote pull --ssh HOST --name NAME --access-only --into DIR --format json`
   installs an isolated login under `DIR/NAME`. The authority exports the exact
   saved nickname. Both live logins remain unchanged.
