@@ -205,6 +205,23 @@ fn invocation_path(argv0: &OsStr, path_env: Option<&OsStr>) -> Option<PathBuf> {
         .find(|candidate| candidate.is_absolute() && is_executable_file(candidate))
 }
 
+fn argv0_path() -> Option<PathBuf> {
+    invocation_path(&env::args_os().next()?, env::var_os("PATH").as_deref())
+}
+
+/// The path this process was started through, links kept. macOS reports it as
+/// the current executable. Linux reports the resolved file there, so use
+/// `argv[0]` instead while it still leads to that file.
+pub(crate) fn start_path() -> io::Result<PathBuf> {
+    let current = std::path::absolute(env::current_exe()?)?;
+    if cfg!(target_os = "linux")
+        && let Some(started) = argv0_path().filter(|path| names(path, &current))
+    {
+        return Ok(started);
+    }
+    Ok(current)
+}
+
 pub(crate) fn launch_executable() -> io::Result<LaunchExecutable> {
     let current_executable = env::current_exe()?;
     // Unit tests call launch helpers from the hashed Cargo test harness; bind
@@ -215,11 +232,7 @@ pub(crate) fn launch_executable() -> io::Result<LaunchExecutable> {
         let test_binary = profile_dir.join(format!("agent-session{}", env::consts::EXE_SUFFIX));
         return launch_executable_from(&test_binary, &[]);
     }
-    let hints: Vec<PathBuf> = env::args_os()
-        .next()
-        .and_then(|argv0| invocation_path(&argv0, env::var_os("PATH").as_deref()))
-        .into_iter()
-        .collect();
+    let hints: Vec<PathBuf> = argv0_path().into_iter().collect();
     launch_executable_from(&current_executable, &hints)
 }
 
