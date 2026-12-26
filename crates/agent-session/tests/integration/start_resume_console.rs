@@ -1,4 +1,5 @@
 //! Real CLI HTTP serialization and target launch, with disposable provider fixtures.
+use super::super::daemon_teardown::{Daemon, TmuxGroups};
 use super::*;
 use nils_test_support::cmd::CmdOutput;
 use pretty_assertions::assert_eq;
@@ -380,32 +381,6 @@ fn cli_console_start_forwards_resume_account_and_ordinary_context_and_terminal_r
     }
 }
 
-/// A serve daemon in its own process group. The daemon starts short-lived
-/// helpers (fake tmux calls) that write into the fixture directory, so
-/// dropping it stops the whole group and waits until none is left. Killing only
-/// the daemon orphans an in-flight helper that can recreate a file while the
-/// fixture directory is being removed.
-struct Daemon(Child);
-impl Daemon {
-    fn spawn(mut command: std::process::Command) -> Self {
-        command.process_group(0);
-        Self(command.spawn().unwrap())
-    }
-}
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let group = -(self.0.id() as libc::pid_t);
-        // SAFETY: the daemon leads the dedicated process group created by `spawn`.
-        unsafe { libc::kill(group, libc::SIGKILL) };
-        let _ = self.0.wait();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        // SAFETY: signal 0 only probes whether any process remains in the group.
-        while unsafe { libc::kill(group, 0) } == 0 && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(2));
-        }
-    }
-}
-
 #[test]
 fn daemon_guard_leaves_no_in_flight_child_running_after_it_drops() {
     use std::os::unix::process::ExitStatusExt;
@@ -419,11 +394,10 @@ fn daemon_guard_leaves_no_in_flight_child_running_after_it_drops() {
             .stderr(Stdio::null());
         command
     };
-    let daemon = Daemon::spawn(sleeper());
-    let helper = sleeper()
-        .process_group(daemon.0.id() as libc::pid_t)
-        .spawn()
-        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let tmux = TmuxGroups::new(root.path(), &root.path().join("unused-tmux"));
+    let daemon = Daemon::spawn(&mut sleeper(), tmux);
+    let helper = sleeper().process_group(daemon.id()).spawn().unwrap();
 
     let reap_helper = |mut helper: Child| {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -467,11 +441,14 @@ fn target_http_resume_creates_new_identity_and_preserves_account_context_and_pro
     let address = listener.local_addr().unwrap();
     drop(listener);
     let root = f.tmp.path();
-    let command = crate::serve_fixture::command(
+    // Bounded tmux probes start in separate process groups. Drain their log
+    // writers before the fixture removes the home directory.
+    let tmux = TmuxGroups::new(root, &f.tmux);
+    let mut command = crate::serve_fixture::command(
         root,
         nils_test_support::bin::resolve("agent-session"),
         &f.state,
-        &f.tmux,
+        &tmux.bin,
         |command| {
             command
                 .args([
@@ -496,10 +473,10 @@ fn target_http_resume_creates_new_identity_and_preserves_account_context_and_pro
                 .stderr(Stdio::null());
         },
     );
-    let mut daemon = Daemon::spawn(command);
+    let daemon = Daemon::spawn(&mut command, tmux);
     let deadline = Instant::now() + Duration::from_secs(15);
     while TcpStream::connect(address).is_err() {
-        assert!(daemon.0.try_wait().unwrap().is_none());
+        assert!(!daemon.exited().unwrap());
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(10));
     }
