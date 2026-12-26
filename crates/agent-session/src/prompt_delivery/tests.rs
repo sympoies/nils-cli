@@ -261,6 +261,16 @@ mod settled;
 mod startup;
 
 #[test]
+fn a_pending_event_is_retried_only_when_nothing_was_pasted() {
+    let pending = || CliError::runtime("send-provider-event-pending", "pending", None);
+    let before = mark_not_sent_before_paste(pending(), false);
+    assert!(provider_event::is_pending_before_paste(&before));
+    let after = mark_not_sent_before_paste(pending(), true);
+    assert!(!provider_event::is_pending_before_paste(&after));
+    assert_eq!(after.details(), None);
+}
+
+#[test]
 fn not_sent_is_marked_only_before_the_paste() {
     let post_paste = CliError::runtime(
         "send-submit-unconfirmed",
