@@ -1,6 +1,7 @@
 //! Structured Claude prompts are never left pasted without their Enter.
 use super::super::*;
 use pretty_assertions::assert_eq;
+use std::time::{Duration, Instant};
 
 const ID: &str = "structured";
 
@@ -109,22 +110,49 @@ fn deliver(
 fn hook_ingress_after_the_paste_cannot_strand_the_prompt() {
     let tmp = tempfile::tempdir().unwrap();
     // A hook writer takes the shared ingress fence once the text is pasted and
-    // then waits for the record lock that the delivery holds.
+    // then waits for the record lock that the delivery holds. It is a child of
+    // this test rather than of the modeled tmux, so the test can wait for it.
     let holder = tmp.path().join("hook-writer.py");
     fs::write(
         &holder,
         r#"import fcntl, pathlib, sys, time
 root = pathlib.Path(sys.argv[1])
-with (root / 'sessions/structured/.activity-ingress.lock').open('a+') as ingress:
-    fcntl.flock(ingress, fcntl.LOCK_SH)
-    (root / 'hook-held').touch()
-    time.sleep(2)
+# The delivery takes the fence before it pastes, so waiting for the paste is
+# what puts the probe inside the window the fence covers.
+deadline = time.monotonic() + 30
+while not (root / 'pasted').exists():
+    if time.monotonic() > deadline:
+        sys.exit('the paste never happened')
+    time.sleep(0.005)
+ingress = (root / 'sessions/structured/.activity-ingress.lock').open('a+')
+try:
+    fcntl.flock(ingress, fcntl.LOCK_SH | fcntl.LOCK_NB)
+except BlockingIOError:
+    outcome = 'blocked'
+else:
+    outcome = 'immediate'
+# Recorded before the writer blocks. Waiting for this instead of for a hold is
+# what keeps the wait from deadlocking the delivery it is waiting on.
+(root / 'hook-probed').write_text(outcome + '\n')
+fcntl.flock(ingress, fcntl.LOCK_SH)
+ingress.close()
 "#,
     )
     .unwrap();
+    let mut hook = std::process::Command::new("python3")
+        .arg(&holder)
+        .arg(tmp.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // The handler runs under the fence, and the delivery cannot release the
+    // fence until the handler returns, so waiting here is what puts the probe
+    // inside the window. A bound that expires silently is what let the previous
+    // fixture reach its assertions without the scenario it is named for.
     let after_paste = format!(
-        "python3 '{holder}' '{root}' >/dev/null 2>&1 </dev/null & i=0; while [ ! -f '{root}/hook-held' ] && [ $i -lt 5 ]; do sleep 0.1; i=$((i+1)); done",
-        holder = holder.display(),
+        "i=0; while [ ! -f '{root}/hook-probed' ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done",
         root = tmp.path().display(),
     );
     let (tmux, journal) = pasted_pane_tmux(tmp.path(), "please continue", &after_paste);
@@ -133,6 +161,31 @@ with (root / 'sessions/structured/.activity-ingress.lock').open('a+') as ingress
 
     delivered.expect("a hook writer after the paste must not refuse the Enter");
     assert_eq!(enters(&journal), 1);
+    // The writer must have found the fence held. `immediate` means the delivery
+    // let go before the writer arrived, so the window this test is about never
+    // opened and the assertions above would pass without it.
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("hook-probed"))
+            .unwrap_or_else(|error| panic!("the hook writer never probed the fence: {error}"))
+            .trim(),
+        "blocked",
+    );
+    // Teardown lists the directory and then removes it, and `TempDir::drop`
+    // discards the error a failed removal returns. A write that lands in that
+    // gap leaves the directory behind, so wait for the writer to end rather
+    // than for the marker it leaves on the way out.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = hook.try_wait().expect("the hook writer is reapable") {
+            assert!(status.success(), "the hook writer failed");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the hook writer outlived the test"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
