@@ -55,6 +55,9 @@ Optional fields:
   text the agent wrote in it, even if that was commentary. The field is absent
   on every other row. A turn that stopped before the agent wrote any text has
   no `final` row. Only import and reconcile write this field.
+- `batch`: the id of the import or reconcile run that added the row from a
+  transcript. Rows of live capture, also those that waited in the spool, and
+  rows from before this field have none. It is not part of the dedup key.
 
 ### Classes
 
@@ -377,6 +380,32 @@ the original's. A row that arrives after a month is closed is appended as a new
 zstd frame to the `.zst` file, so the file still decompresses as one stream and
 `rg -z` can search it.
 
+## Batches
+
+Each import or reconcile run that writes has an id of its own, which is the
+`batch` of every row that it adds. A run that was stopped before its end leaves
+its id to the next run of the same command on the host, so one id covers both. A
+run that ends with failures keeps its id for itself.
+
+`agent-session archive remove-batch <id> --execute` removes every row of this
+host whose `batch` is exactly that id, from open and closed months. Every other
+line keeps its bytes. A month is replaced as a whole, under the lock of the
+month. If a removal stops, each month is the old or the new file, and a repeat
+removes the rest. A month without any row left stays as an empty file.
+
+A removal has three effects that the person who runs it must handle:
+
+1. **The central copy still has the rows.** The sync only appends, so replace the
+   copy of each month that the command lists.
+2. **Reconcile can add the rows again.** Keep `reconcile_minutes` at `0` and do not
+   run `archive reconcile` until the cause is repaired.
+3. **The removed row can be the only copy.** A provider can delete its transcripts,
+   and then no later run can add the turn again. Check that they still exist
+   before a removal.
+
+A reconcile run with `--changed` skips transcripts that did not change, also when
+their rows were removed. After the repair, run it once without that option.
+
 ## Roles
 
 Only a session whose `role` is on the configured list is archived. A session
@@ -432,8 +461,8 @@ Resolution order is environment variable, then config file, then default.
 `agent-session serve`. The default is `0`, which turns them off.
 
 A reconcile run, periodic or manual, has no date limit and stores the old turns
-of every session on the list. It has no dry run, and nothing marks its rows as
-one batch that could be removed. So do not set the interval, and do not run
+of every session on the list. It has no dry run. Its rows can be removed only
+[afterwards](#batches). So do not set the interval, and do not run
 `archive reconcile`, on a host before its import is approved and done.
 
 ## Capture rules

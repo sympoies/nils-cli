@@ -239,7 +239,7 @@ another. See the
 Live capture writes the prompts and final answers of managed sessions to the
 [conversation archive](../agent-memory/README.md). It stores only sessions whose
 role is on the [list of roles](../agent-memory/docs/specs/conversation-archive-v1.md#roles),
-which is empty by default. Three commands maintain the archive on the host that
+which is empty by default. Four commands maintain the archive on the host that
 runs them:
 
 ```bash
@@ -247,6 +247,7 @@ agent-session archive import --since 2026-12-01 --dry-run
 agent-session archive import --since 2026-12-01 --format json
 agent-session archive reconcile --format json
 agent-session archive reconcile --session <session-id> --format json
+agent-session archive remove-batch <batch-id>
 agent-session archive close-month --format json
 ```
 
@@ -311,6 +312,20 @@ Store the old turns of a host in this order:
 3. When the counts are approved, run the same import without `--dry-run`, and
    check the result.
 4. Set `reconcile_minutes = 15`.
+
+`archive remove-batch` removes the rows that one import or reconcile run added.
+The result of that run has the id as `batch`, and so has each of its rows.
+
+- Without `--execute` it changes nothing and prints the number of rows for each
+  role and month.
+- It never removes a row of another batch or one without a batch, such as those
+  of live capture.
+- If a month fails, the others are done, and the command exits 1 with
+  `archive-remove-batch-incomplete`. Run it again to finish. An id without any
+  row on this host exits 1 with `archive-batch-not-found`.
+- Read the [three effects](../agent-memory/docs/specs/conversation-archive-v1.md#batches)
+  of a removal first: the central copy keeps the rows, reconcile can add them
+  again, and the removed row can be the only copy.
 
 `archive reconcile` stores what live capture could not store. It first moves
 all spooled rows into the archive, and then adds missing turns from the
