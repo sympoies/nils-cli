@@ -77,10 +77,11 @@ those checks. [Send contract](send-v1.md),
 
 ### Console session surfaces
 
-Expose server-derived `terminal: "attachable"` and
-`terminal_input: "read_only"` on agy session summaries and detail. The
-existing authorized attach route streams the live bridge pane. Console can
-display it and hide the keyboard controls. The pane displays bounded turn
+Expose server-derived `session_mode: "structured"`, `terminal: "none"`,
+`terminal_input: "read_only"` and `session_controls` on agy session summaries
+and detail, as [session modes](serve-session-modes-v1.md) defines. Clients show
+no terminal view. The existing authorized attach route still streams the live
+bridge pane as a diagnostic. The pane displays bounded turn
 state, outcome, and denial categories. Conversation content goes through the
 authorized history view and submissions use guarded send.
 

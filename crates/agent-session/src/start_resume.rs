@@ -22,6 +22,9 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
     if let Err(error) = agy::select_account(&mut args) {
         return render_error(start_command, format, error);
     }
+    if let Err(error) = session_mode::check_start(&args) {
+        return render_error(start_command, format, error);
+    }
     if args.agent == AgentKind::Agy && args.resume.is_some() {
         return render_error(start_command, format, agy::resume_unsupported());
     }

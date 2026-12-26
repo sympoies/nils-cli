@@ -7,6 +7,19 @@ rules that apply throughout. The HTTP routes that share these code paths are
 specified in [Serve API v1](../specs/serve-api-v1.md); turn phases and provider
 hooks are specified in the [turn-state contract](../turn-state-contract.md).
 
+## Default session mode
+
+To choose how a new Claude session runs on a host, put `session-modes.json` in
+the directory selected by `--state-dir` or `AGENT_SESSION_STATE_DIR`:
+
+```json
+{"claude_default": "terminal"}
+```
+
+It is read on each create, so it takes effect without restarting the daemon.
+Existing sessions keep their mode. The values, the refusals and the creates that
+ignore the setting are in [session modes](../specs/serve-session-modes-v1.md).
+
 ## Active-session admission
 
 To limit concurrent sessions sharing a local state root, put `admission.json`
@@ -817,6 +830,10 @@ list snapshot either prevents deletion or is refused after removal. A second
 list read is unnecessary. The predicate counts stored unread messages for the
 session across incarnations; read or acknowledged messages do not block it.
 A missing registry represents an empty store.
+
+When a successor continues the work, first move the unread mail with
+[`message transfer`](../specs/coordination-mailbox-v1.md#transfer-from-a-stopped-session),
+then run the guarded delete. Transferred messages do not block it.
 
 An unread message returns
 `session-mailbox-not-empty` with `details.predicate: "unread-empty"` and

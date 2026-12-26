@@ -81,6 +81,8 @@ mod resume_mail;
 mod resume_status;
 #[path = "integration/retitle_v3.rs"]
 mod retitle_v3;
+#[path = "integration/session_mode.rs"]
+mod session_mode;
 #[path = "integration/tmp_sweep.rs"]
 mod tmp_sweep;
 #[path = "integration/work_context_admission.rs"]

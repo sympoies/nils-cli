@@ -188,6 +188,7 @@ agent-session readiness --format json
 agent-session message inbox --session <id> --category progress --category handoff
 agent-session message forward --session <id> --message <message-id> --if-revision 1 --to <destination> --category progress --idempotency-key forward-001
 agent-session message audit --older-than 300 --format json
+agent-session message transfer --from <stopped> --from-incarnation <inc> --to <successor> --to-incarnation <inc> # preview; add --apply
 ```
 
 Coordination is advisory by default and does not grant or revoke user
@@ -200,6 +201,9 @@ and [Session coordination v1](docs/specs/session-coordination-v1.md).
 runtime-issued checkpoint file. It does not acquire a claim or authorize
 mutations; see
 [managed-session readiness](docs/specs/session-coordination-v1.md#managed-session-readiness).
+`message transfer` is an operator command that moves a stopped session's unread
+mail to its successor on the same machine; see
+[transfer from a stopped session](docs/specs/coordination-mailbox-v1.md#transfer-from-a-stopped-session).
 `message audit` reads mailbox metadata without message bodies; see the
 [mail audit contract](docs/specs/mail-audit-v1.md).
 

@@ -43,6 +43,7 @@ fn unread(id: &str) -> StoredMessage {
         notification_suppressed: false,
         forwarding: None,
         resume_carry: None,
+        transfer: None,
         body_bytes: 0,
         body: String::new(),
     }

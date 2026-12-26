@@ -38,6 +38,9 @@ pub(super) async fn create_handler(
         Ok(origin) => origin,
         Err(error) => return envelope_err(error),
     };
+    if let Err(error) = body.admit_session_mode(&state.context).await {
+        return envelope_err(error);
+    }
     let operation = body.operation();
     let id = match crate::lifecycle::start_id(
         &state.context,
@@ -386,6 +389,11 @@ pub(super) async fn create_handler_inner(
             .map(|profile| profile.agent_bin.clone()),
         agent_args: body.agent_args,
         coordination_mode: body.coordination_mode,
+        session_mode: body
+            .session_mode
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::to_string),
         launch_env: body
             .launch_env
             .into_iter()
