@@ -485,6 +485,43 @@ fn console_start_launch_env_unconfirmed_stays_unconfirmed_on_retry() {
 }
 
 #[test]
+fn console_start_fails_when_the_created_session_does_not_echo_the_mode() {
+    for reported in [json!(null), json!("structured")] {
+        let fixture = Fixture::new();
+        let aggregator = Aggregator::start();
+        let _serve = fixture.serve(&[], Some(&aggregator));
+        let mut session = json!({"id":"created-child","agent":"claude"});
+        if !reported.is_null() {
+            session["session_mode"] = reported;
+        }
+        aggregator.reply_json(201, &json!({"ok":true,"data":{"session":session}}));
+        let args = [
+            "--agent",
+            "claude",
+            "--operation-id",
+            operation(),
+            "--session-mode",
+            "terminal",
+            "--format",
+            "json",
+        ];
+        for _ in 0..2 {
+            let output = fixture.start_via_console(&args, true);
+            assert_eq!(output.code, 20, "{}", output.stdout_text());
+            let error = error_of(&output);
+            assert_eq!(error["code"], "session-mode-unconfirmed");
+            assert_eq!(error["details"]["created_session_id"], "created-child");
+        }
+        let seen = aggregator.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].body.as_ref().unwrap()["session"]["session_mode"],
+            "terminal"
+        );
+    }
+}
+
+#[test]
 fn console_start_launch_env_change_is_refused_as_a_typed_mismatch() {
     let fixture = Fixture::new();
     let aggregator = Aggregator::start();

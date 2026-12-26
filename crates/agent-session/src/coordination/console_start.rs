@@ -729,6 +729,7 @@ fn cli_request(
         .pop_if_empty()
         .extend(segments);
     let requested_pinned = session["title_mode"] == "pinned";
+    let requested_mode = session["session_mode"].clone();
     let requested_launch_env = crate::launch_env::from_json(session.get("launch_env"))?;
     let request = match &service {
         Some(service) => {
@@ -827,6 +828,20 @@ fn cli_request(
                 CliError::runtime(
                     "title-mode-unconfirmed",
                     "the created session did not confirm pinned title mode; inspect it before retrying",
+                    None,
+                ),
+                created_with_errors::id(&json!({"created_session_id":body["session"]["id"]}))
+                    .ok_or_else(result_unconfirmed)?,
+            ));
+        }
+        if !requested_mode.is_null()
+            && body["session"]["id"].is_string()
+            && body["session"]["session_mode"] != requested_mode
+        {
+            return Err(created_with_errors::mark(
+                CliError::runtime(
+                    "session-mode-unconfirmed",
+                    "the created session did not confirm its session mode; inspect it before retrying",
                     None,
                 ),
                 created_with_errors::id(&json!({"created_session_id":body["session"]["id"]}))
