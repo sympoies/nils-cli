@@ -93,3 +93,108 @@ fn serve_reports_the_reason_when_agy_lacks_a_launch_flag() {
         json!({"code": "agy-autonomous-flags-unverified"})
     );
 }
+
+fn post(url: &reqwest::Url, request: Value) -> (u16, Value) {
+    let response = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .unwrap()
+        .post(url.join("sessions").unwrap())
+        .bearer_auth(BEARER)
+        .json(&request)
+        .send()
+        .unwrap();
+    (response.status().as_u16(), response.json().unwrap())
+}
+
+fn install(root: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let home = root.join(name);
+    let token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    crate::write_private_file(
+        &token,
+        br#"{"token":{"access_token":"fixture-access","expiry":"2099-01-01T00:00:00Z"}}"#,
+    )
+    .unwrap();
+    home
+}
+
+#[test]
+fn serve_agy_account_binds_only_the_requested_home_and_checks_usage_before_acp() {
+    // An access-only login launches with separate workers.
+    let provider = PROVIDER
+        .replace(
+            "Run over stdio",
+            "Run over stdio\n  --process-per-session  Separate workers",
+        )
+        .replace(
+            "[ \"$*\" = \"acp --stdio\" ] || exit 10",
+            r#"
+if [ "$*" = "usage --json" ]; then
+  cat "$HOME/usage.json"
+  exit $?
+fi
+[ "$*" = "acp --stdio --process-per-session" ] || exit 10
+touch "$HOME/started""#,
+        );
+    let h = harness_with(&provider);
+    let accounts = h.home().join("accounts");
+    let bound = install(&accounts, "bound");
+    let empty = install(&accounts, "empty");
+    install(&accounts, "unknown-usage");
+    for (home, remaining) in [(&bound, 50), (&empty, 0)] {
+        std::fs::write(home.join("usage.json"),json!({"windows":[{"label":"weekly","remaining_percent":remaining,"used_percent":100-remaining}]}).to_string()).unwrap();
+    }
+    let binary = h.home().join("fake-agy");
+    let (_daemon, url) = launch_serve_with_env(
+        &h.context,
+        &h.tmux,
+        h.home(),
+        &[
+            ("AGENT_SESSION_AGY_BIN", binary.as_path()),
+            ("AGENT_SESSION_AGY_ACCOUNT_ROOT", accounts.as_path()),
+        ],
+    );
+    let id = "agy-bound";
+    h.sessions.lock().unwrap().push(id.to_string());
+    let (status, body) = post(
+        &url,
+        json!({"agent":"agy","id":id,"cwd":h.root,"account":"bound"}),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["session"]["startup"]["state"], "ready");
+    assert!(bound.join("started").exists());
+    assert!(!h.home().join("started").exists());
+    for (name, code) in [
+        ("missing", "agy-account-unavailable"),
+        ("../bound", "agy-account-invalid"),
+        ("empty", "agy-account-exhausted"),
+        ("unknown-usage", "agy-account-usage-unverified"),
+    ] {
+        let (status, body) = post(
+            &url,
+            json!({"agent":"agy","id":"agy-refused","cwd":h.root,"prompt":"synthetic prompt","account":name}),
+        );
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(body["error"]["code"], code, "{body}");
+        assert!(crate::load_session_record(&h.context, "agy-refused").is_err());
+    }
+    assert!(!empty.join("started").exists());
+    assert!(!h.root.join("prompt-seen").exists());
+    for (field, code) in [
+        ("codex_account", "invalid-account"),
+        ("claude_account", "invalid-account"),
+        ("provider_resume_id", "agy-account-provider-resume-conflict"),
+    ] {
+        let (status, body) = post(&url, json!({"agent":"agy","account":"bound",field:"other"}));
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"]["code"], code);
+    }
+    let record = crate::load_session_record(&h.context, id).unwrap();
+    assert_eq!(super::bound(&record), Some("bound"));
+    assert_eq!(
+        crate::runtime_extra_string(&record, super::CREDITS_KEY),
+        Some("disabled")
+    );
+}

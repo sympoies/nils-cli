@@ -25,6 +25,7 @@ const CANARY: &str = "resume-replay-canary";
 const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
 if [ "$*" = "acp --help" ]; then printf '  --stdio  Run over stdio\n  --process-per-session  Separate workers\n'; exit 0; fi
+if [ "$*" = "usage --json" ]; then printf '%s\n' '{"response":"fixture\tWeekly Limit Remaining\t50%\t"}'; exit 0; fi
 if [ "$*" = "models" ]; then printf 'fixture-configured\tFixture Configured\n'; exit 0; fi
 case "$*" in "acp --stdio"|"acp --stdio --process-per-session") ;; *) exit 10 ;; esac
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
@@ -242,8 +243,7 @@ fn named_resume_keeps_the_isolated_account_and_refuses_an_unusable_binding() {
         "AGENT_SESSION_AGY_ACCOUNT_ROOT",
         account_root.to_str().unwrap(),
     );
-    h.launch_with(ID, &["--agy-account", "bound"], false)
-        .unwrap();
+    h.launch_with(ID, &["--account", "bound"], false).unwrap();
     let record = crate::load_session_record(&h.context, ID).unwrap();
     assert_eq!(super::bound(&record), Some("bound"));
     assert_eq!(
