@@ -3,7 +3,7 @@
 //!
 //! One host is the refresh authority. `export` prints its live login without
 //! the refresh token; `pull` fetches that over SSH and installs it atomically
-//! as the local live login. A replica therefore never holds a refresh token.
+//! as the local live login. The selected replica login cannot renew itself.
 //! Token values are never written to diagnostics.
 
 mod named;
@@ -47,6 +47,9 @@ impl AccessOnlyAdapter for AgyRemote {
     }
 
     fn validate_metadata(&self, value: &Value, selector: &RemoteSelector) -> bool {
+        if store::login_kind(value).is_err() {
+            return false;
+        }
         match selector {
             RemoteSelector::Name(name) => {
                 value["name"] == *name && remaining_seconds(value).is_some_and(|s| s > 0)
@@ -57,7 +60,12 @@ impl AccessOnlyAdapter for AgyRemote {
     }
 
     fn sanitize_access_only(&self, value: Value) -> Value {
-        sanitize(value)
+        let Ok(kind) = store::login_kind(&value) else {
+            return Value::Null;
+        };
+        let mut clean = sanitize(value);
+        store::tag(&mut clean, kind);
+        clean
     }
 
     fn has_access_token(&self, value: &Value) -> bool {
@@ -110,6 +118,18 @@ fn sanitize(value: Value) -> Value {
     Value::Object(sanitized)
 }
 
+/// Layout metadata belongs to the transport, never to the provider file.
+fn imported(mut value: Value) -> anyhow::Result<Login> {
+    let kind = store::login_kind(&value).map_err(|e| anyhow::anyhow!(e.code))?;
+    if let Some(object) = value.as_object_mut() {
+        object.remove("login_format");
+    }
+    Ok(Login {
+        kind,
+        payload: serde_json::to_vec(&value)?,
+    })
+}
+
 /// Seconds until the login's access token expires, or `None` when unknown.
 fn remaining_seconds(payload: &Value) -> Option<i64> {
     let expiry = payload.pointer("/token/expiry")?.as_str()?;
@@ -122,15 +142,16 @@ fn read_live_access() -> Result<Value, &'static str> {
     let live = match store::read_live() {
         Ok(Some(live)) => live,
         Ok(None) => return Err("agy is not logged in"),
-        Err(_) => return Err("the live login could not be read"),
+        Err(e) => return Err(e.code),
     };
-    let value =
-        serde_json::from_slice(&live.payload).map_err(|_| "the live login is not valid JSON")?;
-    let access = sanitize(value);
+    let value = serde_json::from_slice(&live.payload)
+        .map_err(|_| "unsupported-login-format: invalid provider JSON")?;
+    let mut access = sanitize(value);
+    store::tag(&mut access, live.kind);
     if usable(&access) {
         Ok(access)
     } else {
-        Err("the live login has no usable access token and expiry")
+        Err("unsupported-login-format: missing access or expiry")
     }
 }
 
@@ -164,10 +185,16 @@ pub fn export(access_only: bool, margin: i64, name: Option<&str>) -> i32 {
     };
     if expiring(&access) {
         let _ = crate::invoke_within(&["usage", "--json"], REFRESH_DEADLINE);
-        access = match read_live_access() {
+        let renewed = match read_live_access() {
             Ok(value) => value,
             Err(message) => return fail(message),
         };
+        if renewed.get("login_format") != access.get("login_format")
+            || renewed.get("id_token_email") != access.get("id_token_email")
+        {
+            return fail("the live login changed during renewal");
+        }
+        access = renewed;
         if expiring(&access) {
             return fail(
                 "authority login expired or expiring; sign in with agy on the authority host",
@@ -221,7 +248,7 @@ pub fn pull(
         return usage("write-active-required", "--write-active is required");
     }
     let before = match store::read_live() {
-        Ok(live) => live.map(|login| login.payload),
+        Ok(live) => live,
         Err(error) => return out.fail(error.code, error.message, None, error.exit),
     };
     let export = match remote::fetch_access_only(&AgyRemote, ssh, &RemoteSelector::Current, false) {
@@ -235,29 +262,13 @@ pub fn pull(
             );
         }
     };
-    // Something else (agy refreshing, another pull) replaced the login while we
-    // fetched; installing now would silently discard that update.
-    match store::read_live() {
-        Ok(ref live) if live.as_ref().map(|login| &login.payload) == before.as_ref() => {}
-        Ok(_) => {
-            return out.fail(
-                "login-changed-during-pull",
-                "agy-remote-pull: the live login changed during the pull; run it again",
-                None,
-                1,
-            );
-        }
-        Err(error) => return out.fail(error.code, error.message, None, error.exit),
-    }
     let expires_at = export
         .value
         .pointer("/token/expiry")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let login = Login {
-        payload: serde_json::to_vec(&export.value)?,
-    };
-    if let Err(error) = store::write_live(&login) {
+    let login = imported(export.value)?;
+    if let Err(error) = store::install_if_unchanged(&login, before) {
         return out.fail(error.code, error.message, None, error.exit);
     }
     let result = PullResult {

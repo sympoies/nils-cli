@@ -51,30 +51,41 @@ fields until that capture is available.
 
 ## Account profiles
 
-The live login is one per HOME: the token file
-`$HOME/.gemini/antigravity-cli/antigravity-oauth-token`. Every `agy` invocation
-sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so agy uses that file on every
-platform, including macOS where it otherwise uses the login Keychain. The
-variable name comes from the agy 1.5.30 binary. A live check on a Linux host
-saw agy log the forced file storage and read the token file; the macOS check is
-unverified until it runs. The Keychain is never read or written.
+agy 1.6.4 selects one live file in `$HOME/.gemini/antigravity-cli/`.
+With `antigravity-oauth-token-unified-session` present, it opens
+`antigravity-oauth-token-unified`. Otherwise it opens `antigravity-oauth-token`.
+The marker decides even if both files exist. A missing selected file with
+another layout on disk or an unknown layout tag yields
+`unsupported-login-format`. An empty store yields `login-not-found`.
+
+Every provider invocation sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`. The
+provider override `AGY_UNIFIED_LOGIN=false` selects the original file and
+prevents unified installation in the live home. Isolated homes use the saved
+layout. The marker rule was verified with synthetic logins. Marker creation
+uses an empty private file. Its sign-in contents and the unified payload shape
+still need a provider sign-in check.
 
 Profiles are `<name>.json` files (mode 600) in `AGY_SECRET_DIR`, default
 `~/.config/agy_secrets`; names follow the shared account-nickname rule. A
 profile (schema `agy-cli.profile.v2`) wraps the login bytes with the account email recorded at save time.
+A unified profile adds `"login_format": "unified"` alongside the opaque payload.
+An untagged v2 profile represents the original agy layout. Saving or renewing a
+unified profile leaves original profiles intact, even with matching identities.
 JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 
 - `auth save <name> [--yes]` stores the live login; an existing profile needs `--yes`.
 - `auth use <name|name.json|email|local-part>` first writes a refreshed live
   login back to its profile, keeps the previous login as
-  `.previous-login.json` and installs the profile with one atomic replace. The
-  rename is the last fallible step of that write, so an error means the previous
-  login is untouched. A profile in the old v1 format, which could hold a
+  `.previous-login.json` and replaces the target file atomically. When changing
+  layouts it writes the destination first, then commits selection by creating
+  or removing the marker. An interruption leaves either the previous login or
+  the complete destination selected. agy ignores the inactive file.
+  A profile in the old v1 format, which could hold a
   Keychain login, is refused with `profile-outdated`; sign in with agy and run
   `auth save` again. A login agy kept in the Keychain is not read, so sign in
   again once the file store is forced.
 - `auth remove <name> [--yes]` deletes a profile; non-interactive use needs `--yes`.
-- `auth current` reports the matching profile: `exact` for identical bytes, `identity` when agy refreshed the login and the email matches.
+- `auth current` matches within the selected layout: `exact` for identical bytes, `identity` when agy refreshed the login and the email matches.
 
 Exit codes: 0 success, 1 runtime error, 2 ambiguous or unmatched, 64 invalid name
 or missing removal confirmation.
@@ -149,7 +160,11 @@ are unavailable. None of these commands switch the active account.
 
 ## Remote login
 
-One host is the refresh authority; replicas hold an access-only copy.
+One host is the refresh authority. Replicas receive an access-only copy.
+Unified exports carry `"login_format": "unified"` as transport metadata.
+Imports validate the tag and remove it before installing provider bytes.
+The receiver creates its own private marker. Upgrade the receiving CLI before
+transferring unified profiles.
 
 - `auth remote export --access-only` prints one JSON line built from the live
   login with an allowlist of scalar fields: `token.access_token`,
@@ -162,7 +177,8 @@ One host is the refresh authority; replicas hold an access-only copy.
   agy refreshes its login only when it runs, so an idle authority holds an
   expired token: when the token expires within `--margin` seconds (default
   240), export first runs `agy usage --json` (30 second deadline) to refresh
-  it. If the token is still expiring it exits 1 without output ("authority
+  it. A change to the login layout or identity during renewal aborts the export.
+  If the token is still expiring it exits 1 without output ("authority
   login expired or expiring; sign in with agy on the authority host"). agy
   access tokens last about an hour, so replicas pull again before expiry.
 
@@ -173,11 +189,11 @@ One host is the refresh authority; replicas hold an access-only copy.
 - `auth remote pull --ssh <host> --access-only --write-active [--format json]`
   runs `ssh <host> agy-cli auth remote export --access-only` through the shared
   provider transport, re-applies the allowlist, requires an access token with a
-  valid expiry and installs the result as the live login with one atomic replace
-  at mode 600 in a 0700 token directory (created or tightened). Atomic replace
-  prevents torn reads but does not serialize writers, so pull compares the live
-  login before and after the fetch and refuses with `login-changed-during-pull`
-  when it changed; a write between that check and the replace is not detected.
+  valid expiry and installs the result as the live login (mode 600
+  in a mode 700 directory) using the same selection commit as `auth use`.
+  Pull checks both layout and bytes under the writer lock after the fetch.
+  A change yields `login-changed-during-pull`. External provider writes outside
+  the lock can still race the final replace.
   Missing flags and an
   invalid host exit 64. The result (`agy-cli.auth.v1`) has `ssh`, `auth_file`,
   `expires_at` and `has_refresh_token` (always false). No token value is printed.

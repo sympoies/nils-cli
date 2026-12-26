@@ -414,7 +414,7 @@ pub(crate) fn invoke_in(
         .env(FILE_TOKEN_STORAGE_ENV, "1")
         .stdin(Stdio::null());
     if let Some(home) = home {
-        command.env("HOME", home);
+        command.env("HOME", home).env_remove("AGY_UNIFIED_LOGIN");
     }
     output_with_limits(&mut command, deadline, 64 * 1024).map_err(|e| match e {
         ProcessOutputError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {

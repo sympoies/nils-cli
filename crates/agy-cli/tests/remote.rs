@@ -649,3 +649,187 @@ fn named_pull_refuses_hostile_names_and_destinations() {
     assert_ne!(code, 0);
     assert!(fs::read(env.token("replica")).unwrap() == live);
 }
+
+fn select_unified(path: &std::path::Path) -> PathBuf {
+    let unified = path.with_file_name("antigravity-oauth-token-unified");
+    fs::rename(path, &unified).unwrap();
+    fs::write(
+        path.with_file_name("antigravity-oauth-token-unified-session"),
+        [],
+    )
+    .unwrap();
+    unified
+}
+
+#[test]
+fn unified_export_and_both_install_destinations_preserve_only_access() {
+    let env = Env::new();
+    let source = authority_login();
+    env.login("authority", &source);
+    let authority = env.token("authority");
+    select_unified(&authority);
+    let args = ["auth", "remote", "export", "--access-only"];
+    let (code, stdout, _) = env.run("authority", &args);
+    assert_eq!(code, 0);
+    assert!(!stdout.contains(REFRESH) && !stdout.contains(EXTRA));
+    env.login("replica", &source);
+    assert_eq!(env.run("replica", &PULL).0, 0);
+    let verify = |file: PathBuf| {
+        let unified = file.with_file_name("antigravity-oauth-token-unified");
+        assert!(
+            file.with_file_name("antigravity-oauth-token-unified-session")
+                .is_file()
+        );
+        assert_eq!(
+            fs::metadata(&unified).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let value: Value = serde_json::from_slice(&fs::read(unified).unwrap()).unwrap();
+        assert!(
+            value["token"]["access_token"] == ACCESS
+                && value["token"].get("refresh_token").is_none()
+        );
+        assert!(value.get("login_format").is_none());
+    };
+    verify(env.token("replica"));
+    assert_eq!(env.run("authority", &["auth", "save", "slot"]).0, 0);
+    let root = env.dir.path().join("bindings");
+    assert_eq!(
+        env.run("replica", &pull_named(root.to_str().unwrap(), "slot"))
+            .0,
+        0
+    );
+    verify(env.token("bindings/slot"));
+
+    fs::remove_file(authority.with_file_name("antigravity-oauth-token-unified-session")).unwrap();
+    env.login("authority", &source);
+    assert_eq!(env.run("replica", &PULL).0, 0);
+    assert!(
+        !env.token("replica")
+            .with_file_name("antigravity-oauth-token-unified-session")
+            .exists()
+    );
+}
+
+#[test]
+fn unified_fetch_detects_a_selection_change_with_identical_bytes() {
+    let env = Env::new();
+    for home in ["authority", "replica"] {
+        env.login(home, &authority_login());
+    }
+    let path = env.token("replica");
+    fs::copy(
+        &path,
+        path.with_file_name("antigravity-oauth-token-unified"),
+    )
+    .unwrap();
+    let marker = path.with_file_name("antigravity-oauth-token-unified-session");
+    let (code, stdout, _) = env.run_env(
+        "replica",
+        &[
+            "auth",
+            "remote",
+            "pull",
+            "--ssh",
+            "authority",
+            "--access-only",
+            "--write-active",
+            "--format",
+            "json",
+        ],
+        &[("TOUCH_ON_EXIT", marker.to_str().unwrap())],
+    );
+    assert_eq!(code, 1);
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(result["error"]["code"] == "login-changed-during-pull");
+}
+
+#[test]
+fn unified_live_and_named_renewal_use_only_the_selected_file() {
+    let env = Env::new();
+    let mut login = authority_login();
+    login.as_object_mut().unwrap().remove("id_token_email");
+    login["token"]["expiry"] = json!("2000-01-01T00:00:00Z");
+    env.login("authority", &login);
+    let unified = select_unified(&env.token("authority"));
+    assert_eq!(env.run("authority", &["auth", "save", "slot"]).0, 0);
+    let mut result = login.clone();
+    result["token"]["expiry"] = json!("2099-01-01T00:00:00Z");
+    let response = env.dir.path().join("fresh/result");
+    // A loopback-only fake provider serves the local renewal response. Its
+    // client sends no login data, and writes only to the selected path.
+    script(
+        &env.dir.path().join("bin/agy"),
+        r#"#!/usr/bin/env python3
+import os, socket, pathlib
+home = pathlib.Path(os.environ["HOME"])
+file = home / ".gemini/antigravity-cli/antigravity-oauth-token-unified"
+assert home.is_absolute() and file.is_file() and file.with_name(file.name+"-session").is_file()
+with socket.create_server(("127.0.0.1", 0)) as local:
+    with socket.create_connection(local.getsockname(), timeout=3) as client:
+        with local.accept()[0] as server:
+            server.sendall(pathlib.Path(os.environ["RESPONSE"]).read_bytes())
+        file.write_bytes(client.makefile("rb").read())
+"#,
+    );
+    let args = [
+        "auth",
+        "remote",
+        "export",
+        "--access-only",
+        "--name",
+        "slot",
+    ];
+    let live = ["auth", "remote", "export", "--access-only"];
+    let mut changed = result.clone();
+    changed["id_token_email"] = json!(std::process::id().to_string());
+    fs::write(&response, serde_json::to_vec(&changed).unwrap()).unwrap();
+    for command in [&args[..], &live[..]] {
+        let (code, out, _) = env.run_env(
+            "authority",
+            command,
+            &[("RESPONSE", response.to_str().unwrap())],
+        );
+        assert!(code != 0 && out.is_empty());
+    }
+    fs::write(&unified, serde_json::to_vec(&login).unwrap()).unwrap();
+    fs::write(&response, serde_json::to_vec(&result).unwrap()).unwrap();
+    let refresh = |args: &[&str]| {
+        let (code, out, _) = env.run_env(
+            "authority",
+            args,
+            &[("RESPONSE", response.to_str().unwrap())],
+        );
+        assert_eq!(code, 0);
+        assert!(!out.contains(REFRESH));
+    };
+    refresh(&args);
+    assert!(fs::read(&unified).unwrap() == serde_json::to_vec(&login).unwrap());
+    assert_eq!(env.run("authority", &args).0, 0);
+    refresh(&live);
+    assert!(fs::read(&unified).unwrap() == serde_json::to_vec(&result).unwrap());
+    fs::remove_file(&unified).unwrap();
+    fs::remove_file(
+        env.token("authority")
+            .with_file_name("antigravity-oauth-token-unified-session"),
+    )
+    .unwrap();
+    assert_eq!(env.run("authority", &["auth", "use", "slot"]).0, 0);
+    assert!(fs::read(unified).unwrap() == serde_json::to_vec(&result).unwrap());
+}
+
+#[test]
+fn unified_pull_rejects_untrusted_layout_metadata_before_installing() {
+    let env = Env::new();
+    let file = env.dir.path().join("hostile");
+    for tag in [Value::Null, json!("../escape"), json!({"file": "unified"})] {
+        let mut login = authority_login();
+        login["login_format"] = tag;
+        fs::write(&file, serde_json::to_vec(&login).unwrap()).unwrap();
+        let (code, out, err) =
+            env.run_env("replica", &PULL, &[("FAKE_EXPORT", file.to_str().unwrap())]);
+        assert_ne!(code, 0);
+        assert!(!out.contains(ACCESS) && !err.contains(REFRESH));
+        assert!(!env.token("replica").exists());
+    }
+}

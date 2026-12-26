@@ -12,8 +12,8 @@ selects the executable; it defaults to `agy` on `PATH`.
 - `agy-cli auth remote export --access-only` prints the live login without its
   refresh token for SSH transport. `agy-cli auth remote pull --ssh <host>
   --access-only --write-active [--format json]` fetches that from the refresh
-  authority and installs it atomically (mode 600) as the live login, so a
-  replica never holds a refresh token and cannot refresh on its own. Export
+  authority and installs it atomically (mode 600) as the live login, so the
+  installed login cannot renew itself. Export
   first refreshes an expiring token by running agy on the authority, and
   refuses to hand out a stale one; pull again before the hour-long token expires.
 - `agy-cli auth remote pull --ssh HOST --name NAME --access-only --into DIR --format json`
@@ -29,10 +29,10 @@ selects the executable; it defaults to `agy` on `PATH`.
   and the live login, in bounded parallel, without writing any login.
 - `agy-cli completion bash|zsh` exports shell completion.
 
-Only the account and remote commands read or write the live login, the token
-file under `$HOME/.gemini/antigravity-cli/`; token values are never printed.
-Every `agy` invocation sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so on macOS
-agy keeps its login in that file rather than the login Keychain.
+agy 1.6.4 selects the unified login when its session marker exists and the
+original login otherwise. Profiles preserve the selected layout across
+switches, usage checks and remote pulls. Storage is file-backed on every
+platform through `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`.
 The other commands run `agy --version`, `agy models`,
 `agy usage --json` and `agy login --status`. The logged-in output shapes have
 not yet been captured from a real provider; fixtures are synthetic. See the

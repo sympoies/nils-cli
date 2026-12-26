@@ -276,3 +276,47 @@ fn leaks_nothing_and_leaves_no_copies() {
             .starts_with(".usage-")
     }));
 }
+
+#[test]
+fn unified_usage_copy_follows_the_saved_marker_and_is_removed() {
+    let env = Env::new();
+    let file = env.token();
+    let marker = file.with_file_name("antigravity-oauth-token-unified-session");
+    fs::write(&marker, []).unwrap();
+    fs::write(
+        file.with_file_name("antigravity-oauth-token-unified"),
+        std::process::id().to_string(),
+    )
+    .unwrap();
+    assert!(
+        env.cmd("")
+            .args(["auth", "save", "two"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    fs::remove_file(marker).unwrap();
+    fs::write(file, std::process::id().to_string()).unwrap();
+    fs::write(
+        env.dir.path().join("bin/agy"),
+        r#"#!/bin/sh
+case "$1" in
+  usage)
+    file="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+    if [ -e "$file-unified-session" ]; then
+      [ -s "$file-unified" ] || exit 1
+      printf '%s' "$HOME" > "$FAKE_LOG"
+    else
+      [ -s "$file" ] || exit 1
+    fi
+    echo "$FAKE_USAGE";;
+esac
+"#,
+    )
+    .unwrap();
+    let (_, value, _, _) = env.diag("");
+    assert!(value["results"][0]["ok"] == true);
+    let copy = env.log();
+    assert!(!copy.is_empty() && !Path::new(&copy).exists());
+}

@@ -29,15 +29,15 @@ fn profile_path(name: &str) -> Checked<PathBuf> {
 
 fn isolated_home(login: &Login) -> Checked<tempfile::TempDir> {
     let home = tempfile::tempdir().map_err(|_| "cannot isolate login")?;
-    store::write_login(&store::token_file_in(home.path()), login)
-        .map_err(|_| "cannot copy login")?;
+    store::install(home.path(), login).map_err(|_| "cannot copy login")?;
     Ok(home)
 }
 
 fn parse(login: &Login) -> Checked<Value> {
-    let value: Value = serde_json::from_slice(&login.payload).map_err(|_| "invalid saved login")?;
+    let value: Value =
+        serde_json::from_slice(&login.payload).map_err(|_| "unsupported-login-format")?;
     if !usable(&value) {
-        return Err("invalid saved login");
+        return Err("unsupported-login-format");
     }
     Ok(value)
 }
@@ -46,7 +46,7 @@ pub(super) fn export(name: &str, margin: i64) -> Checked<Value> {
     let path = profile_path(name)?;
     let _writer = store::writer_lock(path.parent().expect("profile directory"))
         .map_err(|_| "cannot lock profiles")?;
-    let mut profile = store::read_profile(&path).map_err(|_| "cannot read profile")?;
+    let mut profile = store::read_profile(&path).map_err(|error| error.code)?;
     let original = parse(&profile.login)?;
     let due = |value: &Value| remaining_seconds(value).is_none_or(|s| s < margin.max(1));
     let mut access = if due(&original) {
@@ -57,9 +57,12 @@ pub(super) fn export(name: &str, margin: i64) -> Checked<Value> {
         if !output.status.success() {
             return Err(failed);
         }
-        let renewed = Login {
-            payload: std::fs::read(store::token_file_in(home.path())).map_err(|_| failed)?,
-        };
+        let renewed = store::read_in(home.path())
+            .map_err(|_| failed)?
+            .ok_or(failed)?;
+        if renewed.kind != profile.login.kind {
+            return Err(failed);
+        }
         let value = parse(&renewed)?;
         if due(&value)
             || original.get("id_token_email") != value.get("id_token_email")
@@ -78,6 +81,7 @@ pub(super) fn export(name: &str, margin: i64) -> Checked<Value> {
     } else {
         sanitize(original)
     };
+    store::tag(&mut access, profile.login.kind);
     access["name"] = json!(name);
     Ok(access)
 }
@@ -89,6 +93,7 @@ fn exhausted(name: &str) -> Checked<bool> {
         return Err("saved login expired");
     }
     let home = isolated_home(&Login {
+        kind: profile.login.kind,
         payload: serde_json::to_vec(&access).expect("JSON value"),
     })?;
     let usage = crate::usage_with(Some(home.path()), crate::USAGE_DEADLINE)
@@ -126,13 +131,17 @@ fn destination(root: &Path, name: &str) -> Checked<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     let failed = "invalid isolated profile directory";
     let home = root.join(name);
-    let token = store::token_file_in(&home);
+    let directory = nils_common::provider_runtime::agy::directory(&home);
     std::fs::DirBuilder::new()
         .mode(0o700)
         .recursive(true)
         .create(root)
         .map_err(|_| failed)?;
-    for dir in [&home, &home.join(".gemini"), token.parent().unwrap()] {
+    for dir in [
+        &home,
+        directory.parent().expect("provider root"),
+        &directory,
+    ] {
         match std::fs::DirBuilder::new().mode(0o700).create(dir) {
             Ok(()) => (),
             Err(e)
@@ -147,7 +156,7 @@ fn destination(root: &Path, name: &str) -> Checked<PathBuf> {
             return Err(failed);
         }
     }
-    Ok(token)
+    Ok(home)
 }
 
 pub(super) fn pull(out: &AccountOutput, ssh: &str, name: &str, dir: &Path) -> anyhow::Result<i32> {
@@ -164,14 +173,13 @@ pub(super) fn pull(out: &AccountOutput, ssh: &str, name: &str, dir: &Path) -> an
         Ok(export) => export,
         Err(e) => return out.fail(e.code, e.message, e.details, e.exit_code),
     };
-    let path = match destination(dir, name) {
+    let home = match destination(dir, name) {
         Ok(path) => path,
         Err(message) => return out.fail("invalid-target", message, None, 1),
     };
-    let login = Login {
-        payload: serde_json::to_vec(&export.value)?,
-    };
-    if let Err(e) = store::write_login(&path, &login) {
+    let expires_at = export.value["token"]["expiry"].clone();
+    let login = super::imported(export.value)?;
+    if let Err(e) = store::install(&home, &login) {
         return out.fail(e.code, e.message, None, e.exit);
     }
     if out.output_json {
@@ -179,7 +187,7 @@ pub(super) fn pull(out: &AccountOutput, ssh: &str, name: &str, dir: &Path) -> an
             out.schema_version,
             out.command,
             json!({
-                "ssh":ssh,"name":name,"auth_file":path,"expires_at":export.value["token"]["expiry"],"has_refresh_token":false
+                "ssh":ssh,"name":name,"auth_file":login.kind.file(&home),"expires_at":expires_at,"has_refresh_token":false
             }),
         )?;
     } else {

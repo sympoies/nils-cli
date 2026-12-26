@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use nils_common::cli_contract::OutputFormat;
-use nils_common::fs as shared_fs;
 use nils_common::provider_usage::ProviderUsageReason;
 use nils_common::rate_limits::driver::collect_async_items;
 use nils_common::rate_limits::schema::{RateLimitResult, TargetIdentity};
@@ -132,14 +131,7 @@ fn usage_from_copy(dir: &Path, path: &Path, deadline: Duration) -> Result<Value,
         .prefix(".usage-")
         .tempdir_in(dir)
         .map_err(|_| failed)?;
-    let token = store::token_file_in(tmp.path());
-    let token_dir = token.parent().expect("token file has a parent");
-    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
-        .recursive(true)
-        .create(token_dir)
-        .map_err(|_| failed)?;
-    shared_fs::write_atomic(&token, &profile.login.payload, shared_fs::SECRET_FILE_MODE)
-        .map_err(|_| failed)?;
+    store::install(tmp.path(), &profile.login).map_err(|_| failed)?;
     crate::usage_with(Some(tmp.path()), deadline)
 }
 
