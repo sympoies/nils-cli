@@ -125,7 +125,7 @@ An exact paste can be removed; with Claude, a provable countable-cell paste
 prefix can also be removed when admission required an empty composer and an earlier
 post-paste observation saw exactly the pasted text before the conflicting edit.
 Unreadable input is preserved. For a Claude send that required an empty composer,
-an observation that fails before the delete key does not end the cleanup: it
+a tmux call that times out before the delete key does not end the cleanup: it
 starts again from the ownership proof until its budget ends. The delete key is
 sent at most once. Stuck and unverified submissions use the same
 cleanup path as post-paste guard failures. Post-paste refusal is distinct from admission refusal: it carries

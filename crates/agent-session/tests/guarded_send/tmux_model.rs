@@ -237,13 +237,18 @@ impl Model {
         }
     }
 
-    /// Outlast the production per-call timeout once, on the cleanup call whose
-    /// number the `slow-cleanup-call` marker carries.
+    /// Outlast the production per-call timeout on each cleanup call whose
+    /// number the `slow-cleanup-calls` marker lists.
     fn slow_cleanup_call(&self) {
-        if self.on("slow-cleanup-call")
-            && self.count("cleanup-calls") == self.number("slow-cleanup-call")
-        {
-            std::thread::sleep(Duration::from_millis(1300));
+        if self.on("slow-cleanup-calls") {
+            let call = self.count("cleanup-calls").to_string();
+            if self
+                .text("slow-cleanup-calls")
+                .split_whitespace()
+                .any(|slow| slow == call)
+            {
+                std::thread::sleep(Duration::from_millis(1300));
+            }
         }
     }
 

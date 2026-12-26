@@ -4,8 +4,9 @@
 ### Result
 
 - After a refused Claude send, the cleanup starts its text proof again when a
-  tmux call fails before the delete key. It stops when its budget ends. The
-  delete key is still sent at most once.
+  tmux call times out before the delete key. It stops when its budget ends. The
+  delete key is still sent at most once, and only after the cursor position is
+  proved if an earlier attempt moved it.
 - The round-trip measurement that sizes the cleanup budget is taken a second
   time when the first one fails.
 

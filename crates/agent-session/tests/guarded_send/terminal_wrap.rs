@@ -112,7 +112,7 @@ fn one_timed_out_cleanup_call_leaves_no_draft() {
     for call in 0..=7 {
         let f = setup(&["lose-submit"]);
         for (marker, value) in [
-            ("slow-cleanup-call", call),
+            ("slow-cleanup-calls", call),
             (
                 "tmux-latency-after-paste-ms",
                 if call < 2 { 150 } else { 0 },
@@ -137,6 +137,26 @@ fn one_timed_out_cleanup_call_leaves_no_draft() {
         assert_eq!(deletions.count(), 1, "call {call}");
     }
     assert_eq!(drafts, Vec::<String>::new());
+}
+
+/// The first slow call makes the cleanup walk the cursor of a one-row prompt,
+/// the second ends that attempt with the cursor at the start of the line. The
+/// next attempt must not send its only delete key from there.
+#[test]
+fn a_retried_cleanup_proves_the_cursor_that_an_earlier_attempt_moved() {
+    let f = setup(&["lose-submit"]);
+    fs::write(f.root().join("slow-cleanup-calls"), "4 6").unwrap();
+    let out = send(&f, "hello world", KEY);
+    let details = &out.stdout_json()["error"]["details"];
+    let keys: Vec<_> = f
+        .calls()
+        .into_iter()
+        .filter(|call| call[0] == "send-keys")
+        .map(|call| call.last().unwrap().clone())
+        .collect();
+    assert_eq!(keys, ["C-a", "C-a", "Right", "BSpace"], "{details}");
+    assert_eq!(details["cleared"], true, "{details}");
+    assert_eq!(fs::read_to_string(f.root().join("composer")).unwrap(), "");
 }
 
 fn check_cleanup(length: usize) {
