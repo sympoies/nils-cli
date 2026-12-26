@@ -1,6 +1,7 @@
 use super::*;
 use crate::restart::test_control::{self, Phase};
 use pretty_assertions::assert_eq;
+use std::os::unix::fs::PermissionsExt;
 
 const CARD: &str = "Synthetic resume card";
 
