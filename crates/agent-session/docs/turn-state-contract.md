@@ -62,7 +62,9 @@ The daemon polls live sessions every 15 seconds, reconciles committed activity
 when incident persistence was interrupted, and sends one incident message to
 the session's effective parent. An open incident coalesces repeated evidence;
 notification retries preserve the incident body and mailbox idempotency key.
-A completed provider turn produces one final `healthy` recovery-result message.
+A completed provider turn, or the first tool call or `Stop` of a Claude turn that
+began after the incident, produces one final `healthy` recovery-result message.
+Each different result is a separate message with its own idempotency key.
 Runtime replacement settles the old incident with `runtime_replaced`, without
 claiming provider health. Historical delivery receipts must match the owner,
 body and category. When an uncertain submission outlives the journal retention
@@ -158,8 +160,8 @@ with JSON `null`. Consumers must ignore additive unknown members.
 | `source` | string | `claude_stop_failure`, `codex_app_server`, `codex_external_refresh`, or `terminal_pattern`. |
 | `confidence` | string | `authoritative`, `observed`, or `inferred`. Terminal fallback is `inferred`. |
 | `oauth_revoked` | boolean, optional | Present as `true` when the Claude failure carried recognized revocation evidence. |
-| `status` | string | `auth_failed`, `recovered`, `recovery_failed`, or `runtime_replaced`. |
-| `recovery_result` | string or null | `healthy`, `credentials_refreshed`, `refresh_failed`, `recheck_exhausted`, or `runtime_replaced`; null before a final result. |
+| `status` | string | `auth_failed`, `recovered`, `recovery_failed`, `account_switched`, or `runtime_replaced`. |
+| `recovery_result` | string or null | `healthy`, `credentials_refreshed`, `refresh_failed`, `runtime_replaced`, `account_switched`, `blocked_no_credential`, `blocked_capability_missing`, `recovery_deadline`, or `recheck_exhausted`; null before the first result. The last four leave the runtime quarantined, and a later result can replace them. |
 | `recovery_observed_at` | timestamp string or null | Final-result observation time. |
 | `recovery_path` | string, optional | Fixed class of the settlement: `model_health` (a healthy provider turn was observed), `credential_recheck` (an operator or scheduled same-account recheck passed) or `controller` (an automatic refresh, failover or lifecycle result). It never carries an identity, credential or request body. A bound `account_nickname` is a binding, not evidence of healthy authentication. |
 | `auto_settle` | object, optional | Bounded daemon same-account recheck schedule, runtime selectors, attempts and fixed refusal; see [scheduled recheck](specs/claude-auth-recovery-v1.md#scheduled-credential-recheck). |

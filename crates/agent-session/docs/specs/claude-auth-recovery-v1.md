@@ -41,6 +41,10 @@ the only prompt that passes quarantine. No other input path can construct it.
 
 Quarantine does not replay or cancel provider tool effects. A later successful
 provider turn can settle an incident through the existing health observation.
+So can a turn that began after the incident and got a model answer: its first
+tool call or its `Stop` settles the incident as `healthy`, because a `Stop`
+beside background work never completes the turn. A submitted prompt, an
+interrupt or an event of an older turn proves nothing.
 An incident belonging to a replaced runtime does not quarantine an unrelated
 incarnation. A controller-owned replacement remains quarantined until its
 readiness check completes; a failed readiness check leaves it quarantined.
@@ -78,9 +82,10 @@ settle a carried predecessor quarantine after the runtime has been replaced,
 as `credentials_refreshed`; this does not prove a healthy provider request.
 A refused preflight returns
 `claude-account-recheck-refused` and leaves every receipt unchanged. A recovery or
-failover operation still in flight is never overridden (`recovery_in_progress`),
-except a recovery deferred on the idle guard for more than 30 minutes, which no
-longer refuses; and a later authentication failure quarantines the runtime again.
+failover operation still in flight is never overridden (`recovery_in_progress`).
+Two states own nothing and do not refuse: a recovery that only waits for a
+missing broker capability, and a recovery deferred on the idle guard after its
+deadline. A later authentication failure quarantines the runtime again.
 
 ### Unchanged publication without independent provider proof
 
@@ -138,8 +143,8 @@ may run a due attempt on its next tick; it never launches a separate timer.
 The recheck uses the same credential preflight and publication proof as the
 operator recheck. It does not switch accounts, restart the runtime, submit input
 or change the failover policy gate. Existing controller-owned recovery is never
-overridden (a recovery deferred on the idle guard for more than 30 minutes
-excepted); `recovery_in_progress` is a recorded refusal.
+overridden (with the two exceptions of the operator recheck);
+`recovery_in_progress` is a recorded refusal.
 
 The session-record lock covers runtime/account validation, credential preflight
 and settlement. Any next-account intent, including an intent on the same runtime,
@@ -271,8 +276,22 @@ The daemon observes complete, newer publications on the existing 15-second
 incident loop. The normal 30-second publication window and the 120-second
 window for exact OAuth revocation still gate eligibility for policy-controlled
 account failover. A session that remains quarantined on the same account
-continues observing newer publications after that window, and after a
-`capability_missing` refusal, also when failover already ended.
+continues observing newer publications after that window, also when failover
+already ended.
+
+A broker that does not advertise the publication capability may still be
+starting or updating. `capability_missing` therefore keeps the receipt in
+`waiting_generation` and extends its window to the same 120 seconds. If the
+capability is still missing at the end, the receipt ends as `blocked` with
+`capability_missing`. A healthy turn or a replaced runtime inside the window
+settles the incident, and its alert is withdrawn.
+
+Within the window one incident restarts the runtime at most once. The operator
+recheck and the controller take the same per-session operation lock, and each
+is fenced to the failed runtime. When the recheck restarts first, the
+controller finds a replaced runtime and settles without an effect. When the
+controller acts first, the recheck is refused with `recovery_in_progress`, or
+with the incarnation conflict once the runtime changed.
 
 For each affected session and generation, the daemon materializes the bound
 account and invokes the matching `claude-cli diag rate-limits --format json`
@@ -314,6 +333,17 @@ generation and counts verified, restarted, deferred, and still-failing
 sessions. A restarted session appears under its replacement incarnation.
 No provider body, token, or configuration path enters these projections.
 
+## Result at the deadline
+
+A receipt can pass its deadline while the runtime is still quarantined and no
+failover owns the outcome: the restart is deferred, or the recovery is blocked.
+The incident then gets `recovery_result: recovery_deadline` and its
+notification. `same_account_recovery.last_reason` names the condition. The
+status stays `auth_failed`, and the controller keeps watching for the end of the
+condition. From then on an operator recheck restarts the runtime or names what
+blocks it in `blocking_reason`. A later result, such as `healthy`,
+`runtime_replaced` or `recheck_exhausted`, replaces this one.
+
 ## Continuation beside background work
 
 A background shell task can outlast the failed turn by hours. Claude Code then
@@ -327,7 +357,8 @@ process. All of these must hold:
 
 - The newer publication passed provider verification and is still current.
 - The runtime, conversation and account are those of the failed turn.
-- No turn, provider event, tool call or permission prompt is open.
+- No turn, provider event, tool call or permission prompt is open, except a
+  call that the failed turn abandoned (below).
 - The native report is `shell` before and after the composer check, and the
   composer is empty.
 - The runtime's native notice module is attached. The controller never types
@@ -340,6 +371,15 @@ saved cannot send twice, and one publication continues a runtime only once.
 claimed send has no confirmed outcome. Either value ends the incident's right to
 another continuation. A refusal before the claim sends nothing and records
 nothing; a later tick may try again.
+
+A failed turn can leave a tool call open in the activity record, because the
+provider sends no result for it. The receipt then shows
+`provider-tool-pending`. If the provider itself reports `idle` before and after
+the composer check, no tool runs, and the session gets the same single
+continuation. When that message is spent, or the notice module is not attached,
+the guarded restart proceeds instead; an attached client still defers it. While
+the provider reports `busy` or `shell`, a tool may still run, so nothing is sent
+and nothing restarts.
 
 The continuation proves nothing about health and does not lift quarantine. A
 healthy turn ends the receipt as `recovered_in_place`. A second authentication

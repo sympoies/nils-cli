@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+mod open_cases;
+
 const ID: &str = "background-fixture";
 const LAUNCH: &str = "background-incarnation";
 const CONVERSATION: &str = "provider-conversation";
@@ -33,7 +35,7 @@ fn executable(path: &Path, body: &str) -> PathBuf {
 }
 
 /// A running managed Claude session bound to `alpha` at generation 1, with an
-/// attached notice module. Its latest turn failed on authentication.
+/// attached notice module.
 struct Fixture {
     root: PathBuf,
     context: CliContext,
@@ -55,7 +57,15 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
+    /// Its latest turn failed on authentication beside background work.
     fn new() -> Self {
+        let fixture = Self::started();
+        fixture.fail_turn("turn-1");
+        fixture.native(json!({"status": "shell"}));
+        fixture
+    }
+
+    fn started() -> Self {
         let lock = GlobalStateLock::new();
         let isolated = Arc::new(Isolated::new());
         let root = isolated.runtime_dir().canonicalize().unwrap();
@@ -104,8 +114,6 @@ impl Fixture {
             _lock: lock,
         };
         fixture.hook(json!({"hook_event_name": "SessionStart", "source": "startup"}));
-        fixture.fail_turn("turn-1");
-        fixture.native(json!({"status": "shell"}));
         fixture
     }
 
@@ -134,8 +142,18 @@ impl Fixture {
 
     fn fail_turn(&self, turn: &str) {
         self.start_turn(turn);
+        self.stop_failure(turn);
+    }
+
+    fn stop_failure(&self, turn: &str) {
         self.hook(json!({"hook_event_name": "StopFailure", "prompt_id": turn,
             "error": "authentication_failed"}));
+    }
+
+    fn start_tool(&self, turn: &str) {
+        self.hook(json!({"hook_event_name": "PreToolUse", "prompt_id": turn,
+            "tool_name": "Bash", "tool_use_id": format!("call-{turn}"),
+            "tool_input": {"command": "true"}}));
     }
 
     /// What `claude agents --json` reports for this conversation.
@@ -218,6 +236,7 @@ fn environment(root: &Path, lock: &GlobalStateLock) -> [EnvGuard; 4] {
             "#!/bin/sh\nprintf '%s\\n' \"$1\" >> {quoted}/broker.log\ncase \"$1\" in\n\
              list) cat {quoted}/inventory.json ;;\n\
              credential-state) cat {quoted}/credential-state.json ;;\n\
+             select) cat {quoted}/selection.json ;;\n\
              materialize) cat {quoted}/materialized.json ;;\n*) exit 1 ;;\nesac\n"
         ),
     );
@@ -511,18 +530,15 @@ fn foreground_work_a_prompt_or_a_draft_gets_no_continuation() {
         ("draft", "background_work"),
         ("no_notice_module", "background_work"),
     ] {
-        let fixture = Fixture::new();
+        let fixture = if case == "open_tool" {
+            Fixture::with_tool_left_open("shell")
+        } else {
+            Fixture::new()
+        };
         match case {
             "running_turn" => fixture.start_turn("turn-2"),
             "unreported_turn" => fixture.native(json!({"status": "busy"})),
-            "open_tool" => {
-                fixture.start_turn("turn-2");
-                fixture.hook(
-                    json!({"hook_event_name": "PreToolUse", "prompt_id": "turn-2",
-                    "tool_name": "Bash", "tool_use_id": "call-1",
-                    "tool_input": {"command": "true"}}),
-                );
-            }
+            "open_tool" => {}
             "permission_prompt" => fixture.native(json!({"status": "waiting",
                 "waitingFor": "permission prompt"})),
             "draft" => fs::write(fixture.root.join("screen"), DRAFT).unwrap(),
@@ -551,17 +567,17 @@ fn a_publication_after_a_terminal_failover_refusal_still_continues() {
             inventory(&fixture.root, &[]);
         }
         fixture.tick(100);
-        fixture.tick(130);
+        fixture.tick(220);
         assert_eq!(fixture.receipt()["last_reason"], reason);
-        failover::tick(&fixture.context, &fixture.record, &fixture.tmux, 130).unwrap();
+        failover::tick(&fixture.context, &fixture.record, &fixture.tmux, 220).unwrap();
         let refusal = fixture.incident(0)["failover"].clone();
         assert_eq!(refusal["state"], "blocked_no_credential");
         assert_eq!(refusal["reason"], "policy_capability_missing");
 
         inventory(&fixture.root, &["credential_state_v1"]);
         fixture.publish(2);
-        fixture.tick(145);
-        failover::tick(&fixture.context, &fixture.record, &fixture.tmux, 145).unwrap();
+        fixture.tick(235);
+        failover::tick(&fixture.context, &fixture.record, &fixture.tmux, 235).unwrap();
         assert_eq!(
             fixture.submissions().len(),
             1,

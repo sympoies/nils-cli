@@ -923,12 +923,12 @@ fn auth_recovery_unrelated_capability_does_not_capture_or_restart() {
             .extra
             .contains_key("claude_launch_publication")
     );
-    tick(&context, &record, &tmux, 100);
-    assert_eq!(recovery_receipt(&context)["state"], "blocked");
-    assert_eq!(
-        recovery_receipt(&context)["last_reason"],
-        "capability_missing"
-    );
+    for (now, state) in [(100, "waiting_generation"), (220, "blocked")] {
+        tick(&context, &record, &tmux, now);
+        let receipt = recovery_receipt(&context);
+        assert_eq!(receipt["state"], state, "{receipt}");
+        assert_eq!(receipt["last_reason"], "capability_missing");
+    }
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
     let calls = fs::read_to_string(tmp.path().join("broker.log")).unwrap();
     assert!(!calls[broker_before.len()..].contains("credential-state"));
