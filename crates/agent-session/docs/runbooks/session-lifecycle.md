@@ -449,8 +449,8 @@ agy starts a fresh conversation on the live ACP bridge connection (a second
   threads is unsafe; neither is inferred from transcript order.
 
 Raw provider IDs remain private lifecycle metadata; activity events continue to
-use projected identities. Native primary clears and a Claude `/resume` are also
-observed automatically; a `claude --resume` inside a tool call is not, because
+use projected identities. Native primary clears and a `/resume` in Claude or Codex
+are also observed automatically, in Codex tmux mode with the next prompt; a `claude --resume` inside a tool call is not, because
 its process runs outside the managed pane's terminal session. Auxiliary threads and compaction do not rebind the managed
 conversation. The next provider turn and a later `resume` use the new ID. The
 [turn-state contract](../turn-state-contract.md#conversation-transitions)
@@ -1163,6 +1163,10 @@ same allowlist on the caller and target daemon for custom switches. Resume,
 account switching, clear/rebind, and runtime recreation retain the saved map;
 a recreated provider receives the same overrides. Recreation revalidates the
 current allowlist and refuses a saved key that is no longer approved.
+
+Use `start --agent agy --account NAME` locally or with `--via-console`. Install
+the access-only home on the destination before starting. The destination checks
+[account and usage admission](../specs/serve-session-create-v1.md#session-creation).
 
 An agy Console start carries `AGENT_SESSION_AGY_MODEL` from the caller unless
 an explicit `--env AGENT_SESSION_AGY_MODEL=MODEL` selects it. The destination

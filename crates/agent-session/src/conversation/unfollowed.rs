@@ -50,7 +50,7 @@ impl UnfollowedSwitch {
                 "resume the previous conversation in the provider, or stop the session that owns the current one and run `rebind`"
             }
             "conversation-identity-hidden" => {
-                "resume the previous conversation in the provider, or update agent-hook and resume the current one again"
+                "resume the previous conversation in the provider, or leave the side chat and send a prompt in the main one; if neither applies, update agent-hook and resume the current one again"
             }
             _ => {
                 "resume the previous conversation in the provider, or run `rebind` while the session is idle to follow the current one"
@@ -201,7 +201,8 @@ pub(crate) fn admit_event(
 }
 
 /// A primary prompt proves which conversation the provider shows. Claude
-/// reports a switch in its own hook; for Codex the prompt is the evidence.
+/// reports a switch in its own hook. For Codex the prompt is the evidence, and
+/// the receipt with the exact identity follows this event.
 /// Best effort: the observation must not decide whether the event is admitted.
 fn observe_prompt(
     context: &CliContext,
@@ -224,7 +225,7 @@ fn observe_prompt(
 
 /// Whether the Codex process in the managed pane runs this hook. A `codex`
 /// started by a tool call inherits the managed identity but runs elsewhere.
-fn hook_is_in_pane(record: &SessionRecord) -> bool {
+pub(crate) fn hook_is_in_pane(record: &SessionRecord) -> bool {
     // SAFETY: getsid(0) only reads this process's own session id.
     let session = unsafe { libc::getsid(0) };
     crate::persisted_tmux_runtime_identity(record)

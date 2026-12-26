@@ -102,10 +102,19 @@ gh api repos/{owner}/{repo}/rules/branches/main \
 ```
 
 A cancellation with no runner, no steps and a confirmed acquisition error is
-a capacity miss. When only retryable jobs failed, the workflow retries just
-those jobs up to three times. Retries do not extend the gate wait. If the retry
-budget or the wait expires without a passing result, the queue can still eject
-the entry. Check the retry plan and runner availability before requeueing.
+a capacity miss. Each macOS partition has its own chain of retry plan and retry
+jobs (`_p1`, `_p2`): a partition that only missed this way is retried up to three
+times, as soon as its job ends, while the other partition may still run. A failed
+test in one partition fails the run but does not stop a retry of the other.
+Retries do not extend the gate wait. If the retry budget or the wait expires
+without a passing result, the queue can still eject the entry. Check both retry
+plans and runner availability before requeueing.
+
+The first plan of a run with Linux lanes (release candidate, nightly, manual or
+tag) still waits for `test`, `test_containment`, `cargo_deny` and, when
+selected, the isolation guard. A run that already failed on Linux cannot pass,
+so it gets no second macOS job. `test` can run for up to 66 minutes. An ordinary
+merge group skips these lanes and does not wait.
 
 Full validation on `main` and on a stable release tag (`vMAJOR.MINOR.PATCH`)
 gets one such retry. A failed test, another tag form or any other ref gets none.

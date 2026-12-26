@@ -5,7 +5,7 @@ Part of [Serve API v1](serve-api-v1.md). Its scope and shared rules also apply h
 ## Health and session projections
 
 Running session snapshots may include identifier-only `provider_continuity`
-for daemon-owned clear, restart, and resume operations and for an in-TUI Claude clear or resume. Its schema, bounded
+for daemon-owned clear, restart, and resume operations and for an in-TUI Claude or Codex switch of the conversation. Its schema, bounded
 chain, persistence, and relay ownership rules are defined by
 [Owned provider lifecycle continuity](coordination-federation-v1.md#owned-provider-lifecycle-continuity).
 
@@ -19,7 +19,8 @@ holds:
     is bound to that conversation.
   - `conversation-owner-unknown`: the other session records could not be read.
   - `conversation-identity-hidden`: the hook sent only a digest of the
-    conversation identity, as an older `agent-hook` does.
+    conversation identity. An older `agent-hook` does so, and a Codex prompt hook
+    does so before its private receipt or in a side chat.
   - `conversation-rebind-required`: the switch was seen but not bound;
     `agent-session rebind` can follow it.
 - `observed_provider_session_id`: the conversation the provider shows, when its

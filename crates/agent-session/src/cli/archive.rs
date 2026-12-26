@@ -4,6 +4,7 @@
 
 mod last_turn;
 mod reconcile;
+mod without_role;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -51,6 +52,10 @@ pub struct Import {
     /// Count what would be written without writing anything.
     #[arg(long)]
     pub dry_run: bool,
+    /// Also store a prompt or answer when another role has the same text at
+    /// another time.
+    #[arg(long)]
+    pub include_repeated_text: bool,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
 }
@@ -122,6 +127,7 @@ fn import(context: &CliContext, args: Import) -> Result<Value, CliError> {
     let options = ImportOptions {
         since: Some(args.since.clone()),
         dry_run: args.dry_run,
+        repeated_text: args.include_repeated_text,
         ..options(owners, "import")
     };
     let view = |report: &Report| {
@@ -160,6 +166,8 @@ fn options(owners: Owners, capture: &'static str) -> ImportOptions {
         capture,
         session: None,
         unchanged: None,
+        repeated_text: false,
+        held_texts: None,
     }
 }
 
@@ -300,14 +308,24 @@ fn view(report: &Report) -> Value {
         json!({"role": null, "harness": harness, "month": month,
             "written": 0, "skipped": 0, "unowned": rows})
     });
+    let claude = report.claude.iter().map(|(versions, counts)| {
+        json!({"versions": versions.label(), "transcripts": counts.transcripts,
+            "prompts": counts.prompts, "skipped_prompts": counts.skipped})
+    });
     json!({
         "written": report.total_written(),
         "skipped": report.total_skipped(),
         "unowned": report.unowned_rows.values().sum::<usize>(),
         "unowned_transcripts": report.unowned,
         "conflicting_transcripts": report.conflicting,
+        "without_role": without_role::view(&report.without_role),
         "unattributed": report.unattributed,
         "answers_without_prompt": report.answers_without_prompt,
+        "compressed_rollouts": report.compressed_rollouts,
+        "same_text_same_time": report.same_text_same_time,
+        "same_text_other_time": report.same_text_other_time,
+        "missing_before_since": report.missing_before_since,
+        "claude": claude.collect::<Vec<_>>(),
         "counts": owned.chain(unowned).collect::<Vec<_>>(),
     })
 }
@@ -333,12 +351,43 @@ fn import_text(value: &Value) -> String {
     text.push_str(&line("total".into(), value));
     text.push_str(&format!(
         "unowned transcripts {} (conflicting owners {}), unattributed rows {}, \
-         answers without a prompt {}\n",
+         answers without a prompt {}, compressed rollouts not read {}\n",
         value["unowned_transcripts"],
         value["conflicting_transcripts"],
         value["unattributed"],
-        value["answers_without_prompt"]
+        value["answers_without_prompt"],
+        value["compressed_rollouts"]
     ));
+    text.push_str(&without_role::text(&value["without_role"]));
+    text.push_str(&format!(
+        "held back because another role has the same text: same time {}, other time {}\n",
+        value["same_text_same_time"], value["same_text_other_time"]
+    ));
+    if value["since"].is_string() {
+        text.push_str(&format!(
+            "rows before {} that the archive does not have: {}\n",
+            value["since"].as_str().unwrap_or_default(),
+            value["missing_before_since"]
+        ));
+    }
+    for row in value["claude"].as_array().into_iter().flatten() {
+        let reasons = row["skipped_prompts"].as_object().into_iter().flatten();
+        let skipped: Vec<_> = reasons
+            .filter(|(_, count)| **count != 0)
+            .map(|(reason, count)| format!("{reason} {count}"))
+            .collect();
+        text.push_str(&format!(
+            "Claude Code {}: transcripts {}, prompts {}, skipped prompts: {}\n",
+            row["versions"].as_str().unwrap_or_default(),
+            row["transcripts"],
+            row["prompts"],
+            if skipped.is_empty() {
+                "none".into()
+            } else {
+                skipped.join(", ")
+            }
+        ));
+    }
     text
 }
 

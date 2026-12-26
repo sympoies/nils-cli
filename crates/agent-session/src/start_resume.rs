@@ -19,7 +19,7 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
     } else {
         START_COMMAND
     };
-    if let Err(error) = agy::admit_account(&args) {
+    if let Err(error) = agy::select_account(&mut args) {
         return render_error(start_command, format, error);
     }
     if let Err(error) = session_mode::check_start(&args) {

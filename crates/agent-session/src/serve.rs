@@ -4119,15 +4119,15 @@ async fn evaluate_retitle_v3(
         }
         Ok(None) => {}
         Err(error) if error.code() == "retitle-v3-operation-queued" => {
-            let context = state.context.clone();
-            let queued_id = id.clone();
-            let queued_operation = operation_hash.clone();
             let response = tokio::task::spawn_blocking(move || {
-                crate::retitle_v3::operation_response(&context, &queued_id, &queued_operation)
+                crate::retitle_v3::operation_response(&state.context, &id, &operation_hash)
             })
             .await
             .map_err(|_| retitle_worker_failed())??
             .ok_or_else(retitle_worker_failed)?;
+            if response.status == "terminal" {
+                return Ok((StatusCode::OK, response));
+            }
             return Ok((StatusCode::ACCEPTED, response));
         }
         Err(error) => return Err(error),

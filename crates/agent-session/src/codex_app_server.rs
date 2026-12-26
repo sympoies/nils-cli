@@ -13,12 +13,15 @@ pub(crate) mod guarded;
 pub(crate) mod idle_probe;
 pub(crate) mod interrupt;
 mod protocol_projection;
-use protocol_projection::{forwarded_server_value, server_observation};
+use protocol_projection::{
+    client_observation, forwarded_server_value, project_model_settings, server_observation,
+};
 #[path = "codex_app_server/prompt_submit.rs"]
 pub(crate) mod prompt_submit;
 mod proxy_transport;
 mod resume_binding;
 mod resume_metrics;
+mod resume_switch;
 pub(crate) mod retirement;
 use proxy_transport::{connect_socket, contain_oversized, record_proxy_exit, send_proxy_upstream};
 use resume_binding::persist_bound_thread_resume;
@@ -3018,6 +3021,8 @@ struct ProxyObserver {
     system_ephemeral_threads: BTreeSet<String>,
     system_ephemeral_thread_order: VecDeque<String>,
     pending_attention_requests: BTreeMap<String, String>,
+    /// Threads that the TUI opened and this session does not follow.
+    unfollowed_threads: BTreeSet<String>,
     reducer: Option<FailureReducer>,
 }
 
@@ -3031,6 +3036,7 @@ impl ProxyObserver {
             system_ephemeral_threads: BTreeSet::new(),
             system_ephemeral_thread_order: VecDeque::new(),
             pending_attention_requests: BTreeMap::new(),
+            unfollowed_threads: BTreeSet::new(),
             reducer: None,
         }
     }
@@ -3129,12 +3135,17 @@ impl ProxyObserver {
         let system_ephemeral = response_key
             .as_ref()
             .is_some_and(|key| self.pending_system_ephemeral_thread_starts.remove(key));
+        // A followed `thread/resume` is persisted like a `thread/start`.
+        let resumed = persisted_thread.filter(|thread_id| {
+            value.pointer("/result/thread/id").and_then(Value::as_str) == Some(*thread_id)
+        });
         match (
-            completed_thread_start(&mut self.pending_thread_starts, value),
+            completed_thread_start(&mut self.pending_thread_starts, value).or(resumed),
             persisted_thread,
             system_ephemeral,
         ) {
             (Some(thread_id), Some(persisted_thread), false) if thread_id == persisted_thread => {
+                self.unfollowed_threads.remove(thread_id);
                 self.reducer = Some(FailureReducer::new(thread_id));
                 self.pending_attention_requests.clear();
                 self.queue_model_settings(context, record, thread_id, &value["result"]);
@@ -3319,6 +3330,8 @@ enum ProxyObservation {
         persisted_thread: Option<String>,
         binding_ack: Option<oneshot::Sender<Result<(), String>>>,
     },
+    /// A thread that the TUI opened and this session does not follow.
+    Unfollowed(String),
 }
 
 enum ServerProjection {
@@ -3347,6 +3360,7 @@ struct ProxyProjection {
     fail_close_task: SharedFailCloseTask,
     pending_thread_starts: BTreeSet<String>,
     pending_system_ephemeral_thread_starts: BTreeSet<String>,
+    pending_thread_resumes: BTreeMap<String, Option<String>>,
     requires_thread_binding: bool,
     context: CliContext,
     record: SessionRecord,
@@ -3363,8 +3377,17 @@ impl ProxyProjection {
             let mut observer = ProxyObserver::new();
             while let Some(observation) = receiver.recv().await {
                 let (result, binding_ack) = match observation {
+                    ProxyObservation::Client(value) | ProxyObservation::Server { value, .. }
+                        if observer.shows_unfollowed(&worker_record, &value) =>
+                    {
+                        (Ok(()), None)
+                    }
                     ProxyObservation::Client(value) => {
                         (observer.observe_client(&worker_record, &value), None)
+                    }
+                    ProxyObservation::Unfollowed(thread_id) => {
+                        observer.unfollowed_threads.insert(thread_id);
+                        (Ok(()), None)
                     }
                     ProxyObservation::Server {
                         value,
@@ -3399,6 +3422,7 @@ impl ProxyProjection {
             fail_close_task,
             pending_thread_starts: BTreeSet::new(),
             pending_system_ephemeral_thread_starts: BTreeSet::new(),
+            pending_thread_resumes: BTreeMap::new(),
             requires_thread_binding: thread_attached_path(&record)
                 .is_some_and(|path| !path.is_file()),
             context,
@@ -3410,6 +3434,7 @@ impl ProxyProjection {
         if !self.is_active() {
             return;
         }
+        self.track_resume(value);
         if let Some(value) = client_observation(value) {
             if value.get("method").and_then(Value::as_str) == Some("thread/start") {
                 track_thread_start(&mut self.pending_thread_starts, &value);
@@ -3466,6 +3491,9 @@ impl ProxyProjection {
                 // worker to accept the bound identity, then publish the marker
                 // before forwarding the response. No new observation can make
                 // the acknowledged worker fail while this proxy branch waits.
+                if let Some(requested) = self.answered_resume(&value) {
+                    return self.observe_resume_response(value, requested).await;
+                }
                 let response_key = value.get("id").and_then(json_id_key);
                 let system_ephemeral = response_key
                     .as_ref()
@@ -3507,7 +3535,7 @@ impl ProxyProjection {
                     let record = self.record.clone();
                     let thread_id = persisted_thread.clone();
                     tokio::task::spawn_blocking(move || {
-                        crate::conversation::observe_native(&context, &record, &thread_id)
+                        crate::conversation::observe_codex_start(&context, &record, &thread_id)
                     })
                     .await
                     .map_err(|_| "conversation rebind worker failed".to_string())?
@@ -3698,77 +3726,6 @@ impl Drop for ProxyProjection {
             task.abort();
         }
     }
-}
-
-fn client_observation(value: &Value) -> Option<Value> {
-    let observation = match value.get("method").and_then(Value::as_str)? {
-        "thread/start" => {
-            let id = value.get("id")?;
-            json_id_key(id)?;
-            let system_ephemeral = value.pointer("/params/ephemeral").and_then(Value::as_bool)
-                == Some(true)
-                && matches!(
-                    value
-                        .pointer("/params/threadSource")
-                        .and_then(Value::as_str),
-                    Some("system" | "thread_title")
-                );
-            json!({
-                "id": id,
-                "method": "thread/start",
-                "params": { "systemEphemeral": system_ephemeral }
-            })
-        }
-        "turn/start" => {
-            let thread_id = value.pointer("/params/threadId")?.as_str()?;
-            if !protocol_id_is_valid(thread_id) {
-                return None;
-            }
-            let mut observation =
-                json!({"method": "turn/start", "params": {"threadId": thread_id}});
-            if let Some(id) = value.get("id").filter(|id| json_id_key(id).is_some()) {
-                observation["id"] = id.clone();
-            }
-            let mut settings = project_model_settings(&value["params"]);
-            // Null overrides mean inherit on turn/start; rejected non-null
-            // labels remain an explicit unknown after a successful response.
-            for (source, projected) in [
-                ("model", "model"),
-                ("effort", "reasoning_effort"),
-                ("reasoning_effort", "reasoning_effort"),
-            ] {
-                if value["params"].get(source).is_some_and(Value::is_null) {
-                    settings.as_object_mut()?.remove(projected);
-                }
-            }
-            observation["params"]
-                .as_object_mut()?
-                .extend(settings.as_object()?.clone());
-            observation
-        }
-        _ => return None,
-    };
-    bounded_observation(observation)
-}
-
-fn project_model_settings(value: &Value) -> Value {
-    let mut out = json!({});
-    if let Some(value) = value.get("model") {
-        out["model"] = json!(value.as_str().and_then(crate::session_model::model_label));
-    }
-    if let Some(value) = value
-        .get("reasoning_effort")
-        .or_else(|| value.get("reasoningEffort"))
-        .or_else(|| value.get("effort"))
-    {
-        out["reasoning_effort"] =
-            json!(value.as_str().and_then(crate::session_model::effort_label));
-    }
-    out
-}
-
-fn bounded_observation(value: Value) -> Option<Value> {
-    (serde_json::to_vec(&value).ok()?.len() <= MAX_PROXY_OBSERVATION_BYTES).then_some(value)
 }
 
 async fn fail_closed_projection(context: &CliContext, record: &SessionRecord) {

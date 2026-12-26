@@ -97,6 +97,7 @@ pub(super) async fn create_handler_inner(
         ));
     }
     let resuming = body.resume.is_some();
+    let mut agy_account = None;
     if !resuming && let Some(account) = body.account.take() {
         if body.codex_account.is_some() || body.claude_account.is_some() {
             return envelope_err(CliError::usage(
@@ -106,12 +107,20 @@ pub(super) async fn create_handler_inner(
             ));
         }
         match agent {
+            AgentKind::Agy if body.provider_resume_id.is_some() => {
+                return envelope_err(CliError::usage(
+                    "agy-account-provider-resume-conflict",
+                    "agy account selection requires a fresh session",
+                    None,
+                ));
+            }
+            AgentKind::Agy => agy_account = Some(account),
             AgentKind::Codex => body.codex_account = Some(account),
             AgentKind::Claude => body.claude_account = Some(account),
             _ => {
                 return envelope_err(CliError::usage(
                     "invalid-account",
-                    "account requires Codex or Claude",
+                    "account requires Codex, Claude or agy",
                     None,
                 ));
             }
@@ -331,7 +340,7 @@ pub(super) async fn create_handler_inner(
     let prompt = body.prompt;
     let deferred_prompt = selected_account.as_ref().and_then(|_| prompt.clone());
     let args = cli::StartArgs {
-        agy_account: None,
+        agy_account,
         resume: body.resume,
         move_id: None,
         check_resume: false,
