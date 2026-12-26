@@ -1,7 +1,7 @@
-{"type":"user","uuid":"f-1","sessionId":"prov-claude-0","promptId":"p-0","timestamp":"2026-12-04T10:00:00.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"copied question"}}
+{"type":"user","uuid":"f-1","sessionId":"prov-claude-0","promptId":"p-0","turnPromptId":"p-0","timestamp":"2026-12-04T10:00:00.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"copied question"}}
 {"type":"assistant","uuid":"f-2","sessionId":"prov-claude-0","timestamp":"2026-12-04T10:00:01.000Z","message":{"model":"claude-test-1","stop_reason":"end_turn","content":[{"type":"text","text":"copied answer"}]}}
-{"type":"user","uuid":"f-3","promptId":"p-x","timestamp":"2026-12-04T10:00:02.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"orphan question"}}
+{"type":"user","uuid":"f-3","promptId":"p-x","turnPromptId":"p-x","timestamp":"2026-12-04T10:00:02.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"orphan question"}}
 {"type":"assistant","uuid":"f-4","timestamp":"2026-12-04T10:00:03.000Z","message":{"model":"claude-test-1","stop_reason":"end_turn","content":[{"type":"text","text":"ORPHAN-ANSWER"}]}}
-{"type":"user","uuid":"f-5","sessionId":"prov-claude-1","promptId":"p-5","timestamp":"2026-12-04T10:01:00.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"<command-name>/clear</command-name>"}}
-{"type":"user","uuid":"f-6","sessionId":"prov-claude-1","promptId":"p-6","timestamp":"2026-12-04T10:02:00.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"question after resume"}}
+{"type":"user","uuid":"f-5","sessionId":"prov-claude-1","promptId":"p-5","turnPromptId":"p-5","timestamp":"2026-12-04T10:01:00.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"<command-name>/clear</command-name>"}}
+{"type":"user","uuid":"f-6","sessionId":"prov-claude-1","promptId":"p-6","turnPromptId":"p-6","timestamp":"2026-12-04T10:02:00.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"question after resume"}}
 {"type":"assistant","uuid":"f-7","sessionId":"prov-claude-1","timestamp":"2026-12-04T10:02:01.000Z","message":{"model":"claude-test-1","stop_reason":"end_turn","content":[{"type":"text","text":"answer after resume"}]}}
