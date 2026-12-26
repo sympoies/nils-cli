@@ -391,3 +391,93 @@ fn operator_recheck_inside_its_own_session_defers_without_effects() {
     assert_eq!(stores(&context), stores_before);
     assert_no_lifecycle_effects(tmp.path(), &before);
 }
+
+fn advertise(root: &Path, capabilities: &[&str]) {
+    fs::write(
+        root.join("inventory.json"),
+        json!({"schema_version": "agent-session.account-broker.v2", "provider": "claude",
+            "capabilities": capabilities})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// The recovery controller waits for the broker capability while an external
+/// party rechecks the same account. The session restarts once, and the
+/// controller settles its incident without another effect.
+#[test]
+fn operator_recheck_during_the_capability_wait_restarts_only_once() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = broker(tmp.path(), &lock);
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = failed_by_hook(&context, tmp.path(), &tmux);
+    advertise(tmp.path(), &[]);
+    tick(&context, &record, &tmux, jiff::Timestamp::now().as_second());
+    assert_eq!(recovery_receipt(&context)["state"], "waiting_generation");
+    advertise(tmp.path(), &["credential_state_v1"]);
+    publish(tmp.path(), 2);
+    let watcher = on_relaunched_prompt(&context, tmp.path(), &launch_id(&record).unwrap());
+    let result = operator_recheck(&context, &tmux);
+    watcher.join().unwrap();
+    assert_eq!(result.unwrap()["auth_recheck"]["state"], "restarted");
+    let replacement = load_session_record(&context, ID).unwrap();
+    let launches = log(tmp.path()).matches("new-session").count();
+    for _ in 0..2 {
+        crate::auth_incident::tick(
+            &context,
+            &replacement,
+            &tmux,
+            "fixture",
+            &mut crate::auth_incident::TerminalObservation::Absent,
+        )
+        .unwrap();
+    }
+    assert_eq!(log(tmp.path()).matches("new-session").count(), launches);
+    assert_eq!(
+        launch_id(&load_session_record(&context, ID).unwrap()),
+        launch_id(&replacement)
+    );
+    let incident = &incident_store(&context)["incidents"][0];
+    assert_eq!(incident["status"], "runtime_replaced", "{incident}");
+    assert!(incident["failover"].is_null(), "{incident}");
+    let alerts = crate::auth_incident::alert_delivery::list(&context, 100).unwrap();
+    assert!(
+        alerts["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|alert| alert["state"] != "pending"),
+        "{alerts}"
+    );
+}
+
+/// A verified recovery that could not restart before its deadline no longer
+/// holds the explicit switch back.
+#[test]
+fn operator_recheck_restarts_once_a_deferred_recovery_passed_its_deadline() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = broker(tmp.path(), &lock);
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = quarantined(&context, tmp.path(), &tmux);
+    publish(tmp.path(), 2);
+    let now = jiff::Timestamp::now().as_second();
+    let path = crate::session_dir(&context, ID).join("auth-incidents.json");
+    let mut store = incident_store(&context);
+    let receipt = &mut store["incidents"][0]["same_account_recovery"];
+    receipt["state"] = json!("deferred_until_idle");
+    receipt["started_at_epoch"] = json!(now - 130);
+    receipt["deadline_epoch"] = json!(now + 60);
+    fs::write(&path, store.to_string()).unwrap();
+    let error = operator_recheck(&context, &tmux).unwrap_err();
+    assert_eq!(error.details().unwrap()["reason"], "recovery_in_progress");
+    store["incidents"][0]["same_account_recovery"]["deadline_epoch"] = json!(now - 10);
+    fs::write(&path, store.to_string()).unwrap();
+    let watcher = on_relaunched_prompt(&context, tmp.path(), &launch_id(&record).unwrap());
+    let result = operator_recheck(&context, &tmux);
+    watcher.join().unwrap();
+    assert_eq!(result.unwrap()["auth_recheck"]["state"], "restarted");
+}

@@ -48,6 +48,14 @@ fn check_idle_and_composer(
     } else {
         require_waiting(context, record)?;
     }
+    require_native_idle_and_composer(record, deadline, check_composer)
+}
+
+fn require_native_idle_and_composer(
+    record: &SessionRecord,
+    deadline: Option<Instant>,
+    check_composer: impl Fn() -> Result<(), CliError>,
+) -> Result<(), CliError> {
     require_native_idle(record, deadline)?;
     check_composer()?;
     require_native_idle(record, deadline)?;
@@ -108,6 +116,33 @@ pub(crate) fn acquire_sampled(
     acquire(context, record, tmux)
 }
 
+/// The guard for a session whose only recorded work is a tool call that its
+/// failed turn left open. The provider sends no result for such a call, so the
+/// record stays open while the provider itself reports an idle session. The
+/// caller still owes the attached-client check of [`Guard::check_before_teardown`].
+pub(crate) fn acquire_beside_abandoned_tool(
+    context: &CliContext,
+    record: &SessionRecord,
+    tmux: &Path,
+) -> Result<Guard, CliError> {
+    let activity = acquire_activity(context, record)?;
+    let state = require_turn_ended(context, record)?;
+    if pending::claude_unsettled(context, record) != Some(None)
+        || !state
+            .last_turn
+            .is_some_and(|turn| turn.provider_failure_kind() == Some("authentication"))
+    {
+        return Err(active(record, "provider-tool-pending"));
+    }
+    let deadline = Instant::now() + crate::send::guarded_hold_budget(record, false);
+    require_native_idle_and_composer(record, None, || {
+        check_composer(context, record, tmux, deadline)
+    })?;
+    Ok(Guard {
+        _activity: activity,
+    })
+}
+
 /// Whether only background work keeps this session busy: its turn ended, no
 /// provider event or tool call is open, and the provider reports a background
 /// shell task. `Some(true)` also proves an empty composer, bracketed by the
@@ -146,6 +181,13 @@ pub(crate) fn require_no_open_tools(
 
 fn require_waiting(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
     require_no_open_tools(context, record)?;
+    require_turn_ended(context, record).map(|_| ())
+}
+
+fn require_turn_ended(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<activity::TurnState, CliError> {
     let state = bound_claude_state(context, record).ok_or_else(|| unknown(record))?;
     match state.phase {
         TurnPhase::Waiting
@@ -157,7 +199,7 @@ fn require_waiting(context: &CliContext, record: &SessionRecord) -> Result<(), C
                     Confidence::Authoritative | Confidence::Observed
                 ) =>
         {
-            Ok(())
+            Ok(state)
         }
         TurnPhase::Working | TurnPhase::NeedsInput | TurnPhase::Starting => {
             Err(active(record, "working"))

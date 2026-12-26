@@ -9,12 +9,16 @@ use crate::delete_recovery::idle;
 mod continuation;
 #[cfg(test)]
 mod continuation_tests;
+pub(super) mod deadline;
 pub(crate) mod report;
 mod verification;
+use continuation::Admission;
 use verification::{Failure, Verification};
 
 const WAIT_SECONDS: i64 = 30;
 const REVOKED_WAIT_SECONDS: i64 = 120;
+/// The broker does not offer the publication state this recovery needs.
+const CAPABILITY_MISSING: &str = "capability_missing";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -84,17 +88,25 @@ pub(super) fn restart_blocks_health(
     if !same_runtime(incident, record) {
         return true;
     }
-    let after_incident = started_at
-        .and_then(|at| at.parse::<jiff::Timestamp>().ok())
-        .zip(incident.observed_at.parse::<jiff::Timestamp>().ok())
-        .is_some_and(|(started, observed)| started > observed);
     // The same check the recovery tick makes, so an incident never settles
     // while its receipt would then end blocked on `binding_or_conversation_changed`.
     let same_account = account_matches(
         record,
         incident.account_nickname.as_deref().unwrap_or_default(),
     );
-    !(after_incident && same_account)
+    !(started_at.is_some_and(|at| began_after(incident, at)) && same_account)
+}
+
+/// Still inside the wait window, with nothing to do until the broker offers the
+/// publication capability.
+pub(super) fn waits_for_capability(receipt: &Receipt) -> bool {
+    receipt.state == "waiting_generation"
+        && receipt.last_reason.as_deref() == Some(CAPABILITY_MISSING)
+}
+
+/// The wait ended while the broker still lacked the publication capability.
+pub(super) fn capability_missing(receipt: &Receipt) -> bool {
+    receipt.state == "blocked" && receipt.last_reason.as_deref() == Some(CAPABILITY_MISSING)
 }
 
 /// A receipt that no longer fences the replacement runtime.
@@ -124,8 +136,8 @@ pub(super) fn fences(incident: &AuthIncident, record: &SessionRecord) -> bool {
     })
 }
 
-/// A later `credentials_refreshed` settlement of this runtime's incident
-/// supersedes the failed turn it followed, never a newer failure.
+/// A later settlement of this runtime's incident, by refreshed credentials or a
+/// working turn, supersedes the failed turn it followed, never a newer failure.
 fn failure_settled(store: &Store, record: &SessionRecord, completed_at: &str) -> bool {
     let Ok(failed_at) = completed_at.parse::<jiff::Timestamp>() else {
         return false;
@@ -133,7 +145,10 @@ fn failure_settled(store: &Store, record: &SessionRecord, completed_at: &str) ->
     store.incidents.iter().any(|i| {
         same_runtime(i, record)
             && i.status == "recovered"
-            && i.recovery_result.as_deref() == Some("credentials_refreshed")
+            && matches!(
+                i.recovery_result.as_deref(),
+                Some("credentials_refreshed" | "healthy")
+            )
             && i.recovery_observed_at
                 .as_deref()
                 .and_then(|at| at.parse::<jiff::Timestamp>().ok())
@@ -302,7 +317,7 @@ pub(crate) fn tick(
         && same_runtime(&incident, &record)
         && (matches!(
             receipt.last_reason.as_deref(),
-            Some("publication_deadline" | "capability_missing")
+            Some("publication_deadline" | CAPABILITY_MISSING)
         ) || matches!(receipt.verification, Some(Verification::Failed(_))));
     if !(active(&receipt) || watching_late_publication)
         || incident
@@ -371,7 +386,12 @@ pub(crate) fn tick(
     {
         if receipt.state == "waiting_generation" {
             if now < receipt.started_at_epoch || now >= receipt.deadline_epoch {
-                blocked(&mut receipt, "publication_deadline");
+                let reason = if waits_for_capability(&receipt) {
+                    CAPABILITY_MISSING
+                } else {
+                    "publication_deadline"
+                };
+                blocked(&mut receipt, reason);
             } else {
                 receipt.polls = receipt.polls.saturating_add(1);
                 receipt.last_reason = Some("newer_publication_pending".into());
@@ -452,8 +472,13 @@ pub(crate) fn tick(
                 }
             }
             Err(e) if receipt.state == "waiting_generation" => {
-                if e.details().and_then(|d| d["reason"].as_str()) == Some("capability_missing") {
-                    blocked(&mut receipt, "capability_missing");
+                if e.details().and_then(|d| d["reason"].as_str()) == Some(CAPABILITY_MISSING) {
+                    // The broker may still be starting or updating. Give it the
+                    // same window as an exact revocation.
+                    receipt.last_reason = Some(CAPABILITY_MISSING.into());
+                    receipt.deadline_epoch = receipt
+                        .started_at_epoch
+                        .saturating_add(REVOKED_WAIT_SECONDS);
                 } else {
                     receipt.last_reason = Some("publication_unavailable".into());
                 }
@@ -495,9 +520,13 @@ pub(crate) fn tick(
                     Ok(guard) => Some(guard),
                     Err(cause) => {
                         defer_until_idle(&mut receipt, &cause);
-                        continue_in_place =
-                            continuation::admit(context, &record, tmux, &mut receipt);
-                        return Ok(());
+                        match continuation::admit(context, &record, tmux, &mut receipt) {
+                            Admission::Restart(guard) => Some(guard),
+                            admission => {
+                                continue_in_place = matches!(admission, Admission::Continue);
+                                return Ok(());
+                            }
+                        }
                     }
                 }
             };

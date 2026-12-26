@@ -97,7 +97,7 @@ fn event(incident: &AuthIncident, recovery: bool, now: i64) -> Result<Event, Fie
     let result = incident.recovery_result.as_deref().unwrap_or("unknown");
     let (code, severity, correlation) = if recovery {
         let severity = match result {
-            "healthy" | "credentials_refreshed" => Severity::Info,
+            "healthy" | "credentials_refreshed" | "runtime_replaced" => Severity::Info,
             _ => Severity::Warn,
         };
         let digest = super::key(&incident.incident_id, &format!("recovery:{result}"));

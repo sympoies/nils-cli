@@ -62,7 +62,9 @@ The daemon polls live sessions every 15 seconds, reconciles committed activity
 when incident persistence was interrupted, and sends one incident message to
 the session's effective parent. An open incident coalesces repeated evidence;
 notification retries preserve the incident body and mailbox idempotency key.
-A completed provider turn produces one final `healthy` recovery-result message.
+A completed provider turn, or the first tool call or `Stop` of a Claude turn that
+began after the incident, produces one final `healthy` recovery-result message.
+Each different result is a separate message with its own idempotency key.
 Runtime replacement settles the old incident with `runtime_replaced`, without
 claiming provider health. Historical delivery receipts must match the owner,
 body and category. When an uncertain submission outlives the journal retention
@@ -158,8 +160,8 @@ with JSON `null`. Consumers must ignore additive unknown members.
 | `source` | string | `claude_stop_failure`, `codex_app_server`, `codex_external_refresh`, or `terminal_pattern`. |
 | `confidence` | string | `authoritative`, `observed`, or `inferred`. Terminal fallback is `inferred`. |
 | `oauth_revoked` | boolean, optional | Present as `true` when the Claude failure carried recognized revocation evidence. |
-| `status` | string | `auth_failed`, `recovered`, `recovery_failed`, or `runtime_replaced`. |
-| `recovery_result` | string or null | `healthy`, `credentials_refreshed`, `refresh_failed`, `recheck_exhausted`, or `runtime_replaced`; null before a final result. |
+| `status` | string | `auth_failed`, `recovered`, `recovery_failed`, `account_switched`, or `runtime_replaced`. |
+| `recovery_result` | string or null | `healthy`, `credentials_refreshed`, `refresh_failed`, `runtime_replaced`, `account_switched`, `blocked_no_credential`, `blocked_capability_missing`, `recovery_deadline`, or `recheck_exhausted`; null before the first result. The last four leave the runtime quarantined, and a later result can replace them. |
 | `recovery_observed_at` | timestamp string or null | Final-result observation time. |
 | `recovery_path` | string, optional | Fixed class of the settlement: `model_health` (a healthy provider turn was observed), `credential_recheck` (an operator or scheduled same-account recheck passed) or `controller` (an automatic refresh, failover or lifecycle result). It never carries an identity, credential or request body. A bound `account_nickname` is a binding, not evidence of healthy authentication. |
 | `auto_settle` | object, optional | Bounded daemon same-account recheck schedule, runtime selectors, attempts and fixed refusal; see [scheduled recheck](specs/claude-auth-recovery-v1.md#scheduled-credential-recheck). |
@@ -688,6 +690,10 @@ turn reported background tasks. A later Stop without them or a new runtime
 removes it. `idle_prompt` completes the turn while such tasks still run, and an
 event that opens the same turn again keeps the value.
 
+`prompt_submitted: true` on `current_turn` or `last_turn` means that a Claude
+turn began with its own `UserPromptSubmit`. It is absent when another hook
+opened or reopened the turn, and in older snapshots.
+
 `pending_count` is the only client-visible attention correlation summary. Only
 runtime-scoped projections of provider session/turn identifiers may be exposed.
 Provider request ids and the active runtime id remain protected in local
@@ -1045,8 +1051,9 @@ The optional event member `tool_call` carries evidence without raw content for C
 through its own `tool_use_id`. Its fields are `phase` (`started`, `permission`
 or `finished`), `call_id` (a runtime-scoped projection of `tool_use_id`, on
 `started` and `finished`), `input_digest` (a runtime-scoped projection of the
-tool name and `tool_input`, on `started` and `permission`) and `tool_name` (a
-bounded name over `[A-Za-z0-9_.:-]`, omitted otherwise). The tool input, its
+tool name and `tool_input`, on `started` and `permission`), `tool_name` (a
+bounded name over `[A-Za-z0-9_.:-]`, omitted otherwise) and `subagent` (`true`
+when the hook carried `agent_id`, omitted otherwise). The tool input, its
 description and the raw call id never leave the hook. Missing or malformed
 optional fields yield no `tool_call` and never fail the event.
 
@@ -1111,8 +1118,8 @@ Limits:
   and is never public, but a short, guessable input can be confirmed offline
   by a reader of those files; the evidence holds no raw content, not no
   derivative.
-- An `agent-hook` that emits `tool_call` requires an `agent-session` that
-  accepts it; no compatibility guard exists. An older `agent-session` rejects
+- An `agent-hook` that emits `tool_call` or its `subagent` member requires an
+  `agent-session` that accepts it; no compatibility guard exists. An older `agent-session` rejects
   the unknown event key (`activity-event-invalid`). The hook then reports
   `session-activity-failed`, which only warns for read-only, advisory or off
   operations and makes other operations, including mutating Claude tool calls,

@@ -11,7 +11,7 @@ mod restart_tests;
 /// A real `StopFailure` hook leaves both the incident and the failed turn that
 /// quarantine the runtime. Recovery then exhausts and the failover refuses for
 /// lack of a policy-capable broker, exactly the state operators see.
-fn quarantined(context: &CliContext, root: &Path, tmux: &Path) -> SessionRecord {
+fn failed_by_hook(context: &CliContext, root: &Path, tmux: &Path) -> SessionRecord {
     seed_exited_session(context, root);
     let launch = running_session(context, tmux);
     session_ready(context, &launch);
@@ -26,6 +26,11 @@ fn quarantined(context: &CliContext, root: &Path, tmux: &Path) -> SessionRecord 
             "session_id": CONVERSATION,
         }),
     );
+    record
+}
+
+fn quarantined(context: &CliContext, root: &Path, tmux: &Path) -> SessionRecord {
+    let record = failed_by_hook(context, root, tmux);
     tick(context, &record, tmux, 100);
     tick(context, &record, tmux, 221);
     crate::auth_incident::failover::tick(
@@ -537,7 +542,7 @@ fn scheduled_recheck_applies_to_a_carried_quarantine_on_the_new_runtime() {
 }
 
 #[test]
-fn scheduled_recheck_is_not_refused_by_a_recovery_deferred_past_its_lease() {
+fn scheduled_recheck_is_not_refused_by_a_recovery_deferred_past_its_deadline() {
     let lock = GlobalStateLock::new();
     let tmp = tempfile::tempdir().unwrap();
     let _broker = broker(tmp.path(), &lock);
@@ -545,7 +550,7 @@ fn scheduled_recheck_is_not_refused_by_a_recovery_deferred_past_its_lease() {
     let tmux = fake_tmux(tmp.path());
     let record = quarantined(&context, tmp.path(), &tmux);
     publish(tmp.path(), 2);
-    // The fixture receipt was created at epoch 100, far past the lease.
+    // The fixture receipt was created at epoch 100, far past its deadline.
     change_receipt(&context, "deferred_until_idle");
     crate::auth_incident::auto_settle::tick(
         &context,
