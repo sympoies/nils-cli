@@ -58,6 +58,7 @@ impl Host {
                 turn += 1;
                 row["type"] = "user".into();
                 row["promptId"] = format!("p-{turn}").into();
+                row["turnPromptId"] = row["promptId"].clone();
                 row["message"] = json!({"role": "user", "content": value});
             } else {
                 let block = match *kind {

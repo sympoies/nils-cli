@@ -24,7 +24,7 @@ const IDLE_PANE: &str = "● Earlier answer.
 /// A tmux stub whose pane shows compaction while the `compacting` marker file
 /// exists and ignores input sent in that window, as Claude does. Afterwards
 /// the pane is idle until Enter, then lists the prompt as queued.
-fn compaction_tmux(dir: &Path, compacting: bool) -> PathBuf {
+pub(super) fn compaction_tmux(dir: &Path, compacting: bool) -> PathBuf {
     let bin = minimal_tmux(dir);
     let queued = QUEUED_CLAUDE_PANE.replace("Second queued message.", PROMPT);
     for (name, pane) in [

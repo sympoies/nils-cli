@@ -5,8 +5,9 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
+use super::claude_fork::{self, Origin};
+use super::claude_versions::{SkippedPrompts, VersionRange, Versions};
 use super::{Draft, Row, RowBuilder, known_stop_reason};
-use crate::Cls;
 
 /// Leading markup of input that a task, peer, hook or local command produced.
 /// It shares the shapes of a prompt but is a notice, not a human row.
@@ -20,19 +21,10 @@ const MACHINE_PREFIXES: [&str; 7] = [
     "<command-",
 ];
 /// Claude writes this `user` row when a turn is interrupted.
-const INTERRUPT_MARKER: &str = "[Request interrupted by user";
-
-/// The rows read so far. Those of the present file start at `file_start`.
-#[derive(Default)]
-struct Rows {
-    all: Vec<Row>,
-    file_start: usize,
-}
+pub(super) const INTERRUPT_MARKER: &str = "[Request interrupted by user";
 
 struct Turn {
     id: String,
-    /// The turn started in an earlier file of the conversation.
-    earlier_file: bool,
     final_text: Option<Final>,
     /// A tool call follows the candidate, so the turn has not ended with it.
     open: bool,
@@ -42,7 +34,6 @@ impl Turn {
     fn new(id: &str) -> Self {
         Self {
             id: id.to_string(),
-            earlier_file: false,
             final_text: None,
             open: false,
         }
@@ -59,28 +50,20 @@ struct Final {
     stop_reason: Option<String>,
 }
 
-pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut usize) -> Vec<Row> {
-    let mut rows = Rows::default();
+pub(super) fn parse(
+    files: &[&str],
+    build: &mut RowBuilder,
+    unattributed: &mut usize,
+) -> (Vec<Row>, Versions) {
+    let mut rows = Vec::new();
     let mut seen = HashSet::new();
     let mut turn: Option<Turn> = None;
-    // The commands of this file so far. They run a turn but are not stored.
-    let mut commands = 0;
-    // The `promptId` of the last input of this file that has an answer.
-    let mut answered: Option<String> = None;
-    let mut prompted: Option<String> = None;
+    let mut skipped = SkippedPrompts::default();
+    let mut oldest = VersionRange::Unknown;
+    let mut old_rows = Vec::new();
 
-    let lines = files.iter().flat_map(|file| {
-        let lines = file.lines().enumerate();
-        lines.map(|(index, line)| (index == 0, line))
-    });
-    for (first, line) in lines {
-        if first {
-            (rows.file_start, answered, prompted) = (rows.all.len(), None, None);
-            commands = 0;
-            if let Some(turn) = turn.as_mut() {
-                turn.earlier_file = true;
-            }
-        }
+    let lines = files.iter().flat_map(|file| claude_fork::rows(file));
+    for (line, origin) in lines {
         let Ok(row) = serde_json::from_str::<Value>(line) else {
             continue;
         };
@@ -91,35 +74,32 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
         {
             continue;
         }
-        if row["isSidechain"].as_bool() == Some(true) {
-            continue;
-        }
         let uuid = row["uuid"].as_str();
         let ts = row["timestamp"].as_str().unwrap_or_default();
         let prompt = prompt_text(&row);
-        // A fork starts with the history that it copied, so all rows of the
-        // file before a copied one are copies too. So are all rows before a
-        // prompt or command that repeats the `promptId` of an answered one.
-        let copied = is_marked_copy(&row);
-        let command = is_command(&row);
-        let input = prompt.is_some() || command;
-        let repeats = input && answered.is_some() && answered == prompt_id(&row);
-        if copied || repeats {
-            flush(&mut turn, build, &mut rows);
-            let copies = rows.all.drain(rows.file_start..);
-            *unattributed += copies.filter(|row| row.cls != Cls::Final).count();
-            *unattributed += std::mem::take(&mut commands);
-        }
-        if input {
-            prompted = prompt_id(&row);
-        } else if row["type"] == "assistant" && has_text(&row) {
-            answered = prompted.clone();
-        }
-        if copied {
-            *unattributed += usize::from(input || queued_text(&row).is_some());
+        oldest = oldest.min(VersionRange::of(&row));
+        let reason = match origin {
+            Origin::Own => None,
+            Origin::MarkedCopy => Some(&mut skipped.marked_copy),
+            Origin::OldVersion => Some(&mut skipped.old_version),
+            Origin::Unproven => Some(&mut skipped.before_first_own_row),
+        };
+        if let Some(reason) = reason {
+            // The turn of an earlier file ends where another one starts.
+            let other = |turn: &Turn| row["promptId"].as_str() != Some(turn.id.as_str());
+            if row["type"] == "user" && turn.as_ref().is_some_and(other) {
+                flush(&mut turn, build, &mut rows);
+            }
+            let prompt = prompt.or_else(|| queued_text(&row));
+            // `/clear` starts a transcript, but runs no turn.
+            let command = is_command(&row) && !is_clear(&row);
+            *reason += usize::from(prompt.is_some());
+            *unattributed += usize::from(prompt.is_some() || command);
+            if origin == Origin::OldVersion {
+                old_rows.extend(old_row(&row, prompt, build));
+            }
             continue;
         }
-        commands += usize::from(command);
         match row["type"].as_str() {
             Some("user") => {
                 // Injected input runs a turn of its own. Its answer must not
@@ -146,7 +126,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                     *unattributed += 1;
                     continue;
                 };
-                rows.all.extend(build.build(Draft {
+                rows.extend(build.build(Draft {
                     cls: "human",
                     ts,
                     turn_id: key,
@@ -175,7 +155,7 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                 // answer given before this prompt no longer counts.
                 turn.final_text = None;
                 turn.open = false;
-                rows.all.extend(build.build(Draft {
+                rows.extend(build.build(Draft {
                     cls: "human",
                     ts,
                     turn_id: &turn.id,
@@ -232,13 +212,17 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
     if build.keeps_last(turn.as_ref().is_some_and(|turn| turn.open)) {
         flush(&mut turn, build, &mut rows);
     }
-    rows.all
+    let versions = Versions {
+        oldest,
+        skipped,
+        old_rows,
+    };
+    (rows, versions)
 }
 
-fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Rows) {
+fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Vec<Row>) {
     let Some(Turn {
         id,
-        earlier_file,
         final_text,
         open,
     }) = turn.take()
@@ -259,39 +243,39 @@ fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Rows) {
             incomplete: open,
         })
     });
-    rows.all.extend(answer);
-    if earlier_file {
-        // The rows so far belong to that turn, not to a copy in this file.
-        rows.file_start = rows.all.len();
-    }
+    rows.extend(answer);
 }
 
-/// Whether a fork copied this row and says so. `/branch` and the Agent SDK set
-/// `forkedFrom`. `claude --fork-session` does not: a copied answer states the
-/// session that ran it, and a copied prompt keeps its `turnPromptId` but gets
-/// another `promptId`. Versions before these marks are recognized only by the
-/// `promptId` of the first own turn, which the copied prompts have too.
-fn is_marked_copy(row: &Value) -> bool {
-    let differs = |mark: &str, own: &str| {
-        let (mark, own) = (row[mark].as_str(), row[own].as_str());
-        mark.is_some() && own.is_some() && mark != own
+/// The prompt or answer in a row of a version that leaves no sign of a copy.
+fn old_row(row: &Value, prompt: Option<String>, build: &mut RowBuilder) -> Option<Row> {
+    let (cls, text) = match prompt {
+        Some(text) => ("human", text),
+        None => ("final", answer_text(row)?.to_string()),
     };
-    !row["forkedFrom"].is_null()
-        || differs("requestSessionId", "sessionId")
-        || differs("turnPromptId", "promptId")
+    build.build(Draft {
+        cls,
+        ts: row["timestamp"].as_str().unwrap_or_default(),
+        turn_id: row["promptId"].as_str().unwrap_or_default(),
+        provider_session_id: stated_session(row).unwrap_or_default(),
+        provider_msg_id: row["uuid"].as_str(),
+        text: &text,
+        model: None,
+        effort: None,
+        stop_reason: None,
+        incomplete: false,
+    })
 }
 
-fn prompt_id(row: &Value) -> Option<String> {
-    row["promptId"].as_str().map(str::to_string)
-}
-
-fn has_text(row: &Value) -> bool {
-    let blocks = row["message"]["content"].as_array();
-    blocks.is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "text"))
+/// The last text in an answer row.
+fn answer_text(row: &Value) -> Option<&str> {
+    let blocks = row["message"]["content"].as_array()?.iter().rev();
+    let mut texts = blocks.filter_map(|block| block["text"].as_str());
+    let text = texts.find(|text| !text.trim().is_empty());
+    text.filter(|_| row["type"] == "assistant")
 }
 
 /// The input of a slash command. Its expansion follows in an `isMeta` row.
-fn is_command(row: &Value) -> bool {
+pub(super) fn is_command(row: &Value) -> bool {
     row["type"] == "user"
         && row["isMeta"].as_bool() != Some(true)
         && row["message"]["content"]
@@ -299,8 +283,13 @@ fn is_command(row: &Value) -> bool {
             .is_some_and(|text| text.starts_with("<command-"))
 }
 
+fn is_clear(row: &Value) -> bool {
+    let text = row["message"]["content"].as_str();
+    text.is_some_and(|text| text.starts_with("<command-name>/clear<"))
+}
+
 /// The text of a prompt that a human wrote.
-fn prompt_text(row: &Value) -> Option<String> {
+pub(super) fn prompt_text(row: &Value) -> Option<String> {
     if row["type"] != "user"
         || row["isMeta"].as_bool() == Some(true)
         || row["isCompactSummary"].as_bool() == Some(true)
