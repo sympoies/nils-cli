@@ -16,6 +16,9 @@
 - The owner of the conversation is read for each view. After a reboot the
   sessions recover one after the other, so an owner that is stopped at the
   relaunch can run a moment later.
+- The entry ends when the session follows a switch to any conversation. After
+  that, the sentence about the opened conversation is no longer true. The digest
+  of a hidden identity depends on the stopped runtime, so it can never match.
 - The board omits it, because the board contract excludes the provider
   conversation identity.
 

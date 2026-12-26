@@ -7,7 +7,8 @@ use super::*;
 use crate::session_model::provider_session_matches;
 
 /// The record entry with the conversation that the previous runtime showed and
-/// the relaunch did not open. The next relaunch replaces or removes it.
+/// the relaunch did not open. It ends when the session follows a switch, and
+/// the next relaunch replaces or removes it.
 const NOT_OPENED_KEY: &str = "conversation_not_opened";
 
 #[derive(Clone, Debug, Serialize)]
@@ -89,6 +90,12 @@ pub(crate) fn keep_not_opened(
     }
 }
 
+/// The session follows another conversation, so the relaunch is history. This
+/// also ends an entry with a hidden identity, which nothing can compare.
+pub(crate) fn forget_not_opened(record: &mut SessionRecord) {
+    record.extra.remove(NOT_OPENED_KEY);
+}
+
 /// The owner is read now, because it can start or stop after the relaunch.
 pub(crate) fn not_opened(
     context: &CliContext,
@@ -96,9 +103,6 @@ pub(crate) fn not_opened(
     tmux: &Path,
 ) -> Option<NotOpened> {
     let session_id = record.extra.get(NOT_OPENED_KEY)?.as_str()?;
-    if provider_session_matches(record, session_id) {
-        return None;
-    }
     let conversation = describe(context, record, session_id, tmux);
     let open_command = match &conversation.owner_session_id {
         Some(owner) => Some(format!(

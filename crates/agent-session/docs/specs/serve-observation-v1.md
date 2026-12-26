@@ -49,7 +49,7 @@ If the stopped provider had shown another one, the session view then carries
 
 `rebind` cannot follow this conversation, because the new runtime does not show
 it. The owner is read for each view, so the command can change. The field stays
-until the session follows that conversation or starts a new runtime.
+until the session follows a switch to any conversation or starts a new runtime.
 
 Every path that resumes a session keeps it: `agent-session resume`,
 `POST /sessions/{id}/resume`, [boot recovery](../runbooks/serve-daemon.md#recovery-after-a-host-reboot)
