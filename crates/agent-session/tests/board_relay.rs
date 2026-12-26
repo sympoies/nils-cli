@@ -1692,7 +1692,7 @@ fn console_start_selects_the_account_for_its_agent_and_the_launch_profile() {
     let aggregator = Aggregator::start();
     let _serve = fixture.serve(&[], Some(&aggregator));
     let created = json!({"ok": true, "data": {"session": {"id": "child", "agent": "codex"}}});
-    for agent in ["codex", "claude"] {
+    for agent in ["codex", "claude", "agy"] {
         aggregator.reply_json(201, &created);
         let output = fixture.start_via_console(
             &[

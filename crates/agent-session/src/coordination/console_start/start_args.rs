@@ -97,11 +97,11 @@ fn build_args(
     }
     if let Some(account) = &args.account {
         match args.agent {
-            cli::AgentKind::Codex | cli::AgentKind::Claude => (),
+            cli::AgentKind::Codex | cli::AgentKind::Claude | cli::AgentKind::Agy => (),
             _ => {
                 return Err(CliError::usage(
                     "console-start-account-unsupported",
-                    "--account selects a Codex or Claude account and needs --agent codex or --agent claude",
+                    "--account requires Codex, Claude or agy",
                     None,
                 ));
             }

@@ -88,7 +88,9 @@ The session record carries `agy_acp_credits: "disabled"`. Set
 listing to select it at launch.
 [Provider permission scopes](docs/specs/agy-provider-design.md#provider-permission-scopes).
 
-A direct local agy start with `--agy-account NICKNAME` uses the isolated home
+Select a saved nickname with `start --agent agy --account NICKNAME` locally
+or through `--via-console`. The destination checks usage in the isolated home
+before starting ACP and refuses exhausted or unverified usage. It looks for the home
 at `$AGENT_SESSION_AGY_ACCOUNT_ROOT/NICKNAME`. Install that home with
 `agy-cli auth remote pull --ssh HOST --name NICKNAME --access-only --into ROOT`.
 The nickname must match exactly. The home must be distinct from the caller's

@@ -70,7 +70,7 @@ pub(crate) fn configure_runtime(
     record: &mut SessionRecord,
 ) -> Result<(), CliError> {
     let nickname = super::bound(record).map(str::to_owned);
-    super::configure(context, record, nickname.as_deref())
+    super::configure_runtime(context, record, nickname.as_deref(), false)
 }
 
 /// Prove the prior launch's bridge and provider are gone and that no other
