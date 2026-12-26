@@ -189,6 +189,7 @@ struct IdempotencyReceipt {
 pub(crate) struct LockedRegistry {
     _lock: File,
     holder: Option<lock_holder::PublishedHolder>,
+    stamp_refresh: Option<heartbeat_state::StampRefresh>,
     path: PathBuf,
     pub registry: Registry,
     admitted: usize,
@@ -204,6 +205,9 @@ impl Drop for LockedRegistry {
             #[cfg(test)]
             lock_holder_tests::observe_before_unlock();
             libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
+        }
+        if let Some(refresh) = self.stamp_refresh.take() {
+            let _ = refresh.publish(&self.path, &self._lock);
         }
     }
 }
@@ -228,7 +232,7 @@ impl LockedRegistry {
                 MAX_REGISTRY_BYTES as usize,
             ));
         }
-        heartbeat_state::persist(&self.path, &self.registry, &bytes)?;
+        self.stamp_refresh = heartbeat_state::persist(&self.path, &self.registry, &bytes)?;
         // The exclusive lock is held, so no live writer owns an old temp file.
         registry_tmp_cleanup::remove_stale(&self.path);
         Ok(())
@@ -1345,6 +1349,7 @@ fn lock_registry_within(
     let mut locked = LockedRegistry {
         _lock: lock,
         holder,
+        stamp_refresh: None,
         path,
         registry,
         admitted: 0,

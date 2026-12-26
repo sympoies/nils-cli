@@ -2,7 +2,7 @@
 //! heartbeat readers never load retained mailbox bodies or take its flock.
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -187,11 +187,15 @@ fn publish(path: &Path, state: &State, previous: Option<&State>) -> Result<(), C
     if previous == Some(state) {
         return Ok(());
     }
+    write_atomic(path, &encode(state)?, SECRET_FILE_MODE).map_err(|_| store_unavailable())
+}
+
+fn encode(state: &State) -> Result<Vec<u8>, CliError> {
     let bytes = serde_json::to_vec(state).map_err(|_| store_corrupt())?;
     if bytes.len() as u64 > super::MAX_REGISTRY_BYTES {
         return Err(store_unavailable());
     }
-    write_atomic(path, &bytes, SECRET_FILE_MODE).map_err(|_| store_unavailable())
+    Ok(bytes)
 }
 
 /// Global registry flock is held by the caller. Reductions become visible before
@@ -202,7 +206,7 @@ pub(super) fn persist(
     registry_path: &Path,
     registry: &Registry,
     bytes: &[u8],
-) -> Result<(), CliError> {
+) -> Result<Option<StampRefresh>, CliError> {
     persist_with_commit(registry_path, registry, bytes, |bytes| {
         write_atomic(registry_path, bytes, SECRET_FILE_MODE).map_err(|_| store_unavailable())
     })
@@ -213,7 +217,7 @@ fn persist_with_commit(
     registry: &Registry,
     bytes: &[u8],
     commit: impl FnOnce(&[u8]) -> Result<(), CliError>,
-) -> Result<(), CliError> {
+) -> Result<Option<StampRefresh>, CliError> {
     let path = registry_path.with_file_name(FILE);
     let mut previous = read(&path)?;
     if previous.is_none() {
@@ -249,7 +253,57 @@ fn persist_with_commit(
     publish(&path, &fenced, previous.as_ref())?;
     commit(bytes)?;
     next.completion_registry = registry_stamp(registry_path)?;
-    publish(&path, &next, Some(&fenced))
+    // When only the stamp changed, the previous index still gives exactly
+    // the same authority. A stale stamp makes the heartbeat check the queue.
+    if let Some(stamp) = next.completion_registry.as_ref()
+        && previous.as_ref() == Some(&fenced)
+        && next.owners == fenced.owners
+        && next.completion_pending == fenced.completion_pending
+    {
+        return Ok(Some(StampRefresh {
+            expected: fenced,
+            stamp: stamp.clone(),
+            bytes: encode(&next)?,
+        }));
+    }
+    publish(&path, &next, Some(&fenced))?;
+    Ok(None)
+}
+
+/// A cache update for an already committed registry. Skipping a contested
+/// refresh is safe because completion_drain_needed checks the file stamp.
+pub(super) struct StampRefresh {
+    expected: State,
+    stamp: RegistryStamp,
+    bytes: Vec<u8>,
+}
+
+impl StampRefresh {
+    pub(super) fn publish(self, registry: &Path, lock: &fs::File) -> io::Result<()> {
+        let directory = registry.parent().expect("registry has a parent");
+        let path = directory.join(FILE);
+        let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+        staged.write_all(&self.bytes)?;
+        staged.as_file().sync_all()?;
+
+        // Never queue behind another writer for a cache refresh. Check both
+        // files: even a failed commit can revoke owners without replacing the
+        // registry. Only the comparison and rename need the exclusive lock.
+        if lock.try_lock().is_err() {
+            return Ok(());
+        }
+        let current = registry_stamp(registry)
+            .is_ok_and(|stamp| stamp.as_ref() == Some(&self.stamp))
+            && read(&path).is_ok_and(|state| state.as_ref() == Some(&self.expected));
+        if current {
+            staged.persist(&path)?;
+        }
+        lock.unlock()?;
+        if current {
+            fs::File::open(directory)?.sync_all()?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn initialize(registry_path: &Path, registry: &Registry) -> Result<(), CliError> {
@@ -345,17 +399,54 @@ mod tests {
     #[test]
     fn mailbox_commit_refreshes_completion_stamp_without_changing_heartbeat_authority() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("registry.json");
-        let mut registry = seed_registry();
-        persist(&path, &registry, &serde_json::to_vec(&registry).unwrap()).unwrap();
+        let context = CliContext {
+            state_dir: tmp.path().into(),
+            host: None,
+        };
+        let mut locked = super::super::lock_registry(&context).unwrap();
+        let path = locked.path.clone();
+        locked.registry.brokers = seed_registry().brokers;
+        locked.save().unwrap();
         let state_path = path.with_file_name(FILE);
         let before = read(&state_path).unwrap().unwrap();
-        registry.fingerprint_epoch = 2;
-        persist(&path, &registry, &serde_json::to_vec(&registry).unwrap()).unwrap();
+        locked.registry.fingerprint_epoch = 2;
+        locked.save().unwrap();
+        assert_eq!(
+            read(&state_path).unwrap().unwrap().completion_registry,
+            before.completion_registry,
+            "a stamp-only refresh must wait until the registry transaction releases the lock"
+        );
+        assert!(completion_drain_needed(&context).unwrap());
+        drop(locked);
         let after = read(&state_path).unwrap().unwrap();
         assert_eq!(after.owners, before.owners);
         assert_ne!(after.completion_registry, before.completion_registry);
         assert_eq!(after.completion_registry, registry_stamp(&path).unwrap());
+    }
+
+    #[test]
+    fn deferred_stamp_cannot_restore_an_owner_after_a_failed_revocation_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let context = CliContext {
+            state_dir: tmp.path().into(),
+            host: None,
+        };
+        let mut locked = super::super::lock_registry(&context).unwrap();
+        locked.registry.brokers = seed_registry().brokers;
+        locked.save().unwrap();
+        locked.registry.fingerprint_epoch = 2;
+        locked.save().unwrap();
+        let mut revoked = locked.registry.clone();
+        revoked.brokers.clear();
+        assert!(
+            persist_with_commit(&locked.path, &revoked, b"unused", |_| Err(
+                store_unavailable()
+            ))
+            .is_err()
+        );
+        drop(locked);
+        assert!(load(&context).unwrap().owners.is_empty());
+        assert!(completion_drain_needed(&context).unwrap());
     }
 
     #[test]
