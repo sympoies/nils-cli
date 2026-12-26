@@ -4,7 +4,6 @@
 use crate::{CliContext, SessionRecord};
 use nils_common::lifecycle::*;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 mod authority;
 #[cfg(test)]
@@ -25,10 +24,7 @@ fn now() -> i64 {
 }
 
 fn digest(data: &impl Serialize) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(data).expect("typed writer metadata"))
-    )
+    crate::coordination::digest_bytes(&serde_json::to_vec(data).expect("typed writer metadata"))
 }
 
 fn code(s: &str) -> bool {

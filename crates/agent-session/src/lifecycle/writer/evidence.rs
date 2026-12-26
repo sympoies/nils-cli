@@ -1,5 +1,6 @@
 use super::*;
 use crate::{activity, coordination};
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path, process::Command, time::Duration};
 
 /// Order at commit: operation, admission (reserve only), sorted lifecycle
