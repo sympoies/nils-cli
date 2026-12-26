@@ -339,6 +339,11 @@ pub struct StartArgs {
     #[arg(long, value_enum, default_value_t = CoordinationMode::Advisory)]
     pub coordination_mode: CoordinationMode,
 
+    /// How the harness runs: terminal or structured (Claude and agy only).
+    /// Omitted uses the default of the host that creates the session.
+    #[arg(long, value_name = "MODE")]
+    pub session_mode: Option<String>,
+
     /// Delay before pasting the initial prompt into the tmux pane.
     #[arg(long = "paste-delay-ms", default_value_t = DEFAULT_PASTE_DELAY_MS)]
     pub paste_delay_ms: u64,

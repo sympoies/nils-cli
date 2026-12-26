@@ -106,17 +106,20 @@ fn run_probe(agent_bin: &Path) -> Advertised {
     }
 }
 
+/// The launch check for `agent_bin`, at most [`TTL`] old.
+pub(super) fn cached(agent_bin: Option<&Path>) -> Advertised {
+    let agent_bin = crate::resolve_agent_bin(AgentKind::Agy, agent_bin);
+    SERVE_PROBE.usable(&agent_bin, Instant::now(), run_probe)
+}
+
 /// The `agy_create` capability for the current agy binary resolution.
 pub(crate) async fn advertised() -> Advertised {
-    tokio::task::spawn_blocking(|| {
-        let agent_bin = crate::resolve_agent_bin(AgentKind::Agy, None);
-        SERVE_PROBE.usable(&agent_bin, Instant::now(), run_probe)
-    })
-    .await
-    .unwrap_or(Advertised {
-        version: None,
-        refusal: Some(launch::EXECUTABLE_UNAVAILABLE_CODE),
-    })
+    tokio::task::spawn_blocking(|| cached(None))
+        .await
+        .unwrap_or(Advertised {
+            version: None,
+            refusal: Some(launch::EXECUTABLE_UNAVAILABLE_CODE),
+        })
 }
 
 #[cfg(test)]

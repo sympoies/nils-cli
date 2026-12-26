@@ -11,6 +11,7 @@ use activity_setup::forward_activity_setup_to_agent_hook;
 mod agent_bin;
 mod agy;
 mod attachment_filename;
+mod session_mode;
 mod terminal_attach;
 use attachment_filename::{attachment_candidate_path, sanitize_attachment_filename};
 mod auth_incident;
@@ -1219,7 +1220,7 @@ pub struct SessionView {
     tmux_session: String,
     pub status: String,
     #[serde(flatten)]
-    terminal_access: agy::TerminalAccess,
+    session_mode: session_mode::View,
     #[serde(skip_serializing_if = "Option::is_none")]
     boot_recovery: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1514,7 +1515,7 @@ fn start_session_inner(
     failure_disposition: StartFailureDisposition,
     claude_account: Option<InitialClaudeAccount>,
 ) -> Result<StartView, CliError> {
-    agy::admit_start(&args)?;
+    session_mode::admit_start(context, &args)?;
     if args.resume.is_some() {
         return start_resume::start(context, args);
     }
@@ -5856,7 +5857,6 @@ fn session_view_from_parts(
     coordination_summary: coordination::CoordinationSummary,
     context_usage: Option<context_usage::ContextUsage>,
 ) -> SessionView {
-    let resume_blocked_reason = None;
     let resumable = is_resumable(record);
     let profile_resume_context = if status == "stopped" && resumable {
         durable_profile_resume_context(record)
@@ -5915,10 +5915,10 @@ fn session_view_from_parts(
         conversation_view: conversation::unfollowed::view(context, record, &status, tmux_bin),
         runtime_exit: lifecycle::recovery::projection(context, record, &status),
         boot_recovery: runtime_environment::boot_recovery::projection(record),
-        terminal_access: agy::TerminalAccess::for_record(context, record),
+        session_mode: session_mode::View::for_record(context, record),
         status,
         resumable,
-        resume_blocked_reason,
+        resume_blocked_reason: None,
         repo_name: repo_name_from_cwd(&record.cwd),
         provider_resume: record
             .provider_resume

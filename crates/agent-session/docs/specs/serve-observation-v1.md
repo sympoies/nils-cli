@@ -103,6 +103,10 @@ recorded in `sympoies/nils-cli#1409`.
   and `null` otherwise. Older daemons omit both. The probe result is cached for 30 seconds per resolved binary. Creation takes no account or
   profile selection.
 
+  `data.capabilities.session_modes`, the `session_modes` of a Claude launch
+  profile summary, and each row's `session_mode`, `terminal`, `terminal_input`
+  and `session_controls` follow [session modes](serve-session-modes-v1.md).
+
   Sessions report `running`, `stopped`, or `unknown` status plus a boolean `resumable` field and
   best-effort `repo_name` derived from the recorded `cwd`. New interactive records also expose optional
   `runtime_started_at`, `turn_state`, `last_prompt`, `last_message`, `last_prompt_state`, `last_prompt_continuity`, and
