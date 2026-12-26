@@ -145,6 +145,42 @@ impl Handoff {
     fn beat_source(&self) {
         beat(&self.fixture.session, &self.incarnation);
     }
+
+    /// What a verified resume that stops again leaves behind: a new
+    /// incarnation, which now holds the unread mail under the same message id.
+    fn resume_and_stop_again(&mut self) {
+        let resumed = uuid::Uuid::new_v4().to_string();
+        let path = self.fixture.session.join("session.json");
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["runtime"]["launch_id"] = json!(resumed);
+        record["delete_tmux_identity"]["launch_id"] = json!(resumed);
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        rewrite_registry(&self.fixture.state, |registry| {
+            for message in registry["messages"].as_array_mut().unwrap() {
+                if message["recipient_session_id"] == SOURCE && message["state"] == "unread" {
+                    message["recipient_incarnation"] = json!(resumed);
+                }
+            }
+        });
+        self.incarnation = resumed;
+    }
+
+    /// The first row of a transfer to a successor that holds nothing yet.
+    fn another_successor(&self, extra: &[&str]) -> Value {
+        let mut args = self
+            .transfer_args(
+                SOURCE,
+                &self.incarnation,
+                "other-successor",
+                "other-incarnation",
+            )
+            .to_vec();
+        args.extend_from_slice(&["--to-machine", TARGET_MACHINE]);
+        args.extend_from_slice(extra);
+        let output = self.cli(&args, &[]);
+        assert_eq!(output.code, 0, "{}", output.stdout_text());
+        output.stdout_json()["data"]["messages"][0].clone()
+    }
 }
 
 /// Seeded brokers have no running process to keep their heartbeat fresh.
@@ -576,6 +612,113 @@ fn resumed_or_handled_source_is_not_delivered() {
     });
     assert_eq!(link.journal()["retained"][1]["state"], "rejected");
     assert!(link.relay.seen().is_empty(), "nothing reaches the relay");
+}
+
+#[test]
+fn copy_delivered_before_a_source_resume_is_not_sent_again() {
+    let mut link = Link::new();
+    let message = link.handoff.send("sender", SOURCE, "carried", &[]);
+    link.handoff.retire_source_broker();
+    link.source.stop();
+    let first = link.applied();
+    link.source.start();
+    link.wait_for_state("delivered");
+
+    // Resumed before the rerun that settles: the source still holds it unread.
+    link.handoff.resume_and_stop_again();
+    for extra in [&[][..], &["--apply"][..]] {
+        let other = link.handoff.another_successor(extra);
+        assert_eq!(other["reason"], "message-transfer-destination-conflict");
+    }
+
+    let settled = link.applied();
+    assert_eq!(settled["complete"], true, "{settled}");
+    assert_eq!(settled["messages"][0]["state"], "delivered");
+    assert_eq!(
+        settled["messages"][0]["destination_message_id"],
+        first["messages"][0]["destination_message_id"]
+    );
+    assert_eq!(link.handoff.message(&message)["state"], "transferred");
+    assert_eq!(link.delivered_copies().len(), 1);
+}
+
+#[test]
+fn unconfirmed_copy_from_before_a_source_resume_is_not_replayed() {
+    let mut link = Link::new();
+    let message = link.handoff.send("sender", SOURCE, "stale", &[]);
+    link.handoff.retire_source_broker();
+    link.source.stop();
+    link.relay.set(Mode::LoseReceipt);
+    let first = link.applied();
+    link.source.start();
+    wait_until("one unanswered attempt", || {
+        link.delivered_copies().len() == 1
+            && link.journal()["remote_outbox"][0]["attempts"]
+                .as_u64()
+                .is_some_and(|attempts| attempts > 0)
+    });
+    link.source.stop();
+    link.handoff.resume_and_stop_again();
+    link.relay.set(Mode::Forward);
+    link.source.start();
+    wait_until("unconfirmed entry", || {
+        link.journal()["retained"][0]["state"] == "delivery-unknown"
+    });
+    let posts = link.relay.seen().len();
+
+    let row = link.applied()["messages"][0].clone();
+    assert_eq!(row["state"], "delivery-unknown", "{row}");
+    assert_eq!(
+        row["destination_message_id"],
+        first["messages"][0]["destination_message_id"]
+    );
+    assert_eq!(
+        link.handoff.another_successor(&["--apply"])["reason"],
+        "message-transfer-destination-conflict"
+    );
+    assert_eq!(link.journal()["remote_outbox"], json!([]));
+    assert_eq!(link.relay.seen().len(), posts);
+    assert_eq!(link.delivered_copies().len(), 1);
+    assert_eq!(link.handoff.message(&message)["state"], "unread");
+
+    // It ends with the message: expired mail is not moved and blocks nothing.
+    rewrite_registry(&link.handoff.fixture.state, |registry| {
+        registry["messages"][0]["expires_at_epoch"] = json!(epoch_now() - 1);
+    });
+    let ended = link.applied();
+    assert_eq!(ended["messages"], json!([]));
+    assert_eq!(ended["complete"], true);
+    let deleted = link.handoff.guarded_delete();
+    assert_eq!(deleted.code, 0, "{}", deleted.stdout_text());
+}
+
+#[test]
+fn transfer_held_back_before_any_post_stays_rejected() {
+    let mut link = Link::new();
+    link.handoff.send("sender", SOURCE, "unsent", &[]);
+    link.handoff.retire_source_broker();
+    link.source.stop();
+    link.applied();
+    fs::write(&link.handoff.fixture.name_status, "unknown").unwrap();
+    link.source.start();
+    wait_until("unprovable check", || {
+        link.journal()["remote_outbox"][0]["reason"] == "coordination-unavailable"
+    });
+    fs::write(&link.handoff.fixture.name_status, "running").unwrap();
+    wait_until("terminal entry", || {
+        link.journal()["retained"]
+            .as_array()
+            .is_some_and(|retained| !retained.is_empty())
+    });
+    let entry = link.journal()["retained"][0].clone();
+    assert_eq!(entry["state"], "rejected", "{entry}");
+    assert_eq!(entry["attempts"].as_u64().unwrap_or(0), 0, "{entry}");
+    assert!(link.relay.seen().is_empty(), "nothing reaches the relay");
+
+    // Nothing was sent, so a new attempt is free to start.
+    fs::write(&link.handoff.fixture.name_status, "stopped").unwrap();
+    link.source.stop();
+    assert_eq!(link.applied()["messages"][0]["state"], "queued");
 }
 
 #[test]

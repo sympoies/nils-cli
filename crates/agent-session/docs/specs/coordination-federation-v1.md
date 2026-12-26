@@ -47,10 +47,11 @@ accepts it only for a source that its machine reports as stopped, and answers
 `agent-session.remote-delivery.v1`.
 
 The source daemon proves the source stopped, and the message still unread,
-immediately before each POST. It records a refusal like a relay refusal and
-retries when the state cannot be proven. No discovery or recipient repair
-applies, and a failed transfer admits no failure notice, which the stopped
-sender could not read.
+immediately before each POST. It records a refusal like a relay refusal, except
+that nothing was sent and no attempt is counted, so a transfer that never
+reached the relay ends `rejected`, not `delivery-unknown`. It retries when the
+state cannot be proven. No discovery or recipient repair applies, and a failed
+transfer admits no failure notice, which the stopped sender could not read.
 
 A journal that holds a transfer uses `agent-session.federation-journal.v8`, so a
 daemon without the source check refuses it.

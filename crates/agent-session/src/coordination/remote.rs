@@ -1279,13 +1279,18 @@ pub(crate) fn drain_with_notice_state(
     for mut item in items {
         let now = now_epoch();
         let relay_attempted = item.envelope.expires_at_epoch > now;
+        let refused = relay_attempted
+            .then(|| transfer::send_refusal(context, tmux_bin, &item.envelope))
+            .flatten();
+        // Refused here means no POST: not an attempt, nothing to have persisted.
+        let held_back = refused.is_some();
         let mut result = if !relay_attempted {
             Err(CliError::data(
                 "delivery-unknown",
                 "remote delivery expired without a confirmed receipt",
                 None,
             ))
-        } else if let Some(refused) = transfer::send_refusal(context, tmux_bin, &item.envelope) {
+        } else if let Some(refused) = refused {
             Err(refused)
         } else {
             outbox_delivery::relay_post(config, &item.envelope)
@@ -1315,10 +1320,11 @@ pub(crate) fn drain_with_notice_state(
             continue;
         };
         let previous_state = current.state.clone();
-        if relay_attempted {
+        if relay_attempted && !held_back {
             current.last_attempt_at_epoch = Some(now);
         }
-        current.attempts = current.attempts.saturating_add(1);
+        let attempted_before = current.attempts > 0;
+        current.attempts = current.attempts.saturating_add(u64::from(!held_back));
         current.next_attempt_epoch = now_epoch().saturating_add(RETRY_SECS);
         let unreachable = matches!(
             &result,
@@ -1358,7 +1364,7 @@ pub(crate) fn drain_with_notice_state(
                     // A label mismatch is checked after durable replay, so an earlier
                     // attempt cannot have persisted; it is a definitive refusal.
                     current.state =
-                        if current.attempts > 1 && error.code() != "send-label-mismatch" {
+                        if attempted_before && error.code() != "send-label-mismatch" {
                             "delivery-unknown"
                         } else {
                             "rejected"

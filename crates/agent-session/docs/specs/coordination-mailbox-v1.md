@@ -285,9 +285,19 @@ configured; without it the rows stay `queued` until the mail expires.
 - **Retries:** a queued envelope is reported as is. After `delivery-unknown` the
   same envelope is queued again, so the destination recognizes a copy it already
   holds. Only a definitive `rejected` produces a new envelope.
+- **Unconfirmed before a resume:** an envelope that was sent without a receipt
+  and predates a source resume is never replayed, because the source check would
+  refuse it, and no new copy is made. A run for the same successor keeps
+  reporting `delivery-unknown`; one for another successor reports `blocked`. To
+  learn whether the successor holds the copy, look in its inbox for
+  `forwarding.original_message_id` equal to the source message ID. The state ends
+  with the message: when the resumed source handles it, or when it expires.
+  After expiry the next `--apply` run no longer lists it, and guarded delete no
+  longer counts it.
 - **One destination:** while a copy is queued, unconfirmed or persisted for one
   successor, a transfer of that message to another session, local or remote, is
-  `blocked` with `message-transfer-destination-conflict`.
+  `blocked` with `message-transfer-destination-conflict`. A resume keeps the
+  message ID, so this covers copies made by any source incarnation.
 - **Source changes:** the daemon repeats the stopped proof before each attempt
   and sends nothing for a source that is running or replaced, or a message that
   is no longer unread (`transfer-source-not-stopped`, `message-not-found`). A

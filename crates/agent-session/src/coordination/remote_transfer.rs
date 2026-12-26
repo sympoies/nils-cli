@@ -170,7 +170,8 @@ impl Ledger {
     ) -> Held {
         let journal = &self.0.registry;
         // The session, not the whole address: the daemon's machine name may
-        // differ from the one this command would derive.
+        // differ from the one this command would derive, and a resume keeps the
+        // message id under a new incarnation.
         let items: Vec<Retained> = journal
             .remote_outbox
             .iter()
@@ -178,8 +179,7 @@ impl Ledger {
             .chain(journal.retained.iter().cloned())
             .filter(|item| {
                 matches!(&item.sender, Origin::Session(sender)
-                    if sender.session_id == from.session_id
-                        && sender.session_incarnation == from.session_incarnation)
+                    if sender.session_id == from.session_id)
                     && item
                         .forwarding
                         .as_ref()
@@ -219,7 +219,10 @@ impl Ledger {
             return Held::Unknown {
                 message_id: item.message_id.clone(),
                 reason: item.reason.clone(),
-                replayable: is_transfer(item),
+                // The source check refuses an envelope from before a resume.
+                replayable: is_transfer(item)
+                    && matches!(&item.sender, Origin::Session(sender)
+                        if sender.session_incarnation == from.session_incarnation),
             };
         }
         Held::Nowhere {
