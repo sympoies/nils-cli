@@ -1,9 +1,11 @@
-//! `archive import`, `archive reconcile` and `archive close-month`. This module
-//! lists the session records and renders the result. The archive work is in
-//! `agent-memory`.
+//! `archive import`, `archive reconcile`, `archive remove-batch` and
+//! `archive close-month`. This module lists the session records and renders the
+//! result. The archive work is in `agent-memory`.
 
+mod batch;
 mod last_turn;
 mod reconcile;
+mod without_role;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -25,6 +27,7 @@ use crate::{
 
 pub(crate) const IMPORT: &str = "archive-import";
 pub(crate) const RECONCILE: &str = "archive-reconcile";
+pub(crate) const REMOVE_BATCH: &str = "archive-remove-batch";
 pub(crate) const CLOSE_MONTH: &str = "archive-close-month";
 
 #[derive(Debug, ClapArgs)]
@@ -39,6 +42,8 @@ pub enum Command {
     Import(Import),
     /// Add the turns and spooled rows that live capture has not stored.
     Reconcile(reconcile::Args),
+    /// Remove the rows that one import or reconcile run added.
+    RemoveBatch(batch::Args),
     /// Compress each month that ended at least seven days ago.
     CloseMonth(CloseMonth),
 }
@@ -51,6 +56,10 @@ pub struct Import {
     /// Count what would be written without writing anything.
     #[arg(long)]
     pub dry_run: bool,
+    /// Also store a prompt or answer when another role has the same text at
+    /// another time.
+    #[arg(long)]
+    pub include_repeated_text: bool,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
 }
@@ -66,6 +75,7 @@ impl Args {
         match &self.command {
             Command::Import(_) => IMPORT,
             Command::Reconcile(_) => RECONCILE,
+            Command::RemoveBatch(_) => REMOVE_BATCH,
             Command::CloseMonth(_) => CLOSE_MONTH,
         }
     }
@@ -74,6 +84,7 @@ impl Args {
         match &self.command {
             Command::Import(args) => args.format,
             Command::Reconcile(args) => args.format,
+            Command::RemoveBatch(args) => args.format,
             Command::CloseMonth(args) => args.format,
         }
     }
@@ -91,6 +102,7 @@ pub(crate) fn run(context: &CliContext, args: Args) -> i32 {
     let result = match args.command {
         Command::Import(args) => import(context, args),
         Command::Reconcile(args) => reconcile::run(context, args),
+        Command::RemoveBatch(args) => batch::run(args),
         Command::CloseMonth(_) => close_month(),
     };
     match result {
@@ -99,6 +111,9 @@ pub(crate) fn run(context: &CliContext, args: Args) -> i32 {
         }
         Ok(value) if name == RECONCILE => {
             crate::render_single_success(name, format, &value, reconcile::text)
+        }
+        Ok(value) if name == REMOVE_BATCH => {
+            crate::render_single_success(name, format, &value, batch::text)
         }
         Ok(value) => crate::render_single_success(name, format, &value, close_text),
         Err(error) => crate::render_error(name, format, error),
@@ -119,21 +134,31 @@ fn close_month() -> Result<Value, CliError> {
 
 fn import(context: &CliContext, args: Import) -> Result<Value, CliError> {
     let (owners, roots, failures) = inventory(context);
+    let batch = match args.dry_run {
+        true => None,
+        false => Some(batch::Run::start(context, "import")?),
+    };
     let options = ImportOptions {
+        batch: batch.as_ref().map(batch::Run::id),
         since: Some(args.since.clone()),
         dry_run: args.dry_run,
+        repeated_text: args.include_repeated_text,
         ..options(owners, "import")
     };
-    let view = |report: &Report| {
+    let view = |report: &Report, failed| {
         let mut value = view(report);
+        value["batch"] = match &batch {
+            Some(batch) => batch.finish(report, failed),
+            None => Value::Null,
+        };
         value["since"] = args.since.as_str().into();
         value["dry_run"] = args.dry_run.into();
         value
     };
     import_roots(&roots, &options, failures)
-        .map(|report| view(&report))
+        .map(|report| view(&report, false))
         .map_err(|incomplete| {
-            let mut details = view(&incomplete.report);
+            let mut details = view(&incomplete.report, true);
             details["failures"] = json!(incomplete.failures);
             CliError::runtime(
                 "archive-import-incomplete",
@@ -158,8 +183,11 @@ fn options(owners: Owners, capture: &'static str) -> ImportOptions {
         },
         owners,
         capture,
+        batch: None,
         session: None,
         unchanged: None,
+        repeated_text: false,
+        held_texts: None,
     }
 }
 
@@ -300,14 +328,24 @@ fn view(report: &Report) -> Value {
         json!({"role": null, "harness": harness, "month": month,
             "written": 0, "skipped": 0, "unowned": rows})
     });
+    let claude = report.claude.iter().map(|(versions, counts)| {
+        json!({"versions": versions.label(), "transcripts": counts.transcripts,
+            "prompts": counts.prompts, "skipped_prompts": counts.skipped})
+    });
     json!({
         "written": report.total_written(),
         "skipped": report.total_skipped(),
         "unowned": report.unowned_rows.values().sum::<usize>(),
         "unowned_transcripts": report.unowned,
         "conflicting_transcripts": report.conflicting,
+        "without_role": without_role::view(&report.without_role),
         "unattributed": report.unattributed,
         "answers_without_prompt": report.answers_without_prompt,
+        "compressed_rollouts": report.compressed_rollouts,
+        "same_text_same_time": report.same_text_same_time,
+        "same_text_other_time": report.same_text_other_time,
+        "missing_before_since": report.missing_before_since,
+        "claude": claude.collect::<Vec<_>>(),
         "counts": owned.chain(unowned).collect::<Vec<_>>(),
     })
 }
@@ -331,14 +369,48 @@ fn import_text(value: &Value) -> String {
         text.push_str(&line(label.join(" "), row));
     }
     text.push_str(&line("total".into(), value));
+    if let Some(batch) = value["batch"].as_str() {
+        text.push_str(&format!("batch {batch}\n"));
+    }
     text.push_str(&format!(
         "unowned transcripts {} (conflicting owners {}), unattributed rows {}, \
-         answers without a prompt {}\n",
+         answers without a prompt {}, compressed rollouts not read {}\n",
         value["unowned_transcripts"],
         value["conflicting_transcripts"],
         value["unattributed"],
-        value["answers_without_prompt"]
+        value["answers_without_prompt"],
+        value["compressed_rollouts"]
     ));
+    text.push_str(&without_role::text(&value["without_role"]));
+    text.push_str(&format!(
+        "held back because another role has the same text: same time {}, other time {}\n",
+        value["same_text_same_time"], value["same_text_other_time"]
+    ));
+    if value["since"].is_string() {
+        text.push_str(&format!(
+            "rows before {} that the archive does not have: {}\n",
+            value["since"].as_str().unwrap_or_default(),
+            value["missing_before_since"]
+        ));
+    }
+    for row in value["claude"].as_array().into_iter().flatten() {
+        let reasons = row["skipped_prompts"].as_object().into_iter().flatten();
+        let skipped: Vec<_> = reasons
+            .filter(|(_, count)| **count != 0)
+            .map(|(reason, count)| format!("{reason} {count}"))
+            .collect();
+        text.push_str(&format!(
+            "Claude Code {}: transcripts {}, prompts {}, skipped prompts: {}\n",
+            row["versions"].as_str().unwrap_or_default(),
+            row["transcripts"],
+            row["prompts"],
+            if skipped.is_empty() {
+                "none".into()
+            } else {
+                skipped.join(", ")
+            }
+        ));
+    }
     text
 }
 

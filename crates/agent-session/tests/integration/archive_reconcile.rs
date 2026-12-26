@@ -27,7 +27,7 @@ impl Host {
     }
 
     /// Start a run that the test can stop.
-    fn spawn(&self, args: &[&str]) -> Child {
+    pub(super) fn spawn(&self, args: &[&str]) -> Child {
         Command::new(nils_test_support::bin::resolve("agent-session"))
             .arg("archive")
             .args(args)
@@ -58,6 +58,7 @@ impl Host {
                 turn += 1;
                 row["type"] = "user".into();
                 row["promptId"] = format!("p-{turn}").into();
+                row["turnPromptId"] = row["promptId"].clone();
                 row["message"] = json!({"role": "user", "content": value});
             } else {
                 let block = match *kind {
@@ -93,7 +94,7 @@ impl Host {
     }
 
     /// Hold the lock of a month as another writer does.
-    fn hold(&self, month: &str) -> fs::File {
+    pub(super) fn hold(&self, month: &str) -> fs::File {
         let lock = self.path(month).with_extension("lock");
         fs::create_dir_all(lock.parent().unwrap()).unwrap();
         let lock = fs::File::create(lock).unwrap();

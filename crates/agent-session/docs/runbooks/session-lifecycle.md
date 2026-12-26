@@ -396,7 +396,10 @@ agy starts a fresh conversation on the live ACP bridge connection (a second
 - Idle admission is mandatory with or without `--expect-idle`; busy, blocked,
   starting, unknown, stopped, and unsupported sessions are refused.
 - `--wait-idle <seconds>` (1 to 120) waits for verified idle and an empty
-  composer instead of refusing at invocation. `--initial-prompt-file <path>`
+  composer instead of refusing at invocation. A waiting Claude Code clear can
+  follow one runtime relaunch before submission if the managed session and
+  provider conversation remain the same. It rechecks idle and input safety
+  within the original wait. `--initial-prompt-file <path>`
   submits one UTF-8 prompt to the confirmed new conversation. Both options, the
   mailbox and composer checks they change, and the clear receipt are in the
   [turn-state contract](../turn-state-contract.md#conversation-transitions).
@@ -1150,6 +1153,10 @@ same allowlist on the caller and target daemon for custom switches. Resume,
 account switching, clear/rebind, and runtime recreation retain the saved map;
 a recreated provider receives the same overrides. Recreation revalidates the
 current allowlist and refuses a saved key that is no longer approved.
+
+Use `start --agent agy --account NAME` locally or with `--via-console`. Install
+the access-only home on the destination before starting. The destination checks
+[account and usage admission](../specs/serve-session-create-v1.md#session-creation).
 
 An agy Console start carries `AGENT_SESSION_AGY_MODEL` from the caller unless
 an explicit `--env AGENT_SESSION_AGY_MODEL=MODEL` selects it. The destination

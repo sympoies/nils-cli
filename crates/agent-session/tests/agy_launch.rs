@@ -862,7 +862,7 @@ fn start_named(f: &Scenario, cwd: &Path, nickname: &str) -> Output {
         "agy",
         "--agent-bin",
         f.agent.to_str().unwrap(),
-        "--agy-account",
+        "--account",
         nickname,
         "--cwd",
         cwd.to_str().unwrap(),
@@ -896,29 +896,57 @@ fn state_paths(f: &Scenario) -> std::collections::BTreeSet<PathBuf> {
 }
 
 #[test]
-fn named_account_requires_a_direct_agy_start() {
+fn agy_account_is_an_unknown_start_argument() {
     let f = Scenario::new();
-    for (agent, extra) in [
-        ("agy", ["--via-console"].as_slice()),
-        ("agy", ["--check-resume", "--resume", RESUME_ID].as_slice()),
-        ("codex", [].as_slice()),
+    let output = f.command(&[
+        "start",
+        "--agent",
+        "agy",
+        "--agy-account",
+        "bound",
+        "--format",
+        "json",
+    ]);
+    assert!(!output.status.success());
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["error"]["code"], "parse-error");
+    assert_eq!(
+        envelope["error"]["message"],
+        "unexpected argument '--agy-account' found"
+    );
+    assert!(!f.version_marker().exists());
+}
+
+#[test]
+fn an_account_on_an_unsupported_start_is_refused_without_state() {
+    let f = Scenario::new();
+    let reconcile = [
+        "--via-console",
+        "--operation-id",
+        "019b0000-0000-7000-8000-000000000001",
+        "--reconcile",
+    ];
+    for (agent, extra, code) in [
+        ("agy", reconcile.as_slice(), "invalid-account"),
+        (
+            "agy",
+            ["--check-resume", "--resume", RESUME_ID].as_slice(),
+            "agy-resume-unsupported",
+        ),
+        ("codex", [].as_slice(), "start-account-unsupported"),
     ] {
         let mut args = vec![
             "start",
             "--agent",
             agent,
-            "--agy-account",
+            "--account",
             "bound",
             "--format",
             "json",
         ];
         args.extend_from_slice(extra);
         let before = state_paths(&f);
-        assert_eq!(
-            error_code(&f.command(&args)),
-            "agy-account-unsupported",
-            "{args:?}"
-        );
+        assert_eq!(error_code(&f.command(&args)), code, "{args:?}");
         assert_eq!(state_paths(&f), before, "{args:?} left state behind");
         assert!(!f.version_marker().exists());
     }
@@ -929,12 +957,21 @@ fn named_launch_runs_under_the_isolated_home_and_a_refused_one_creates_nothing()
     let f = Scenario::new();
     let (cwd, _) = git_checkout(&f);
     let bound = install_account_home(&f, "bound");
-
     // The fixture version stops the launch after its probe under the isolated home.
     let output = start_named(&f, &cwd, "bound");
     assert_eq!(error_code(&output), "agy-autonomous-version-unsupported");
     assert!(bound.join("provider-version-probed").is_file());
     assert!(!f.version_marker().exists());
+
+    use nils_common::provider_runtime::agy::{LoginKind, marker};
+    fs::rename(
+        LoginKind::Original.file(&bound),
+        LoginKind::Unified.file(&bound),
+    )
+    .unwrap();
+    write_private_file(&marker(&bound), "");
+    let output = start_named(&f, &cwd, "bound");
+    assert_eq!(error_code(&output), "agy-autonomous-version-unsupported");
 
     // An unusable nickname is refused before any probe or session record.
     let before = state_paths(&f);

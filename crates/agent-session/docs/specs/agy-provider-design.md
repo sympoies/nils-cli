@@ -146,8 +146,9 @@ listing checks below. The version is recorded as `agy_acp_version`. The serve
 reports the first refusal as `agy_create_refusal`.
 
 The launch uses fixed `acp --stdio` arguments in the canonical caller cwd and
-the provider's default home directories. The launcher's `HOME` selects the
-provider home. The launcher canonicalizes and verifies that directory and pins
+the provider home. A fresh `account` selects an isolated access-only home on
+the destination. The launcher checks its usage before ACP and refuses any
+exhausted window or incomplete result. Omission uses the launcher's `HOME`. The launcher canonicalizes and verifies that directory and pins
 it for the bridge and its child.
 
 The launcher checks `AGENT_SESSION_AGY_MODEL` against the installed models.
@@ -242,7 +243,9 @@ rejection or cancellation.
 [ACP tool calls and permissions](https://agentclientprotocol.com/protocol/v1/tool-calls).
 
 agy owns authentication. For an access-only login, the launcher checks the
-owner-private login file and keeps only the expiry in memory. It never
+owner-private login file and keeps only the expiry in memory. Both admission
+and expiry checks use the file selected by the agy 1.6.4 session marker, even
+when a second file is present. It never
 copies a credential into a session record or log. Login renewal remains
 external. The expiry does not establish account identity.
 

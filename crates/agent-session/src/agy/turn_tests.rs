@@ -278,9 +278,10 @@ impl Harness {
         }
         argv.extend(extra);
         let cli = cli::Cli::try_parse_from(argv).unwrap();
-        let cli::Command::Start(args) = cli.command else {
+        let cli::Command::Start(mut args) = cli.command else {
             panic!("start command")
         };
+        crate::agy::select_account(&mut args)?;
         let started = crate::start_session(
             &self.context,
             *args,

@@ -10,7 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
+use nils_common::provider_runtime::agy::LoginKind;
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::{CliError, SessionRecord, runtime_extra_string};
 
@@ -18,27 +20,27 @@ use crate::{CliError, SessionRecord, runtime_extra_string};
 const ROOT_ENV: &str = "AGENT_SESSION_AGY_ACCOUNT_ROOT";
 /// Runtime record field holding the bound nickname.
 pub(super) const ACCOUNT_KEY: &str = "agy_account";
-const TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
 
 /// The nickname an agy session was launched under, if any.
 pub(crate) fn bound(record: &SessionRecord) -> Option<&str> {
     runtime_extra_string(record, ACCOUNT_KEY)
 }
 
-/// `--agy-account` belongs to a direct local agy start.
-pub(crate) fn admit(args: &crate::cli::StartArgs) -> Result<(), CliError> {
-    if args.agy_account.is_some()
-        && (args.agent != crate::AgentKind::Agy
-            || args.resume.is_some()
-            || args.via_console
-            || args.console_operation.reconcile
-            || args.agent_profile.is_some())
-    {
+/// A fresh direct agy start binds the shared `--account` here. A Console start
+/// forwards it, and the destination binds it.
+pub(crate) fn select(args: &mut crate::cli::StartArgs) -> Result<(), CliError> {
+    if args.agent != crate::AgentKind::Agy || args.account.is_none() || args.resume.is_some() {
+        return Ok(());
+    }
+    if args.console_operation.reconcile {
         return Err(CliError::usage(
-            "agy-account-unsupported",
-            "--agy-account requires a direct local agy start",
+            "invalid-account",
+            "--account cannot be combined with --reconcile for agy",
             None,
         ));
+    }
+    if !args.via_console {
+        args.agy_account = args.account.take();
     }
     Ok(())
 }
@@ -112,7 +114,8 @@ pub(super) fn access_expiry(home: &Path) -> Option<Timestamp> {
         refresh_token: Option<serde::de::IgnoredAny>,
         expiry: &'a str,
     }
-    let bytes = crate::coordination::read_private_file(&home.join(TOKEN_FILE), 64 * 1024).ok()?;
+    let selected = LoginKind::selected(home).ok()?.file(home);
+    let bytes = crate::coordination::read_private_file(&selected, 64 * 1024).ok()?;
     let Login { token } = serde_json::from_slice(&bytes).ok()?;
     if token.refresh_token.is_some() || token.access_token.is_empty() {
         return None;
@@ -120,16 +123,49 @@ pub(super) fn access_expiry(home: &Path) -> Option<Timestamp> {
     token.expiry.parse().ok()
 }
 
+/// Probe the installed access-only login, never the authority's saved profile.
+pub(super) fn verify_usage(binary: &Path, cwd: &Path, home: &Path) -> Result<(), CliError> {
+    let unverified = || {
+        refuse(
+            "agy-account-usage-unverified",
+            "agy account usage could not be verified",
+        )
+    };
+    let mut command = super::child_command(binary, cwd, home);
+    command.args(["usage", "--json"]);
+    let output = crate::run_output_with_timeout_and_strict_cap(
+        command,
+        nils_common::rate_limits::agy::USAGE_DEADLINE,
+        256 * 1024,
+    )
+    .map_err(|_| unverified())?;
+    if !output.status.success() {
+        return Err(unverified());
+    }
+    let raw: Value = serde_json::from_slice(&output.stdout).map_err(|_| unverified())?;
+    let (windows, unknown) = nils_common::rate_limits::agy::windows(&raw);
+    if !raw["error"].is_null() || windows.is_empty() || unknown != 0 {
+        return Err(unverified());
+    }
+    if windows.iter().any(|window| window.remaining_percent == 0) {
+        return Err(refuse(
+            "agy-account-exhausted",
+            "an agy account usage window is exhausted",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
-    use serde_json::{Value, json};
+    use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
 
     fn install(root: &Path, name: &str, token: Value) -> PathBuf {
         let home = root.join(name);
-        let file = home.join(TOKEN_FILE);
+        let file = LoginKind::Original.file(&home);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(
             &file,
@@ -146,6 +182,36 @@ mod tests {
 
     fn code(result: Result<PathBuf, CliError>) -> String {
         result.unwrap_err().code().to_string()
+    }
+
+    #[test]
+    fn unified_selection_checks_only_the_selected_private_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = install(dir.path(), "slot", usable());
+        let original = LoginKind::Original.file(&home);
+        let unified = LoginKind::Unified.file(&home);
+        let marker = nils_common::provider_runtime::agy::marker(&home);
+        fs::write(&marker, []).unwrap();
+        assert!(access_expiry(&home).is_none());
+        fs::rename(&original, &unified).unwrap();
+        assert!(home_in(dir.path(), "slot", None).is_ok());
+        install(dir.path(), "slot", usable());
+        fs::set_permissions(&unified, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(access_expiry(&home).is_none());
+        fs::remove_file(&unified).unwrap();
+        std::os::unix::fs::symlink(&original, &unified).unwrap();
+        assert!(access_expiry(&home).is_none());
+        fs::remove_file(&unified).unwrap();
+        for field in ["expiry", "refresh_token"] {
+            let mut token = usable();
+            token[field] = json!("2000-01-01T00:00:00Z");
+            let source = tempfile::tempdir().unwrap();
+            let path = install(source.path(), "slot", token);
+            fs::copy(LoginKind::Original.file(&path), &unified).unwrap();
+            assert!(home_in(dir.path(), "slot", None).is_err());
+        }
+        fs::remove_file(marker).unwrap();
+        assert!(access_expiry(&home).is_some());
     }
 
     #[test]
@@ -227,7 +293,11 @@ mod tests {
             "agy-account-unavailable"
         );
         let loose = install(dir.path(), "loose", usable());
-        fs::set_permissions(loose.join(TOKEN_FILE), fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(
+            LoginKind::Original.file(&loose),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
         assert_eq!(
             code(home_in(dir.path(), "loose", None)),
             "agy-account-unavailable"
@@ -256,5 +326,23 @@ mod tests {
         let lock = nils_test_support::GlobalStateLock::new();
         let _unset = nils_test_support::EnvGuard::remove(&lock, ROOT_ENV);
         assert_eq!(code(home_for("first")), "agy-account-root-unset");
+    }
+
+    #[test]
+    fn a_usage_read_slower_than_the_other_probes_still_admits_the_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("agy");
+        fs::write(
+            &binary,
+            r#"#!/bin/sh
+[ "$*" = "usage --json" ] || exit 9
+sleep 4
+printf '%s\n' '{"windows":[{"label":"Weekly","used_percent":20,"remaining_percent":80}]}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let admitted = verify_usage(&binary, dir.path(), dir.path());
+        assert_eq!(admitted.map_err(|error| error.code().to_owned()), Ok(()));
     }
 }

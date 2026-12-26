@@ -160,6 +160,17 @@ impl<'a> Guard<'a> {
         refresh_mirror(context);
         Ok(Self { context, owner })
     }
+
+    /// Move only this clear's deferral, preserving its original expiry.
+    pub(crate) fn retarget(&self, incarnation: &str) -> Result<(), CliError> {
+        update_side_file(self.context, |deferrals| {
+            if let Some(held) = deferrals.iter_mut().find(|d| d.owner == self.owner) {
+                held.incarnation = incarnation.to_owned();
+            }
+        })?;
+        refresh_mirror(self.context);
+        Ok(())
+    }
 }
 
 impl Drop for Guard<'_> {

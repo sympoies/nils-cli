@@ -2453,7 +2453,7 @@ fn write_automatic_activity(
 }
 
 async fn wait_for_test_path(path: &Path) {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while !path.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

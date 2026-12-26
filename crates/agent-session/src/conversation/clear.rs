@@ -93,6 +93,26 @@ pub(super) fn cleared_conversations(context: &CliContext, record: &SessionRecord
         .collect()
 }
 
+/// A managed relaunch advances the generation and assigns a new launch ID.
+/// A changed pane alone or a rollback cannot authorize a clear.
+pub(super) fn is_claude_relaunch(expected: &SessionRecord, current: &SessionRecord) -> bool {
+    expected.agent == "claude"
+        && current.agent == expected.agent
+        && current.mode == "interactive"
+        && current.id == expected.id
+        && current.created_at == expected.created_at
+        && current.tmux_session == expected.tmux_session
+        && expected
+            .runtime
+            .as_ref()
+            .zip(current.runtime.as_ref())
+            .is_some_and(|(old, new)| {
+                new.generation > old.generation
+                    && new.launch_id != old.launch_id
+                    && new.tmux_session == current.tmux_session
+            })
+}
+
 pub(super) struct Attempt {
     path: PathBuf,
     receipt: Receipt,
@@ -148,6 +168,17 @@ impl Attempt {
         };
         attempt.write()?;
         Ok(attempt)
+    }
+
+    pub(super) fn retarget(
+        &mut self,
+        current: &SessionRecord,
+        deferral: &coordination::wake_deferral::Guard<'_>,
+    ) -> Result<(), CliError> {
+        let incarnation = coordination::incarnation(current)?;
+        deferral.retarget(&incarnation)?;
+        self.receipt.session_incarnation = incarnation;
+        self.write()
     }
 
     pub(super) fn fence_input(
