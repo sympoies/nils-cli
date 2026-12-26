@@ -1,15 +1,18 @@
 //! Operator transfer of unread mail from a stopped session to its successor.
 //!
-//! Both session record locks are held from the stopped-runtime proof through
-//! one registry save, so a source message leaves `unread` only together with
-//! the copy the successor holds. Guarded delete holds the same source lock.
+//! The source record lock, which guarded delete also takes, is held from the
+//! stopped-runtime proof through one registry save. A local successor's lock is
+//! held with it, so a source message leaves `unread` only together with the
+//! copy the successor holds. A successor on another machine is reached through
+//! the federation journal, and the source changes only after its receipt.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::forwarding;
 use super::mailbox::{self, StoredMessage};
 use super::mailbox_admission::check_capacity;
-use super::remote::{Address, DELIVERY_VERSION};
+use super::remote::transfer::{Draft, Held, Ledger};
+use super::remote::{Address, DELIVERY_VERSION, Origin};
 use super::{
     LockedRegistry, Registry, clean_expired, incarnation, lock_registry,
     lock_registry_observational, now_epoch, timestamp,
@@ -20,6 +23,8 @@ use crate::{CliContext, CliError, SessionRecord};
 const RESULT_VERSION: &str = "agent-session.message-transfer.v1";
 /// The successor already holds a copy the source forwarded to it.
 const ALREADY_FORWARDED: &str = "already-forwarded";
+/// Another successor holds or may hold a copy.
+const DESTINATION_CONFLICT: &str = "message-transfer-destination-conflict";
 
 /// Stored on a source message in the same save that persists or finds the
 /// successor's copy. A rerun rebuilds the destination id and receipt from it.
@@ -80,6 +85,21 @@ impl Row {
         }
     }
 
+    fn copy(
+        source_message_id: &str,
+        destination_message_id: String,
+        state: &'static str,
+        reason: Option<String>,
+    ) -> Self {
+        Self {
+            source_message_id: source_message_id.into(),
+            destination_message_id: Some(destination_message_id),
+            state,
+            reason,
+            receipt: None,
+        }
+    }
+
     fn delivered(source_message_id: &str, record: &TransferRecord) -> Self {
         Self {
             source_message_id: source_message_id.into(),
@@ -107,45 +127,61 @@ fn transfer(context: &CliContext, args: MessageTransferArgs) -> Result<Value, Cl
         ));
     }
     let machine = crate::board::machine_identity(None, context);
-    if args
-        .to_machine
-        .as_deref()
-        .is_some_and(|target| target != machine)
-    {
-        return Err(CliError::data(
-            "message-transfer-remote-unsupported",
-            "transfer to another machine is not supported",
-            None,
-        ));
-    }
-    if args.from == args.to {
-        return Err(CliError::data(
-            "message-transfer-destination-invalid",
+    let remote = remote_machines(context, args.to_machine.as_deref(), &machine)?;
+    if remote.is_none() && args.from == args.to {
+        return Err(destination_invalid(
             "the successor must be a different session from the source",
-            None,
         ));
     }
-    // Sorted so that two transfers cannot wait on each other.
-    let mut ids = [args.from.as_str(), args.to.as_str()];
-    ids.sort_unstable();
-    exact_record(context, ids[0])?;
-    exact_record(context, ids[1])?;
-    let _first = crate::acquire_session_record_lock(context, ids[0])?;
-    let _second = crate::acquire_session_record_lock(context, ids[1])?;
+    // A successor on another machine has no record here. Sorted so that two
+    // transfers cannot wait on each other.
+    let mut ids = vec![args.from.as_str()];
+    if remote.is_none() {
+        ids.push(&args.to);
+        ids.sort_unstable();
+    }
+    for id in &ids {
+        exact_record(context, id)?;
+    }
+    let _locks = ids
+        .iter()
+        .map(|id| crate::acquire_session_record_lock(context, id))
+        .collect::<Result<Vec<_>, _>>()?;
     let source = exact_record(context, &args.from)?;
-    let destination = exact_record(context, &args.to)?;
     crate::delete_recovery::stopped::verify_stopped_runtime(
         context,
         &source,
         &args.from_incarnation,
         &crate::resolve_tmux_bin(args.tmux_bin.as_deref()),
     )?;
-    if incarnation(&destination).ok().as_deref() != Some(args.to_incarnation.as_str()) {
+    let destination = match &remote {
+        Some(_) => None,
+        None => Some(exact_record(context, &args.to)?),
+    };
+    if destination
+        .as_ref()
+        .is_some_and(|record| incarnation(record).ok().as_ref() != Some(&args.to_incarnation))
+    {
         return Err(CliError::data(
             "session-incarnation-conflict",
             "message target session was replaced",
             None,
         ));
+    }
+    let (source_machine, destination_machine) =
+        remote.clone().unwrap_or_else(|| (machine.clone(), machine));
+    let from = Address {
+        machine: source_machine,
+        session_id: source.id,
+        session_incarnation: args.from_incarnation,
+    };
+    let to = Address {
+        machine: destination_machine,
+        session_id: args.to,
+        session_incarnation: args.to_incarnation,
+    };
+    if !Origin::Session(to.clone()).valid() {
+        return Err(destination_invalid("the successor address is incomplete"));
     }
 
     let mut locked = if args.apply {
@@ -157,26 +193,19 @@ fn transfer(context: &CliContext, args: MessageTransferArgs) -> Result<Value, Cl
     if args.apply {
         clean_expired(&mut locked.registry, now);
     }
-    require_live(
-        context,
-        &locked.registry,
-        &destination,
-        &args.to_incarnation,
-    )?;
-    let from = Address {
-        machine: machine.clone(),
-        session_id: source.id,
-        session_incarnation: args.from_incarnation,
-    };
-    let to = Address {
-        machine,
-        session_id: destination.id,
-        session_incarnation: args.to_incarnation,
-    };
-    let rows = if args.apply {
-        commit(context, &mut locked, &from, &to, now)?
-    } else {
-        preview(&locked.registry, &from, &to, now)
+    if let Some(destination) = &destination {
+        require_live(
+            context,
+            &locked.registry,
+            destination,
+            &to.session_incarnation,
+        )?;
+    }
+    let mut ledger = Ledger::open(context)?;
+    let rows = match (&remote, args.apply) {
+        (Some(_), apply) => queue(&mut locked, &mut ledger, &from, &to, apply, now)?,
+        (None, true) => commit(context, &mut locked, &ledger, &from, &to, now)?,
+        (None, false) => preview(&locked.registry, &ledger, &from, &to, now),
     };
 
     let (exact, other): (Vec<_>, Vec<_>) = locked
@@ -200,6 +229,30 @@ fn transfer(context: &CliContext, args: MessageTransferArgs) -> Result<Value, Cl
         "other_incarnation_unread": other.len(),
         "messages": rows,
     }))
+}
+
+fn destination_invalid(message: &str) -> CliError {
+    CliError::data("message-transfer-destination-invalid", message, None)
+}
+
+/// The source and destination machines when the successor is on another one.
+/// The local daemon's name for this machine is the one its relay accepts.
+fn remote_machines(
+    context: &CliContext,
+    target: Option<&str>,
+    machine: &str,
+) -> Result<Option<(String, String)>, CliError> {
+    let Some(target) = target.filter(|target| *target != machine) else {
+        return Ok(None);
+    };
+    let local = super::remote::daemon_endpoint(context)?.1.ok_or_else(|| {
+        CliError::runtime(
+            "remote-messaging-unavailable",
+            "the local daemon does not name its machine",
+            None,
+        )
+    })?;
+    Ok((local != target).then(|| (local, target.to_string())))
 }
 
 /// A record addressed by its whole id; a unique prefix is not enough here.
@@ -315,12 +368,21 @@ fn provenance(
     forwarding::append(source, from.clone(), to.clone(), now)
 }
 
-fn preview(registry: &Registry, from: &Address, to: &Address, now: i64) -> Vec<Row> {
+fn preview(
+    registry: &Registry,
+    ledger: &Ledger,
+    from: &Address,
+    to: &Address,
+    now: i64,
+) -> Vec<Row> {
     select(registry, from, to, now)
         .iter()
         .map(|message| {
             if let Some(record) = &message.transfer {
                 return Row::delivered(&message.message_id, record);
+            }
+            if matches!(ledger.held(from, to, &message.message_id), Held::Elsewhere) {
+                return Row::pending(&message.message_id, "blocked", Some(DESTINATION_CONFLICT));
             }
             if let Some(copy) = forwarded_copy(registry, message, from, to) {
                 let mut row =
@@ -355,12 +417,118 @@ fn settle(
     Ok(())
 }
 
+/// Copies of one run share their admission second, so inbox order falls to the
+/// message id: assign ids in the order the source held the mail.
+fn ordered_ids(count: usize) -> Vec<String> {
+    let mut ids: Vec<_> = (0..count)
+        .map(|_| uuid::Uuid::new_v4().to_string())
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// Queue mail for a successor on another machine, and mark what the journal
+/// shows as persisted there. Nothing leaves `unread` before its receipt.
+fn queue(
+    locked: &mut LockedRegistry,
+    ledger: &mut Ledger,
+    from: &Address,
+    to: &Address,
+    apply: bool,
+    now: i64,
+) -> Result<Vec<Row>, CliError> {
+    let mut moved = false;
+    let mut rows = Vec::new();
+    let selected = select(&locked.registry, from, to, now);
+    let ids = ordered_ids(selected.len());
+    for (message, copy_id) in selected.into_iter().zip(ids) {
+        let source_id = message.message_id.as_str();
+        if let Some(record) = &message.transfer {
+            rows.push(Row::delivered(source_id, record));
+            continue;
+        }
+        let row = match ledger.held(from, to, source_id) {
+            Held::Delivered {
+                message_id,
+                persisted_at_epoch,
+                notification_suppressed,
+                forwarded,
+            } => {
+                let record = TransferRecord {
+                    destination: to.clone(),
+                    message_id,
+                    persisted_at_epoch,
+                    notification_suppressed,
+                    already_forwarded: forwarded,
+                };
+                let row = Row::delivered(source_id, &record);
+                if apply {
+                    settle(&mut locked.registry, source_id, record, now)?;
+                    moved = true;
+                }
+                row
+            }
+            Held::Queued { message_id } => Row::copy(source_id, message_id, "queued", None),
+            Held::Elsewhere => Row::pending(source_id, "blocked", Some(DESTINATION_CONFLICT)),
+            Held::Unknown {
+                message_id,
+                reason,
+                replayable,
+            } => {
+                if apply && replayable {
+                    match ledger.resend(locked, &message_id, message.body.clone(), now) {
+                        Ok(()) => Row::copy(source_id, message_id, "queued", None),
+                        Err(error) => Row::copy(
+                            source_id,
+                            message_id,
+                            "delivery-unknown",
+                            Some(error.code().into()),
+                        ),
+                    }
+                } else {
+                    Row::copy(source_id, message_id, "delivery-unknown", reason)
+                }
+            }
+            Held::Nowhere {
+                refused: Some((message_id, reason)),
+            } if !apply => Row::copy(source_id, message_id, "rejected", reason),
+            Held::Nowhere { .. } => match provenance(&locked.registry, &message, from, to, now) {
+                Err(error) => Row::pending(source_id, "blocked", Some(error.code())),
+                Ok(_) if !apply => Row::pending(source_id, "eligible", None),
+                Ok(forwarding) => {
+                    let draft = Draft {
+                        source_message_id: source_id.into(),
+                        message_id: copy_id.clone(),
+                        body: message.body.clone(),
+                        category: message.category,
+                        expires_at_epoch: message.expires_at_epoch,
+                        forwarding,
+                    };
+                    match ledger.send(locked, from, to, draft, now) {
+                        Ok(()) => Row::copy(source_id, copy_id, "queued", None),
+                        Err(error) if error.code() == "quota-exceeded" => {
+                            Row::pending(source_id, "rejected", Some(error.code()))
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            },
+        };
+        rows.push(row);
+    }
+    if moved {
+        locked.save()?;
+    }
+    Ok(rows)
+}
+
 /// Persist every admissible copy and its source change with one save. A refused
 /// message is left exactly as it was. The pair send rate does not apply: it
 /// would fail a larger handoff part-way. Recipient and registry limits do.
 fn commit(
     context: &CliContext,
     locked: &mut LockedRegistry,
+    ledger: &Ledger,
     from: &Address,
     to: &Address,
     now: i64,
@@ -371,16 +539,18 @@ fn commit(
     let mut copied = false;
     let mut rows = Vec::new();
     let selected = select(&locked.registry, from, to, now);
-    // Copies of one run share their admission second, so inbox order falls to
-    // the message id: assign ids in the order the source held the mail.
-    let mut ids: Vec<_> = selected
-        .iter()
-        .map(|_| uuid::Uuid::new_v4().to_string())
-        .collect();
-    ids.sort_unstable();
+    let ids = ordered_ids(selected.len());
     for (message, copy_id) in selected.into_iter().zip(ids) {
         if let Some(record) = &message.transfer {
             rows.push(Row::delivered(&message.message_id, record));
+            continue;
+        }
+        if matches!(ledger.held(from, to, &message.message_id), Held::Elsewhere) {
+            rows.push(Row::pending(
+                &message.message_id,
+                "blocked",
+                Some(DESTINATION_CONFLICT),
+            ));
             continue;
         }
         if let Some(copy) = forwarded_copy(&locked.registry, &message, from, to) {

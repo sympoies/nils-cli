@@ -228,9 +228,10 @@ session that continues its work. It previews unless `--apply` is given.
   and exact incarnation.
 - **Source:** must pass the same positive stopped proof as
   `delete --if-stopped`. A running, working or unverifiable source is refused.
-- **Destination:** must be another local session with that incarnation and a
-  ready broker with a fresh heartbeat. A `--to-machine` that names another
-  machine returns `message-transfer-remote-unsupported` and changes nothing.
+- **Destination:** a local successor must be another session with that
+  incarnation and a ready broker with a fresh heartbeat. A successor on another
+  machine is checked by that machine; see
+  [across machines](#transfer-across-machines).
 - **What:** `unread`, unexpired mail of the given source incarnation, oldest
   first. Other states stay where they are.
 - **Already forwarded:** if the source forwarded a message to the destination,
@@ -262,10 +263,36 @@ session that continues its work. It previews unless `--apply` is given.
 The JSON result (`agent-session.message-transfer.v1`) has `source`,
 `destination`, `applied`, `complete`, `remaining_unread`,
 `other_incarnation_unread` and `messages`. Each message row has
-`source_message_id`, `destination_message_id`, `state` (`eligible`, `delivered`,
-`blocked` or `rejected`), `reason` and `receipt`. `complete` is true only after
-`--apply` leaves no unread mail for any incarnation of the source; a successful
-exit alone does not mean that.
+`source_message_id`, `destination_message_id`, `state` (`eligible`, `queued`,
+`delivered`, `blocked`, `rejected` or `delivery-unknown`), `reason` and
+`receipt`. `complete` is true only after `--apply` leaves no unread mail for any
+incarnation of the source; a successful exit alone does not mean that.
+
+#### Transfer across machines
+
+`--to-machine` naming another machine queues each message in the local
+[federation journal](coordination-federation-v1.md#stopped-source-transfer), and
+the local daemon delivers it. The command takes the source machine name from
+`coordination/daemon-endpoint.json` and returns
+`remote-messaging-unavailable`, changing nothing, without that file. It holds no
+relay credential, so it cannot tell whether the daemon has federation
+configured; without it the rows stay `queued` until the mail expires.
+
+- **Order of operations:** `--apply` queues and returns `queued`. A source
+  message stays `unread` until a later run of the same command finds a persisted
+  receipt, marks the row `transferred` and reports `delivered`. Run it again
+  until `complete` is true.
+- **Retries:** a queued envelope is reported as is. After `delivery-unknown` the
+  same envelope is queued again, so the destination recognizes a copy it already
+  holds. Only a definitive `rejected` produces a new envelope.
+- **One destination:** while a copy is queued, unconfirmed or persisted for one
+  successor, a transfer of that message to another session, local or remote, is
+  `blocked` with `message-transfer-destination-conflict`.
+- **Source changes:** the daemon repeats the stopped proof before each attempt
+  and sends nothing for a source that is running or replaced, or a message that
+  is no longer unread (`transfer-source-not-stopped`, `message-not-found`). A
+  source that resumes while an attempt is in flight can leave both sides with the
+  message; `forwarding.original_message_id` identifies the pair.
 
 ## Service recipients
 

@@ -833,7 +833,9 @@ A missing registry represents an empty store.
 
 When a successor continues the work, first move the unread mail with
 [`message transfer`](../specs/coordination-mailbox-v1.md#transfer-from-a-stopped-session),
-then run the guarded delete. Transferred messages do not block it.
+then run the guarded delete. Transferred messages do not block it. A successor on
+another machine needs `--to-machine`: the first run only queues, so repeat it
+until `complete` is true.
 
 An unread message returns
 `session-mailbox-not-empty` with `details.predicate: "unread-empty"` and

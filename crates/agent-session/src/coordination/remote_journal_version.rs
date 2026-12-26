@@ -1,6 +1,9 @@
 //! Sticky schema fences for strict retained-journal readers.
 use super::*;
 
+/// A reader without the stopped-source guard must not deliver a transfer.
+const TRANSFER_JOURNAL_VERSION: &str = "agent-session.federation-journal.v8";
+
 /// Every journal schema a current writer can produce; the single reader list.
 pub(in crate::coordination) fn supported(version: &str) -> bool {
     matches!(
@@ -11,10 +14,19 @@ pub(in crate::coordination) fn supported(version: &str) -> bool {
             | REFUSAL_JOURNAL_VERSION
             | SUPPRESSION_JOURNAL_VERSION
             | LABEL_JOURNAL_VERSION
+            | TRANSFER_JOURNAL_VERSION
     )
 }
 
 pub(super) fn select(journal: &Journal) -> &'static str {
+    if journal.schema_version == TRANSFER_JOURNAL_VERSION
+        || journal
+            .remote_outbox
+            .iter()
+            .any(|entry| entry.envelope.schema_version == transfer::ENVELOPE)
+    {
+        return TRANSFER_JOURNAL_VERSION;
+    }
     let refusal = journal.schema_version == REFUSAL_JOURNAL_VERSION
         || journal
             .remote_outbox
