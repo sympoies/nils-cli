@@ -50,7 +50,7 @@ pub(crate) fn classify(raw: &[u8], request: &NormalizedRequest) -> OperationEffe
 }
 
 fn classify_governed_commit(raw: &[u8], request: &NormalizedRequest) -> OperationEffectClass {
-    if !crate::dsh_policy::governed_commit_arguments_valid(raw) {
+    if !crate::governed_commit::governed_commit_arguments_valid(raw) {
         return OperationEffectClass::Unknown;
     }
     let Some(execution) = request
