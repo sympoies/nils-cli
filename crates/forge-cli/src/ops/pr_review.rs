@@ -3396,6 +3396,7 @@ mod tests {
             native_review_url: None,
             native_review_author: None,
             language: Default::default(),
+            private_terms: Default::default(),
         }
     }
 

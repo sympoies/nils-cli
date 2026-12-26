@@ -71,6 +71,13 @@ pub fn run(
     }
     crate::validations::no_local_path(&body, "comment")?;
     crate::validations::no_agent_attribution(&body, "comment")?;
+    crate::validations::private_terms::check_write(
+        &ctx,
+        &[("body", &body)],
+        &args.private_terms,
+        op,
+        !global.dry_run,
+    )?;
     if !pr {
         crate::validations::no_escaped_control_markdown(&body)?;
     }

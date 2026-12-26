@@ -522,11 +522,18 @@ pub fn audit_refusal(code: &'static str) -> Result<()> {
     )
 }
 
-/// Record one intentional language-check bypass. It is neither an authorization nor a refusal.
-pub fn audit_language_bypass(command: &str, repo: &str, rule: &str, reason: &str) -> Result<()> {
+/// Record one intentional write-guard bypass. It is neither an authorization nor a refusal.
+/// `outcome` names the guard; `summarize` must list it so that it is not counted.
+pub fn audit_guard_bypass(
+    outcome: &str,
+    command: &str,
+    repo: &str,
+    rule: &str,
+    reason: &str,
+) -> Result<()> {
     append_audit(&serde_json::json!({
         "schema_version":"forge.identity.audit.v1","timestamp":jiff::Timestamp::now().to_string(),
-        "principal":principal().ok(),"outcome":"language_mismatch_bypass","target":null,
+        "principal":principal().ok(),"outcome":outcome,"target":null,
         "bypass_command":command,"repository":repo,"matched_rule":rule,"reason":reason
     }))
 }

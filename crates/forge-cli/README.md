@@ -75,6 +75,13 @@ repository. The policy defaults to off. When it is on, a mismatching provider
 write stops before any provider call; pass `--allow-language-mismatch "<reason>"`
 when the other language is intentional (i18n strings, quoted text).
 
+## Private names in public repositories
+
+The user-global [`[private_terms]` policy](docs/specs/forge-cli-spec-v1.md#private_terms--private-names-in-public-repositories)
+lists names, such as host names, that must not appear in a public issue, PR or
+comment. A match stops the write before any provider call and names the term and
+line; pass `--allow-private-terms "<reason>"` for a false positive.
+
 ## PR body section headings
 
 Use `--kind test` with a `## Test changes` section for additive test coverage

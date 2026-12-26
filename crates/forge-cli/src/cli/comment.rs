@@ -21,6 +21,8 @@ pub struct CommentEditArgs {
     /// a concurrent edit after the preflight read can still be overwritten.
     #[arg(long)]
     pub expected_updated_at: Option<String>,
+    #[command(flatten)]
+    pub private_terms: PrivateTermsArgs,
 }
 
 #[derive(Args, Debug)]
@@ -150,4 +152,6 @@ pub struct TimelineCommentEditArgs {
     /// Replacement body file; use - for stdin.
     #[arg(long, value_name = "PATH")]
     pub body_file: String,
+    #[command(flatten)]
+    pub private_terms: PrivateTermsArgs,
 }

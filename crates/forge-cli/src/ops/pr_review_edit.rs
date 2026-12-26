@@ -51,6 +51,13 @@ pub(super) fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         .ok_or_else(|| invalid("repository_required", "a resolved repository is required"))?;
     let body = github_write::text_file(&args.body_file, OP)?;
     github_write::guard_text(&body, "review body")?;
+    crate::validations::private_terms::check_write(
+        &ctx,
+        &[("body", &body)],
+        &args.private_terms,
+        "pr review edit",
+        !global.dry_run,
+    )?;
     let target = BackendCall::new(
         BackendProgram::Gh,
         pr_review::github_native_review_lookup_argv(&ctx, args.id, args.review),

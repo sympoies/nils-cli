@@ -143,4 +143,6 @@ pub struct PrReviewEditArgs {
     /// File containing the replacement body (or - for stdin).
     #[arg(long, value_name = "PATH")]
     pub body_file: String,
+    #[command(flatten)]
+    pub private_terms: super::PrivateTermsArgs,
 }

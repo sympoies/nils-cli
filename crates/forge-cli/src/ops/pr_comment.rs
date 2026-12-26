@@ -21,7 +21,7 @@ use crate::error::ForgeError;
 use crate::ops::pr_view;
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
 use crate::rate_limit::default_runner;
-use crate::validations::{language_check, no_agent_attribution, no_local_path};
+use crate::validations::{language_check, no_agent_attribution, no_local_path, private_terms};
 
 const SCHEMA: &str = "pr.comment";
 const SCHEMA_VERSION: u32 = 1;
@@ -66,6 +66,13 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     }
     no_local_path(&body, "comment")?;
     no_agent_attribution(&body, "comment")?;
+    private_terms::check_write(
+        &ctx,
+        &[("body", &body)],
+        &args.private_terms,
+        "pr comment",
+        !global.dry_run,
+    )?;
     let language_mismatch_reason = language_check::check_write(
         ctx.repo.as_deref(),
         &[("body", &body)],
@@ -237,6 +244,7 @@ mod tests {
             body: body.map(str::to_string),
             body_file: body_file.map(str::to_string),
             language: Default::default(),
+            private_terms: Default::default(),
         }
     }
 
