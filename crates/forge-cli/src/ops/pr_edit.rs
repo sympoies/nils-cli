@@ -25,7 +25,7 @@ use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
 use crate::rate_limit::default_runner;
 use crate::validations::{
     BodyHeadings, body_summary, body_test_plan, language_check, no_agent_attribution,
-    no_local_path, title_length,
+    no_local_path, private_terms, title_length,
 };
 
 const SCHEMA: &str = "pr.edit";
@@ -87,6 +87,13 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     if let Some(body) = &new_body {
         fields.push(("body", body.as_str()));
     }
+    private_terms::check_write(
+        &ctx,
+        &fields,
+        &args.private_terms,
+        "pr edit",
+        !global.dry_run,
+    )?;
     let language_mismatch_reason = language_check::check_write(
         ctx.repo.as_deref(),
         &fields,
@@ -331,6 +338,7 @@ mod tests {
             remove_labels: vec![],
             add_reviewers: vec![],
             language: Default::default(),
+            private_terms: Default::default(),
         }
     }
 

@@ -34,6 +34,8 @@ use crate::cli::parse_duration;
 
 mod language_check;
 pub use language_check::{Language, LanguageCheck, LanguageRule};
+mod private_terms;
+pub use private_terms::{PrivateTerms, PrivateTermsPolicy};
 mod test_first;
 pub use test_first::TestFirstPolicy;
 
@@ -179,6 +181,7 @@ where
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ForgeConfig {
     pub language_check: LanguageCheck,
+    pub private_terms: PrivateTerms,
     pub merge_method: Option<MergeMethod>,
     pub merge_delete_branch: Option<bool>,
     /// Additional hold labels; compatibility defaults cannot be removed.
@@ -324,40 +327,46 @@ impl ForgeConfig {
 
     /// Load the user-global config from
     /// `${XDG_CONFIG_HOME:-$HOME/.config}/forge-cli/config.toml`, if present.
-    /// Returns `ForgeConfig::default()` when no global file exists. Read or
-    /// parse failures degrade to defaults with a recorded warning, matching
-    /// [`load_from`](Self::load_from).
+    /// A missing file leaves the policy off. On failure, private terms
+    /// cannot be checked, but other settings keep their defaults and warnings.
     pub fn load_global() -> Self {
         let Some(path) = global_config_path() else {
             return Self::default();
         };
+        let mut invalid = Self {
+            private_terms: PrivateTerms::Invalid,
+            ..Self::default()
+        };
         if !path.is_file() {
-            return Self::default();
+            // is_file also returns false for inspection errors and broken links.
+            if let Err(err) = path.symlink_metadata()
+                && err.kind() == std::io::ErrorKind::NotFound
+            {
+                return Self::default();
+            }
+            return invalid;
         }
         let contents = match std::fs::read_to_string(&path) {
             Ok(s) => s,
             Err(err) => {
-                let mut cfg = Self::default();
-                cfg.warnings
+                invalid
+                    .warnings
                     .push(format!("invalid-config-value:global_read_error:{err}"));
-                cfg.source_path = Some(path);
-                return cfg;
+                invalid.source_path = Some(path);
+                return invalid;
             }
         };
-        match toml::from_str::<Value>(&contents) {
-            Ok(value) => {
-                let mut cfg = parse_global(&value);
-                cfg.source_path = Some(path);
-                cfg
-            }
+        let mut cfg = match toml::from_str::<Value>(&contents) {
+            Ok(value) => parse_global(&value),
             Err(err) => {
-                let mut cfg = Self::default();
-                cfg.warnings
+                invalid
+                    .warnings
                     .push(format!("invalid-config-value:global_parse_error:{err}"));
-                cfg.source_path = Some(path);
-                cfg
+                invalid
             }
-        }
+        };
+        cfg.source_path = Some(path);
+        cfg
     }
 
     /// Layered load: the user-global config supplies defaults, the per-repo
@@ -462,6 +471,7 @@ impl ForgeConfig {
                 .or(self.review_convergence_timeout),
             review_convergence_bots,
             language_check: self.language_check,
+            private_terms: self.private_terms,
             review_handoff_supervisors: top
                 .review_handoff_supervisors
                 .or(self.review_handoff_supervisors),
@@ -689,6 +699,9 @@ fn parse_global(value: &Value) -> ForgeConfig {
     if let Some(section) = value.get("language_check") {
         cfg.language_check = LanguageCheck::parse(section, &mut cfg.warnings);
     }
+    if let Some(section) = value.get("private_terms") {
+        cfg.private_terms = PrivateTerms::parse(section, &mut cfg.warnings);
+    }
     cfg
 }
 
@@ -700,8 +713,8 @@ fn parse_value(value: &Value) -> ForgeConfig {
         return cfg;
     };
     for (section, section_value) in table {
-        // Only parse this section in the user-global loader.
-        if section == "language_check" {
+        // Only parse these sections in the user-global loader.
+        if matches!(section.as_str(), "language_check" | "private_terms") {
             continue;
         }
         if !KNOWN_SECTIONS.contains(&section.as_str()) {

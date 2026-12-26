@@ -79,6 +79,13 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     } else {
         no_local_path(&note, "note")?;
         no_agent_attribution(&note, "note")?;
+        crate::validations::private_terms::check_write(
+            &ctx,
+            &[("note", &note)],
+            &args.private_terms,
+            "pr review-threads resolve",
+            !global.dry_run,
+        )?;
         Some(format!(
             "{}\n{}",
             note.trim_end(),
@@ -297,6 +304,7 @@ mod tests {
         note_file: Option<&str>,
     ) -> PrReviewThreadResolveArgs {
         PrReviewThreadResolveArgs {
+            private_terms: Default::default(),
             id: 7,
             thread: thread.to_string(),
             note: note.map(str::to_string),

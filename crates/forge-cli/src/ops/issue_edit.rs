@@ -20,7 +20,8 @@ use crate::ops::issue_view;
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
 use crate::rate_limit::default_runner;
 use crate::validations::{
-    language_check, no_agent_attribution, no_escaped_control_markdown, no_local_path, title_length,
+    language_check, no_agent_attribution, no_escaped_control_markdown, no_local_path,
+    private_terms, title_length,
 };
 
 const SCHEMA: &str = "issue.edit";
@@ -84,6 +85,13 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     if let Some(body) = &body {
         fields.push(("body", body.as_str()));
     }
+    private_terms::check_write(
+        &ctx,
+        &fields,
+        &args.private_terms,
+        "issue edit",
+        !global.dry_run,
+    )?;
     let language_mismatch_reason = language_check::check_write(
         ctx.repo.as_deref(),
         &fields,
@@ -148,6 +156,7 @@ pub(crate) fn build_body_edit_call(
         remove_label: Vec::new(),
         add_assignee: Vec::new(),
         language: Default::default(),
+        private_terms: Default::default(),
     };
     Ok(build_edit_call(ctx, &args, Some(body)))
 }
@@ -272,6 +281,7 @@ mod tests {
             remove_label: vec![],
             add_assignee: vec![],
             language: Default::default(),
+            private_terms: Default::default(),
         }
     }
 

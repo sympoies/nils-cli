@@ -20,7 +20,7 @@ use crate::ops::issue_view;
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
 use crate::rate_limit::default_runner;
 use crate::validations::{
-    language_check, no_agent_attribution, no_escaped_control_markdown, no_local_path,
+    language_check, no_agent_attribution, no_escaped_control_markdown, no_local_path, private_terms,
 };
 
 const SCHEMA: &str = "issue.comment";
@@ -60,6 +60,13 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         remote_url_lookup,
     )?;
     let body = read_body(args.body.as_deref(), args.body_file.as_deref())?;
+    private_terms::check_write(
+        &ctx,
+        &[("body", &body)],
+        &args.private_terms,
+        "issue comment",
+        !global.dry_run,
+    )?;
     let language_mismatch_reason = language_check::check_write(
         ctx.repo.as_deref(),
         &[("body", &body)],
@@ -317,6 +324,7 @@ mod tests {
                 body: body.map(str::to_string),
                 body_file: body_file.map(str::to_string),
                 language: Default::default(),
+                private_terms: Default::default(),
             }
         }
 

@@ -90,7 +90,7 @@ impl LanguageCheck {
     }
 }
 
-fn valid_selector(selector: &str) -> bool {
+pub(super) fn valid_selector(selector: &str) -> bool {
     !selector.chars().any(char::is_whitespace)
         && selector.split('/').all(|part| !part.is_empty())
         && (!selector.contains('*')
