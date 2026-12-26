@@ -197,6 +197,16 @@ rather than a person's message; see
 [history row classes](specs/history-row-classes-v1.md). A caller running in
 the target's current turn needs a separate worker so that the turn can finish.
 
+While waiting for Claude Code to become idle, clear can follow one relaunch
+of the same interactive session, including a provider config directory change.
+The session ID, agent, creation time, tmux target and bound conversation must
+still match. Clear repeats admission on the newer launch within the original
+wait deadline. Its receipt and input fence use that launch's incarnation.
+A second relaunch returns `session-runtime-changed`. Once submission begins,
+confirmation and the initial prompt stay bound to the admitted launch. A
+relaunch before confirmation leaves `clear-submission-unknown` and sends no
+prompt. Clear never replays either input.
+
 For agy the bridge starts the new conversation on the live ACP connection (a
 second `session/new` with its own per-attempt request ids, and a failed
 attempt's late frames — answers and updates — are dropped before they reach

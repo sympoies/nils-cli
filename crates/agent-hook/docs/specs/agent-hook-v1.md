@@ -581,7 +581,7 @@ The v1 allowlist is:
 `block-direct-git-commit`, `block-direct-git-worktree`,
 `block-direct-pr-create`, `block-direct-python`,
 `block-privileged-containers`, `block-project-memory-write`, `block-sensitive-file-reads`,
-`block-unsafe-default-delivery`,
+`block-unsafe-default-delivery`, `block-unsafe-tmux-cleanup`,
 `checkout-lease-guard`, `finish-line-record`, `foreground-bash-limit`, `forge-label-reminder`,
 `mcp-secret-scan`, `memory-write-principle-reminder`,
 `portable-paths-scan`, `pre-edit-intent-gate`, `remote-ssh-advisory`,

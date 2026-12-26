@@ -9,9 +9,9 @@ use git2::Repository;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::dsh_policy::{GitLayout, git_layout};
 use crate::error::HookError;
 use crate::git_inspection::{DirtyEntry, dirty_entries};
+use crate::git_layout::{GitLayout, git_layout};
 
 const PROTOCOL_VERSION: u64 = 1;
 const INSPECT_SCHEMA: &str = "agent-hook.workspace-recovery.inspect.v1";
@@ -671,7 +671,7 @@ mod tests {
         repository_facts, repository_identity, revalidate_worktree_after_observer,
         worktree_admin_git_dir,
     };
-    use crate::dsh_policy::git_layout;
+    use crate::git_layout::git_layout;
 
     fn git(root: &Path, args: &[&str]) {
         let config = tempfile::NamedTempFile::new().expect("private git config");

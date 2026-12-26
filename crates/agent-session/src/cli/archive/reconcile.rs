@@ -34,6 +34,7 @@ pub(super) fn run(context: &CliContext, args: Args) -> Result<Value, CliError> {
     let options = ImportOptions {
         session: args.session,
         unchanged: args.changed.then(|| dir.join("unchanged.json")),
+        held_texts: Some(dir.join("held-texts.json")),
         ..super::options(owners, "reconcile")
     };
     let spool = Archive::new(options.config.clone()).drain_whole_spool(&mut failures);

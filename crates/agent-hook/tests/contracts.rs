@@ -140,26 +140,25 @@ fn runtime_kit_handler_allowlist_admits_only_compiled_ids() {
         "foreground-bash-limit"
     );
 
-    let privileged = HANDLER_POLICY.replace("HANDLER_ID", "block-privileged-containers");
-    let fixture = Fixture::new(&privileged);
-    let hooks = fixture.home.join(".codex/hooks");
-    fs::create_dir_all(&hooks).expect("trusted fixture hooks");
-    let handler = hooks.join("block-privileged-containers.py");
-    fs::write(
-        &handler,
-        "#!/bin/sh\nprintf '%s\n' '{\"decision\":\"block\",\"reason\":\"fixture\"}'\n",
-    )
-    .expect("synthetic handler");
-    fs::set_permissions(&handler, fs::Permissions::from_mode(0o700)).expect("handler mode");
-    let output = fixture.run(
-        &["dispatch", "--product", "codex", "--format", "json"],
-        Some(r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"fixture"}}"#),
-    );
-    assert_eq!(output.code, 1, "{}", output.stdout_text());
-    assert_eq!(
-        output.stdout_json()["data"]["reasons"][0]["code"],
-        "block-privileged-containers"
-    );
+    for id in ["block-privileged-containers", "block-unsafe-tmux-cleanup"] {
+        let policy = HANDLER_POLICY.replace("HANDLER_ID", id);
+        let fixture = Fixture::new(&policy);
+        let hooks = fixture.home.join(".codex/hooks");
+        fs::create_dir_all(&hooks).expect("trusted fixture hooks");
+        let handler = hooks.join(format!("{id}.py"));
+        fs::write(
+            &handler,
+            "#!/bin/sh\nprintf '%s\n' '{\"decision\":\"block\",\"reason\":\"fixture\"}'\n",
+        )
+        .expect("synthetic handler");
+        fs::set_permissions(&handler, fs::Permissions::from_mode(0o700)).expect("handler mode");
+        let output = fixture.run(
+            &["dispatch", "--product", "codex", "--format", "json"],
+            Some(r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"fixture"}}"#),
+        );
+        assert_eq!(output.code, 1, "{}", output.stdout_text());
+        assert_eq!(output.stdout_json()["data"]["reasons"][0]["code"], id);
+    }
 
     let rejected = HANDLER_POLICY.replace("HANDLER_ID", "block-agent-artifact-routing-typo");
     let fixture = Fixture::new(&rejected);
