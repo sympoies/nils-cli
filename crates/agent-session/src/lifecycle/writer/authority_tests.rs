@@ -316,3 +316,103 @@ async fn managed_first_step_matches_read_only_batch_evidence_and_versions() {
         assert_eq!(preview[key], expected[key], "{key}");
     }
 }
+
+#[tokio::test]
+async fn renewed_exception_expiry_allows_one_effect() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = CliContext {
+        state_dir: root.path().into(),
+        host: None,
+    };
+    let host = program(
+        root.path(),
+        "rows[0]['value']=1; answer['exceptions']=[dict(field=rows[0]['field'],reason_code='approved')]; answer['expires_at']=now+10*n",
+    );
+    let writer = Writer::fixture(&ctx, host);
+    let target = record("worker", true);
+    let op = Operation::new(
+        actor(),
+        "reserve",
+        &target,
+        Change::Start {
+            work_id: "task".into(),
+        },
+    )
+    .unwrap();
+    let checked = writer.inspect(&op).await.unwrap();
+    let mut effects = 0;
+    let result = writer
+        .execute(&op, checked, |step| {
+            assert_eq!(step, Step::Reserve);
+            effects += 1;
+            write(&ctx, &target);
+            Some(Proof::Reserved(op.target.clone()))
+        })
+        .await;
+    assert_eq!(effects, 1, "{result:?}");
+    result.unwrap();
+    assert_eq!(fs::read_to_string(root.path().join("calls")).unwrap(), "2");
+}
+
+#[tokio::test]
+async fn truncated_second_requires_more_than_two_seconds_of_validity() {
+    let root = tempfile::tempdir().unwrap();
+    let host = program(
+        root.path(),
+        "answer.update(observed_at=100,expires_at=110); rows[0]['observed_at']=100",
+    );
+    let op = Operation::new(
+        actor(),
+        "reserve",
+        &record("worker", true),
+        Change::Start {
+            work_id: "task".into(),
+        },
+    )
+    .unwrap();
+    let answers = host
+        .query(&op, std::slice::from_ref(&op.target))
+        .await
+        .unwrap();
+    assert_eq!(authority::generations(&answers, 107).unwrap(), vec![7]);
+    assert_eq!(
+        authority::generations(&answers, 108).err().map(|e| e.code),
+        Some("authority-validity")
+    );
+}
+
+#[test]
+fn macos_system_config_uses_physical_directory_and_rejects_other_links() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let physical = root.path().join("private/etc");
+    fs::create_dir_all(physical.join("agent-session")).unwrap();
+    symlink(&physical, root.path().join("etc")).unwrap();
+    let command = program(root.path(), "pass").command;
+    let config = physical.join("agent-session/lifecycle-authority.json");
+    fs::write(&config, serde_json::json!({"command":command}).to_string()).unwrap();
+    let user = root.path().join("user.json");
+    let load = |path: &Path| authority::Host::load(path, &user, root.path());
+    let system = root
+        .path()
+        .join(authority::system_path(true).strip_prefix("/").unwrap());
+    assert_eq!(
+        authority::system_path(false),
+        Path::new("/etc/agent-session/lifecycle-authority.json")
+    );
+    assert!(
+        load(&system).is_ok(),
+        "fixed system path must work with a linked etc directory"
+    );
+    assert!(
+        load(
+            &root
+                .path()
+                .join("etc/agent-session/lifecycle-authority.json")
+        )
+        .is_err()
+    );
+    fs::rename(physical.join("agent-session"), physical.join("other")).unwrap();
+    symlink(physical.join("other"), physical.join("agent-session")).unwrap();
+    assert!(load(&system).is_err());
+}

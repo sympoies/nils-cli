@@ -161,6 +161,8 @@ fn parent(record: &SessionRecord) -> Option<(String, String)> {
 }
 
 impl Operation {
+    /// Bind a fresh record. Existing sessions enter through for_target
+    /// so retries can recover even after the record is gone.
     pub(crate) fn new(
         authenticated_actor: Principal,
         request_id: &str,
@@ -421,12 +423,12 @@ impl<'a> Writer<'a> {
         }
         native.evaluate(op, position, &answers, Some(&checked.decisions))?;
         let step = op.steps()[position];
-        store.attempt()?;
-        // Durable I/O may have exhausted the grant. Leave an uncertain
-        // attempt fenced even if the process dies immediately after fsync.
-        if authority::generations(&answers, now())? != checked.generations {
-            return Err(changed());
-        }
+        store.attempt(|| {
+            if authority::generations(&answers, now())? != checked.generations {
+                return Err(changed());
+            }
+            Ok(())
+        })?;
         let proof = effect(step).ok_or_else(uncertain)?;
         store.confirm(self.context, op, proof)
     }

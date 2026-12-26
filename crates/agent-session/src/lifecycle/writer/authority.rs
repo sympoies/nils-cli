@@ -90,11 +90,21 @@ fn trusted(path: &Path, root: &Path, executable: bool) -> Result<()> {
     Ok(())
 }
 
+// Only the fixed system location differs. Never follow links supplied
+// by a configuration file or by a directory below this prefix.
+pub(super) fn system_path(macos: bool) -> &'static Path {
+    if macos {
+        Path::new("/private/etc/agent-session/lifecycle-authority.json")
+    } else {
+        Path::new("/etc/agent-session/lifecycle-authority.json")
+    }
+}
+
 impl Host {
     pub(super) fn configured() -> Result<Self> {
         let user = account_home()?.join(".config/agent-session/lifecycle-authority.json");
         Self::load(
-            Path::new("/etc/agent-session/lifecycle-authority.json"),
+            system_path(cfg!(target_os = "macos")),
             &user,
             Path::new("/"),
         )
@@ -265,7 +275,8 @@ pub(super) fn generations(answers: &[Answer], at: i64) -> Result<Vec<u64>> {
             if a.generation == 0
                 || !code(&a.source)
                 || a.observed_at > at + 2
-                || a.expires_at < at + 2
+                // The clock truncates fractional seconds.
+                || a.expires_at <= at + 2
                 || !(1..=30).contains(&a.expires_at.saturating_sub(a.observed_at))
             {
                 return Err(missing("authority-validity"));
@@ -340,7 +351,10 @@ impl Answer {
                 step,
                 field: grant.field,
                 reason_code: grant.reason_code.clone(),
-                expires_at: self.expires_at,
+                // This policy lives for one decide call. generations checks
+                // the real deadline before evaluation and again at effect
+                // start. A rolling deadline is not part of grant identity.
+                expires_at: i64::MAX,
                 used: false,
             });
         }

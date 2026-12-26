@@ -170,3 +170,232 @@ async fn receipt_directory_cannot_redirect_an_operation() {
     assert!(Writer::new(&context).inspect(&op).await.is_err());
     assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn uncertain_freeze_fences_other_requests_and_actors_until_readback() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = CliContext {
+        state_dir: root.path().into(),
+        host: None,
+    };
+    let target = record("worker", false);
+    write(&ctx, &target);
+    let close = |principal, key| {
+        Operation::new(
+            principal,
+            key,
+            &target,
+            Change::Close {
+                orphan_children: false,
+            },
+        )
+        .unwrap()
+    };
+    let first = close(actor(), "first");
+    let mut other = actor();
+    other.0.incarnation = "another".into();
+    let competing = close(other, "second");
+    let writer = Writer::new(&ctx);
+    let ready = writer.inspect(&first).await.unwrap();
+    let stale = writer.inspect(&competing).await.unwrap();
+    let mut effects = 0;
+    for (op, check) in [(&first, ready), (&competing, stale)] {
+        let error = Writer::new(&ctx)
+            .execute(op, check, |step| {
+                assert_eq!(step, Step::Freeze);
+                effects += 1;
+                None
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.outcome, Outcome::Reconcile);
+    }
+    assert_eq!(effects, 1);
+    let third = close(actor(), "third");
+    assert_eq!(
+        writer.inspect(&third).await.err().unwrap().outcome,
+        Outcome::Reconcile
+    );
+    writer
+        .reconcile(&first, Proof::Frozen(first.target.clone()))
+        .unwrap();
+    assert!(matches!(
+        writer.inspect(&third).await,
+        Ok(Inspection::Eligible(_))
+    ));
+}
+
+fn rebuild(ctx: &CliContext, key: &str, expected: &Target, change: Change) -> Result<Operation> {
+    Operation::for_target(ctx, actor(), key, expected.clone(), change)
+}
+
+#[tokio::test]
+async fn rebuild_reparent_after_lost_reply_and_revision_change() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = CliContext {
+        state_dir: root.path().into(),
+        host: None,
+    };
+    let mut target = record("worker", false);
+    let next = record("next", false);
+    write(&ctx, &target);
+    write(&ctx, &next);
+    let expected = Target::from_record(&target).unwrap();
+    let successor = Target::from_record(&next).unwrap();
+    let request = || {
+        rebuild(
+            &ctx,
+            "move",
+            &expected,
+            Change::Reparent {
+                successor: successor.clone(),
+                work_id: "work".into(),
+                if_revision: 3,
+            },
+        )
+    };
+    {
+        let op = request().unwrap();
+        let writer = Writer::new(&ctx);
+        let inspected = writer.inspect(&op).await.unwrap();
+        let error = writer
+            .execute(&op, inspected, |step| {
+                assert_eq!(step, Step::Reparent);
+                let lineage = target.lineage.as_mut().unwrap();
+                lineage.parent_revision += 1;
+                lineage.parent = Some(crate::lineage::SessionRef {
+                    machine: next.lineage.as_ref().unwrap().machine.clone(),
+                    session_id: next.id.clone(),
+                    session_created_at: next.created_at.clone(),
+                    session_incarnation: None,
+                });
+                write(&ctx, &target);
+                None
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.outcome, Outcome::Reconcile);
+    }
+    let restarted = Writer::new(&ctx);
+    let replay = request();
+    let outcome = match &replay {
+        Ok(op) => restarted.inspect(op).await.err().unwrap().outcome,
+        Err(err) => err.outcome,
+    };
+    assert_eq!(outcome, Outcome::Reconcile);
+    restarted
+        .reconcile(
+            &replay.unwrap(),
+            Proof::Reparented {
+                child: expected.clone(),
+                parent: successor.clone(),
+                revision: 4,
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        restarted.inspect(&request().unwrap()).await,
+        Ok(Inspection::Complete(Proof::Reparented { revision: 4, .. }))
+    ));
+}
+
+#[tokio::test]
+async fn rebuild_confirmed_delete_without_a_session_record() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = CliContext {
+        state_dir: root.path().into(),
+        host: None,
+    };
+    let target = record("worker", false);
+    write(&ctx, &target);
+    let expected = Target::from_record(&target).unwrap();
+    let request = |identity: &Target| {
+        rebuild(
+            &ctx,
+            "close",
+            identity,
+            Change::Close {
+                orphan_children: false,
+            },
+        )
+    };
+    {
+        let op = request(&expected).unwrap();
+        let writer = Writer::new(&ctx);
+        for step in [Step::Freeze, Step::Delete] {
+            let checked = writer.inspect(&op).await.unwrap();
+            writer
+                .execute(&op, checked, |actual| {
+                    assert_eq!(actual, step);
+                    if step == Step::Freeze {
+                        return Some(Proof::Frozen(expected.clone()));
+                    }
+                    fs::rename(
+                        crate::session_dir(&ctx, &target.id),
+                        root.path().join("removed"),
+                    )
+                    .unwrap();
+                    Some(Proof::Removed(expected.clone()))
+                })
+                .await
+                .unwrap();
+        }
+    }
+    let restarted = Writer::new(&ctx);
+    let replay = request(&expected);
+    assert!(
+        replay.is_ok(),
+        "confirmed delete must replay after record removal"
+    );
+    assert!(matches!(restarted.inspect(&replay.unwrap()).await,
+        Ok(Inspection::Complete(Proof::Removed(t))) if t == expected));
+    let mut wrong = expected.clone();
+    wrong.runtime_generation += 1;
+    assert_eq!(request(&wrong).err().unwrap().code, "request-conflict");
+    let changed = rebuild(
+        &ctx,
+        "close",
+        &expected,
+        Change::Close {
+            orphan_children: true,
+        },
+    );
+    assert_eq!(changed.err().unwrap().code, "request-conflict");
+}
+
+#[tokio::test]
+async fn refused_post_write_recheck_releases_the_target() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = CliContext {
+        state_dir: root.path().into(),
+        host: None,
+    };
+    let target = record("worker", false);
+    write(&ctx, &target);
+    let expected = Target::from_record(&target).unwrap();
+    let close = |key| {
+        rebuild(
+            &ctx,
+            key,
+            &expected,
+            Change::Close {
+                orphan_children: false,
+            },
+        )
+        .unwrap()
+    };
+    let first = close("first");
+    let writer = Writer::new(&ctx);
+    writer.inspect(&first).await.unwrap();
+    let error = receipts::Store::open(&ctx, &first)
+        .unwrap()
+        .attempt(|| Err(missing("authority-validity")))
+        .unwrap_err();
+    assert_eq!(error.code, "authority-validity");
+    for key in ["first", "second"] {
+        assert!(matches!(
+            Writer::new(&ctx).inspect(&close(key)).await,
+            Ok(Inspection::Eligible(_))
+        ));
+    }
+}
