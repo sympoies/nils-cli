@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use nils_common::provider_runtime::agy::LoginKind;
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::{CliError, SessionRecord, runtime_extra_string};
 
@@ -25,20 +26,21 @@ pub(crate) fn bound(record: &SessionRecord) -> Option<&str> {
     runtime_extra_string(record, ACCOUNT_KEY)
 }
 
-/// `--agy-account` belongs to a direct local agy start.
-pub(crate) fn admit(args: &crate::cli::StartArgs) -> Result<(), CliError> {
-    if args.agy_account.is_some()
-        && (args.agent != crate::AgentKind::Agy
-            || args.resume.is_some()
-            || args.via_console
-            || args.console_operation.reconcile
-            || args.agent_profile.is_some())
-    {
+/// A fresh direct agy start binds the shared `--account` here. A Console start
+/// forwards it, and the destination binds it.
+pub(crate) fn select(args: &mut crate::cli::StartArgs) -> Result<(), CliError> {
+    if args.agent != crate::AgentKind::Agy || args.account.is_none() || args.resume.is_some() {
+        return Ok(());
+    }
+    if args.console_operation.reconcile {
         return Err(CliError::usage(
-            "agy-account-unsupported",
-            "--agy-account requires a direct local agy start",
+            "invalid-account",
+            "--account cannot be combined with --reconcile for agy",
             None,
         ));
+    }
+    if !args.via_console {
+        args.agy_account = args.account.take();
     }
     Ok(())
 }
@@ -121,11 +123,44 @@ pub(super) fn access_expiry(home: &Path) -> Option<Timestamp> {
     token.expiry.parse().ok()
 }
 
+/// Probe the installed access-only login, never the authority's saved profile.
+pub(super) fn verify_usage(binary: &Path, cwd: &Path, home: &Path) -> Result<(), CliError> {
+    let unverified = || {
+        refuse(
+            "agy-account-usage-unverified",
+            "agy account usage could not be verified",
+        )
+    };
+    let mut command = super::child_command(binary, cwd, home);
+    command.args(["usage", "--json"]);
+    let output = crate::run_output_with_timeout_and_strict_cap(
+        command,
+        nils_common::rate_limits::agy::USAGE_DEADLINE,
+        256 * 1024,
+    )
+    .map_err(|_| unverified())?;
+    if !output.status.success() {
+        return Err(unverified());
+    }
+    let raw: Value = serde_json::from_slice(&output.stdout).map_err(|_| unverified())?;
+    let (windows, unknown) = nils_common::rate_limits::agy::windows(&raw);
+    if !raw["error"].is_null() || windows.is_empty() || unknown != 0 {
+        return Err(unverified());
+    }
+    if windows.iter().any(|window| window.remaining_percent == 0) {
+        return Err(refuse(
+            "agy-account-exhausted",
+            "an agy account usage window is exhausted",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
-    use serde_json::{Value, json};
+    use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
 
     fn install(root: &Path, name: &str, token: Value) -> PathBuf {
@@ -291,5 +326,23 @@ mod tests {
         let lock = nils_test_support::GlobalStateLock::new();
         let _unset = nils_test_support::EnvGuard::remove(&lock, ROOT_ENV);
         assert_eq!(code(home_for("first")), "agy-account-root-unset");
+    }
+
+    #[test]
+    fn a_usage_read_slower_than_the_other_probes_still_admits_the_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("agy");
+        fs::write(
+            &binary,
+            r#"#!/bin/sh
+[ "$*" = "usage --json" ] || exit 9
+sleep 4
+printf '%s\n' '{"windows":[{"label":"Weekly","used_percent":20,"remaining_percent":80}]}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let admitted = verify_usage(&binary, dir.path(), dir.path());
+        assert_eq!(admitted.map_err(|error| error.code().to_owned()), Ok(()));
     }
 }
