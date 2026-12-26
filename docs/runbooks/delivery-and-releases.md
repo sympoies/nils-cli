@@ -14,7 +14,7 @@ an identical tree. Ordinary PR or scoped queue checks do not authorize a release
 | Pull request | Linux affected-package Clippy, binary builds, tests and doctests; workspace audits; dependency policy and containment checks | Merge |
 | Merge queue | Linux validation on the combined candidate. Code and test inputs require both plain (uninstrumented) macOS partitions, including Clippy in partition 1. Full validation, including instrumented macOS and the coverage floor, for release candidates. | Merge |
 | Nightly / manual full CI | Full Linux tests and doctests, Linux containment, dependency policy, full instrumented macOS tests and workspace line coverage of at least 85% | Full CI; opens or updates the nightly tracker |
-| Release | Authorize the invocation, then the same full Linux/macOS/coverage workflow on the exact tag SHA (skipped only when complete merge-group evidence is verified for reuse), then build and package four platform targets, publish assets, and dispatch the tap update | Release builds, assets and tap update |
+| Release | Authorize the invocation, then the same full Linux/macOS/coverage workflow on the exact tag SHA (skipped only when complete merge-group evidence is verified for reuse), then build and package three platform targets, publish assets, and dispatch the tap update | Release builds, assets and tap update |
 | Push to `main` | Lightweight status only | No additional merge or release guarantee |
 
 [`ci.yml`](../../.github/workflows/ci.yml) runs on PRs, merge groups and main pushes. Its full
@@ -347,6 +347,27 @@ broker owns stable `vMAJOR.MINOR.PATCH` tags and release publication; maintainer
 must not tag or publish from an ordinary delivery session.
 [`release.yml`](../../.github/workflows/release.yml) also supports authorized recovery dispatch
 on an existing stable tag. Invocation and rerun identity checks still apply.
+
+After validation, **Build (aarch64-apple-darwin)** has **three attempts total**
+on hosted `macos-15`. All attempts and planning share **50 minutes** to acquire
+a runner, starting at the end of `validation_gate`. GitHub must record an assigned
+runner with `started_at` before the deadline. Its build can finish afterward.
+An independent Linux job checks acquisition during the wait. GitHub may still
+show a queued job after the deadline. A late runner can execute the queued
+job, but its result cannot authorize a release. The watcher has read access
+only, so it cannot cancel queued work.
+
+Only a cancelled Mac job with no assigned runner, no steps and the exact hosted
+acquisition failure annotation can trigger the next attempt. Manual cancellation,
+build or upload failure and unverifiable evidence stop recovery. Each report
+shows the attempt, queue time, result, reason and decision. Read the job summaries
+and `macos_gate` even if an earlier cancellation left the run red.
+
+Retries use the same tag and commit. Both Linux targets build once. Publication
+requires both Linux archives and one successful Mac build. If the budget runs
+out, check the release and its assets before requesting authorized recovery on
+the existing tag. After publication, follow the [rerun precautions](#merge-queue-settings)
+for the cancelled Mac build as well as validation partitions.
 
 The release runs full validation itself, unless it verifies complete reusable
 evidence from a release-candidate merge group (the `verify_ci` job in
