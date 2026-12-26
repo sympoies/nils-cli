@@ -520,15 +520,6 @@ impl Policy {
                 .get(&s.profile.credential)
                 .map(Credential::identity)
         };
-        if matches!(
-            self.credentials.get(&primary.profile.credential),
-            Some(Credential::GithubApp(_))
-        ) && !matches!(
-            self.credentials.get(&selected.profile.credential),
-            Some(Credential::GithubApp(_))
-        ) {
-            return None;
-        }
         (identity(&primary)? != identity(&selected)?).then_some(selected)
     }
     pub(super) fn resolve_profile(

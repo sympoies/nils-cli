@@ -463,8 +463,8 @@ App host and id), not by the id they are declared under.
 the normal rules for the target, always for `api_read`. It returns nothing, and the
 caller keeps the original error, when no fallback is configured, no rule covers the
 target for the fallback principal, or the profile selected for the fallback uses the
-same credential as the primary's selection for that target. An App credential
-cannot fall back to a user credential.
+same credential as the primary's selection for that target. An App may use a
+configured user credential for this read, even when the App allows comment writes.
 `LoadedPolicy::authorize_read_fallback` authorizes that selection as its own
 verification and audit record, inherits the primary's session binding, and never
 authorizes a write.
@@ -482,7 +482,9 @@ attempt itself is an ordinary `authorized` record for the fallback principal. A 
 fallback drops its own quota reading, never the primary's.
 
 A write that fails with `backend_rate_limited` never uses the fallback.
-A throttled `comment_write` returns that error without a durable job.
+A throttled `comment_write` returns that error without a durable job. Its
+`execution_failed` record names the App and gives `reason = "backend_rate_limited"`.
+It produces no `read_fallback` record.
 forge-cli queues eligible `api_write` calls, and each queued job is one `write_queued` record with `principal`,
 `job_id`, `reason = "backend_rate_limited"` and `not_before`; it names no arguments or
 payload. Replays add `write_replayed` (with `result`) and `write_replay_skipped` records

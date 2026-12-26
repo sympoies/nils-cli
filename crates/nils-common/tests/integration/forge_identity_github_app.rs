@@ -182,7 +182,7 @@ fn comment_write_requires_an_opted_in_app_credential_and_profile() {
 }
 
 #[test]
-fn an_app_read_cannot_fall_back_to_a_user() {
+fn an_app_read_can_fall_back_to_a_configured_user() {
     let dir = tempfile::tempdir().unwrap();
     let key = write_key(dir.path(), 0o600);
     let text = policy_text(&key, "", "")
@@ -199,11 +199,12 @@ fn an_app_read_cannot_fall_back_to_a_user() {
             .resolve("plain", &target, None, Operation::ApiRead)
             .is_ok()
     );
-    assert!(
-        policy
-            .resolve_read_fallback("background", &target, None)
-            .is_none()
-    );
+    let fallback = policy
+        .resolve_read_fallback("background", &target, None)
+        .expect("a distinct user credential should serve the App read");
+    assert_eq!(fallback.principal, "plain");
+    assert_eq!(fallback.profile_id, "plain");
+    assert_eq!(fallback.operation, Operation::ApiRead);
 }
 
 #[test]

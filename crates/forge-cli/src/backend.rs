@@ -416,12 +416,9 @@ impl BackendRunner for ProcessRunner {
             }
         };
 
-        if let Some(identity) = identity {
+        if let Some(identity) = &identity {
             identity.redact_output(&mut output);
             identity.observe_output(&output);
-            identity
-                .finish(output.status.success(), None)
-                .map_err(|e| ForgeError::validation(schema(), e.code, e.to_string(), None))?;
         }
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr_full = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -433,14 +430,26 @@ impl BackendRunner for ProcessRunner {
         // Distinguish "binary launched but auth failed" from a generic backend
         // error. Both `gh` and `glab` print recognisable cues on auth failure.
         let lower = stderr.to_ascii_lowercase();
-        if !status_success
+        let unauthenticated = !status_success
             && (lower.contains("authentication required")
                 || lower.contains("not authenticated")
                 || lower.contains("could not prompt")
                 || lower.contains("auth login")
                 || lower.contains("token")
-                    && (lower.contains("invalid") || lower.contains("expired")))
-        {
+                    && (lower.contains("invalid") || lower.contains("expired")));
+        let rate_limited = !status_success && !unauthenticated && is_rate_limit_stderr(&stderr);
+        if let Some(identity) = identity {
+            if rate_limited
+                && identity.selection.operation
+                    == nils_common::forge_identity::Operation::CommentWrite
+            {
+                identity.finish_rate_limited()
+            } else {
+                identity.finish(status_success, None)
+            }
+            .map_err(|e| ForgeError::validation(schema(), e.code, e.to_string(), None))?;
+        }
+        if unauthenticated {
             return Err(ForgeError::backend_unauthenticated(
                 schema(),
                 "backend reports authentication required",
@@ -455,7 +464,7 @@ impl BackendRunner for ProcessRunner {
         // conclusion (sympoies/nils-cli#1051). The
         // `crate::rate_limit::RateLimitedRunner` gate keys its reactive retry
         // off this `backend_rate_limited` discriminator.
-        if !status_success && is_rate_limit_stderr(&stderr) {
+        if rate_limited {
             return Err(ForgeError::unavailable(
                 schema(),
                 crate::rate_limit::RATE_LIMITED_KIND,

@@ -576,14 +576,32 @@ pub fn clean_gh(cmd: &mut Command) {
 }
 impl Authorization {
     pub fn finish(&self, success: bool, object: Option<&str>) -> Result<()> {
-        append_audit(&serde_json::json!({
+        self.finish_execution(success, object, None)
+    }
+
+    /// Record a throttled execution without implying a fallback or queued write.
+    pub fn finish_rate_limited(&self) -> Result<()> {
+        self.finish_execution(false, None, Some("backend_rate_limited"))
+    }
+
+    fn finish_execution(
+        &self,
+        success: bool,
+        object: Option<&str>,
+        reason: Option<&str>,
+    ) -> Result<()> {
+        let mut record = serde_json::json!({
             "schema_version":"forge.identity.audit.v1","timestamp":jiff::Timestamp::now().to_string(),
             "policy_version":1,"policy_digest":self.policy_digest,"principal":self.selection.principal,
             "target":self.selection.target,"operation":self.selection.operation,"profile_id":self.selection.profile_id,
             "matched_rule":self.selection.matched_rule,"actor":self.actor,"session_binding":self.selection.session_binding,
             "signer":(self.selection.operation == Operation::Commit).then_some(&self.selection.profile.signing_fingerprint),
             "outcome":if success {"execution_succeeded"} else {"execution_failed"},"object":object
-        })).map_err(|_| Error::new("identity_audit_failed_after_execution"))
+        });
+        if let Some(reason) = reason {
+            record["reason"] = reason.into();
+        }
+        append_audit(&record).map_err(|_| Error::new("identity_audit_failed_after_execution"))
     }
 
     pub fn apply_api(&self, cmd: &mut Command) {

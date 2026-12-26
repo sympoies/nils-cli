@@ -53,7 +53,18 @@ reply(dict(body, token=hashlib.sha256((str(root)+scope).encode()).hexdigest(), e
 import hashlib, json, os, pathlib, sys
 root = pathlib.Path(__file__).parent
 args = sys.argv[1:]
-if args[:2] == ['api', 'apps/review-app']:
+reader = os.environ['GH_TOKEN'] == os.environ['FIXTURE_READER_CREDENTIAL']
+if reader:
+    with (root / 'reader-calls').open('a') as log:
+        print(' '.join(args[:2]), file=log)
+if args[:2] == ['api', 'user'] and reader:
+    print('{"login":"fixture-reader"}')
+elif args[:2] == ['issue', 'view']:
+    if not reader:
+        print('API rate limit exceeded', file=sys.stderr)
+        sys.exit(1)
+    print('{"number":7,"url":"https://github.com/acme/widgets/issues/7","state":"OPEN","title":"Example","labels":[],"assignees":[]}')
+elif args[:2] == ['api', 'apps/review-app']:
     print('{"id":201}')
 elif args[:2] == ['api', 'graphql'] and 'query=query { viewer { login } }' in args:
     print('{"data":{"viewer":{"login":"review-app[bot]"}}}')
@@ -69,6 +80,52 @@ else:
         sys.exit(1)
     os.execv(root / 'ledger-gh', ['gh'] + args)
 "#).env("PATH",path).env("AGENT_REVIEWER_SESSION","").env("FORGE_IDENTITY_PRINCIPAL","publisher")
+    .env("FIXTURE_READER_CREDENTIAL", "synthetic-reader")
+}
+
+fn audit_records(stub: &StubEnv) -> Vec<serde_json::Value> {
+    fs::read_to_string(
+        stub.tempdir
+            .path()
+            .join("xdg-state/forge-cli/identity-audit.jsonl"),
+    )
+    .unwrap()
+    .lines()
+    .map(|line| serde_json::from_str(line).unwrap())
+    .collect()
+}
+
+#[test]
+fn throttled_app_read_retries_once_as_the_configured_user() {
+    let stub = app_fixture();
+    let out = super::run_forge_cli(
+        &stub,
+        &[
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "--format",
+            "json",
+            "issue",
+            "view",
+            "7",
+        ],
+    );
+    let audit = audit_records(&stub);
+    let decisions: Vec<_> = audit
+        .iter()
+        .filter(|r| r["outcome"] == "read_fallback")
+        .collect();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0]["result"], "attempted");
+    assert_eq!(decisions[0]["reason"], "backend_rate_limited");
+    assert_eq!(decisions[0]["fallback_profile_id"], "reader");
+    assert_eq!(out.code, 0);
+    assert_eq!(
+        fs::read_to_string(stub.tempdir.path().join("reader-calls")).unwrap(),
+        "api user\nissue view\n"
+    );
 }
 
 #[test]
@@ -103,6 +160,21 @@ fn throttled_app_comment_is_never_queued() {
         .path()
         .join("xdg-state/forge-cli/write-queue/pending");
     assert!(!pending.exists() || fs::read_dir(pending).unwrap().next().is_none());
+    assert!(!stub.tempdir.path().join("reader-calls").exists());
+    let audit = audit_records(&stub);
+    assert!(
+        audit
+            .iter()
+            .all(|r| r["outcome"] != "read_fallback" && r["principal"] != "reader")
+    );
+    let failed: Vec<_> = audit
+        .iter()
+        .filter(|r| r["outcome"] == "execution_failed")
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["principal"], "publisher");
+    assert_eq!(failed[0]["operation"], "comment_write");
+    assert_eq!(failed[0]["reason"], "backend_rate_limited");
 }
 
 #[test]

@@ -12,7 +12,10 @@ pub(super) fn classify(call: &BackendCall, target: &Target) -> Operation {
     };
     match args.as_slice() {
         ["api", rest @ ..] => api(target, rest).unwrap_or(Operation::ApiWrite),
-        ["pr", "view" | "checks" | "list" | "diff" | "status", ..]
+        // auth_status::build_call pins the host. No other options (including --show-token).
+        ["auth", "status", "--hostname", host] if *host == target.host => Operation::ApiRead,
+        ["auth", "status"]
+        | ["pr", "view" | "checks" | "list" | "diff" | "status", ..]
         | ["issue" | "repo", "view" | "list", ..]
         | ["label", "list", ..]
         | ["search", "issues" | "prs" | "repos", ..] => Operation::ApiRead,

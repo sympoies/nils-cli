@@ -4,6 +4,13 @@ use pretty_assertions::assert_eq;
 use std::fs;
 
 #[test]
+fn bare_auth_status_is_an_app_read() {
+    let target = Target::new("github.com", "acme/widgets").unwrap();
+    let call = BackendCall::new(BackendProgram::Gh, ["auth", "status"]);
+    assert_eq!(app_operation::classify(&call, &target), Operation::ApiRead);
+}
+
+#[test]
 fn comment_write_denies_other_writes_and_unknown_calls_before_exchange() {
     let lock = GlobalStateLock::new();
     let home = tempfile::tempdir().unwrap();
@@ -24,6 +31,12 @@ fn comment_write_denies_other_writes_and_unknown_calls_before_exchange() {
     let _scope = enter_scope(Some((target, Operation::ApiRead)));
     let comment = "repos/acme/widgets/issues/7/comments";
     for args in [
+        &["auth", "token"][..],
+        &["auth", "login"],
+        &["auth", "status", "--show-token"],
+        &["auth", "status", "--hostname", "github.com", "--show-token"],
+        &["auth", "status", "--hostname", "other.invalid"],
+        &["auth", "status", "--unknown"],
         &["api", "repos/acme/widgets/pulls/7/merge", "-X", "PUT"][..],
         &[
             "api",

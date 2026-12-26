@@ -18,3 +18,18 @@ operations = ["api_read", "comment_write"]
 profiles = ["app"]
 default_profile = "app"
 default_repositories = ["github.com/acme/widgets"]
+read_fallback = "reader"
+[credentials.reader]
+kind = "env"
+name = "FIXTURE_READER_CREDENTIAL"
+[profiles.reader]
+credential = "reader"
+expected_login = "fixture-reader"
+commit_name = "Example Reader"
+commit_email = "reader@example.invalid"
+signing_fingerprint = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+operations = ["api_read"]
+[principals.reader]
+profiles = ["reader"]
+default_profile = "reader"
+default_repositories = ["github.com/acme/widgets"]
