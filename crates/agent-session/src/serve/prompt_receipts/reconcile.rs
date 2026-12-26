@@ -24,7 +24,7 @@ impl AgyBaseline {
     /// Read before dispatch; `None` leaves any unknown outcome unreconcilable.
     pub(super) fn capture(context: &CliContext, receipt: &Receipt) -> Option<Self> {
         let claimed = store::claim_payload(context, receipt)?;
-        if claimed.fingerprint.starts_with("shell:") {
+        if claimed.is_shell() {
             return None;
         }
         let record = load_session_record(context, &receipt.session_id).ok()?;
@@ -105,7 +105,9 @@ pub(super) async fn attempt(context: &CliContext, result: ResultRecord) -> Resul
     let original = result.clone();
     let context = context.clone();
     tokio::task::spawn_blocking(move || {
-        if result.agy_baseline.is_some() {
+        if store::claim_payload(&context, &result.receipt).is_some_and(|claim| claim.is_shell()) {
+            result
+        } else if result.agy_baseline.is_some() {
             confirm_agy_history(&context, result)
         } else if result.native_confirmation.is_some() {
             confirm(&context, result)

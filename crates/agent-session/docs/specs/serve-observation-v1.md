@@ -103,6 +103,11 @@ recorded in `sympoies/nils-cli#1409`.
   app-server runtime whose launch-bound capability probe succeeded. Raw Codex tmux sessions and all
   Claude sessions omit that session capability.
 
+  `GET /sessions` adds `codex_shell_v1` to that array while the daemon has a ready control connection
+  to a running Codex app-server that supports user shell commands. It disappears when the connection
+  closes and is checked again on the next one. See
+  [Managed Codex shell execution](serve-prompt-v1.md#managed-codex-shell-execution).
+
   Consumers must require both the global protocol advertisement and the per-session capability before
   presenting managed handoff controls. `data.capabilities.codex_account_switch` and
   `data.capabilities.claude_account_switch` are each `true` only while that provider's broker

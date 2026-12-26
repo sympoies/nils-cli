@@ -1,7 +1,7 @@
-//! The only shell entry is an authenticated owner POST. The bridge grants
-//! exclusive idle admission but never sees the script or its output.
+//! The bridge grants exclusive idle admission but never sees the script or its
+//! output.
 use super::*;
-use crate::agy::shell;
+use crate::agy::shell as bridge;
 use crate::provider_history::agy::shell as history;
 use crate::provider_prompt::row_classes::{self, shell_command::ShellCommand};
 use std::os::fd::AsRawFd;
@@ -13,50 +13,6 @@ const UNAVAILABLE: &str = "agy-shell-unavailable";
 const HISTORY: &str = "agy-shell-history-unavailable";
 const WAIT: Duration = Duration::from_secs(300);
 const RUN: Duration = Duration::from_secs(30);
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::serve) struct Body {
-    text: String,
-    expected_session_incarnation: String,
-    request_id: String,
-}
-
-pub(in crate::serve) async fn submit(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    body: Result<Json<Body>, JsonRejection>,
-) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
-    let Ok(Json(body)) = body else {
-        return status_json(
-            StatusCode::BAD_REQUEST,
-            "invalid-json-body",
-            "expected text, expected_session_incarnation and request_id",
-        );
-    };
-    if !valid_incarnation(&body.expected_session_incarnation) || !valid_request_id(&body.request_id)
-    {
-        return status_json(
-            StatusCode::BAD_REQUEST,
-            "invalid-receipt-key",
-            "invalid receipt key",
-        );
-    }
-    let payload = store::Payload::shell(&body.text);
-    submit_keyed(
-        state,
-        id,
-        body.expected_session_incarnation,
-        body.request_id,
-        payload,
-        Operation::Shell(body.text),
-    )
-    .await
-}
 
 pub(super) async fn start(
     state: Arc<ServeState>,
@@ -92,26 +48,10 @@ fn run(
     text: String,
     queued: oneshot::Sender<()>,
 ) -> ResultRecord {
-    let Some(command) = text.strip_prefix("! ").filter(|command| {
-        !command.trim().is_empty()
-            && !structured_prompt_has_unsafe_control(command)
-            && text.len() <= MAX_PROVIDER_PROMPT_BYTES
-            && crate::agy::text_fits(&text)
-    }) else {
-        return waiting::refusal(receipt, "invalid-shell-command", 400);
-    };
-    match execute(state, &receipt, command, queued) {
-        Ok(()) => {
-            let mut result = ResultRecord::unknown(receipt);
-            result.status = 200;
-            result.receipt.outcome = Outcome::CommandDispatched;
-            result.receipt.code = None;
-            result.receipt.confirmation_diagnostic = None;
-            result
-        }
-        Err(Some(code)) => waiting::refusal(receipt, code, 409),
-        Err(None) => ResultRecord::unknown(receipt),
-    }
+    let ran = shell::script(&text)
+        .map_err(Some)
+        .and_then(|command| execute(state, &receipt, command, queued));
+    shell::result(receipt, ran)
 }
 
 fn admit(
@@ -128,7 +68,7 @@ fn admit(
     {
         return Err("session-incarnation-conflict");
     }
-    if !shell::supported(&current) {
+    if !bridge::supported(&current) {
         return Err("agy-shell-unsupported");
     }
     if let Some(previous) = original
@@ -198,9 +138,9 @@ fn execute(
         let guard = lock().map_err(|_| UNAVAILABLE)?;
         let record = admit(state, receipt, original.as_ref())?;
         let workspace =
-            shell::workspace(context, &record).map_err(|_| "agy-shell-workspace-unavailable")?;
+            bridge::workspace(context, &record).map_err(|_| "agy-shell-workspace-unavailable")?;
         let reservation = runtime
-            .block_on(shell::reserve(context, &record, &workspace))
+            .block_on(bridge::reserve(context, &record, &workspace))
             .map_err(|_| UNAVAILABLE)?;
         if original.is_none() {
             marker.begin().map_err(|_| UNAVAILABLE)?;

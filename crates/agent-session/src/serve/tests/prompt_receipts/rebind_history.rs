@@ -62,7 +62,7 @@ async fn keyed_codex_history_binding_uses_rebound_provider_conversation() {
     let mut rebound = crate::load_session_record(&st.context, id).unwrap();
     rebound.provider_resume.as_mut().unwrap().session_id = "thread-b".into();
     crate::write_session_record(&st.context, &rebound).unwrap();
-    ready.send_replace(true);
+    ready.send_replace(codex_app_server::Readiness::Ready { shell: false });
 
     let responder = tokio::spawn(async move {
         let Some(codex_app_server::ControlCommand::Prompt {

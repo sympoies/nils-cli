@@ -58,6 +58,12 @@ pub(crate) fn probe_requests(
     Ok(try_lock(&fence, libc::LOCK_EX)?.then_some(fence))
 }
 
+/// Hold off idle retirement while one daemon request is in flight.
+pub(super) fn lease(context: &CliContext, record: &SessionRecord) -> Option<fs::File> {
+    let fence = open_request_lock(context, record).ok()?;
+    try_lock(&fence, libc::LOCK_SH).ok()?.then_some(fence)
+}
+
 fn open_request_lock(context: &CliContext, record: &SessionRecord) -> io::Result<fs::File> {
     OpenOptions::new()
         .create(true)
