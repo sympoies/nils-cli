@@ -351,10 +351,10 @@ fn a_refused_session_mode_leaves_no_record_lock_journal_or_tmux_session() {
 fn records_report_session_mode_and_derive_it_when_none_is_stored() {
     let fixture = Fixture::new();
     for (id, agent, mode) in [
-        ("legacy-claude", "claude", "interactive"),
-        ("legacy-agy", "agy", "interactive"),
-        ("legacy-codex", "codex", "interactive"),
-        ("legacy-run", "claude", "run"),
+        ("unstored-claude", "claude", "interactive"),
+        ("unstored-agy", "agy", "interactive"),
+        ("unstored-codex", "codex", "interactive"),
+        ("unstored-run", "claude", "run"),
     ] {
         fixture.write_record(id, agent, mode);
     }
@@ -370,22 +370,22 @@ fn records_report_session_mode_and_derive_it_when_none_is_stored() {
     };
     for (id, expected) in [
         (
-            "legacy-claude",
+            "unstored-claude",
             json!({"mode":"interactive","session_mode":"terminal","terminal":null,
                 "terminal_input":null,"session_controls":null}),
         ),
         (
-            "legacy-agy",
+            "unstored-agy",
             json!({"mode":"interactive","session_mode":"structured","terminal":"none",
                 "terminal_input":"read_only","session_controls":controls}),
         ),
         (
-            "legacy-codex",
+            "unstored-codex",
             json!({"mode":"interactive","session_mode":null,"terminal":null,
                 "terminal_input":null,"session_controls":null}),
         ),
         (
-            "legacy-run",
+            "unstored-run",
             json!({"mode":"run","session_mode":null,"terminal":null,
                 "terminal_input":null,"session_controls":null}),
         ),
