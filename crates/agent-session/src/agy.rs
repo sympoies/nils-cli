@@ -56,9 +56,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
 use serde_json::json;
 
+use crate::session_mode::ReasonCode;
 use crate::{AgentKind, CliContext, CliError, ProviderResume, SessionRecord, SpecialKey, cli};
 
 const SOCKET_KEY: &str = "agy_acp_socket";
@@ -127,6 +127,20 @@ pub(crate) fn create_refusal(advertised: &launch_probe::Advertised) -> serde_jso
         Some(code) => json!({ "code": code }),
         None => serde_json::Value::Null,
     }
+}
+
+/// The session mode reason code of a refused launch check.
+pub(crate) fn mode_reason(advertised: &launch_probe::Advertised) -> Option<ReasonCode> {
+    advertised.refusal.map(|code| match code {
+        launch::EXECUTABLE_UNAVAILABLE_CODE => ReasonCode::ProviderCliMissing,
+        launch::VERSION_UNSUPPORTED_CODE => ReasonCode::ProviderCliUnsupportedVersion,
+        _ => ReasonCode::ProviderCliCheckFailed,
+    })
+}
+
+/// [`mode_reason`] for the executable a CLI start would run.
+pub(crate) fn mode_refusal(agent_bin: Option<&Path>) -> Option<ReasonCode> {
+    mode_reason(&launch_probe::cached(agent_bin))
 }
 
 fn provider_home() -> Result<PathBuf, CliError> {
@@ -863,30 +877,6 @@ pub(super) fn reload_budget(
     } else {
         Duration::ZERO
     })
-}
-
-#[derive(Debug, Default, Serialize)]
-pub(super) struct TerminalAccess {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    terminal: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    terminal_input: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_denial: Option<LastDenial>,
-}
-
-impl TerminalAccess {
-    pub(super) fn for_record(context: &CliContext, record: &SessionRecord) -> Self {
-        if is_ours(record) {
-            Self {
-                terminal: Some("attachable"),
-                terminal_input: Some("read_only"),
-                last_denial: LastDenial::for_record(context, record),
-            }
-        } else {
-            Self::default()
-        }
-    }
 }
 
 pub(super) fn local_attach_flags(record: &SessionRecord) -> &'static [&'static str] {

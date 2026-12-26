@@ -12,7 +12,7 @@ mod key_path;
 pub(super) use key_path::anchor_relative_keys;
 
 use super::verified_cache::ActorVerification;
-use super::{Authorization, Error, LoadedPolicy, Operation, Profile, Result, Selection};
+use super::{Authorization, Error, LoadedPolicy, Operation, Result, Selection};
 use serde::Deserialize;
 use std::ffi::OsStr;
 use std::path::{Component, PathBuf};
@@ -35,8 +35,7 @@ pub struct GithubApp {
     /// Owner-only (0600) regular file holding the App's RSA private key in PEM form.
     /// Absolute, or relative to the policy file's directory (no `..` component).
     pub private_key_file: PathBuf,
-    /// Operations this App may serve; read-only unless declared. Write-capable
-    /// Apps are not supported yet, so only read operations are accepted.
+    /// Reads by default. Comment creation requires explicit opt-in.
     #[serde(default = "read_only")]
     pub operations: Vec<Operation>,
 }
@@ -60,10 +59,12 @@ impl GithubApp {
             || self.installation_id == 0
             || !super::policy::identifier(&self.owner)
             || self.operations.is_empty()
-            || !self
-                .operations
-                .iter()
-                .all(|op| matches!(op, Operation::ApiRead | Operation::GitRead))
+            || !self.operations.iter().all(|op| {
+                matches!(
+                    op,
+                    Operation::ApiRead | Operation::GitRead | Operation::CommentWrite
+                )
+            })
             || self
                 .operations
                 .iter()
@@ -93,11 +94,13 @@ impl GithubApp {
     /// cached is reused.
     pub(super) fn installation_token(
         &self,
-        host: &str,
-        profile: &Profile,
+        selection: &Selection,
         rejected: Option<&str>,
     ) -> Result<(String, bool)> {
-        let cache = cache::Cache::open(host, self)?;
+        let host = &selection.target.host;
+        let comment_repo = (selection.operation == Operation::CommentWrite)
+            .then_some(selection.target.repo.as_str());
+        let cache = cache::Cache::open(host, self, comment_repo)?;
         let _lock = cache.lock()?;
         if let Some(token) = cache.read()
             && rejected != Some(token.as_str())
@@ -108,7 +111,7 @@ impl GithubApp {
         let now = jiff::Timestamp::now().as_second().max(0) as u64;
         let jwt = sign(self.app_id, &pem, now)?;
         drop(pem);
-        let minted = exchange::mint(host, self.installation_id, &jwt, profile)?;
+        let minted = exchange::mint(self, &jwt, &selection.profile, comment_repo)?;
         cache.write(&minted)?;
         Ok((minted.token, false))
     }
@@ -148,11 +151,10 @@ impl LoadedPolicy {
         app: &GithubApp,
         gh: &OsStr,
     ) -> Result<(Authorization, ActorVerification)> {
-        let host = &selection.target.host;
-        let (token, cached) = app.installation_token(host, &selection.profile, None)?;
+        let (token, cached) = app.installation_token(selection, None)?;
         match self.verify_token(selection, gh, token.clone()) {
             Err(error) if cached && is_unauthorized(&error) => {
-                let (fresh, _) = app.installation_token(host, &selection.profile, Some(&token))?;
+                let (fresh, _) = app.installation_token(selection, Some(&token))?;
                 self.verify_token(selection, gh, fresh)
             }
             other => other,
