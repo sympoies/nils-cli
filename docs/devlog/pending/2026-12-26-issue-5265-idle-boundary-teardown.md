@@ -8,7 +8,9 @@
   helper does the wait with a bounded deadline, and the loop pace.rs had
   inlined uses it too. Only test code changes.
 - A new test asserts the invariant directly instead of racing the filesystem:
-  no observation batch is running when the fixture directory is dropped.
+  no observation batch is running when the fixture directory is dropped. It
+  parks the provider read with an explicit gate and waits for the batch to reach
+  it, so the window is not a transport delay that a loaded host can outrun.
 
 ### Why / context
 

@@ -67,22 +67,35 @@ async fn idle_boundary_drops_its_fixture_only_after_the_batch_settles() {
     let _budget = host_load_budget(root);
     let (state, _launch, _lease, provider) = queue_fixture(root);
     provider.busy.store(false, Ordering::SeqCst);
-    let observer = state.reply_observer.clone();
-    let app = router(state.clone());
-    let _ = boundary(&app).await;
-    // Slow the transport only now, so readiness above is unaffected but the batch
-    // started below is still running when the test returns.
-    fs::write(root.join("transport-delay-ms"), "250").unwrap();
-    // A changed turn makes the session due at once, so this list request starts a
-    // batch instead of returning without observing anything.
+    // Park the provider read before the first list, so the batch that request
+    // starts is held open by an explicit gate. A transport delay would instead be
+    // a race: on a loaded host the list answer can arrive after the batch ended.
     provider
         .queue
-        .closed_idle_boundary_turn
+        .hold_idle_boundary_read
         .store(true, Ordering::SeqCst);
+    let observer = state.reply_observer.clone();
+    let app = router(state.clone());
     let _ = list(&app).await;
-    // The list answer arrives while the batch is still running. Dropping the
+    // The list answer arrives while its batch is still running. Dropping the
     // fixture inside that window is what leaves a directory behind.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !provider
+        .queue
+        .entered_idle_boundary_read
+        .load(Ordering::SeqCst)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the observation batch never reached the provider"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(observer.is_running());
+    provider
+        .queue
+        .hold_idle_boundary_read
+        .store(false, Ordering::SeqCst);
     settle_observations(&state).await;
     assert!(!observer.is_running());
 }
