@@ -88,6 +88,11 @@ JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 - `auth remove <name> [--yes]` deletes a profile; non-interactive use needs `--yes`.
 - `auth current` matches within the selected layout: `exact` for identical bytes, `identity` when agy refreshed the login and the email matches.
 
+`auth use` warns on stderr if it could not match or update the previous
+profile. The switch still succeeds. If the provider cannot confirm the
+identity after renewal, run `agy-cli auth save <name> --yes` with the renewed
+login active before switching away.
+
 Exit codes: 0 success, 1 runtime error, 2 ambiguous or unmatched, 64 invalid name
 or missing removal confirmation.
 

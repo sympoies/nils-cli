@@ -441,3 +441,30 @@ fn unsupported_layouts_have_a_redacted_error_and_never_install() {
     assert!(result["error"]["code"] == "unsupported-login-format");
     assert!(fs::read(original).unwrap() == std::process::id().to_be_bytes());
 }
+
+#[test]
+fn use_warns_before_losing_track_of_an_unidentified_renewal() {
+    let env = Env::new();
+    let live = env.token();
+    fs::write(&live, std::process::id().to_le_bytes()).unwrap();
+    assert_eq!(env.json(&["auth", "save", "slot"]).0, 0);
+    let copy = env.secrets().join("slot.json");
+    let old = fs::read(&copy).unwrap();
+    let next = std::process::id().to_be_bytes();
+    fs::write(&live, next).unwrap();
+    assert_eq!(env.json(&["auth", "save", "other"]).0, 0);
+    script(&env.dir.path().join("bin/agy"), "#!/bin/sh\nexit 1\n");
+    let switch = || env.run(&["auth", "use", "other", "--format", "json"]);
+    let (status, _, warning) = switch();
+    assert!(status == 0 && warning.is_empty());
+
+    let changed = std::process::id().to_string();
+    fs::write(&live, &changed).unwrap();
+    let (status, stdout, warning) = switch();
+    assert_eq!(status, 0);
+    let response: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(response["result"]["applied"] == true);
+    assert!(fs::read(copy).unwrap() == old && fs::read(live).unwrap() == next);
+    assert!(warning.contains("agy-cli auth save") && warning.contains("--yes"));
+    assert!(!warning.contains(&changed) && !warning.contains("slot") && !warning.contains("other"));
+}
