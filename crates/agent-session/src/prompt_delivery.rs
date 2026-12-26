@@ -26,6 +26,13 @@ pub(crate) fn paste_prompt_file(
 /// Observes the pane before Enter and returns the composer the provider rendered.
 type ComposerRendering<'a> = dyn FnMut(&str) -> Option<String> + 'a;
 
+/// What a request-bound caller learns from the delivery: the flag is set from
+/// the load and paste step on, where a failure may leave the prompt in the pane.
+type DeliveryOut<'a> = (
+    &'a std::cell::Cell<bool>,
+    &'a mut Option<send::stranded::Record>,
+);
+
 fn paste_prompt_file_observing(
     tmux_bin: &Path,
     record: &SessionRecord,
@@ -33,7 +40,7 @@ fn paste_prompt_file_observing(
     pane_ready_deadline: Duration,
     before_enter: Option<&mut ComposerRendering<'_>>,
     response_context: Option<(&CliContext, &str, Option<&str>)>,
-    evidence_out: Option<&mut Option<send::stranded::Record>>,
+    delivery_out: Option<DeliveryOut<'_>>,
 ) -> Result<PromptDeliveryObservation, CliError> {
     let buffer_name = format!("{}-prompt", record.id);
     let target = format!("{}:0.0", record.tmux_session);
@@ -49,20 +56,6 @@ fn paste_prompt_file_observing(
     // queued while the visible pane stays unchanged; no pane digest can prove
     // non-delivery or authorize replaying the prompt bytes.
     let before = capture_pane_digest(tmux_bin, &target);
-    // One admission spans the paste and its Enter. A hook writer that appears
-    // after the paste waits on this fence instead of refusing the Enter and
-    // leaving the text in the composer. The fence is retained only when the
-    // admission is for a Claude pane; provider events resume when it drops.
-    let _ingress_hold = response_context
-        .map(|(context, text, _)| {
-            let fence =
-                cli::permission::input_admission(context, record, tmux_bin, Some(text), &[])?;
-            Ok::<_, CliError>(
-                fence.map(|fence| activity::pending::hold(context, &record.id, fence)),
-            )
-        })
-        .transpose()?
-        .flatten();
     let mut evidence = response_context
         .filter(|_| record.agent == "claude")
         .map(|(context, text, _)| send::stranded::begin(context, record, text))
@@ -74,6 +67,9 @@ fn paste_prompt_file_observing(
                 context, record, key, text, false, stranded,
             )?;
         }
+    }
+    if let Some((pasting, _)) = &delivery_out {
+        pasting.set(true);
     }
     paste::load_and_paste_buffer(tmux_bin, &buffer_name, &target, prompt_file, record)?;
     if let (Some(evidence), Some((context, text, _))) = (evidence.as_mut(), response_context)
@@ -181,7 +177,7 @@ fn paste_prompt_file_observing(
         post_paste::record_failure(context, record, error);
     }
     submitted?;
-    if let Some(output) = evidence_out {
+    if let Some((_, output)) = delivery_out {
         *output = evidence;
     }
     Ok(PromptDeliveryObservation {
@@ -280,6 +276,14 @@ fn deliver_claude_structured_prompt_inner(
     {
         return Err(compaction::in_progress(&record.id));
     }
+    // A pending provider event refuses here, before anything changes, so the
+    // caller can release the record lock and try again. The fence then spans
+    // the paste and its Enter: a hook writer that appears after the paste waits
+    // on it instead of refusing the Enter and leaving the text in the composer.
+    // Provider events resume when it drops.
+    let _ingress_hold =
+        cli::permission::input_admission(context, &record, tmux_bin, Some(text), &[])?
+            .map(|fence| activity::pending::hold(context, &record.id, fence));
     // Past compaction and about to paste: a detached attempt drops its waiting
     // marker here, under the lock that fences the paste.
     before_paste()?;
@@ -307,7 +311,6 @@ fn deliver_claude_structured_prompt_inner(
         Some(rendered)
     };
     let mut stranded_evidence = None;
-    pasting.set(true);
     let delivered = paste_prompt_file_observing(
         tmux_bin,
         &record,
@@ -317,7 +320,7 @@ fn deliver_claude_structured_prompt_inner(
             .is_some()
             .then_some(&mut observe as &mut ComposerRendering<'_>),
         Some((context, text, request_id)),
-        Some(&mut stranded_evidence),
+        Some((pasting, &mut stranded_evidence)),
     );
     let _ = fs::remove_file(&staged);
     delivered?;
@@ -421,6 +424,7 @@ pub(crate) mod compaction;
 pub(crate) mod image_composer;
 mod paste;
 pub(crate) mod post_paste;
+pub(crate) mod provider_event;
 mod settle;
 #[cfg(test)]
 mod tests;

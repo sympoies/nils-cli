@@ -576,10 +576,13 @@ fn transition(
         .map(|resume| resume.session_id.clone());
     // Held until the transition ends, whatever its outcome, so wake notices
     // cannot start turns that postpone the idle window.
-    let _wake_deferral = match request.as_ref() {
+    let wake_deferral = match request.as_ref() {
         Some((options, _)) => clear_wake_deferral(context, expected, options, args.timeout)?,
         None => None,
     };
+    // A queued Claude clear can move once. The replacement becomes the strict
+    // target for every later probe, including confirmation and card delivery.
+    let mut replacement = None;
     if let Some((options, attempt)) = request.as_mut() {
         let deadline = options
             .wait_idle
@@ -596,7 +599,16 @@ fn transition(
                     None => acquire_session_record_lock(context, &expected.id)?,
                 };
                 let current = load_session_record(context, &expected.id)?;
-                check_runtime(context, expected, &current, &tmux, deadline)?;
+                if replacement.is_none()
+                    && let Some(deferral) = &wake_deferral
+                    && clear::is_claude_relaunch(expected, &current)
+                {
+                    ensure_same_conversation(expected, &current)?;
+                    attempt.retarget(&current, deferral)?;
+                    replacement = Some(current.clone());
+                }
+                let target = replacement.as_ref().unwrap_or(expected);
+                check_runtime(context, target, &current, &tmux, deadline)?;
                 admit_clear(context, &current, &tmux, deadline, options, attempt)
             })();
             match result {
@@ -630,6 +642,7 @@ fn transition(
             require_claude_recovery_idle(context, &current)?;
         }
     }
+    let expected = replacement.as_ref().unwrap_or(expected);
     #[cfg(test)]
     if clear && let Some(runtime) = &expected.runtime {
         crate::restart::test_control::fire(
@@ -766,14 +779,10 @@ fn transition(
     })
 }
 
-fn check_runtime(
-    context: &CliContext,
+fn ensure_same_conversation(
     expected: &SessionRecord,
     current: &SessionRecord,
-    tmux: &Path,
-    deadline: Option<Instant>,
 ) -> Result<(), CliError> {
-    ensure_same_session_identity(expected, current)?;
     if current
         .provider_resume
         .as_ref()
@@ -789,6 +798,18 @@ fn check_runtime(
             current,
         ));
     }
+    Ok(())
+}
+
+fn check_runtime(
+    context: &CliContext,
+    expected: &SessionRecord,
+    current: &SessionRecord,
+    tmux: &Path,
+    deadline: Option<Instant>,
+) -> Result<(), CliError> {
+    ensure_same_session_identity(expected, current)?;
+    ensure_same_conversation(expected, current)?;
     let status = if crate::recorded_runtime_is_from_prior_boot(current) {
         "stopped".into()
     } else if let Some(deadline) = deadline {

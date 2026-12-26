@@ -1232,3 +1232,6 @@ fn auth_recovery_guard_keeps_deferring_while_the_provider_is_busy() {
         "completion-evidence-pending"
     );
 }
+
+#[path = "clear_relaunch_tests.rs"]
+mod relaunch;
