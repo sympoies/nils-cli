@@ -19,8 +19,10 @@ use crate::{
 };
 
 mod queued_switch;
+mod reconnect;
 mod restart;
 pub(crate) use queued_switch::next_apply_has_authoritative_idle;
+pub(crate) use reconnect::resume_source_account;
 pub(crate) use restart::{authorize_restart_exit_locked, prepare_resume_runtime};
 
 pub(crate) const BROKER_SCHEMA_VERSION: &str = "agent-session.codex-auth-broker.v1";
@@ -70,6 +72,8 @@ struct DurableBinding {
     state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     applied_runtime_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reconnect_from: Option<Box<reconnect::AppliedBinding>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failure_reason: Option<String>,
     updated_at: String,
@@ -406,6 +410,7 @@ pub(crate) fn set_initial_binding_with_source(
             revision: 1,
             state: "pending".to_string(),
             applied_runtime_id: None,
+            reconnect_from: None,
             failure_reason: None,
             updated_at: jiff::Timestamp::now().to_string(),
         },
@@ -428,6 +433,7 @@ pub(crate) fn seed_bound_binding_for_test(
             revision: 1,
             state: "bound".to_string(),
             applied_runtime_id: Some(runtime_id.to_string()),
+            reconnect_from: None,
             failure_reason: None,
             updated_at: jiff::Timestamp::now().to_string(),
         },
@@ -511,6 +517,7 @@ pub(crate) fn mark_runtime_pending(record: &mut SessionRecord) -> Result<(), Cli
     };
     binding.state = "pending".to_string();
     binding.applied_runtime_id = None;
+    binding.reconnect_from = None;
     binding.failure_reason = None;
     binding.updated_at = jiff::Timestamp::now().to_string();
     store_binding(record, &binding)
@@ -530,6 +537,8 @@ pub(crate) fn prepare_control_reconnect(
         DecodedBinding::Valid(DurableBinding { state, .. })
             if state == "pending" || state == "failed" => {}
         DecodedBinding::Valid(mut binding) => {
+            binding.reconnect_from =
+                reconnect::AppliedBinding::capture(&binding, expected_launch_id).map(Box::new);
             binding.state = "pending".to_string();
             binding.applied_runtime_id = None;
             binding.failure_reason = None;
@@ -595,6 +604,7 @@ pub(crate) fn begin_refresh_binding(
             revision,
             state: "pending".to_string(),
             applied_runtime_id: None,
+            reconnect_from: None,
             failure_reason: None,
             updated_at: jiff::Timestamp::now().to_string(),
         },
@@ -648,6 +658,7 @@ pub(crate) fn restore_binding_after_refresh_failure(
             revision: attempt.revision,
             state: "bound".to_string(),
             applied_runtime_id: Some(expected_launch_id.to_string()),
+            reconnect_from: None,
             failure_reason: None,
             updated_at: jiff::Timestamp::now().to_string(),
         },
@@ -704,6 +715,7 @@ pub(crate) fn finish_binding(
             revision,
             state: state.to_string(),
             applied_runtime_id,
+            reconnect_from: None,
             failure_reason,
             updated_at: jiff::Timestamp::now().to_string(),
         },
@@ -1045,6 +1057,7 @@ fn publish_switch_binding_locked(
             revision,
             state: "pending".to_string(),
             applied_runtime_id: None,
+            reconnect_from: None,
             failure_reason: None,
             updated_at: jiff::Timestamp::now().to_string(),
         },
@@ -1609,6 +1622,7 @@ pub fn finish_next_apply(
                     revision: prior_revision.saturating_add(1).max(1),
                     state: "bound".to_string(),
                     applied_runtime_id: Some(expected_launch_id.to_string()),
+                    reconnect_from: None,
                     failure_reason: None,
                     updated_at: jiff::Timestamp::now().to_string(),
                 },
@@ -1672,6 +1686,7 @@ pub(crate) fn recover_next_after_restart(
             binding.revision = binding.revision.max(next.revision).saturating_add(1).max(1);
             binding.state = "pending".to_string();
             binding.applied_runtime_id = None;
+            binding.reconnect_from = None;
             binding.failure_reason = None;
             binding.updated_at = jiff::Timestamp::now().to_string();
             store_binding(record, &binding)?;

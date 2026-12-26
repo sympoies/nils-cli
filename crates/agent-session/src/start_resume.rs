@@ -204,6 +204,19 @@ pub(super) fn refusal(code: &'static str) -> CliError {
     )
 }
 
+pub(crate) fn unproven_codex_binding() -> CliError {
+    CliError::data(
+        "resume-source-unknown",
+        format!(
+            "the pending Codex account binding has no proof of application to this runtime. Use `{} resume <id>` with the existing managed session ID",
+            crate::command_identity::executable()
+        ),
+        Some(
+            json!({"session_created":false,"safe_to_retry":false,"reason":"codex-binding-unproven"}),
+        ),
+    )
+}
+
 struct Admission {
     account: String,
     config_dir: PathBuf,

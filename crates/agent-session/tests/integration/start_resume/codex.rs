@@ -497,3 +497,6 @@ fn move_source_plan_checks_incarnation_and_returns_portable_metadata_read_only()
     );
     assert_eq!(deleted_source::snapshot(&f.state), before);
 }
+
+#[path = "reconnect.rs"]
+mod reconnect;
