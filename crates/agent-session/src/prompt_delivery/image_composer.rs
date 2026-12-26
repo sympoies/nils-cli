@@ -4,7 +4,35 @@
 //! multi-line remainder into one `[Pasted text #M +K lines]` placeholder. `K`
 //! never exceeds the number of line breaks in that remainder, but Claude may
 //! count fewer, so the exact value is not part of the proof.
+use crate::send_guard::key::input_digest;
 use crate::send_submit;
+
+/// A caption binds rewritten image labels to the original request without
+/// storing paths or prompt text. An image alone still needs its observed label.
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+pub(crate) struct ImageCaption {
+    count: usize,
+    digest: String,
+}
+
+impl ImageCaption {
+    pub(super) fn new((count, rest): &(usize, String)) -> Option<Self> {
+        (!rest.is_empty()).then(|| Self {
+            count: *count,
+            digest: input_digest(rest),
+        })
+    }
+
+    pub(crate) fn capture(text: &str, cwd: &str) -> Option<Self> {
+        super::image_prompt(text, cwd).as_ref().and_then(Self::new)
+    }
+
+    pub(crate) fn matches(&self, queued: &str) -> bool {
+        queued.starts_with("[Image #")
+            && after_image_labels(queued, self.count)
+                .is_some_and(|rest| input_digest(rest.trim_start()) == self.digest)
+    }
+}
 
 /// The text after `count` contiguous image labels, with labels numbered one
 /// after another. Whitespace between labels is the renderer's choice.

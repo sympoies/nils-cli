@@ -358,7 +358,7 @@ pub(super) async fn finish_claude_ack(
         &delivery.turn_baseline,
         delivery.prompt_tail,
         delivery.queue_before.as_deref(),
-        &delivery.acknowledgement_text,
+        (&delivery.acknowledgement_text, delivery.image_caption),
         acknowledgement_wait,
     )
     .await

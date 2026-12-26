@@ -22,7 +22,10 @@ pub(super) async fn await_claude_prompt_ack(
     baseline: &crate::activity::PromptTurnBaseline,
     mut prompt_tail: Option<ProviderPromptTail>,
     queue_before: Option<&str>,
-    text: &str,
+    (text, caption): (
+        &str,
+        Option<crate::prompt_delivery::image_composer::ImageCaption>,
+    ),
     wait: Duration,
 ) -> Result<ClaudePromptAck, ()> {
     let queue_count_before =
@@ -33,11 +36,19 @@ pub(super) async fn await_claude_prompt_ack(
         let observed = (record.clone(), baseline.clone(), text.to_string());
         let tmux_bin = state.tmux_bin.clone();
         let mut tail = prompt_tail.take();
+        let caption = caption.clone();
         let (ack, tail) = tokio::task::spawn_blocking(move || {
             let (record, baseline, text) = observed;
             let transcript_queued = tail.as_mut().is_some_and(|tail| {
-                tail.poll_queued_prompts()
-                    .is_ok_and(|prompts| prompts.iter().any(|prompt| prompt == &text))
+                tail.poll_queued_prompts().is_ok_and(|prompts| {
+                    prompts.iter().any(|prompt| {
+                        crate::provider_prompt::receipt_transcript::matches_queue(
+                            prompt,
+                            caption.as_ref(),
+                            |candidate| candidate == text,
+                        )
+                    })
+                })
             });
             let pane_queued = queue_count_before.is_some_and(|before| {
                 crate::claude_prompt_queue_count(&record, &text, &tmux_bin)

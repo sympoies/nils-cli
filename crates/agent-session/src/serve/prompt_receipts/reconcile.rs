@@ -281,9 +281,14 @@ fn confirm_by_transcript(
                 .ok();
         }
 
-        let turn = evidence.transcript?.confirm(&record, |text| {
+        let observed = evidence.transcript?.observe(&record, |text| {
             claim.matches(text, false) || claim.matches(text, true)
         })?;
+        if observed.saw_queue_match {
+            return store::publish(context, &current, None, None, DeliveryProof::QueueSighting)
+                .ok();
+        }
+        let turn = observed.turn?;
         evidence::bind_turn(context, receipt, &turn)
             .ok()?
             .then_some(())?;

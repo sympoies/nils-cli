@@ -604,8 +604,9 @@ impl ProviderPromptTail {
                 if let Some(prompt) = projected {
                     self.preview = Some(LastPrompt::from(prompt));
                 }
-                if let Some(prompt) = parse_claude_enqueued_prompt(&line, &self.source.session_id) {
-                    self.claude_enqueued.push(prompt.prompt);
+                if let Some(text) = claude_enqueued_text(&value, &self.source.session_id) {
+                    // Delivery proof must never compare a truncated preview.
+                    self.claude_enqueued.push(text.into_owned());
                     return;
                 }
                 if let Some(prompt) = parse_claude_last_prompt(&line, &self.source.session_id) {
@@ -1051,15 +1052,11 @@ pub(crate) fn claude_slash_command_text(text: &str) -> Option<String> {
     })
 }
 
-fn parse_claude_enqueued_prompt(line: &str, session_id: &str) -> Option<ParsedPrompt> {
-    parse_claude_enqueued_prompt_value(&serde_json::from_str(line).ok()?, session_id)
-}
-
 /// Input typed while a Claude turn is running. Claude Code logs it as a
 /// `queue-operation` enqueue, not as a `user` record; the turn later takes it
 /// as a `user` record or absorbs it as a `queued_command` attachment. Both queue
 /// forms prove acceptance and share the history reader for attachment text.
-fn parse_claude_enqueued_prompt_value(value: &Value, session_id: &str) -> Option<ParsedPrompt> {
+fn claude_enqueued_text<'a>(value: &'a Value, session_id: &str) -> Option<Cow<'a, str>> {
     if !claude_session_matches(value, session_id) {
         return None;
     }
@@ -1070,9 +1067,11 @@ fn parse_claude_enqueued_prompt_value(value: &Value, session_id: &str) -> Option
     } else {
         claude_queued_prompt_text(value)?
     };
-    if !row_classes::human_text("claude", &text) {
-        return None;
-    }
+    (!text.trim().is_empty() && row_classes::human_text("claude", &text)).then_some(text)
+}
+
+fn parse_claude_enqueued_prompt_value(value: &Value, session_id: &str) -> Option<ParsedPrompt> {
+    let text = claude_enqueued_text(value, session_id)?;
     let mut prompt = bounded_prompt(&text)?;
     prompt.submitted_at = provider_timestamp(value);
     Some(prompt)

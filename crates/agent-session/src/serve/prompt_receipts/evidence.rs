@@ -84,7 +84,7 @@ pub(crate) fn capture_claude(
         dispatched_at: jiff::Timestamp::now().as_second(),
         turn: activity::prompt_turn_baseline(context, record),
         stranded_attempt: stranded.attempt_id().to_owned(),
-        transcript: receipt_transcript::Baseline::capture(record),
+        transcript: receipt_transcript::Baseline::capture(record, text),
         layout: layout_of(text),
     };
     let path = store::path(context, &receipt).with_extension("claude");

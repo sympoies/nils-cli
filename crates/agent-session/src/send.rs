@@ -799,6 +799,11 @@ fn guarded(
                             .launch_id
                             .clone(),
                         acknowledgement_text: text.to_owned(),
+                        image_caption:
+                            crate::prompt_delivery::image_composer::ImageCaption::capture(
+                                text,
+                                &record.cwd,
+                            ),
                         turn_baseline: activity::prompt_turn_baseline(context, &record),
                         prompt_tail,
                         queue_before: crate::capture_visible_pane(tmux_bin, &target),

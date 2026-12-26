@@ -1,5 +1,6 @@
 //! Complete Claude user turns appended after a durable dispatch baseline.
 use super::*;
+use crate::prompt_delivery::image_composer::ImageCaption;
 use crate::send::claude_notice::sha256;
 use serde::Deserialize;
 
@@ -10,6 +11,7 @@ const MAX_APPEND_BYTES: u64 = 1024 * 1024;
 pub(crate) struct Baseline {
     conversation: String,
     stamp: native_notice::Stamp,
+    image_caption: Option<ImageCaption>,
 }
 
 pub(crate) struct Turn {
@@ -24,23 +26,27 @@ pub(crate) struct Observation {
     pub(crate) saw_queue_match: bool,
 }
 
+pub(crate) fn matches_queue(
+    queued: &str,
+    caption: Option<&ImageCaption>,
+    exact: impl FnOnce(&str) -> bool,
+) -> bool {
+    match caption {
+        Some(caption) => caption.matches(queued),
+        None => exact(queued),
+    }
+}
+
 impl Baseline {
-    pub(crate) fn capture(record: &SessionRecord) -> Option<Self> {
+    pub(crate) fn capture(record: &SessionRecord, text: &str) -> Option<Self> {
         let source = ProviderPromptTail::resolve_source(record)?;
         (source.provider == ProviderKind::Claude).then_some(())?;
         let stamp = native_notice::Baseline::pin(source.validated_path()?.to_owned())?.stamp;
         Some(Self {
             conversation: source.session_id,
             stamp,
+            image_caption: ImageCaption::capture(text, &record.cwd),
         })
-    }
-
-    pub(crate) fn confirm(
-        &self,
-        record: &SessionRecord,
-        matches: impl Fn(&str) -> bool,
-    ) -> Option<Turn> {
-        self.observe(record, matches)?.turn
     }
 
     pub(crate) fn observe(
@@ -85,10 +91,8 @@ impl Baseline {
             if row_classes::claude_boundary(&value) {
                 return None;
             }
-            observed.saw_queue_match |= claude_queued_prompt_value(&value)
-                .filter(|content| text_only(content))
-                .and_then(|_| claude_queued_prompt_text(&value))
-                .is_some_and(|text| matches(&text));
+            observed.saw_queue_match |= claude_enqueued_text(&value, &self.conversation)
+                .is_some_and(|text| matches_queue(&text, self.image_caption.as_ref(), &matches));
             // Shell and other user rows can prove activity without carrying
             // whole prompt text that can be bound to this receipt.
             observed.saw_user_row |=

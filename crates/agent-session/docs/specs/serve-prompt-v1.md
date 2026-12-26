@@ -180,7 +180,12 @@ the contract below describes implemented behavior.
   and attachment. Missing paths and paths embedded in prose receive ordinary
   text delivery. Text-only multiline prompts retain tmux's CR separators.
   A prompt consisting solely of an existing image path can use Claude's
-  observed image label for acknowledgement.
+  observed image label for acknowledgement. With a caption, a new queue record
+  can prove delivery even when the composer wraps or collapses the text.
+  It must start with the expected number of consecutively numbered image labels
+  and contain the exact caption. Only the spacing between labels and before
+  the caption may vary. Receipt lookup applies the same check to records
+  appended after the original baseline, without sending more input.
 
   An explicit owner clear followed by another submission remains available.
   Stale-draft admission saves the exact observation durably before using the

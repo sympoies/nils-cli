@@ -389,7 +389,10 @@ async fn finish_recovery(
         &turn,
         tail,
         Some(&before),
-        &text,
+        (
+            &text,
+            crate::prompt_delivery::image_composer::ImageCaption::capture(&text, &record.cwd),
+        ),
         CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
     )
     .await;
