@@ -86,17 +86,22 @@ pub(super) fn start_creates_session_state_without_printing_prompt() {
     let result = data(&value);
     assert_eq!(result["agent"], "codex");
     assert_eq!(result["cwd"], cwd_arg);
+    // The attach commands must also work when pasted into a shell that already
+    // runs inside tmux, so the local form unsets TMUX first.
+    let tmux_session = result["tmux_session"].as_str().expect("tmux session");
     assert!(
-        result["attach_command"]
-            .as_str()
-            .unwrap()
-            .starts_with("tmux attach -t hs-codex-")
+        tmux_session.starts_with("hs-codex-"),
+        "unexpected tmux session: {tmux_session}"
     );
-    assert!(
+    assert_eq!(
+        result["attach_command"].as_str().expect("attach command"),
+        format!("env -u TMUX tmux attach -t {tmux_session}")
+    );
+    assert_eq!(
         result["ssh_attach_command"]
             .as_str()
-            .unwrap()
-            .starts_with("ssh -t host-a ")
+            .expect("ssh attach command"),
+        format!("ssh -t host-a 'env -u TMUX tmux attach -t {tmux_session}'")
     );
 
     let id = result["id"].as_str().expect("id");
