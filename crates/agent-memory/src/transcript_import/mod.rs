@@ -7,17 +7,23 @@
 
 mod agy;
 mod claude;
+mod claude_fork;
+mod claude_versions;
 mod codex;
 mod discover;
+mod repeated;
 mod store;
 mod unchanged;
+mod without_role;
 
 use std::path::PathBuf;
 
 use crate::{Cls, Row, SessionContext};
 pub use agy::user_request;
+pub use claude_versions::{SkippedPrompts, VersionCounts, VersionRange};
 pub use discover::{Owners, Root};
 pub use store::{Counts, ImportOptions, Incomplete, Report, import, import_roots};
+pub use without_role::{WithoutRole, WithoutRoleMonth};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Harness {
@@ -84,6 +90,7 @@ pub fn parse(harness: Harness, files: &[&str], owner: &Owner) -> Vec<Row> {
 pub struct Parsed {
     pub rows: Vec<Row>,
     pub unattributed: usize,
+    pub(crate) versions: Option<claude_versions::Versions>,
 }
 
 pub fn parse_counted(harness: Harness, files: &[&str], owner: &Owner) -> Parsed {
@@ -110,8 +117,13 @@ pub(crate) fn parse_source(
         last_turn: owner.last_turn,
     };
     let mut unattributed = 0;
+    let mut versions = None;
     let mut rows = match harness {
-        Harness::Claude => claude::parse(files, &mut build, &mut unattributed),
+        Harness::Claude => {
+            let (rows, found) = claude::parse(files, &mut build, &mut unattributed);
+            versions = Some(found);
+            rows
+        }
         Harness::Codex => codex::parse(files, &mut build, &mut unattributed),
         Harness::Agy => agy::parse(files, conversation, &mut build),
     };
@@ -126,7 +138,11 @@ pub(crate) fn parse_source(
             ids.insert(row.id.clone())
         }
     });
-    Parsed { rows, unattributed }
+    Parsed {
+        rows,
+        unattributed,
+        versions,
+    }
 }
 
 /// Fields common to every row a reader emits.
