@@ -1038,3 +1038,7 @@ mod tests {
 
 #[cfg(test)]
 mod recovery_tests;
+
+// Activated only by the coordinated writer cutover.
+#[allow(dead_code)]
+pub(crate) mod writer;

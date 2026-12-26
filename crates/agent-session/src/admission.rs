@@ -552,3 +552,13 @@ mod tests {
         );
     }
 }
+
+/// Native observation for a single reservation. An uncapped host can
+/// satisfy the requested slot without a liveness scan.
+pub(crate) fn writer_slots(context: &CliContext) -> Result<(u64, Option<u64>), CliError> {
+    let Some(max) = limit(context)? else {
+        return Ok((1, None));
+    };
+    let (active, _) = occupancy(context, None, None, None)?;
+    Ok((max.saturating_sub(active as u64), Some(max)))
+}
