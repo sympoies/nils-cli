@@ -142,7 +142,72 @@ fn plain_principal() -> String {
 }
 
 #[test]
-fn github_app_operations_stay_read_only() {
+fn comment_write_requires_an_opted_in_app_credential_and_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path(), 0o600);
+    let ops = r#"operations = ["api_read", "git_read", "comment_write"]"#;
+    let profile = |extra| {
+        policy_text(&key, extra, "").replace(r#"operations = ["api_read", "git_read"]"#, ops)
+    };
+    let policy = Policy::parse(&profile(ops));
+    assert!(policy.is_ok(), "opted-in App must load");
+    let target = Target::new("github.com", "sandbox/widget").unwrap();
+    for op in [Operation::GitPush, Operation::Commit, Operation::ApiWrite] {
+        assert_eq!(
+            policy
+                .as_ref()
+                .unwrap()
+                .resolve("background", &target, None, op)
+                .unwrap_err()
+                .code,
+            "identity_operation_denied"
+        );
+    }
+    let invalid = |text: String| {
+        assert_eq!(
+            Policy::parse(&text).err().unwrap().code,
+            "identity_policy_invalid"
+        )
+    };
+    invalid(profile(""));
+    let users = include_str!("../fixtures/identity/policy.toml");
+    for name in ["account-a", "account-b"] {
+        let start = users.find(&format!("[profiles.{name}]")).unwrap();
+        invalid(format!(
+            "{}{}",
+            &users[..start],
+            users[start..].replacen("\"api_write\"", "\"comment_write\"", 1)
+        ));
+    }
+}
+
+#[test]
+fn an_app_read_cannot_fall_back_to_a_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path(), 0o600);
+    let text = policy_text(&key, "", "")
+        .replace("[principals.background]", &plain_principal())
+        .replace("sandbox/plain", "sandbox/widget")
+        .replace(
+            "[principals.background]",
+            "[principals.background]\nread_fallback = \"plain\"",
+        );
+    let policy = Policy::parse(&text).unwrap();
+    let target = Target::new("github.com", "sandbox/widget").unwrap();
+    assert!(
+        policy
+            .resolve("plain", &target, None, Operation::ApiRead)
+            .is_ok()
+    );
+    assert!(
+        policy
+            .resolve_read_fallback("background", &target, None)
+            .is_none()
+    );
+}
+
+#[test]
+fn github_app_operations_refuse_general_writes() {
     let dir = tempfile::tempdir().unwrap();
     let key = write_key(dir.path(), 0o600);
     let refused = |text: String| {

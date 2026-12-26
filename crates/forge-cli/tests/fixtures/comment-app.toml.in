@@ -1,0 +1,20 @@
+version = 1
+[credentials.app]
+kind = "github_app"
+app_id = 201
+owner = "acme"
+installation_id = {}
+private_key_file = "app.pem"
+operations = ["api_read", "comment_write"]
+[profiles.app]
+credential = "app"
+app_slug = "review-app"
+expected_app_id = 201
+commit_name = "Example App"
+commit_email = "app@example.invalid"
+signing_fingerprint = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+operations = ["api_read", "comment_write"]
+[principals.publisher]
+profiles = ["app"]
+default_profile = "app"
+default_repositories = ["github.com/acme/widgets"]

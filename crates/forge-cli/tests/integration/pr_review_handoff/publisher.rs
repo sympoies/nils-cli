@@ -90,6 +90,86 @@ exec "$root/gh-inner" "$@"
 }
 
 #[test]
+fn unassociated_records_need_the_exact_repository_actor_and_app() {
+    let seeded = records(handoff(None), None);
+    for association in ["NONE", "CONTRIBUTOR"] {
+        for case in [
+            "allowed",
+            "no-policy",
+            "actor",
+            "app",
+            "login-only",
+            "repository",
+            "edited",
+        ] {
+            let repo = if case == "repository" {
+                "OTHER"
+            } else {
+                REPOSITORY
+            };
+            let stub = publisher_fixture(&seeded, repo, |_, row| match case {
+                "actor" => row["user"]["id"] = json!(ACTOR + 1),
+                "app" => row["performed_via_github_app"]["id"] = json!(APP + 1),
+                "login-only" => row["performed_via_github_app"] = Value::Null,
+                "edited" => row["updated_at"] = json!("2026-07-21T00:00:00Z"),
+                _ => {}
+            });
+            let path = stub.tempdir.path().join("publisher-ledger.json");
+            let ledger = fs::read_to_string(&path).unwrap();
+            fs::write(
+                path,
+                ledger.replace("\"OWNER\"", &format!("\"{association}\"")),
+            )
+            .unwrap();
+            if case != "no-policy" {
+                install_policy(&stub, false);
+            }
+            let out = inspect_handoff(&stub);
+            assert_eq!(out.code, 0, "{association} {case}");
+            let data = &parse_envelope(&out.stdout)["data"];
+            if case == "allowed" {
+                assert_eq!(data["state_tip_digest"], seeded[0].record_digest);
+                assert_eq!(
+                    data["publisher_provenance"]["records"][0]["publisher"],
+                    "available"
+                );
+                let merge = run_forge_cli(
+                    &stub,
+                    &[
+                        "--provider",
+                        "github",
+                        "--repo",
+                        "acme/widgets",
+                        "--format",
+                        "json",
+                        "--dry-run",
+                        "pr",
+                        "merge",
+                        "7",
+                    ],
+                );
+                super::assert_refusal(&merge, 65, "awaiting_designated_review");
+            } else {
+                assert_eq!(data["status"], "unassigned", "{association} {case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn missing_rest_evidence_cannot_hide_a_potential_app_assignment() {
+    let seeded = records(handoff(None), None);
+    let stub = publisher_fixture(&seeded, REPOSITORY, |_, _| {});
+    install_policy(&stub, false);
+    let root = stub.tempdir.path();
+    let path = root.join("publisher-ledger.json");
+    let ledger = fs::read_to_string(&path).unwrap();
+    fs::write(path, ledger.replace("\"OWNER\"", "\"NONE\"")).unwrap();
+    fs::write(root.join("publisher-rest.json"), "[]").unwrap();
+    assert_unavailable(&stub);
+}
+
+#[test]
 fn inspect_reports_allowed_publisher_evidence_for_a_different_reader() {
     let seeded = records(handoff(Some("reviewer-closed")), Some(HEAD));
     let stub = publisher_fixture(&seeded, REPOSITORY, |_, _| {});

@@ -163,9 +163,9 @@ pub fn principal() -> Result<String> {
     Ok(p)
 }
 impl LoadedPolicy {
-    pub fn select(&self, target: &Target, path: Option<&Path>, op: Operation) -> Result<Selection> {
+    fn bound_principal(&self) -> Result<(String, Option<session::SessionDecision>)> {
         if !self.policy.require_session_binding {
-            return self.policy.resolve(&principal()?, target, path, op);
+            return Ok((principal()?, None));
         }
         probe::with_deadline(None, || {
             let (principal, decision) = self.policy.session_decision(session::current()?)?;
@@ -174,10 +174,33 @@ impl LoadedPolicy {
             {
                 return Err(Error::new("identity_session_principal_mismatch"));
             }
-            let mut selected = self.policy.resolve(&principal, target, path, op)?;
-            selected.session_binding = Some(decision);
-            Ok(selected)
+            Ok((principal, Some(decision)))
         })
+    }
+
+    /// Classify the actual request before checking the selected profile's operations.
+    pub fn uses_github_app(&self, target: &Target, path: Option<&Path>) -> Result<bool> {
+        if !self
+            .policy
+            .credentials
+            .values()
+            .any(|c| matches!(c, Credential::GithubApp(_)))
+        {
+            return Ok(false);
+        }
+        let (principal, _) = self.bound_principal()?;
+        let (id, _) = self.policy.resolve_profile(&principal, target, path)?;
+        Ok(matches!(
+            self.policy.credentials[&self.policy.profiles[&id].credential],
+            Credential::GithubApp(_)
+        ))
+    }
+
+    pub fn select(&self, target: &Target, path: Option<&Path>, op: Operation) -> Result<Selection> {
+        let (principal, binding) = self.bound_principal()?;
+        let mut selected = self.policy.resolve(&principal, target, path, op)?;
+        selected.session_binding = binding;
+        Ok(selected)
     }
     pub fn authorize(
         &self,
@@ -240,7 +263,7 @@ impl LoadedPolicy {
             Credential::Env { name } => std::env::var(name).ok(),
             Credential::GithubApp(app) => {
                 return app
-                    .installation_token(&selection.target.host, &selection.profile, None)
+                    .installation_token(selection, None)
                     .map(|(token, _)| token);
             }
             Credential::Unsupported { .. } => {

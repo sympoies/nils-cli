@@ -1,7 +1,7 @@
 //! Owner-only installation-token cache shared by concurrent processes.
 //!
 //! `<state>/forge-cli/app-tokens/` (0700) holds one `<digest>.json` (0600) per
-//! host, App and installation, guarded by an advisory lock on `<digest>.lock` so
+//! host, App, installation and comment repository (when writing), guarded by an advisory lock on `<digest>.lock` so
 //! processes that need a token at the same time mint it once.
 use super::super::{Error, Result, probe};
 use super::{EXPIRY_MARGIN_SECS, GithubApp, exchange};
@@ -42,7 +42,7 @@ fn euid() -> u32 {
 }
 
 impl Cache {
-    pub(super) fn open(host: &str, app: &GithubApp) -> Result<Self> {
+    pub(super) fn open(host: &str, app: &GithubApp, comment_repo: Option<&str>) -> Result<Self> {
         let state = crate::forge_identity::state_home().ok_or_else(unavailable)?;
         let dir = state.join("forge-cli/app-tokens");
         fs::DirBuilder::new()
@@ -63,6 +63,10 @@ impl Cache {
         ] {
             digest.update((part.len() as u64).to_le_bytes());
             digest.update(part.as_bytes());
+        }
+        if let Some(repo) = comment_repo {
+            digest.update(b"comment_write:");
+            digest.update(repo.as_bytes());
         }
         let stem: String = digest
             .finalize()

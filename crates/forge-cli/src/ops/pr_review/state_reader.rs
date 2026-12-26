@@ -115,7 +115,14 @@ pub(super) struct ReviewStateComment {
     pub(super) unedited: bool,
 }
 
+pub(super) struct LedgerComments {
+    pub(super) trusted: Vec<ReviewStateComment>,
+    pub(super) candidates: Vec<(usize, ReviewStateComment)>,
+}
+
 pub(super) struct ReviewStatePage {
+    // Candidate positions count preceding trusted comments, preserving provider order.
+    candidates: Vec<(usize, ReviewStateComment)>,
     repository_scope: Option<RepositoryScope>,
     pub(super) trusted_comments: Vec<ReviewStateComment>,
     pub(super) viewer_login: String,
@@ -141,9 +148,12 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
     include_provenance: bool,
 ) -> Result<ReviewStateSnapshot, ForgeError> {
     let mut cursor = previous.and_then(|s| s.end_cursor.clone());
-    let mut trusted_comments = previous
-        .map(|s| s.trusted_comments.clone())
-        .unwrap_or_default();
+    let mut comments = LedgerComments {
+        trusted: previous
+            .map(|s| s.trusted_comments.clone())
+            .unwrap_or_default(),
+        candidates: Vec::new(),
+    };
     let mut seen_cursors = BTreeSet::new();
     let mut viewer_login = previous.map(|s| s.viewer_login.clone());
     let mut repository_scope = previous.and_then(|s| s.repository_scope.clone());
@@ -173,8 +183,23 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
         } else if repository_scope != page.repository_scope {
             repository_scope = None;
         }
-        trusted_comments.extend(page.trusted_comments);
+        for (offset, comment) in page.candidates {
+            comments
+                .candidates
+                .push((comments.trusted.len() + offset, comment));
+        }
+        comments.trusted.extend(page.trusted_comments);
         if !page.has_next_page {
+            let publishers = publisher::Publishers::read(
+                runner,
+                ctx,
+                repository,
+                number,
+                repository_scope.as_ref(),
+                &mut comments,
+                include_provenance,
+            )?;
+            let trusted_comments = comments.trusted;
             let chain = review_state::parse_chain(
                 trusted_comments.iter().map(|comment| comment.body.as_str()),
                 repository,
@@ -182,20 +207,14 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
             )?;
             let mut snapshot = ReviewStateSnapshot {
                 chain,
-                repository_scope,
+                repository_scope: repository_scope.clone(),
                 publisher_provenance: None,
                 trusted_comments,
                 viewer_login: viewer_login.unwrap_or_default(),
                 end_cursor: page.end_cursor,
             };
-            snapshot.publisher_provenance = publisher::verify_publishers(
-                runner,
-                ctx,
-                repository,
-                number,
-                &snapshot,
-                include_provenance,
-            )?;
+            snapshot.publisher_provenance =
+                publisher::verify_publishers(&publishers, &snapshot, include_provenance)?;
             return Ok(snapshot);
         }
         let next = page.end_cursor.ok_or_else(|| {
@@ -291,33 +310,42 @@ pub(super) fn parse_review_state_page(
                 None,
             )
         })?;
-    let trusted_comments = nodes
-        .iter()
-        .filter(|node| {
-            let author = node.pointer("/author/login").and_then(|item| item.as_str());
-            let association = node.get("authorAssociation").and_then(|item| item.as_str());
-            author.is_some_and(|author| github_comment_author_is_viewer(author, &viewer_login))
-                || matches!(association, Some("OWNER" | "MEMBER" | "COLLABORATOR"))
-        })
-        .filter_map(|node| {
-            Some(ReviewStateComment {
-                body: node.get("body")?.as_str()?.to_string(),
-                comment_id: node.get("fullDatabaseId").and_then(|id| {
-                    id.as_u64()
-                        .or_else(|| id.as_str()?.parse().ok())
-                        .filter(|id| *id > 0)
-                }),
-                unedited: node
-                    .get("lastEditedAt")
-                    .is_some_and(serde_json::Value::is_null),
-                created_at: node
-                    .get("createdAt")
-                    .and_then(|item| item.as_str())
-                    .unwrap_or_default()
-                    .to_string(),
-            })
-        })
-        .collect();
+    let mut trusted_comments = Vec::new();
+    let mut candidates = Vec::new();
+    for node in nodes {
+        let Some(body) = node.get("body").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let author = node.pointer("/author/login").and_then(|item| item.as_str());
+        let association = node.get("authorAssociation").and_then(|item| item.as_str());
+        let trusted = author
+            .is_some_and(|author| github_comment_author_is_viewer(author, &viewer_login))
+            || matches!(association, Some("OWNER" | "MEMBER" | "COLLABORATOR"));
+        if !trusted && !body.contains(review_state::STATE_MARKER_OPEN) {
+            continue;
+        }
+        let comment = ReviewStateComment {
+            body: body.to_string(),
+            comment_id: node.get("fullDatabaseId").and_then(|id| {
+                id.as_u64()
+                    .or_else(|| id.as_str()?.parse().ok())
+                    .filter(|id| *id > 0)
+            }),
+            unedited: node
+                .get("lastEditedAt")
+                .is_some_and(serde_json::Value::is_null),
+            created_at: node
+                .get("createdAt")
+                .and_then(|item| item.as_str())
+                .unwrap_or_default()
+                .to_string(),
+        };
+        if trusted {
+            trusted_comments.push(comment);
+        } else if comment.unedited && comment.comment_id.is_some() {
+            candidates.push((trusted_comments.len(), comment));
+        }
+    }
     let page_info = comments.get("pageInfo").ok_or_else(|| {
         ForgeError::validation(
             schema_err(),
@@ -343,6 +371,7 @@ pub(super) fn parse_review_state_page(
         .filter(|item| !item.is_empty())
         .map(str::to_string);
     Ok(ReviewStatePage {
+        candidates,
         repository_scope: value
             .pointer("/data/repository")
             .and_then(RepositoryScope::parse),
