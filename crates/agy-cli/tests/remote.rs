@@ -298,6 +298,7 @@ const PULL: [&str; 7] = [
 fn export_keeps_only_scalar_fields_and_a_parsed_expiry() {
     let env = Env::new();
     let mut login = authority_login();
+    login["unified"] = json!({"nested": REFRESH});
     login["auth_method"] = json!({"refresh_token": REFRESH});
     login["id_token_email"] = json!(5);
     login["token"]["expiry"] = json!("2099-01-01T01:00:00+01:00");
@@ -307,6 +308,7 @@ fn export_keeps_only_scalar_fields_and_a_parsed_expiry() {
     assert!(!stdout.contains(REFRESH));
     let payload: Value = serde_json::from_str(&stdout).unwrap();
     assert!(payload.get("auth_method").is_none() && payload.get("id_token_email").is_none());
+    assert!(payload.get("unified").is_none());
     assert_eq!(payload["token"]["expiry"], "2099-01-01T00:00:00Z");
 
     login["token"]["expiry"] = json!("marker-not-a-date");
@@ -322,6 +324,7 @@ fn pull_sanitizes_a_hostile_remote_payload() {
     let env = Env::new();
     let fake = env.dir.path().join("fake-export");
     let mut hostile = authority_login();
+    hostile["unified"] = json!({"nested": REFRESH});
     hostile["auth_method"] = json!({"refresh_token": REFRESH});
     hostile["token"]["expiry"] = json!("marker-not-a-date");
     fs::write(&fake, serde_json::to_vec(&hostile).unwrap()).unwrap();
@@ -650,6 +653,19 @@ fn named_pull_refuses_hostile_names_and_destinations() {
     assert!(fs::read(env.token("replica")).unwrap() == live);
 }
 
+/// Synthetic provider shape. An absolute expiry serves without a duration.
+fn unified_login() -> Value {
+    let mut login = authority_login();
+    let object = login.as_object_mut().unwrap();
+    object.remove("unlisted");
+    let token = object["token"].as_object_mut().unwrap();
+    token.remove("expires_in");
+    token.remove("unlisted");
+    object.insert("unified".into(), json!(true));
+    assert!(object.len() == 4 && object["token"].as_object().unwrap().len() == 4);
+    login
+}
+
 fn select_unified(path: &std::path::Path) -> PathBuf {
     let unified = path.with_file_name("antigravity-oauth-token-unified");
     fs::rename(path, &unified).unwrap();
@@ -664,7 +680,7 @@ fn select_unified(path: &std::path::Path) -> PathBuf {
 #[test]
 fn unified_export_and_both_install_destinations_preserve_only_access() {
     let env = Env::new();
-    let source = authority_login();
+    let source = unified_login();
     env.login("authority", &source);
     let authority = env.token("authority");
     select_unified(&authority);
@@ -672,6 +688,9 @@ fn unified_export_and_both_install_destinations_preserve_only_access() {
     let (code, stdout, _) = env.run("authority", &args);
     assert_eq!(code, 0);
     assert!(!stdout.contains(REFRESH) && !stdout.contains(EXTRA));
+    let export: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(export["unified"] == true && export["auth_method"] == source["auth_method"]);
+    assert!(export["token"].get("expires_in").is_none());
     env.login("replica", &source);
     assert_eq!(env.run("replica", &PULL).0, 0);
     let verify = |file: PathBuf| {
@@ -690,6 +709,11 @@ fn unified_export_and_both_install_destinations_preserve_only_access() {
                 && value["token"].get("refresh_token").is_none()
         );
         assert!(value.get("login_format").is_none());
+        assert!(value["unified"] == true && value["token"].get("expires_in").is_none());
+        assert!(
+            value["auth_method"] == source["auth_method"]
+                && value["id_token_email"] == source["id_token_email"]
+        );
     };
     verify(env.token("replica"));
     assert_eq!(env.run("authority", &["auth", "save", "slot"]).0, 0);
@@ -702,7 +726,7 @@ fn unified_export_and_both_install_destinations_preserve_only_access() {
     verify(env.token("bindings/slot"));
 
     fs::remove_file(authority.with_file_name("antigravity-oauth-token-unified-session")).unwrap();
-    env.login("authority", &source);
+    env.login("authority", &authority_login());
     assert_eq!(env.run("replica", &PULL).0, 0);
     assert!(
         !env.token("replica")
@@ -747,8 +771,7 @@ fn unified_fetch_detects_a_selection_change_with_identical_bytes() {
 #[test]
 fn unified_live_and_named_renewal_use_only_the_selected_file() {
     let env = Env::new();
-    let mut login = authority_login();
-    login.as_object_mut().unwrap().remove("id_token_email");
+    let mut login = unified_login();
     login["token"]["expiry"] = json!("2000-01-01T00:00:00Z");
     env.login("authority", &login);
     let unified = select_unified(&env.token("authority"));
@@ -783,16 +806,20 @@ with socket.create_server(("127.0.0.1", 0)) as local:
     let live = ["auth", "remote", "export", "--access-only"];
     let mut changed = result.clone();
     changed["id_token_email"] = json!(std::process::id().to_string());
-    fs::write(&response, serde_json::to_vec(&changed).unwrap()).unwrap();
-    for command in [&args[..], &live[..]] {
-        let (code, out, _) = env.run_env(
-            "authority",
-            command,
-            &[("RESPONSE", response.to_str().unwrap())],
-        );
-        assert!(code != 0 && out.is_empty());
+    let mut missing_flag = result.clone();
+    missing_flag.as_object_mut().unwrap().remove("unified");
+    for invalid in [&changed, &missing_flag] {
+        fs::write(&response, serde_json::to_vec(invalid).unwrap()).unwrap();
+        for command in [&args[..], &live[..]] {
+            let (code, out, _) = env.run_env(
+                "authority",
+                command,
+                &[("RESPONSE", response.to_str().unwrap())],
+            );
+            assert!(code != 0 && out.is_empty());
+        }
+        fs::write(&unified, serde_json::to_vec(&login).unwrap()).unwrap();
     }
-    fs::write(&unified, serde_json::to_vec(&login).unwrap()).unwrap();
     fs::write(&response, serde_json::to_vec(&result).unwrap()).unwrap();
     let refresh = |args: &[&str]| {
         let (code, out, _) = env.run_env(
@@ -802,6 +829,8 @@ with socket.create_server(("127.0.0.1", 0)) as local:
         );
         assert_eq!(code, 0);
         assert!(!out.contains(REFRESH));
+        let access: Value = serde_json::from_str(&out).unwrap();
+        assert!(access["unified"] == true && access["token"].get("expires_in").is_none());
     };
     refresh(&args);
     assert!(fs::read(&unified).unwrap() == serde_json::to_vec(&login).unwrap());
@@ -832,4 +861,46 @@ fn unified_pull_rejects_untrusted_layout_metadata_before_installing() {
         assert!(!out.contains(ACCESS) && !err.contains(REFRESH));
         assert!(!env.token("replica").exists());
     }
+}
+
+#[test]
+fn unified_saved_profile_transfers_to_a_second_home_and_restores_the_original() {
+    let env = Env::new();
+    let saved = |home: &str| env.dir.path().join(home).join(".config/agy_secrets");
+    let original = authority_login();
+    let source = unified_login();
+    let previous = env.token("replica");
+    env.login("replica", &original);
+    let inactive = previous.with_file_name("antigravity-oauth-token-unified");
+    fs::write(&inactive, serde_json::to_vec(&source).unwrap()).unwrap();
+    let original_bytes = fs::read(&previous).unwrap();
+    let dormant_bytes = fs::read(&inactive).unwrap();
+    assert_eq!(env.run("replica", &["auth", "save", "local"]).0, 0);
+    let existing = saved("replica").join("local.json");
+    let before = fs::read(&existing).unwrap();
+    assert!(fs::read(&inactive).unwrap() == dormant_bytes);
+    env.login("authority", &source);
+    let unified = select_unified(&env.token("authority"));
+    assert_eq!(env.run("authority", &["auth", "save", "incoming"]).0, 0);
+    let from = saved("authority").join("incoming.json");
+    let to = saved("replica").join("incoming.json");
+    fs::copy(&from, &to).unwrap();
+    let current = |key: &str| {
+        let (status, out, _) = env.run("replica", &["auth", "current", "--format", "json"]);
+        assert_eq!(status, 0);
+        let data: Value = serde_json::from_str(&out).unwrap();
+        assert!(data["result"]["matched_secret"] == key);
+    };
+    current("local.json");
+    assert_eq!(env.run("replica", &["auth", "use", "incoming"]).0, 0);
+    current("incoming.json");
+    let marker = previous.with_file_name("antigravity-oauth-token-unified-session");
+    assert!(marker.is_file() && fs::read(&inactive).unwrap() == fs::read(&unified).unwrap());
+    assert_eq!(env.run("replica", &["auth", "use", "local"]).0, 0);
+    current("local.json");
+    assert!(!marker.exists() && fs::read(&previous).unwrap() == original_bytes);
+    assert!(fs::read(inactive).unwrap() == dormant_bytes);
+    assert!(
+        fs::read(existing).unwrap() == before && fs::read(from).unwrap() == fs::read(to).unwrap()
+    );
 }

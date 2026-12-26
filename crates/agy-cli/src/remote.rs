@@ -110,6 +110,9 @@ fn sanitize(value: Value) -> Value {
         }
         sanitized.insert("token".to_string(), Value::Object(kept));
     }
+    if let Some(Value::Bool(unified)) = object.get("unified") {
+        sanitized.insert("unified".into(), Value::Bool(*unified));
+    }
     for key in META_FIELDS {
         if let Some(Value::String(text)) = object.get(key) {
             sanitized.insert(key.to_string(), Value::String(text.clone()));
@@ -191,6 +194,7 @@ pub fn export(access_only: bool, margin: i64, name: Option<&str>) -> i32 {
         };
         if renewed.get("login_format") != access.get("login_format")
             || renewed.get("id_token_email") != access.get("id_token_email")
+            || renewed.get("unified") != access.get("unified")
         {
             return fail("the live login changed during renewal");
         }

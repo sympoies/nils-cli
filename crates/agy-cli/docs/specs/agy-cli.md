@@ -54,7 +54,8 @@ fields until that capture is available.
 agy 1.6.4 selects one live file in `$HOME/.gemini/antigravity-cli/`.
 With `antigravity-oauth-token-unified-session` present, it opens
 `antigravity-oauth-token-unified`. Otherwise it opens `antigravity-oauth-token`.
-The marker decides even if both files exist. A missing selected file with
+The marker decides even when both files exist. The provider field `unified`
+does not select a file. A missing selected file with
 another layout on disk or an unknown layout tag yields
 `unsupported-login-format`. An empty store yields `login-not-found`.
 
@@ -134,6 +135,17 @@ Environment: `AGY_PROMPT_SEGMENT_ENABLED`, `_TTL`, `_STALE_SUFFIX`,
 window of 10080 minutes (or labelled weekly); another window is shown as the
 short window.
 
+### Moving a saved profile
+
+A saved profile contains renewable credentials. For a one-time move, stop
+renewal at the source, transfer the complete saved file through a private
+channel and install it under a new name with mode 600 in the destination
+profile directory. Select it with `auth use` and verify `auth current`.
+After the first renewal, verify the refreshed profile before switching back.
+When identity reporting is unavailable, explicitly save the renewed login
+under its imported name before switching. Keep one renewal authority.
+Use access-only pull for replicas.
+
 ## Named profiles
 
 Use the exact saved nickname without the file suffix. Email and partial matches
@@ -169,7 +181,9 @@ transferring unified profiles.
 - `auth remote export --access-only` prints one JSON line built from the live
   login with an allowlist of scalar fields: `token.access_token`,
   `token.token_type`, `token.expiry`, `token.expires_in`, `auth_method` and
-  `id_token_email`. A field of another type, `token.refresh_token` and every
+  `id_token_email`. The Boolean `unified` is preserved when present. Both
+  layouts accept an absolute expiry without `expires_in`. A field of another type,
+  `token.refresh_token` and every
   other field are dropped, and the expiry is re-emitted from its parsed RFC 3339
   form. Without `--access-only` it exits 64; a missing login, invalid JSON or no
   access token with a valid expiry exits 1.

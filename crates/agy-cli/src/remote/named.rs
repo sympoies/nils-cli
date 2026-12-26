@@ -66,6 +66,7 @@ pub(super) fn export(name: &str, margin: i64) -> Checked<Value> {
         let value = parse(&renewed)?;
         if due(&value)
             || original.get("id_token_email") != value.get("id_token_email")
+            || original.get("unified") != value.get("unified")
             || !value["token"]["refresh_token"]
                 .as_str()
                 .is_some_and(|s| !s.is_empty())
