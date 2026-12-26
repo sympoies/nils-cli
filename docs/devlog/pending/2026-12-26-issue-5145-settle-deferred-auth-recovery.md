@@ -13,7 +13,8 @@
   result, blocked_capability_missing. An external recheck may act during that
   wait.
 - A session that works again settles its incident, and alerts nobody received
-  are withdrawn.
+  are withdrawn. Only a turn that began with its own prompt counts: a late hook
+  of the failed turn or a subagent's tool call settles nothing.
 
 ### Why / context
 
@@ -24,7 +25,8 @@
 ### Evidence
 
 - The eight new tests for these cases failed on the old code and pass after the
-  change, with the other tests of the changed modules.
+  change, with the other tests of the changed modules. So did the tests for late
+  hooks, which a security review of the first version asked for.
 
 ### Links
 

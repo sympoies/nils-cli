@@ -45,6 +45,16 @@ So can a turn that began after the incident and got a model answer: its first
 tool call or its `Stop` settles the incident as `healthy`, because a `Stop`
 beside background work never completes the turn. A submitted prompt, an
 interrupt or an event of an older turn proves nothing.
+
+Such a turn must begin with its own submitted prompt. A hook that arrives after
+the failure without a new prompt opens the failed turn again, and the reopened
+turn starts at that hook. Neither its events nor its completion settle the
+incident. A tool call of a background subagent settles nothing either: it
+carries the session's current prompt ID, so it can appear under a newer prompt
+that the main thread has not answered. When the evidence is missing, the
+session stays quarantined until the next answered prompt. While a reopened turn
+is open, a verified recovery stays deferred. It continues once that turn ends.
+
 An incident belonging to a replaced runtime does not quarantine an unrelated
 incarnation. A controller-owned replacement remains quarantined until its
 readiness check completes; a failed readiness check leaves it quarantined.

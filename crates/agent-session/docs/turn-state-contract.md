@@ -690,6 +690,10 @@ turn reported background tasks. A later Stop without them or a new runtime
 removes it. `idle_prompt` completes the turn while such tasks still run, and an
 event that opens the same turn again keeps the value.
 
+`prompt_submitted: true` on `current_turn` or `last_turn` means that a Claude
+turn began with its own `UserPromptSubmit`. It is absent when another hook
+opened or reopened the turn, and in older snapshots.
+
 `pending_count` is the only client-visible attention correlation summary. Only
 runtime-scoped projections of provider session/turn identifiers may be exposed.
 Provider request ids and the active runtime id remain protected in local
@@ -1047,8 +1051,9 @@ The optional event member `tool_call` carries evidence without raw content for C
 through its own `tool_use_id`. Its fields are `phase` (`started`, `permission`
 or `finished`), `call_id` (a runtime-scoped projection of `tool_use_id`, on
 `started` and `finished`), `input_digest` (a runtime-scoped projection of the
-tool name and `tool_input`, on `started` and `permission`) and `tool_name` (a
-bounded name over `[A-Za-z0-9_.:-]`, omitted otherwise). The tool input, its
+tool name and `tool_input`, on `started` and `permission`), `tool_name` (a
+bounded name over `[A-Za-z0-9_.:-]`, omitted otherwise) and `subagent` (`true`
+when the hook carried `agent_id`, omitted otherwise). The tool input, its
 description and the raw call id never leave the hook. Missing or malformed
 optional fields yield no `tool_call` and never fail the event.
 
@@ -1113,8 +1118,8 @@ Limits:
   and is never public, but a short, guessable input can be confirmed offline
   by a reader of those files; the evidence holds no raw content, not no
   derivative.
-- An `agent-hook` that emits `tool_call` requires an `agent-session` that
-  accepts it; no compatibility guard exists. An older `agent-session` rejects
+- An `agent-hook` that emits `tool_call` or its `subagent` member requires an
+  `agent-session` that accepts it; no compatibility guard exists. An older `agent-session` rejects
   the unknown event key (`activity-event-invalid`). The hook then reports
   `session-activity-failed`, which only warns for read-only, advisory or off
   operations and makes other operations, including mutating Claude tool calls,

@@ -20,7 +20,7 @@ impl Fixture {
     }
 
     /// One whole daemon observation of the session's current record.
-    fn observe(&self) {
+    pub(super) fn observe(&self) {
         let record = crate::load_session_record(&self.context, ID).unwrap();
         crate::auth_incident::tick(
             &self.context,
@@ -61,7 +61,7 @@ impl Fixture {
         });
     }
 
-    fn pending_alerts(&self) -> Vec<(String, String)> {
+    pub(super) fn pending_alerts(&self) -> Vec<(String, String)> {
         let text = |value: &Value| value.as_str().unwrap().to_owned();
         alert_delivery::list(&self.context, 100).unwrap()["alerts"]
             .as_array()

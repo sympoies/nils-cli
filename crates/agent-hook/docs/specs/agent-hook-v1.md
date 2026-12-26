@@ -723,8 +723,8 @@ Claude `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`
 and `PermissionDenied` (except `AskUserQuestion`), the activity event carries a
 `tool_call` member without raw content, built by `agent_hook::tool_call::evidence`: the
 phase, a runtime-scoped projection of `tool_use_id`, a runtime-scoped
-projection of the tool name and `tool_input`, and a bounded tool name. The
-input and the raw ids never leave the hook, and malformed optional fields omit
+projection of the tool name and `tool_input`, a bounded tool name, and
+`subagent: true` when the hook fired inside a subagent. The input and the raw ids never leave the hook, and malformed optional fields omit
 the member without failing the event.
 
 `agent-session` correlates a request to
@@ -733,7 +733,7 @@ conservative latch cleared by same-turn terminal evidence. Registration stays
 owned by managed setup; this change adds no event, and approval correlation
 needs the `PreToolUse` and result hooks registered for the tool.
 
-An `agent-hook` that emits `tool_call` requires an `agent-session` that accepts
-it. An older `agent-session` rejects the event, and the resulting
+An `agent-hook` that emits `tool_call` or its `subagent` member requires an
+`agent-session` that accepts it. An older `agent-session` rejects the event, and the resulting
 `session-activity-failed` blocks mutating Claude tool calls under enforce
 coordination, so install the two together.

@@ -434,13 +434,7 @@ pub(crate) fn observe_activity(
         && event.source_kind == SourceKind::ProviderHook
         && last.outcome == "completed"
     {
-        recover_for_turn(
-            context,
-            record,
-            "healthy",
-            &last.completed_at,
-            last.started_at.as_deref(),
-        )
+        working_turn::completed(context, record, last)
     } else {
         Ok(())
     }
@@ -583,13 +577,7 @@ fn sample(
                 same_runtime(incident, record) && incident.status == "auth_failed"
             })
     {
-        recover_for_turn(
-            context,
-            record,
-            "healthy",
-            &last.completed_at,
-            last.started_at.as_deref(),
-        )?;
+        working_turn::completed(context, record, last)?;
     }
     if state.as_ref().is_some_and(|state| {
         state.source.kind == SourceKind::ProviderHook

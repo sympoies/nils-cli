@@ -40,6 +40,10 @@ pub struct ToolCallEvidence {
     /// Bounded provider tool name, safe to show to clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
+    /// The hook fired inside a subagent. Its `prompt_id` is the session's
+    /// current prompt, so only this flag separates it from the main thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subagent: bool,
 }
 
 impl ToolCallEvidence {
@@ -126,5 +130,6 @@ pub fn evidence(
         call_id,
         input_digest,
         tool_name,
+        subagent: fields.contains_key("agent_id"),
     })
 }
