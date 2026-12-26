@@ -121,6 +121,7 @@ _arguments "${_arguments_options[@]}" : \
 '--name=[Select a saved nickname instead of the live login]:NAME:_default' \
 '--margin=[Refresh, or refuse, a token that expires within this many seconds]:seconds:_default' \
 '--access-only[Required\: never print a refresh token]' \
+'--allow-tty[Print the payload even though stdout is a terminal]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0

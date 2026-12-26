@@ -284,13 +284,24 @@ pub fn pull_access_only_to_active(
     }))
 }
 
-pub fn export(name: &str, access_only: bool, refresh: bool) -> Result<i32> {
+/// Print a stored secret's access-only payload for SSH transport.
+///
+/// The payload carries live access tokens and stdout is its only destination,
+/// so a terminal stdout is refused unless `allow_tty` says the operator means
+/// it. The refusal comes before `refresh`: refreshing writes the renewed secret
+/// and syncs it into the matching active auth, so a refused run must change
+/// nothing.
+pub fn export(name: &str, access_only: bool, refresh: bool, allow_tty: bool) -> Result<i32> {
     if !is_valid_secret_name(name) {
         eprintln!("codex-remote-export: invalid secret name");
         return Ok(64);
     }
     if !access_only {
         eprintln!("codex-remote-export: --access-only is required");
+        return Ok(64);
+    }
+    if !remote::stdout_accepts_export(allow_tty) {
+        eprintln!("codex-remote-export: {}", remote::TTY_REFUSAL);
         return Ok(64);
     }
 
