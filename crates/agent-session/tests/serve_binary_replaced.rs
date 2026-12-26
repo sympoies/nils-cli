@@ -6,10 +6,12 @@
 #[path = "common/serve_fixture.rs"]
 mod serve_fixture;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
@@ -27,21 +29,38 @@ const SCOPED: &[(&str, &str)] = &[(TMUX_SCOPE_ENV, "1")];
 /// A versioned install prefix holding a private copy of the built binary, so
 /// the test can replace or remove it without disturbing the Cargo artifact.
 struct Install {
+    prefix: PathBuf,
     version_dir: PathBuf,
     binary: PathBuf,
 }
 
 impl Install {
-    fn new(root: &Path) -> Self {
-        let version_dir = root.join("Cellar/nils-cli/1.0.0");
+    fn new(prefix: &Path) -> Self {
+        Self::release(prefix, "1.0.0")
+    }
+
+    fn release(prefix: &Path, version: &str) -> Self {
+        let version_dir = prefix.join("Cellar/nils-cli").join(version);
         let bin = version_dir.join("bin");
         fs::create_dir_all(&bin).expect("install bin");
         let binary = bin.join("agent-session");
         copy_executable(&binary);
         Self {
+            prefix: prefix.to_path_buf(),
             version_dir,
             binary,
         }
+    }
+
+    /// Points the package `bin/` link at this release by atomic rename.
+    fn link(&self) -> PathBuf {
+        let bin = self.prefix.join("bin");
+        fs::create_dir_all(&bin).expect("link dir");
+        let link = bin.join("agent-session");
+        let staged = bin.join("agent-session.new");
+        symlink(&self.binary, &staged).expect("staged link");
+        fs::rename(&staged, &link).expect("point bin link");
+        link
     }
 
     /// Atomic rename over the installed path, as package managers upgrade.
@@ -115,17 +134,23 @@ struct Serve {
 
 impl Serve {
     fn spawn(root: &Path, install: &Install, env: &[(&str, &str)]) -> Self {
+        Self::spawn_as(root, &install.binary, env, |_| {})
+    }
+
+    /// Starts serve as `program`, exactly as a supervisor would name it.
+    fn spawn_as(
+        root: &Path,
+        program: impl AsRef<OsStr>,
+        env: &[(&str, &str)],
+        configure: impl FnOnce(&mut Command),
+    ) -> Self {
         let home = root.join("home");
         fs::create_dir_all(&home).expect("serve home");
         let (tmux, tmux_log) = fake_tmux(root);
         let addr = unused_loopback_addr();
         let stderr_path = root.join("serve.stderr");
-        let mut command = serve_fixture::command(
-            root,
-            &install.binary,
-            &root.join("state"),
-            &tmux,
-            |command| {
+        let mut command =
+            serve_fixture::command(root, program, &root.join("state"), &tmux, |command| {
                 command
                     .arg("--bind")
                     .arg(addr.to_string())
@@ -135,8 +160,8 @@ impl Serve {
                     .stderr(Stdio::from(
                         fs::File::create(&stderr_path).expect("serve stderr"),
                     ));
-            },
-        );
+                configure(command);
+            });
         let child = spawn_retrying_text_busy(&mut command);
         let mut serve = Self {
             child,
@@ -200,10 +225,14 @@ impl Drop for Serve {
 fn assert_exits_for_restart(change: impl FnOnce(&Install)) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let install = Install::new(&tmp.path().join("prefix"));
-    let mut serve = Serve::spawn(tmp.path(), &install, SCOPED);
+    let serve = Serve::spawn(tmp.path(), &install, SCOPED);
 
     change(&install);
 
+    assert_exited_for_restart(serve);
+}
+
+fn assert_exited_for_restart(mut serve: Serve) {
     let status = serve
         .wait_exit(Duration::from_secs(20))
         .unwrap_or_else(|| panic!("serve kept running: {}", serve.stderr()));
@@ -229,6 +258,74 @@ fn serve_exits_for_restart_when_its_binary_is_replaced() {
 #[test]
 fn serve_exits_for_restart_when_its_release_is_removed() {
     assert_exits_for_restart(Install::remove);
+}
+
+/// An upgrade that keeps the old release installed only repoints the `bin/`
+/// link serve was started through (sympoies/nils-cli#5171).
+fn assert_exits_after_its_start_link_moves(
+    program: impl FnOnce(&Path) -> PathBuf,
+    configure: impl FnOnce(&mut Command, &Path),
+) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let prefix = tmp.path().join("prefix");
+    let old = Install::new(&prefix);
+    let link = old.link();
+    let serve = Serve::spawn_as(tmp.path(), program(&link), SCOPED, |command| {
+        configure(command, link.parent().expect("link dir"));
+    });
+
+    Install::release(&prefix, "1.0.1").link();
+
+    assert!(old.binary.exists());
+    assert_exited_for_restart(serve);
+}
+
+#[test]
+fn serve_exits_when_the_absolute_link_it_was_started_by_moves() {
+    assert_exits_after_its_start_link_moves(Path::to_path_buf, |_, _| {});
+}
+
+#[test]
+fn serve_exits_when_the_relative_link_it_was_started_by_moves() {
+    assert_exits_after_its_start_link_moves(
+        |_| PathBuf::from("./agent-session"),
+        |command, bin| {
+            command.current_dir(bin);
+        },
+    );
+}
+
+#[test]
+fn serve_exits_when_the_path_link_it_was_started_by_moves() {
+    assert_exits_after_its_start_link_moves(
+        |_| PathBuf::from("agent-session"),
+        |command, bin| {
+            let path = format!("{}:{}", bin.display(), serve_fixture::SYSTEM_PATH);
+            command.env("PATH", path);
+        },
+    );
+}
+
+/// A start name that leads to another release says nothing about the running
+/// file, so serve must keep watching that file itself.
+#[test]
+fn serve_watches_its_own_file_when_its_start_name_is_another_release() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let prefix = tmp.path().join("prefix");
+    let running = Install::new(&prefix);
+    let other_link = Install::release(&prefix, "1.0.1").link();
+    let mut serve = Serve::spawn_as(tmp.path(), &running.binary, SCOPED, |command| {
+        command.arg0(&other_link);
+    });
+    assert!(
+        serve.wait_exit(Duration::from_secs(3)).is_none(),
+        "serve exited: {}",
+        serve.stderr()
+    );
+
+    running.replace();
+
+    assert_exited_for_restart(serve);
 }
 
 #[test]
