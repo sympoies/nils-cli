@@ -217,6 +217,18 @@ fn an_unknown_session_is_refused() {
     assert_eq!(host.reconcile(&["--session", "gone"])["written"], 2);
 }
 
+#[test]
+fn a_session_of_a_disputed_conversation_is_known() {
+    let host = Host::new();
+    host.deleted("gone", Some("builder"), "prov-a", None);
+    host.deleted("later", Some("aide"), "prov-a", Some("work"));
+    host.transcript("prov-a", &[("ask", "QUESTION"), ("say", "ANSWER")]);
+
+    let report = host.reconcile(&["--session", "gone"]);
+    assert_eq!(report["written"], 0);
+    assert_eq!(report["conflicting_transcripts"], 1);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_row_that_the_hook_lost_at_its_deadline_is_added_once() {

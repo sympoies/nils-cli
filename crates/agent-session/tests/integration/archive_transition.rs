@@ -269,6 +269,80 @@ fn a_deleted_session_leaves_a_private_note_until_its_turns_are_stored() {
     assert_eq!(tree(&host.path(NOTES)).len(), 0);
 }
 
+/// The note is the only record of the role, so no form of a delete may skip it.
+#[test]
+fn each_form_of_a_delete_leaves_a_note() {
+    let forms: [&[&str]; 3] = [
+        &[],
+        &["--if-stopped", "--expected-incarnation", LAUNCH],
+        &["--leave-processes"],
+    ];
+    let notes = forms.map(|form| {
+        let host = stopped();
+        host.archived_roles("roles = [\"builder\"]");
+        assert_outcome(&transition(&host, &[&["delete", "one"], form].concat()), "");
+        assert!(!host.session_dir("one").exists(), "{form:?}");
+        tree(&host.path(NOTES)).len()
+    });
+    assert_eq!(notes, [1, 1, 1]);
+}
+
+#[test]
+fn a_record_that_maintenance_removes_leaves_a_note() {
+    let host = stopped();
+    host.archived_roles("roles = [\"builder\"]");
+    // Maintenance offers the removal only if the runtime cannot be identified.
+    let path = host.session_dir("one").join("session.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let fields = record.as_object_mut().unwrap();
+    fields.remove("tmux_runtime_never_launched");
+    host.write_record(&record);
+    let (_daemon, health) = serve(&host, None);
+    let url = health.replace("/healthz", "/sessions/one/maintenance");
+    let schema = "agent-session.session-maintenance.v2";
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let send = |request: reqwest::blocking::RequestBuilder| {
+        let reply = request.bearer_auth("fixture-token").send().unwrap();
+        let (ok, body) = (reply.status().is_success(), reply.text().unwrap());
+        assert!(ok, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let query = format!("{url}?operation=delete&schema_version={schema}");
+    let preview = send(client.get(query))["data"]["maintenance"].take();
+    let action = json!({
+        "schema_version": schema, "operation": "delete", "action": "remove_console_record",
+        "expected_session_incarnation": preview["session_incarnation"],
+        "expected_session_generation": preview["session_generation"],
+        "expected_preview_digest": preview["preview_digest"], "confirmed": true,
+    });
+    send(client.post(format!("{url}/actions")).json(&action));
+    assert!(!host.session_dir("one").exists());
+    assert_eq!(tree(&host.path(NOTES)).len(), 1);
+}
+
+/// A failed delete keeps the record, which can get another role later.
+#[test]
+fn the_note_of_a_failed_delete_does_not_dispute_the_record() {
+    let host = stopped();
+    let path = host.session_dir("one").join("session.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let lock = hold_run(&host);
+    assert_outcome(&transition(&host, &["delete", "one"]), "");
+    drop(lock);
+    assert_eq!(tree(&host.path(NOTES)).len(), 1);
+
+    record["role"] = "aide".into();
+    host.write_record(&record);
+    host.archived_roles("roles = [\"aide\", \"builder\"]");
+    let report = host.reconcile(&[]);
+    assert_eq!(report["conflicting_transcripts"], 0);
+    let roles: Vec<_> = host.rows().into_iter().map(|(role, _)| role).collect();
+    assert_eq!(roles, ["aide", "aide"]);
+}
+
 /// Move the delete of a note to 30 days and one hour ago.
 fn age_note(host: &Host, name: &Path) {
     let path = host.path(NOTES).join(name);
